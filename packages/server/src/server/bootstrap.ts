@@ -1083,6 +1083,10 @@ async function assemblePaseoDaemon({
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
+    resolveWorkspaceProjectResourceApproval: async (workspaceId) => {
+      const workspace = await workspaceRegistry.get(workspaceId);
+      return workspace !== null && workspace.untrustedSource === undefined;
+    },
     logger,
   });
   const syncPluginProviders = () => {

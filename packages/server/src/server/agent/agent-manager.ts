@@ -516,6 +516,8 @@ type ProviderEnabledMap = Partial<Record<AgentProvider, ProviderEnabledFlag>>;
 type ProviderClientMap = Partial<Record<AgentProvider, AgentClient>>;
 
 export interface CreateAgentOptions {
+  /** Runtime-only intent from an interactive user-session boundary. */
+  approveProjectResources?: boolean;
   labels?: Record<string, string>;
   metadata?: AgentMetadata;
   initialPrompt?: string;
@@ -547,6 +549,8 @@ export interface AgentManagerOptions {
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
   hasActiveVoiceTools?: (agentId: string) => boolean;
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
+  /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
+  resolveWorkspaceProjectResourceApproval?: (workspaceId: string) => Promise<boolean>;
   appendSystemPrompt?: string;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
@@ -1251,6 +1255,9 @@ export class AgentManager {
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
+  private readonly resolveWorkspaceProjectResourceApproval:
+    | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
+    | undefined;
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
@@ -1266,6 +1273,7 @@ export class AgentManager {
     this.mcpAuthToken = options?.mcpAuthToken ?? null;
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
+    this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
@@ -2119,6 +2127,8 @@ export class AgentManager {
         background: options.background,
         labels: options.labels ?? {},
         metadata: options.metadata ?? {},
+        approveProjectResources: options.approveProjectResources === true,
+        internal: storedConfig.internal === true,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -2168,6 +2178,8 @@ export class AgentManager {
       owner?: AgentOwner;
       background?: boolean;
       attention?: AttentionState;
+      internal?: boolean;
+      approveProjectResources?: boolean;
     },
     resumeOptions?: AgentResumeSessionOptions,
   ): Promise<ManagedAgent> {
@@ -2214,6 +2226,8 @@ export class AgentManager {
       owner?: AgentOwner;
       background?: boolean;
       attention?: AttentionState;
+      internal?: boolean;
+      approveProjectResources?: boolean;
     },
     resumeOptions?: AgentResumeSessionOptions,
   ): Promise<ManagedAgent> {
@@ -2264,6 +2278,8 @@ export class AgentManager {
         title: record?.title ?? mergedConfig.title ?? null,
         background: options?.background,
         ...agentEntityData(record ?? options),
+        approveProjectResources: options?.approveProjectResources === true,
+        internal: record?.internal === true || options?.internal === true,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -2352,6 +2368,7 @@ export class AgentManager {
         purpose: "interactive",
         workspaceId: input.workspaceId,
         labels: input.labels ?? {},
+        approveProjectResources: true,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -3050,6 +3067,8 @@ export class AgentManager {
         background: existing.background,
         labels: existing.labels,
         metadata: existing.metadata,
+        approveProjectResources: !existing.internal,
+        internal: existing.internal === true,
       },
     );
     const providerLaunchConfig = this.resolveReloadLaunchConfig(
@@ -8068,6 +8087,8 @@ export class AgentManager {
       background?: boolean;
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
+      approveProjectResources?: boolean;
+      internal?: boolean;
     },
   ): Promise<AgentLaunchContext> {
     let appendSystemPrompt: string[] | undefined;
@@ -8126,6 +8147,16 @@ export class AgentManager {
       context.voiceToolsEnabled = true;
     }
     const generalEnabled = this.paseoToolsEnabled && isPaseoToolPolicyEnabled(paseoToolPolicy);
+    if (
+      client.provider === "pi" &&
+      opening?.purpose === "interactive" &&
+      opening.approveProjectResources === true &&
+      opening.internal !== true &&
+      opening.workspaceId &&
+      (await this.isWorkspaceTrustedForProjectResources(opening.workspaceId))
+    ) {
+      context.approveProjectResources = true;
+    }
     const useNativeTools =
       (generalEnabled || voiceActive) && client.capabilities.supportsNativePaseoTools;
     if (
@@ -8139,6 +8170,21 @@ export class AgentManager {
         ...(useNativeTools && voiceActive && !generalEnabled ? { voiceOnly: true } : {}),
       });
       if (useNativeTools) context.paseoTools = catalog;
+    }
+  }
+
+  private async isWorkspaceTrustedForProjectResources(workspaceId: string): Promise<boolean> {
+    if (!this.resolveWorkspaceProjectResourceApproval) {
+      return false;
+    }
+    try {
+      return await this.resolveWorkspaceProjectResourceApproval(workspaceId);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, workspaceId },
+        "Failed to resolve workspace project-resource trust; launching unapproved",
+      );
+      return false;
     }
   }
 

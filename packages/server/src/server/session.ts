@@ -5389,7 +5389,12 @@ export class Session {
           handle,
           effectiveOverrides,
           undefined,
-          { workspaceId: matched?.record.workspaceId },
+          {
+            workspaceId: matched?.record.workspaceId,
+            internal: matched?.record.internal,
+            approveProjectResources: true,
+          },
+          { purpose: "interactive" },
         );
       } catch (error) {
         if (matched?.didUnarchive && matched.originalArchivedAt) {

@@ -204,7 +204,9 @@ async function createSession(
   events: SessionEvents;
 }> {
   const client = createClient(pi, usagePollScheduler);
-  const session = (await client.createSession(createConfig())) as PiRpcAgentSession;
+  const session = (await client.createSession(createConfig(), {
+    approveProjectResources: true,
+  })) as PiRpcAgentSession;
   const events = new SessionEvents(session);
   return { pi, session, events };
 }
@@ -225,12 +227,26 @@ test("forwards launch-context env to the Pi process launch", async () => {
   await session.close();
 });
 
-test("approves project-local Pi resources for agent sessions", async () => {
+test("approves project-local Pi resources for trusted interactive sessions", async () => {
   const pi = new FakePi();
   const client = createClient(pi);
-  const session = await client.createSession(createConfig());
+  const session = await client.createSession(createConfig(), {
+    approveProjectResources: true,
+  });
 
   expect(pi.recordedLaunches[0]?.argv).toContain("--approve");
+
+  await session.close();
+});
+
+test("does not approve project-local Pi resources for untrusted interactive sessions", async () => {
+  const pi = new FakePi();
+  const client = createClient(pi);
+  const session = await client.createSession(createConfig(), {
+    approveProjectResources: false,
+  });
+
+  expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
 
   await session.close();
 });
@@ -238,7 +254,9 @@ test("approves project-local Pi resources for agent sessions", async () => {
 test("starts internal Pi agents without persisting a native session", async () => {
   const pi = new FakePi();
   const client = createClient(pi);
-  const session = await client.createSession(createConfig({ internal: true }));
+  const session = await client.createSession(createConfig({ internal: true }), {
+    approveProjectResources: true,
+  });
 
   expect(pi.recordedLaunches[0]).toMatchObject({
     noSession: true,
@@ -1342,12 +1360,16 @@ describe("PiRpcAgentSession", () => {
   test("uses the Pi entry attached to a submitted prompt after resuming old history", async () => {
     const pi = new FakePi();
     const client = createClient(pi);
-    const session = (await client.resumeSession({
-      provider: "pi",
-      sessionId: "pi-session-1",
-      nativeHandle: "/tmp/native-pi-session",
-      metadata: { cwd: "/workspace/project" },
-    })) as PiRpcAgentSession;
+    const session = (await client.resumeSession(
+      {
+        provider: "pi",
+        sessionId: "pi-session-1",
+        nativeHandle: "/tmp/native-pi-session",
+        metadata: { cwd: "/workspace/project" },
+      },
+      undefined,
+      { approveProjectResources: true },
+    )) as PiRpcAgentSession;
     const events = new SessionEvents(session);
     const fakeSession = pi.latestSession();
     fakeSession.treeUserEntries = [{ id: "entry-old", parentId: null, text: "old prompt" }];
@@ -1907,7 +1929,7 @@ describe("PiRpcAgentSession", () => {
         },
       },
       {},
-      { env: { RESUME_PROBE: "expected" } },
+      { env: { RESUME_PROBE: "expected" }, approveProjectResources: true },
     );
 
     expect(session.usageSession?.()).toMatchObject({
@@ -2174,6 +2196,24 @@ describe("PiRpcAgentSession", () => {
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({ thinkingOptionId: "high" });
   });
 
+  test("does not approve persisted Pi sessions when the workspace is untrusted", async () => {
+    const pi = new FakePi();
+    const client = createClient(pi);
+
+    await client.resumeSession(
+      {
+        provider: "pi",
+        sessionId: "pi-session-untrusted",
+        nativeHandle: "/tmp/native-pi-untrusted",
+        metadata: { cwd: "/workspace/untrusted" },
+      },
+      undefined,
+      { approveProjectResources: false },
+    );
+
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
+  });
+
   test("reports the persisted Pi entry attached to the submitted message", async () => {
     const pi = new FakePi();
     const client = createClient(pi);
@@ -2266,6 +2306,7 @@ describe("PiRpcAgentSession", () => {
         daemonAppendSystemPrompt: "Daemon prompt",
         pluginAppendSystemPrompt: ["Plugin one", "Plugin two"],
       }),
+      { approveProjectResources: true },
     );
 
     const actualLaunch = pi.recordedLaunches[0]!;
@@ -2311,6 +2352,7 @@ describe("PiRpcAgentSession", () => {
         daemonAppendSystemPrompt: "Daemon prompt",
         pluginAppendSystemPrompt: ["Plugin one", "Plugin two"],
       },
+      { approveProjectResources: true },
     );
 
     expect(pi.recordedLaunches).toHaveLength(1);
@@ -3357,7 +3399,11 @@ describe("PiRpcAgentClient", () => {
 
     const imported = await client.importSession(
       { providerHandleId: sessionFile, cwd },
-      { config: createConfig({ cwd }), storedConfig: createConfig({ cwd }) },
+      {
+        config: createConfig({ cwd }),
+        storedConfig: createConfig({ cwd }),
+        launchContext: { approveProjectResources: true },
+      },
     );
 
     const actualLaunch = pi.recordedLaunches[0]!;
@@ -3938,7 +3984,6 @@ describe("PiRpcAgentClient", () => {
       "pi",
       "--mode",
       "rpc",
-      "--approve",
       "--mcp-config",
       actualLaunch.mcpConfigPath,
       "--extension",
@@ -4116,7 +4161,6 @@ describe("PiRpcAgentClient", () => {
       "pi",
       "--mode",
       "rpc",
-      "--approve",
       "--extension",
       actualLaunch.extensionPaths[0],
     ]);
