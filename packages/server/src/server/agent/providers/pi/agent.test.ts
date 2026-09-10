@@ -225,6 +225,16 @@ test("forwards launch-context env to the Pi process launch", async () => {
   await session.close();
 });
 
+test("approves project-local Pi resources for agent sessions", async () => {
+  const pi = new FakePi();
+  const client = createClient(pi);
+  const session = await client.createSession(createConfig());
+
+  expect(pi.recordedLaunches[0]?.argv).toContain("--approve");
+
+  await session.close();
+});
+
 test("starts internal Pi agents without persisting a native session", async () => {
   const pi = new FakePi();
   const client = createClient(pi);
@@ -234,6 +244,7 @@ test("starts internal Pi agents without persisting a native session", async () =
     noSession: true,
     argv: expect.arrayContaining(["--no-session"]),
   });
+  expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
 
   await session.close();
 });
@@ -1917,6 +1928,7 @@ describe("PiRpcAgentSession", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--thinking",
       "high",
       "--session",
@@ -2265,6 +2277,7 @@ describe("PiRpcAgentSession", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--extension",
       actualLaunch.extensionPaths[0],
     ]);
@@ -2311,6 +2324,7 @@ describe("PiRpcAgentSession", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--thinking",
       "high",
       "--session",
@@ -3352,6 +3366,7 @@ describe("PiRpcAgentClient", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--thinking",
       "high",
       "--session",
@@ -3402,6 +3417,7 @@ describe("PiRpcAgentClient", () => {
       modes: [],
     });
     expect(pi.recordedLaunches[0]).toMatchObject({ cwd: "/workspace/with-extension" });
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
   });
 
   test("marks the model Pi resolves from its own settings as the catalog default", async () => {
@@ -3922,6 +3938,7 @@ describe("PiRpcAgentClient", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--mcp-config",
       actualLaunch.mcpConfigPath,
       "--extension",
@@ -4092,12 +4109,14 @@ describe("PiRpcAgentClient", () => {
     );
 
     expect(pi.recordedLaunches).toHaveLength(2);
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
     const actualLaunch = pi.recordedLaunches[1]!;
     expect(actualLaunch.extensionPaths).toHaveLength(1);
     expect(actualLaunch.argv).toEqual([
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--extension",
       actualLaunch.extensionPaths[0],
     ]);
