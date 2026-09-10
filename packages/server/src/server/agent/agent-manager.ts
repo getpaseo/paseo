@@ -8133,6 +8133,16 @@ export class AgentManager {
       },
     };
     await this.attachLaunchPaseoTools(context, agentId, client, paseoToolPolicy);
+    if (
+      client.provider === "pi" &&
+      opening?.purpose === "interactive" &&
+      opening.approveProjectResources === true &&
+      opening.internal !== true &&
+      opening.workspaceId &&
+      (await this.isWorkspaceTrustedForProjectResources(opening.workspaceId))
+    ) {
+      context.approveProjectResources = true;
+    }
     return context;
   }
 
@@ -8147,16 +8157,6 @@ export class AgentManager {
       context.voiceToolsEnabled = true;
     }
     const generalEnabled = this.paseoToolsEnabled && isPaseoToolPolicyEnabled(paseoToolPolicy);
-    if (
-      client.provider === "pi" &&
-      opening?.purpose === "interactive" &&
-      opening.approveProjectResources === true &&
-      opening.internal !== true &&
-      opening.workspaceId &&
-      (await this.isWorkspaceTrustedForProjectResources(opening.workspaceId))
-    ) {
-      context.approveProjectResources = true;
-    }
     const useNativeTools =
       (generalEnabled || voiceActive) && client.capabilities.supportsNativePaseoTools;
     if (
