@@ -55,6 +55,7 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
 import { retainWorkspaceTabMeasuredWidth } from "@/screens/workspace/workspace-tab-layout";
+import { useWorkspaceTabsWheelScroll } from "@/screens/workspace/workspace-tabs-wheel-scroll";
 import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabIcon,
@@ -1305,6 +1306,10 @@ function ResolvedWorkspaceDesktopTabsRow({
       tabsScrollRef.current?.scrollTo({ x: 0, animated: false });
     }
   }, [layout.requiresHorizontalScrollFallback]);
+
+  // The strip hides its scrollbar and relies on the edge shades, so a plain mouse wheel
+  // has to pan it; otherwise tabs past the viewport are unreachable without a trackpad.
+  const tabsScrollRef = useWorkspaceTabsWheelScroll(layout.requiresHorizontalScrollFallback);
 
   const handleDragEnd = useCallback(
     (nextTabs: ResolvedWorkspaceDesktopTabRowItem[]) => {
