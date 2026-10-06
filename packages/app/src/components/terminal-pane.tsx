@@ -510,9 +510,13 @@ export function TerminalPane({
     let retryFrame: number | null = null;
     function stopRetrying(): void {
       document.removeEventListener("focusout", scheduleRetry);
-      document.removeEventListener("focusin", stopRetrying);
+      document.removeEventListener("focusin", handleFocusIn);
       unsubscribeOverlayChanges();
       if (retryFrame !== null) window.cancelAnimationFrame(retryFrame);
+    }
+    function handleFocusIn(): void {
+      // Moving within the overlay does not replace the deferred workspace focus owner.
+      if (!hasActiveOverlay()) stopRetrying();
     }
     function scheduleRetry(): void {
       if (retryFrame !== null) return;
@@ -524,8 +528,8 @@ export function TerminalPane({
     }
     const unsubscribeOverlayChanges = subscribeOverlays(scheduleRetry);
     document.addEventListener("focusout", scheduleRetry);
-    // A new focus owner wins over a deferred workspace autofocus request.
-    document.addEventListener("focusin", stopRetrying);
+    // A new focus owner outside the overlay wins over deferred workspace autofocus.
+    document.addEventListener("focusin", handleFocusIn);
     return stopRetrying;
   }, [
     isMobile,
