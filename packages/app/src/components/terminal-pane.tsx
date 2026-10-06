@@ -93,7 +93,7 @@ import {
 } from "./terminal-resize-debouncer";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import { hasActiveOverlay, useKeyboardFocusSurface } from "@/keyboard";
+import { hasActiveOverlay, subscribeOverlays, useKeyboardFocusSurface } from "@/keyboard";
 import {
   applyTerminalRendererReadyChange,
   resolveTerminalStreamTarget,
@@ -488,8 +488,8 @@ export function TerminalPane({
       return;
     }
     const focusKey = `${scopeKey}:${terminalId}`;
-    if (lastAutoFocusKeyRef.current !== focusKey) {
-      lastAutoFocusKeyRef.current = focusKey;
+    if (lastAutoFocusKeyRef.current === focusKey) return;
+    function tryAutoFocus(): boolean {
       if (isWeb) {
         const active = document.activeElement;
         const hasFocusedInput =
@@ -498,11 +498,32 @@ export function TerminalPane({
           !active.matches(".xterm-helper-textarea") &&
           active.getClientRects().length > 0;
         if (hasActiveOverlay() || hasFocusedInput) {
-          return;
+          return false;
         }
       }
       requestTerminalFocus();
+      lastAutoFocusKeyRef.current = focusKey;
+      return true;
     }
+    if (tryAutoFocus() || !isWeb) return;
+
+    let retryFrame: number | null = null;
+    function stopRetrying(): void {
+      document.removeEventListener("focusout", scheduleRetry);
+      unsubscribeOverlayChanges();
+      if (retryFrame !== null) window.cancelAnimationFrame(retryFrame);
+    }
+    function scheduleRetry(): void {
+      if (retryFrame !== null) return;
+      // Let blur, overlay teardown, and focus restoration settle before checking ownership.
+      retryFrame = window.requestAnimationFrame(() => {
+        retryFrame = null;
+        if (tryAutoFocus()) stopRetrying();
+      });
+    }
+    const unsubscribeOverlayChanges = subscribeOverlays(scheduleRetry);
+    document.addEventListener("focusout", scheduleRetry);
+    return stopRetrying;
   }, [
     isMobile,
     isPaneFocused,

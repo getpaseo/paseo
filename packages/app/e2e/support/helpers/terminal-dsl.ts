@@ -1,5 +1,5 @@
-import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import { expect, type Page } from "@playwright/test";
+import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { createTempGitRepo } from "./workspace";
 import { navigateToTerminal, setupDeterministicPrompt } from "./terminal-perf";
@@ -32,6 +32,7 @@ export class TerminalE2EHarness {
   readonly tempRepo: TempRepo;
   readonly projectId: string;
   readonly workspaceId: string;
+
   private readonly otherWorkspaces: TerminalE2EHarness[] = [];
 
   private constructor(input: {
@@ -161,30 +162,6 @@ export class TerminalE2EHarness {
   async returnToWorkspaceThroughHistory(page: Page): Promise<void> {
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/workspace/${this.workspaceId}`));
-  }
-
-  async moveFocusWithinCommandCenter(page: Page): Promise<void> {
-    const panel = page.getByTestId("command-center-panel");
-    await expect(panel.getByTestId("command-center-input")).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(panel.getByRole("button").first()).toBeFocused();
-  }
-
-  async closeOverlayAndFocusButtonBeforeRetry(page: Page): Promise<void> {
-    // Give the browser clock a fixed origin before pausing it in the future.
-    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
-    await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("command-center-panel")).toBeHidden();
-    await page.getByTestId("sidebar-search").focus();
-    await page.clock.runFor(100);
-    await page.clock.resume();
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-        ),
-    );
   }
 
   async expectTerminalFocused(page: Page): Promise<void> {
