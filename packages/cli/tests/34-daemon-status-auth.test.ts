@@ -1,5 +1,6 @@
 #!/usr/bin/env npx tsx
 
+import { runStatusCommand } from "../src/commands/daemon/status.js";
 import assert from "node:assert";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ import { startTestDaemon } from "./helpers/test-daemon.ts";
 
 console.log("=== Daemon Status Auth ===\n");
 
-// Status probes every provider CLI on the daemon's PATH, and the CLI gives the probe 1.5 s.
+// Status probes every provider CLI on the daemon's PATH, and local status gives the probe 1.5 s.
 // Keep host-installed provider CLIs out so a slow runner cannot time out these checks.
 const emptyPath = await mkdtemp(join(tmpdir(), "paseo status empty path "));
 const daemon = await startTestDaemon({
@@ -242,20 +243,25 @@ import('node:fs').then(({appendFileSync}) => {
     "paseo status slow provider remote ",
     async ({ daemon: remoteDaemon }) => {
       console.log("Test 5: explicit endpoint status remains an error when details time out");
-      const remote = await runLocalPaseo(
-        ["daemon", "status", "--host", `127.0.0.1:${remoteDaemon.port}`, "--json"],
-        { PASEO_PASSWORD: "shared-secret" },
+      // Exercise the real request deadline without waiting 15 seconds for it.
+      const host = `ws://127.0.0.1:${remoteDaemon.port}?password=shared-secret`;
+      await assert.rejects(
+        runStatusCommand({ daemonTarget: { kind: "endpoint", host } }, 1_500),
+        (error: { code: string; message: string; details: Record<string, unknown> }) => {
+          assert.strictEqual(error.code, "DAEMON_REQUEST_TIMEOUT");
+          assert.match(error.message, /Status details unavailable/);
+          assert.strictEqual(error.details.connectedDaemon, "reachable");
+          assert.strictEqual(typeof error.details.serverId, "string");
+          assert.notStrictEqual(error.details.serverId, localTimeoutServerId);
+          assert(
+            !("home" in error.details),
+            "endpoint observation must not invent local ownership",
+          );
+          assert(!("workerPid" in error.details));
+          assert(!("providers" in error.details));
+          return true;
+        },
       );
-      assert.notStrictEqual(remote.exitCode, 0);
-      const { error } = JSON.parse(remote.stderr);
-      assert.strictEqual(error.code, "DAEMON_REQUEST_TIMEOUT");
-      assert.match(error.message, /Status details unavailable/);
-      assert.strictEqual(error.details.connectedDaemon, "reachable");
-      assert.strictEqual(typeof error.details.serverId, "string");
-      assert.notStrictEqual(error.details.serverId, localTimeoutServerId);
-      assert(!("home" in error.details), "endpoint observation must not invent local ownership");
-      assert(!("workerPid" in error.details));
-      assert(!("providers" in error.details));
       console.log("✓ failed remote query retains its error and authenticated connection fact\n");
     },
   );
