@@ -284,6 +284,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/usage/index.js")).createUsageCommand(),
   },
   {
+    name: "auth",
+    args: [],
+    description: "Sign in to plugin authentication sources (separate from daemon pairing)",
+    load: async () => (await import("./commands/auth/index.js")).createAuthCommand(),
+  },
+  {
     name: "plugin",
     args: [],
     description: "Manage trusted, unsandboxed plugins",

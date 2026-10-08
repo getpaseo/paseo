@@ -1037,6 +1037,9 @@ See the complete [tunnel-provider example](https://github.com/getpaseo/paseo/tre
 
 ## Authentication sources {#authentication-sources}
 
+Use the [CLI authentication commands](../cli.md#plugin-authentication) to exercise your source
+without an app UI.
+
 Register an authentication source in a server plugin when several backends need the same login.
 A panel backend, usage source, or agent provider consumes credentials with
 `server.authentication.acquire()`. Import contracts from `@getpaseo/plugin/server/authentication`
