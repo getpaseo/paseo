@@ -4712,6 +4712,10 @@ test("authentication invalidation waits for use and keeps provider sessions", as
     extraClients: { codex: client },
     providerOverrides: PUBLICATION_PROVIDERS,
   });
+  let invalidations = 0;
+  manager.on("change", (transition) => {
+    if (transition.invalidatedProviders?.includes("codex")) invalidations++;
+  });
   try {
     await manager.warmUpSnapshotForCwd({ providers: ["codex"] });
     expect(checks).toBe(1);
@@ -4719,6 +4723,8 @@ test("authentication invalidation waits for use and keeps provider sessions", as
     manager.invalidateProviders(["codex"]);
     await Promise.resolve();
     expect(checks).toBe(1);
+    manager.invalidateProviders(["codex"]);
+    expect(invalidations).toBe(2);
     expect(manager.getAgentManagerProviderState().clients.codex).toBe(before);
     await manager.warmUpSnapshotForCwd({ providers: ["codex"] });
     expect(checks).toBe(2);

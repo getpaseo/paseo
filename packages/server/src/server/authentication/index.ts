@@ -30,6 +30,7 @@ interface Source {
   checking?: Promise<void>;
   revision: number;
   mutating: boolean;
+  saving?: Attempt;
 }
 interface Attempt {
   snapshot: AuthAttempt;
@@ -57,6 +58,7 @@ function active(attempt: Attempt): boolean {
 /** Owns attempts and safe observations. Source workers own credentials and vendor decisions. */
 export class AuthenticationService {
   private readonly sources = new Map<string, Source>();
+  private readonly retiringSources = new Map<string, Source>();
   private readonly attempts = new Map<string, Attempt>();
   private readonly listeners = new Set<(sourceId: string) => void>();
   private readonly attemptListeners = new Map<string, Set<(attempt: AuthAttempt) => void>>();
@@ -64,6 +66,7 @@ export class AuthenticationService {
     private readonly options: {
       logger?: Pick<Logger, "info">;
       attemptMs?: number;
+      finalizationMs?: number;
       retentionMs?: number;
       now?: () => number;
     } = {},
@@ -73,6 +76,8 @@ export class AuthenticationService {
   }
   register(metadata: Metadata, port: AuthenticationSourcePort, pluginId: string): void {
     const parsed = AuthSourceSchema.omit({ status: true }).parse(metadata);
+    const retiring = this.retiringSources.get(parsed.id);
+    if (retiring?.saving || retiring?.mutating) throw new Error("Authentication is finishing");
     if (this.sources.has(parsed.id))
       throw new Error(`Duplicate authentication source: ${parsed.id}`);
     if (new Set(parsed.methods.map((method) => method.id)).size !== parsed.methods.length)
@@ -93,6 +98,7 @@ export class AuthenticationService {
     for (const [id, source] of this.sources) {
       if (source.pluginId !== pluginId) continue;
       this.sources.delete(id);
+      if (source.saving || source.mutating) this.retiringSources.set(id, source);
       source.lifetime.abort();
       clearTimeout(source.expiry);
       for (const attempt of this.attempts.values())
@@ -229,6 +235,8 @@ export class AuthenticationService {
         if (attempt.owner !== owner) throw new Error("Authentication source is busy");
         return structuredClone(attempt.snapshot);
       }
+    if (source.saving)
+      throw new Error("Authentication is finishing; wait for save or reload the source plugin");
     if (!source.metadata.methods.some((method) => method.id === methodId))
       throw new Error("Unknown authentication method");
     if (this.attempts.size >= 100) throw new Error("Too many authentication attempts; retry later");
@@ -252,22 +260,27 @@ export class AuthenticationService {
     };
     this.attempts.set(id, attempt);
     void source.port.call("authenticate", { attemptId: id, methodId }, source.lifetime.signal).then(
-      () => {
+      (output) => {
+        if (source.saving === attempt) source.saving = undefined;
+        this.forgetRetired(source);
         if (!active(attempt)) {
+          this.retain(attempt);
           this.refreshStatus(sourceId);
           return undefined;
         }
-        this.finish(
-          attempt,
-          attempt.committed ? "succeeded" : "failed",
-          attempt.committed ? undefined : "Authentication completed without saving",
-        );
+        const failure = z.object({ failure: z.string().min(1).max(1024) }).safeParse(output);
+        if (failure.success) this.finish(attempt, "failed", failure.data.failure);
+        else if (attempt.committed) this.finish(attempt, "succeeded");
+        else this.finish(attempt, "failed", "Authentication completed without saving");
         this.changed(sourceId);
         return undefined;
       },
       () => {
+        if (source.saving === attempt) source.saving = undefined;
+        this.forgetRetired(source);
         if (active(attempt))
           this.finish(attempt, "failed", "Authentication failed; check source status and retry");
+        else this.retain(attempt);
         this.changed(sourceId);
         return undefined;
       },
@@ -372,6 +385,7 @@ export class AuthenticationService {
       this.finish(attempt, "expired");
       throw new Error("Attempt is not active");
     }
+    attempt.source.saving = attempt;
     this.clearPrompt(attempt);
     clearTimeout(attempt.timer);
     attempt.snapshot = {
@@ -381,15 +395,19 @@ export class AuthenticationService {
       prompt: undefined,
     };
     this.emitAttempt(attempt);
-    // Admission is irrevocable. Bound even an unresponsive save; its result is unknown after timeout.
+    // Admission is irrevocable. Bound presentation; the writer remains owned until actual settlement.
     attempt.timer = setTimeout(() => {
-      this.finish(attempt, "failed", "Authentication save interrupted; check source status");
+      this.finish(
+        attempt,
+        "failed",
+        "Authentication save timed out; result unknown. Check source status",
+      );
       this.changed(attempt.snapshot.sourceId);
-    }, 30_000);
+    }, this.options.finalizationMs ?? 30_000);
   }
   saved(pluginId: string, id: string): void {
     const attempt = this.attempts.get(id);
-    if (!attempt || attempt.pluginId !== pluginId || attempt.snapshot.state !== "finishing")
+    if (!attempt || attempt.pluginId !== pluginId || attempt.source.saving !== attempt)
       throw new Error("Attempt is not finalizing");
     attempt.committed = true;
   }
@@ -398,7 +416,7 @@ export class AuthenticationService {
     id: string,
   ): { outcome: "cancelled" | "too_late" | "terminal"; attempt: AuthAttempt } {
     const attempt = this.owned(owner, id);
-    if (attempt.snapshot.state === "finishing")
+    if (attempt.source.saving === attempt)
       return { outcome: "too_late", attempt: structuredClone(attempt.snapshot) };
     if (!active(attempt))
       return { outcome: "terminal", attempt: structuredClone(attempt.snapshot) };
@@ -409,6 +427,10 @@ export class AuthenticationService {
   async disconnect(owner: string, sourceId: string, revoke: boolean): Promise<void> {
     const source = this.sources.get(sourceId);
     if (!source) throw new Error("Authentication source is unavailable");
+    if (source.saving) {
+      if (source.saving.owner !== owner) throw new Error("Authentication source is busy");
+      throw new Error("Authentication is finishing; wait for save or reload the source plugin");
+    }
     if (source.mutating) throw new Error("Authentication source is busy");
     if (revoke && !source.metadata.supportsRevoke) throw new Error("Revocation is unavailable");
     for (const attempt of this.attempts.values())
@@ -430,8 +452,17 @@ export class AuthenticationService {
       );
     } finally {
       source.mutating = false;
+      this.forgetRetired(source);
       this.changed(sourceId);
     }
+  }
+  private forgetRetired(source: Source): void {
+    if (
+      !source.saving &&
+      !source.mutating &&
+      this.retiringSources.get(source.metadata.id) === source
+    )
+      this.retiringSources.delete(source.metadata.id);
   }
   private clearPrompt(attempt: Attempt): void {
     clearTimeout(attempt.promptTimer);
@@ -443,7 +474,15 @@ export class AuthenticationService {
     clearTimeout(attempt.timer);
     attempt.snapshot = { ...attempt.snapshot, state, step: undefined, prompt: undefined, error };
     this.emitAttempt(attempt);
+    this.retain(attempt);
+  }
+  private retain(attempt: Attempt): void {
+    if (this.attempts.get(attempt.snapshot.id) !== attempt) return;
+    clearTimeout(attempt.retention);
     attempt.retention = setTimeout(() => {
+      attempt.retention = undefined;
+      // Public timeout does not retire an admitted writer or its private acknowledgement.
+      if (attempt.source.saving === attempt) return;
       this.attempts.delete(attempt.snapshot.id);
       this.attemptListeners.delete(attempt.snapshot.id);
     }, this.options.retentionMs ?? 300_000);
@@ -464,6 +503,7 @@ export class AuthenticationService {
       attempt.source.port.cancel(attempt.snapshot.id);
     }
     this.sources.clear();
+    this.retiringSources.clear();
     this.attempts.clear();
     this.listeners.clear();
     this.attemptListeners.clear();
@@ -475,3 +515,5 @@ export {
   createAuthenticationSession,
   isAuthenticationRequest,
 } from "./internal/session.js";
+
+export { createAuthenticationPluginBridge } from "./internal/plugin-bridge.js";

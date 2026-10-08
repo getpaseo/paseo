@@ -249,3 +249,83 @@ test("a change arriving as a status check settles is rechecked", async () => {
     host.close();
   }
 });
+
+test("unloading an inline worker keeps an admitted writer excluded until its save settles", async () => {
+  const { z } = await import("zod");
+  const { createAuthenticationWorker } = await import("./worker.js");
+  const { createAuthenticationPluginBridge } = await import("./index.js");
+  const host = new AuthenticationService();
+  let release!: () => void, entered!: () => void;
+  const staged = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const save = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let worker: ReturnType<typeof createAuthenticationWorker>;
+  const bridge = createAuthenticationPluginBridge(host, {
+    pluginId: "plugin",
+    send: async (message) => {
+      queueMicrotask(() => worker.receive(message));
+    },
+  });
+  worker = createAuthenticationWorker({
+    send: (message) => {
+      queueMicrotask(() => bridge.receive(message));
+    },
+  });
+  worker.register({
+    id: "fixture",
+    label: "Fixture",
+    methods: [{ id: "key", label: "Key" }],
+    credential: { id: "fixture.v1", schema: z.object({ key: z.string() }) },
+    async status() {
+      return { status: "sign_in_required", reason: "missing" };
+    },
+    async acquire() {
+      return { status: "sign_in_required", reason: "missing" };
+    },
+    async disconnect() {},
+    async authenticate(_method, flow) {
+      await flow.commit(async () => {
+        entered();
+        await save;
+      });
+    },
+  });
+  bridge.publish(worker.catalog());
+  try {
+    host.start("owner", "fixture", "key");
+    await staged;
+    host.unregisterPlugin("plugin");
+    await Promise.resolve();
+    expect(() =>
+      host.register(metadata, { call: async () => missing, cancel() {} }, "replacement"),
+    ).toThrow("finishing");
+    let stopped = false;
+    const shutdown = Promise.resolve(worker.close()).then(() => {
+      stopped = true;
+      return undefined;
+    });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    release();
+    await shutdown;
+    bridge.close();
+    await expect
+      .poll(() => {
+        try {
+          host.register(metadata, { call: async () => missing, cancel() {} }, "replacement");
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .toBe(true);
+  } finally {
+    release();
+    await worker.close();
+    bridge.close();
+    host.close();
+  }
+});

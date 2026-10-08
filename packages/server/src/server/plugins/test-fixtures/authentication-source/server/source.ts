@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AuthenticationError } from "@getpaseo/plugin/server/authentication";
 import type { PluginServerContext, AuthenticationSource } from "@getpaseo/plugin/server";
 import { control } from "../shared/control.js";
 export function registerSource(server: PluginServerContext) {
@@ -19,7 +20,16 @@ export function registerSource(server: PluginServerContext) {
       id: "synthetic.example-key.v1",
       schema: z.object({ key: z.string(), displayName: z.string() }),
     },
-    methods: ["sequential", "staged", "expired", "late", "failed-save", "automatic"].map((id) => ({
+    methods: [
+      "sequential",
+      "staged",
+      "expired",
+      "late",
+      "failed-save",
+      "automatic",
+      "safe-policy",
+      "raw-error",
+    ].map((id) => ({
       id,
       label: id,
     })),
@@ -30,6 +40,8 @@ export function registerSource(server: PluginServerContext) {
       return { status: "sign_in_required", reason: "missing" };
     },
     async authenticate(method, flow) {
+      if (method === "safe-policy") throw new AuthenticationError("Team policy forbids API keys.");
+      if (method === "raw-error") throw new Error("SECRET_RAW_AUTHENTICATION_ERROR");
       const first = {
         message: "Test browser and code",
         actions: [

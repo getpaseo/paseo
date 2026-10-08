@@ -49,3 +49,11 @@ export interface PluginAuthentication {
   }): Promise<CredentialResult<T>>;
   onChanged(sourceId: string, listener: () => void): PluginCleanup;
 }
+
+/** Deliberate, credential-free guidance displayed only on the initiating sign-in attempt. */
+export class AuthenticationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AuthenticationError";
+  }
+}

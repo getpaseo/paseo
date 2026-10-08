@@ -1125,7 +1125,18 @@ interface AuthenticationSource<T extends JsonValue> {
 least one entry. `icon`, when supplied, is a plugin-relative SVG path with the provider icon
 restrictions above. Metadata, status, and problem messages are public display data. Use safe
 messages, never a raw vendor response, token, login URL, or verification code in those fields.
-Thrown source errors produce host-owned failure messages.
+For deliberate sign-in guidance, throw `AuthenticationError` from
+`@getpaseo/plugin/server/authentication` (also exported by `/server`):
+
+```ts
+import { AuthenticationError } from "@getpaseo/plugin/server/authentication";
+// Inside authenticate(), after checking a vendor response:
+throw new AuthenticationError("Team policy forbids API keys. Contact your administrator.");
+```
+
+Its nonempty message (at most 1024 characters) becomes the initiating attempt's `error`, even when
+an older login stays connected. Write credential-free display text; never wrap a raw vendor
+exception in this type. Unclassified thrown errors produce host-owned failure messages.
 
 ### Credential formats and acquisition
 
@@ -1197,6 +1208,14 @@ inside your source worker after host admission. Cancellation before admission re
 without invoking the callback. During finalization, cancellation returns `too_late`; finish the
 atomic save. A failed save produces a failed attempt, and the host rechecks source status.
 
+A public finalization timeout does not establish that a save stopped. While the source call remains
+in flight, new sign-in, disconnect, and revoke stay blocked, and cancel returns `too_late`. The
+attempt remains failed after a late completion; source status reports the actual stored login.
+Wait for the operation to settle or reload the source plugin to retire its worker before retrying.
+Source IDs cannot be re-registered while a retiring worker has an outstanding mutation. Forked
+workers use the normal shutdown/termination path; in-process built-in workers must settle their
+callbacks before shutdown completes. An abort signal never establishes that a write stopped.
+
 A process crash during save has an interrupted/unknown result until status is read again. There
 is no exactly-once guarantee across crashes. Cancellation during a vendor mint can still leave an
 unused remote credential; local cancellation does not promise remote revocation. Respect the
@@ -1235,7 +1254,8 @@ access. Reconnecting with that identity preserves the attempt; releasing a view 
 Attempts last at most ten minutes before finalization; admitted saves get a thirty-second
 finalization window. An unresponsive save becomes failed with an instruction to check status,
 because the host cannot establish whether storage committed. Terminal results remain for five
-minutes. The host retains at most 100 attempts. Worker unload interrupts pending attempts; daemon
+minutes; timed-out admitted writes retain their attempt until settlement, then for five minutes.
+The host retains at most 100 attempts. Worker unload interrupts pending attempts; daemon
 restart discards them and the source rediscovers saved login through status.
 
 Cancel outcomes are `cancelled`, `too_late`, and `terminal`. Repeated cancel of a terminal attempt

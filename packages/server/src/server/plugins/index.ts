@@ -89,6 +89,9 @@ interface PluginRuntimePort {
 }
 
 interface PluginServiceDependencies {
+  authenticationOptions?: ConstructorParameters<
+    typeof import("../authentication/index.js").AuthenticationService
+  >[0];
   usageAgents?: AgentUsageLookup;
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
@@ -163,6 +166,7 @@ export class PluginService {
     this.runtime =
       dependencies.runtime ??
       new PluginRuntime(logger, daemonVersion, {
+        authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();

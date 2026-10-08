@@ -673,8 +673,12 @@ export function createPluginWorker(options: {
     readySent = true;
   }
 
-  async function shutdown(): Promise<void> {
-    if (stopping) return;
+  let shutdownPromise: Promise<void> | null = null;
+  function shutdown(): Promise<void> {
+    shutdownPromise ??= stop();
+    return shutdownPromise;
+  }
+  async function stop(): Promise<void> {
     stopping = true;
     const releaseApi = paseo
       ?.dispose()
@@ -682,7 +686,7 @@ export function createPluginWorker(options: {
     hooks.close();
     agentTools.close();
     const releaseSubscriptions = subscriptions.releaseAll();
-    auth.close();
+    const authenticationClosed = auth.close();
     for (const pending of pendingProviderConnections.values()) pending.tombstoned = true;
     for (const request of installationRequests.values())
       request.abort(new Error("Plugin is stopping"));
@@ -709,6 +713,7 @@ export function createPluginWorker(options: {
       console.error("Plugin cleanup failed", error);
     }
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
+    await authenticationClosed;
     await releaseSubscriptions;
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);

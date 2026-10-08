@@ -1,3 +1,4 @@
+import { AuthenticationError } from "@getpaseo/plugin/server/authentication";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AuthSourceSchema, AuthStatusSchema, AuthProblemSchema } from "@getpaseo/protocol/messages";
@@ -9,6 +10,7 @@ import type {
 } from "../../plugins/plugin-process-protocol.js";
 
 export function createAuthenticationWorker(channel: { send(message: PluginProcessMessage): void }) {
+  const mutations = new Set<Promise<unknown>>();
   const sources = new Map<string, AuthenticationSource<JsonValue>>();
   const pending = new Map<string, { resolve(output: unknown): void; reject(error: Error): void }>();
   const controllers = new Map<string, AbortController>();
@@ -151,6 +153,10 @@ export function createAuthenticationWorker(channel: { send(message: PluginProces
         });
         if (!committed) throw new Error("Authentication did not save");
         return null;
+      } catch (error) {
+        if (error instanceof AuthenticationError)
+          return { failure: z.string().min(1).max(1024).parse(error.message) };
+        throw error;
       } finally {
         attempts.delete(attemptId);
       }
@@ -204,24 +210,30 @@ export function createAuthenticationWorker(channel: { send(message: PluginProces
         });
         return true;
       }
-      void call(message).then(
-        (output) => channel.send({ type: "result", requestId: message.requestId, output }),
-        () =>
-          channel.send({
-            type: "error",
-            requestId: message.requestId,
-            error: "Authentication source operation failed",
-          }),
-      );
+      const operation = call(message);
+      if (["authenticate", "disconnect", "revoke"].includes(message.operation))
+        mutations.add(operation);
+      void operation
+        .then(
+          (output) => channel.send({ type: "result", requestId: message.requestId, output }),
+          () =>
+            channel.send({
+              type: "error",
+              requestId: message.requestId,
+              error: "Authentication source operation failed",
+            }),
+        )
+        .finally(() => mutations.delete(operation));
       return true;
     },
-    close() {
+    async close() {
       closed = true;
       for (const controller of controllers.values()) controller.abort();
       for (const waiter of pending.values())
         waiter.reject(new Error("Authentication worker stopped"));
       pending.clear();
       listeners.clear();
+      await Promise.allSettled(mutations);
     },
   };
 }
