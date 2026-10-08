@@ -26,10 +26,16 @@ import {
   ProviderLaunchSchema,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+import {
+  AuthSourceSchema,
+  AuthenticationLinkSchema,
+  type AuthSource,
+} from "@getpaseo/protocol/messages";
 
 export interface PluginProviderMetadata {
   requiresConfiguration?: boolean;
   catalogRefresh?: ProviderCatalogRefreshMode;
+  authentication?: { sourceId: string; credentialType: string };
   hasCatalogCacheKey?: boolean;
   hasStatus?: boolean;
   installation?: PluginProviderInstallationMetadata;
@@ -144,6 +150,16 @@ export type PluginProcessRequest =
   | { type: "tool.cancel"; requestId: string }
   | { type: "tools.detach"; agentId: string }
   | {
+      type: "auth.call";
+      requestId: string;
+      sourceId: string;
+      operation: "status" | "authenticate" | "acquire" | "disconnect" | "revoke";
+      input: unknown;
+    }
+  | { type: "auth.cancel"; requestId: string }
+  | { type: "auth.response"; requestId: string; output?: unknown; error?: string }
+  | { type: "auth.changed"; sourceId: string }
+  | {
       type: "provider.status";
       requestId: string;
       providerId: string;
@@ -217,6 +233,13 @@ export type PluginProcessRequest =
   | { type: "paseo_close" };
 
 export type PluginProcessMessage =
+  | {
+      type: "auth.request";
+      requestId: string;
+      operation: "acquire" | "publish" | "input" | "commit" | "saved" | "changed";
+      input: unknown;
+    }
+  | { type: "auth.abort"; requestId: string }
   | { type: "settings.changed"; settingsId: string }
   | { type: "hooks.changed"; hooks: string[] }
   | {
@@ -233,6 +256,7 @@ export type PluginProcessMessage =
       subscriptions?: string[];
       providers: PluginProviderMetadata[];
       usageSources?: PluginUsageSourceMetadata[];
+      authenticationSources?: Omit<AuthSource, "status">[];
       hooks?: string[];
       worktreeManager?: PluginWorktreeManagerCapabilities | null;
       tunnelProviders?: PluginTunnelProviderMetadata[];
@@ -291,6 +315,7 @@ const providerMetadataSchema = z
     docsUrl: z.string().optional(),
     requiresConfiguration: z.boolean().optional(),
     catalogRefresh: ProviderCatalogRefreshModeSchema.optional(),
+    authentication: AuthenticationLinkSchema.optional(),
     hasCatalogCacheKey: z.boolean().optional(),
     hasStatus: z.boolean().optional(),
     installation: z
@@ -361,6 +386,25 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
       .strict(),
     z.object({ type: z.literal("tool.cancel"), requestId: z.string() }).strict(),
     z.object({ type: z.literal("tools.detach"), agentId: z.string() }).strict(),
+    z
+      .object({
+        type: z.literal("auth.call"),
+        requestId: z.string(),
+        sourceId: z.string(),
+        operation: z.enum(["status", "authenticate", "acquire", "disconnect", "revoke"]),
+        input: z.unknown(),
+      })
+      .strict(),
+    z.object({ type: z.literal("auth.cancel"), requestId: z.string() }).strict(),
+    z
+      .object({
+        type: z.literal("auth.response"),
+        requestId: z.string(),
+        output: z.unknown().optional(),
+        error: z.string().optional(),
+      })
+      .strict(),
+    z.object({ type: z.literal("auth.changed"), sourceId: z.string() }).strict(),
     z
       .object({
         type: z.literal("provider.status"),
@@ -543,6 +587,15 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
 export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.discriminatedUnion(
   "type",
   [
+    z
+      .object({
+        type: z.literal("auth.request"),
+        requestId: z.string(),
+        operation: z.enum(["acquire", "publish", "input", "commit", "saved", "changed"]),
+        input: z.unknown(),
+      })
+      .strict(),
+    z.object({ type: z.literal("auth.abort"), requestId: z.string() }).strict(),
     z.object({ type: z.literal("settings.changed"), settingsId: z.string() }).strict(),
     z.object({ type: z.literal("hooks.changed"), hooks: hooksSchema }).strict(),
     z
@@ -564,6 +617,7 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         subscriptions: z.array(z.string()).optional(),
         providers: z.array(providerMetadataSchema),
         usageSources: z.array(usageSourceMetadataSchema).optional(),
+        authenticationSources: z.array(AuthSourceSchema.omit({ status: true })).optional(),
         hooks: hooksSchema.optional(),
         worktreeManager: worktreeManagerCapabilitiesSchema.nullable().optional(),
         tunnelProviders: z.array(tunnelProviderMetadataSchema).optional(),

@@ -1,0 +1,129 @@
+import { z } from "zod";
+import type { PluginServerContext, AuthenticationSource } from "@getpaseo/plugin/server";
+import { control } from "../shared/control.js";
+export function registerSource(server: PluginServerContext) {
+  let login: { key: string; displayName: string } | undefined;
+  let expiresAt: string | undefined;
+  let rejected = false;
+  let saved = 0,
+    renewals = 0;
+  let network = false,
+    revokeFail = false,
+    renewable = false;
+  let release: (() => void) | undefined;
+  let renewing: Promise<void> | undefined;
+  const source: AuthenticationSource<{ key: string; displayName: string }> = {
+    id: "synthetic-auth",
+    label: "Test synthetic source",
+    credential: {
+      id: "synthetic.example-key.v1",
+      schema: z.object({ key: z.string(), displayName: z.string() }),
+    },
+    methods: ["sequential", "staged", "expired", "late", "failed-save", "automatic"].map((id) => ({
+      id,
+      label: id,
+    })),
+    async status() {
+      if (network) throw new Error("SECRET_NETWORK_ERROR");
+      if (rejected) return { status: "sign_in_required", reason: "rejected" };
+      if (login) return { status: "connected", accountLabel: login.displayName, expiresAt };
+      return { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(method, flow) {
+      const first = {
+        message: "Test browser and code",
+        actions: [
+          {
+            type: "open_url" as const,
+            url: "https://example.com/SECRET_CHALLENGE",
+            label: "Browser",
+          },
+          { type: "show_code" as const, code: "SECRET_CODE", instruction: "Compare code" },
+        ],
+        input: { label: "Name", secret: false },
+      };
+      if (method === "expired")
+        await flow.requestInput({ ...first, expiresAt: new Date(Date.now() - 1).toISOString() });
+      let displayName: string;
+      if (method === "automatic") {
+        const fallback = flow.requestInput(first);
+        void fallback.catch(() => {});
+        displayName = "Automatic";
+        flow.publish({ message: "Automatically verified", actions: [] });
+      } else displayName = await flow.requestInput(first);
+      const key = await flow.requestInput({
+        message: "Key",
+        actions: [],
+        input: { label: "Key", secret: true },
+      });
+      if (method === "staged") {
+        flow.publish({ message: "Staged", actions: [] });
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      await flow.commit(async () => {
+        if (method === "late")
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        if (method === "failed-save") throw new Error("SECRET_SAVE_ERROR");
+        login = { key, displayName };
+        rejected = false;
+        saved++;
+        expiresAt = undefined;
+      });
+    },
+    async acquire({ forceRefresh }) {
+      if (network) return { status: "error", message: "Network unavailable" };
+      if (!login) return { status: "sign_in_required", reason: "missing" };
+      const expired = expiresAt && Date.parse(expiresAt) <= Date.now();
+      if (forceRefresh || expired || rejected) {
+        if (!renewable) {
+          rejected ||= forceRefresh;
+          return {
+            status: "sign_in_required",
+            reason: forceRefresh || rejected ? "rejected" : "expired",
+          };
+        }
+        renewing ??= new Promise<void>((resolve) => setTimeout(resolve, 30))
+          .then(() => {
+            renewals++;
+            rejected = false;
+            login = { ...login!, key: `renewed-${renewals}` };
+            expiresAt = new Date(Date.now() + 60_000).toISOString();
+            return undefined;
+          })
+          .finally(() => {
+            renewing = undefined;
+          });
+        await renewing;
+      }
+      return { status: "available", value: { ...login }, expiresAt };
+    },
+    async disconnect() {
+      login = undefined;
+      rejected = false;
+      expiresAt = undefined;
+    },
+    async revoke() {
+      if (revokeFail) throw new Error("SECRET_REVOKE_ERROR");
+    },
+  };
+  const registration = server.registerAuthenticationSource(source);
+  server.handle(control, async ({ operation }) => {
+    if (operation === "change" && login) login = { ...login, displayName: "Changed" };
+    if (operation === "expire") {
+      rejected = false;
+      expiresAt = new Date(Date.now() - 1000).toISOString();
+    }
+    if (operation === "network") network = true;
+    if (operation === "normal") network = false;
+    if (operation === "revoke-fail") revokeFail = true;
+    if (operation === "revoke-ok") revokeFail = false;
+    if (operation === "renewable") renewable = true;
+    if (operation === "release") release?.();
+    if (operation !== "inspect") registration.changed();
+    return { saved, renewals };
+  });
+}

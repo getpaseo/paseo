@@ -49,6 +49,7 @@ interface PluginRuntimePort {
   sessionAttachments?: PluginRuntime["sessionAttachments"];
   isToolPluginAvailable?: PluginRuntime["isToolPluginAvailable"];
   callTool?: PluginRuntime["callTool"];
+  authentication?: PluginRuntime["authentication"];
   emit?: PluginLifecycle["emit"];
   hasHook?(name: Parameters<PluginLifecycle["emit"]>[0]): boolean;
   drainEvents?: PluginRuntime["drainEvents"];
@@ -129,6 +130,7 @@ export class PluginService {
   private readonly tunnelManager: TunnelManager | null;
   private readonly tunnelProviderIdsByPlugin = new Map<string, string[]>();
   private readonly providerIdsByPlugin = new Map<string, readonly string[]>();
+  private readonly authenticationProviderListeners = new Set<(providers: string[]) => void>();
   private readonly providerListeners = new Set<() => void>();
   private lifecycle = Promise.resolve();
   private globalStartsBlocked = true;
@@ -175,6 +177,13 @@ export class PluginService {
           });
         },
       });
+    this.runtime.authentication?.subscribe((sourceId) => {
+      const providers = [...this.providers.values()]
+        .filter((provider) => provider.authentication?.sourceId === sourceId)
+        .map((provider) => provider.id);
+      if (providers.length)
+        for (const listener of this.authenticationProviderListeners) listener(providers);
+    });
     this.managedSources = dependencies.managedSources ?? null;
     this.builtinPlugins = dependencies.builtinPlugins ?? new BuiltinPluginLoader(undefined, []);
     this.builtinPluginIds = this.builtinPlugins.ids;
@@ -289,6 +298,15 @@ export class PluginService {
   ) => {
     return (await this.runtime.restoreWorktree?.(request, options)) ?? null;
   };
+
+  subscribeAuthenticationProviders(listener: (providers: string[]) => void): () => void {
+    this.authenticationProviderListeners.add(listener);
+    return () => this.authenticationProviderListeners.delete(listener);
+  }
+
+  get authentication(): PluginRuntime["authentication"] | undefined {
+    return this.runtime.authentication;
+  }
 
   subscribeSettings(listener: (pluginId: string, settingsId: string) => void): () => void {
     this.settingsListeners.add(listener);
@@ -1098,6 +1116,7 @@ export class PluginService {
           launchWrap: provider.launchWrap,
           requiresConfiguration: provider.requiresConfiguration,
           catalogRefresh: provider.catalogRefresh,
+          authentication: provider.authentication,
           status: provider.hasStatus
             ? (request) => {
                 if (!this.runtime.getProviderStatus)

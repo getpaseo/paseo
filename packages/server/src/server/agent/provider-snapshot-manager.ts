@@ -406,6 +406,18 @@ export class ProviderSnapshotManager {
     await this.refreshProviders(target, providersToRefresh, "manual");
   }
 
+  /** Invalidate credential-dependent discovery without renewing idle logins or replacing sessions. */
+  invalidateProviders(providers: readonly AgentProvider[]): void {
+    for (const [key, catalogs] of this.catalogs) {
+      for (const provider of providers) catalogs.delete(provider);
+      if (catalogs.size === 0) this.catalogs.delete(key);
+    }
+    for (const target of this.targets.values()) {
+      for (const provider of providers) target.bindings.delete(provider);
+    }
+    this.publishTargets(this.targets.keys());
+  }
+
   async refreshSettingsSnapshot(
     options: Omit<ProviderSnapshotRefreshOptions, "cwd"> = {},
   ): Promise<void> {
@@ -1085,14 +1097,7 @@ export class ProviderSnapshotManager {
     this.generation = generation;
     this.providerClients = clients;
     this.warnUnknownProviderOverrides();
-    for (const [key, catalogs] of this.catalogs) {
-      for (const provider of changed) catalogs.delete(provider);
-      if (catalogs.size === 0) this.catalogs.delete(key);
-    }
-    for (const target of this.targets.values()) {
-      for (const provider of changed) target.bindings.delete(provider);
-    }
-    this.publishTargets(this.targets.keys());
+    this.invalidateProviders([...changed]);
     this.refreshSchedule?.setProviders(this.getBackgroundRefreshProviderIds());
     this.refreshSchedule?.recordRefresh([...changed]);
     const providers = [...changed].filter((provider) => generation.definitions[provider]);
@@ -1327,6 +1332,7 @@ export class ProviderSnapshotManager {
           description: definition.description,
           iconSvg: definition.iconSvg,
           docsUrl: definition.docsUrl,
+          authentication: definition.authentication,
           defaultModeId: definition.defaultModeId ?? null,
           ...(definition.supportsLaunchWrap ? { launchWrap: true } : {}),
         }),

@@ -73,6 +73,10 @@ The connection has three operations:
 Keep the native SDK, process, and stream inside the connection implementation. Convert its output
 to `ProviderEvent` objects before publishing it.
 
+For shared login, register an independent [authentication source](/docs/plugins/reference#authentication-sources)
+and set the provider's optional `authentication: { sourceId, credentialType }` linkage. Acquire
+credentials in the provider backend for status, catalogs, and session creation.
+
 ## Launch the provider CLI
 
 Use `spawnProcess` and `execCommand` from `@getpaseo/plugin/server` for process transports

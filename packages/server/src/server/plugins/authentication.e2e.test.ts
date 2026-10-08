@@ -1,0 +1,350 @@
+import { expect, test } from "vitest";
+import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import pino from "pino";
+import { WebSocket } from "ws";
+import { createPaseoApi } from "@getpaseo/client";
+import type { AuthAttempt } from "@getpaseo/protocol/messages";
+import { DaemonClient } from "../test-utils/daemon-client.js";
+import {
+  DaemonClient as TransportClient,
+  type WebSocketLike,
+} from "@getpaseo/client/internal/daemon-client";
+import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+
+const sourcePath = fileURLToPath(new URL("./test-fixtures/authentication-source", import.meta.url));
+const secondPath = fileURLToPath(
+  new URL("./test-fixtures/authentication-consumer", import.meta.url),
+);
+const consumerPath = fileURLToPath(
+  new URL("../../../../../plugin-examples/authentication-consumer", import.meta.url),
+);
+const logPath = "/tmp/plugin-authentication-e2e-daemon.log";
+
+test("separate workers share credentials; remote clients own challenges and reconnect safely", async () => {
+  const destination = pino.destination({ dest: logPath, sync: true, append: false });
+  const daemon = await createTestPaseoDaemon({
+    pluginsEnabled: true,
+    logger: pino({ level: "trace" }, destination),
+  });
+  const config = { url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.11.1" };
+  const sockets: WebSocket[] = [];
+  const client = new TransportClient({
+    ...config,
+    clientId: "auth-owner",
+    webSocketFactory: (url, options) => {
+      const socket = new WebSocket(url, options?.protocols, { headers: options?.headers });
+      sockets.push(socket);
+      return socket as unknown as WebSocketLike;
+    },
+  });
+  const other = new DaemonClient({ ...config, clientId: "other-owner" });
+  let resumed: DaemonClient | undefined;
+  const observations: { release(): Promise<void> }[] = [];
+  const control = (operation: string) =>
+    client.invokePluginRpc("authentication-fixture", "control", { operation });
+  const consume = (forceRefresh = false) =>
+    client.invokePluginRpc("authentication-consumer", "authentication.summary", { forceRefresh });
+  const second = (input: object = {}) =>
+    client.invokePluginRpc("second-consumer", "consume", input);
+  async function observe(current: TransportClient, id: string) {
+    const subscription = current.authentication.observeAttempt(id);
+    observations.push(subscription);
+    let snapshot: AuthAttempt = (await subscription.ready).attempt;
+    subscription.subscribe({
+      snapshot: (value) => {
+        snapshot = value.attempt;
+      },
+      update: (message) => {
+        if (message.type === "authentication.attempt.update") snapshot = message.payload.attempt;
+      },
+    });
+    return {
+      get: () => snapshot,
+      subscription,
+      wait: async (state: AuthAttempt["state"]) => {
+        await expect.poll(() => snapshot.state).toBe(state);
+        return snapshot;
+      },
+      prompt: async (label: string) => {
+        await expect.poll(() => snapshot.prompt?.label).toBe(label);
+        return snapshot.prompt!.id;
+      },
+    };
+  }
+  try {
+    await client.connect();
+    await other.connect();
+    const api = createPaseoApi(client);
+    expect("acquire" in api.authentication).toBe(false);
+    await client.installDirectoryPlugin(sourcePath);
+    await client.installDirectoryPlugin(consumerPath);
+    await client.installDirectoryPlugin(secondPath);
+    await expect
+      .poll(async () => ((await second({ initialization: true })) as { status: string }).status)
+      .toBe("sign_in_required");
+    await expect
+      .poll(async () => (await api.authentication.listSources()).sources[0]?.status.status)
+      .toBe("sign_in_required");
+    expect(await consume()).toMatchObject({ status: "sign_in_required" });
+    const sourceObservation = api.authentication.observeSources();
+    observations.push(sourceObservation);
+    const sourceSnapshot = await sourceObservation.ready;
+    expect(JSON.stringify(sourceSnapshot)).not.toContain("SECRET_CHALLENGE");
+    const { attempt } = await api.authentication.start("synthetic-auth", "sequential");
+    const flow = await observe(client, attempt.id);
+    const namePrompt = await flow.prompt("Name");
+    expect(flow.get().step?.actions).toHaveLength(2);
+    expect((await api.authentication.start("synthetic-auth", "sequential")).attempt.id).toBe(
+      attempt.id,
+    );
+    await expect(other.authentication.start("synthetic-auth", "sequential")).rejects.toThrow(
+      "busy",
+    );
+    await expect(other.authentication.observeAttempt(attempt.id).ready).rejects.toThrow(
+      "unavailable",
+    );
+    await expect(other.authentication.input(attempt.id, namePrompt, "attacker")).rejects.toThrow(
+      "unavailable",
+    );
+    await expect(other.authentication.cancel(attempt.id)).rejects.toThrow("unavailable");
+    await expect(other.authentication.disconnect("synthetic-auth")).rejects.toThrow("busy");
+    await api.authentication.input(attempt.id, namePrompt, "Ada");
+    const keyPrompt = await flow.prompt("Key");
+    await expect(api.authentication.input(attempt.id, namePrompt, "STALE_SECRET")).rejects.toThrow(
+      "stale",
+    );
+    const oldSubscriptionId = flow.subscription.subscriptionId;
+    sockets[sockets.length - 1]!.terminate();
+    await expect
+      .poll(() => flow.subscription.subscriptionId, { timeout: 10_000 })
+      .not.toBe(oldSubscriptionId);
+    await expect
+      .poll(
+        () =>
+          flow.subscription.subscriptionId !== null &&
+          flow.subscription.subscriptionId !== oldSubscriptionId,
+        { timeout: 10_000 },
+      )
+      .toBe(true);
+    expect(flow.get().prompt?.id).toBe(keyPrompt);
+    // A fresh client with the same principal/client identity also resumes the attempt.
+    resumed = new DaemonClient({ ...config, clientId: "auth-owner" });
+    await resumed.connect();
+    const resumedFlow = await observe(resumed, attempt.id);
+    expect(resumedFlow.get().prompt?.id).toBe(keyPrompt);
+    await resumed.authentication.input(attempt.id, keyPrompt, "RAW_CREDENTIAL_SECRET");
+    await resumedFlow.wait("succeeded");
+    expect(JSON.stringify(resumedFlow.get())).not.toContain("RAW_CREDENTIAL_SECRET");
+    expect(await consume()).toMatchObject({ status: "available", greeting: "Hello, Ada" });
+    expect(await second({ retain: true })).toMatchObject({ status: "available", name: "Ada" });
+    await expect(second({ mismatch: "id" })).rejects.toThrow();
+    await expect(second({ mismatch: "schema" })).rejects.toThrow("Credential schema mismatch");
+    const before = (await second()) as { changes: number };
+    await control("change");
+    await expect
+      .poll(async () => ((await second()) as { changes: number }).changes)
+      .toBeGreaterThan(before.changes);
+    expect(await consume()).toMatchObject({ greeting: "Hello, Changed" });
+    const providers = await client.getProvidersSnapshot();
+    expect(
+      providers.entries.find((entry) => entry.provider === "synthetic-auth-example")
+        ?.authentication,
+    ).toEqual({ sourceId: "synthetic-auth", credentialType: "synthetic.example-key.v1" });
+    await control("network");
+    expect(await second()).toMatchObject({ status: "error" });
+    await control("normal");
+    expect(await second()).toMatchObject({ status: "available" });
+    expect(await second({ forceRefresh: true })).toMatchObject({ status: "sign_in_required" });
+    await control("expire");
+    await expect
+      .poll(async () => (await api.authentication.listSources()).sources[0]?.status)
+      .toEqual({ status: "sign_in_required", reason: "expired" });
+    expect(await second()).toMatchObject({ status: "sign_in_required" });
+    await control("renewable");
+    const renew = await Promise.all([second(), consume()]);
+    expect(renew[0]).toMatchObject({ status: "available" });
+    expect(renew[1]).toMatchObject({ status: "available" });
+    expect(await control("normal")).toMatchObject({ renewals: 1 });
+    await control("revoke-fail");
+    await expect(api.authentication.revoke("synthetic-auth")).rejects.toThrow(
+      "local login retained",
+    );
+    expect(await second()).toMatchObject({ status: "available" });
+    await control("revoke-ok");
+    await api.authentication.revoke("synthetic-auth");
+    await api.authentication.disconnect("synthetic-auth");
+    expect(await second()).toMatchObject({ status: "sign_in_required" });
+    expect(await second({ snapshot: true })).toMatchObject({ status: "available", name: "Ada" });
+    const expired = await api.authentication.start("synthetic-auth", "expired");
+    const expiredFlow = await observe(client, expired.attempt.id);
+    await expiredFlow.wait("expired");
+    const staged = await api.authentication.start("synthetic-auth", "staged");
+    const stagedFlow = await observe(client, staged.attempt.id);
+    await api.authentication.input(staged.attempt.id, await stagedFlow.prompt("Name"), "Staged");
+    await api.authentication.input(
+      staged.attempt.id,
+      await stagedFlow.prompt("Key"),
+      "STAGED_SECRET",
+    );
+    await expect.poll(() => stagedFlow.get().step?.message).toBe("Staged");
+    expect((await api.authentication.cancel(staged.attempt.id)).outcome).toBe("cancelled");
+    await control("release");
+    expect(await control("inspect")).toMatchObject({ saved: 1 });
+    const cancelled = await api.authentication.start("synthetic-auth", "sequential");
+    const cancelFlow = await observe(client, cancelled.attempt.id);
+    await cancelFlow.prompt("Name");
+    expect((await api.authentication.cancel(cancelled.attempt.id)).outcome).toBe("cancelled");
+    await cancelFlow.wait("cancelled");
+    expect((await api.authentication.cancel(cancelled.attempt.id)).outcome).toBe("terminal");
+    expect(await control("normal")).toMatchObject({ saved: 1 });
+    const late = await api.authentication.start("synthetic-auth", "late");
+    const lateFlow = await observe(client, late.attempt.id);
+    await api.authentication.input(late.attempt.id, await lateFlow.prompt("Name"), "Late");
+    await api.authentication.input(late.attempt.id, await lateFlow.prompt("Key"), "LATE_SECRET");
+    await lateFlow.wait("finishing");
+    expect((await api.authentication.cancel(late.attempt.id)).outcome).toBe("too_late");
+    await control("release");
+    await lateFlow.wait("succeeded");
+    const failed = await api.authentication.start("synthetic-auth", "failed-save");
+    const failFlow = await observe(client, failed.attempt.id);
+    await api.authentication.input(failed.attempt.id, await failFlow.prompt("Name"), "Failed");
+    await api.authentication.input(
+      failed.attempt.id,
+      await failFlow.prompt("Key"),
+      "FAILED_SECRET",
+    );
+    await failFlow.wait("failed");
+    expect(await second()).toMatchObject({ name: "Late" });
+    const automatic = await api.authentication.start("synthetic-auth", "automatic");
+    const autoFlow = await observe(client, automatic.attempt.id);
+    await api.authentication.input(
+      automatic.attempt.id,
+      await autoFlow.prompt("Key"),
+      "AUTO_SECRET",
+    );
+    await autoFlow.wait("succeeded");
+    const unloading = await api.authentication.start("synthetic-auth", "sequential");
+    const unloadFlow = await observe(client, unloading.attempt.id);
+    await unloadFlow.prompt("Name");
+    await client.disablePlugin("authentication-fixture");
+    await unloadFlow.wait("failed");
+    expect(await second()).toMatchObject({ status: "unavailable" });
+    const socket = new WebSocket(config.url);
+    const messages: string[] = [];
+    socket.on("message", (data) => messages.push(data.toString()));
+    await new Promise<void>((resolve) => socket.once("open", resolve));
+    socket.send(
+      JSON.stringify({
+        type: "hello",
+        clientType: "browser",
+        clientId: "raw-acquire",
+        protocolVersion: 1,
+        appVersion: "0.11.1",
+        capabilities: { owned_subscriptions: true },
+      }),
+    );
+    await expect.poll(() => messages.some((message) => message.includes("server_info"))).toBe(true);
+    socket.send(
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "authentication.acquire.request",
+          requestId: "forbidden",
+          sourceId: "synthetic-auth",
+        },
+      }),
+    );
+    await expect
+      .poll(() =>
+        messages.some(
+          (message) => message.includes("unknown_schema") || message.includes("invalid_message"),
+        ),
+      )
+      .toBe(true);
+    socket.send(
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "authentication.input.request",
+          requestId: "malformed-input",
+          attemptId: attempt.id,
+          promptId: "wrong",
+          value: { secret: "SECRET_INVALID_INPUT" },
+        },
+      }),
+    );
+    await expect
+      .poll(() => messages.some((message) => message.includes("malformed-input")))
+      .toBe(true);
+    socket.close();
+    await api.dispose();
+  } finally {
+    await Promise.all(observations.map((subscription) => subscription.release()));
+    await resumed?.close();
+    await other.close();
+    await client.close();
+    await daemon.close();
+    destination.flushSync();
+    destination.end();
+  }
+  const logs = await readFile(logPath, "utf8");
+  for (const secret of [
+    "RAW_CREDENTIAL_SECRET",
+    "SECRET_CHALLENGE",
+    "SECRET_CODE",
+    "STALE_SECRET",
+    "SECRET_SAVE_ERROR",
+    "SECRET_REVOKE_ERROR",
+    "SECRET_NETWORK_ERROR",
+    "SECRET_INVALID_INPUT",
+    "STAGED_SECRET",
+  ])
+    expect(logs).not.toContain(secret);
+  expect(logs).toContain('"pluginId":"authentication-consumer","sourceId":"synthetic-auth"');
+  expect(logs).toContain('"pluginId":"second-consumer","sourceId":"synthetic-auth"');
+}, 90_000);
+
+test("checked-in synthetic source and independent consumer examples run without a vendor", async () => {
+  const daemon = await createTestPaseoDaemon({ pluginsEnabled: true });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.11.1",
+  });
+  let subscription: ReturnType<typeof client.authentication.observeAttempt> | undefined;
+  try {
+    await client.connect();
+    await client.installDirectoryPlugin(
+      fileURLToPath(
+        new URL("../../../../../plugin-examples/authentication-source", import.meta.url),
+      ),
+    );
+    await client.installDirectoryPlugin(consumerPath);
+    await expect(client.authentication.revoke("synthetic-auth")).rejects.toThrow(
+      "Revocation is unavailable",
+    );
+    const { attempt } = await client.authentication.start("synthetic-auth", "demonstrate");
+    subscription = client.authentication.observeAttempt(attempt.id);
+    let snapshot = (await subscription.ready).attempt;
+    subscription.subscribe({
+      snapshot: (value) => {
+        snapshot = value.attempt;
+      },
+      update: (message) => {
+        if (message.type === "authentication.attempt.update") snapshot = message.payload.attempt;
+      },
+    });
+    await expect.poll(() => snapshot.prompt?.label).toBe("Display name");
+    await client.authentication.input(attempt.id, snapshot.prompt!.id, "Demo");
+    await expect.poll(() => snapshot.prompt?.label).toBe("Synthetic secret");
+    await client.authentication.input(attempt.id, snapshot.prompt!.id, "synthetic-only");
+    await expect.poll(() => snapshot.state).toBe("succeeded");
+    expect(
+      await client.invokePluginRpc("authentication-consumer", "authentication.summary", {}),
+    ).toMatchObject({ status: "available", greeting: "Hello, Demo" });
+  } finally {
+    await subscription?.release();
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);

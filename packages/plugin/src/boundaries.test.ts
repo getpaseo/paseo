@@ -12,6 +12,7 @@ const entries = {
   "./server": "server",
   "./server/provider": "server",
   "./server/usage": "server",
+  "./server/authentication": "server",
   "./server/acp": "server",
   "./internal/lifecycle": "server",
   "./internal/process-backend": "server",

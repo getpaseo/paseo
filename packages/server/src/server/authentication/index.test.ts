@@ -1,0 +1,251 @@
+import { expect, test } from "vitest";
+import { AuthenticationService } from "./index.js";
+
+test("a cancelled attempt never admits credential storage", async () => {
+  const host = new AuthenticationService();
+  let saved = false;
+  let commit!: () => Promise<void>;
+  host.register(
+    {
+      id: "synthetic",
+      label: "Synthetic",
+      credentialType: "synthetic.v1",
+      methods: [{ id: "key", label: "Key" }],
+      supportsRevoke: false,
+    },
+    {
+      call: async (operation, input) => {
+        if (operation === "status") return { status: "sign_in_required", reason: "missing" };
+        if (operation === "authenticate") {
+          const { attemptId } = input as { attemptId: string };
+          commit = async () => {
+            host.admitCommit("source-plugin", attemptId);
+            saved = true;
+          };
+          await new Promise(() => {});
+        }
+      },
+      cancel: () => {},
+    },
+    "source-plugin",
+  );
+  const attempt = host.start("owner", "synthetic", "key");
+  await Promise.resolve();
+  expect(host.cancel("owner", attempt.id).outcome).toBe("cancelled");
+  await expect(commit()).rejects.toThrow("Attempt is not active");
+  expect(saved).toBe(false);
+  host.close();
+});
+
+test("unloading a source during acquisition returns unavailable", async () => {
+  const host = new AuthenticationService();
+  host.register(
+    metadata,
+    {
+      call: async (operation, _input, signal) =>
+        operation === "status"
+          ? missing
+          : new Promise((_resolve, reject) => {
+              signal.addEventListener("abort", () => reject(new Error("Worker stopped")), {
+                once: true,
+              });
+            }),
+      cancel() {},
+    },
+    "plugin",
+  );
+  const result = host.acquire(
+    "consumer",
+    { sourceId: metadata.id, credentialType: metadata.credentialType, forceRefresh: false },
+    new AbortController().signal,
+  );
+  host.unregisterPlugin("plugin");
+  await expect(result).resolves.toEqual({
+    status: "unavailable",
+    message: "Authentication source is unavailable",
+  });
+  host.close();
+});
+const metadata = {
+  id: "fixture",
+  label: "Fixture",
+  credentialType: "fixture.v1",
+  methods: [{ id: "key", label: "Key" }],
+  supportsRevoke: true,
+};
+const missing = { status: "sign_in_required", reason: "missing" };
+
+test("only the current prompt accepts input, and replacement rejects the previous waiter", async () => {
+  const host = new AuthenticationService();
+  host.register(
+    metadata,
+    {
+      call: async (operation) => (operation === "status" ? missing : new Promise(() => {})),
+      cancel() {},
+    },
+    "plugin",
+  );
+  const attempt = host.start("principal-a/client", "fixture", "key");
+  const first = host.requestInput("plugin", attempt.id, {
+    message: "First",
+    actions: [],
+    input: { label: "First", secret: false },
+  });
+  const firstResult = expect(first).rejects.toThrow("prompt ended");
+  const firstId = host.get("principal-a/client", attempt.id).prompt!.id;
+  const second = host.requestInput("plugin", attempt.id, {
+    message: "Second",
+    actions: [],
+    input: { label: "Second", secret: true },
+  });
+  await firstResult;
+  const secondId = host.get("principal-a/client", attempt.id).prompt!.id;
+  expect(() => host.input("principal-a/client", attempt.id, firstId, "stale")).toThrow("stale");
+  expect(() => host.input("principal-b/client", attempt.id, secondId, "other principal")).toThrow(
+    "unavailable",
+  );
+  host.input("principal-a/client", attempt.id, secondId, "secret");
+  expect(() => host.input("principal-a/client", attempt.id, secondId, "duplicate")).toThrow(
+    "stale",
+  );
+  await expect(second).resolves.toBe("secret");
+  expect(JSON.stringify(host.get("principal-a/client", attempt.id))).not.toContain("secret");
+  host.close();
+});
+
+test("expired attempt rejects late input even before its scheduled timer runs", async () => {
+  let now = Date.parse("2026-10-08T00:00:00Z");
+  const host = new AuthenticationService({ now: () => now });
+  host.register(
+    metadata,
+    {
+      call: async (operation) => (operation === "status" ? missing : new Promise(() => {})),
+      cancel() {},
+    },
+    "plugin",
+  );
+  const attempt = host.start("owner", "fixture", "key");
+  const waiting = host.requestInput("plugin", attempt.id, {
+    message: "Input",
+    actions: [],
+    input: { label: "Input", secret: false },
+  });
+  const ended = expect(waiting).rejects.toThrow("prompt ended");
+  const promptId = host.get("owner", attempt.id).prompt!.id;
+  now += 600_001;
+  expect(() => host.input("owner", attempt.id, promptId, "late")).toThrow("stale");
+  await ended;
+  expect(host.get("owner", attempt.id).state).toBe("expired");
+  host.close();
+});
+
+test("finalization is irrevocable; safe failure replaces raw source exceptions", async () => {
+  const host = new AuthenticationService();
+  let rejectFlow!: (error: Error) => void;
+  host.register(
+    metadata,
+    {
+      call: async (operation) =>
+        operation === "status"
+          ? missing
+          : new Promise((_resolve, reject) => {
+              rejectFlow = reject;
+            }),
+      cancel() {},
+    },
+    "plugin",
+  );
+  const attempt = host.start("owner", "fixture", "key");
+  host.admitCommit("plugin", attempt.id);
+  expect(host.cancel("owner", attempt.id).outcome).toBe("too_late");
+  await expect(host.disconnect("other", "fixture", false)).rejects.toThrow("busy");
+  await expect(host.disconnect("owner", "fixture", false)).rejects.toThrow("finishing");
+  expect(() => host.admitCommit("plugin", attempt.id)).toThrow("not active");
+  rejectFlow(new Error("RAW_VENDOR_SECRET"));
+  await expect.poll(() => host.get("owner", attempt.id).state).toBe("failed");
+  expect(host.get("owner", attempt.id).error).toBe(
+    "Authentication failed; check source status and retry",
+  );
+  host.close();
+});
+
+test("metadata excludes challenges; source formats are checked and duplicate IDs rejected", async () => {
+  const host = new AuthenticationService();
+  const port = { call: async () => missing, cancel() {} };
+  host.register(metadata, port, "plugin");
+  expect(() => host.register(metadata, port, "other-plugin")).toThrow("Duplicate");
+  expect(() => host.start("owner", "fixture", "unknown")).toThrow("Unknown");
+  const attempt = host.start("owner", "fixture", "key");
+  // Do not let this fake source finish while testing the current challenge.
+  const step = {
+    message: "Login",
+    actions: [{ type: "show_code", code: "CHALLENGE_SECRET", instruction: "Compare" }],
+  };
+  host.publish("plugin", attempt.id, step);
+  expect(JSON.stringify(host.list())).not.toContain("CHALLENGE_SECRET");
+  expect(() => host.publish("other-plugin", attempt.id, step)).toThrow("not active");
+  expect(() =>
+    host.publish("plugin", attempt.id, {
+      message: "Dangerous",
+      actions: [{ type: "open_url", url: "file:///etc/passwd", label: "File" }],
+    }),
+  ).toThrow();
+  await expect(
+    host.acquire(
+      "consumer",
+      { sourceId: "fixture", credentialType: "wrong", forceRefresh: false },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("mismatch");
+  host.close();
+});
+
+test("published expiry clears connected status without idle acquisition", async () => {
+  const host = new AuthenticationService();
+  let acquisitions = 0;
+  const expiresAt = new Date(Date.now() + 100).toISOString();
+  host.register(
+    metadata,
+    {
+      call: async (operation) => {
+        if (operation === "acquire") acquisitions++;
+        return { status: "connected", expiresAt };
+      },
+      cancel() {},
+    },
+    "plugin",
+  );
+  await Promise.resolve();
+  expect(host.list()[0]?.status).toEqual({ status: "connected", expiresAt });
+  await expect
+    .poll(() => host.list()[0]?.status)
+    .toEqual({ status: "sign_in_required", reason: "expired" });
+  expect(acquisitions).toBe(0);
+  host.close();
+});
+
+test("a change arriving as a status check settles is rechecked", async () => {
+  const host = new AuthenticationService();
+  let label = "First";
+  let scheduled = false;
+  host.subscribe(() => {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      label = "Second";
+      host.changed("fixture");
+    });
+  });
+  host.register(
+    metadata,
+    { call: async () => ({ status: "connected", accountLabel: label }), cancel() {} },
+    "plugin",
+  );
+  try {
+    await expect
+      .poll(() => host.list()[0]?.status)
+      .toEqual({ status: "connected", accountLabel: "Second" });
+  } finally {
+    host.close();
+  }
+});

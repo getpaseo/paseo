@@ -1,0 +1,109 @@
+import type { AuthenticationService } from "../index.js";
+import type { SessionDelivery } from "../../session/owned-subscriptions/index.js";
+import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+
+type Request = Extract<SessionInboundMessage, { type: `authentication.${string}.request` }>;
+export function isAuthenticationRequest(message: SessionInboundMessage): message is Request {
+  return message.type.startsWith("authentication.");
+}
+export class AuthenticationSession {
+  constructor(
+    private readonly service: AuthenticationService | undefined,
+    private readonly owner: string,
+    private readonly delivery: SessionDelivery,
+    private readonly emit: (message: SessionOutboundMessage) => void,
+  ) {}
+  async handle(message: Request): Promise<void> {
+    const host = this.service;
+    if (!host) throw new Error("Authentication unavailable");
+    const requestId = message.requestId;
+    switch (message.type) {
+      case "authentication.list_sources.request": {
+        let subscriptionId: string | undefined;
+        if (message.subscribe) {
+          let unsubscribe = () => {};
+          const subscription = this.delivery.begin("authentication.sources", undefined, () =>
+            unsubscribe(),
+          );
+          subscriptionId = subscription.id;
+          unsubscribe = host.subscribe(() =>
+            subscription.emit({
+              type: "authentication.sources.update",
+              payload: { subscriptionId: subscription.id, sources: host.list() },
+            }),
+          );
+        }
+        this.emit({
+          type: "authentication.list_sources.response",
+          payload: { requestId, sources: host.list(), subscriptionId },
+        });
+        return;
+      }
+      case "authentication.start.request":
+        this.emit({
+          type: "authentication.start.response",
+          payload: {
+            requestId,
+            attempt: host.start(this.owner, message.sourceId, message.methodId),
+          },
+        });
+        return;
+      case "authentication.observe_attempt.request": {
+        const attempt = host.get(this.owner, message.attemptId);
+        let unsubscribe = () => {};
+        const subscription = this.delivery.begin("authentication.attempt", undefined, () =>
+          unsubscribe(),
+        );
+        unsubscribe = host.observe(this.owner, message.attemptId, (next) =>
+          subscription.emit({
+            type: "authentication.attempt.update",
+            payload: { subscriptionId: subscription.id, attempt: next },
+          }),
+        );
+        this.emit({
+          type: "authentication.observe_attempt.response",
+          payload: { requestId, subscriptionId: subscription.id, attempt },
+        });
+        return;
+      }
+      case "authentication.input.request":
+        this.emit({
+          type: "authentication.input.response",
+          payload: {
+            requestId,
+            attempt: host.input(this.owner, message.attemptId, message.promptId, message.value),
+          },
+        });
+        return;
+      case "authentication.cancel.request":
+        this.emit({
+          type: "authentication.cancel.response",
+          payload: { requestId, ...host.cancel(this.owner, message.attemptId) },
+        });
+        return;
+      case "authentication.disconnect.request":
+        await host.disconnect(this.owner, message.sourceId, false);
+        this.emit({ type: "authentication.disconnect.response", payload: { requestId } });
+        return;
+      case "authentication.revoke.request":
+        await host.disconnect(this.owner, message.sourceId, true);
+        this.emit({ type: "authentication.revoke.response", payload: { requestId } });
+        return;
+    }
+  }
+}
+
+export function createAuthenticationSession(options: {
+  runtime?: { authentication?: AuthenticationService };
+  principalId?: string;
+  clientId: string;
+  delivery: SessionDelivery;
+  emit(message: SessionOutboundMessage): void;
+}): AuthenticationSession {
+  return new AuthenticationSession(
+    options.runtime?.authentication,
+    JSON.stringify([options.principalId ?? "owner", options.clientId]),
+    options.delivery,
+    options.emit,
+  );
+}

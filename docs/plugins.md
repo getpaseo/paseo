@@ -289,6 +289,15 @@ A plugin reads and arranges panes and tabs through `PluginWorkspaceLayout`. Its 
 `packages/app/src/plugins/workspace-layout/`, is a facade over the layout store and `workspace-tabs`,
 so add behavior to those owners and keep layout mechanics out of the SDK types.
 
+### Authentication sources
+
+The [public authentication contract](../public-docs/plugins/reference.md#authentication-sources)
+owns source registration, general server consumption, lifecycle observation, and source/consumer
+examples. The daemon module is `server/authentication/`; its nested worker boundary keeps
+source schemas and save callbacks inside plugin processes. Public sessions use owned subscriptions;
+credential acquisition uses private worker IPC with host-assigned plugin identity. Provider linkage
+invalidates cached status/catalog through the snapshot manager without replacing provider sessions.
+
 ### SDK import boundaries
 
 Classify every SDK export before adding it. All client entry points and implementations live under
@@ -296,14 +305,14 @@ Classify every SDK export before adding it. All client entry points and implemen
 Zod schemas, and functions that run in both runtimes. A type-only import is still an architectural
 dependency; shared types must not refer to React components, hooks, Node APIs, or server contexts.
 
-| Entry                                             | Owns                                                                       | May depend on          |
-| ------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------- |
-| `@getpaseo/plugin`                                | Shared data, schemas, RPC/settings definitions, runtime-neutral helpers    | Shared code only       |
-| `@getpaseo/plugin/server`                         | Server contexts, lifecycle contracts, and CLI process launch               | Shared and server code |
-| `@getpaseo/plugin/server/provider`, `/server/acp` | Server provider contracts and adapters                                     | Shared and server code |
-| `@getpaseo/plugin/client`                         | Client contribution contexts, hooks, navigation, and UI contribution types | Shared and client code |
-| `@getpaseo/plugin/client/ui`                      | Host-provided UI components                                                | Shared and client code |
-| `@getpaseo/plugin/client/host`                    | App-owned rendering integration; not a plugin-author entry                 | Shared and client code |
+| Entry                                                                       | Owns                                                                       | May depend on          |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------- |
+| `@getpaseo/plugin`                                                          | Shared data, schemas, RPC/settings definitions, runtime-neutral helpers    | Shared code only       |
+| `@getpaseo/plugin/server`                                                   | Server contexts, lifecycle contracts, and CLI process launch               | Shared and server code |
+| `@getpaseo/plugin/server/provider`, `/server/acp`, `/server/authentication` | Server provider and authentication contracts and adapters                  | Shared and server code |
+| `@getpaseo/plugin/client`                                                   | Client contribution contexts, hooks, navigation, and UI contribution types | Shared and client code |
+| `@getpaseo/plugin/client/ui`                                                | Host-provided UI components                                                | Shared and client code |
+| `@getpaseo/plugin/client/host`                                              | App-owned rendering integration; not a plugin-author entry                 | Shared and client code |
 
 Server code imports shared helpers from the root and server capabilities from `/server`. Client
 code imports shared helpers from the root and client capabilities from `/client`. Neither runtime
