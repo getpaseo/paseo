@@ -22,6 +22,7 @@ export function registerSource(server: PluginServerContext) {
     },
     methods: [
       "sequential",
+      "browser",
       "staged",
       "expired",
       "late",
@@ -42,6 +43,30 @@ export function registerSource(server: PluginServerContext) {
     async authenticate(method, flow) {
       if (method === "safe-policy") throw new AuthenticationError("Team policy forbids API keys.");
       if (method === "raw-error") throw new Error("SECRET_RAW_AUTHENTICATION_ERROR");
+      if (method === "browser") {
+        flow.publish({
+          message: "Approve browser sign-in",
+          actions: [
+            { type: "open_url", url: "https://example.com/SECRET_CHALLENGE", label: "Browser" },
+            { type: "show_code", code: "SECRET_CODE", instruction: "Compare code" },
+          ],
+        });
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            flow.signal.removeEventListener("abort", finish);
+            resolve();
+          };
+          release = finish;
+          flow.signal.addEventListener("abort", finish, { once: true });
+          if (flow.signal.aborted) finish();
+        });
+        if (flow.signal.aborted) return;
+        await flow.commit(async () => {
+          login = { key: "BROWSER_STORED_SECRET", displayName: "Browser account" };
+          saved++;
+        });
+        return;
+      }
       const first = {
         message: "Test browser and code",
         actions: [

@@ -36,13 +36,16 @@ const sourceSchema: OutputSchema<AuthSource> = {
   ],
 };
 const attemptSchema: OutputSchema<AttemptReceipt> = {
-  idField: (value) => value.attempt.id,
+  idField: "attemptId",
   columns: [],
   renderHuman: (output) => {
     if (output.type !== "single") return "";
     const value = output.data;
     return [
-      describeAttempt(value.attempt),
+      value.attempt
+        ? describeAttempt(value.attempt)
+        : `Attempt ${value.attemptId}: outcome unknown`,
+      ...(value.error ? [value.error] : []),
       ...(value.outcome
         ? [
             `Cancellation: ${value.outcome}${value.outcome === "too_late" ? "; finalization was admitted. Its result may still be unknown." : ""}`,
@@ -143,7 +146,7 @@ async function begin(sourceId: string, options: CommandOptions, wait: boolean) {
       }),
     );
   } finally {
-    await client.close();
+    await client.close().catch(() => undefined);
   }
 }
 
@@ -198,7 +201,7 @@ export function createAuthCommand(): Command {
             schema: sourceSchema,
           };
         } finally {
-          await client.close();
+          await client.close().catch(() => undefined);
         }
       },
     ),
@@ -237,7 +240,7 @@ export function createAuthCommand(): Command {
             }),
           );
         } finally {
-          await client.close();
+          await client.close().catch(() => undefined);
         }
       }),
     );
@@ -262,7 +265,7 @@ export function createAuthCommand(): Command {
             });
           return result(receipt(response.attempt));
         } finally {
-          await client.close();
+          await client.close().catch(() => undefined);
         }
       }),
     );
@@ -276,7 +279,7 @@ export function createAuthCommand(): Command {
           if (response.outcome === "too_late") process.exitCode = 2;
           return result(receipt(response.attempt, response.outcome));
         } finally {
-          await client.close();
+          await client.close().catch(() => undefined);
         }
       }),
     );
@@ -299,7 +302,7 @@ export function createAuthCommand(): Command {
               schema: actionSchema,
             };
           } finally {
-            await client.close();
+            await client.close().catch(() => undefined);
           }
         }),
       );

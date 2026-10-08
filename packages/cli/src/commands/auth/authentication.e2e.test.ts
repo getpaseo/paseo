@@ -296,7 +296,7 @@ test("Ctrl-C during admitted finalization reports too_late without claiming canc
     );
     await expect.poll(() => output).toContain(": finishing");
     terminal.write("\x03");
-    expect(await exited).toBe(130);
+    expect(await exited, output).toBe(130);
     expect(output).toContain("Cancellation: too_late");
     expect(output).not.toContain(": cancelled");
     await c.client.invokePluginRpc("authentication-fixture", "control", { operation: "release" });
@@ -514,11 +514,13 @@ test("runnable example supports headless login and explicit local home selection
   }
 }, 30000);
 
-test("a lost input reply leaves the same attempt resumable without resubmitting its secret", async () => {
+test("lost input and cancellation replies preserve recovery and interruption semantics", async () => {
   const c = await context();
   const proxy = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   const sockets: WebSocket[] = [];
   let dropped = false;
+  let dropType = "authentication.input.response";
+  let interruptedTerminal: pty.IPty | undefined;
   proxy.on("connection", (downstream) => {
     const upstream = new WebSocket(`ws://127.0.0.1:${c.daemon.port}/ws`);
     sockets.push(downstream, upstream);
@@ -533,7 +535,7 @@ test("a lost input reply leaves the same attempt resumable without resubmitting 
     });
     upstream.on("message", (data) => {
       const message = JSON.parse(data.toString());
-      if (message.type === "session" && message.message.type === "authentication.input.response") {
+      if (message.type === "session" && message.message.type === dropType) {
         dropped = true;
         downstream.close();
         upstream.close();
@@ -561,9 +563,119 @@ test("a lost input reply leaves the same attempt resumable without resubmitting 
     expect(lost.stderr).not.toContain("Lost reply account");
     await c.input(attempt.id, "Key", "LOST_REPLY_PRIVATE_SECRET");
     expect((await c.run(["auth", "observe", attempt.id, "--wait", "--json"])).code).toBe(0);
+    dropType = "authentication.cancel.response";
+    dropped = false;
+    const browser = await c.start("browser");
+    interruptedTerminal = pty.spawn(
+      process.execPath,
+      c.args(["auth", "observe", browser.id, "--wait", "--no-open"], `127.0.0.1:${address.port}`),
+      { env: c.env, cols: 120, rows: 40 },
+    );
+    let output = "";
+    interruptedTerminal.onData((chunk) => {
+      output += chunk;
+    });
+    const exit = new Promise<number>((resolve) =>
+      interruptedTerminal!.onExit(({ exitCode }) => resolve(exitCode)),
+    );
+    await expect.poll(() => output).toContain("Compare code: SECRET_CODE");
+    interruptedTerminal.write("\x03");
+    expect(await exit).toBe(130);
+    expect(dropped).toBe(true);
+    expect(output).toContain("Cancellation: unknown");
+    expect(output).toContain("Cancellation could not be confirmed");
+    expect(output).toContain(`paseo auth observe ${browser.id} --wait`);
+    expect((await c.observe(browser.id)).state).toBe("cancelled");
   } finally {
+    interruptedTerminal?.kill();
     for (const socket of sockets) socket.terminate();
     await new Promise<void>((resolve) => proxy.close(() => resolve()));
     await c.close();
   }
 }, 60000);
+
+test.skipIf(process.platform === "win32")(
+  "browser-only CLI completion and Ctrl-C need no text prompt or extra source update",
+  async () => {
+    const c = await context();
+    const terminals: pty.IPty[] = [];
+    try {
+      await c.client.installDirectoryPlugin(fixture);
+      const bin = join(c.home, "browser-bin"),
+        capture = join(c.home, "browser-only-url");
+      await mkdir(bin);
+      for (const name of ["open", "xdg-open"])
+        await writeFile(
+          join(bin, name),
+          '#!/usr/bin/env node\nrequire("node:fs").writeFileSync(process.env.CLI_BROWSER_CAPTURE, process.argv[2]);\n',
+          { mode: 0o700 },
+        );
+      function login() {
+        const terminal = pty.spawn(
+          process.execPath,
+          c.args(["auth", "login", "synthetic-auth", "--method", "browser"]),
+          {
+            env: { ...c.env, PATH: `${bin}:${c.env.PATH}`, CLI_BROWSER_CAPTURE: capture },
+            cols: 120,
+            rows: 40,
+          },
+        );
+        terminals.push(terminal);
+        let output = "";
+        terminal.onData((chunk) => {
+          output += chunk;
+        });
+        const exit = new Promise<number>((resolve) =>
+          terminal.onExit(({ exitCode }) => resolve(exitCode)),
+        );
+        return { terminal, exit, output: () => stripVTControlCharacters(output) };
+      }
+      const success = login();
+      await expect.poll(success.output).toContain("Compare code: SECRET_CODE");
+      await expect
+        .poll(async () => readFile(capture, "utf8"))
+        .toBe("https://example.com/SECRET_CHALLENGE");
+      expect(success.output()).not.toContain("Input required:");
+      await c.client.invokePluginRpc("authentication-fixture", "control", { operation: "release" });
+      expect(await success.exit).toBe(0);
+      expect(success.output()).toContain("succeeded");
+      expect(success.output()).not.toContain("BROWSER_STORED_SECRET");
+
+      const cancelled = login();
+      await expect.poll(cancelled.output).toContain("Compare code: SECRET_CODE");
+      cancelled.terminal.write("\x03");
+      expect(await cancelled.exit).toBe(130);
+      expect(cancelled.output()).toContain("Cancellation: cancelled");
+
+      const started = await c.start("browser");
+      let browserAttempt: AuthAttempt | undefined;
+      await expect
+        .poll(async () => {
+          browserAttempt = await c.observe(started.id);
+          return browserAttempt.step?.actions.length;
+        })
+        .toBe(2);
+      expect(browserAttempt?.prompt).toBeUndefined();
+      const headless = await c.run(["auth", "observe", started.id]);
+      expect(headless.code).toBe(0);
+      expect(headless.stdout).toContain("https://example.com/SECRET_CHALLENGE");
+      expect(headless.stdout).toContain("Compare code: SECRET_CODE");
+      // Machine-readable waiting uses a separate process; the one-shot observe
+      // above supplies the link before the user completes browser approval.
+      const completed = c.run(["auth", "observe", started.id, "--wait", "--json"]);
+      await c.client.invokePluginRpc("authentication-fixture", "control", { operation: "release" });
+      const result = await completed;
+      expect(result.code).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(JSON.parse(result.stdout).attempt).toMatchObject({
+        id: started.id,
+        state: "succeeded",
+      });
+      expect(result.stdout).not.toContain("BROWSER_STORED_SECRET");
+    } finally {
+      for (const terminal of terminals) terminal.kill();
+      await c.close();
+    }
+  },
+  30000,
+);

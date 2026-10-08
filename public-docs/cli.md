@@ -133,7 +133,9 @@ paseo auth observe <attempt-id> --wait --json
 returns a receipt with exit code 2 when a noninteractive caller must supply input. JSON, YAML and
 quiet output never open terminal prompts. Quiet output returns only the source or attempt ID;
 use JSON to read prompt IDs, links, codes and instructions. `start` returns immediately; the vendor
-flow continues on the host. `observe --wait` on a human terminal resumes interactive input.
+flow continues on the host. For browser-only sign-in, use one-shot `observe` to obtain the URL
+and code, complete approval in your browser, then use `observe --wait` to confirm the result.
+`observe --wait` on a human terminal resumes interactive input.
 
 Input comes from a UTF-8 file or a pipe with `--stdin`, never a token argument. To pipe a value,
 use a secret manager or another program's output:
@@ -160,7 +162,10 @@ paseo auth revoke <source-id>
 ```
 
 Ctrl-C during a waiting login requests cancellation and returns exit code 130. Cancelling the
-method chooser also exits 130 and starts no attempt. `cancel` reports
+method chooser also exits 130 and starts no attempt. If cancellation confirmation is lost,
+Ctrl-C still exits 130 with `outcome: "unknown"` and recovery commands. The receipt includes
+`attemptId`; its optional `attempt` is the last known snapshot, not proof of cancellation.
+Observe the same attempt before starting another login. `cancel` reports
 `cancelled`, `terminal` or `too_late`. Once the host admits a save, cancellation is too late. Even
 a failed attempt with an unknown save result can return `too_late`; wait for the source writer
 to settle or reload its plugin before another login or disconnect. Never infer cancellation from

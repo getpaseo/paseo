@@ -1,16 +1,19 @@
 import { isCancel, password, text } from "@clack/prompts";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AuthAttempt } from "@getpaseo/protocol/messages";
-import { SystemBrowser } from "../../../utils/browser.js";
+import { SystemBrowser, type BrowserOpener } from "../../../utils/browser.js";
 
 export interface AttemptReceipt {
-  attempt: AuthAttempt;
-  outcome?: "cancelled" | "too_late" | "terminal";
+  attemptId: string;
+  attempt?: AuthAttempt;
+  outcome?: "cancelled" | "too_late" | "terminal" | "unknown";
+  error?: string;
   next: { observe: string; input?: string; cancel: string };
 }
 
 export function receipt(attempt: AuthAttempt, outcome?: AttemptReceipt["outcome"]): AttemptReceipt {
   return {
+    attemptId: attempt.id,
     attempt,
     ...(outcome ? { outcome } : {}),
     next: {
@@ -52,138 +55,212 @@ function terminal(attempt: AuthAttempt): boolean {
   return ["succeeded", "failed", "cancelled", "expired"].includes(attempt.state);
 }
 
-async function openActions(attempt: AuthAttempt, opened: Set<string>): Promise<void> {
-  if (!attempt.step) return;
-  for (const action of attempt.step.actions) {
-    if (action.type !== "open_url" || opened.has(action.url)) continue;
-    opened.add(action.url);
-    await new SystemBrowser().open(action.url).catch(() => {
-      process.stderr.write("Unable to open browser. Open the printed link on this machine.\n");
-    });
-  }
+function completedReceipt(attempt: AuthAttempt): AttemptReceipt {
+  if (["failed", "expired", "cancelled"].includes(attempt.state)) process.exitCode = 1;
+  return receipt(attempt);
+}
+
+function nextBrowserUrl(attempt: AuthAttempt, opened: Set<string>): string | undefined {
+  const action = attempt.step?.actions.find(
+    (candidate) => candidate.type === "open_url" && !opened.has(candidate.url),
+  );
+  return action?.type === "open_url" ? action.url : undefined;
 }
 
 /** Owns observation, prompts and cancellation; sources retain the vendor workflow. */
 export async function observeFlow(
-  client: DaemonClient,
+  client: Pick<DaemonClient, "subscribeConnectionStatus"> & {
+    authentication: Pick<DaemonClient["authentication"], "observeAttempt" | "input" | "cancel">;
+  },
   id: string,
   options: {
     wait: boolean;
     interactive: boolean;
     human: boolean;
     openBrowser: boolean;
+    browser?: BrowserOpener;
+    requestInput?: (
+      prompt: NonNullable<AuthAttempt["prompt"]>,
+      signal: AbortSignal,
+    ) => Promise<string | symbol>;
   },
 ): Promise<AttemptReceipt> {
-  const observation = client.authentication.observeAttempt(id);
-  let current = (await observation.ready).attempt;
+  let current: AuthAttempt | undefined;
   let revision = 0;
-  let wake: (() => void) | undefined;
+  let notify!: () => void;
+  let changed = new Promise<void>((resolve) => {
+    notify = resolve;
+  });
   let promptController: AbortController | undefined;
   let interrupted = false;
   let offline = false;
-  const update = (attempt: AuthAttempt) => {
-    current = attempt;
+  let bootstrapError: unknown;
+  const change = () => {
     revision++;
     promptController?.abort();
-    wake?.();
+    notify();
+    changed = new Promise<void>((resolve) => {
+      notify = resolve;
+    });
   };
-  const unsubscribe = observation.subscribe({
-    snapshot: (value) => update(value.attempt),
-    update: (message) => {
-      if (message.type === "authentication.attempt.update") update(message.payload.attempt);
-    },
-  });
-  const connection = client.subscribeConnectionStatus((state) => {
-    if (state.status !== "connected") {
-      offline = true;
-      promptController?.abort();
-      wake?.();
-    }
-  });
+  const update = (attempt: AuthAttempt) => {
+    current = attempt;
+    change();
+  };
   const interrupt = () => {
     interrupted = true;
-    promptController?.abort();
-    wake?.();
+    change();
+  };
+  const recovery = (): AttemptReceipt =>
+    current
+      ? receipt(current)
+      : {
+          attemptId: id,
+          next: { observe: `paseo auth observe ${id} --wait`, cancel: `paseo auth cancel ${id}` },
+        };
+  // Capture the change signal before starting work. A change wins even when the
+  // operation also settles in that turn; only the next loop decides what to do.
+  const work = async (operation: () => Promise<unknown>): Promise<void> => {
+    const before = revision;
+    const signal = changed;
+    const result = await Promise.race([
+      operation().then(
+        () => undefined,
+        (error) => ({ error }),
+      ),
+      signal.then(() => undefined),
+    ]);
+    if (before === revision && result) throw result.error;
   };
   process.on("SIGINT", interrupt);
-  const opened = new Set<string>();
-  let displayed = -1;
+  let observation: ReturnType<typeof client.authentication.observeAttempt> | undefined;
+  let unsubscribe = () => {};
+  let connection = () => {};
   try {
-    while (true) {
-      if (interrupted) {
-        const result = await client.authentication.cancel(id).catch(() => {
-          throw {
-            code: "AUTH_CANCEL_UNCONFIRMED",
-            message:
-              "Cancellation could not be confirmed. Resume the attempt to check its outcome.",
-            details: receipt(current),
-          };
-        });
-        process.exitCode = 130;
-        return receipt(result.attempt, result.outcome);
+    observation = client.authentication.observeAttempt(id);
+    unsubscribe = observation.subscribe({
+      snapshot: (value) => update(value.attempt),
+      update: (message) => {
+        if (message.type === "authentication.attempt.update") update(message.payload.attempt);
+      },
+    });
+    connection = client.subscribeConnectionStatus((state) => {
+      if (state.status !== "connected") {
+        offline = true;
+        change();
       }
+    });
+    // Subscription replay can already contain a newer snapshot than ready.
+    void observation.ready.then(
+      (value) => {
+        if (!current) update(value.attempt);
+        return undefined;
+      },
+      (error) => {
+        bootstrapError = error;
+        change();
+      },
+    );
+    const opened = new Set<string>();
+    const browser = options.browser ?? new SystemBrowser();
+    const requestInput =
+      options.requestInput ??
+      ((prompt, signal) =>
+        (prompt.secret ? password : text)({
+          message: prompt.label,
+          output: process.stderr,
+          signal,
+        }));
+    let displayed = -1;
+    let submitted: string | undefined;
+    const cancelOnInterrupt = async (): Promise<AttemptReceipt> => {
+      process.exitCode = 130;
+      try {
+        const result = await client.authentication.cancel(id);
+        return receipt(result.attempt, result.outcome);
+      } catch {
+        return {
+          ...recovery(),
+          outcome: "unknown",
+          error:
+            "Cancellation could not be confirmed. Resume this attempt to check its outcome; do not start another login.",
+        };
+      }
+    };
+    const respond = async (prompt: NonNullable<AuthAttempt["prompt"]>): Promise<void> => {
+      promptController = new AbortController();
+      const controller = promptController;
+      try {
+        await work(async () => {
+          const answer = await requestInput(prompt, controller.signal);
+          if (controller.signal.aborted) return;
+          if (isCancel(answer)) {
+            interrupt();
+            return;
+          }
+          submitted = prompt.id;
+          await client.authentication.input(id, prompt.id, answer as string);
+        });
+      } catch (error) {
+        throw {
+          code: "AUTH_INPUT_UNCONFIRMED",
+          message: error instanceof Error ? error.message : "Input could not be confirmed.",
+          details: recovery(),
+        };
+      } finally {
+        controller.abort();
+        promptController = undefined;
+      }
+    };
+    while (true) {
+      if (interrupted) return await cancelOnInterrupt();
       if (offline)
         throw {
           code: "AUTH_HOST_OFFLINE",
           message: "Host disconnected. Resume this attempt; do not start another login.",
-          details: receipt(current),
+          details: recovery(),
         };
+      if (bootstrapError) throw bootstrapError;
+      if (!current) {
+        await changed;
+        continue;
+      }
       if (!options.wait || terminal(current)) {
-        if (["failed", "expired", "cancelled"].includes(current.state)) process.exitCode = 1;
-        return receipt(current);
+        return completedReceipt(current);
       }
       if (options.human && displayed !== revision) {
         process.stderr.write(describeAttempt(current) + "\n");
         displayed = revision;
       }
-      if (options.openBrowser) await openActions(current, opened);
-      if (current.prompt) {
+      const url = options.openBrowser ? nextBrowserUrl(current, opened) : undefined;
+      if (url) {
+        opened.add(url);
+        try {
+          await work(() => browser.open(url));
+        } catch {
+          process.stderr.write("Unable to open browser. Open the printed link on this machine.\n");
+        }
+        continue;
+      }
+      if (current.prompt && current.prompt.id !== submitted) {
         if (!options.interactive) {
           process.exitCode = 2;
           return receipt(current);
         }
-        const prompt = current.prompt;
-        promptController = new AbortController();
-        const value = await (prompt.secret ? password : text)({
-          message: prompt.label,
-          output: process.stderr,
-          signal: promptController.signal,
-        });
-        // Every snapshot replacement, host loss and interrupt aborts this prompt.
-        const wasAborted = promptController.signal.aborted;
-        promptController = undefined;
-        if (wasAborted) continue;
-        if (isCancel(value)) {
-          interrupt();
-          continue;
-        }
-        try {
-          await client.authentication.input(id, prompt.id, value);
-        } catch (error) {
-          throw {
-            code: "AUTH_INPUT_UNCONFIRMED",
-            message: error instanceof Error ? error.message : "Input could not be confirmed.",
-            details: receipt(current),
-          };
-        }
-        // Never repeat an input after a lost reply. Wait for the authoritative new snapshot.
-        if (current.prompt?.id === prompt.id)
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
-        wake = undefined;
-      } else {
-        await new Promise<void>((resolve) => {
-          wake = resolve;
-        });
-        wake = undefined;
+        await respond(current.prompt);
+        continue;
       }
+      // An acknowledged input is never submitted twice. The authoritative
+      // snapshot, not the RPC reply, advances the prompt.
+      await changed;
     }
   } finally {
     process.off("SIGINT", interrupt);
     promptController?.abort();
     unsubscribe();
     connection();
-    await observation.release().catch(() => undefined);
+    // Release can await an outstanding bootstrap RPC. It must not delay an
+    // already authoritative result or interruption after host loss.
+    void observation?.release().catch(() => undefined);
   }
 }
