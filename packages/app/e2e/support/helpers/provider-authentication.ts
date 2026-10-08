@@ -71,7 +71,9 @@ async function expectProviderAccount(page: Page) {
 export async function signIn(journey: AuthenticationJourney, method: string) {
   await journey.page.getByRole("button", { name: /^Sign-in method \(/ }).click();
   await journey.page.getByRole("option", { name: method, exact: true }).click();
-  await journey.page.getByRole("button", { name: /^(Sign in|Retry sign-in)$/ }).click();
+  await journey.page
+    .getByRole("button", { name: /^(Sign in|Sign in again|Retry sign-in)$/ })
+    .click();
 }
 export async function answer(journey: AuthenticationJourney, label: string, value: string) {
   await journey.page.getByLabel(label, { exact: true }).fill(value);

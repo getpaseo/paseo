@@ -323,6 +323,7 @@ test("rejected retry while a timed-out save still runs keeps its attempt identit
   };
   await model.start();
   expect(model.getState().notice?.message).toContain("still finishing");
+  expect(model.getState().notice?.message).not.toContain("recovery ID");
   expect(model.getState().attempt?.id).toBe("attempt");
   expect(model.getState().attempt?.state).toBe("failed");
   expect(h.stored?.id).toBe("attempt");

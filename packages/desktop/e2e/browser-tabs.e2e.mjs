@@ -33,6 +33,11 @@ import { runBrowserPermissionsRegression } from "./browser-permissions.electron.
 import { runBrowserTabDragRegression } from "./browser-tab-drag.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
+import {
+  seedAuthenticationFixtures,
+  runAuthenticationRegression,
+} from "./provider-authentication.electron.mjs";
+
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
 import { runWorkspaceSwitcherDesktopRegression } from "./workspace-switcher.electron.mjs";
 
@@ -1755,6 +1760,7 @@ async function main() {
   // The profile journey needs two workspaces in one project; the other regressions do not mind.
   seedPaseoHome(paseoHome, listen, workspaceRoot, true);
   seedPluginLinks(paseoHome, workspaceIds[0], target.url, workspaceIds[1]);
+  seedAuthenticationFixtures(paseoHome, rootDir);
   const remoteHome = path.join(runtimeDir, "remote-home");
   seedPaseoHome(remoteHome, `127.0.0.1:${remotePort}`, path.join(runtimeDir, "remote-workspaces"));
   const children = [];
@@ -1906,6 +1912,19 @@ async function main() {
       const profiles = await checkProfiles();
       writeJson(path.join(artifactDir, "result.json"), { profiles });
       console.log("Per-tab browser profile journey passed.");
+      return;
+    }
+
+    if (process.env.PASEO_DESKTOP_AUTHENTICATION_ONLY === "1") {
+      const authentication = await runAuthenticationRegression({
+        page,
+        daemonPort,
+        url: target.url,
+        externalOpenLog: process.platform === "linux" ? externalOpenLog : null,
+        artifactDir,
+      });
+      writeJson(path.join(artifactDir, "result.json"), { authentication });
+      console.log("Desktop provider authentication external browser passed.");
       return;
     }
 
@@ -2085,6 +2104,13 @@ async function main() {
     } finally {
       await routingClient.close();
     }
+    const authentication = await runAuthenticationRegression({
+      page,
+      daemonPort,
+      url: target.url,
+      externalOpenLog: process.platform === "linux" ? externalOpenLog : null,
+      artifactDir,
+    });
     await page.getByTestId(`workspace-tab-agent_${typingAgent.agentId}`).click();
     const originalWindowSize = await resizeDesktopWindow(inspectorPort, {
       width: 520,
@@ -2109,6 +2135,7 @@ async function main() {
       browserHostRouting: "passed",
       tabDrag,
       profiles,
+      authentication,
     });
     console.log(
       `Browser desktop browser E2E passed: WebContents ${report.originalWebContentsId} remained ${report.finalWebContentsId}; viewport, inactive capture, focus continuity, list, snapshot, click, local-page selectors passed.`,

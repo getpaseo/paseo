@@ -49,7 +49,7 @@ function finishingGuidance(error: unknown): string | null {
     error.name === "DaemonRpcError" &&
     error.message.startsWith("Request failed: Authentication is finishing")
   )
-    return "The host is still finishing the previous save. Wait, then retry. This sign-in's recovery ID is preserved.";
+    return "The host is still finishing the previous save. Wait, then retry. Your current sign-in is retained.";
   return null;
 }
 
@@ -261,7 +261,9 @@ export function openAuthentication(
         try {
           await save({ id: attempt.id, submittedPrompt: null });
         } catch {
-          notice("Sign-in started, but its recovery ID could not be saved. Keep this view open.");
+          notice(
+            "Sign-in started, but it could not be saved for returning later. Keep this view open.",
+          );
         }
       } catch (error) {
         notice(
@@ -293,7 +295,7 @@ export function openAuthentication(
       } catch {
         if (epoch === generation && state.attempt?.prompt?.id === promptId)
           notice(
-            "Answer delivery was not confirmed. It will not be sent again. Reobserve this attempt to check progress, or explicitly cancel before retrying sign-in.",
+            "Answer delivery was not confirmed. It will not be sent again. Check sign-in status to see progress, or explicitly cancel before retrying sign-in.",
           );
       } finally {
         if (epoch === generation && state.pending === "Submitting answer")
@@ -320,7 +322,7 @@ export function openAuthentication(
       } catch {
         if (epoch === generation)
           notice(
-            "Cancellation outcome is unknown. Reobserve this attempt; closing this view does not cancel sign-in.",
+            "Cancellation outcome is unknown. Check sign-in status; closing this view does not cancel sign-in.",
           );
       } finally {
         if (epoch === generation) publish({ pending: null });

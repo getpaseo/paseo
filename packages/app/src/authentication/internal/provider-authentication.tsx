@@ -176,6 +176,8 @@ function SourceControls({
   disabled,
 }: ViewProps & { source: AuthSource; state: AuthenticationState }) {
   if (source.status.status === "unavailable") return null;
+  let signInLabel = state.attempt ? "Retry sign-in" : "Sign in";
+  if (state.attempt?.state === "succeeded") signInLabel = "Sign in again";
   return (
     <>
       {source.methods.length > 1 ? (
@@ -199,7 +201,7 @@ function SourceControls({
           disabled={disabled || !state.methodId}
           onPress={model.start}
         >
-          {state.attempt ? "Retry sign-in" : "Sign in"}
+          {signInLabel}
         </Button>
         {source.status.status === "connected" ? (
           <>
@@ -306,7 +308,7 @@ function AttemptView({
             Cancel sign-in
           </Button>
           <Button size={size} variant="outline" disabled={disabled} onPress={model.reobserve}>
-            Reobserve sign-in
+            Check sign-in status
           </Button>
         </View>
       ) : null}

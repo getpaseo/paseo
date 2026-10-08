@@ -42,6 +42,9 @@ test("provider account completes sequential plain/secret input and refreshes lin
   );
   await answer(authentication, "Key", "synthetic-secret");
   await expectConnected(authentication, "Synthetic account");
+  await expect(
+    authentication.page.getByRole("button", { name: "Sign in again", exact: true }),
+  ).toBeVisible();
   await expectProviderReady(authentication);
   await assertNoStoredChallenges(authentication);
   await control(authentication, "revoke-fail");
@@ -69,6 +72,9 @@ test("browser-only handoff and reopening/reconnect retain the same attempt and p
   const selection = await workspaceSelection(authentication);
   await signIn(authentication, "browser");
   const attemptId = await recoveryId(authentication);
+  await expect(
+    authentication.page.getByRole("button", { name: "Check sign-in status", exact: true }),
+  ).toBeVisible();
   await browserHandoff(authentication);
   await returnToProvider(authentication);
   await expect(
