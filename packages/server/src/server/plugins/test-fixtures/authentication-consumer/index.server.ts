@@ -56,8 +56,10 @@ export default function contribute(server: PluginServerContext) {
   server.registerProvider({
     id: "linked-auth-fixture",
     label: "Linked authentication fixture",
+    command: ["node"],
     authentication: { sourceId: "synthetic-auth", credentialType: credential.id },
-    async status() {
+    async status({ launch }) {
+      if (launch?.env.SYNTHETIC_AUTH_OVERRIDE === "1") return { available: true };
       const result = await server.authentication.acquire({
         sourceId: "synthetic-auth",
         credential,
@@ -66,7 +68,7 @@ export default function contribute(server: PluginServerContext) {
         ? { available: true }
         : { available: false, diagnostic: "Sign in to the synthetic source" };
     },
-    async connect() {
+    async connect({ launch }) {
       let listener: ((event: ProviderEvent) => void) | undefined;
       return {
         version: 1,
@@ -79,25 +81,28 @@ export default function contribute(server: PluginServerContext) {
         },
         async send(input) {
           if (input.type !== "catalog") return;
-          const result = await server.authentication.acquire({
-            sourceId: "synthetic-auth",
-            credential,
-          });
+          const configured = launch?.env.SYNTHETIC_AUTH_OVERRIDE === "1";
+          const models = [];
+          if (configured)
+            models.push({ id: "configured", label: "Configured model", isDefault: true });
+          else {
+            const result = await server.authentication.acquire({
+              sourceId: "synthetic-auth",
+              credential,
+            });
+            if (result.status === "available")
+              models.push({
+                id: result.value.displayName,
+                label: result.value.displayName,
+                isDefault: true,
+              });
+          }
           listener?.({
             type: "catalog",
             requestId: input.requestId,
             catalog: {
               modes: [],
-              models:
-                result.status === "available"
-                  ? [
-                      {
-                        id: result.value.displayName,
-                        label: result.value.displayName,
-                        isDefault: true,
-                      },
-                    ]
-                  : [],
+              models,
             },
           });
         },

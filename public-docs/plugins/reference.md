@@ -1037,6 +1037,20 @@ See the complete [tunnel-provider example](https://github.com/getpaseo/paseo/tre
 
 ## Authentication sources {#authentication-sources}
 
+For a linked provider, open **Settings → Host → Providers** and select the provider. Its account
+section shows source status separately from provider availability. Choose a sign-in method when
+there is more than one, then follow the source's instructions, browser link, code, or input prompts.
+Links open on your device. Return to the same provider to follow progress; leaving its page does
+not cancel sign-in. **Cancel sign-in** reports the host's outcome, including a save that is too late
+to cancel. Disconnect clears the source's saved login; optional revoke also requests remote revocation.
+
+The app retains attempt and submitted-prompt IDs for recovery, never answers or challenge content.
+Reconnect observes the same attempt. After a host restart or expired result, check account status
+before retrying. An unconfirmed answer is not resent. A timed-out save can still be running:
+rejected retries preserve the recovery ID and explain that you must wait and retry explicitly.
+Source sign-in does not establish binary, platform, or configuration readiness. A provider available
+through its effective configuration does not require the linked source to be signed in.
+
 Use the [CLI authentication commands](../cli.md#plugin-authentication) to exercise your source
 without an app UI.
 

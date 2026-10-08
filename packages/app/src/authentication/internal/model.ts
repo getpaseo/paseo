@@ -1,0 +1,382 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AuthAttempt, AuthSource } from "@getpaseo/protocol/authentication";
+
+export interface AuthenticationPorts {
+  client: Pick<DaemonClient, "subscribeConnectionStatus"> & {
+    authentication: Pick<
+      DaemonClient["authentication"],
+      "observeSources" | "observeAttempt" | "start" | "input" | "cancel" | "disconnect" | "revoke"
+    >;
+  };
+  attempts: {
+    read(): Promise<{ id: string; submittedPrompt: string | null } | null>;
+    reserveWrite(): (receipt: { id: string; submittedPrompt: string | null }) => Promise<void>;
+  };
+  confirmMutation(operation: "disconnect" | "revoke"): Promise<boolean>;
+  openUrl(url: string): Promise<void>;
+  copy(value: string): Promise<boolean>;
+}
+export interface AuthenticationState {
+  online: boolean;
+  source: AuthSource | null;
+  sourcesLoaded: boolean;
+  attempt: AuthAttempt | null;
+  attemptId: string | null;
+  recovering: boolean;
+  methodId: string | null;
+  pending: string | null;
+  notice: { kind: "error" | "success" | "info"; message: string } | null;
+  submittedPrompt: string | null;
+}
+export function isActiveAttempt(attempt: AuthAttempt | null): boolean {
+  return !!attempt && ["starting", "waiting", "finishing"].includes(attempt.state);
+}
+
+export function canCancelAttempt(state: AuthenticationState): boolean {
+  return (
+    state.online &&
+    state.attemptId !== null &&
+    (!state.pending || ["Submitting answer", "Open link", "Copy"].includes(state.pending))
+  );
+}
+
+class MutationDismissed extends Error {}
+function finishingGuidance(error: unknown): string | null {
+  // Only this host-owned rejection is classified. Plugin and transport exceptions
+  // remain generic; their messages can contain credential or request material.
+  if (
+    error instanceof Error &&
+    error.name === "DaemonRpcError" &&
+    error.message.startsWith("Request failed: Authentication is finishing")
+  )
+    return "The host is still finishing the previous save. Wait, then retry. This sign-in's recovery ID is preserved.";
+  return null;
+}
+
+/** A view owns observations, never the daemon attempt. No challenge or answer is stored. */
+export function openAuthentication(
+  sourceId: string,
+  credentialType: string,
+  ports: AuthenticationPorts,
+) {
+  let state: AuthenticationState = {
+    online: false,
+    source: null,
+    sourcesLoaded: false,
+    attempt: null,
+    attemptId: null,
+    recovering: true,
+    methodId: null,
+    pending: null,
+    notice: null,
+    submittedPrompt: null,
+  };
+  let closed = false;
+  let generation = 0;
+  let attemptRevision = 0;
+  const listeners = new Set<() => void>();
+  const cleanups: Array<() => void> = [];
+  let releaseAttempt = () => {};
+  const publish = (patch: Partial<AuthenticationState>) => {
+    if (closed) return;
+    state = { ...state, ...patch };
+    for (const listener of listeners) listener();
+  };
+  const notice = (message: string, kind: "error" | "success" | "info" = "error") =>
+    publish({ notice: { kind, message } });
+  const applyAttempt = (attempt: AuthAttempt) => {
+    if (attempt.id !== state.attemptId || attempt.sourceId !== sourceId) return;
+    attemptRevision++;
+    const promptChanged = state.attempt?.prompt?.id !== attempt.prompt?.id;
+    const settled = !isActiveAttempt(attempt) || promptChanged;
+    const pending =
+      settled && state.pending && ["Submitting answer", "Open link", "Copy"].includes(state.pending)
+        ? null
+        : state.pending;
+    const methodId =
+      state.methodId ??
+      (state.source?.methods.some((method) => method.id === attempt.methodId)
+        ? attempt.methodId
+        : null);
+    publish({ attempt, recovering: false, pending, methodId });
+  };
+  const observeAttempt = (id: string) => {
+    releaseAttempt();
+    const epoch = ++generation;
+    publish({
+      attemptId: id,
+      attempt: null,
+      recovering: true,
+      submittedPrompt: state.attemptId === id ? state.submittedPrompt : null,
+    });
+    const observation = ports.client.authentication.observeAttempt(id);
+    const unsubscribe = observation.subscribe({
+      snapshot: ({ attempt }) => {
+        if (epoch === generation) applyAttempt(attempt);
+      },
+      update: (message) => {
+        if (epoch === generation && message.type === "authentication.attempt.update")
+          applyAttempt(message.payload.attempt);
+      },
+    });
+    releaseAttempt = () => {
+      unsubscribe();
+      void observation.release().catch(() => {});
+    };
+    void observation.ready
+      .then(({ attempt }) => {
+        if (epoch === generation && !state.attempt) applyAttempt(attempt);
+        return undefined;
+      })
+      .catch(() => {
+        if (epoch !== generation || closed) return;
+        publish({ recovering: false });
+        notice(
+          "Unable to recover this sign-in. The host may have restarted or its result expired. Check the account status before starting again.",
+        );
+      });
+  };
+  const sourceObservation = ports.client.authentication.observeSources();
+  let sourceRevision = 0;
+  const applySources = (items: AuthSource[]) => {
+    sourceRevision++;
+    const source =
+      items.find((item) => item.id === sourceId && item.credentialType === credentialType) ?? null;
+    let methodId = state.methodId ?? state.attempt?.methodId ?? null;
+    if (!source?.methods.some((method) => method.id === methodId)) {
+      methodId = null;
+      if (source?.methods.length === 1) methodId = source.methods[0].id;
+    }
+    publish({ source, sourcesLoaded: true, methodId });
+  };
+  cleanups.push(
+    sourceObservation.subscribe({
+      snapshot: ({ sources }) => applySources(sources),
+      update: (message) => {
+        if (message.type === "authentication.sources.update") applySources(message.payload.sources);
+      },
+    }),
+  );
+  void sourceObservation.ready
+    .then(({ sources }) => {
+      if (!sourceRevision) applySources(sources);
+      return undefined;
+    })
+    .catch(() => notice("Unable to check the account. Reopen provider settings to retry."));
+  cleanups.push(() => {
+    void sourceObservation.release().catch(() => {});
+  });
+  cleanups.push(
+    ports.client.subscribeConnectionStatus(({ status }) =>
+      publish({ online: status === "connected" }),
+    ),
+  );
+  void ports.attempts
+    .read()
+    .then((receipt) => {
+      if (closed) return;
+      if (receipt) {
+        publish({ attemptId: receipt.id, submittedPrompt: receipt.submittedPrompt });
+        observeAttempt(receipt.id);
+      } else publish({ recovering: false });
+      return undefined;
+    })
+    .catch(() => {
+      publish({ recovering: false });
+      notice("Unable to restore sign-in history. Check account status before starting again.");
+    });
+
+  async function action(
+    label: string,
+    operation: () => Promise<void>,
+    success?: string,
+    failure?: string,
+  ) {
+    if (closed || !state.online || state.pending) return;
+    const epoch = generation;
+    const revision = attemptRevision;
+    const tracksStep = label === "Open link" || label === "Copy";
+    const stillCurrent = () =>
+      !closed && epoch === generation && (!tracksStep || revision === attemptRevision);
+    publish({ pending: label, notice: null });
+    try {
+      await operation();
+      if (stillCurrent() && success) notice(success, "success");
+    } catch (error) {
+      if (error instanceof MutationDismissed) return;
+      if (stillCurrent())
+        notice(
+          finishingGuidance(error) ??
+            failure ??
+            `Unable to ${label.toLowerCase()}. Check the host connection and try again.`,
+        );
+    } finally {
+      if (!closed && epoch === generation && state.pending === label) publish({ pending: null });
+    }
+  }
+  const canContinue = (epoch: number, promptId: string) =>
+    !closed &&
+    epoch === generation &&
+    state.online &&
+    state.pending !== "Cancelling sign-in" &&
+    state.attempt?.state === "waiting" &&
+    state.attempt.prompt?.id === promptId;
+  const canOperate = () => !closed && state.online && !state.pending;
+  const promptIsCurrent = (id: string) =>
+    state.attempt?.state === "waiting" && state.attempt.prompt?.id === id;
+  return {
+    getState: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    selectMethod(methodId: string) {
+      if (!state.pending && state.source?.methods.some((method) => method.id === methodId))
+        publish({ methodId });
+    },
+    async start() {
+      if (
+        closed ||
+        !state.online ||
+        !state.source ||
+        !state.methodId ||
+        state.pending ||
+        state.recovering ||
+        isActiveAttempt(state.attempt)
+      )
+        return;
+      const save = ports.attempts.reserveWrite();
+      publish({ pending: "Starting sign-in", notice: null });
+      try {
+        const { attempt } = await ports.client.authentication.start(sourceId, state.methodId);
+        if (closed) {
+          // The request may complete after dismissal. Persist only its recovery identity.
+          await save({ id: attempt.id, submittedPrompt: null });
+          return;
+        }
+        observeAttempt(attempt.id);
+        applyAttempt(attempt);
+        try {
+          await save({ id: attempt.id, submittedPrompt: null });
+        } catch {
+          notice("Sign-in started, but its recovery ID could not be saved. Keep this view open.");
+        }
+      } catch (error) {
+        notice(
+          finishingGuidance(error) ??
+            "Sign-in start was not confirmed. Check account status; retry uses the host's existing attempt if it is still running.",
+        );
+      } finally {
+        if (state.pending === "Starting sign-in") publish({ pending: null });
+      }
+    },
+    async submit(promptId: string, value: string) {
+      const attempt = state.attempt;
+      if (
+        !canOperate() ||
+        !attempt ||
+        !promptIsCurrent(promptId) ||
+        state.submittedPrompt === promptId
+      )
+        return;
+      const epoch = generation;
+      const revision = attemptRevision;
+      const save = ports.attempts.reserveWrite();
+      publish({ pending: "Submitting answer", submittedPrompt: promptId, notice: null });
+      try {
+        await save({ id: attempt.id, submittedPrompt: promptId });
+        if (!canContinue(epoch, promptId)) return;
+        const result = await ports.client.authentication.input(attempt.id, promptId, value);
+        if (epoch === generation && revision === attemptRevision) applyAttempt(result.attempt);
+      } catch {
+        if (epoch === generation && state.attempt?.prompt?.id === promptId)
+          notice(
+            "Answer delivery was not confirmed. It will not be sent again. Reobserve this attempt to check progress, or explicitly cancel before retrying sign-in.",
+          );
+      } finally {
+        if (epoch === generation && state.pending === "Submitting answer")
+          publish({ pending: null });
+      }
+    },
+    async cancel() {
+      if (closed || !canCancelAttempt(state) || !state.attemptId) return;
+      const id = state.attemptId;
+      const epoch = generation;
+      const revision = attemptRevision;
+      publish({ pending: "Cancelling sign-in", notice: null });
+      try {
+        const result = await ports.client.authentication.cancel(id);
+        if (epoch !== generation || closed) return;
+        if (revision === attemptRevision) applyAttempt(result.attempt);
+        const messages = {
+          too_late:
+            "Cancellation was too late. The host still owns the save. Check account status and retry account changes explicitly later.",
+          cancelled: "Sign-in cancelled",
+          terminal: "Sign-in already ended",
+        };
+        notice(messages[result.outcome], "info");
+      } catch {
+        if (epoch === generation)
+          notice(
+            "Cancellation outcome is unknown. Reobserve this attempt; closing this view does not cancel sign-in.",
+          );
+      } finally {
+        if (epoch === generation) publish({ pending: null });
+      }
+    },
+    reobserve() {
+      if (!closed && state.online && state.attemptId && !state.pending)
+        observeAttempt(state.attemptId);
+    },
+    disconnect() {
+      return action(
+        "Disconnect",
+        async () => {
+          if (await ports.confirmMutation("disconnect"))
+            await ports.client.authentication.disconnect(sourceId);
+          else throw new MutationDismissed();
+        },
+        "Disconnected. Running sessions can retain credentials already issued to them.",
+      );
+    },
+    revoke() {
+      return action(
+        "Revoke",
+        async () => {
+          if (await ports.confirmMutation("revoke"))
+            await ports.client.authentication.revoke(sourceId);
+          else throw new MutationDismissed();
+        },
+        "Revoked and disconnected",
+      );
+    },
+    openUrl(url: string) {
+      return action(
+        "Open link",
+        () => ports.openUrl(url),
+        "Opened in your browser. Return here to follow sign-in progress.",
+        "Unable to open link. Copy the displayed URL into your browser, or check whether opening links is blocked and retry.",
+      );
+    },
+    copy(value: string) {
+      return action(
+        "Copy",
+        async () => {
+          if (!(await ports.copy(value))) throw new Error("Copy failed");
+        },
+        "Copied",
+        "Unable to copy. Check clipboard access, or select and copy the displayed value manually.",
+      );
+    },
+    close() {
+      closed = true;
+      generation++;
+      releaseAttempt();
+      for (const cleanup of cleanups) cleanup();
+      listeners.clear();
+    },
+  };
+}
+export type AuthenticationModel = ReturnType<typeof openAuthentication>;

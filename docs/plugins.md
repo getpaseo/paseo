@@ -298,7 +298,9 @@ source schemas and save callbacks inside plugin processes. Its plugin bridge own
 parsing, source calls, and pending lifetimes; the generic runtime wires channels and registration.
 A public save timeout never releases mutation exclusion while its source call is running.
 Public sessions use owned subscriptions;
-credential acquisition uses private worker IPC with host-assigned plugin identity. Provider linkage
+credential acquisition uses private worker IPC with host-assigned plugin identity. The app authentication module (`packages/app/src/authentication/`) owns recovery and public
+observations behind the provider-settings integration. Dismissal releases view subscriptions, not
+the daemon attempt. Provider linkage
 invalidates cached status/catalog through the snapshot manager without replacing provider sessions.
 
 ### SDK import boundaries

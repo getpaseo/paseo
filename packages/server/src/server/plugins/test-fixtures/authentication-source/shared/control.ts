@@ -4,6 +4,7 @@ export const control = defineRpc({
   name: "control",
   input: z.object({
     operation: z.enum([
+      "browser-url",
       "change",
       "expire",
       "network",
@@ -14,6 +15,7 @@ export const control = defineRpc({
       "inspect",
       "renewable",
     ]),
+    url: z.string().url().optional(),
   }),
   output: z.object({ saved: z.number(), renewals: z.number() }),
 });

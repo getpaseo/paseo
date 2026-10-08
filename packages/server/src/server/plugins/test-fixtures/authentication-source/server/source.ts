@@ -3,6 +3,7 @@ import { AuthenticationError } from "@getpaseo/plugin/server/authentication";
 import type { PluginServerContext, AuthenticationSource } from "@getpaseo/plugin/server";
 import { control } from "../shared/control.js";
 export function registerSource(server: PluginServerContext) {
+  let browserUrl = "https://example.com/SECRET_CHALLENGE";
   let login: { key: string; displayName: string } | undefined;
   let expiresAt: string | undefined;
   let rejected = false;
@@ -28,6 +29,7 @@ export function registerSource(server: PluginServerContext) {
       "late",
       "failed-save",
       "automatic",
+      "fallback",
       "safe-policy",
       "raw-error",
     ].map((id) => ({
@@ -47,7 +49,7 @@ export function registerSource(server: PluginServerContext) {
         flow.publish({
           message: "Approve browser sign-in",
           actions: [
-            { type: "open_url", url: "https://example.com/SECRET_CHALLENGE", label: "Browser" },
+            { type: "open_url", url: browserUrl, label: "Browser" },
             { type: "show_code", code: "SECRET_CODE", instruction: "Compare code" },
           ],
         });
@@ -72,7 +74,7 @@ export function registerSource(server: PluginServerContext) {
         actions: [
           {
             type: "open_url" as const,
-            url: "https://example.com/SECRET_CHALLENGE",
+            url: browserUrl,
             label: "Browser",
           },
           { type: "show_code" as const, code: "SECRET_CODE", instruction: "Compare code" },
@@ -82,9 +84,13 @@ export function registerSource(server: PluginServerContext) {
       if (method === "expired")
         await flow.requestInput({ ...first, expiresAt: new Date(Date.now() - 1).toISOString() });
       let displayName: string;
-      if (method === "automatic") {
+      if (method === "automatic" || method === "fallback") {
         const fallback = flow.requestInput(first);
         void fallback.catch(() => {});
+        if (method === "fallback")
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
         displayName = "Automatic";
         flow.publish({ message: "Automatically verified", actions: [] });
       } else displayName = await flow.requestInput(first);
@@ -148,7 +154,8 @@ export function registerSource(server: PluginServerContext) {
     },
   };
   const registration = server.registerAuthenticationSource(source);
-  server.handle(control, async ({ operation }) => {
+  server.handle(control, async ({ operation, url }) => {
+    if (operation === "browser-url" && url) browserUrl = url;
     if (operation === "change" && login) login = { ...login, displayName: "Changed" };
     if (operation === "expire") {
       rejected = false;
