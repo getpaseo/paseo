@@ -183,3 +183,14 @@ paseo schedule create --every 30m --provider codex --cwd ~/dev/my-app "Check CI 
 paseo access protect
 paseo access invite --account Alex --role collaborator --expires 2h
 ```
+
+### Marking agents read
+
+Clear an agent's unread or failed state, as opening it in the app does:
+
+```bash
+paseo agent mark-read <id>          # One agent
+paseo agent mark-read <id> <id>     # Several at once
+```
+
+An agent that is already read is left alone; `--json` lists the agents that changed.
