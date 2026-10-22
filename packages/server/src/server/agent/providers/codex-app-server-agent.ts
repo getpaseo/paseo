@@ -9129,6 +9129,7 @@ export class CodexAppServerAgentClient implements AgentClient {
           detached,
           stdio: ["pipe", "pipe", "pipe"],
           baseEnv: options.environment,
+          envMode: "internal",
         },
       });
       assertChildWithPipes(child);

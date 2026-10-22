@@ -1,7 +1,7 @@
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Logger } from "pino";
 
-import { spawnProcess } from "../../../utils/spawn.js";
+import { spawnProcess, type SpawnProcessOptions } from "../../../utils/spawn.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import { JsonlFrameDecoder, ProviderStreamLimitError } from "./jsonl-frame-decoder.js";
 export { supportsJsonlRpcProtocolV2 } from "./jsonl-frame-decoder.js";
@@ -31,6 +31,7 @@ export interface JsonlRpcLaunch {
   env?: Record<string, string>;
   /** Start the process as `[...wrap, command, ...args]`. */
   wrap?: readonly [string, ...string[]];
+  envMode?: SpawnProcessOptions["envMode"];
 }
 
 interface JsonlRpcResponse {
@@ -80,7 +81,9 @@ function spawnJsonlRpcProcess(launch: JsonlRpcLaunch): ChildProcessWithoutNullSt
   const child = spawnProcess(launch.command, launch.args, {
     wrap: launch.wrap,
     cwd: launch.cwd,
-    envOverlay: launch.env,
+    ...(launch.envMode === "internal"
+      ? { env: launch.env, envMode: launch.envMode }
+      : { envOverlay: launch.env }),
     stdio: ["pipe", "pipe", "pipe"],
   });
   assertChildWithPipes(child);

@@ -438,6 +438,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       stdio: ["ignore", "pipe", "pipe"],
       baseEnv: environment,
       wrap: options.launch?.wrap,
+      envMode: "internal",
     });
     const managedProcessRecord = this.recordManagedServerProcess({
       process: serverProcess,
