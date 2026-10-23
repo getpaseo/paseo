@@ -1,3 +1,4 @@
+import type { NativeHeadlessTerminalInputModeState } from "./headless-terminal-state";
 import type { TerminalGridCellMetrics } from "./terminal-grid-metrics";
 import type {
   TerminalBufferCoordinate,
@@ -15,7 +16,13 @@ interface Geometry {
   viewport: TerminalSelectionViewport;
   metrics: TerminalGridCellMetrics;
 }
+type WheelEncoding = NativeHeadlessTerminalInputModeState["wheelEncoding"];
+
 interface Ports {
+  mouse?: {
+    getEncoding(): WheelEncoding;
+    send(data: string): void;
+  };
   getGeometry(): Geometry | null;
   onBeginHandle(endpoint: Endpoint, cols: number): void;
   onMoveHandle(coordinate: TerminalBufferCoordinate): void;
@@ -24,6 +31,28 @@ interface Ports {
   onScroll(direction: "up" | "down", rows: number): void;
   schedule(callback: () => void, delay: number): number;
   cancel(timer: number): void;
+}
+
+function encodeWheel(
+  encoding: NonNullable<WheelEncoding>,
+  direction: "up" | "down",
+  point: TerminalSelectionPoint,
+  { metrics, viewport }: Geometry,
+): string {
+  const button = direction === "up" ? 64 : 65;
+  const pixels = encoding === "SGR_PIXELS";
+  function coordinate(value: number, size: number, count: number) {
+    const position = Math.max(0, Math.min(value, size * count - 1));
+    return Math.floor(pixels ? position : position / size) + 1;
+  }
+  const x = coordinate(point.x, metrics.cellWidth, viewport.cols);
+  const y = coordinate(point.y, metrics.cellHeight, viewport.rows);
+  if (encoding === "DEFAULT") {
+    // The text input path cannot carry non-ASCII mouse bytes unchanged.
+    if (x > 95 || y > 95) return "";
+    return `\x1b[M${String.fromCharCode(button + 32, x + 32, y + 32)}`;
+  }
+  return `\x1b[<${button};${x};${y}M`;
 }
 
 export function terminalSelectionHandles(geometry: Geometry): Array<{
@@ -111,6 +140,24 @@ export function createTerminalSelectionController(ports: Ports) {
     col = Math.max(0, Math.min(viewport.cols - 1, col));
     ports.onMoveHandle({ row, col });
   }
+  function scrollDrag(point: TerminalSelectionPoint) {
+    if (!press?.scrolling) return;
+    const geometry = ports.getGeometry();
+    if (!geometry || geometry.metrics.cellHeight <= 0) return;
+    const rows = Math.trunc(press.remainder / geometry.metrics.cellHeight);
+    if (!rows) return;
+    press.remainder -= rows * geometry.metrics.cellHeight;
+    const direction = rows > 0 ? "up" : "down";
+    const encoding = ports.mouse?.getEncoding();
+    if (!ports.mouse || !encoding) {
+      ports.onScroll(direction, Math.abs(rows));
+      return;
+    }
+    const report = encodeWheel(encoding, direction, point, geometry);
+    if (report) {
+      ports.mouse.send(report.repeat(Math.abs(rows)));
+    }
+  }
   function edgeTick() {
     timer = null;
     const geometry = ports.getGeometry();
@@ -187,12 +234,7 @@ export function createTerminalSelectionController(ports: Ports) {
           press.scrolling = true;
           press.remainder = dy;
         } else if (press.scrolling) press.remainder += point.y - previous.y;
-        const height = ports.getGeometry()?.metrics.cellHeight ?? 0;
-        if (press.scrolling && height > 0) {
-          const rows = Math.trunc(press.remainder / height);
-          press.remainder -= rows * height;
-          if (rows) ports.onScroll(rows > 0 ? "up" : "down", Math.abs(rows));
-        }
+        scrollDrag(point);
       }
     },
     release() {

@@ -78,6 +78,12 @@ it("scrolls selection into history while holding a handle at the edge", () => {
       viewport: { firstRow, rows: 10, cols: 10 },
       metrics: { cellWidth: 10, cellHeight: 10 },
     }),
+    mouse: {
+      getEncoding: () => "SGR",
+      send: () => {
+        throw new Error("Selection sent input");
+      },
+    },
     onBeginHandle: () => {},
     onMoveHandle: (point) => coordinates.push(point),
     onLongPress: () => {},
@@ -408,4 +414,53 @@ it("keeps edge grips reachable and preserves the offset from the cell when dragg
   controller.move({ x: 19, y: 29 });
   controller.release();
   expect(moves).toEqual([{ row: 1, col: 1 }]);
+});
+
+it("routes swipes using the live xterm mouse mode and keeps taps local", async () => {
+  const terminal = createNativeHeadlessTerminal({ rows: 10, cols: 10 });
+  const actions: string[] = [];
+  const controller = createTerminalSelectionController({
+    getGeometry: () => ({
+      range: null,
+      viewport: { firstRow: 80, rows: 10, cols: 10 },
+      metrics: { cellWidth: 10, cellHeight: 10 },
+    }),
+    mouse: {
+      getEncoding: () => terminal.getInputModeState().wheelEncoding,
+      send: (data) => actions.push(data),
+    },
+    onBeginHandle: () => {},
+    onMoveHandle: () => {},
+    onLongPress: () => {},
+    onTap: () => actions.push("tap"),
+    onScroll: (direction, rows) => actions.push(`${direction}:${rows}`),
+    schedule: () => 1,
+    cancel: () => {},
+  });
+  function drag(y: number) {
+    controller.press({ x: 25, y: 40 });
+    controller.move({ x: 25, y });
+    controller.release();
+  }
+  drag(60);
+  await terminal.write("\x1b[?1002h\x1b[?1006h");
+  drag(60);
+  drag(20);
+  drag(40);
+  await terminal.write("\x1b[?1016h");
+  drag(60);
+  await terminal.write("\x1b[?1016l");
+  drag(60);
+  await terminal.write("\x1b[?1002l");
+  drag(20);
+  terminal.dispose();
+  expect(actions).toEqual([
+    "up:2",
+    "\x1b[<64;3;7M".repeat(2),
+    "\x1b[<65;3;3M".repeat(2),
+    "tap",
+    "\x1b[<64;26;61M".repeat(2),
+    "\x1b[M`#'".repeat(2),
+    "down:2",
+  ]);
 });

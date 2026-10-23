@@ -24,16 +24,19 @@ describe("native headless terminal state", () => {
 
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      wheelEncoding: null,
       bracketedPaste: false,
     });
     await terminal.write("\x1b[?1h");
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: true,
+      wheelEncoding: null,
       bracketedPaste: false,
     });
     await terminal.write("\x1b[?1l");
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      wheelEncoding: null,
       bracketedPaste: false,
     });
   });
@@ -43,16 +46,19 @@ describe("native headless terminal state", () => {
 
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      wheelEncoding: null,
       bracketedPaste: false,
     });
     await terminal.write("\x1b[?2004h");
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      wheelEncoding: null,
       bracketedPaste: true,
     });
     await terminal.write("\x1b[?2004l");
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      wheelEncoding: null,
       bracketedPaste: false,
     });
   });

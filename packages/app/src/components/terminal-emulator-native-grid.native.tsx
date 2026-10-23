@@ -654,6 +654,10 @@ function NativeTerminalEmulator({
         onLongPress: beginSelectionAtPoint,
         onTap: focusTerminalFromTap,
         onScroll: applyScroll,
+        mouse: {
+          getEncoding: () => terminalRef.current?.getInputModeState().wheelEncoding ?? null,
+          send: (data) => callbacksRef.current.onInput?.(data),
+        },
         schedule: (callback, delay) => setTimeout(callback, delay) as unknown as number,
         cancel: (timer) => clearTimeout(timer),
       }),

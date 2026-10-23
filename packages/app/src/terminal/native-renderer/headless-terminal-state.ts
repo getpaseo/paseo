@@ -37,6 +37,7 @@ export interface NativeHeadlessTerminal {
 export interface NativeHeadlessTerminalInputModeState {
   applicationCursorKeys: boolean;
   bracketedPaste: boolean;
+  wheelEncoding: "SGR" | "SGR_PIXELS" | "DEFAULT" | null;
 }
 
 export interface TerminalBufferWindowInput {
@@ -95,6 +96,7 @@ interface XtermCoreService {
 interface HeadlessTerminalWithCore {
   _core?: {
     coreService?: XtermCoreService;
+    mouseStateService?: { activeEncoding: string };
     _bufferService?: {
       buffer?: {
         lines?: {
@@ -257,8 +259,17 @@ function extractCursorState(
 function extractInputModeState(
   terminal: HeadlessTerminalInstance,
 ): NativeHeadlessTerminalInputModeState {
-  const coreService = (terminal as unknown as HeadlessTerminalWithCore)._core?.coreService;
+  const core = (terminal as unknown as HeadlessTerminalWithCore)._core;
+  const coreService = core?.coreService;
+  const tracking = terminal.modes.mouseTrackingMode;
+  const encoding = core?.mouseStateService?.activeEncoding;
   return {
+    wheelEncoding:
+      tracking !== "none" &&
+      tracking !== "x10" &&
+      (encoding === "SGR" || encoding === "SGR_PIXELS" || encoding === "DEFAULT")
+        ? encoding
+        : null,
     applicationCursorKeys: coreService?.decPrivateModes?.applicationCursorKeys === true,
     bracketedPaste: coreService?.decPrivateModes?.bracketedPasteMode === true,
   };
