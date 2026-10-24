@@ -194,9 +194,9 @@ describe("runLsCommand", () => {
         entries: page.entries.map(({ agent }) => ({
           agent: {
             ...agent,
-            status: agent.title === "agent 3" ? "idle" : agent.status,
+            status: agent.title === "agent 1" ? "idle" : agent.status,
             background: agent.title === "agent 2",
-            archivedAt: agent.title === "agent 3" ? "2026-10-10T00:00:00.000Z" : null,
+            archivedAt: agent.title === "agent 1" ? "2026-10-10T00:00:00.000Z" : null,
           },
         })),
       };
