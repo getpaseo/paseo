@@ -1,3 +1,5 @@
+import { acquireUserMessageImage } from "@/attachments/daemon-uploaded-image";
+import type { UserMessageItem } from "@/types/stream";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,6 +18,8 @@ interface UseRewindAgentMutationInput {
   agentId?: string;
   messageId?: string;
   client?: DaemonClient | null;
+  images: UserMessageItem["images"];
+  attachments: UserMessageItem["attachments"];
 }
 
 interface RewindAgentInput {
@@ -38,11 +42,24 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
   const isPending = useIsMutating({ mutationKey, exact: true }) > 0;
   const { mutateAsync } = useMutation({
     mutationKey,
-    mutationFn: async ({ mode }: RewindAgentInput) => {
+    mutationFn: async ({ mode, rewoundText }: RewindAgentInput) => {
       if (!input.client || !input.agentId || !input.messageId) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      await input.client.rewindAgent(input.agentId, input.messageId, mode);
+      const client = input.client;
+      const draft =
+        composerRestore && shouldRestoreComposerForRewindMode(mode)
+          ? {
+              text: rewoundText,
+              images: await Promise.all(
+                (input.images ?? []).map((image) =>
+                  acquireUserMessageImage({ image, client, serverId: input.serverId }),
+                ),
+              ),
+              attachments: input.attachments,
+            }
+          : null;
+      await client.rewindAgent(input.agentId, input.messageId, mode);
       // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. A daemon with
       // the feature delivers the rewind on the live timeline; an older one replaced the timeline
       // and this client has to read it again.
@@ -64,12 +81,10 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
           ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
         });
       }
+      return draft;
     },
-    onSuccess: (_data, variables) => {
-      if (!shouldRestoreComposerForRewindMode(variables.mode)) {
-        return;
-      }
-      composerRestore?.completeRewind(variables.rewoundText);
+    onSuccess: (draft) => {
+      if (draft) composerRestore?.completeRewind(draft);
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : t("rewind.errors.failed"));
