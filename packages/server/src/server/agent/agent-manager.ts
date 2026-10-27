@@ -4763,7 +4763,7 @@ export class AgentManager {
             provider: agent.provider,
             reason: "interrupted",
           });
-          this.finalizeForegroundTurn(agent);
+          this.finalizeForegroundTurn(agent, { turnCanceled: true });
           this.runs.settleForegroundRun(agentId, pendingRun.token);
         }
         return null;
@@ -5083,7 +5083,11 @@ export class AgentManager {
     return streamForwarder;
   }
 
-  private finalizeForegroundTurn(agent: ActiveManagedAgent, turnId?: string): void {
+  private finalizeForegroundTurn(
+    agent: ActiveManagedAgent,
+    options?: { finishedTurnId?: string; turnCanceled?: boolean },
+  ): void {
+    const turnId = options?.finishedTurnId;
     const mutableAgent = agent;
     if (turnId) {
       this.runs.rememberFinalizedTurn(mutableAgent, turnId);
@@ -5126,7 +5130,7 @@ export class AgentManager {
     );
     if (!shouldHoldBusyForReplacement) {
       this.touchUpdatedAt(mutableAgent);
-      this.emitState(mutableAgent, { finishedTurnId: turnId });
+      this.emitState(mutableAgent, options);
     }
   }
 
@@ -5661,7 +5665,7 @@ export class AgentManager {
       if (!agent.pendingReplacement) {
         agent.lifecycle = "idle";
         this.touchUpdatedAt(agent);
-        this.emitState(agent);
+        this.emitState(agent, { turnCanceled: true });
       }
     } else if (settlement === "timed_out" && run.kind === "autonomous") {
       this.logger.warn(
@@ -7057,7 +7061,7 @@ export class AgentManager {
     // Keep the idle transition next to its state emission. A runtime refresh during the
     // timeline write must not publish the finish before we can supply its turn ID.
     if (
-      event.type === "turn_completed" &&
+      (event.type === "turn_completed" || event.type === "turn_canceled") &&
       terminalDisposition !== "stale" &&
       !isForegroundEvent &&
       !agent.activeForegroundTurnId &&
@@ -7069,11 +7073,15 @@ export class AgentManager {
 
     if (options?.fromHistory) return;
     this.runs.settleTerminalRun(agent.id, eventTurnId);
+    const stateOptions = {
+      finishedTurnId: eventTurnId,
+      turnCanceled: event.type === "turn_canceled",
+    };
     if (isForegroundEvent) {
-      this.finalizeForegroundTurn(agent, eventTurnId);
+      this.finalizeForegroundTurn(agent, stateOptions);
     } else if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
       // Publish autonomous readiness only after the tracked run has settled.
-      this.emitState(agent, { finishedTurnId: eventTurnId });
+      this.emitState(agent, stateOptions);
     }
   }
 
@@ -7259,7 +7267,6 @@ export class AgentManager {
           agent,
           event,
           eventTurnId,
-          isForegroundEvent,
           terminalDisposition,
           options,
         });
@@ -7396,7 +7403,6 @@ export class AgentManager {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "turn_canceled" }>;
     eventTurnId: string | undefined;
-    isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
     options:
       | {
@@ -7404,7 +7410,7 @@ export class AgentManager {
         }
       | undefined;
   }): void {
-    const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition, options } = params;
+    const { agent, event, eventTurnId, terminalDisposition, options } = params;
     this.logger.trace(
       {
         agentId: agent.id,
@@ -7418,9 +7424,6 @@ export class AgentManager {
       "agent.manager.turn.canceled",
     );
     if (terminalDisposition === "stale") return;
-    if (!isForegroundEvent && !agent.activeForegroundTurnId && !agent.pendingReplacement) {
-      agent.lifecycle = agent.historySaveError ? "error" : "idle";
-    }
     agent.lastError = agent.historySaveError;
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Interrupted");
   }
@@ -7862,10 +7865,10 @@ export class AgentManager {
 
   private emitState(
     agent: ManagedAgent,
-    options?: { persist?: boolean; finishedTurnId?: string },
+    options?: { persist?: boolean; finishedTurnId?: string; turnCanceled?: boolean },
   ): void {
     // Keep attention as an edge-triggered unread signal, not a level signal.
-    this.checkAndSetAttention(agent, options?.finishedTurnId);
+    this.checkAndSetAttention(agent, options);
     if (options?.persist !== false) {
       this.enqueueBackgroundPersist(agent);
     }
@@ -7898,7 +7901,10 @@ export class AgentManager {
     }
   }
 
-  private checkAndSetAttention(agent: ManagedAgent, finishedTurnId?: string): void {
+  private checkAndSetAttention(
+    agent: ManagedAgent,
+    options?: { finishedTurnId?: string; turnCanceled?: boolean },
+  ): void {
     const previousStatus = this.previousStatuses.get(agent.id);
     const currentStatus = agent.lifecycle;
 
@@ -7914,11 +7920,12 @@ export class AgentManager {
       return;
     }
 
-    const finished = previousStatus === "running" && currentStatus === "idle";
+    const finished =
+      previousStatus === "running" && currentStatus === "idle" && !options?.turnCanceled;
     if (agent.attention.requiresAttention) {
       // The unread finish stays the same; the notifier knows whether the user was told about it.
       if (finished && agent.attention.attentionReason === "finished") {
-        this.broadcastAgentAttention(agent, "finished", finishedTurnId);
+        this.broadcastAgentAttention(agent, "finished", options?.finishedTurnId);
       }
       return;
     }
@@ -7929,7 +7936,7 @@ export class AgentManager {
         attentionReason: "finished",
         attentionTimestamp: new Date(),
       };
-      this.broadcastAgentAttention(agent, "finished", finishedTurnId);
+      this.broadcastAgentAttention(agent, "finished", options?.finishedTurnId);
     }
   }
 
