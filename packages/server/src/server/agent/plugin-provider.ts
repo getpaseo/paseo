@@ -373,7 +373,10 @@ class ProviderRuntime {
         return ProviderStatusSchema.parse(
           await this.registration.status({ launch: providerLaunch }),
         );
-      if (!this.registration.command) await this.getConnection();
+      // No resolved launch means the plugin owns its own executable, so it has
+      // to report its own availability. A resolved launch already proves the
+      // executable exists.
+      if (!launch) await this.getConnection();
       return { available: true };
     } catch (error) {
       return {
