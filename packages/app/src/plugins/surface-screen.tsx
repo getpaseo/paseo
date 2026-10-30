@@ -3,7 +3,7 @@ import { useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useMemo, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, useState, type ComponentType } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
@@ -108,6 +108,7 @@ function SurfaceRenderer({
   params,
   theme,
   focused,
+  setTitle,
 }: {
   focused: boolean;
   Surface: ComponentType<PluginScreenProps>;
@@ -117,8 +118,10 @@ function SurfaceRenderer({
   host: PluginScreenProps["host"];
   params: PluginScreenParams;
   theme: PluginTheme;
+  setTitle: PluginScreenProps["setTitle"];
 }) {
   const navigation = usePluginHostNavigation(host.id);
+  useEffect(() => () => setTitle(null), [setTitle]);
   const openScreen = usePluginOpenScreen(plugin);
   const occurrenceContext = useMemo(
     () => ({
@@ -138,6 +141,7 @@ function SurfaceRenderer({
             navigation={navigation}
             params={params}
             openScreen={openScreen}
+            setTitle={setTitle}
           />
         </PluginSurfaceScope>
       </MarkdownOccurrenceContext.Provider>
@@ -219,7 +223,7 @@ export function PluginSurfaceScreenView({
     const serverIds = getPluginSurfaceContributionServerIds(installations, pluginId, identity);
     return hosts.filter((candidate) => serverIds.includes(candidate.serverId));
   }, [hosts, identity, installations, pluginId]);
-  const title = useMemo(() => {
+  const registeredTitle = useMemo(() => {
     if (surface && plugin)
       return resolvePluginScreenTitle(surface, sidebarItem, params, (text) =>
         plugin.i18n.resolve(text, plugin.locale),
@@ -227,6 +231,19 @@ export function PluginSurfaceScreenView({
     if (sidebarItem && plugin) return plugin.i18n.resolve(sidebarItem.title, plugin.locale);
     return pluginId || "Plugin";
   }, [params, plugin, pluginId, sidebarItem, surface]);
+  const titleKey = `${serverId}/${pluginId}/${identity?.kind ?? ""}/${identity?.id ?? ""}`;
+  const [override, setOverride] = useState<{ key: string; title: string } | null>(null);
+  const setTitle = useCallback(
+    (value: string | null) => {
+      setOverride((current) => {
+        if (value !== null) return { key: titleKey, title: value };
+        if (current?.key === titleKey) return null;
+        return current;
+      });
+    },
+    [titleKey],
+  );
+  const title = override?.key === titleKey ? override.title : registeredTitle;
   const icon = sidebarItem?.icon ?? null;
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
@@ -304,6 +321,7 @@ export function PluginSurfaceScreenView({
               layout={layout}
               params={params}
               focused={focused}
+              setTitle={setTitle}
               uniProps={pluginThemeMapping}
             />
           </SurfaceErrorBoundary>
