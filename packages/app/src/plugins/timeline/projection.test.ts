@@ -104,7 +104,11 @@ describe("plugin timeline projection", () => {
     expect(new Set(rows.map((row) => row.id)).size).toBe(2);
     expect(rows).toMatchObject([
       { source: { id: "message-1" }, pluginItemId: "part-0", data: { text: "Short" } },
-      { source: { id: "message-2" }, pluginItemId: "part-0", data: { text: "A much longer reply" } },
+      {
+        source: { id: "message-2" },
+        pluginItemId: "part-0",
+        data: { text: "A much longer reply" },
+      },
     ]);
     const updated = projectPluginTimelineItems(
       [{ ...second, text: "Updated reply" }],
