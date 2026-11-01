@@ -623,18 +623,6 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     return available ? Math.min(available, contentMaxWidth ?? available) : contentMaxWidth;
   };
   const contentWidth = readContentWidth();
-  // The virtualizer caches measured sizes by key. Two rows with one key overwrite
-  // each other's size on every measurement pass, so the layout never settles and
-  // React aborts with "Maximum update depth exceeded". A repeated id gets a suffix.
-  const historyVirtualizedKeys = useMemo(() => {
-    const used = new Set<string>();
-    return segments.historyVirtualized.map((row) => {
-      let key = row.id;
-      for (let repeat = 1; used.has(key); repeat++) key = `${row.id}:${repeat}`;
-      used.add(key);
-      return key;
-    });
-  }, [segments.historyVirtualized]);
   const rowVirtualizer = useVirtualizer({
     count: segments.historyVirtualized.length,
     enabled: shouldUseVirtualizer,
@@ -645,7 +633,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       height: scrollContainerRef.current?.clientHeight ?? 0,
     },
     getScrollElement: () => scrollContainerRef.current,
-    getItemKey: (index: number) => historyVirtualizedKeys[index] ?? index,
+    getItemKey: (index: number) => segments.historyVirtualized[index]?.id ?? index,
     estimateSize: (index: number) => {
       const row = segments.historyVirtualized[index];
       const measured = row && measuredRowHeights.current.get(row.id);
