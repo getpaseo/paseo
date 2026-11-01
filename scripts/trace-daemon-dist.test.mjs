@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { cp, mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -16,6 +17,8 @@ const sherpaModule =
   "packages/server/dist/server/server/speech/providers/local/sherpa/sherpa-onnx-node-loader.js";
 const sherpaEnvModule =
   "packages/server/dist/server/server/speech/providers/local/sherpa/sherpa-runtime-env.js";
+const claudeDist = "packages/server/dist/server/server/agent/providers/claude";
+const rewindFiles = [`${claudeDist}/rewind-worker.js`, `${claudeDist}/rewind-session-store.js`];
 
 // Mirrors nix/package.nix's installPhase: copy every traced path into $out.
 async function installTracedDaemon(outRoot) {
@@ -24,12 +27,14 @@ async function installTracedDaemon(outRoot) {
     [path.join(repoRoot, "scripts/trace-daemon.mjs")],
     { cwd: repoRoot, maxBuffer: 64 * 1024 * 1024 },
   );
-  for (const file of stdout.split("\n").filter(Boolean)) {
+  const files = stdout.split("\n").filter(Boolean);
+  for (const file of files) {
     await cp(path.join(repoRoot, file), path.join(outRoot, file), {
       recursive: true,
       verbatimSymlinks: true,
     });
   }
+  return files;
 }
 
 test("traced daemon closure ships runtime dependencies and OpenCode bridge plugins", async () => {
@@ -66,6 +71,35 @@ test("traced daemon closure ships runtime dependencies and OpenCode bridge plugi
       );
       assert.ok(artifact.byteLength > 0, `OpenCode v${version} bridge plugin is empty`);
     }
+  } finally {
+    await rm(outRoot, { recursive: true, force: true });
+  }
+});
+
+test("traced daemon closure ships the Claude rewind worker and forks a transcript", async () => {
+  const outRoot = await mkdtemp(path.join(os.tmpdir(), "trace-daemon-dist-"));
+  try {
+    const files = await installTracedDaemon(outRoot);
+    for (const file of rewindFiles) {
+      assert.ok(files.includes(file), `${file} is missing from the traced closure`);
+    }
+
+    const { realClaudeRewindSdk } = await import(
+      pathToFileURL(path.join(outRoot, claudeDist, "rewind.js")).href
+    );
+    const sessionId = randomUUID();
+    const user = randomUUID();
+    const transcriptPath = path.join(outRoot, `${sessionId}.jsonl`);
+    await writeFile(
+      transcriptPath,
+      `${JSON.stringify({ type: "user", uuid: user, parentUuid: null, sessionId, message: { role: "user", content: "first" } })}\n`,
+    );
+    const fork = await realClaudeRewindSdk.forkSession(sessionId, {
+      upToMessageId: user,
+      transcriptPath,
+    });
+    const forked = await readFile(path.join(outRoot, `${fork.sessionId}.jsonl`), "utf8");
+    assert.equal(JSON.parse(forked.split("\n")[0]).forkedFrom.messageUuid, user);
   } finally {
     await rm(outRoot, { recursive: true, force: true });
   }
