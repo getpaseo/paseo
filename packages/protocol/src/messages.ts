@@ -985,6 +985,7 @@ export const AgentStreamEventPayloadSchema = z.discriminatedUnion("type", [
     usage: AgentUsageSchema.optional(),
     metrics: z.array(AgentMetricSchema).optional(),
     nextTurnPending: z.boolean().optional(),
+    stopReason: z.enum(["end_turn", "max_turn_requests", "max_tokens", "refusal"]).optional(),
   }),
   z.object({
     type: z.literal("turn_failed"),
