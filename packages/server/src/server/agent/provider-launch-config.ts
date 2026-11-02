@@ -45,7 +45,8 @@ export interface ResolvedProviderLaunch {
   command: string;
   args: string[];
   source: ProviderLaunchSource;
-  env?: ProcessEnvRecord;
+  /** Finalized provider environment from createProviderEnv(), ready for child execution. */
+  env?: ExternalProcessEnv;
 }
 
 export interface ProviderLaunchAvailability {
@@ -91,7 +92,7 @@ async function resolveLaunchPath(
   env?: ProcessEnvRecord,
   options?: { probe?: boolean },
 ): Promise<string | null> {
-  const found = await findExecutable(command, { env, probe: options?.probe });
+  const found = await findExecutable(command, { env, envMode: env ? "internal" : "external", probe: options?.probe });
   if (found) {
     return found;
   }
@@ -103,11 +104,12 @@ async function resolveLaunchPath(
 
 async function resolveDefaultLaunchPath(
   defaultBinary: ProviderLaunchDefault,
+  env?: ProcessEnvRecord,
   options?: { probe?: boolean },
 ): Promise<string | null> {
   return defaultBinary.resolvePath
     ? await defaultBinary.resolvePath()
-    : await resolveLaunchPath(defaultBinary.command, undefined, options);
+    : await resolveLaunchPath(defaultBinary.command, env, options);
 }
 
 export interface ResolveProviderLaunchOptions {
@@ -147,7 +149,7 @@ export async function checkProviderLaunchAvailable(
 ): Promise<ProviderLaunchAvailability> {
   const resolvedPath =
     defaultBinary && launch.source !== "override"
-      ? await resolveDefaultLaunchPath(defaultBinary, options)
+      ? await resolveDefaultLaunchPath(defaultBinary, launch.env, options)
       : await resolveLaunchPath(launch.command, launch.env, options);
   return {
     available: resolvedPath !== null,
