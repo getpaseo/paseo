@@ -413,6 +413,8 @@ import type {
   AgentUsage,
   JsonValue,
 } from "./agent-types.js";
+// The stop-reason schema is a value, not a type: the wire schema below uses it.
+import { AgentTurnStopReasonSchema } from "./agent-types.js";
 
 // WebSocket payloads have already crossed JSON serialization. Keeping this as
 // unknown avoids zod-aot's recursive z.json() object-codegen regression.
@@ -985,7 +987,7 @@ export const AgentStreamEventPayloadSchema = z.discriminatedUnion("type", [
     usage: AgentUsageSchema.optional(),
     metrics: z.array(AgentMetricSchema).optional(),
     nextTurnPending: z.boolean().optional(),
-    stopReason: z.enum(["end_turn", "max_turn_requests", "max_tokens", "refusal"]).optional(),
+    stopReason: AgentTurnStopReasonSchema.optional(),
   }),
   z.object({
     type: z.literal("turn_failed"),
