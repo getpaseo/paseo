@@ -4007,7 +4007,6 @@ export class CodexAppServerAgentSession implements AgentSession {
   private savedThreadId: string | null = null;
   private acceptedTurnId: string | null = null;
   private currentTurnId: string | null = null;
-  private promptRejection: string | null = null;
   private pendingForegroundTurnIdentification: {
     foregroundTurnId: string;
     promise: Promise<string | null>;
@@ -7657,7 +7656,15 @@ export class CodexAppServerAgentSession implements AgentSession {
       .map((entry) => entry.text.trim())
       .filter((text) => text.length > 0)
       .join("\n\n");
-    this.promptRejection = feedback || "Prompt rejected by a UserPromptSubmit hook.";
+    this.emitEvent({
+      type: "timeline",
+      provider: CODEX_PROVIDER,
+      item: {
+        type: "notification",
+        level: "error",
+        message: feedback || "Prompt rejected by a UserPromptSubmit hook.",
+      },
+    });
   }
 
   private handleTurnCompletedNotification(
@@ -7681,8 +7688,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (parsed.status !== "interrupted" && this.currentTurnId) {
       this.terminalProcessIdsByTurnId.delete(this.currentTurnId);
     }
-    if (parsed.status === "failed" || this.promptRejection !== null) {
-      const error = this.promptRejection ?? parsed.errorMessage ?? "Codex turn failed";
+    if (parsed.status === "failed") {
+      const error = parsed.errorMessage ?? "Codex turn failed";
       this.settleStreamRetry({ status: "failed", error });
       this.emitEvent({
         type: "turn_failed",
@@ -7787,7 +7794,6 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private resetTurnTrackingState(): void {
-    this.promptRejection = null;
     this.latestPlanResult = null;
     this.emittedItemStartedIds.clear();
     this.emittedItemCompletedIds.clear();
