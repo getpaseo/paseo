@@ -217,14 +217,24 @@ class ProviderRuntime {
 
   /** The launch after overrides, and where its executable resolves. */
   private async resolveConfiguredLaunch(options?: { probe?: boolean }) {
-    const command = this.registration.command;
+    const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
+    const override = this.runtimeSettings?.command;
+    if (override?.mode === "replace") {
+      const launch = await resolveProviderLaunch({ commandConfig: override });
+      launch.env = env;
+      return {
+        launch,
+        env,
+        availability: await checkProviderLaunchAvailable(launch, undefined, options),
+      };
+    }
+    const command = this.registration.command ?? (await this.registration.resolveCommand?.());
     if (!command) return undefined;
     const launch = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      commandConfig: override,
       defaultBinary: command[0],
     });
     if (launch.source !== "override") launch.args.unshift(...command.slice(1));
-    const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
     launch.env = env;
     return {
       launch,
