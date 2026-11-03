@@ -2440,6 +2440,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.pendingSettledMessages = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
+    if (this.closed) return;
     this.emit(
       stopped
         ? { type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" }
