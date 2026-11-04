@@ -40,6 +40,7 @@ import type {
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
   ProviderDiagnosticResponseMessage,
+  ProviderSubagentDescriptorPayload,
   ProviderUsageListResponseMessage,
   ProjectPlacementPayload,
   WorkspaceProjectDescriptorPayload,
@@ -156,6 +157,7 @@ export interface PaseoClientConfig {
 
 export type PaseoWorkspace = WorkspaceDescriptorPayload;
 export type PaseoAgent = AgentSnapshotPayload;
+export type PaseoProviderSubagent = ProviderSubagentDescriptorPayload;
 export type PaseoAgentListOptions = FetchAgentsOptions;
 export type PaseoProject = WorkspaceProjectDescriptorPayload;
 export type PaseoProjectListOptions = Omit<ProjectListRequestMessage, "type" | "requestId"> & {
@@ -404,6 +406,12 @@ export type PaseoAgentTimelineEvent =
 
 export type PaseoAgentTimelineSubscription = ReturnType<DaemonClient["subscribeAgentTimeline"]>;
 
+/** Child executions the provider runs inside this agent, such as Claude Code Task subagents. */
+export interface PaseoAgentProviderSubagentsHandle {
+  /** Rejects when the daemon reports an error for the parent agent. */
+  list(): Promise<PaseoProviderSubagent[]>;
+}
+
 export interface PaseoAgentTimelineHandle {
   append(item: Omit<PluginTimelineItem, "pluginId">): Promise<{ seq: number; epoch: string }>;
   /**
@@ -514,6 +522,7 @@ export interface PaseoAgentHandle {
   readonly timeline: PaseoAgentTimelineHandle;
   readonly backgroundWork: PaseoAgentBackgroundWorkHandle;
   readonly queue: PaseoAgentQueueHandle;
+  readonly providerSubagents: PaseoAgentProviderSubagentsHandle;
   current(): PaseoAgent | null;
   refresh(requestId?: string): Promise<PaseoAgentRefetchResult | null>;
   /**
@@ -1234,6 +1243,9 @@ function createAgentHandleFactory(
             void subscription.release();
           };
         },
+      },
+      providerSubagents: {
+        list: async () => (await daemonClient.listProviderSubagents(id)).subagents,
       },
       get workspaceId() {
         return current?.workspaceId ?? null;
