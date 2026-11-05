@@ -12,7 +12,6 @@ import { z } from "zod";
 import {
   isGitHubHost,
   parseGitHubRemoteIdentity,
-  parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
 import { isExecutableLaunchFailure } from "../executable-resolution/executable-resolution.js";
@@ -1199,7 +1198,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   >();
   const pollTargets = new Map<string, GitHubPollTarget>();
   const checkLogTailCache = new Map<string, { logTail: string; logTruncated: boolean }>();
-  // Rollup nodes for merged/closed PRs keyed by repo#number@headOid: their
+  // Rollup nodes for merged/closed PRs keyed by host:repo#number@headOid: their
   // checks can no longer change, so each is fetched at most once per daemon run.
   const frozenPullRequestChecksCache = new Map<string, unknown[]>();
   const pollRepositoryRedirects = new LRUCache<
@@ -1399,7 +1398,9 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (!remoteUrl) {
       return { slug: null, authoritative: false };
     }
-    return { slug: parseGitHubRemoteUrl(remoteUrl)?.repo ?? null, authoritative: true };
+    const location = parseGitRemoteLocation(remoteUrl);
+    const slug = location ? (parseGitHubRemoteIdentity(location.path)?.repo ?? null) : null;
+    return { slug, authoritative: true };
   }
 
   function resolveRepoSlugCached(cwd: string): Promise<string | null> {
@@ -2378,7 +2379,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       }
       const frozenKey =
         node.state !== "OPEN" && node.headRefOid.length > 0
-          ? `${entry.owner}/${entry.name}#${node.number}@${node.headRefOid}`
+          ? `${entry.host}\n${entry.owner}/${entry.name}#${node.number}@${node.headRefOid}`
           : null;
       const cachedRollup = frozenKey ? frozenPullRequestChecksCache.get(frozenKey) : undefined;
       if (frozenKey && cachedRollup) {
