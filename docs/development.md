@@ -45,6 +45,7 @@ npm run build:app-deps     # client, highlight, expo-two-way-audio, plugin
 ## Dependency patches and overrides
 
 - `patches/*.patch` runs only when the package is listed in `scripts/postinstall-patches.mjs` (`patchedPackages`). Patch both `src/` (Metro) and `lib/` (Node/Vitest) so app bundles and tests agree.
+- For Kotlin or Java patches to an Expo module that ships a precompiled AAR, add the Gradle project name to `expo.autolinking.android.buildFromSource` in `packages/app/package.json`. Remove the entry with the patch. The F-Droid profile already builds every module from source.
 - Declare tooling that peer-depends on `expo` or `react-native` in root `devDependencies`. npm ignores root `overrides` inside workspace-local `node_modules` (#7730).
 
 ## Dependency signature audit
