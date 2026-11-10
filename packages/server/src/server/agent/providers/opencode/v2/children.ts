@@ -11,13 +11,70 @@ import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 
 import type { ProviderSubagentInputEvent } from "../../../provider-subagents/store.js";
 
-import { syncTailMessagesByIds } from "./history.js";
+import { messages, syncTailMessagesByIds } from "./history.js";
 import { buildOpenCodeSubagentSubtitle } from "../subagent-presentation.js";
 
 import type { V2Api } from "./api.js";
 
 const DEFAULT_DELTA_DEBOUNCE_MS = 50;
 const MAX_CHILD_TAIL_IDS = 32;
+
+async function visitSessionChildren(
+  client: V2Api,
+  parentID: string,
+  visit: (info: SessionInfo) => Promise<void>,
+  visited = new Set([parentID]),
+): Promise<void> {
+  let cursor: string | undefined;
+  do {
+    const page = await client.session.list({ ...(cursor ? { cursor } : { parentID }), limit: 100 });
+    for (const child of page.data) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
+      await visit(child);
+      await visitSessionChildren(client, child.id, visit, visited);
+    }
+    cursor = page.cursor.next ?? undefined;
+  } while (cursor);
+}
+
+function childTimeline(id: string, events: AgentStreamEvent[]): AgentStreamEvent[] {
+  return events.flatMap((event): AgentStreamEvent[] =>
+    event.type === "timeline"
+      ? [
+          {
+            type: "provider_subagent",
+            provider: "opencode",
+            event: { type: "timeline", id, item: event.item, timestamp: event.timestamp },
+          },
+        ]
+      : [],
+  );
+}
+
+export async function readSessionChildrenHistory(
+  client: V2Api,
+  rootID: string,
+): Promise<AgentStreamEvent[]> {
+  const children: SessionInfo[] = [];
+  await visitSessionChildren(client, rootID, async (info) => {
+    children.push(info);
+  });
+  if (children.length === 0) return [];
+  const active = await client.session.active();
+  const events: AgentStreamEvent[] = [];
+  for (const info of children) {
+    events.push({
+      type: "provider_subagent",
+      provider: "opencode",
+      event: buildChildPresentation(info, rootID, resolveChildStatus(info, active)).presentation,
+    });
+    await new V2Timeline(false).messages(await messages(client, info.id), (event) => {
+      events.push(...childTimeline(info.id, [event]));
+    });
+  }
+  return events;
+}
 
 interface ChildrenOptions {
   client(): V2Api;

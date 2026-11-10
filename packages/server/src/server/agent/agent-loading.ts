@@ -40,14 +40,16 @@ export type AgentHistorySource =
   | { kind: "stored"; record: StoredAgentRecord };
 
 export interface LoadAgentHistoryDeps extends EnsureAgentLoadedDeps {
-  agentManager: AgentLoaderManager & Pick<AgentManager, "hasStoredHistory">;
+  agentManager: AgentLoaderManager &
+    Pick<AgentManager, "hasStoredHistory"> &
+    Partial<Pick<AgentManager, "importMissingProviderHistory">>;
 }
 
 /**
  * Resolves an agent for reading its history. A loaded agent is read live. A stored agent whose
  * history the timeline holds is read without resuming its provider, so it reads even when its
- * provider is no longer available. Otherwise the provider is resumed, which imports its history
- * and requires the provider.
+ * provider is no longer available. A dedicated provider reader can import missing history
+ * without registering a runtime. Providers without a reader still use the resume path.
  */
 export async function loadAgentHistory(
   agentId: string,
@@ -58,8 +60,15 @@ export async function loadAgentHistory(
   await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
   const record = await deps.agentStorage.get(agentId);
   if (!record) throw new AgentNotFoundError(agentId);
-  if (await deps.agentManager.hasStoredHistory(agentId)) {
-    return { kind: "stored", record };
+  if (await deps.agentManager.hasStoredHistory(agentId)) return { kind: "stored", record };
+  const providers = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
+  if (
+    isStoredAgentProviderAvailable(record, providers) &&
+    (await deps.agentManager.importMissingProviderHistory?.(record))
+  ) {
+    const currentRecord = await deps.agentStorage.get(agentId);
+    if (!currentRecord) throw new AgentNotFoundError(agentId);
+    return { kind: "stored", record: currentRecord };
   }
   return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
 }

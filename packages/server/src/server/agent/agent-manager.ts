@@ -172,7 +172,11 @@ import {
 } from "./background-work/index.js";
 import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import {
+  buildSessionConfig,
+  extractAttention,
+  toAgentPersistenceHandle,
+} from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
@@ -3435,6 +3439,55 @@ export class AgentManager {
   /** Whether the timeline holds the agent's history, so reads need no provider session. */
   async hasStoredHistory(agentId: string): Promise<boolean> {
     return (await this.timeline.describe({ agentId })) !== null;
+  }
+
+  /**
+   * Imports missing history through the provider's reader without registering a live session.
+   * The lifecycle lane prevents an interactive resume from racing this import.
+   */
+  importMissingProviderHistory(record: StoredAgentRecord): Promise<boolean> {
+    const { id: agentId } = record;
+    return this.runLifecycleMutation(agentId, async () => {
+      if (this.getAgent(agentId)) return false;
+      if (await this.hasStoredHistory(agentId)) return true;
+      const current = this.registry ? await this.registry.get(agentId) : record;
+      if (!current) throw new AgentNotFoundError(agentId);
+      const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), current.persistence);
+      if (!handle) return false;
+      const client = this.requireClient(handle.provider);
+      if (!client.readSessionHistory) return false;
+      await this.importProviderHistoryForRecord(
+        current,
+        handle,
+        client,
+        client.readSessionHistory.bind(client),
+      );
+      return true;
+    });
+  }
+
+  private async importProviderHistoryForRecord(
+    record: StoredAgentRecord,
+    handle: AgentPersistenceHandle,
+    client: AgentClient,
+    read: NonNullable<AgentClient["readSessionHistory"]>,
+  ): Promise<void> {
+    this.assertAcceptingAgentRegistrations();
+    if (!(await client.isAvailable())) {
+      throw new Error(
+        `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
+      );
+    }
+    const launch = await this.resolveHistoryReadLaunch(record, client);
+    const result = await read(handle, { cwd: record.cwd, agentId: record.id, ...launch });
+    const history = await this.readProviderHistory(result.events);
+    this.assertAcceptingAgentRegistrations();
+    const imported = await this.timeline.importHistory({ agentId: record.id }, history.entries, {
+      timestamp: record.updatedAt,
+    });
+    if (imported.kind === "imported") {
+      await this.applyProviderSubagentHistory(record.id, history.subagents, { dispatch: false });
+    }
   }
 
   /** Validates a reload's launch before it closes the running session. */
@@ -6988,7 +7041,7 @@ export class AgentManager {
    * halfway changes nothing.
    */
   private async readProviderHistory(
-    stream: AsyncIterable<AgentStreamEvent>,
+    stream: AsyncIterable<AgentStreamEvent> | Iterable<AgentStreamEvent>,
   ): Promise<ProviderHistory> {
     const history: ProviderHistory = { entries: [], subagents: [] };
     // Finds the footer row a replayed turn's stats belong on, by the same rule live turns use.
@@ -8923,6 +8976,35 @@ export class AgentManager {
           daemonAppendSystemPrompt,
         }
       : next;
+  }
+
+  private async resolveHistoryReadLaunch(
+    record: StoredAgentRecord,
+    client: AgentClient,
+  ): Promise<Pick<AgentLaunchContext, "env" | "wrap">> {
+    if (!this.pluginSessions) return { env: record.launchEnv };
+    const { env, wrap } = await this.pluginSessions.openSession({
+      agentId: record.id,
+      provider: client.provider,
+      cwd: record.cwd,
+      workspaceId: record.workspaceId ?? null,
+      reason: "resume",
+      purpose: "history",
+      env: { ...record.launchEnv },
+      title: record.title ?? null,
+      background: record.background === true,
+      ...agentEntityData(record),
+      capabilities: {
+        tools: false,
+        disabledTools: [],
+        appendSystemPrompt: false,
+        mcpServers: false,
+      },
+      tools: [],
+      mcpServers: {},
+    });
+    if (wrap) await requireLaunchWrap(client);
+    return { env: Object.keys(env).length > 0 ? env : undefined, wrap };
   }
 
   private async buildLaunchContext(

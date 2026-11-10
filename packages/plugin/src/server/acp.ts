@@ -9,13 +9,15 @@ import type {
   ProviderConfigState,
   ProviderError,
   ProviderMode,
+  ProviderHistoryReadRequest,
+  ProviderHistoryReadResult,
   ProviderNotice,
   ProviderPersistence,
   ProviderRegistration,
   ProviderTimelineItem,
   ProviderToolCallDetail,
 } from "./provider.js";
-import { createAcpProviderConnection } from "./acp-internal/connection.js";
+import { createAcpProviderConnection, readAcpProviderHistory } from "./acp-internal/connection.js";
 
 export { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 
@@ -242,6 +244,11 @@ export function runAcpProvider(options: RunAcpProviderOptions): ProviderRegistra
         }),
     // Each command-based session spawns its own process, so it can run behind that session's wrap.
     ...(hasCommand ? { launchWrap: true } : {}),
+    async readSessionHistory(
+      request: ProviderHistoryReadRequest,
+    ): Promise<ProviderHistoryReadResult> {
+      return await readAcpProviderHistory(options, request);
+    },
     connect(request) {
       return createAcpProviderConnection(options, request);
     },

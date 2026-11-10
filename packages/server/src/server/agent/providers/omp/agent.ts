@@ -17,6 +17,8 @@ import {
   type AgentDraftControls,
   type AgentOptionControl,
   type AgentClientInstallation,
+  type AgentHistoryReadContext,
+  type AgentHistoryReadResult,
   type AgentLaunchContext,
   type AgentMetadata,
   type AgentMode,
@@ -2952,6 +2954,28 @@ export class OmpAgentClient implements AgentClient {
         throw error;
       }
     };
+  }
+
+  async readSessionHistory(
+    handle: AgentPersistenceHandle,
+    context?: AgentHistoryReadContext,
+  ): Promise<AgentHistoryReadResult> {
+    // This purpose reads the transcript and blob attachments without launching OMP.
+    const session = await this.resumeSession(
+      handle,
+      context?.cwd ? { cwd: context.cwd } : undefined,
+      context,
+      { purpose: "history" },
+    );
+    try {
+      const events: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) {
+        events.push(event);
+      }
+      return { events, coverage: { kind: "complete" } };
+    } finally {
+      await session.close();
+    }
   }
 
   async fetchCatalog(
