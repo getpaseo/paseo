@@ -35,7 +35,7 @@ import {
   resolvePluginWorkspacePanel,
   type ParsedPluginPanelParams,
 } from "./resolution";
-import { resolvePluginPlatform } from "../platform";
+import { usePluginLayout } from "../layout";
 
 const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
@@ -179,8 +179,8 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
-  const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
-  const navigation = usePluginHostNavigation(serverId);
+  const layout = usePluginLayout(compact);
+  const navigation = usePluginHostNavigation(serverId, target.pluginId);
   const openScreen = usePluginOpenScreen(plugin);
 
   if (!plugin || !contribution || !workspaceExists) {

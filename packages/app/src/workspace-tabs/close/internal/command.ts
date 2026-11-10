@@ -1,3 +1,4 @@
+import { discardAgentLaunchForClosedDraft } from "@/plugins/agent-launch/journal";
 import type { QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
@@ -140,6 +141,7 @@ function removeTab(
   if (target.kind === "draft") {
     const draftKey = buildDraftStoreKey({ serverId, agentId: "", draftId: target.draftId });
     const drafts = useDraftStore.getState();
+    void discardAgentLaunchForClosedDraft(target.draftId).catch(() => undefined);
     drafts.clearDraftInput({ draftKey, lifecycle: "abandoned" });
     drafts.clearDraftMetadata({ draftKey });
   }

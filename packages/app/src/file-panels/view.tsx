@@ -1,3 +1,4 @@
+import { usePluginHostNavigation } from "@/plugins/host-navigation";
 import { PluginClientStateProvider } from "@getpaseo/plugin/client/host";
 import { createPluginClientStateSource } from "@/plugins/client-state/source";
 import { useMemo } from "react";
@@ -8,8 +9,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
 import { usePanelTab } from "@/panels/panel-instance-attributes";
 import { useHosts } from "@/runtime/host-runtime";
-import { usePluginHostNavigation } from "@/plugins/host-navigation";
-import { resolvePluginPlatform } from "@/plugins/platform";
+import { usePluginLayout } from "@/plugins/layout";
 import { toPluginTheme } from "@/plugins/theme";
 import type { Theme } from "@/styles/theme";
 import type { BuiltinFilePanelProps, FilePanel } from "./panels";
@@ -45,7 +45,7 @@ function FilePanelHost({
   const hosts = useHosts();
   const label = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label }), [serverId, label]);
-  const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
+  const layout = usePluginLayout(compact);
   const stateSource = useMemo(() => createPluginClientStateSource(serverId), [serverId]);
   const navigation = usePluginHostNavigation(serverId);
   const props: Omit<BuiltinFilePanelProps, "tab"> = {

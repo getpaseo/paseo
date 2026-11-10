@@ -3630,6 +3630,7 @@ function WorkspaceMarkdownLinks({
   return (
     <AssistantFileLinkResolverProvider {...fileLinks}>
       <ForgeShorthandProvider
+        serverId={fileLinks.serverId}
         forge={workspace?.forge}
         remoteUrl={workspace?.gitRuntime?.remoteUrl}
         forgeWeb={workspace?.forgeWeb}
