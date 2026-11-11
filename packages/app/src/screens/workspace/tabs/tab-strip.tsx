@@ -99,6 +99,7 @@ const TAB_MODIFIED_DOT_SIZE = 8;
 const TAB_RAIL_GLYPH_SIZE = paneContentToolbarIconSize(false);
 const TAB_MIN_WIDTH = 64;
 const TAB_MAX_WIDTH = 160;
+const TOUCH_ACTIVE_TAB_MAX_WIDTH = 240;
 const TAB_CLOSE_BUTTON_RESERVED_WIDTH = 0;
 const TAB_LABEL_LAYOUT_ALLOWANCE = 4;
 
@@ -315,6 +316,7 @@ export interface TabStripItem {
 }
 
 export interface TabMenuContext {
+  name: string;
   index: number;
   tabCount: number;
   /** For a menu row that covers the tab without the pointer leaving it. */
@@ -747,7 +749,7 @@ function TabChip({
           </View>
         ) : null}
 
-        {renderMenu(tab, { index, tabCount, dismissHover })}
+        {renderMenu(tab, { index, tabCount, dismissHover, name })}
       </ContextMenu>
     </View>
   );
@@ -897,6 +899,8 @@ export function TabStrip({
   const isCompact = useIsCompactFormFactor();
   const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
   const tabScrollBoundary = useHorizontalScrollBoundary();
+  const { onContentSizeChange } = tabScrollBoundary;
+  const prioritizeActiveTab = isNative && !isCompact;
   const expectedTabKeys = useMemo(
     () => new Set([...tabs.map((item) => item.tab.key), ...pendingTabKeys]),
     [pendingTabKeys, tabs],
@@ -964,15 +968,22 @@ export function TabStrip({
     });
   }, [tabLabels, tabs, trackSnapshot]);
 
+  const activeTabIndex = displayedTabs.findIndex((item) => item.isActive);
+  const activeTab = useMemo(() => {
+    if (!prioritizeActiveTab || activeTabIndex < 0) return null;
+    return { index: activeTabIndex, maxWidth: TOUCH_ACTIVE_TAB_MAX_WIDTH };
+  }, [activeTabIndex, prioritizeActiveTab]);
+
   const { layout } = useWorkspaceTabLayout({
+    activeTab,
     tabLabelWidths: trackSnapshot?.labelWidths ?? [],
     viewportWidthOverride: tabsContainerWidth > 0 ? tabsContainerWidth : null,
     metrics: layoutMetrics,
     compact: isCompact,
   });
   const activeTabKey = useMemo(() => {
-    const activeTab = displayedTabs.find((item) => item.isActive);
-    return activeTab ? tabKeyExtractor(activeTab) : null;
+    const current = displayedTabs.find((item) => item.isActive);
+    return current ? tabKeyExtractor(current) : null;
   }, [displayedTabs]);
   const tabsScrollRef = useWorkspaceTabsScroll(
     layout.requiresHorizontalScrollFallback,
@@ -986,6 +997,34 @@ export function TabStrip({
       tabsScrollRef.current?.scrollTo({ x: 0, animated: false });
     }
   }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
+
+  const activeTabOffset = useMemo(() => {
+    if (!activeTab) return 0;
+    return layout.items
+      .slice(0, activeTab.index)
+      .reduce((offset, item) => offset + item.width + TAB_CHIP_GAP, 0);
+  }, [activeTab, layout.items]);
+  const revealActiveTab = useCallback(() => {
+    if (!prioritizeActiveTab || tabsContainerWidth <= 0) return;
+    const x = layout.requiresHorizontalScrollFallback ? activeTabOffset : 0;
+    tabsScrollRef.current?.scrollTo({ x, animated: false });
+  }, [
+    activeTabOffset,
+    layout.requiresHorizontalScrollFallback,
+    prioritizeActiveTab,
+    tabsContainerWidth,
+    tabsScrollRef,
+  ]);
+  useEffect(() => {
+    revealActiveTab();
+  }, [revealActiveTab]);
+  const handleTabsContentSizeChange = useCallback(
+    (width: number) => {
+      onContentSizeChange(width);
+      revealActiveTab();
+    },
+    [revealActiveTab, onContentSizeChange],
+  );
 
   const handleDragEnd = useCallback(
     (nextTabs: TabStripItem[]) => {
@@ -1122,7 +1161,7 @@ export function TabStrip({
           contentContainerStyle={styles.tabsContent}
           showsHorizontalScrollIndicator={false}
           onLayout={tabScrollBoundary.onLayout}
-          onContentSizeChange={tabScrollBoundary.onContentSizeChange}
+          onContentSizeChange={handleTabsContentSizeChange}
           onScroll={tabScrollBoundary.onScroll}
           scrollEventThrottle={16}
         >
