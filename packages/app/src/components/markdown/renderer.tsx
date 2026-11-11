@@ -22,9 +22,9 @@ import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
 import { PENDING_MARKDOWN_IMAGE } from "./source";
 import {
+  createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
   PENDING_MARKDOWN_LINK,
-  splitStreamingMarkdown,
 } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
@@ -78,10 +78,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
   const completeLines = nativeStreaming
     ? props.text.slice(0, props.text.lastIndexOf("\n") + 1)
     : "";
-  const boundary = useMemo(
-    () => splitStreamingMarkdown(completeLines, true).head.length,
-    [completeLines],
-  );
+  const [splitStreaming] = useState(createStreamingMarkdownSplitter);
+  const boundary = useMemo(() => splitStreaming(completeLines), [completeLines, splitStreaming]);
   const tailStabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(
     null,
   );
