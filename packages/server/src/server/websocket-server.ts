@@ -73,7 +73,7 @@ import { join } from "path";
 import { getCachedHostMachineKind } from "./host-machine-kind.js";
 import { getHostName } from "./host-name.js";
 import { randomUUID } from "node:crypto";
-import { AdaptiveEventLoopDelayMonitor } from "./websocket/event-loop-delay.js";
+import { EventLoopDelayMonitor } from "./websocket/event-loop-delay.js";
 import type {
   AgentAttentionEvent,
   AgentManager,
@@ -1056,7 +1056,7 @@ export class VoiceAssistantWebSocketServer {
   private runtimeMetricsInterval: ReturnType<typeof setInterval> | null = null;
   private applicationSocketLeaseInterval: ReturnType<typeof setInterval> | null = null;
   private readonly applicationSocketLease = new ApplicationSocketLease<WebSocketLike>();
-  private eventLoopDelayMonitor: AdaptiveEventLoopDelayMonitor | null = null;
+  private eventLoopDelayMonitor: EventLoopDelayMonitor | null = null;
   private unsubscribeSpeechReadiness: (() => void) | null = null;
   private unsubscribeDaemonConfigChange: (() => void) | null = null;
   private unsubscribePasswordChange: (() => void) | null = null;
@@ -1518,7 +1518,7 @@ export class VoiceAssistantWebSocketServer {
 
   private startRuntimeMetricsInterval(): void {
     this.suspendGapDetector.start();
-    this.eventLoopDelayMonitor = new AdaptiveEventLoopDelayMonitor();
+    this.eventLoopDelayMonitor = new EventLoopDelayMonitor();
     const runtimeMetricsInterval = setInterval(() => {
       this.flushRuntimeMetrics();
     }, WS_RUNTIME_METRICS_FLUSH_MS);
