@@ -164,6 +164,40 @@ export async function* streamOmpHistory(input: {
   return replay;
 }
 
+/**
+ * Replays the session, then the current todo snapshot. The snapshot has no session entry of
+ * its own, so it takes the last replayed timestamp: unstamped, the daemon records it at
+ * hydration time, and the last turn's footer then reads "now" and a duration spanning every
+ * day since the turn really ended.
+ */
+export async function* streamOmpHistoryWithTodos(
+  input: Parameters<typeof streamOmpHistory>[0],
+  readTodos: () => Promise<readonly AgentTimelineItem[]> | readonly AgentTimelineItem[],
+): AsyncGenerator<AgentStreamEvent, OmpHistoryReplay> {
+  let lastTimestamp: string | undefined;
+  const history = streamOmpHistory(input);
+  try {
+    let next = await history.next();
+    while (!next.done) {
+      const event = next.value;
+      if (event.type === "timeline" && event.timestamp) lastTimestamp = event.timestamp;
+      yield event;
+      next = await history.next();
+    }
+    for (const item of await readTodos()) {
+      yield {
+        type: "timeline",
+        provider: input.provider,
+        item,
+        ...(lastTimestamp ? { timestamp: lastTimestamp } : {}),
+      };
+    }
+    return next.value;
+  } finally {
+    await history.return({ lastReply: null });
+  }
+}
+
 async function* replaySubagentTranscript(
   transcript: OmpSubagentTranscript,
   provider: AgentProvider,
