@@ -683,18 +683,16 @@ class OmpHistorySession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    yield* streamOmpHistoryWithTodos(
-      {
-        sessionFile: this.sessionFile,
-        provider: this.provider,
-        bridgedTools: this.bridgedTools,
-        blobDirectory: this.blobDirectory,
-      },
-      async () => {
+    yield* streamOmpHistoryWithTodos({
+      sessionFile: this.sessionFile,
+      provider: this.provider,
+      bridgedTools: this.bridgedTools,
+      blobDirectory: this.blobDirectory,
+      readTodos: async () => {
         const todo = await readOmpHistoryTodoState(this.sessionFile);
         return todo ? [todo] : [];
       },
-    );
+    });
   }
 
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
@@ -1107,20 +1105,18 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    const replay = yield* streamOmpHistoryWithTodos(
-      {
-        sessionFile: this.state.sessionFile,
-        runtimeSession: this.runtimeSession,
-        provider: this.provider,
-        bridgedTools: this.hostTools?.bridge?.toolIdentities(),
-        blobDirectory: await resolveOmpBlobDirectory({
-          env: this.runtimeSession.environment,
-          cwd: this.config.cwd,
-          commandProfile: this.commandProfile,
-        }),
-      },
-      () => mapOmpTodoState(this.state),
-    );
+    const replay = yield* streamOmpHistoryWithTodos({
+      sessionFile: this.state.sessionFile,
+      runtimeSession: this.runtimeSession,
+      provider: this.provider,
+      bridgedTools: this.hostTools?.bridge?.toolIdentities(),
+      blobDirectory: await resolveOmpBlobDirectory({
+        env: this.runtimeSession.environment,
+        cwd: this.config.cwd,
+        commandProfile: this.commandProfile,
+      }),
+      readTodos: () => mapOmpTodoState(this.state),
+    });
     this.lastReply ??= replay.lastReply;
     const stats = await this.runtimeSession.getSessionStats().catch((error: unknown) => {
       this.logger.debug({ err: error }, "OMP session stats unavailable for history");

@@ -79,14 +79,18 @@ export interface OmpHistoryReplay {
   lastReply: MeasuredStep | null;
 }
 
-export async function* streamOmpHistory(input: {
+interface OmpHistoryStreamInput {
   sessionFile?: string;
   runtimeSession?: OmpRuntimeSession;
   provider: AgentProvider;
   bridgedTools?: ReadonlyMap<string, OmpBridgedToolIdentity>;
   visitedSessionFiles?: Set<string>;
   blobDirectory?: string;
-}): AsyncGenerator<AgentStreamEvent, OmpHistoryReplay> {
+}
+
+export async function* streamOmpHistory(
+  input: OmpHistoryStreamInput,
+): AsyncGenerator<AgentStreamEvent, OmpHistoryReplay> {
   const replay: OmpHistoryReplay = { lastReply: null };
   if (!input.sessionFile) {
     return replay;
@@ -171,8 +175,9 @@ export async function* streamOmpHistory(input: {
  * day since the turn really ended.
  */
 export async function* streamOmpHistoryWithTodos(
-  input: Parameters<typeof streamOmpHistory>[0],
-  readTodos: () => Promise<readonly AgentTimelineItem[]> | readonly AgentTimelineItem[],
+  input: OmpHistoryStreamInput & {
+    readTodos: () => Promise<readonly AgentTimelineItem[]> | readonly AgentTimelineItem[];
+  },
 ): AsyncGenerator<AgentStreamEvent, OmpHistoryReplay> {
   let lastTimestamp: string | undefined;
   const history = streamOmpHistory(input);
@@ -184,7 +189,7 @@ export async function* streamOmpHistoryWithTodos(
       yield event;
       next = await history.next();
     }
-    for (const item of await readTodos()) {
+    for (const item of await input.readTodos()) {
       yield {
         type: "timeline",
         provider: input.provider,
