@@ -461,6 +461,9 @@ public:
         }
         impl->addInlineNode(std::make_shared<MarkdownASTNode>(NodeType::LineBreak));
         pos = match + kLineSepLen;
+        if (pos < size && text[pos] == ' ') {
+          ++pos;
+        }
       }
       if (pos < size) {
         impl->currentText.append(text + pos, size - pos);
