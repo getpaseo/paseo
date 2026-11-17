@@ -1429,6 +1429,9 @@ export const en = {
     plugins: {
       title: "Plugins",
     },
+    workspaces: {
+      title: "Workspaces",
+    },
     host: {
       noHost: "No host",
       switchTitle: "Switch host",

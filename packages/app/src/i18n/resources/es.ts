@@ -1454,6 +1454,9 @@ export const es: TranslationResources = {
     plugins: {
       title: "Plugins",
     },
+    workspaces: {
+      title: "Espacios de trabajo",
+    },
     host: {
       noHost: "Sin anfitrión",
       switchTitle: "Cambiar de anfitrión",

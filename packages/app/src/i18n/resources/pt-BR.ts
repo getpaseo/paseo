@@ -1444,6 +1444,9 @@ export const ptBR: TranslationResources = {
     plugins: {
       title: "Plugins",
     },
+    workspaces: {
+      title: "Espaços de trabalho",
+    },
     host: {
       noHost: "Nenhum host",
       switchTitle: "Trocar host",

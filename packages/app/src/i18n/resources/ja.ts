@@ -1431,6 +1431,9 @@ export const ja: TranslationResources = {
     plugins: {
       title: "プラグイン",
     },
+    workspaces: {
+      title: "ワークスペース",
+    },
     host: {
       noHost: "ホストなし",
       switchTitle: "ホストを切り替え",
