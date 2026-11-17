@@ -8,6 +8,7 @@ import {
   blockCopyGlyphInset,
   blockCopyRoom,
 } from "@/components/markdown/block-copy-button";
+import { useCopyFeedback, type CopyFeedback } from "@/components/ui/copy-icon-button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -26,6 +27,8 @@ interface HighlightedCodeBlockProps {
   language: string | null | undefined;
   inheritedStyles: TextStyle;
   textStyle: TextStyle;
+  /** Shown beside the copy button, in the same corner. */
+  controls?: React.ReactNode;
 }
 
 // Fence info strings ("```ts", "```typescript", "```ts {1,3}") map to the
@@ -68,11 +71,29 @@ function stripTerminalFenceNewline(code: string): string {
   return code.endsWith("\n") ? code.slice(0, -1) : code;
 }
 
+// Copy the code without its trailing blank lines. A fence body ends in a newline,
+// and ends in more than one when the author left a blank line before the closing
+// fence; pasting any of them into a terminal runs the last line.
+function writeCodeToClipboard(code: string): Promise<boolean> {
+  const content = code.replace(TRAILING_CODE_LINE_BREAKS, "");
+  if (!content) return Promise.resolve(false);
+  return Clipboard.setStringAsync(content);
+}
+
+/**
+ * Copies code the way a code block's copy button does, and reports `copied` for a moment after.
+ */
+export function useCodeCopy(code: string): CopyFeedback {
+  const write = useCallback(() => writeCodeToClipboard(code), [code]);
+  return useCopyFeedback(write);
+}
+
 export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
   code,
   language,
   inheritedStyles,
   textStyle,
+  controls,
 }: HighlightedCodeBlockProps) {
   const compact = useIsCompactFormFactor();
   // Box styles (bg / padding / border / radius / margin) go on the wrapper View
@@ -97,14 +118,7 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const controlsVisible = isHovered || revealsWithoutHover;
-  // Copy the code without its trailing blank lines. A fence body ends in a newline,
-  // and ends in more than one when the author left a blank line before the closing
-  // fence; pasting any of them into a terminal runs the last line.
-  const copyCode = useCallback(async () => {
-    const content = code.replace(TRAILING_CODE_LINE_BREAKS, "");
-    if (!content) return false;
-    return Clipboard.setStringAsync(content);
-  }, [code]);
+  const copyCode = useCallback(() => writeCodeToClipboard(code), [code]);
 
   return (
     <View
@@ -126,6 +140,7 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
         onCopy={copyCode}
         visible={controlsVisible}
         label={t("message.actions.copyCode")}
+        controls={controls}
       />
     </View>
   );

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { within } from "@testing-library/dom";
@@ -35,12 +36,12 @@ describe("BlockCopyButton", () => {
     host.remove();
   });
 
-  function render(onCopy: () => Promise<boolean>, visible = true) {
+  function render(onCopy: () => Promise<boolean>, visible = true, controls?: ReactNode) {
     flushSync(() =>
       root.render(
         <I18nextProvider i18n={i18n}>
           <ToastApiProvider api={toast}>
-            <BlockCopyButton onCopy={onCopy} visible={visible} label={LABEL} />
+            <BlockCopyButton onCopy={onCopy} visible={visible} label={LABEL} controls={controls} />
           </ToastApiProvider>
         </I18nextProvider>,
       ),
@@ -115,5 +116,18 @@ describe("BlockCopyButton", () => {
     await userEvent.tab();
     expect(document.activeElement).toBe(button());
     await vi.waitFor(() => expect(getComputedStyle(button()).opacity).toBe("1"));
+  });
+
+  it("places extra controls beside the copy button without overlapping it", () => {
+    render(
+      async () => true,
+      true,
+      <button type="button" aria-label="View diagram">
+        View
+      </button>,
+    );
+    const extra = button("View diagram").getBoundingClientRect();
+    const copy = button().getBoundingClientRect();
+    expect(extra.right).toBeLessThanOrEqual(copy.left);
   });
 });

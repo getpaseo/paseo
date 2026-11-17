@@ -1,12 +1,17 @@
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
+import { View, type LayoutChangeEvent, type ViewStyle } from "react-native";
+import Check from "lucide-react-native/icons/check";
 import Code from "lucide-react-native/icons/code";
+import Copy from "lucide-react-native/icons/copy";
 import Maximize2 from "lucide-react-native/icons/maximize-2";
 import Workflow from "lucide-react-native/icons/workflow";
 import { useTranslation } from "react-i18next";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
+import { withUnistyles } from "react-native-unistyles";
+import { HighlightedCodeBlock, useCodeCopy } from "@/components/highlighted-code-block";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ZoomableViewport } from "@/components/zoomable-viewport";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 import { fenceSourceAttributes } from "../drawing";
 import type { MarkdownFenceRendererProps } from "./types";
@@ -56,6 +61,7 @@ function MermaidFenceHostImpl({
     [rendered],
   );
   const visible = state.visible;
+  const { copied, copy } = useCodeCopy(visible?.source ?? code);
   const canShowDiagram = visible !== null && hasRuntimeContent;
   const diagramVisible = canShowDiagram && !showSource;
   const runtimeHeight = Math.max(visible?.height ?? 240, 1);
@@ -67,13 +73,19 @@ function MermaidFenceHostImpl({
         onPress: showSourcePress,
       },
       {
+        icon: copied ? Check : Copy,
+        label: t("message.actions.copyCode"),
+        onPress: copy,
+        testID: "mermaid-copy",
+      },
+      {
         icon: Maximize2,
         label: t("message.diagram.fullscreen"),
         onPress: openFullscreen,
         testID: "mermaid-fullscreen",
       },
     ],
-    [openFullscreen, showSourcePress, t],
+    [copied, copy, openFullscreen, showSourcePress, t],
   );
   const diagramStyle = useMemo(
     () => [
@@ -99,34 +111,22 @@ function MermaidFenceHostImpl({
       ? fenceSourceAttributes({ code: visible.source, language: "mermaid" })
       : null;
   const viewportStyle = diagramVisible ? diagramStyle : measuringStyle;
+  const canReturnToDiagram = showSource && canShowDiagram;
+  const sourceControls = useMemo(
+    () => (canReturnToDiagram ? <ViewDiagramButton onPress={showDiagramPress} /> : null),
+    [canReturnToDiagram, showDiagramPress],
+  );
 
   return (
     <View onLayout={handleLayout} style={hostStyle}>
       {sourceVisible ? (
-        <View style={sourceContainerStyle}>
-          <HighlightedCodeBlock
-            code={code}
-            language="mermaid"
-            inheritedStyles={inheritedStyles}
-            textStyle={textStyle}
-          />
-          {showSource && canShowDiagram ? (
-            <Pressable
-              accessibilityLabel={t("message.diagram.viewDiagram")}
-              accessibilityRole="button"
-              hitSlop={4}
-              onPress={showDiagramPress}
-              style={controlStyles.sourceButton}
-            >
-              {({ hovered }) => (
-                <Workflow
-                  size={14}
-                  color={hovered ? controlStyles.iconHovered.color : controlStyles.icon.color}
-                />
-              )}
-            </Pressable>
-          ) : null}
-        </View>
+        <HighlightedCodeBlock
+          code={code}
+          language="mermaid"
+          inheritedStyles={inheritedStyles}
+          textStyle={textStyle}
+          controls={sourceControls}
+        />
       ) : null}
       <div inert={!diagramVisible} style={boundaryStyle} {...diagramCopyAttributes}>
         <ZoomableViewport
@@ -155,6 +155,18 @@ function MermaidFenceHostImpl({
   );
 }
 
+const ThemedWorkflow = withUnistyles(Workflow, mutedIconColorMapping);
+
+function ViewDiagramButton({ onPress }: { onPress: () => void }) {
+  const { t } = useTranslation();
+  const compact = useIsCompactFormFactor();
+  return (
+    <ToolbarButton compact={compact} label={t("message.diagram.viewDiagram")} onPress={onPress}>
+      <ThemedWorkflow size={paneContentToolbarIconSize(compact)} />
+    </ToolbarButton>
+  );
+}
+
 // Gantt charts use the iframe width during rendering. Measure at the message column width.
 const MEASURING_HEIGHT = 240;
 /**
@@ -165,7 +177,6 @@ const MIN_DIAGRAM_BOX_HEIGHT = 56;
 const MAX_PREVIEW_HEIGHT = 480;
 const hostStyle: ViewStyle = { position: "relative" };
 const boundaryStyle: React.CSSProperties = { display: "contents" };
-const sourceContainerStyle: ViewStyle = { position: "relative" };
 /**
  * The viewport's own root is `flex: 1`, so as a flex item it has `flex-basis: 0%` and that basis
  * replaces the height below. In the markdown column there is no free space to grow into, so the
@@ -187,16 +198,6 @@ const measuringStyle: ViewStyle = {
   opacity: 0,
   pointerEvents: "none",
 };
-const controlStyles = StyleSheet.create((theme) => ({
-  sourceButton: {
-    position: "absolute",
-    top: theme.spacing[2],
-    right: theme.spacing[2],
-    padding: theme.spacing[1],
-  },
-  icon: { color: theme.colors.foregroundMuted },
-  iconHovered: { color: theme.colors.foreground },
-}));
 const mapColorScheme = (theme: Theme) => ({ colorScheme: theme.colorScheme });
 const ThemedMermaidFenceHost = withUnistyles(MermaidFenceHostImpl);
 
