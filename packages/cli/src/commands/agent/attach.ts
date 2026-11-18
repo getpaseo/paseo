@@ -5,6 +5,8 @@ export function addAttachOptions(cmd: Command): Command {
     .description("Attach to a running agent's output stream")
     .argument("<id>", "Agent ID (or prefix)");
 }
+import type { CommandOptions } from "../../output/index.js";
+import { createFollowJsonWriter } from "./logs.js";
 import { connectToDaemon } from "../../utils/client.js";
 import {
   awaitSubscriptionReadyOrStop,
@@ -15,12 +17,6 @@ import { fetchLiveTimelineHistory, LIVE_HISTORY_FETCH_TIMEOUT_MS } from "../../u
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
-
-export interface AgentAttachOptions {
-  host?: string;
-  daemonTarget: import("../../utils/daemon-target.js").DaemonTarget;
-  [key: string]: unknown;
-}
 
 /**
  * Format and print a timeline item to the terminal
@@ -70,11 +66,6 @@ function printTimelineItem(item: AgentTimelineItem): void {
  */
 function printStreamEvent(event: AgentStreamEventPayload): void {
   switch (event.type) {
-    case "timeline":
-      // Print the timeline item
-      printTimelineItem(event.item);
-      break;
-
     case "permission_requested":
       console.log(`\n[Permission Required] ${event.request.name}`);
       if (event.request.description) {
@@ -108,6 +99,7 @@ export type AttachSessionClient = Pick<
 export interface AttachSessionInput {
   client: AttachSessionClient;
   agentId: string;
+  json?: boolean;
   signal?: AbortSignal;
 }
 
@@ -117,10 +109,13 @@ export interface AttachSessionInput {
 export async function runAttachSession({
   client,
   agentId,
+  json = false,
   signal,
 }: AttachSessionInput): Promise<void> {
   const stopWatcher = createStopWatcher({ signal, client });
   const { stopped } = stopWatcher;
+  const notice = json ? console.error : console.log;
+  const printItem = json ? createFollowJsonWriter().push : printTimelineItem;
   let unsubscribe: (() => void) | undefined;
 
   try {
@@ -130,8 +125,8 @@ export async function runAttachSession({
     }
 
     // Print header
-    console.log(`Fetching history for agent ${agentId.substring(0, 7)}...`);
-    console.log(`(Press Ctrl+C to detach)\n`);
+    notice(`Fetching history for agent ${agentId.substring(0, 7)}...`);
+    notice(`(Press Ctrl+C to detach)\n`);
 
     // Print existing output from timeline fetch.
     const timelineItems = await fetchLiveTimelineHistory(
@@ -144,22 +139,22 @@ export async function runAttachSession({
     );
     if (timelineItems === null) return;
     for (const item of timelineItems) {
-      printTimelineItem(item);
+      printItem(item);
     }
 
     // Subscribe to new events
     const subscription = client.subscribeAgentTimeline(agentId, (message) => {
       if (message.type === "agent.timeline.replacement") {
-        console.log("\n[Timeline replaced; earlier output is no longer current]");
+        notice("\n[Timeline replaced; earlier output is no longer current]");
       } else if (message.type === "agent.timeline.rewind") {
-        console.log(
-          "\n[Conversation rewound; output since the rewound message is no longer current]",
-        );
+        notice("\n[Conversation rewound; output since the rewound message is no longer current]");
       } else if (message.type === "agent.timeline.subscription_restored") {
-        console.log("\n[Reconnected; live output resumed. Events may have been missed.]");
+        notice("\n[Reconnected; live output resumed. Events may have been missed.]");
       } else if (message.type === "agent.timeline.error") {
         console.error(`Timeline observation stopped: ${message.payload.error}`);
-      } else {
+      } else if (message.payload.event.type === "timeline") {
+        printItem(message.payload.event.item);
+      } else if (!json) {
         printStreamEvent(message.payload.event);
       }
     });
@@ -167,10 +162,10 @@ export async function runAttachSession({
 
     const ready = await awaitSubscriptionReadyOrStop(subscription.ready, stopped);
     if (!ready) return;
-    console.log(`Attached to agent ${agentId.substring(0, 7)}.`);
+    notice(`Attached to agent ${agentId.substring(0, 7)}.`);
 
     await stopped;
-    console.log("\n\nDetaching from agent...");
+    notice("\n\nDetaching from agent...");
   } finally {
     stopWatcher.dispose();
     unsubscribe?.();
@@ -183,7 +178,7 @@ export async function runAttachSession({
  */
 export async function runAttachCommand(
   id: string,
-  options: AgentAttachOptions,
+  options: CommandOptions,
   _command: Command,
 ): Promise<void> {
   if (!id) {
@@ -202,7 +197,11 @@ export async function runAttachCommand(
       await client.close();
       process.exit(1);
     }
-    await runAttachSession({ client, agentId: fetchResult.agent.id });
+    await runAttachSession({
+      client,
+      agentId: fetchResult.agent.id,
+      json: options.json === true || options.format?.trim().toLowerCase() === "json",
+    });
   } catch (err) {
     await client.close().catch(() => {});
     rethrowCommandOrDisconnectError(err);
