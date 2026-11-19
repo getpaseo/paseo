@@ -161,31 +161,46 @@ export function createWorkspaceProvisioningService(deps: {
       };
     }
 
-    const [projectsBeforeImport, workspacesBeforeImport] = await Promise.all([
-      projectRegistry.list(),
-      // Import rollback must distinguish restored records from newly allocated workspaces.
-      workspaceRegistry.listAll(),
-    ]);
-    const workspace = input.newWorkspace
-      ? await createWorkspaceBesideDirectory(input.cwd)
-      : await findOrCreateWorkspaceForDirectory(input.cwd);
-    const createdWorkspace = workspacesBeforeImport.some(
-      (candidate) => candidate.workspaceId === workspace.workspaceId,
-    )
-      ? null
-      : workspace;
+    const normalizedCwd = resolve(input.cwd);
+    if (!input.newWorkspace) {
+      const existing = await findWorkspaceForDirectory(normalizedCwd);
+      if (existing && !existing.archivedAt) {
+        const workspace = await refreshWorkspaceRecord(existing);
+        return {
+          value: await operation(workspace),
+          createdWorkspace: null,
+        };
+      }
+      if (existing?.archivedAt) {
+        // Wait for the import to succeed before unarchiving the workspace (and its
+        // agents), so a failed import does not resurrect an archived workspace.
+        const value = await operation(existing);
+        const latest = (await workspaceRegistry.get(existing.workspaceId)) ?? existing;
+        if (latest.archivedAt) {
+          await ensureWorkspaceRecordUnarchived(latest);
+        }
+        return {
+          value,
+          createdWorkspace: null,
+        };
+      }
+    }
+
+    const projectsBeforeImport = await projectRegistry.list();
+    const createdWorkspace = input.newWorkspace
+      ? await createWorkspaceBesideDirectory(normalizedCwd)
+      : await createWorkspaceForDirectory(normalizedCwd);
     const previousProject =
-      projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
+      projectsBeforeImport.find((project) => project.projectId === createdWorkspace.projectId) ??
+      null;
 
     try {
       return {
-        value: await operation(workspace),
+        value: await operation(createdWorkspace),
         createdWorkspace,
       };
     } catch (error) {
-      if (createdWorkspace) {
-        await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
-      }
+      await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
       throw error;
     }
   }
