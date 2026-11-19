@@ -7,7 +7,7 @@ import type {
 } from "../../messages.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { StoredAgentRecord } from "../../agent/agent-storage.js";
-import type { BackgroundVisibility } from "../../agent/directory.js";
+import type { BackgroundVisibility, RollupSource } from "../../agent/directory.js";
 import { resolveEffectiveThinkingOptionId, toAgentPayload } from "../../agent/agent-projections.js";
 
 type AgentUpdatePayload = Extract<SessionOutboundMessage, { type: "agent_update" }>["payload"];
@@ -81,7 +81,9 @@ export interface AgentUpdatesServiceDeps {
   buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload;
   isProviderVisibleToClient(provider: string): boolean;
   buildProjectPlacementForWorkspaceId(workspaceId: string): Promise<ProjectPlacementPayload | null>;
-  emitWorkspaceUpdateForWorkspaceId(workspaceId: string): Promise<void>;
+  emitWorkspaceUpdatesForWorkspaceIds(workspaceIds: string[]): Promise<void>;
+  /** The visible workspace that shows this agent's activity when it has no row of its own. */
+  resolveRollupWorkspaceId(agent: RollupSource): Promise<string | null>;
   sequenceAgentUpdate<T extends AgentUpdatePayload>(
     payload: T,
     agent: AgentSnapshotPayload | null,
@@ -351,8 +353,19 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     return payload;
   }
 
-  function triggerWorkspaceUpdate(workspaceId: string): Promise<void> {
-    const update = deps.emitWorkspaceUpdateForWorkspaceId(workspaceId).catch((error) => {
+  // Updates the agent's own workspace and, in the same batch, the visible workspace that shows
+  // its activity when it sits in a background workspace.
+  async function emitWorkspaceUpdates(agent: RollupSource): Promise<void> {
+    const { workspaceId } = agent;
+    if (!workspaceId) return;
+    const rollupWorkspaceId = await deps.resolveRollupWorkspaceId(agent);
+    await deps.emitWorkspaceUpdatesForWorkspaceIds(
+      rollupWorkspaceId ? [workspaceId, rollupWorkspaceId] : [workspaceId],
+    );
+  }
+
+  function triggerWorkspaceUpdate(agent: RollupSource): Promise<void> {
+    const update = emitWorkspaceUpdates(agent).catch((error) => {
       deps.logger.error({ err: error }, "Failed to emit agent update");
     });
     pendingWorkspaceUpdates.add(update);
@@ -388,12 +401,12 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
   }
 
   function forwardWithWorkspaceUpdate(
-    agentId: string,
-    workspaceId: string | undefined,
+    agent: RollupSource,
     projectPayload: () => AgentSnapshotPayload | Promise<AgentSnapshotPayload>,
   ): Promise<void> {
+    const { id: agentId, workspaceId } = agent;
     if (!hasSubscription()) {
-      return workspaceId ? triggerWorkspaceUpdate(workspaceId) : Promise.resolve();
+      return workspaceId ? triggerWorkspaceUpdate(agent) : Promise.resolve();
     }
     // Keep workspace broadcasts off the per-agent queue so a slow workspace rebuild cannot
     // stall a subsequent agent_update (for example, running -> idle) or agent_stream frame.
@@ -401,7 +414,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     const agentUpdate = enqueueAgentUpdate(agentId, async () => {
       await emitAgentPayload(projectPayload);
       if (workspaceId) {
-        workspaceUpdate = triggerWorkspaceUpdate(workspaceId);
+        workspaceUpdate = triggerWorkspaceUpdate(agent);
       }
     });
     return agentUpdate.then(() => workspaceUpdate ?? undefined);
@@ -409,19 +422,15 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
 
   function forwardLiveAgent(agent: ManagedAgent): Promise<void> {
     if (!hasSubscription()) {
-      return agent.workspaceId ? triggerWorkspaceUpdate(agent.workspaceId) : Promise.resolve();
+      return agent.workspaceId ? triggerWorkspaceUpdate(agent) : Promise.resolve();
     }
     const payload = toAgentPayload(agent);
-    return forwardWithWorkspaceUpdate(payload.id, payload.workspaceId, () =>
-      deps.enrichAgentPayload(payload),
-    );
+    return forwardWithWorkspaceUpdate(agent, () => deps.enrichAgentPayload(payload));
   }
 
   function forwardStoredAgent(record: StoredAgentRecord): Promise<void> {
     if (!hasSubscription() && !record.workspaceId) return Promise.resolve();
-    return forwardWithWorkspaceUpdate(record.id, record.workspaceId, () =>
-      deps.buildStoredAgentPayload(record),
-    );
+    return forwardWithWorkspaceUpdate(record, () => deps.buildStoredAgentPayload(record));
   }
 
   function removeAgent(agentId: string): Promise<void> {
