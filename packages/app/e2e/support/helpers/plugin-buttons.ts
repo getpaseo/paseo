@@ -167,6 +167,17 @@ async function press(page: Page, title: string) {
   await page.getByRole("button", { name: title, exact: true }).click();
 }
 
+async function openComposerPopoverFromTooltip(page: Page) {
+  const title = "Composer status";
+  const pill = page.getByRole("button", { name: title, exact: true });
+  const tooltip = page.getByRole("tooltip").filter({ hasText: title });
+  await pill.hover();
+  await expect(tooltip).toBeVisible();
+  await pill.click();
+  await expectDetails(page);
+  expect(await tooltip.isVisible()).toBe(false);
+}
+
 async function openHeaderOverflow(page: Page) {
   await page
     .getByRole("toolbar", { name: "Workspace actions", exact: true })
@@ -493,8 +504,7 @@ export async function withButtonShowcase(
             page.getByRole("button", { name: "Close deployment details", exact: true }),
           );
           await press(page, "Close deployment details");
-          await press(page, "Composer status");
-          await expectDetails(page);
+          await openComposerPopoverFromTooltip(page);
           await expectSurfaceVisible(
             page,
             page.getByRole("button", { name: "Close deployment details", exact: true }),
