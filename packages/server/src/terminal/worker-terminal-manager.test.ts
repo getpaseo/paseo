@@ -181,6 +181,7 @@ function createTerminalState(): WorkerTerminalState {
 class FakeTerminalWorker extends EventEmitter {
   connected = true;
   readonly workerPid = 1;
+  readonly protocolVersion = TERMINAL_WORKER_PROTOCOL_VERSION;
   readonly sentMessages: TerminalWorkerRequest[] = [];
 
   send(message: TerminalWorkerRequest, callback: (error: Error | null) => void): boolean {
@@ -656,6 +657,196 @@ it("refreshes cached terminal title after worker title changes", async () => {
   await waitForCondition(() => session.getTitle() === "Build Output", 10000);
 
   expect(session.getTitle()).toBe("Build Output");
+});
+
+it("preserves a manually renamed terminal title after worker re-adoption", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-rename-adopt-"));
+  temporaryDirs.push(cwd);
+  manager = await startRealWorkerManager();
+  const session = trackTerminal(
+    await manager.createTerminal({
+      workspaceId: "ws-test",
+      cwd,
+      title: "Original",
+      ...nodeTerminalCommand("process.stdin.resume();"),
+    }),
+  );
+
+  expect(session.getTitle()).toBe("Original");
+  expect(await manager.setTerminalTitle(session.id, "User title")).toBe(true);
+  expect(session.getTitle()).toBe("User title");
+
+  expect(await manager.adoptTerminals()).toBe(1);
+  expect(manager.getTerminal(session.id)).toBe(session);
+  expect(session.getTitle()).toBe("User title");
+});
+
+it("acknowledges a terminal rename only after the worker confirms it", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ worker });
+  worker.emitWorkerMessage({
+    type: "terminalCreated",
+    terminal: {
+      id: "terminal-rename",
+      name: "Shell",
+      cwd: "/workspace",
+      workspaceId: "ws-test",
+      title: "Original",
+      activity: null,
+    },
+    state: createTerminalState(),
+  });
+  const viewers = terminalViewers(manager, "terminal-rename");
+  const source = {};
+  viewers.delivery.attach(source, true);
+  const request = {
+    type: "terminal.rename.request" as const,
+    requestId: "rename-title",
+    terminalId: "terminal-rename",
+    title: "User title",
+  };
+  const rename = viewers.delivery.request(source, request, async () => {
+    await viewers.controller.dispatch(request, viewers.delivery);
+  });
+  try {
+    expect(viewers.messages).toEqual([]);
+    expect(manager.getTerminal(request.terminalId)?.getTitle()).toBe("Original");
+    const mutation = worker.sentMessages.find((message) => message.type === "setTitle");
+    if (!mutation) throw new Error("Worker title mutation was not sent");
+    worker.emitWorkerMessage({
+      type: "terminalTitleChange",
+      terminalId: request.terminalId,
+      title: request.title,
+    });
+    worker.emitWorkerMessage({
+      type: "response",
+      requestId: mutation.requestId,
+      ok: true,
+      result: true,
+    });
+    await rename;
+    expect(viewers.messages).toEqual([
+      {
+        source,
+        message: {
+          type: "terminal.rename.response",
+          payload: { requestId: request.requestId, success: true, error: null },
+        },
+      },
+    ]);
+    expect(manager.getTerminal(request.terminalId)?.getTitle()).toBe("User title");
+  } finally {
+    await manager.detach();
+    await rename;
+    await viewers.delivery.close();
+  }
+});
+
+it.each([
+  { outcome: "rejected", error: "Worker refused the title" },
+  { outcome: "missing", error: "Terminal not found" },
+  { outcome: "disconnected", error: "Terminal worker connection closed" },
+] as const)(
+  "reports $outcome terminal renames without publishing an unconfirmed title",
+  async ({ outcome, error }) => {
+    const worker = new FakeTerminalWorker();
+    manager = createWorkerTerminalManager({ worker });
+    worker.emitWorkerMessage({
+      type: "terminalCreated",
+      terminal: {
+        id: "terminal-rename-failure",
+        name: "Shell",
+        cwd: "/workspace",
+        workspaceId: "ws-test",
+        title: "Original",
+        activity: null,
+      },
+      state: createTerminalState(),
+    });
+    const viewers = terminalViewers(manager, "terminal-rename-failure");
+    const source = {};
+    viewers.delivery.attach(source, true);
+    const request = {
+      type: "terminal.rename.request" as const,
+      requestId: "failed-rename",
+      terminalId: "terminal-rename-failure",
+      title: "Unconfirmed title",
+    };
+    const rename = viewers.delivery.request(source, request, async () => {
+      await viewers.controller.dispatch(request, viewers.delivery);
+    });
+    try {
+      expect(viewers.messages).toEqual([]);
+      const mutation = worker.sentMessages.find((message) => message.type === "setTitle");
+      if (!mutation) throw new Error("Worker title mutation was not sent");
+      if (outcome === "rejected") {
+        worker.emitWorkerMessage({
+          type: "response",
+          requestId: mutation.requestId,
+          ok: false,
+          error,
+        });
+      } else if (outcome === "missing") {
+        worker.emitWorkerMessage({
+          type: "response",
+          requestId: mutation.requestId,
+          ok: true,
+          result: false,
+        });
+      } else {
+        worker.disconnect();
+      }
+      await rename;
+      expect(viewers.messages).toEqual([
+        {
+          source,
+          message: {
+            type: "terminal.rename.response",
+            payload: { requestId: request.requestId, success: false, error },
+          },
+        },
+      ]);
+      expect(manager.getTerminal(request.terminalId)?.getTitle()).toBe("Original");
+    } finally {
+      await manager.detach();
+      await rename;
+      await viewers.delivery.close();
+    }
+  },
+);
+
+it.skipIf(isPlatform("win32"))("keeps a manual title when bash sets a title after cd", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-manual-title-"));
+  temporaryDirs.push(cwd);
+  manager = await startRealWorkerManager();
+  const session = trackTerminal(
+    await manager.createTerminal({
+      workspaceId: "ws-test",
+      cwd,
+      command: "bash",
+      args: ["--noprofile", "--norc"],
+    }),
+  );
+
+  const write = (data: string) => session.send({ type: "input", data });
+  write('PROMPT_COMMAND=\'printf "\\033]0;shell:%s\\007prompt:%s\\n" "$PWD" "$PWD"\'\r');
+  await waitForCondition(() => session.getTitle() === "shell:" + cwd, 10000);
+
+  expect(await manager.setTerminalTitle(session.id, "ci")).toBe(true);
+  expect(session.getTitle()).toBe("ci");
+  write("cd /\r");
+  await waitForCondition(async () => {
+    const snapshot = await readReplay(manager!, session.id);
+    return (
+      snapshot !== null &&
+      getVisibleTextFromState(snapshot.state)
+        .split("\n")
+        .some((line) => line.trim() === "prompt:/")
+    );
+  }, 10000);
+  // The worker debounces OSC title changes after parsing the shell output.
+  await new Promise((resolve) => setTimeout(resolve, 750));
+  expect(session.getTitle()).toBe("ci");
 });
 
 it("refreshes cached terminal size after worker resize", async () => {
@@ -1691,7 +1882,51 @@ async function leaveWorkerWithTerminal(
   };
 }
 
-it.each([1, 4, 5])(
+it("keeps protocol 7 terminals usable while declining unsupported persistent renames", async () => {
+  const paseoHome = createTemporaryHome();
+  const old = await leaveWorkerWithTerminal(paseoHome, 7);
+  manager = await startRealWorkerManager({ paseoHome });
+  const terminal = manager.getTerminal(old.terminalId);
+  if (!terminal) throw new Error("Previous worker terminal was not adopted");
+  const originalTitle = terminal.getTitle();
+  const rename = Promise.resolve().then(() => manager!.setTerminalTitle(terminal.id, "User title"));
+  await expect(rename).rejects.toThrow("Open a new terminal");
+  expect(terminal.getTitle()).toBe(originalTitle);
+  terminal.send({ type: "resize", rows: 6, cols: 40 });
+  expect(await readReplay(manager, terminal.id)).toMatchObject({ state: { rows: 6, cols: 40 } });
+
+  const current = trackTerminal(
+    await manager.createTerminal({
+      workspaceId: "ws-protocol",
+      cwd: old.cwd,
+      title: "Current",
+      ...nodeTerminalCommand("process.stdin.resume();"),
+    }),
+  );
+  expect(await manager.setTerminalTitle(current.id, "Current renamed")).toBe(true);
+  const workers = await workerRecords(paseoHome);
+  expect(workers).toHaveLength(2);
+  expect(
+    workers.map((record) => ({
+      protocolVersion: record.protocolVersion,
+      terminalIds: record.terminals.map((entry) => entry.id),
+    })),
+  ).toEqual(
+    expect.arrayContaining([
+      { protocolVersion: 7, terminalIds: [old.terminalId] },
+      { protocolVersion: 8, terminalIds: [current.id] },
+    ]),
+  );
+  await manager.killTerminalAndWait(old.terminalId);
+  await waitForCondition(
+    async () => (await workerRecords(paseoHome)).every((record) => record.pid !== old.workerPid),
+    10000,
+  );
+  expect(await manager.adoptTerminals()).toBe(1);
+  expect(manager.getTerminal(current.id)?.getTitle()).toBe("Current renamed");
+});
+
+it.each([1, 4, 5, 6])(
   "hard cuts obsolete worker protocol %s, closing its terminals",
   async (version) => {
     const paseoHome = createTemporaryHome();
@@ -1722,9 +1957,9 @@ it.each([1, 4, 5])(
   },
 );
 
-it("drains a v6 worker safely while v7 carries creation and live terminal palettes", async () => {
+it("preserves palettes on draining and current terminal workers", async () => {
   const paseoHome = createTemporaryHome();
-  const draining = await leaveWorkerWithTerminal(paseoHome, 6);
+  const draining = await leaveWorkerWithTerminal(paseoHome, 7);
   const light = { foreground: "#1a1a1e", background: "#ffffff", cursor: "#1a1a1e" };
   const dark = { foreground: "#fafafa", background: "#181b1a", cursor: "#fafafa" };
 
@@ -1732,13 +1967,11 @@ it("drains a v6 worker safely while v7 carries creation and live terminal palett
 
   const drainingSession = manager.getTerminal(draining.terminalId);
   expect(drainingSession).toBeDefined();
-  expect(drainingSession?.getDefaultColors?.()).toBeUndefined();
-  // v6 draining adapter drops v7 palette sends without erroring or killing the draining worker.
   drainingSession?.send({ type: "palette", defaultColors: light });
-  expect(drainingSession?.getDefaultColors?.()).toBeUndefined();
+  expect(drainingSession?.getDefaultColors?.()).toEqual(light);
   expect(isProcessAlive(draining.programPid)).toBe(true);
 
-  // New terminals land on the v7 worker with creation-time and live palette state.
+  // New terminals land on the current worker.
   const created = await manager.createTerminal({
     workspaceId: "ws-protocol",
     cwd: draining.cwd,
@@ -1750,14 +1983,14 @@ it("drains a v6 worker safely while v7 carries creation and live terminal palett
   created.send({ type: "palette", defaultColors: dark });
   expect(created.getDefaultColors?.()).toEqual(dark);
 
-  // Detach and re-adopt to confirm the v7 worker retains the live palette across daemon restarts.
+  // Detach and re-adopt to verify both workers retain their palettes.
   await manager.detach({ afterPendingRequests: true });
   manager = await startRealWorkerManager({ paseoHome });
   expect(manager.getTerminal(created.id)?.getDefaultColors?.()).toEqual(dark);
-  expect(manager.getTerminal(draining.terminalId)).toBeDefined();
+  expect(manager.getTerminal(draining.terminalId)?.getDefaultColors?.()).toEqual(light);
 
   const workers = await workerRecords(paseoHome);
-  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([6, 7]);
+  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([7, 8]);
 }, 30000);
 
 it("leaves a worker from a newer Paseo running, reports it incompatible, and closes it on a kill stop", async () => {
