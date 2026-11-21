@@ -65,6 +65,7 @@ import { BrowserToolsRow } from "./browser-tools-card";
 import { HostPaseoToolsRow } from "./paseo-tools-card";
 import { RestartRecoveryRow } from "./restart-recovery-card";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
+import { WorkspaceSplitSyncCard } from "./workspace-split-sync-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
 
 const ThemedRestart = withUnistyles(RotateCw);
@@ -324,6 +325,7 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
       {isConnected ? (
         <>
           <SettingsSection title={t("settings.hostSections.workspaces")}>
+            <WorkspaceSplitSyncCard serverId={serverId} />
             <AutoArchiveMergedWorkspacesCard serverId={serverId} />
           </SettingsSection>
           <MetadataGenerationPage serverId={serverId} />

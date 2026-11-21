@@ -1140,6 +1140,9 @@ function createDeps(options?: {
       events.push(`workspace:${record.workspaceId}`);
       workspaces.set(record.workspaceId, record);
     },
+    applyTabLayout: async () => {
+      throw new Error("Tab layout is outside this test fixture");
+    },
     archive: async (workspaceId, archivedAt) => {
       const workspace = workspaces.get(workspaceId);
       if (workspace) workspaces.set(workspaceId, { ...workspace, archivedAt });
