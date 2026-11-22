@@ -153,6 +153,7 @@ export interface ProviderSnapshotEntry {
   launchWrap?: boolean;
   /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
   shownModels?: string[];
+  supportsToolFree?: boolean;
 }
 
 export interface AgentCreateConfigParent {
