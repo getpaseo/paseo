@@ -54,6 +54,7 @@ interface TooltipContextValue {
   open: boolean;
   setOpen: (open: boolean) => void;
   triggerRef: React.RefObject<TooltipTriggerElement | null>;
+  triggerRect: Rect | null;
   enabled: boolean;
   openOnPress: boolean;
   /** A mouse-like pointer drives the UI, so entering and leaving the trigger opens and closes it. */
@@ -261,6 +262,7 @@ export function Tooltip({
   enabledOnMobile?: boolean;
 }>): ReactElement {
   const triggerRef = useRef<TooltipTriggerElement>(null);
+  const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [isOpen, setIsOpen] = useControllableOpenState({
     open,
     defaultOpen,
@@ -281,17 +283,61 @@ export function Tooltip({
     if (!active && isOpen) setIsOpen(false);
   }, [active, isOpen, setIsOpen]);
 
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    const shouldMeasure = isOpen && enabled && trigger !== null;
+    if (!shouldMeasure) {
+      setTriggerRect(null);
+      return;
+    }
+
+    let cancelled = false;
+    const measureTrigger = (element: TooltipTriggerElement) => {
+      void measureElement(element).then((rect) => {
+        if (!cancelled) setTriggerRect(rect);
+        return undefined;
+      });
+    };
+    measureTrigger(trigger);
+
+    const handleScroll = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      const element = triggerRef.current;
+      const containsTrigger = element instanceof HTMLElement && target.contains(element);
+      if (!containsTrigger) return;
+
+      // The browser may scroll the trigger into view after the first measurement.
+      const focused = element.ownerDocument.activeElement;
+      const hasKeyboardFocus = focused?.matches(":focus-visible") && element.contains(focused);
+      if (hasKeyboardFocus) {
+        measureTrigger(element);
+      } else {
+        setIsOpen(false);
+      }
+    };
+
+    // Element scroll events do not bubble.
+    const canListenForScroll = isWeb && typeof window !== "undefined";
+    if (canListenForScroll) window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      cancelled = true;
+      if (canListenForScroll) window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [enabled, isOpen, setIsOpen]);
+
   const value = useMemo<TooltipContextValue>(
     () => ({
       open: isOpen,
       setOpen: setIsOpen,
       triggerRef,
+      triggerRect,
       enabled,
       openOnPress: opensOnPress,
       opensOnHover,
       delayDuration,
     }),
-    [isOpen, setIsOpen, enabled, opensOnPress, opensOnHover, delayDuration],
+    [isOpen, setIsOpen, triggerRect, enabled, opensOnPress, opensOnHover, delayDuration],
   );
 
   return <TooltipContext.Provider value={value}>{children}</TooltipContext.Provider>;
@@ -493,19 +539,21 @@ export function TooltipContent({
   // pointer the way a Modal's backdrop would. A press-opened tooltip keeps the Modal, whose
   // backdrop dismisses it.
   const rendersInPortal = !isWeb && !ctx.openOnPress;
-  const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
+  const [nativeTriggerRect, setNativeTriggerRect] = useState<Rect | null>(null);
   // Window position of the layer the tooltip is placed in.
   const [layerOrigin, setLayerOrigin] = useState({ x: 0, y: 0 });
+  const triggerRect = isWeb ? ctx.triggerRect : nativeTriggerRect;
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
   const [position, setPosition] = useState<SurfacePosition | null>(null);
 
   useEffect(() => {
     if (!ctx.open || !ctx.enabled || !ctx.triggerRef.current) {
-      setTriggerRect(null);
+      setNativeTriggerRect(null);
       setContentSize(null);
       setPosition(null);
-      return () => {};
     }
+
+    if (isWeb || !ctx.open || !ctx.enabled || !ctx.triggerRef.current) return;
 
     let cancelled = false;
 
@@ -515,7 +563,7 @@ export function TooltipContent({
     ]).then(([rect, layer]) => {
       if (cancelled) return undefined;
       setLayerOrigin(layer ? { x: layer.x, y: layer.y } : { x: 0, y: 0 });
-      setTriggerRect(rect);
+      setNativeTriggerRect(rect);
       return undefined;
     });
 
