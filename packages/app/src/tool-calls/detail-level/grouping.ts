@@ -2,6 +2,7 @@ import { isTurnTrigger, isTurnBoundary } from "@/agent-stream/turn-membership";
 import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
 import {
   advanceTimelinePosition,
+  getStreamItemLatestTimestamp,
   type StreamItem,
   type ToolCallItem,
   type ThoughtItem,
@@ -97,8 +98,23 @@ function createHost(run: ToolCallRun): GroupableItem {
   if (run.calls.length === 1) {
     return run.latest;
   }
+  if (run.latest.kind !== "tool_call") {
+    // The group starts at the first row but Fork needs the last row's sequence.
+    const host = { ...run.latest, id: run.id };
+    const cursor = run.latest.timelineCursor;
+    if (!cursor) return host;
+    const position = advanceTimelinePosition(run.calls[0].timelineCursor, cursor);
+    return { ...host, ...position };
+  }
+  const host: ToolCallItem = { ...run.latest, id: run.id };
+  // The last row hosts the group, but an earlier call may finish later.
+  for (const call of run.calls) {
+    const timestamp = getStreamItemLatestTimestamp(call);
+    if (timestamp.getTime() > getStreamItemLatestTimestamp(host).getTime()) {
+      host.latestTimestamp = timestamp;
+    }
+  }
   // The group starts at the first row but Fork needs the last row's sequence.
-  const host = { ...run.latest, id: run.id };
   const cursor = run.latest.timelineCursor;
   if (!cursor) return host;
   const position = advanceTimelinePosition(run.calls[0].timelineCursor, cursor);
