@@ -168,7 +168,7 @@ test("Antigravity creates an agent and answers a prompt with real agy", async ({
 }, 120000);
 
 test.each(["one page", "two pages"])(
-  "Antigravity lists the latest importable sessions from %s in storage order",
+  "Antigravity cold-lists the latest importable sessions from %s in storage order",
   async (pages) => {
     const command = [
       process.execPath,
@@ -188,7 +188,6 @@ test.each(["one page", "two pages"])(
     const providers = ["antigravity"];
     try {
       await client.connect();
-      await client.refreshProvidersSnapshot({ cwd: daemon.paseoHome, providers });
 
       const search = await client.fetchRecentProviderSessions({
         providers,
