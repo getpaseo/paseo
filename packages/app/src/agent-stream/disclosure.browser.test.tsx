@@ -264,6 +264,33 @@ describe("tool detail empty state", () => {
   });
 });
 
+const typeScriptEditDetail = {
+  type: "edit" as const,
+  filePath: "settings.ts",
+  oldString: 'const route = "PBH (M_i=352)";',
+  newString: 'const route = "PBH (M_i=353)";',
+};
+
+describe("timeline Edit diffs", () => {
+  it("shows inline change backgrounds alongside TypeScript syntax colors", () => {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToolCallDetailsContent detail={typeScriptEditDetail} maxHeight={200} />
+        </QueryClientProvider>,
+      ),
+    );
+
+    const removed = view().getByText("352", { exact: true });
+    const added = view().getByText("353", { exact: true });
+    expect(getComputedStyle(removed).backgroundColor).toBe("rgba(248, 81, 73, 0.35)");
+    expect(getComputedStyle(added).backgroundColor).toBe("rgba(46, 160, 67, 0.4)");
+    expect(getComputedStyle(removed).color).toBe(
+      getComputedStyle(view().getAllByText('"PBH (M_i=', { exact: true })[0]).color,
+    );
+  });
+});
+
 describe("capped tool scrolling", () => {
   it.each([longShellDetail, longEditDetail])(
     "gives a capped $type detail one vertical scroll owner",

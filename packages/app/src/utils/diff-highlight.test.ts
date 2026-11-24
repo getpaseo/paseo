@@ -33,6 +33,7 @@ describe("highlightDiffLines", () => {
     expect(result.find((line) => line.type === "add")?.tokens).toContainEqual({
       text: "FROM",
       style: "keyword",
+      changed: false,
     });
   });
 

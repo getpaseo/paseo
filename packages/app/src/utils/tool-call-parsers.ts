@@ -13,7 +13,7 @@ export interface DiffLine {
   segments?: DiffSegment[];
   // Syntax-highlight tokens for the code on this line (prefix char excluded),
   // attached by highlightDiffLines when the file's language is supported.
-  tokens?: HighlightToken[];
+  tokens?: (HighlightToken & { changed?: boolean })[];
 }
 
 function splitIntoLines(text: string): string[] {
