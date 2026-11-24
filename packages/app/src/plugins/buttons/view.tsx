@@ -73,7 +73,7 @@ function headerButtonStyle(compact: boolean, state: IconButtonChromeState, disab
   if (compact) return iconButtonChromeStyle({ size: "large", state, disabled });
   return [
     styles.headerButton,
-    styles.button,
+    styles.headerButtonSize,
     (state.hovered || state.pressed || state.open) && styles.active,
     disabled && styles.disabled,
   ];
@@ -265,7 +265,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
       composer
         ? [
             composerPillStyles.body,
-            styles.button,
+            styles.composerButton,
             (hovered || pressed || entry.open) && styles.active,
             disabled && styles.disabled,
           ]
@@ -670,7 +670,8 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
   },
-  button: { flexShrink: 1, minWidth: 0, maxWidth: 160 },
+  headerButtonSize: { flexShrink: 1, minWidth: 0, maxWidth: 160 },
+  composerButton: { flexShrink: 1, minWidth: 0, maxWidth: 240 },
   active: { backgroundColor: theme.colors.surface2 },
   disabled: { opacity: theme.opacity[50] },
   tooltipLabel: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
