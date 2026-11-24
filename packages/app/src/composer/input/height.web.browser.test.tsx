@@ -65,3 +65,31 @@ it("keeps height measurement bounded when editing a long multiline draft", () =>
     container.remove();
   }
 });
+
+it("grows a long draft measured by prefix to its full height when the cap rises", () => {
+  const draft = "line\n".repeat(20);
+  function Draft({ maxHeight }: { maxHeight: number }) {
+    const textarea = useRef<HTMLTextAreaElement>(null);
+    const getText = useCallback(() => draft, []);
+    const sizing = useComposerHeight({ getText, textareaRef: textarea, minHeight: 20, maxHeight });
+    const style = useMemo(
+      () => ({ height: Number(sizing.style.height), width: 400, lineHeight: "20px", padding: 0 }),
+      [sizing.style.height],
+    );
+    return <textarea ref={textarea} defaultValue={draft} style={style} />;
+  }
+
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    act(() => root.render(<Draft maxHeight={100} />));
+    const editor = container.querySelector("textarea")!;
+    expect(editor.style.height).toBe("100px");
+
+    act(() => root.render(<Draft maxHeight={1000} />));
+    expect(Number.parseFloat(editor.style.height)).toBeGreaterThanOrEqual(400);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
