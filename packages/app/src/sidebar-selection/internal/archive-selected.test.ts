@@ -23,6 +23,7 @@ function makeEntry(
     name: overrides.workspaceId,
     title: null,
     currentBranch: overrides.workspaceId,
+    lastActivityAt: null,
     statusBucket: "done",
     statusEnteredAt: null,
     archivingAt: null,

@@ -50,6 +50,7 @@ function makeEntry(id: string): SidebarWorkspaceEntry {
     name: id,
     title: null,
     currentBranch: id,
+    lastActivityAt: null,
     statusBucket: "done",
     statusEnteredAt: null,
     archivingAt: null,
