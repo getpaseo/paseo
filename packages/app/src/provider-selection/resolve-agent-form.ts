@@ -329,16 +329,28 @@ function resolveModelField(input: {
     );
   }
   if (initialModel) {
-    return !availableModels
-      ? initialModel
-      : resolveCanonicalModelId(availableModels, initialModel) || initialModel;
+    return resolveStoredModelId(initialModel, availableModels);
+  }
+  // The pinned default (provider settings pin) outranks the saved last-used
+  // preference: the pin exists precisely to stop last-used drift. It lives in
+  // its own preference field, so ordinary chat model switches never touch it.
+  const pinnedModel = normalizeSelectedModelId(providerPrefs?.pinnedModel);
+  if (pinnedModel) {
+    return resolveStoredModelId(pinnedModel, availableModels);
   }
   if (preferredModel) {
-    return !availableModels
-      ? preferredModel
-      : resolveCanonicalModelId(availableModels, preferredModel) || preferredModel;
+    return resolveStoredModelId(preferredModel, availableModels);
   }
   return "";
+}
+
+// A stored model reference is kept as-is until the catalog is known, then mapped
+// onto the catalog's canonical id (or kept when the catalog no longer lists it).
+function resolveStoredModelId(
+  modelId: string,
+  availableModels: AgentModelDefinition[] | null,
+): string {
+  return !availableModels ? modelId : resolveCanonicalModelId(availableModels, modelId) || modelId;
 }
 
 function resolveThinkingOption(input: {

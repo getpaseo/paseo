@@ -14,6 +14,8 @@ import { ICON_SIZE } from "@/styles/theme";
 import { useToast } from "@/contexts/toast-context";
 import { draftCreationKey } from "@/composer/draft/creation-key";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
+import { resolveDraftSubmitSelection } from "@/composer/draft/workspace-tab-core";
+import type { DraftSelectionSourceFlags } from "@/composer/draft/input-draft-core";
 import { useProjectIcon } from "@/projects/icons";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
@@ -132,6 +134,7 @@ function buildCreateAgentOptions({
     effectiveModelId: string | null;
     effectiveThinkingOptionId: string | null;
     selectedSystemPrompt: string;
+    selectionSource: DraftSelectionSourceFlags;
   };
   text: string;
   attachments: NonNullable<CreateAgentRequestOptions["attachments"]>;
@@ -139,15 +142,18 @@ function buildCreateAgentOptions({
   workspaceId: string;
   provider: CreateAgentRequestOptions["provider"];
 }): CreateAgentRequestOptions {
+  const submitSelection = resolveDraftSubmitSelection({
+    autoSubmitConfig: null,
+    selectionSource: composerState.selectionSource,
+    effectiveModelId: composerState.effectiveModelId,
+    effectiveModeId: composerState.effectiveModeId,
+    effectiveThinkingOptionId: composerState.effectiveThinkingOptionId,
+  });
   return {
     provider,
     cwd: workspaceDirectory,
     workspaceId,
-    ...(composerState.effectiveModeId ? { modeId: composerState.effectiveModeId } : {}),
-    ...(composerState.effectiveModelId ? { model: composerState.effectiveModelId } : {}),
-    ...(composerState.effectiveThinkingOptionId
-      ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
-      : {}),
+    ...submitSelection,
     ...(composerState.selectedSystemPrompt
       ? { systemPrompt: composerState.selectedSystemPrompt }
       : {}),

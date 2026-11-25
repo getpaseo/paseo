@@ -26,6 +26,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { draftCreationKey } from "@/composer/draft/creation-key";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
+import { resolveDraftSubmitSelection } from "@/composer/draft/workspace-tab-core";
 import { useForgeSearchQuery } from "@/git/use-forge-search-query";
 import { getForgePresentation } from "@/git/forge";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
@@ -534,9 +535,13 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     config: {
       provider,
       cwd,
-      modeId: composerState.effectiveModeId || undefined,
-      model: composerState.effectiveModelId || undefined,
-      thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
+      ...resolveDraftSubmitSelection({
+        autoSubmitConfig: null,
+        selectionSource: composerState.selectionSource,
+        effectiveModelId: composerState.effectiveModelId,
+        effectiveModeId: composerState.effectiveModeId,
+        effectiveThinkingOptionId: composerState.effectiveThinkingOptionId,
+      }),
       providerOptions: composerState.providerOptions,
       ...(composerState.selectedSystemPrompt
         ? { systemPrompt: composerState.selectedSystemPrompt }
