@@ -733,6 +733,7 @@ type ActiveTurnTerminalDisposition = "closed_current" | "stale" | "untracked";
 
 interface HandleStreamEventOptions {
   fromHistory?: boolean;
+  notifyPlugins?: boolean;
 }
 
 interface StreamEventDispatch {
@@ -4869,6 +4870,14 @@ export class AgentManager {
     }
   }
 
+  private checkPromptAdmission(agent: ActiveManagedAgent): Promise<unknown> | undefined {
+    return this.pluginLifecycle?.before("agent.prompt.before", {
+      agentId: agent.id,
+      provider: agent.provider,
+      model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
+    });
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -4883,7 +4892,19 @@ export class AgentManager {
       return null;
     }
     let effectivePrompt = prompt;
+    let providerDispatched = false;
     try {
+      const admission = this.checkPromptAdmission(agent);
+      if (admission) {
+        pendingRun.checkingPromptAdmission = true;
+        try {
+          await Promise.race([admission, pendingRun.settledPromise]);
+        } finally {
+          pendingRun.checkingPromptAdmission = false;
+        }
+        if (pendingRun.settled) return null;
+      }
+      providerDispatched = true;
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
@@ -4954,11 +4975,11 @@ export class AgentManager {
             },
           );
         }
-        await this.handleStreamEvent(agent, {
-          type: "turn_failed",
-          provider: agent.provider,
-          error: errorMsg,
-        });
+        await this.handleStreamEvent(
+          agent,
+          { type: "turn_failed", provider: agent.provider, error: errorMsg },
+          { notifyPlugins: providerDispatched },
+        );
         const wakeFollowUp = this.finalizeForegroundTurn(agent);
         if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
       } finally {
@@ -5574,6 +5595,8 @@ export class AgentManager {
     operation: () => Promise<T>,
   ): Promise<T> {
     return this.runForegroundMutation(agent.id, async () => {
+      this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
+      await this.checkPromptAdmission(agent);
       await this.drainSessionEvents(agent.id);
       this.agentStreamCoalescer.flushFor(agent.id);
       await this.timeline.settled({ agentId: agent.id });
@@ -5676,6 +5699,8 @@ export class AgentManager {
             iterator: this.streamAgent(agent.id, prompt, options, promptStart),
           };
         }
+        await this.checkPromptAdmission(agent);
+        assertAdmission?.(agent);
         agent.pendingTurnClaim = "replacement";
         agent.lifecycle = "running";
         this.touchUpdatedAt(agent);
@@ -6004,6 +6029,10 @@ export class AgentManager {
       }
     }
 
+    if (run.kind === "foreground" && run.checkingPromptAdmission && !agent.activeTurnId) {
+      this.settleUnstartedRun(agent, run);
+      return { status: "settled" };
+    }
     const interruptAcknowledged = await this.interruptSession({
       session: agent.session,
       agentId,
@@ -6057,12 +6086,7 @@ export class AgentManager {
         { agentId: agent.id, kind: run.kind },
         "cancelAgentRun: acknowledged pending turn still active after timeout, clearing it",
       );
-      this.runs.settleForegroundRun(agent.id, run.token);
-      if (agent.pendingTurnClaim !== "replacement") {
-        agent.lifecycle = "idle";
-        this.touchUpdatedAt(agent);
-        this.emitState(agent);
-      }
+      this.settleUnstartedRun(agent, run);
       return;
     }
     this.logger.warn(
@@ -6074,6 +6098,15 @@ export class AgentManager {
       provider: agent.provider,
       reason: "interrupted",
     });
+  }
+
+  private settleUnstartedRun(agent: ActiveManagedAgent, run: PendingForegroundRun): void {
+    this.runs.settleForegroundRun(agent.id, run.token);
+    if (agent.pendingTurnClaim !== "replacement") {
+      agent.lifecycle = "idle";
+      this.touchUpdatedAt(agent);
+      this.emitState(agent);
+    }
   }
 
   private async cancelAgentRunBefore(
@@ -7529,9 +7562,12 @@ export class AgentManager {
       });
     }
     if (!options?.fromHistory && flags.shouldDispatchEvent) {
-      this.dispatchStream(agent.id, this.withNextTurnPending(agent, event), {
-        timestamp: new Date().toISOString(),
-      });
+      this.dispatchStream(
+        agent.id,
+        this.withNextTurnPending(agent, event),
+        { timestamp: new Date().toISOString() },
+        options?.notifyPlugins,
+      );
     }
     if (wakeQueuedFollowUp) {
       this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
@@ -8582,6 +8618,7 @@ export class AgentManager {
       retirementCount?: number;
       timestamp?: string;
     },
+    notifyPlugins = true,
   ): void {
     if (event.type === "timeline") {
       event = {
@@ -8602,7 +8639,13 @@ export class AgentManager {
       "agent.manager.dispatch_stream",
     );
     this.dispatch({ type: "agent_stream", agentId, event, ...metadata });
-    if (this.pluginLifecycle && agent && !agent.internal && event.type !== "timeline") {
+    if (
+      notifyPlugins &&
+      this.pluginLifecycle &&
+      agent &&
+      !agent.internal &&
+      event.type !== "timeline"
+    ) {
       publishAgentStream(
         this.pluginLifecycle,
         describeHookAgent({ ...agent, title: agent.config.title }),

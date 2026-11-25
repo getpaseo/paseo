@@ -208,6 +208,11 @@ export interface PluginHookRequests {
     readonly workspaceId: string | null;
   };
   "agent.open.before": PluginSessionOpenRequest;
+  "agent.prompt.before": {
+    readonly agentId: string;
+    readonly provider: string;
+    readonly model: string | null;
+  };
   "workspace.create.before": Omit<WorkspaceCreateRequest, "type" | "requestId">;
   "terminal.create.before": PluginTerminalCreateRequest;
   "command.run.before": PluginCommandRunRequest;
@@ -216,8 +221,9 @@ export interface PluginHookRequests {
 /** What a hook may return. An omitted `metadata` or `workspaceId` stays as it was. */
 type PluginHookRequestResults = Omit<
   PluginHookRequests,
-  "agent.open.before" | "agent.create.before"
+  "agent.open.before" | "agent.create.before" | "agent.prompt.before"
 > & {
+  "agent.prompt.before": never;
   // Read-only fields added after the first SDK stay optional in a result; omitted means unchanged.
   "agent.open.before": Omit<
     PluginSessionOpenRequest,
@@ -291,6 +297,7 @@ export const pluginHookRegistry = {
   "agent.create.before": { waits: true },
   "agent.create.after": { waits: false },
   "agent.open.before": { waits: true },
+  "agent.prompt.before": { waits: true },
   "agent.close.after": { waits: false },
   "agent.archive.after": { waits: false },
   "agent.turn.before": { waits: false },

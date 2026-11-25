@@ -20,6 +20,7 @@ export interface PendingForegroundRun {
   kind: "foreground";
   notificationOnly: boolean;
   stagedEvents: AgentStreamEvent[];
+  checkingPromptAdmission?: boolean;
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
