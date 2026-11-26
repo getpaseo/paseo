@@ -30,7 +30,7 @@ import {
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
   areQuestionsAnswered,
-  buildQuestionFormAnswers,
+  buildQuestionFormAnswerInput,
   isQuestionAnswered,
   parseQuestionFormQuestions,
   questionShowsTextInput,
@@ -445,10 +445,12 @@ export function QuestionFormCard({
     setRespondingAction("submit");
     onRespond({
       behavior: "allow",
-      updatedInput: {
-        ...permission.request.input,
-        answers: buildQuestionFormAnswers(questions, selections, otherTexts),
-      },
+      updatedInput: buildQuestionFormAnswerInput({
+        input: permission.request.input,
+        questions,
+        selections,
+        otherTexts,
+      }),
     });
   }, [
     questions,
@@ -466,10 +468,12 @@ export function QuestionFormCard({
     if (shouldSubmitEmptyOnDismiss(questions)) {
       onRespond({
         behavior: "allow",
-        updatedInput: {
-          ...permission.request.input,
-          answers: buildQuestionFormAnswers(questions, selections, otherTexts),
-        },
+        updatedInput: buildQuestionFormAnswerInput({
+          input: permission.request.input,
+          questions,
+          selections,
+          otherTexts,
+        }),
       });
       return;
     }
@@ -603,7 +607,7 @@ export function QuestionFormCard({
                 <View style={styles.optionsWrap} {...optionsGroupAccessibility}>
                   {activeQuestion.options.map((opt, optIndex) => (
                     <QuestionOptionRow
-                      key={opt.label}
+                      key={opt.id ?? opt.label}
                       qIndex={resolvedActiveQuestionIndex}
                       optIndex={optIndex}
                       option={opt}
