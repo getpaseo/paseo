@@ -79,6 +79,7 @@ import {
   type FileObserverSubscription,
   type SubscribeToFileChanges,
   createFileObserver,
+  FileObservationLimitError,
 } from "./file-observer/index.js";
 import {
   forgeWebForResolution,
@@ -590,6 +591,8 @@ interface WorkingTreeWatchTarget {
   repoRoot: string | null;
   subscription: FileObserverSubscription | null;
   ignoredDirectories: Set<string>;
+  // "changes" once exact observation refused the tree as too large
+  precision: "exact" | "changes";
   // What the live subscription actually accepted, as of the last successful
   // `updateIgnore`/subscribe — the full resolved ignore list (the watch root's
   // `.git` plus gitignore-derived `ignoredDirectories`), not just
@@ -1644,6 +1647,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       repoRoot,
       subscription: null,
       ignoredDirectories,
+      precision: "exact",
       appliedIgnoreList: [],
       ignoredDirectoriesRefreshPromise: null,
       ignoredDirectoriesRefreshRequested: false,
@@ -1826,6 +1830,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
               return;
             }
             watcherErrored = true;
+            // The recovery attempt below then subscribes without the inventory
+            this.adoptChangesPrecisionAfterLimit(target, error);
             this.watcherErrorCallbackCount += 1;
             this.logger.warn(
               { err: error, cwd: target.cwd },
@@ -1840,9 +1846,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           if (watcherErrored) {
             return;
           }
+          // Without the inventory, an update of the root itself is a burst the platform dropped
+          // (the event filter drops root paths): anything may have changed, and new directories
+          // may hide in it, so it counts as discovered topology. Exact observation recovers the
+          // burst's paths itself.
+          const burstDropped =
+            target.precision === "changes" &&
+            events.some((event) => target.paths.matches(event.path));
           events = this.relevantWorkingTreeEvents(target, events);
-          if (events.length === 0) return;
-          const discovered = this.noteWorkingTreeDirectories(target, events);
+          if (events.length === 0 && !burstDropped) return;
+          const discovered = this.noteWorkingTreeDirectories(target, events) || burstDropped;
           if (events.some((event) => basename(event.path) === ".gitignore")) {
             void this.refreshWorkingTreeIgnoredDirectories(target);
           } else if (discovered) {
@@ -1850,7 +1863,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           }
           this.notifyWorkingTreeChanged(target, "working-tree-watch");
         },
-        { ignore },
+        { ignore, precision: target.precision },
         markSubscribeSettled,
       );
       if (watcherErrored) {
@@ -1893,6 +1906,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (this.disposed || target.closed) {
         return false;
       }
+      if (this.adoptChangesPrecisionAfterLimit(target, error)) {
+        return this.startWorkingTreeSubscription(target, options);
+      }
       this.logger.warn(
         { err: error, cwd: target.cwd },
         "Failed to start working tree watcher; using degraded polling",
@@ -1904,6 +1920,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.scheduleWorkingTreeWatchRecovery(target);
       return false;
     }
+  }
+
+  /**
+   * Exact observation keeps an inventory of every entry and refuses trees past its limit. Status
+   * only needs to know that something changed, so such a tree is watched without the inventory
+   * instead of polled. Returns whether the target switched.
+   */
+  private adoptChangesPrecisionAfterLimit(target: WorkingTreeWatchTarget, error: unknown): boolean {
+    if (!(error instanceof FileObservationLimitError) || target.precision === "changes") {
+      return false;
+    }
+    target.precision = "changes";
+    this.logger.info(
+      { cwd: target.cwd, err: error },
+      "Working tree too large for exact observation; watching for changes only",
+    );
+    return true;
   }
 
   private degradedPollDelayMs(quietTickCount: number): number {
