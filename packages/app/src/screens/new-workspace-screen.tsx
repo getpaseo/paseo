@@ -568,6 +568,14 @@ function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome>
   return submission;
 }
 
+function editableLaunchMetadata(draftId: string | undefined) {
+  const metadata = draftId ? useDraftStore.getState().getAgentLaunchMetadata(draftId) : undefined;
+  if (metadata?.submissionState === "outcome_unknown_readonly") {
+    throw new Error(LAUNCH_OUTCOME_UNKNOWN_MESSAGE);
+  }
+  return metadata;
+}
+
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
   const { payload, composerState, ensureWorkspace, serverId, clearDraft } = input;
   const clearConsumedDraft = captureWorkspaceDraftCleanup(input);
@@ -579,12 +587,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   if (!provider) {
     throw new Error(input.labels.selectModel);
   }
-  const launchMetadata = input.draftId
-    ? useDraftStore.getState().getAgentLaunchMetadata(input.draftId)
-    : undefined;
-  if (launchMetadata?.submissionState === "outcome_unknown_readonly") {
-    throw new Error(LAUNCH_OUTCOME_UNKNOWN_MESSAGE);
-  }
+  const launchMetadata = editableLaunchMetadata(input.draftId);
   const launchJournal = createChatLaunchJournal(launchMetadata?.draftId ?? null);
   const attachmentSubmitFormat = resolveComposerAttachmentSubmitFormat({
     supportsForgeAttachments: input.supportsForgeSearch,
@@ -1271,6 +1274,7 @@ export function NewWorkspaceScreen({
     client,
     clientReady,
     serverId: selectedServerId,
+    clientForgeHost,
     sourceDirectory: selectedSourceDirectory,
     pickerOpen,
     showRefPicker,
@@ -1780,6 +1784,7 @@ export function NewWorkspaceScreen({
       onActionChange: setup.chooseRefAction,
       canChooseAction: supportsRefActions,
       changeRequestContext,
+      clientForgeHost,
     },
     launch: {
       serverId: selectedServerId,
@@ -2043,6 +2048,7 @@ function useRefPickerQueries(input: {
   client: ReturnType<typeof useHostRuntimeClient>;
   clientReady: boolean;
   serverId: string;
+  clientForgeHost: ReturnType<typeof useClientForgeHost>;
   sourceDirectory: string | null;
   pickerOpen: boolean;
   showRefPicker: boolean;
@@ -2099,6 +2105,7 @@ function useRefPickerQueries(input: {
 
   const changeRequestContext = useChangeRequestContext({
     serverId,
+    clientForgeHost: input.clientForgeHost,
     cwd: sourceDirectory,
     pickerOpen: pickerQueryEnabled || warmEnabled,
     selectedItem,
@@ -2142,6 +2149,7 @@ function useRefPickerQueries(input: {
  */
 function useChangeRequestContext(input: {
   serverId: string;
+  clientForgeHost: ReturnType<typeof useClientForgeHost>;
   cwd: string | null;
   pickerOpen: boolean;
   selectedItem: PickerItem | null;
@@ -2151,5 +2159,5 @@ function useChangeRequestContext(input: {
     cwd: input.cwd ?? "",
     enabled: input.pickerOpen || input.selectedItem?.kind === "github-pr",
   });
-  return getForgePresentation(forge).changeRequestContext;
+  return getForgePresentation(forge, input.clientForgeHost).changeRequestContext;
 }
