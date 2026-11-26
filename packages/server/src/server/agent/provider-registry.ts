@@ -539,6 +539,18 @@ function bindClientDirectMethods(inner: AgentClient) {
 // persistent catalog caches store only discovered entries and apply config overlays on load.
 const rawCatalogFetchers = new WeakMap<AgentClient, AgentClient["fetchCatalog"]>();
 
+function wrapHistoryReader(
+  provider: AgentProvider,
+  inner: AgentClient,
+): AgentClient["readSessionHistory"] {
+  const read = inner.readSessionHistory?.bind(inner);
+  if (!read) return undefined;
+  return async (handle, context) => {
+    const result = await read({ ...handle, provider: inner.provider }, context);
+    return { ...result, events: result.events.map((event) => mapStreamEvent(provider, event)) };
+  };
+}
+
 function wrapClientProvider(
   provider: AgentProvider,
   inner: AgentClient,
@@ -560,7 +572,6 @@ function wrapClientProvider(
     convertLegacyOptions({ provider: inner.provider, options: configuredOptions });
   const withDefaults = (own: ProviderOptions | undefined) =>
     mergeProviderOptions(configuredDefaults(), own);
-  const readSessionHistory = inner.readSessionHistory?.bind(inner);
 
   const wrapped: AgentClient = {
     ...bindClientDirectMethods(inner),
@@ -600,21 +611,7 @@ function wrapClientProvider(
           { ...options, configuredModelIds },
         ),
       ),
-    readSessionHistory: readSessionHistory
-      ? async (handle, context) => {
-          const result = await readSessionHistory(
-            {
-              ...handle,
-              provider: inner.provider,
-            },
-            context,
-          );
-          return {
-            ...result,
-            events: result.events.map((event) => mapStreamEvent(provider, event)),
-          };
-        }
-      : undefined,
+    readSessionHistory: wrapHistoryReader(provider, inner),
     fetchCatalog: async (options, context) => {
       const catalog = await inner.fetchCatalog(
         { ...options, providerOptions: configuredDefaults() },
