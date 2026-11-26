@@ -1,4 +1,5 @@
 import type { DiagramColorScheme, DiagramDimensions } from "../render-model";
+import { parseMermaidRuntimeStyle, type MermaidRuntimeStyle } from "../options";
 
 export interface MermaidRuntimeRenderMessage {
   type: "render";
@@ -7,6 +8,7 @@ export interface MermaidRuntimeRenderMessage {
   colorScheme: DiagramColorScheme;
   interactive: boolean;
   thinGanttLabels?: boolean;
+  style?: MermaidRuntimeStyle;
 }
 
 export type MermaidRuntimeMessage =
@@ -41,6 +43,8 @@ export function parseMermaidRuntimeRenderMessage(
   ) {
     return null;
   }
+  const style = parseMermaidRuntimeStyle(value.style);
+  if (style === null) return null;
   return {
     type: "render",
     revision: value.revision,
@@ -48,6 +52,7 @@ export function parseMermaidRuntimeRenderMessage(
     colorScheme: value.colorScheme,
     interactive: value.interactive,
     ...(value.thinGanttLabels === true ? { thinGanttLabels: true } : {}),
+    ...(style ? { style } : {}),
   };
 }
 
