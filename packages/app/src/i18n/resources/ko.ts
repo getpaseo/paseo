@@ -1526,7 +1526,7 @@ export const ko: TranslationResources = {
     },
     sections: {
       search: "검색",
-      schedules: "일정",
+      schedules: "예약",
     },
     worktreeSetup: {
       title: "워크트리 스크립트 설정",
@@ -3619,8 +3619,8 @@ export const ko: TranslationResources = {
             hint: "워크스페이스, 에이전트, 터미널, 스크립트 관리",
           },
           schedules: {
-            title: "일정",
-            hint: "일정 및 하트비트 생성과 관리",
+            title: "예약",
+            hint: "예약 및 하트비트 생성과 관리",
           },
           changeRequests: {
             title: "PR 감시",
