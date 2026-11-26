@@ -2350,6 +2350,11 @@ interface ToolCallProps {
   itemId: string;
   /** Shown as its own row rather than inside a tool call group. */
   standalone?: boolean;
+  /**
+   * False keeps a "running" row still. The label and details are unchanged; only the
+   * loading animation is suppressed, for a row whose turn is no longer active.
+   */
+  animateLoading?: boolean;
 }
 
 export const ToolCall = memo(function ToolCall({
@@ -2371,6 +2376,7 @@ export const ToolCall = memo(function ToolCall({
   maxDetailHeight = 400,
   itemId,
   standalone = true,
+  animateLoading = true,
 }: ToolCallProps) {
   const { openToolCall } = useToolCallSheet();
   const { expanded: isExpanded, toggle: toggleExpanded } = useToolCallExpanded({
@@ -2510,7 +2516,7 @@ export const ToolCall = memo(function ToolCall({
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}
       onOpenFile={handleOpenFile}
       renderDetails={presentation.canOpenDetails && shouldRenderInline ? renderDetails : undefined}
-      isLoading={status === "running" || status === "executing"}
+      isLoading={animateLoading && (status === "running" || status === "executing")}
       isError={status === "failed"}
       isLastInSequence={isLastInSequence}
       disableOuterSpacing={disableOuterSpacing}
@@ -2536,5 +2542,6 @@ function areToolCallPropsEqual(previous: ToolCallProps, next: ToolCallProps) {
   if (previous.maxDetailHeight !== next.maxDetailHeight) return false;
   if (previous.itemId !== next.itemId) return false;
   if (previous.standalone !== next.standalone) return false;
+  if (previous.animateLoading !== next.animateLoading) return false;
   return true;
 }

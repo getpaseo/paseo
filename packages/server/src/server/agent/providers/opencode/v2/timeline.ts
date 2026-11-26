@@ -25,9 +25,12 @@ export class V2Timeline {
   private readonly streams = new Map<string, string>();
   private readonly settledAssistants = new Set<string>();
   private readonly acceptedStructuredTurns = new Set<string>();
+  // Tool parts published as ended because no turn was active, keyed like `content`.
+  private readonly ended = new Map<string, string>();
 
   resetStreams() {
     this.streams.clear();
+    this.ended.clear();
   }
 
   startPart(part: TextPartIdentity) {
@@ -63,14 +66,25 @@ export class V2Timeline {
   // events until image IO finishes lets live deltas overtake already committed text.
   // `published` runs once a message's items are out, so a caller can place its own
   // events between messages.
+  //
+  // OpenCode can leave a part in a non-terminal state forever (interrupt, cancel,
+  // crash). `activeTurn: false` states that nothing is executing, so such a part is
+  // published once as ended. A part stays ended while it is unchanged, even when a
+  // later turn is active, so a stale part can never look live again.
   messages(
     messages: SessionMessageInfo[],
     publish: (event: AgentStreamEvent) => void,
     published?: (message: SessionMessageInfo) => void,
-    options?: { startIndex?: number },
+    options?: { startIndex?: number; activeTurn?: boolean },
   ): Promise<void> {
     const result = this.pendingMessages.then(() =>
-      this.publishMessages(messages, publish, published, options?.startIndex ?? 0),
+      this.publishMessages(
+        messages,
+        publish,
+        published,
+        options?.startIndex ?? 0,
+        options?.activeTurn !== false,
+      ),
     );
     this.pendingMessages = result.catch(() => {});
     return result;
@@ -81,6 +95,7 @@ export class V2Timeline {
     publish: (event: AgentStreamEvent) => void,
     published?: (message: SessionMessageInfo) => void,
     rawStartIndex = 0,
+    activeTurn = true,
   ): Promise<void> {
     const startIndex = Math.max(0, Math.min(rawStartIndex, messages.length));
     const state: TimelineState = { structured: false, accepted: false, userId: undefined };
@@ -99,8 +114,9 @@ export class V2Timeline {
       const push = (item: AgentTimelineItem) =>
         publish({ type: "timeline", provider: "opencode", item, timestamp });
       if (message.type === "user") this.userMessage(message, state, push);
-      else if (message.type === "assistant") await this.assistantMessage(message, state, push);
-      else if (message.type === "compaction") this.compactionMessage(message, push);
+      else if (message.type === "assistant")
+        await this.assistantMessage(message, state, push, activeTurn);
+      else if (message.type === "compaction") this.compactionMessage(message, push, activeTurn);
       published?.(message);
     }
   }
@@ -130,6 +146,7 @@ export class V2Timeline {
     message: Extract<SessionMessageInfo, { type: "assistant" }>,
     state: TimelineState,
     push: (item: AgentTimelineItem) => void,
+    activeTurn: boolean,
   ) {
     if (this.settledAssistants.has(message.id)) {
       if (state.structured && state.userId && this.acceptedStructuredTurns.has(state.userId))
@@ -148,7 +165,7 @@ export class V2Timeline {
         const ordinal = part.type === "text" ? textOrdinal++ : reasoningOrdinal++;
         this.textPart(message.id, part, ordinal, state, push);
       } else {
-        await this.toolPart(message.id, partIndex, part, push);
+        await this.toolPart(message.id, partIndex, part, push, activeTurn);
       }
     }
     if (isAssistantSettled(message)) {
@@ -213,13 +230,19 @@ export class V2Timeline {
       { type: "tool" }
     >,
     push: (item: AgentTimelineItem) => void,
+    activeTurn: boolean,
   ) {
     const key = `${messageID}:${partIndex}`;
     const serialized = JSON.stringify(part);
-    if (serialized === this.content.get(key)) return;
+    const settled = !activeTurn && isUnsettledToolStatus(part.state.status);
+    // An unchanged part yields nothing, and one published as ended stays ended.
+    if (serialized === this.content.get(key) && (!settled || this.ended.get(key) === serialized))
+      return;
+    if (settled) this.ended.set(key, serialized);
+    else this.ended.delete(key);
     this.content.set(key, serialized);
     const { output, images } = splitToolContent(part.state);
-    const item = toolFromV2(part, output);
+    const item = toolFromV2(part, output, settled);
     if (item) push(item);
     // Images follow their tool call as markdown, as Claude and Codex emit them,
     // so base64 never reaches the tool output.
@@ -238,8 +261,9 @@ export class V2Timeline {
   private compactionMessage(
     message: Extract<SessionMessageInfo, { type: "compaction" }>,
     push: (item: AgentTimelineItem) => void,
+    activeTurn: boolean,
   ) {
-    const status = message.status === "running" ? "loading" : "completed";
+    const status = message.status === "running" && activeTurn ? "loading" : "completed";
     if (this.content.get(message.id) === status) return;
     this.content.set(message.id, status);
     push({ type: "compaction", status });
@@ -286,16 +310,25 @@ function splitToolContent(state: SessionMessageAssistantTool["state"]): {
   return { output, images };
 }
 
+function toolStatus(status: string): string {
+  return status === "error" ? "failed" : status;
+}
+
+function isUnsettledToolStatus(status: string): boolean {
+  return status === "pending" || status === "running";
+}
+
 function toolFromV2(
   tool: SessionMessageAssistantTool,
   output: string | undefined,
+  settled = false,
 ): AgentTimelineItem | null {
   const state = tool.state;
   return mapOpencodeToolCall({
     toolName: tool.name,
     callId: tool.id,
     input: state.input,
-    status: state.status === "error" ? "failed" : state.status,
+    status: settled ? "canceled" : toolStatus(state.status),
     output,
     error: state.status === "error" ? state.error : undefined,
     metadata: "metadata" in state ? state.metadata : undefined,

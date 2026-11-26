@@ -15,6 +15,8 @@ interface OverviewGroupProps {
   expanded: boolean;
   isLastInSequence: boolean;
   onExpandedChange: (groupId: string, expanded: boolean) => void;
+  /** False keeps the group header still while its calls read as running. */
+  animateLoading?: boolean;
   children: ReactNode;
 }
 
@@ -25,6 +27,7 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
   expanded,
   isLastInSequence,
   onExpandedChange,
+  animateLoading = true,
   children,
 }: OverviewGroupProps) {
   const isCompact = useIsCompactFormFactor();
@@ -51,7 +54,7 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
           testID="tool-call-group"
           label={aggregateSummary}
           icon={Wrench}
-          isLoading={group.isLoading}
+          isLoading={group.isLoading && animateLoading}
           isExpanded={false}
           isLastInSequence={isLastInSequence}
           onToggle={toggle}
@@ -68,7 +71,7 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
       testID="tool-call-group"
       label={aggregateSummary}
       icon={Wrench}
-      isLoading={group.isLoading}
+      isLoading={group.isLoading && animateLoading}
       isExpanded={expanded}
       isLastInSequence={isLastInSequence}
       onToggle={toggle}

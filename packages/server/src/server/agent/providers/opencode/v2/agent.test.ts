@@ -1260,6 +1260,69 @@ describe("OpenCode v2 session lifecycle", () => {
     expect(harness.releases).toBe(1);
   });
 
+  test("a part OpenCode leaves running after an interrupt is shown as canceled", async () => {
+    const harness = new V2Harness();
+    harness.autoComplete = false;
+    harness.prompt = async (input) => {
+      harness.prompts.push(input.text);
+      harness.history.push({
+        id: "answer",
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "model" },
+        time: { created: 2 },
+        content: [
+          {
+            type: "tool",
+            id: "call-shell",
+            name: "bash",
+            executed: false,
+            // Stays "running" in OpenCode's stored session after the interrupt.
+            state: { status: "running", input: { command: "sleep 100" } },
+            time: { created: 2 },
+          },
+        ],
+      });
+      harness.startExecution();
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const calls = () =>
+      events
+        .filter((event) => event.type === "timeline" && event.item.type === "tool_call")
+        .map((event) => ({ status: event.item.status, turnId: event.turnId }));
+    try {
+      const { turnId } = await session.startTurn("run it");
+      await expect.poll(() => calls()).toEqual([{ status: "running", turnId }]);
+
+      await session.interrupt();
+
+      await expect.poll(() => terminalEvents(events)).toHaveLength(1);
+      // The row of the interrupted turn is updated in place, before the turn ends.
+      expect(calls()).toEqual([
+        { status: "running", turnId },
+        { status: "canceled", turnId },
+      ]);
+      expect(terminalEvents(events)[0]).toMatchObject({ type: "turn_canceled", turnId });
+
+      // Replaying the idle session never shows the stale part as live.
+      const replay: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) replay.push(event);
+      expect(
+        replay
+          .filter((event) => event.type === "timeline" && event.item.type === "tool_call")
+          .map((event) => event.type === "timeline" && event.item.status),
+      ).toEqual(["canceled"]);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("waits for interruption settlement before submitting replacement work", async () => {
     const harness = new V2Harness();
     harness.autoComplete = false;

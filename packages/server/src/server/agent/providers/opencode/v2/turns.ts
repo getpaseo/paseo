@@ -157,6 +157,8 @@ interface TurnOptions {
   scheduleReconcile(): void;
   clearPermissions(): Promise<void>;
   reportReconciliationError(error: unknown): void;
+  /** Publishes parts OpenCode left non-terminal as ended, while the turn is still open. */
+  settle?(): Promise<void>;
 }
 interface Turn {
   output?: ReturnType<typeof structuredOutput>;
@@ -390,9 +392,10 @@ export class SessionTurns {
   ) {
     // Try a bounded tail snapshot before releasing the turn so final tool states (such as a
     // running tool marked error on Stop) arrive under this turn's id before turn_canceled or
-    // turn_failed. If the read is slow or fails, settle anyway so Stop stays fast.
+    // turn_failed. If the read is slow or fails, settle anyway so Stop stays fast. A settle
+    // hook, when present, publishes parts OpenCode left non-terminal as ended in that pass.
     let reconcileFailed = false;
-    const catchUp = this.options.reconcile().then(
+    const catchUp = (this.options.settle ? this.options.settle() : this.options.reconcile()).then(
       () => undefined,
       (error: unknown) => {
         reconcileFailed = true;
@@ -460,6 +463,12 @@ export class SessionTurns {
     }
     try {
       turn.output?.assert(snapshot.history);
+      if (this.options.settle) {
+        // A display concern must not fail a turn that OpenCode already ended.
+        await this.options
+          .settle()
+          .catch((error: unknown) => this.options.reportReconciliationError(error));
+      }
       this.release(turn);
       this.options.emit({
         type: "turn_completed",

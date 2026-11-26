@@ -61,6 +61,54 @@ test("a completed edit carries the replaced and replacement text", async () => {
   ]);
 });
 
+type ToolStatus = "pending" | "running" | "completed" | "error";
+
+function shell(status: ToolStatus): SessionMessageAssistant["content"][number] {
+  return {
+    type: "tool",
+    id: "call-shell",
+    name: "bash",
+    executed: false,
+    state: { status, input: { command: "ls" } },
+    time: { created: 2 },
+  };
+}
+
+async function statuses(timeline: V2Timeline, status: ToolStatus, activeTurn?: boolean) {
+  const events = await collectTimelineSnapshot(timeline, [assistant([shell(status)])], {
+    activeTurn,
+  });
+  return events
+    .filter((event) => event.type === "timeline")
+    .map((event) =>
+      event.type === "timeline" && event.item.type === "tool_call" ? event.item.status : "?",
+    );
+}
+
+test.each(["pending", "running"] as const)(
+  "a part OpenCode left %s is shown as canceled when no turn is active",
+  async (status) => {
+    const timeline = new V2Timeline();
+
+    // Published once, while idle.
+    expect(await statuses(timeline, status, false)).toEqual(["canceled"]);
+    expect(await statuses(timeline, status, false)).toEqual([]);
+    // A later turn cannot make the unchanged stale part look live again.
+    expect(await statuses(timeline, status, true)).toEqual([]);
+    // OpenCode finishing the part is still shown.
+    expect(await statuses(timeline, "completed", true)).toEqual(["completed"]);
+  },
+);
+
+test("a stale part is only ended when no turn is active", async () => {
+  const timeline = new V2Timeline();
+
+  expect(await statuses(timeline, "running", true)).toEqual(["running"]);
+  // Already seen live: ending it is still published once.
+  expect(await statuses(timeline, "running", false)).toEqual(["canceled"]);
+  expect(await statuses(timeline, "running", true)).toEqual([]);
+});
+
 test("a tool's image output is shown as an image, not as base64 in the tool output", async () => {
   const png =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";

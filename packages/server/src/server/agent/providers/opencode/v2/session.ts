@@ -184,6 +184,9 @@ export class OpenCodeV2Session implements AgentSession {
           { error: toDiagnosticErrorMessage(error) },
           "OpenCode turn reconciliation failed; retrying",
         ),
+      settle: async () => {
+        await this.reconcileSnapshot(true);
+      },
       clearPermissions: async () => {
         for (const request of this.permissions.list())
           await this.permissions.respondToPermission(request.id, {
@@ -371,6 +374,14 @@ export class OpenCodeV2Session implements AgentSession {
     }
     return this.turns.id;
   }
+  /** False only when OpenCode confirms this session has no active execution. */
+  private async isExecuting(): Promise<boolean | undefined> {
+    try {
+      return Boolean((await this.client.session.active({ signal: this.abort.signal }))[this.id]);
+    } catch {
+      return undefined;
+    }
+  }
   private emitTimeline(event: AgentStreamEvent) {
     const turnId = this.resolveTimelineTurnId(event);
     this.emit({ ...event, ...(turnId ? { turnId } : {}) });
@@ -397,6 +408,9 @@ export class OpenCodeV2Session implements AgentSession {
         const metrics = turnMetrics.get(message.id);
         if (metrics) events.push({ type: "turn_completed", provider: "opencode", metrics });
       },
+      // OpenCode keeps a part non-terminal after an interrupt or crash. Replaying an
+      // idle session shows such parts as ended; an executing one is left as it is.
+      { activeTurn: Boolean(this.turns.id) || this.exited || (await this.isExecuting()) !== false },
     );
     const metrics = info ? sessionMetrics(info, list) : [];
     if (metrics.length > 0) {
@@ -577,7 +591,9 @@ export class OpenCodeV2Session implements AgentSession {
     await this.permissions.respondToPermission(requestId, response);
     if (deniesOwnRequest) this.turns.requestDenied();
   }
-  private async reconcileSnapshot() {
+  // `settling` is set while a turn ends: OpenCode is idle, so the parts it left
+  // non-terminal are published as ended, tagged with the turn that owns their rows.
+  private async reconcileSnapshot(settling = false) {
     const [info, synced] = await Promise.all([
       this.client.session.get({ sessionID: this.id }),
       syncTailMessages(this.client, this.id, this.history, { signal: this.abort.signal }),
@@ -586,6 +602,7 @@ export class OpenCodeV2Session implements AgentSession {
     this.history = synced.history;
     await this.timeline.messages(synced.history, (event) => this.emitTimeline(event), undefined, {
       startIndex: synced.startIndex,
+      activeTurn: !settling,
     });
     this.reportSessionMetrics(sessionMetrics(this.info, this.history));
     await this.permissions.reconcile(this.id);

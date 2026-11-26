@@ -522,6 +522,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const effectiveStreamHead = useRetainedValue(streamHead, isActive);
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
+    // Only rows of the turn that is active now animate. A row whose status was left
+    // "running" (an interrupted or crashed turn) would otherwise repaint forever.
+    const activeTurnId = effectiveTurnPresentation.turnId ?? null;
+    const animatesLoading = useCallback(
+      (item: { turnId?: string }) => isTurnActive && (!item.turnId || item.turnId === activeTurnId),
+      [isTurnActive, activeTurnId],
+    );
     const presentStream = useMemo(() => createStreamPresentation(), []);
     const presentation = useMemo(
       () =>
@@ -786,12 +793,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
             text={item.text}
             status={item.status}
+            animateLoading={animatesLoading(item)}
             isLastInSequence={layoutItem.isLastInToolSequence}
             defaultExpanded={autoExpandReasoning}
           />
         );
       },
-      [autoExpandReasoning, setInlineDetailsExpanded],
+      [animatesLoading, autoExpandReasoning, setInlineDetailsExpanded],
     );
 
     const renderSingleToolCallItem = useCallback(
@@ -827,6 +835,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               cwd={context.cwd}
               serverId={resolvedServerId}
               metadata={data.metadata}
+              animateLoading={animatesLoading(item)}
               isLastInSequence={isLastInSequence}
               onOpenFilePath={handleToolCallOpenFile}
               standalone={options.standalone}
@@ -844,6 +853,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             args={data.arguments}
             result={data.result}
             status={data.status}
+            animateLoading={animatesLoading(item)}
             isLastInSequence={isLastInSequence}
             onOpenFilePath={handleToolCallOpenFile}
             standalone={options.standalone}
@@ -851,7 +861,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           />
         );
       },
-      [context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
+      [
+        animatesLoading,
+        context.cwd,
+        resolvedServerId,
+        setInlineDetailsExpanded,
+        handleToolCallOpenFile,
+      ],
     );
 
     // Read through a stable event so live group updates do not change the renderer identity
@@ -876,6 +892,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             group={group}
             expanded={expanded}
             isLastInSequence={layoutItem.isLastInToolSequence}
+            animateLoading={group.run.calls.some((call) => animatesLoading(call))}
             onExpandedChange={setToolCallGroupExpanded}
           >
             {expanded
@@ -888,6 +905,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                         itemId={call.id}
                         text={call.text}
                         status={call.status}
+                        animateLoading={animatesLoading(call)}
                         isLastInSequence={index === group.run.calls.length - 1}
                         defaultExpanded={false}
                         maxDetailHeight={GROUPED_TOOL_CALL_DETAIL_MAX_HEIGHT}
@@ -913,6 +931,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         getToolCallGroup,
         renderSingleToolCallItem,
         setToolCallGroupExpanded,
+        animatesLoading,
       ],
     );
 
@@ -1387,6 +1406,7 @@ interface ThoughtSlotProps {
   defaultExpanded: boolean;
   standalone?: boolean;
   maxDetailHeight?: number;
+  animateLoading: boolean;
 }
 
 // Reasoning text is paced the same way assistant text is; see @/hooks/use-revealed-text.
@@ -1399,6 +1419,7 @@ function ThoughtSlot({
   defaultExpanded,
   standalone,
   maxDetailHeight,
+  animateLoading,
 }: ThoughtSlotProps) {
   const revealedText = useRevealedText(text, status === "ready" ? "complete" : "streaming");
   return (
@@ -1408,6 +1429,7 @@ function ThoughtSlot({
       toolName="thinking"
       args={revealedText}
       status={status === "ready" ? "completed" : "executing"}
+      animateLoading={animateLoading}
       isLastInSequence={isLastInSequence}
       defaultExpanded={defaultExpanded}
       standalone={standalone}

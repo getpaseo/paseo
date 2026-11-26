@@ -6,10 +6,16 @@ import type { V2Timeline } from "../v2/timeline.js";
 export async function collectTimelineSnapshot(
   timeline: V2Timeline,
   messages: SessionMessageInfo[],
+  options?: { activeTurn?: boolean },
 ): Promise<AgentStreamEvent[]> {
   const events: AgentStreamEvent[] = [];
-  await timeline.messages(messages, (event) => {
-    events.push(event);
-  });
+  await timeline.messages(
+    messages,
+    (event) => {
+      events.push(event);
+    },
+    undefined,
+    options,
+  );
   return events;
 }
