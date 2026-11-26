@@ -27,6 +27,7 @@ import {
   type WorkspaceGitRuntimeSnapshot,
   workspaceFolderExists,
 } from "./workspace-git-service.js";
+import { FileObservationLimitError } from "./file-observer/index.js";
 
 const REPO_CWD = path.resolve("/tmp/repo");
 
@@ -1810,6 +1811,7 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(REPO_CWD, expect.any(Function), {
       ignore: [join(REPO_CWD, ".git")],
+      precision: "exact",
       signal: expect.any(AbortSignal),
     });
 
@@ -2271,10 +2273,27 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(subscription.repoRoot).toBeNull();
     expect(subscribe).toHaveBeenCalledWith(plainCwd, expect.any(Function), {
       ignore: [join(plainCwd, ".git")],
+      precision: "exact",
       signal: expect.any(AbortSignal),
     });
     expect(vi.getTimerCount()).toBe(1);
 
+    subscription.unsubscribe();
+    service.dispose();
+  });
+
+  test("a working tree too large for exact observation is watched for changes instead of polled", async () => {
+    const subscribe = vi
+      .fn()
+      .mockRejectedValueOnce(new FileObservationLimitError(REPO_CWD, 250_000))
+      .mockImplementation(async () => createAsyncSubscription());
+    const service = createService({ subscribe });
+
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, vi.fn());
+
+    expect(subscribe.mock.calls.map((call) => call[2].precision)).toEqual(["exact", "changes"]);
+    // A watched tree arms no degraded-poll timer
+    expect(vi.getTimerCount()).toBe(0);
     subscription.unsubscribe();
     service.dispose();
   });
