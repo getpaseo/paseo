@@ -1779,6 +1779,10 @@ when rendering across hosts, such as in a sidebar view.
 
 Unknown providers render Paseo's standard provider fallback.
 
+## Timeline footer
+
+`client.addTimelineFooter({ id, Component })` registers one surface at the end of each agent's chat on the plugin's host. The component receives `agentId`, `host`, `theme`, `layout`, and `activeCalls`: an immutable list of tool calls currently running in the active turn, before timeline transformers run. It is mounted even when no plugin timeline rows are visible. Return `null` when the surface has nothing to show. Registrations are removed when the plugin stops.
+
 ## Timeline items
 
 A plugin can replace an agent timeline entry with its own data and React Native renderer. Both

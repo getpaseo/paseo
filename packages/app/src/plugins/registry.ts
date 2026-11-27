@@ -112,6 +112,7 @@ export class PluginRegistry {
       this.publish();
       for (const plugin of removed) this.dispose(plugin);
     }
+<<<<<<< HEAD
     const installed = catalog.flatMap((entry) =>
       this.installPlugin({
         serverId,
@@ -121,6 +122,91 @@ export class PluginRegistry {
         audio: options.audio,
       }),
     );
+=======
+    const installed = catalog.flatMap((entry) => {
+      const key = `${serverId}/${entry.id}`;
+      let installation: InstalledPlugin | undefined;
+      try {
+        if (!entry.clientBundle) return [];
+        assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
+        const existing = preserved.find(
+          (plugin) => plugin.id === entry.id && plugin.clientBundle === entry.clientBundle,
+        );
+        if (existing) {
+          this.evaluationErrors.delete(key);
+          return [existing];
+        }
+        const client = options.client;
+        const lifetime = new AbortController();
+        installation = {
+          lifetime,
+          locale: this.dependencies.localeSource.getLocale(),
+          i18n: new PluginTranslationRuntime(this.dependencies.localeSource),
+          paseo: createPaseoApi(client),
+          invoke: (method, input) => client.invokePluginRpc(entry.id, method, input),
+          subscribe: createPluginSubscribe({
+            client,
+            pluginId: entry.id,
+            lifetime: lifetime.signal,
+          }),
+          id: entry.id,
+          serverId,
+          clientBundle: entry.clientBundle,
+          requirements: entry.requirements,
+          queryClient: new QueryClient(),
+          cleanup: () => undefined,
+          surfaces: [],
+          settingsScreens: [],
+          sidebarViews: [],
+          sidebarItems: { header: [], footer: [] },
+          legacySidebarItems: [],
+          workspaceRowBadgeItems: [],
+          filePanels: [],
+          composerItems: [],
+          newWorkspaceItems: [],
+          workspacePanels: [],
+          commandCenterItems: [],
+          clientSlashCommands: [],
+          attachmentSources: [],
+          themes: [],
+          timelineTransformers: [],
+          timelineRenderers: [],
+          notificationOpenHandlers: [],
+          timelineFooters: [],
+        };
+        const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
+        installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {
+          once: true,
+        });
+        const runtime = this.dependencies.createRuntime(installation, options.audio);
+        const evaluated = runPluginClientBundle(entry.id, entry.clientBundle, runtime, () =>
+          this.publish(),
+        );
+        Object.assign(installation, evaluated);
+        const paseo = installation.paseo;
+        installation.cleanup = async () => {
+          const results = await Promise.allSettled([paseo.dispose(), evaluated.cleanup()]);
+          const failures = results.filter((result) => result.status === "rejected");
+          if (failures.length)
+            throw new AggregateError(
+              failures.map((result) => result.reason),
+              "Plugin cleanup failed",
+            );
+        };
+        this.evaluationErrors.delete(key);
+        return [installation];
+      } catch (error) {
+        installation?.lifetime.abort();
+        installation?.i18n.dispose();
+        void installation?.paseo
+          .dispose()
+          .catch((failure) => console.warn(`[Plugins] API cleanup failed for ${key}`, failure));
+        this.evaluationErrors.set(key, error instanceof Error ? error.message : String(error));
+        console.warn(`[Plugins] Failed to evaluate ${serverId}/${entry.id}`, error);
+        return [];
+      }
+    });
+>>>>>>> 79f1697ea (feat(plugins): add agent timeline footer contributions)
     const configuredIds = new Set(catalog.map((entry) => entry.id));
     for (const key of this.evaluationErrors.keys()) {
       if (key.startsWith(`${serverId}/`) && !configuredIds.has(key.slice(serverId.length + 1))) {
@@ -242,6 +328,7 @@ export class PluginRegistry {
         clientSlashCommands: [],
         attachmentSources: [],
         themes: [],
+        timelineFooters: [],
         timelineTransformers: [],
         timelineRenderers: [],
         notificationOpenHandlers: [],
