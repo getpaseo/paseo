@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
+import { adoptSessionFile, type SessionAdoptionResult } from "./session-adoption.js";
 import stripAnsi from "strip-ansi";
 import { z } from "zod";
 
@@ -710,6 +711,37 @@ function createPiMcpConfigFile(
     path: filePath,
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
+}
+
+/**
+ * Old agents point at the upstream agent directory; continue those on a copy
+ * inside ours instead of appending into the other product's store. Opening a
+ * session only to read its history moves nothing: adoption is for continuing
+ * the conversation, not for looking at it.
+ */
+async function resolveResumableSessionFile(input: {
+  sessionFile: string;
+  cwd: string;
+  purpose: AgentResumeSessionOptions["purpose"];
+  logger: Logger;
+}): Promise<SessionAdoptionResult> {
+  if (input.purpose === "history") return { path: input.sessionFile, adopted: false };
+  return adoptSessionFile({
+    sessionFile: input.sessionFile,
+    cwd: input.cwd,
+    logger: input.logger,
+  });
+}
+
+/**
+ * The persistence handle must point at the file that keeps receiving turns, not
+ * at the throwaway copy an engine process may be reading for one turn.
+ */
+function persistedSessionFileFor(
+  adoption: SessionAdoptionResult,
+  sessionCopy: PiTempFile | null,
+): string | undefined {
+  return sessionCopy || adoption.adopted ? adoption.path : undefined;
 }
 
 async function createPiSessionCopy(sessionFile: string, cwd: string): Promise<PiTempFile> {
@@ -2983,6 +3015,13 @@ export class PiRpcAgentClient implements AgentClient {
     const persistenceMetadata = parsePersistenceMetadata(handle.metadata);
     const resumeConfig = buildResumeConfig(persistenceMetadata, overrides, this.provider);
     const processCwd = await resolveResumeProcessCwd(resumeConfig.cwd, options?.purpose);
+    const adoption = await resolveResumableSessionFile({
+      sessionFile,
+      cwd: processCwd,
+      purpose: options?.purpose,
+      logger: this.logger,
+    });
+    const adoptedSessionFile = adoption.path;
 
     const providerOptions = PiProviderOptionsSchema.parse(
       resumeConfig.config.providerOptions ?? {},
@@ -2994,7 +3033,9 @@ export class PiRpcAgentClient implements AgentClient {
     };
     const extraArgs = resolvePiProjectTrustArgs(launchContext, resumeConfig.config);
     const sessionCopy =
-      processCwd !== resumeConfig.cwd ? await createPiSessionCopy(sessionFile, processCwd) : null;
+      processCwd !== resumeConfig.cwd
+        ? await createPiSessionCopy(adoptedSessionFile, processCwd)
+        : null;
     let started: PiStartedMcpSession;
     try {
       started = await this.startSessionWithMcp({
@@ -3010,7 +3051,7 @@ export class PiRpcAgentClient implements AgentClient {
             buildResumeStartInput({
               resumeConfig,
               processCwd,
-              sessionFile: sessionCopy?.path ?? sessionFile,
+              sessionFile: sessionCopy?.path ?? adoptedSessionFile,
               launchContext,
               mcpConfigFile,
               paseoExtension,
@@ -3035,7 +3076,7 @@ export class PiRpcAgentClient implements AgentClient {
         },
         initialState,
         capabilities: capabilitiesForSession(started.supportsMcpServers),
-        persistedSessionFile: sessionCopy ? sessionFile : undefined,
+        persistedSessionFile: persistedSessionFileFor(adoption, sessionCopy),
         paseoToolNames: started.paseoToolNames,
         cleanup: combineCleanup([started.cleanup, sessionCopy?.cleanup]),
         closeAfterHistory: options?.purpose === "history",
