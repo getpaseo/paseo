@@ -329,24 +329,38 @@ test("dispatch failure retains intent and retries the ordinary finish notificati
   await expect.poll(async () => (await state.store.list()).length).toBe(0);
 });
 
-test("error and missing-child notifications never claim successful completion", async () => {
+const providerError = "Claude Code process exited with code 1";
+test.each([null, `[System Error] ${providerError}\n\ncode: 1\n\nLauncher failed`])(
+  "reports the child error once with last message %s",
+  async (lastMessage) => {
+    const state = await scenario();
+    await state.service.register(intent);
+    await until(() => state.observation.waits.length === 1);
+    state.observation.waits[0]!.result.resolve({
+      ...outcome("error"),
+      error: providerError,
+      lastMessage,
+    });
+    await until(() => state.delivery.prompts.length === 1);
+    expect(state.delivery.prompts[0]).toContain("errored");
+    expect(state.delivery.prompts[0]!.split(providerError)).toHaveLength(2);
+    if (lastMessage) expect(state.delivery.prompts[0]).toContain(lastMessage);
+    expect(state.delivery.prompts[0]).toContain("get_agent_activity");
+  },
+);
+test("a missing child is reported as unavailable", async () => {
   const state = await scenario();
-  await state.service.register(intent);
-  await until(() => state.observation.waits.length === 1);
-  state.observation.waits[0]!.result.resolve(outcome("error"));
-  await until(() => state.delivery.prompts.length === 1);
-  expect(state.delivery.prompts[0]).toContain("errored");
   await state.service.register({ ...intent, childAgentId: "missing-child" });
-  await until(() => state.observation.waits.length === 2);
-  state.observation.waits[1]!.result.resolve({
+  await until(() => state.observation.waits.length === 1);
+  state.observation.waits[0]!.result.resolve({
     status: "error",
     final: null,
     error: "Agent not found: missing-child",
     lastMessage: null,
   });
-  await until(() => state.delivery.prompts.length === 2);
-  expect(state.delivery.prompts[1]).toContain("is unavailable");
-  expect(state.delivery.prompts[1]).not.toContain("finished");
+  await until(() => state.delivery.prompts.length === 1);
+  expect(state.delivery.prompts[0]).toContain("is unavailable");
+  expect(state.delivery.prompts[0]).not.toContain("finished");
 });
 
 test("finish notification limits a long last response and points to activity for the remainder", async () => {
