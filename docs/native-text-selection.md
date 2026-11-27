@@ -2,6 +2,12 @@
 
 Keep completed assistant prose in one native text view so selection crosses paragraphs, headings and lists. The shared [Markdown renderer](markdown-renderer.md) owns that view.
 
+## iOS double tap
+
+Double tap prose to start with its logical paragraph or list item selected, then drag the system handles to adjust either end. Wrapped lines and authored hard breaks stay inside that initial block; neighbouring list items stay separate. The native text view remains intact, so the handles can extend beyond the initial block.
+
+The vendored Markdown package (`packages/react-native-enriched-markdown`) expands UIKit's initial word selection. Links, images, code blocks and task checkboxes retain their own taps. This requires a rebuilt iOS client; a plugin or JavaScript update cannot add the native behavior. Plugin renderers must leave native text selection enabled.
+
 ## GPUI desktop
 
 The Rust engine in `packages/react-native-enriched-markdown/desktop` owns selection itself, because the renderer paints each paragraph, code block and table cell as a separate run of text. `selection.rs` reads them as one document top to bottom: a position is a block and a byte offset, and a selection is two positions. `selectable={false}` turns all of it off.
@@ -20,6 +26,15 @@ A press on the Markdown must also take keyboard focus from a text input, or the 
 ## Tables
 
 On Android, a long press on text inside a table cell starts native selection within that cell, so the selection action mode copies the selected text or its Markdown. Selection stays inside the cell; the table is not one selectable run. A long press on the cell background opens the whole-table menu when `enableBlockContextMenu` is on. iOS table cells are not selectable yet (upstream #1100).
+
+## Android inverted chat
+
+Keep selection visibility handling in `modules/paseo-scroll`. Android's visibility
+rectangles ignore list inversion. React Native decomposes Android's `scale: -1`
+into rotation with positive `scaleY`, so test the composed matrix when deciding
+whether those requests should move the viewport. Native tests must apply the
+list's transform through React Native's view manager; assigning `scaleY` directly
+misses that decomposition.
 
 ## Diagrams in lists and quotes
 
