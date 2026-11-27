@@ -13,9 +13,9 @@ import {
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { writeFile, truncate, rename, rm } from "node:fs/promises";
+import { lstat, writeFile, truncate, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { build } from "esbuild";
 import type { FileVersion } from "@getpaseo/protocol/messages";
@@ -31,6 +31,7 @@ import {
 } from "./worktree.js";
 import {
   ProjectConfigStore,
+  ProjectConfigUnavailableError,
   type ProjectConfigFileObserver,
   statPaseoConfigPath,
 } from "./paseo-config-file.js";
@@ -1328,6 +1329,311 @@ describe("ProjectConfigStore observation and projection", () => {
       expect(afterDispose).toEqual([]);
     } finally {
       unsubWatch();
+    }
+  });
+});
+
+interface Gate {
+  entered: Promise<void>;
+  markEntered: () => void;
+  release: () => void;
+  wait: Promise<void>;
+}
+
+function createGate(): Gate {
+  let markEntered!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((res) => {
+    markEntered = res;
+  });
+  const wait = new Promise<void>((res) => {
+    release = res;
+  });
+  return { entered, markEntered, release, wait };
+}
+
+describe("ProjectConfigStore read budget timeouts and abandoned queue cancellation", () => {
+  let tempDir: string;
+  const stores: ProjectConfigStore[] = [];
+  const gates: Gate[] = [];
+
+  function makeGatedStore(
+    gatedRoots: Map<string, Gate>,
+    started: string[],
+    fileObserver: ProjectConfigFileObserver = {
+      async subscribe() {
+        throw new Error("unused");
+      },
+    },
+  ): ProjectConfigStore {
+    const store = new ProjectConfigStore({
+      fileObserver,
+      lstat: async (configPath) => {
+        const root = resolve(dirname(configPath));
+        started.push(root);
+        const gate = gatedRoots.get(root);
+        if (gate) {
+          gate.markEntered();
+          await gate.wait;
+        }
+        return lstat(configPath);
+      },
+    });
+    stores.push(store);
+    return store;
+  }
+
+  function makeDir(name: string, config?: Record<string, unknown>): string {
+    const dir = resolve(join(tempDir, name));
+    mkdirSync(dir, { recursive: true });
+    if (config) {
+      writeConfigFile(join(dir, "paseo.json"), JSON.stringify(config));
+    }
+    return dir;
+  }
+
+  function trackGate(gatedRoots: Map<string, Gate>, root: string): Gate {
+    const gate = createGate();
+    gatedRoots.set(root, gate);
+    gates.push(gate);
+    return gate;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-config-timeout-test-")));
+  });
+
+  afterEach(() => {
+    for (const gate of gates.splice(0)) {
+      gate.release();
+    }
+    for (const store of stores.splice(0)) {
+      store.dispose();
+    }
+    vi.useRealTimers();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("skips queued filesystem loads once all waiting callers have timed out", async () => {
+    const slow1 = makeDir("slow-1");
+    const slow2 = makeDir("slow-2");
+    const queued = makeDir("queued-abandoned", { scripts: { queued: { command: "echo queued" } } });
+    const probe = makeDir("probe", { scripts: { probe: { command: "echo probe" } } });
+
+    const started: string[] = [];
+    const gatedRoots = new Map<string, Gate>();
+    const gate1 = trackGate(gatedRoots, slow1);
+    const gate2 = trackGate(gatedRoots, slow2);
+    const store = makeGatedStore(gatedRoots, started);
+
+    const p1 = store.readForProjection(slow1);
+    const p2 = store.readForProjection(slow2);
+    await Promise.all([gate1.entered, gate2.entered]);
+
+    const p3 = store.readForProjection(queued);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(r1).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+    expect(r2).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+    expect(r3).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+
+    gate1.release();
+    gate2.release();
+
+    // Draining a fresh root through FIFO pLimit(2) guarantees queued's slot has passed.
+    expect(await store.readForProjection(probe)).toEqual({
+      ok: true,
+      config: { scripts: { probe: { command: "echo probe" } } },
+    });
+    expect(started).toEqual([slow1, slow2, probe]);
+
+    // A subsequent fresh read for the previously abandoned root still loads from disk.
+    expect(await store.readForProjection(queued)).toEqual({
+      ok: true,
+      config: { scripts: { queued: { command: "echo queued" } } },
+    });
+    expect(started).toEqual([slow1, slow2, probe, queued]);
+  });
+
+  it("runs a queued read when one coalesced caller times out while another remains active", async () => {
+    const slow1 = makeDir("slow-1");
+    const slow2 = makeDir("slow-2");
+    const shared = makeDir("shared", { scripts: { shared: { command: "echo shared" } } });
+
+    const started: string[] = [];
+    const gatedRoots = new Map<string, Gate>();
+    const gate1 = trackGate(gatedRoots, slow1);
+    const gate2 = trackGate(gatedRoots, slow2);
+    const store = makeGatedStore(gatedRoots, started);
+
+    const p1 = store.readForProjection(slow1);
+    const p2 = store.readForProjection(slow2);
+    await Promise.all([gate1.entered, gate2.entered]);
+
+    const caller1 = store.readForProjection(shared);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const caller2 = store.readForProjection(shared);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    const [r1, r2, firstResult] = await Promise.all([p1, p2, caller1]);
+    expect(r1).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+    expect(r2).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+    expect(firstResult).toMatchObject({
+      ok: false,
+      error: expect.any(ProjectConfigUnavailableError),
+    });
+
+    gate1.release();
+    gate2.release();
+
+    expect(await caller2).toEqual({
+      ok: true,
+      config: { scripts: { shared: { command: "echo shared" } } },
+    });
+    expect(started).toEqual([slow1, slow2, shared]);
+  });
+
+  it("skips a coalesced queued read once every coalesced caller has timed out", async () => {
+    const slow1 = makeDir("slow-1");
+    const slow2 = makeDir("slow-2");
+    const shared = makeDir("shared", { scripts: { shared: { command: "echo shared" } } });
+    const probe = makeDir("probe", { scripts: { probe: { command: "echo probe" } } });
+
+    const started: string[] = [];
+    const gatedRoots = new Map<string, Gate>();
+    const gate1 = trackGate(gatedRoots, slow1);
+    const gate2 = trackGate(gatedRoots, slow2);
+    const store = makeGatedStore(gatedRoots, started);
+
+    const p1 = store.readForProjection(slow1);
+    const p2 = store.readForProjection(slow2);
+    await Promise.all([gate1.entered, gate2.entered]);
+
+    const caller1 = store.readForProjection(shared);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const caller2 = store.readForProjection(shared);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    await Promise.all([p1, p2, caller1]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await caller2).toMatchObject({
+      ok: false,
+      error: expect.any(ProjectConfigUnavailableError),
+    });
+
+    gate1.release();
+    gate2.release();
+
+    expect(await store.readForProjection(probe)).toEqual({
+      ok: true,
+      config: { scripts: { probe: { command: "echo probe" } } },
+    });
+    expect(started).toEqual([slow1, slow2, probe]);
+  });
+
+  it("revives a queued read when a new caller arrives after the first timed out before a slot opens", async () => {
+    const slow1 = makeDir("slow-1");
+    const slow2 = makeDir("slow-2");
+    const shared = makeDir("shared", { scripts: { shared: { command: "echo shared" } } });
+
+    const started: string[] = [];
+    const gatedRoots = new Map<string, Gate>();
+    const gate1 = trackGate(gatedRoots, slow1);
+    const gate2 = trackGate(gatedRoots, slow2);
+    const store = makeGatedStore(gatedRoots, started);
+
+    const p1 = store.readForProjection(slow1);
+    const p2 = store.readForProjection(slow2);
+    await Promise.all([gate1.entered, gate2.entered]);
+
+    const caller1 = store.readForProjection(shared);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const [, , firstResult] = await Promise.all([p1, p2, caller1]);
+    expect(firstResult).toMatchObject({
+      ok: false,
+      error: expect.any(ProjectConfigUnavailableError),
+    });
+
+    // A second caller joins while the queued entry is still waiting on pLimit(2).
+    const caller2 = store.readForProjection(shared);
+    gate1.release();
+    gate2.release();
+
+    expect(await caller2).toEqual({
+      ok: true,
+      config: { scripts: { shared: { command: "echo shared" } } },
+    });
+    expect(started).toEqual([slow1, slow2, shared]);
+  });
+
+  it("keeps last-known snapshot on projection timeout while read() reports ProjectConfigUnavailableError", async () => {
+    const root = makeDir("cached", { scripts: { dev: { command: "npm run dev" } } });
+    const started: string[] = [];
+    const gatedRoots = new Map<string, Gate>();
+    const store = makeGatedStore(gatedRoots, started);
+
+    expect(await store.readForProjection(root)).toEqual({
+      ok: true,
+      config: { scripts: { dev: { command: "npm run dev" } } },
+    });
+
+    const gate = trackGate(gatedRoots, root);
+    const proj = store.readForProjection(root);
+    const fresh = store.read(root);
+    await gate.entered;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await proj).toEqual({
+      ok: true,
+      config: { scripts: { dev: { command: "npm run dev" } } },
+    });
+    expect(await fresh).toMatchObject({
+      ok: false,
+      error: expect.any(ProjectConfigUnavailableError),
+    });
+  });
+
+  it("skips an abandoned watch reload once its read budget expires and recovers on the next read", async () => {
+    const slow1 = makeDir("slow-1");
+    const slow2 = makeDir("slow-2");
+    const watched = makeDir("watched", { scripts: { dev: { command: "npm run dev" } } });
+    const probe = makeDir("probe", { scripts: { probe: { command: "echo probe" } } });
+
+    const started: string[] = [];
+    const gatedRoots = new Map<string, Gate>();
+    const gate1 = trackGate(gatedRoots, slow1);
+    const gate2 = trackGate(gatedRoots, slow2);
+    const observer = new ControlledFileObserver();
+    const store = makeGatedStore(gatedRoots, started, observer);
+
+    const p1 = store.readForProjection(slow1);
+    const p2 = store.readForProjection(slow2);
+    await Promise.all([gate1.entered, gate2.entered]);
+
+    const unsub = store.observe({ repoRoot: watched, onChange: () => undefined });
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await Promise.all([p1, p2]);
+
+      gate1.release();
+      gate2.release();
+
+      expect(await store.readForProjection(probe)).toEqual({
+        ok: true,
+        config: { scripts: { probe: { command: "echo probe" } } },
+      });
+      expect(started).toEqual([slow1, slow2, probe]);
+
+      // Subsequent projection read loads the config and promotes the watch back to ready.
+      expect(await store.readForProjection(watched)).toEqual({
+        ok: true,
+        config: { scripts: { dev: { command: "npm run dev" } } },
+      });
+      expect(started).toEqual([slow1, slow2, probe, watched]);
+    } finally {
+      unsub();
     }
   });
 });

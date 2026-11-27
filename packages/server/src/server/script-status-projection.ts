@@ -5,7 +5,10 @@ import type {
   WorkspaceScriptPayload,
 } from "@getpaseo/protocol/messages";
 import type { PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
-import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
+import {
+  ProjectConfigUnavailableError,
+  type ProjectConfigStore,
+} from "../utils/paseo-config-file.js";
 import { getScriptConfigs, isServiceScript } from "../utils/worktree.js";
 import type { ScriptHealthEntry, ScriptHealthState } from "./script-health-monitor.js";
 import {
@@ -40,6 +43,13 @@ export async function readPaseoConfigForProjection(
   const result = await projectConfigStore.readForProjection(workspaceDirectory);
   if (result.ok) {
     return result.config;
+  }
+  if (result.error instanceof ProjectConfigUnavailableError) {
+    logger.debug(
+      { configPath: result.configPath, workspaceDirectory },
+      "Timed out reading paseo.json; treating workspace as having no scripts",
+    );
+    return null;
   }
   logger.warn(
     { configPath: result.configPath, workspaceDirectory, err: result.error },
