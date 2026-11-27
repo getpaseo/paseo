@@ -8,6 +8,12 @@ import type { ServerChannel } from "./server-channel";
 import { pluginSettingsKey, pluginSettingsPrefix } from "./settings/query";
 
 type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
+type PluginCatalog = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>;
+
+export interface CachedPluginCatalogStore {
+  read(serverId: string): Promise<PluginCatalog | null>;
+  write(serverId: string, catalog: PluginCatalog): Promise<void>;
+}
 
 interface CatalogSyncInput {
   serverId: string;
@@ -30,6 +36,12 @@ interface CatalogSyncInput {
   > &
     Partial<Pick<PluginExecutionApprovals, "getDecidedPluginIds" | "pruneHostPlugins">>;
   onCatalogChanged?: () => void;
+  cachedCatalog?: CachedPluginCatalogStore;
+  // Runs once before the first catalog request. Timeline paint restores a cached
+  // catalog here so the chat does not wait on the network.
+  prepare?: () => Promise<void> | void;
+  onCatalogInstalled?: (catalog: PluginCatalog) => void;
+  onCatalogFailed?: () => void;
 }
 
 export function syncPluginCatalog({
@@ -44,6 +56,10 @@ export function syncPluginCatalog({
   registry,
   approvals,
   onCatalogChanged,
+  cachedCatalog,
+  prepare,
+  onCatalogInstalled,
+  onCatalogFailed,
 }: CatalogSyncInput): () => void {
   if (supported === null) {
     // Plugin support is unknown until `server_info` arrives; keep status "loading" so cold-launch
@@ -73,6 +89,8 @@ export function syncPluginCatalog({
   const abortController = new AbortController();
   let latestCatalog: CatalogPlugin[] | null = null;
   let applying = false;
+  let prepared = false;
+  let fullRefreshPending = false;
   let refreshQueue = Promise.resolve();
   async function prepareProviderIcons() {
     if (!supportsProviderSnapshots) return;
@@ -106,49 +124,83 @@ export function syncPluginCatalog({
       applying = false;
     }
   }
+  async function restoreCachedCatalog(): Promise<void> {
+    prepared = true;
+    const hasInstallation = registry
+      .getSnapshot()
+      .some((plugin) => plugin.serverId === serverId);
+    if (!hasInstallation && cachedCatalog) {
+      const cached = await cachedCatalog.read(serverId);
+      if (cancelled) return;
+      // installCatalog rechecks compatibility, so an app upgrade does not skip a bundle
+      // that the new host can no longer evaluate. An identical network catalog then
+      // preserves this installation instead of evaluating it again.
+      if (cached) registry.installCatalog(serverId, cached, installationOptions);
+    }
+    if (cancelled) return;
+    await prepare?.();
+  }
+  async function pruneMissingDecidedPlugins(catalog: CatalogPlugin[]): Promise<void> {
+    if (
+      !approvals?.getDecidedPluginIds ||
+      !approvals.pruneHostPlugins ||
+      !pluginManagementSupported
+    ) {
+      return;
+    }
+    const catalogIds = new Set(catalog.map((entry) => entry.id));
+    const missingDecided = approvals
+      .getDecidedPluginIds(serverId)
+      .some((id) => !catalogIds.has(id));
+    if (!missingDecided) return;
+    const installed = await client.listPlugins().catch(() => null);
+    if (cancelled || installed === null) return;
+    approvals.pruneHostPlugins(
+      serverId,
+      installed.map((item) => item.id),
+    );
+  }
   function refresh(replacePluginId?: string) {
+    // The subscription snapshot and the eager first fetch are the same catalog read.
+    // Coalesce them so a sync snapshot does not download the bundle twice.
+    if (replacePluginId === undefined && fullRefreshPending) return refreshQueue;
+    const fullRefresh = replacePluginId === undefined;
+    if (fullRefresh) fullRefreshPending = true;
     refreshQueue = refreshQueue.then(async () => {
-      if (cancelled) return undefined;
-      if (registry.getCatalogStatus?.(serverId) !== "ready") {
-        registry.setCatalogStatus(serverId, "loading");
-      }
-      await prepareProviderIcons();
-      if (cancelled) return undefined;
       try {
-        const [catalog] = await Promise.all([client.getPluginCatalog(), approvals?.load()]);
+        if (!prepared) {
+          await restoreCachedCatalog();
+          if (cancelled) return undefined;
+        }
         if (cancelled) return undefined;
-        if (
-          approvals?.getDecidedPluginIds &&
-          approvals.pruneHostPlugins &&
-          pluginManagementSupported
-        ) {
-          const catalogIds = new Set(catalog.map((entry) => entry.id));
-          const missingDecided = approvals
-            .getDecidedPluginIds(serverId)
-            .some((id) => !catalogIds.has(id));
-          if (missingDecided) {
-            const installed = await client.listPlugins().catch(() => null);
-            if (cancelled) return undefined;
-            if (installed !== null) {
-              approvals.pruneHostPlugins(
-                serverId,
-                installed.map((item) => item.id),
-              );
+        if (registry.getCatalogStatus?.(serverId) !== "ready") {
+          registry.setCatalogStatus(serverId, "loading");
+        }
+        await prepareProviderIcons();
+        if (cancelled) return undefined;
+        try {
+          const [catalog] = await Promise.all([client.getPluginCatalog(), approvals?.load()]);
+          if (cancelled) return undefined;
+          await pruneMissingDecidedPlugins(catalog);
+          if (cancelled) return undefined;
+          latestCatalog = catalog;
+          applyCatalog(replacePluginId);
+          registry.setCatalogStatus(serverId, "ready");
+          void cachedCatalog?.write(serverId, catalog);
+          onCatalogInstalled?.(catalog);
+        } catch (error) {
+          if (!cancelled) {
+            if (registry.getCatalogStatus?.(serverId) !== "ready") {
+              registry.setCatalogStatus(serverId, "error");
             }
+            console.warn(`[Plugins] Failed to load catalog for ${serverId}`, error);
+            onCatalogFailed?.();
           }
         }
-        latestCatalog = catalog;
-        applyCatalog(replacePluginId);
-        registry.setCatalogStatus(serverId, "ready");
-      } catch (error) {
-        if (!cancelled) {
-          if (registry.getCatalogStatus?.(serverId) !== "ready") {
-            registry.setCatalogStatus(serverId, "error");
-          }
-          console.warn(`[Plugins] Failed to load catalog for ${serverId}`, error);
-        }
+        return undefined;
+      } finally {
+        if (fullRefresh) fullRefreshPending = false;
       }
-      return undefined;
     });
     return refreshQueue;
   }
@@ -197,6 +249,9 @@ export function syncPluginCatalog({
       }
     },
   });
+  // The subscription snapshot used to be the only fetch, so the bundle waited out
+  // an extra round trip before the chat could leave its native rows.
+  void refresh();
   return () => {
     cancelled = true;
     abortController.abort();
