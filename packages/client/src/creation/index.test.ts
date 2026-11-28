@@ -228,33 +228,35 @@ test.each([
   f.client.close();
 });
 
-test.each(["unknown_branch", "branch_already_checked_out", "missing_checkout_target"])(
-  "legacy %s rejection publishes a conclusive failure",
-  async (errorCode) => {
-    const f = fixture(false, async () => ({
-      workspace: null,
+test.each([
+  "unknown_branch",
+  "invalid_branch_name",
+  "branch_already_checked_out",
+  "missing_checkout_target",
+])("legacy %s rejection publishes a conclusive failure", async (errorCode) => {
+  const f = fixture(false, async () => ({
+    workspace: null,
+    error: "Rejected branch",
+    errorCode,
+    setupTerminalId: null,
+    requestId: "rejection",
+  }));
+  const events: CreationSnapshot[] = [];
+  await f.client.createWorkspace({ ...f.input, onEvent: (snapshot) => events.push(snapshot) });
+  expect(events).toEqual([
+    {
+      kind: "workspace",
+      idempotencyKey: "intent-one",
+      revision: 1,
+      phase: "failed",
+      workspaceId: null,
+      agentId: null,
       error: "Rejected branch",
       errorCode,
-      setupTerminalId: null,
-      requestId: "rejection",
-    }));
-    const events: CreationSnapshot[] = [];
-    await f.client.createWorkspace({ ...f.input, onEvent: (snapshot) => events.push(snapshot) });
-    expect(events).toEqual([
-      {
-        kind: "workspace",
-        idempotencyKey: "intent-one",
-        revision: 1,
-        phase: "failed",
-        workspaceId: null,
-        agentId: null,
-        error: "Rejected branch",
-        errorCode,
-        outcomeUnknown: false,
-      },
-    ]);
-  },
-);
+      outcomeUnknown: false,
+    },
+  ]);
+});
 
 test("an ambiguous legacy result or transport error does not publish conclusive failure", async () => {
   const result = fixture(false, async () => ({

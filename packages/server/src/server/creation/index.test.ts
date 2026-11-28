@@ -11,7 +11,11 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { CreationService, CreationPermissionError, type CreationInput } from "./index.js";
 
-import { UnknownBranchError, BranchAlreadyCheckedOutError } from "../../utils/worktree.js";
+import {
+  UnknownBranchError,
+  BranchAlreadyCheckedOutError,
+  InvalidGitBranchNameError,
+} from "../../utils/worktree.js";
 import { MissingCheckoutTargetError } from "../resolve-worktree-creation-intent.js";
 import { WorkspaceProvisioningError } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { WorktreeRequestError } from "../worktree-errors.js";
@@ -495,6 +499,14 @@ test("validates committed resources before publishing an orphan as completed", a
 });
 
 test.each([
+  { code: "invalid_branch_name", error: new InvalidGitBranchNameError("bad..name") },
+  {
+    code: "invalid_branch_name",
+    error: new WorktreeRequestError({
+      code: "invalid_branch_name",
+      message: "Invalid branch name",
+    }),
+  },
   {
     code: "permission_denied",
     error: new CreationPermissionError("Session is not authorized to create an agent"),
@@ -545,7 +557,7 @@ test.each([
   },
 );
 
-test.each(["unknown_branch", "unknown_project", "archived_project"])(
+test.each(["unknown_branch", "invalid_branch_name", "unknown_project", "archived_project"])(
   "does not treat untyped %s after partial provisioning as proof of rejection",
   async (code) => {
     const f = await fixture();
@@ -563,10 +575,17 @@ test.each(["unknown_branch", "unknown_project", "archived_project"])(
 );
 
 test.each([
-  new UnknownBranchError({ branchName: "deleted", cwd: "/project" }),
-  new WorkspaceProvisioningError("unknown_project", "deleted"),
-  new WorkspaceProvisioningError("archived_project", "archived"),
-])("preserves uncertainty when $name follows workspace registration", async (error) => {
+  {
+    error: new UnknownBranchError({ branchName: "deleted", cwd: "/project" }),
+    code: "unknown_branch",
+  },
+  { error: new InvalidGitBranchNameError("bad..name"), code: "invalid_branch_name" },
+  { error: new WorkspaceProvisioningError("unknown_project", "deleted"), code: "unknown_project" },
+  {
+    error: new WorkspaceProvisioningError("archived_project", "archived"),
+    code: "archived_project",
+  },
+])("preserves uncertainty when $code follows workspace registration", async ({ error, code }) => {
   const f = await fixture();
   let exists = false;
   f.input.exists = async (kind) => kind === "workspace" && exists;
@@ -577,6 +596,6 @@ test.each([
   expect(await f.service.create(f.input)).toMatchObject({
     phase: "failed",
     outcomeUnknown: true,
-    errorCode: error instanceof WorkspaceProvisioningError ? error.code : "unknown_branch",
+    errorCode: code,
   });
 });

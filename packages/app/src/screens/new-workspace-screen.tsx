@@ -669,10 +669,8 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     if (delivery.outcome === "navigated") return delivery.outcome;
     throw error;
   }
-  if (delivery.outcome === "background") {
-    clearConsumedDraft();
-    await flushDraftPersistStorage();
-  }
+  clearConsumedDraft();
+  await flushDraftPersistStorage();
   return delivery.outcome;
 }
 

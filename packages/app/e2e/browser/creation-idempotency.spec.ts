@@ -9,6 +9,7 @@ import { gotoAppShell } from "../support/helpers/app";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import {
   attachComposerTestImage,
+  composerLocator,
   expectAttachmentPill,
   fillComposerDraft,
 } from "../support/helpers/composer";
@@ -1183,7 +1184,7 @@ test("a handed-off retry restores its admitted model after reload", async ({
   }
 });
 
-test("New workspace keeps submitted metadata when preferences preparation yields to a newer edit", async ({
+test("New workspace keeps submitted metadata and retires its handed-off identity while preserving newer edits", async ({
   creation,
   composerMetadata,
   page,
@@ -1196,7 +1197,10 @@ test("New workspace keeps submitted metadata when preferences preparation yields
   const imageRead = await pauseNextImageRead(page);
   await page.evaluate(() => {
     const runtime = globalThis as typeof globalThis & {
-      metadataComposer: { setMetadata(patch: Record<string, string>): Promise<void> };
+      metadataComposer: {
+        setMetadata(patch: Record<string, string>): Promise<void>;
+        setPrompt(text: string): Promise<void>;
+      };
       metadataEdit?: Promise<void>;
     };
     const original = Storage.prototype.setItem;
@@ -1204,9 +1208,10 @@ test("New workspace keeps submitted metadata when preferences preparation yields
       original.call(this, key, value);
       if (key !== "@paseo:create-agent-preferences") return;
       Storage.prototype.setItem = original;
-      runtime.metadataEdit = runtime.metadataComposer.setMetadata({
-        "composer-metadata.tag": "newer",
-      });
+      runtime.metadataEdit = Promise.all([
+        runtime.metadataComposer.setMetadata({ "composer-metadata.tag": "newer" }),
+        runtime.metadataComposer.setPrompt("A newer workspace idea"),
+      ]).then(() => undefined);
       void runtime.metadataEdit.catch(() => undefined);
     };
   });
@@ -1222,6 +1227,17 @@ test("New workspace keeps submitted metadata when preferences preparation yields
     await creation.expectOneCreatedWorkspace();
     await creation.expectAgentCount(1);
     await creation.expectAgentMetadata({ "composer-metadata.tag": "submitted" });
+    await page.waitForFunction(
+      (key) =>
+        JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] === null,
+      JSON.stringify([getServerId(), "new-workspace"]),
+    );
+    await creation.returnToWorkspaceForm();
+    await page.reload();
+    await expect(composerLocator(page)).toHaveValue("A newer workspace idea");
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await creation.expectPromptVisible("A newer workspace idea");
+    await creation.expectCreatedWorkspaceCount(2);
   } finally {
     await imageRead.release();
   }

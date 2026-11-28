@@ -74,9 +74,12 @@ export class CreationClient {
         if (
           !creation &&
           workspace.error &&
-          ["unknown_branch", "branch_already_checked_out", "missing_checkout_target"].includes(
-            workspace.errorCode ?? "",
-          )
+          [
+            "unknown_branch",
+            "invalid_branch_name",
+            "branch_already_checked_out",
+            "missing_checkout_target",
+          ].includes(workspace.errorCode ?? "")
         ) {
           creation = {
             kind: "workspace",
