@@ -9822,6 +9822,38 @@ test("does not transmit a transport-queued creation after its deadline releases 
   await client.close();
 });
 
+test.each(["agent", "workspace", "legacy agent", "legacy workspace"] as const)(
+  "classifies strict wire validation of a %s creation as not sent",
+  async (kind) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "invalid-creation-wire",
+      transportFactory: () => mock.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { creationLifecycle: !kind.startsWith("legacy") } });
+    await connected;
+    const invalid = kind.endsWith("workspace")
+      ? client.createWorkspace({ source: { kind: "worktree", cwd: "/project", refName: "" } })
+      : client.createAgent({ config: { provider: "codex", cwd: "/project", title: "" } });
+    await expect(invalid).rejects.toThrow(CreationNotSentError);
+    expect(mock.sent).toHaveLength(0);
+    const corrected = (
+      kind.endsWith("workspace")
+        ? client.createWorkspace({ source: { kind: "worktree", cwd: "/project", refName: "main" } })
+        : client.createAgent({
+            config: { provider: "codex", cwd: "/project", title: "Valid title" },
+          })
+    ).catch((error: unknown) => error);
+    expect(mock.sent).toHaveLength(1);
+    await client.close();
+    expect(await corrected).not.toBeInstanceOf(CreationNotSentError);
+  },
+);
+
 test("sends worktree target and autoArchive in create_agent_request", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

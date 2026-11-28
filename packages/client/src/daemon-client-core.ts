@@ -2357,7 +2357,7 @@ export class DaemonClientCore {
     onDispatch?: () => void,
   ): Promise<void> {
     return this.sendWhenConnected(() => {
-      const payload = this.codec.parseInbound(message);
+      const payload = this.parseSessionRequest(message.type, message);
       return this.sendSessionPayload(payload, onDispatch);
     }, message);
   }
@@ -2553,6 +2553,15 @@ export class DaemonClientCore {
     });
   }
 
+  private parseSessionRequest(requestType: string, value: unknown): SessionInboundMessage {
+    try {
+      return this.codec.parseInbound(value);
+    } catch (error) {
+      if (isCreationRequest(requestType)) throw new CreationNotSentError(error);
+      throw error;
+    }
+  }
+
   private sendCorrelatedSessionRequest<
     TResponseType extends CorrelatedResponseType,
     TResult = CorrelatedResponsePayload<TResponseType>,
@@ -2564,7 +2573,7 @@ export class DaemonClientCore {
     selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
   }): Promise<TResult> {
     const resolvedRequestId = this.createRequestId(params.requestId);
-    const message = this.codec.parseInbound({
+    const message = this.parseSessionRequest(params.message.type, {
       ...params.message,
       requestId: resolvedRequestId,
     });
@@ -3724,7 +3733,7 @@ export class DaemonClientCore {
     const requestId = this.createRequestId(options.requestId);
     const config = resolveAgentConfig(options);
 
-    const message = this.codec.parseInbound({
+    const message = this.parseSessionRequest("create_agent_request", {
       type: "create_agent_request",
       requestId,
       config,

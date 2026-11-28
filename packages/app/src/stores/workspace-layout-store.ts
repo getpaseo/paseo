@@ -1626,8 +1626,8 @@ export function createWorkspaceLayoutStore(
           });
         },
         checkpointDraftSetup: async (workspaceKey, tabId, draftId, setup) => {
-          // Finish older writes before checkpointing the admitted request.
-          await persistedWrites;
+          // Drain older writes; a recovered store must still attempt this checkpoint.
+          await persistedWrites.catch(() => undefined);
           const tab = get()
             .getWorkspaceTabs(workspaceKey)
             .find((candidate) => candidate.tabId === tabId);

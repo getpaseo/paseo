@@ -5787,3 +5787,70 @@ it("checkpoints an admitted retry setup before reload", async () => {
       .find((tab) => tab.tabId === tabId)?.target,
   ).toEqual({ kind: "draft", draftId: "retry", setup: latest });
 });
+
+it("retries failed layout checkpoints and propagates each new write failure", async () => {
+  const values = new Map<string, string>();
+  let failWrites = false;
+  let writes = 0;
+  const storage = {
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      writes++;
+      if (failWrites) throw new Error("Storage temporarily unavailable");
+      values.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      values.delete(key);
+    },
+  };
+  const store = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds(), storage);
+  await store.persist.rehydrate();
+  // Zustand drops automatic write promises; observe them here while the checkpoint also awaits them.
+  const persistence = store.persist.getOptions().storage!;
+  store.persist.setOptions({
+    storage: {
+      ...persistence,
+      setItem: (name, value) => {
+        const write = persistence.setItem(name, value);
+        void Promise.resolve(write).catch(() => undefined);
+        return write;
+      },
+    },
+  });
+  const workspaceKey = "host:retry-workspace";
+  const setup = {
+    provider: "mock",
+    cwd: "/repo",
+    model: "original",
+    modeId: null,
+    thinkingOptionId: null,
+    providerOptions: {},
+  };
+  const tabId = store.getState().openTab({
+    workspaceKey,
+    target: { kind: "draft", draftId: "retry", setup },
+    intent: "reveal",
+  })!;
+  await store.getState().checkpointDraftSetup(workspaceKey, tabId, "retry", setup);
+  const beforeFailures = writes;
+  failWrites = true;
+  for (const model of ["retry", "retry"]) {
+    await expect(
+      store.getState().checkpointDraftSetup(workspaceKey, tabId, "retry", { ...setup, model }),
+    ).rejects.toThrow("Storage temporarily unavailable");
+  }
+  expect(writes).toBe(beforeFailures + 2);
+  failWrites = false;
+  await store
+    .getState()
+    .checkpointDraftSetup(workspaceKey, tabId, "retry", { ...setup, model: "retry" });
+  expect(writes).toBe(beforeFailures + 3);
+  const restored = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds(), storage);
+  await restored.persist.rehydrate();
+  expect(
+    restored
+      .getState()
+      .getWorkspaceTabs(workspaceKey)
+      .find((tab) => tab.tabId === tabId)?.target,
+  ).toMatchObject({ setup: { model: "retry" } });
+});
