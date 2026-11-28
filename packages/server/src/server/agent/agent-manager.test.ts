@@ -16708,6 +16708,74 @@ test("turn capture clears the previous comparison when shutdown closes an unfini
   }
 });
 
+test("turn capture clears a retained comparison when uncaptured foreground work starts", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-uncaptured-"));
+  const cwd = join(scratch, "repo");
+  mkdirSync(cwd);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-b", "main");
+  const refs = () => git("for-each-ref", "--format=%(refname)", "refs/paseo/turn-changes/");
+  const open = (latestTurnChangesEnabled: boolean, client = new TestAgentClient()) => {
+    const agentStorage = new AgentStorage(join(scratch, "agents"), logger);
+    const agentManager = new AgentManager({
+      clients: { codex: client },
+      registry: agentStorage,
+      latestTurnChangesEnabled,
+      logger,
+    });
+    return { agentManager, agentStorage, logger };
+  };
+  let daemon = open(true);
+  const agent = await daemon.agentManager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await drainAsyncGenerator(daemon.agentManager.streamAgent(agent.id, "captured"));
+    const comparison = daemon.agentManager.getAgent(agent.id)?.latestTurnChanges;
+    expect(comparison?.turnId).toEqual(expect.any(String));
+    const retainedRefs = refs();
+    expect(retainedRefs).toContain("/before");
+    expect(retainedRefs).toContain("/after");
+    await daemon.agentManager.closeAgent(agent.id);
+    await daemon.agentManager.flushForShutdown();
+
+    const client = new TestAgentClient();
+    const session = new TestAgentSession({ provider: "codex", cwd });
+    vi.spyOn(client, "resumeSession").mockResolvedValue(session);
+    vi.spyOn(session, "startTurn")
+      .mockRejectedValueOnce(new Error("provider rejected turn"))
+      .mockResolvedValueOnce({ turnId: "uncaptured-turn" });
+    daemon = open(false, client);
+    await ensureAgentLoaded(agent.id, daemon);
+    await expect(
+      drainAsyncGenerator(daemon.agentManager.streamAgent(agent.id, "rejected")),
+    ).rejects.toThrow("provider rejected turn");
+    expect(daemon.agentManager.getAgent(agent.id)?.latestTurnChanges).toEqual(comparison);
+    expect(refs()).toBe(retainedRefs);
+
+    const run = drainAsyncGenerator(daemon.agentManager.streamAgent(agent.id, "uncaptured"));
+    await daemon.agentManager.waitForAgentRunStart(agent.id);
+    expect(daemon.agentManager.getAgent(agent.id)?.activeForegroundTurnId).toBe("uncaptured-turn");
+    expect(daemon.agentManager.getAgent(agent.id)?.latestTurnChanges).toBeNull();
+    await daemon.agentManager.flush();
+    expect((await daemon.agentStorage.get(agent.id))?.latestTurnChanges).toBeUndefined();
+    expect(refs()).toBe("");
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "uncaptured-turn" });
+    await run;
+    await daemon.agentManager.closeAgent(agent.id);
+    await daemon.agentManager.flushForShutdown();
+
+    daemon = open(true);
+    const reopened = await ensureAgentLoaded(agent.id, daemon);
+    expect(reopened.latestTurnChanges).toBeUndefined();
+  } finally {
+    await daemon.agentManager.closeAgent(agent.id);
+    await daemon.agentManager.flushForShutdown();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 class LaunchWrapRecordingClient extends TestAgentClient {
   readonly sessions: CloseRecordingTestAgentSession[] = [];
   readonly launchContexts: Array<AgentLaunchContext | undefined> = [];

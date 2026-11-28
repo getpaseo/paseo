@@ -3544,6 +3544,9 @@ export class AgentManager {
       accepted = true;
       if (shouldCapture) {
         agent.pendingTurnChanges = { turnId: result.turnId, before };
+      } else if (agent.latestTurnChanges) {
+        agent.latestTurnChanges = null;
+        this.trackBackgroundTask(this.tryReleaseTurnComparison(agent.cwd, agent.id));
       }
       return result.turnId;
     } finally {
