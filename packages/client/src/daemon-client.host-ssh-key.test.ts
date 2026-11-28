@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { DaemonClient, type DaemonTransport } from "./daemon-client.js";
+import { createPaseoApi } from "./index.js";
 
 /** A daemon that admits the client with `features` and records every request it receives. */
 function createFakeTransport(features: Record<string, boolean>): {
@@ -95,5 +96,16 @@ describe("saving a host with an SSH key file", () => {
     await vi.waitFor(() => expect(older.sentTypes()).toContain("hosts.add.request"));
     await older.client.close();
     await withoutKey.catch(() => undefined);
+  });
+
+  test("tells SDK users whether the daemon takes key files, before they save anything", async () => {
+    const current = await connectedClient({ connectedHosts: true, sshIdentityFile: true });
+    const older = await connectedClient({ connectedHosts: true });
+
+    expect(createPaseoApi(current.client).hosts.supportsSshIdentityFile()).toBe(true);
+    expect(createPaseoApi(older.client).hosts.supportsSshIdentityFile()).toBe(false);
+    expect(current.sentTypes()).not.toContain("hosts.add.request");
+    await current.client.close();
+    await older.client.close();
   });
 });

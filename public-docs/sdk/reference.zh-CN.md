@@ -225,6 +225,10 @@ await client.hosts.remove(registration.registrationId);
 `update(registrationId, patch)` 接受 `label`、`metadata`、`enabled`、`connection` 和 `replaceIdentity`。
 元数据会替换整个映射。替换连接会保留预期的服务器 ID，除非通过 `replaceIdentity: true` 显式接受新目标。
 
+指定 SSH 密钥文件的连接（例如 `ssh://deploy@build-box?identityFile=~/.ssh/paseo`）需要支持密钥文件的 daemon；
+在较旧的 daemon 上，`add` 和 `update` 会以要求更新主机的错误 reject。`supportsSshIdentityFile()` 不保存任何内容即可报告是否支持，
+所以只有保存这类主机之后才有意义的工作，应先检查它。
+
 `observe()` 返回一个由调用方持有的订阅。等待 `ready`，订阅快照和 `hosts.changed` 更新，然后调用 `release()`。
 重新连接后，观察会恢复并提供当前快照。
 
