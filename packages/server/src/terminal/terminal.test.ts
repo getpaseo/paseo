@@ -673,16 +673,12 @@ describe("createTerminal", () => {
     );
 
     // Poll the parsed buffer until the final line lands, so the exit summary
-    // (which reads the headless buffer) can't race the async xterm parse.
-    const finalLineParsed = (): boolean =>
-      session.captureLines({ start: -12 }).lines.some((line) => line.includes("line-2999"));
-    const deadline = Date.now() + 10000;
-    while (!finalLineParsed()) {
-      if (Date.now() > deadline) {
-        throw new Error("Timed out waiting for the final line to be parsed");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    // (which reads the headless buffer) can't race the async xterm parse. On a
+    // loaded Windows runner these 3000 writes take from under 1s to over 10s.
+    // A failure here prints the last rows, which shows how far the output got.
+    await expect
+      .poll(() => session.captureLines({ start: -12 }).lines, { timeout: 25_000, interval: 20 })
+      .toContainEqual("line-2999");
 
     const exitInfo = await new Promise<NonNullable<ReturnType<TerminalSession["getExitInfo"]>>>(
       (resolve) => {
@@ -1216,6 +1212,47 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       expect(result.stdout.trim()).toBe("sh");
     },
   );
+
+  it("derives COLORFGBG from defaultColors unless already set in env", () => {
+    const defaultEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(defaultEnv.COLORFGBG).toBe("15;0");
+
+    const lightEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
+      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(lightEnv.COLORFGBG).toBe("0;15");
+
+    const darkEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "0;15" },
+      defaultColors: { foreground: "#fafafa", background: "#181b1a" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(darkEnv.COLORFGBG).toBe("15;0");
+
+    const explicitEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { COLORFGBG: "7;0" },
+      baseEnv: { PATH: "/usr/bin:/bin" },
+      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(explicitEnv.COLORFGBG).toBe("7;0");
+  });
 
   it.skipIf(!hasZsh)("emits zsh shell integration command completion", async () => {
     const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-command-finished-home-"));
