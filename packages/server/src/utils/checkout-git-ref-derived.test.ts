@@ -189,3 +189,19 @@ test("an origin move refreshes an untracked main checkout shortstat", async () =
     ),
   ).toEqual({ aheadBehind: null, diffStat: null, upstreamStatus: { state: "none" } });
 });
+
+test("canonical branch names stay unambiguous during ref-derived refresh", async () => {
+  const { cwd, facts } = seedFeatureCheckout();
+  git(cwd, ["tag", "feature", "main"]);
+  const result = await getCheckoutRefDerivedState(
+    cwd,
+    facts,
+    { aheadBehind: null, diffStat: null },
+    new Set(["origin/main"]),
+  );
+  expect(result.aheadBehind).toEqual({ ahead: 1, behind: 0 });
+  expect(result.upstreamStatus).toMatchObject({
+    state: "tracked",
+    aheadBehind: { ahead: 1, behind: 0 },
+  });
+});

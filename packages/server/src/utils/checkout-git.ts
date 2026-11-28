@@ -2071,7 +2071,7 @@ async function getAheadBehindForComparisonRef(
   context?: CheckoutContext,
 ): Promise<AheadBehind | null> {
   const { stdout } = await getRunGitCommand(context)(
-    ["rev-list", "--left-right", "--count", `${comparisonRef}...${currentBranch}`],
+    ["rev-list", "--left-right", "--count", `${comparisonRef}...refs/heads/${currentBranch}`],
     { cwd, envOverlay: READ_ONLY_GIT_ENV, logger: context?.logger },
   );
   const [behindRaw, aheadRaw] = stdout.trim().split(/\s+/);

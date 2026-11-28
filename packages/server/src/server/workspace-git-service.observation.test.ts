@@ -1906,6 +1906,45 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
+  test("repository recovery rechecks watcher errors after ref enumeration", async () => {
+    const watcher = createWatcherHarness();
+    const inventory = createDeferred<void>();
+    let inventories = 0;
+    const service = createService(watcher, {
+      getWorkspaceGitSelfHealPhaseMs: () => 1_000_000,
+      runGitCommand: async (args: string[]) => {
+        if (args[0] === "for-each-ref" && args[1] === "--format=%(refname)") {
+          inventories += 1;
+          if (inventories === 2) await inventory.promise;
+        }
+        return { stdout: `${REPO_CWD}\n`, stderr: "", truncated: false, exitCode: 0, signal: null };
+      },
+    });
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    try {
+      await vi.waitFor(() =>
+        expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0),
+      );
+      const first = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+      first.callback(new Error("initial watch failed"), []);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(inventories).toBe(2));
+      const recovered = getWatcherRecordsForDirectory(watcher, GIT_DIR)[1];
+      recovered.callback(new Error("recovery failed during inventory"), []);
+      inventory.resolve();
+      await flushPromises();
+      await vi.waitFor(() => expect(recovered.unsubscribe).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() =>
+        expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(3),
+      );
+    } finally {
+      inventory.resolve();
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
   test("repository watcher runtime error is closed, counted, and recovered", async () => {
     const watcher = createWatcherHarness();
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));

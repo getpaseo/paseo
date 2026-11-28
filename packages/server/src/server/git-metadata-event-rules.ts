@@ -90,6 +90,15 @@ export const GIT_METADATA_EVENT_RULES = [
     path: "refs/remotes/",
     route: "remote-ref",
   },
+  // Fetch mappings can store default branches outside heads/remotes. Keep their changes observable.
+  {
+    id: "other-ref",
+    scope: "common",
+    match: "prefix",
+    path: "refs/",
+    route: "all",
+    refreshBase: true,
+  },
   {
     id: "packed-refs",
     scope: "common",

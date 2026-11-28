@@ -718,6 +718,7 @@ describe("checkout git utilities", () => {
     commitFile(repoDir, "fork-only.txt", "fork only", "unpushed fork commit");
     const status = await getCheckoutStatus(repoDir);
     expect(status.currentBranch).toBe("release");
+    expect(status.aheadBehind).toEqual({ ahead: 1, behind: 0 });
     expect(
       execFileSync("git", ["rev-parse", `refs/heads/${status.currentBranch}`], {
         cwd: repoDir,

@@ -42,6 +42,8 @@ describe("Git metadata event rules", () => {
     ["common", "logs/refs/heads/main", { kind: "ignore" }],
     ["common", "objects/ab/cdef", { kind: "ignore" }],
     ["common", "refs/tags/v1", { kind: "all", refreshBase: true }],
+    ["common", "refs/vendor/company/main", { kind: "all", refreshBase: true }],
+    ["common", "refs/vendor/company/main.lock", { kind: "ignore" }],
     ["common", "FETCH_HEAD", { kind: "ignore" }],
     ["common", "packed-refs.lock", { kind: "ignore" }],
   ] as const)("classifies %s metadata path %s", (scope, path, expected) => {
