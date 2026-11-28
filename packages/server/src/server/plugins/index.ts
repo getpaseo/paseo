@@ -93,7 +93,7 @@ interface PluginRuntimePort {
   validatePlugin?(path: string): Promise<void>;
   startPlugin(pluginId: string, path: string, canPublish: () => boolean): Promise<void>;
   startBuiltinPlugin?(plugin: BuiltinPlugin): Promise<void>;
-  stopPluginById(pluginId: string): Promise<boolean>;
+  stopPluginById(pluginId: string, tunnelCleanup?: Promise<void>): Promise<boolean>;
   stopAll(): Promise<void>;
   subscribe(listener: (pluginId: string, error?: string) => void): () => void;
   bindPaseoSessionHost(sessionHost: Parameters<PluginRuntime["bindPaseoSessionHost"]>[0]): void;
@@ -768,9 +768,8 @@ export class PluginService {
   private async stopPlugin(pluginId: string): Promise<boolean> {
     this.removeProviderRegistrations(pluginId);
     this.removeUsageSources(pluginId);
-    await this.removeTunnelProviders(pluginId);
     this.unregisterPluginForgeProviders(pluginId);
-    return this.runtime.stopPluginById(pluginId);
+    return this.runtime.stopPluginById(pluginId, this.removeTunnelProviders(pluginId));
   }
 
   private async stopConfiguredPlugins(): Promise<void> {

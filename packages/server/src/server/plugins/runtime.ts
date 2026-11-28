@@ -544,14 +544,20 @@ export class PluginRuntime {
     await compileDirectoryPlugin(path.resolve(configuredPath), this.daemonVersion);
   }
 
-  async stopPluginById(pluginId: string): Promise<boolean> {
+  async stopPluginById(pluginId: string, tunnelCleanup?: Promise<void>): Promise<boolean> {
     const loaded = this.plugins.get(pluginId);
-    if (!loaded) return false;
-    this.plugins.delete(pluginId);
-    this.notifications.clearPlugin(pluginId);
-    this.rejectPending(loaded, `Plugin stopped: ${pluginId}`);
-    await this.stopPlugin(loaded);
-    return true;
+    if (loaded) {
+      this.plugins.delete(pluginId);
+      this.notifications.clearPlugin(pluginId);
+      this.rejectPending(loaded, `Plugin stopped: ${pluginId}`);
+    }
+    try {
+      // Open tunnel handles still use this child to complete teardown after it leaves the catalog.
+      if (tunnelCleanup) await tunnelCleanup;
+    } finally {
+      if (loaded) await this.stopPlugin(loaded);
+    }
+    return Boolean(loaded);
   }
 
   catalog(): Array<{
