@@ -63,6 +63,7 @@ import { withClaudeReplayHistory, type ClaudeReplayHistory } from "./transcript-
 import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
 import { readClaudeSubagentHandback } from "./subagent-handback.js";
 import { ClaudeTaskState } from "./task-state.js";
+import { CLAUDE_USAGE_SOURCE_ID, readClaudeRateLimitUsage } from "./rate-limit-usage.js";
 import {
   ClaudeTaskProtocolSource,
   type ClaudeHookObservationInput,
@@ -169,6 +170,7 @@ import {
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { runProviderRefreshActivity } from "../../provider-refresh-deadline.js";
 import {
+  buildProviderUsageLaunch,
   checkProviderLaunchAvailable,
   createProviderEnv,
   createProviderEnvSpec,
@@ -863,6 +865,26 @@ function splitClaudeToolResultImages(content: unknown): {
   return { images, text };
 }
 
+function normalizeClaudeAdvisorToolResultBlock(block: ClaudeContentChunk): ClaudeContentChunk {
+  if (block.type !== "advisor_tool_result") {
+    return block;
+  }
+  const record = toObjectRecord(block.content);
+  if (!record) {
+    return block;
+  }
+  if (record.type === "advisor_redacted_result") {
+    return { ...block, content: "" };
+  }
+  if (record.type === "advisor_result" && typeof record.text === "string") {
+    return { ...block, content: record.text };
+  }
+  if (record.type === "advisor_tool_result_error") {
+    return { ...block, is_error: true };
+  }
+  return block;
+}
+
 function normalizeClaudeTranscriptText(value: unknown): string | null {
   if (typeof value !== "string") {
     return null;
@@ -1241,14 +1263,29 @@ function buildClaudePlanPermissionActions(
 interface TimelineFragment {
   kind: "assistant" | "reasoning";
   text: string;
+  narration: boolean;
+}
+
+// While streaming, the SDK emits one assistant message per completed non-empty content block,
+// carrying only that block and sent before the block's content_block_stop (see
+// SDKAssistantMessage). Snapshots therefore reconcile against their own block, never against the
+// whole message. Empty blocks get no snapshot, so they are never registered as blocks.
+interface TimelineBlockState {
+  kind: TimelineFragment["kind"];
+  text: string;
+  emittedLength: number;
+  snapshotApplied: boolean;
 }
 
 interface TimelineMessageState {
   id: string;
-  assistantText: string;
-  reasoningText: string;
-  emittedAssistantLength: number;
-  emittedReasoningLength: number;
+  // Insertion order is content order. Streamed blocks are keyed by stream block index.
+  blocks: Map<string, TimelineBlockState>;
+  // The block that deltas without an index continue, until content_block_stop or its snapshot.
+  // The Messages API always sends an index; index-less deltas only come from older fixtures.
+  openStreamBlockKey: string | null;
+  appliedSnapshotUuids: Set<string>;
+  syntheticBlockCount: number;
   stopped: boolean;
 }
 
@@ -1272,6 +1309,11 @@ class TimelineAssembler {
     return [];
   }
 
+  finishRun(runId: string): AgentTimelineItem[] {
+    const messageId = this.activeMessageByRun.get(runId);
+    return messageId ? this.finalizeMessage(messageId, runId) : [];
+  }
+
   private consumeAssistantMessage(
     message: SDKMessage & { type: "assistant" },
     runId: string | null,
@@ -1288,8 +1330,24 @@ class TimelineAssembler {
       return [];
     }
     const state = this.ensureMessageState(messageId, runId);
-    const fragments = this.extractFragments(message.message?.content);
-    return this.applyAbsoluteFragments(state, fragments);
+    const snapshotUuid = readTrimmedString(message.uuid);
+    if (snapshotUuid) {
+      if (state.appliedSnapshotUuids.has(snapshotUuid)) {
+        return [];
+      }
+      state.appliedSnapshotUuids.add(snapshotUuid);
+    }
+    const marker = toObjectRecord(message)?.narration_block_indexes;
+    const narrationIndexes = new Set<number>(
+      Array.isArray(marker)
+        ? marker.filter((index): index is number => Number.isInteger(index) && index >= 0)
+        : [],
+    );
+    const fragments = this.extractFragments({
+      content: message.message?.content,
+      narrationIndexes,
+    });
+    return this.applyBlockSnapshots({ state, fragments });
   }
 
   private consumeStreamEvent(
@@ -1327,22 +1385,47 @@ class TimelineAssembler {
     }
 
     if (eventType === "content_block_start") {
-      return this.consumeDeltaContent(event.content_block, runId, streamEventMessageId);
+      return this.consumeDeltaContent({
+        content: event.content_block,
+        blockIndex: event.index,
+        runId,
+        messageIdHint: streamEventMessageId,
+      });
     }
 
     if (eventType === "content_block_delta") {
-      return this.consumeDeltaContent(event.delta, runId, streamEventMessageId);
+      return this.consumeDeltaContent({
+        content: event.delta,
+        blockIndex: event.index,
+        runId,
+        messageIdHint: streamEventMessageId,
+      });
+    }
+
+    if (eventType === "content_block_stop") {
+      const messageId = this.resolveMessageId({
+        runId,
+        createIfMissing: false,
+        messageId: streamEventMessageId,
+      });
+      const state = messageId ? this.messages.get(messageId) : undefined;
+      if (state) {
+        state.openStreamBlockKey = null;
+      }
+      return [];
     }
 
     return [];
   }
 
-  private consumeDeltaContent(
-    content: unknown,
-    runId: string | null,
-    messageIdHint: string | null,
-  ): AgentTimelineItem[] {
-    const fragments = this.extractFragments(content);
+  private consumeDeltaContent(input: {
+    content: unknown;
+    blockIndex: unknown;
+    runId: string | null;
+    messageIdHint: string | null;
+  }): AgentTimelineItem[] {
+    const { content, blockIndex, runId, messageIdHint } = input;
+    const fragments = this.extractFragments({ content });
     if (fragments.length === 0) {
       return [];
     }
@@ -1355,49 +1438,77 @@ class TimelineAssembler {
       return [];
     }
     const state = this.ensureMessageState(messageId, runId);
-    return this.appendFragments(state, fragments);
-  }
-
-  private appendFragments(
-    state: TimelineMessageState,
-    fragments: TimelineFragment[],
-  ): AgentTimelineItem[] {
     for (const fragment of fragments) {
-      if (fragment.kind === "assistant") {
-        state.assistantText += fragment.text;
-      } else {
-        state.reasoningText += fragment.text;
-      }
+      const key = this.resolveStreamBlockKey({ state, blockIndex, kind: fragment.kind });
+      state.openStreamBlockKey = key;
+      const block = state.blocks.get(key) ?? this.addBlock({ state, key, kind: fragment.kind });
+      block.text += fragment.text;
     }
-    return this.emitNewContent(state);
+    return this.emitNewContent({ state });
   }
 
-  private applyAbsoluteFragments(
-    state: TimelineMessageState,
-    fragments: TimelineFragment[],
-  ): AgentTimelineItem[] {
-    const assistantText = fragments
-      .filter((fragment) => fragment.kind === "assistant")
-      .map((fragment) => fragment.text)
-      .join("");
-    const reasoningText = fragments
-      .filter((fragment) => fragment.kind === "reasoning")
-      .map((fragment) => fragment.text)
-      .join("");
+  private resolveStreamBlockKey(input: {
+    state: TimelineMessageState;
+    blockIndex: unknown;
+    kind: TimelineFragment["kind"];
+  }): string {
+    const { state, blockIndex, kind } = input;
+    if (typeof blockIndex === "number") {
+      return `stream:${blockIndex}`;
+    }
+    const openKey = state.openStreamBlockKey;
+    if (openKey && state.blocks.get(openKey)?.kind === kind) {
+      return openKey;
+    }
+    return `stream:unindexed:${++state.syntheticBlockCount}`;
+  }
 
-    if (assistantText.length > 0) {
-      if (!assistantText.startsWith(state.assistantText)) {
-        state.emittedAssistantLength = 0;
+  private applyBlockSnapshots(input: {
+    state: TimelineMessageState;
+    fragments: TimelineFragment[];
+  }): AgentTimelineItem[] {
+    const { state, fragments } = input;
+    for (const fragment of fragments) {
+      // Snapshots arrive in content order, so each belongs to the earliest block of its kind
+      // that has not had one yet.
+      const match = [...state.blocks.entries()].find(
+        ([, candidate]) => candidate.kind === fragment.kind && !candidate.snapshotApplied,
+      );
+      if (!match) {
+        const key = `snapshot:${++state.syntheticBlockCount}`;
+        const snapshotOnly = this.addBlock({ state, key, kind: fragment.kind });
+        snapshotOnly.kind = fragment.narration ? "assistant" : fragment.kind;
+        snapshotOnly.text = fragment.text;
+        snapshotOnly.snapshotApplied = true;
+        continue;
       }
-      state.assistantText = assistantText;
-    }
-    if (reasoningText.length > 0) {
-      if (!reasoningText.startsWith(state.reasoningText)) {
-        state.emittedReasoningLength = 0;
+      const [key, block] = match;
+      block.snapshotApplied = true;
+      if (fragment.narration) {
+        block.kind = "assistant";
       }
-      state.reasoningText = reasoningText;
+      // A snapshot completes its block, so later deltas without an index start a new one.
+      if (state.openStreamBlockKey === key) {
+        state.openStreamBlockKey = null;
+      }
+      // Buffered thinking has not been emitted, so its completed text is authoritative.
+      // Plain text has streamed already and can only be extended.
+      if (block.emittedLength === 0 || fragment.text.startsWith(block.text)) {
+        block.text = fragment.text;
+      }
     }
-    return this.emitNewContent(state);
+    return this.emitNewContent({ state });
+  }
+
+  private addBlock(input: {
+    state: TimelineMessageState;
+    key: string;
+    kind: TimelineFragment["kind"];
+  }): TimelineBlockState {
+    const { state, key, kind } = input;
+    const block: TimelineBlockState = { kind, text: "", emittedLength: 0, snapshotApplied: false };
+    state.blocks.set(key, block);
+    return block;
   }
 
   private finalizeMessage(messageId: string, runId: string | null): AgentTimelineItem[] {
@@ -1406,7 +1517,7 @@ class TimelineAssembler {
       return [];
     }
     state.stopped = true;
-    const items = this.emitNewContent(state);
+    const items = this.emitNewContent({ state, finalizing: true });
     if (runId && this.activeMessageByRun.get(runId) === messageId) {
       this.activeMessageByRun.delete(runId);
     }
@@ -1415,22 +1526,32 @@ class TimelineAssembler {
     return items;
   }
 
-  private emitNewContent(state: TimelineMessageState): AgentTimelineItem[] {
+  private emitNewContent(input: {
+    state: TimelineMessageState;
+    finalizing?: boolean;
+  }): AgentTimelineItem[] {
+    const { state, finalizing = false } = input;
     const items: AgentTimelineItem[] = [];
-    const nextAssistantText = state.assistantText.slice(state.emittedAssistantLength);
-    if (
-      nextAssistantText.length > 0 &&
-      nextAssistantText !== INTERRUPT_TOOL_USE_PLACEHOLDER &&
-      !isClaudeTranscriptNoiseText(nextAssistantText)
-    ) {
-      state.emittedAssistantLength = state.assistantText.length;
-      items.push({ type: "assistant_message", text: nextAssistantText, messageId: state.id });
-    }
-
-    const nextReasoningText = state.reasoningText.slice(state.emittedReasoningLength);
-    if (nextReasoningText.length > 0) {
-      state.emittedReasoningLength = state.reasoningText.length;
-      items.push({ type: "reasoning", text: nextReasoningText });
+    for (const block of state.blocks.values()) {
+      // Narration is identified only by the completed snapshot. Hold thinking until then,
+      // so a progress update never reaches clients as reasoning. Plain text still streams.
+      if (block.kind === "reasoning" && !block.snapshotApplied && !finalizing) {
+        continue;
+      }
+      const nextText = block.text.slice(block.emittedLength);
+      if (nextText.length === 0) {
+        continue;
+      }
+      if (block.kind === "reasoning") {
+        block.emittedLength = block.text.length;
+        items.push({ type: "reasoning", text: nextText });
+        continue;
+      }
+      if (nextText === INTERRUPT_TOOL_USE_PLACEHOLDER || isClaudeTranscriptNoiseText(nextText)) {
+        continue;
+      }
+      block.emittedLength = block.text.length;
+      items.push({ type: "assistant_message", text: nextText, messageId: state.id });
     }
     return items;
   }
@@ -1446,10 +1567,10 @@ class TimelineAssembler {
     }
     const created: TimelineMessageState = {
       id: messageId,
-      assistantText: "",
-      reasoningText: "",
-      emittedAssistantLength: 0,
-      emittedReasoningLength: 0,
+      blocks: new Map(),
+      appliedSnapshotUuids: new Set(),
+      openStreamBlockKey: null,
+      syntheticBlockCount: 0,
       stopped: false,
     };
     this.messages.set(messageId, created);
@@ -1483,16 +1604,20 @@ class TimelineAssembler {
     return synthetic;
   }
 
-  private extractFragments(content: unknown): TimelineFragment[] {
+  private extractFragments(input: {
+    content: unknown;
+    narrationIndexes?: ReadonlySet<number>;
+  }): TimelineFragment[] {
+    const { content, narrationIndexes = new Set<number>() } = input;
     if (typeof content === "string") {
       if (content.length === 0) {
         return [];
       }
-      return [{ kind: "assistant", text: content }];
+      return [{ kind: "assistant", text: content, narration: false }];
     }
     const blocks = Array.isArray(content) ? content : [content];
     const fragments: TimelineFragment[] = [];
-    for (const rawBlock of blocks) {
+    for (const [index, rawBlock] of blocks.entries()) {
       if (!isClaudeContentChunk(rawBlock)) {
         continue;
       }
@@ -1501,14 +1626,18 @@ class TimelineAssembler {
         typeof rawBlock.text === "string" &&
         rawBlock.text.length > 0
       ) {
-        fragments.push({ kind: "assistant", text: rawBlock.text });
+        fragments.push({ kind: "assistant", text: rawBlock.text, narration: false });
       }
       if (
         (rawBlock.type === "thinking" || rawBlock.type === "thinking_delta") &&
         typeof rawBlock.thinking === "string" &&
         rawBlock.thinking.length > 0
       ) {
-        fragments.push({ kind: "reasoning", text: rawBlock.thinking });
+        fragments.push({
+          kind: "reasoning",
+          text: rawBlock.thinking,
+          narration: narrationIndexes.has(index),
+        });
       }
     }
     return fragments;
@@ -1828,7 +1957,11 @@ export class ClaudeAgentClient implements AgentClient {
     return claudeDefaultMode(this.buildProviderEnv(launchEnv));
   }
 
-  private buildProviderEnv(launchEnv?: Record<string, string>): NodeJS.ProcessEnv {
+  async resolveUsageLaunch() {
+    return buildProviderUsageLaunch("claude", this.runtimeSettings, this.buildProviderEnv());
+  }
+
+  private buildProviderEnv(launchEnv?: Record<string, string>): Record<string, string> {
     return createProviderEnv({
       baseEnv: process.env,
       runtimeSettings: this.runtimeSettings,
@@ -2548,6 +2681,7 @@ class ClaudeAgentSession implements AgentSession {
       this.taskProtocolSource.needsSyntheticParentToolCard(toolUseId),
     getSettledParentToolCall: (toolUseId) => this.settledSubagentToolCalls.get(toolUseId)?.item,
   });
+  private readonly annotatedPlanApprovals = new Set<string>();
   private persistedHistory: PersistedTimelineEntry[] = [];
   private persistedProviderSubagentEvents: Extract<
     AgentStreamEvent,
@@ -2572,6 +2706,8 @@ class ClaudeAgentSession implements AgentSession {
   private queryRestartNeeded = false;
   /** True from the moment a query's launch options are copied until the query exists. */
   private queryStarting = false;
+  /** The launch in flight, shared by every caller that asks for a query meanwhile. */
+  private queryStart: Promise<Query> | null = null;
   private pendingInterruptAbort = false;
   /**
    * Whether Claude's main session is inside one of its own turns: set by system/init and by a
@@ -2625,6 +2761,12 @@ class ClaudeAgentSession implements AgentSession {
       this.claudeSessionId = handle.sessionId;
       this.persistence = handle;
       this.historySessionId = handle.sessionId;
+      const approvedCallIds = handle.metadata?.annotatedPlanApprovals;
+      if (Array.isArray(approvedCallIds)) {
+        for (const id of approvedCallIds) {
+          if (typeof id === "string") this.annotatedPlanApprovals.add(id);
+        }
+      }
     } else {
       this.claudeSessionId = null;
       this.persistence = null;
@@ -3254,15 +3396,26 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private recordApprovedPlan(request: AgentPermissionRequest, actionId: string): void {
+    const callId = this.planToolCallId(request);
     this.pushToolCall(
       mapClaudeCompletedToolCall({
         name: "ExitPlanMode",
-        callId: this.planToolCallId(request),
+        callId,
         input: request.input ?? null,
         output: { approved: true, actionId },
         metadata: { actionId },
       }),
     );
+  }
+
+  private restoreAnnotatedPlanApproval(name: string, callId: string | null, input: unknown) {
+    if (name !== "ExitPlanMode" || !callId || !this.annotatedPlanApprovals.has(callId)) return null;
+    return mapClaudeCompletedToolCall({
+      name,
+      callId,
+      input,
+      metadata: { actionId: "implement_with_notes" },
+    });
   }
 
   private resolveDeniedPermission(
@@ -3272,6 +3425,8 @@ class ClaudeAgentSession implements AgentSession {
   ): PermissionResult {
     const planApproval = request.kind === "plan" ? options?.planApproval : undefined;
     if (planApproval) {
+      this.annotatedPlanApprovals.add(this.planToolCallId(request));
+      this.persistence = null;
       this.recordApprovedPlan(request, planApproval);
     } else {
       this.recordDeniedPermissionTimeline(request, response);
@@ -3377,7 +3532,12 @@ class ClaudeAgentSession implements AgentSession {
       provider: "claude",
       sessionId: this.claudeSessionId,
       nativeHandle: this.claudeSessionId,
-      metadata: { ...persistedConfig },
+      metadata: {
+        ...persistedConfig,
+        ...(this.annotatedPlanApprovals.size > 0
+          ? { annotatedPlanApprovals: [...this.annotatedPlanApprovals] }
+          : {}),
+      },
     };
     return this.persistence;
   }
@@ -3912,12 +4072,38 @@ class ClaudeAgentSession implements AgentSession {
 
   private async ensureQuery(launchMode: PermissionMode = this.currentMode): Promise<Query> {
     await this.ensureHistoryReady();
-    // Controls use the running turn's query. Pending launch settings take effect
-    // after that turn finishes, when its active query handle has been cleared.
-    if (this.query && (!this.queryRestartNeeded || this.activeForegroundQuery === this.query)) {
-      return this.query;
-    }
+    for (;;) {
+      if (this.closed) {
+        throw new Error("Claude session is closed");
+      }
+      // Controls use the running turn's query. Pending launch settings take effect
+      // after that turn finishes, when its active query handle has been cleared.
+      if (this.query && (!this.queryRestartNeeded || this.activeForegroundQuery === this.query)) {
+        return this.query;
+      }
 
+      // One launch at a time. Overlapping callers (for example the app and plugins both
+      // listing commands on resume) share the in-flight launch instead of spawning duplicate
+      // `claude` processes and overwriting `this.childProcess`.
+      //
+      // Re-check after awaiting: if a model, thinking, or rewind change marked a restart while
+      // this launch was preparing options, the loop retires the stale query and relaunches once.
+      await (this.queryStart ?? this.startQueryLaunch(launchMode));
+    }
+  }
+
+  /** Publish a launch before awaiting it, so every caller meanwhile shares the same process. */
+  private startQueryLaunch(launchMode: PermissionMode): Promise<Query> {
+    const start = this.launchQuery(launchMode);
+    this.queryStart = start;
+    const settled = () => {
+      if (this.queryStart === start) this.queryStart = null;
+    };
+    start.then(settled, settled);
+    return start;
+  }
+
+  private async launchQuery(launchMode: PermissionMode): Promise<Query> {
     if (this.queryRestartNeeded && this.query) {
       await this.retireQuery();
     }
@@ -3928,41 +4114,45 @@ class ClaudeAgentSession implements AgentSession {
 
     const input = createAsyncMessageInput<SDKUserMessage>();
     // buildOptions copies the launch options before it waits, so from here they are fixed.
+    // Spend the restart mark here: settings written before this point are already in these
+    // options, and only a change after it makes ensureQuery retire and relaunch.
+    this.queryRestartNeeded = false;
     this.queryStarting = true;
-    let options: ClaudeOptions;
+    let query: Query;
     try {
-      options = await this.buildOptions(launchMode);
+      const options = await this.buildOptions(launchMode);
       // Closure can finish while launch options are being prepared.
       if (this.closed) throw new Error("Claude session is closed");
-    } catch (error) {
-      this.queryStarting = false;
-      throw error;
-    }
-    this.logger.debug({ options: summarizeClaudeOptionsForLog(options) }, "claude query");
-    this.input = input;
-    this.runtimeSafety.reset();
-    this.dispatchEvents([{ type: "background_work", provider: "claude", items: null }]);
-    // A fresh Claude process has no turn of its own in flight.
-    this.mainTurnInFlight = false;
-    this.resultMeter.queryStarted();
-    this.query = claudeQuery(
-      { prompt: input.iterable, options },
-      {
-        runtimeSettings: this.runtimeSettings,
-        launchEnv: this.launchEnv,
-        wrap: this.wrap,
-        queryFactory: this.queryFactory,
-        onChildProcess: (child) => {
-          this.childProcess = child;
-          child.once("exit", (code, signal) => this.handleRuntimeExit(child, code, signal));
+      this.logger.debug({ options: summarizeClaudeOptionsForLog(options) }, "claude query");
+      this.input = input;
+      this.runtimeSafety.reset();
+      this.dispatchEvents([{ type: "background_work", provider: "claude", items: null }]);
+      // A fresh Claude process has no turn of its own in flight.
+      this.mainTurnInFlight = false;
+      this.resultMeter.queryStarted();
+      query = claudeQuery(
+        { prompt: input.iterable, options },
+        {
+          runtimeSettings: this.runtimeSettings,
+          launchEnv: this.launchEnv,
+          wrap: this.wrap,
+          queryFactory: this.queryFactory,
+          onChildProcess: (child) => {
+            this.childProcess = child;
+            child.once("exit", (code, signal) => this.handleRuntimeExit(child, code, signal));
+          },
         },
-      },
-    );
-    this.queryStarting = false;
+      );
+      this.query = query;
+    } finally {
+      // Clear on every exit path, including a throwing queryFactory or rejected options,
+      // so applyOptions does not treat the session as live-only forever.
+      this.queryStarting = false;
+    }
     const fastMode = this.resolveFastModeSetting();
     const ultracode = this.independentUltracode ? this.resolveUltracodeSetting() : undefined;
     if (fastMode !== null || ultracode !== undefined) {
-      await this.query.applyFlagSettings({
+      await query.applyFlagSettings({
         ...(fastMode === null ? {} : { fastMode }),
         ...(ultracode === undefined ? {} : { ultracode }),
       });
@@ -3971,7 +4161,7 @@ class ClaudeAgentSession implements AgentSession {
     // supportedCommands()/setPermissionMode() may execute immediately after
     // ensureQuery() (for listCommands()/setMode()), and sharing the same query
     // control plane can cause those calls to wait behind supportedModels().
-    return this.query;
+    return query;
   }
 
   private async awaitWithTimeout(
@@ -4063,6 +4253,7 @@ class ClaudeAgentSession implements AgentSession {
       provider: "claude",
       model: this.config.model,
       env: this.harnessEnvironment,
+      launch: buildProviderUsageLaunch("claude", this.runtimeSettings, this.harnessEnvironment),
       sessionKey: this.usageSessionKey,
     };
   }
@@ -4797,7 +4988,43 @@ class ClaudeAgentSession implements AgentSession {
     return !this.closed && this.query === query;
   }
 
+  /**
+   * Claude Code sends a `rate_limit_event` with the account's utilization once per query, after
+   * its first API response, so it shows usage as the turn starts. The turn's result asks for a
+   * refetch to show what the turn itself used, after the turn's own events; the usage registry
+   * limits those to one a minute.
+   */
+  private observeRateLimitUsage(message: SDKMessage): void {
+    if (message.type !== "rate_limit_event") return;
+    const windows = readClaudeRateLimitUsage(message.rate_limit_info);
+    if (!windows?.length) return;
+    this.dispatchEvents([
+      { type: "usage_observed", provider: "claude", sourceId: CLAUDE_USAGE_SOURCE_ID, windows },
+    ]);
+  }
+
+  private requestUsageRefetchAfterResult(message: SDKMessage): void {
+    if (message.type !== "result") return;
+    this.dispatchEvents([
+      {
+        type: "usage_observed",
+        provider: "claude",
+        sourceId: CLAUDE_USAGE_SOURCE_ID,
+        windows: [],
+      },
+    ]);
+  }
+
   private async routeSdkMessageFromPump(message: SDKMessage): Promise<void> {
+    this.observeRateLimitUsage(message);
+    try {
+      await this.routeSdkMessage(message);
+    } finally {
+      this.requestUsageRefetchAfterResult(message);
+    }
+  }
+
+  private async routeSdkMessage(message: SDKMessage): Promise<void> {
     if (this.consumeSessionStateChange(message)) {
       return;
     }
@@ -4999,7 +5226,21 @@ class ClaudeAgentSession implements AgentSession {
       // Claude can dequeue a message for its next turn before announcing it started; withdrawing
       // it is then a no-op, and only an interrupt stops it. Withdraw once: a prompt sent while
       // this withdrawal was in flight belongs to the next turn.
-      if (await this.withdrawUnstartedMessages(queryToInterrupt)) return;
+      const withdrawal = await this.withdrawUnstartedMessages(queryToInterrupt);
+      if (withdrawal.withdrewAll) {
+        // Claude took none of the queued prompts, so the turn this process was sent a prompt
+        // for never started. Clear turnSeen only if at least one prompt was actually withdrawn
+        // and no newer turn/prompt started on this process while withdrawing.
+        if (
+          withdrawal.withdrewCount > 0 &&
+          this.query === queryToInterrupt &&
+          !this.mainTurnInFlight &&
+          this.unstartedMessageUuids.size === 0
+        ) {
+          this.runtimeSafety.notePromptWithdrawn();
+        }
+        return;
+      }
       this.pendingInterruptAbort = true;
     }
     try {
@@ -5015,13 +5256,15 @@ class ClaudeAgentSession implements AgentSession {
   /**
    * Interrupt means interrupt: a message Claude never started dies with the turn instead of
    * resuming it. One already dequeued cannot be recalled, and does not need to be, since the
-   * interrupt kills it. Returns whether Claude confirmed every message withdrawn.
+   * interrupt kills it. Returns whether Claude confirmed every message withdrawn and how many.
    */
-  private async withdrawUnstartedMessages(query: Query): Promise<boolean> {
+  private async withdrawUnstartedMessages(
+    query: Query,
+  ): Promise<{ withdrewAll: boolean; withdrewCount: number }> {
     const uuids = [...this.unstartedMessageUuids];
     this.unstartedMessageUuids.clear();
     this.permissionClearingSteerUuids.clear();
-    if (uuids.length === 0) return true;
+    if (uuids.length === 0) return { withdrewAll: true, withdrewCount: 0 };
     // The SDK runtime supports this, but its public Query type has not caught up. Keep the
     // compatibility escape hatch inside the Claude adapter.
     const cancelAsyncMessage = (
@@ -5029,17 +5272,22 @@ class ClaudeAgentSession implements AgentSession {
         cancelAsyncMessage?: (uuid: string) => Promise<boolean>;
       }
     ).cancelAsyncMessage;
-    if (!cancelAsyncMessage) return false;
+    if (!cancelAsyncMessage) return { withdrewAll: false, withdrewCount: 0 };
     let withdrewAll = true;
+    let withdrewCount = 0;
     for (const uuid of uuids) {
       try {
-        if (!(await cancelAsyncMessage.call(query, uuid))) withdrewAll = false;
+        if (await cancelAsyncMessage.call(query, uuid)) {
+          withdrewCount += 1;
+        } else {
+          withdrewAll = false;
+        }
       } catch (error) {
         withdrewAll = false;
         this.logger.warn({ err: error }, "Failed to withdraw a queued Claude message");
       }
     }
-    return withdrewAll;
+    return { withdrewAll, withdrewCount };
   }
 
   private async translateMessageToEvents(
@@ -5898,6 +6146,11 @@ class ClaudeAgentSession implements AgentSession {
   private notifySubscribers(event: AgentStreamEvent): void {
     const turnId =
       getAgentStreamEventTurnId(event) ?? this.activeForegroundTurnId ?? this.autonomousTurn?.id;
+    if (turnId && this.isTerminalTurnEvent(event)) {
+      for (const item of this.timelineAssembler.finishRun(turnId)) {
+        this.notifySubscribers({ type: "timeline", provider: "claude", item, turnId });
+      }
+    }
     const tagged = turnId ? { ...event, turnId } : event;
     this.logger.trace(
       {
@@ -6247,6 +6500,7 @@ class ClaudeAgentSession implements AgentSession {
       case "code_execution_tool_result":
       case "bash_code_execution_tool_result":
       case "text_editor_code_execution_tool_result":
+      case "advisor_tool_result":
         await this.handleToolResult(block, context.items);
         break;
       default:
@@ -6282,13 +6536,13 @@ class ClaudeAgentSession implements AgentSession {
     }
     entry.started = true;
     this.toolUseCache.set(entry.id, entry);
+    const input = entry.input ?? this.normalizeToolInput(block.input) ?? null;
+    const approval = this.replayingHistory
+      ? this.restoreAnnotatedPlanApproval(entry.name, entry.id, input)
+      : null;
     this.pushToolCall(
-      mapClaudeRunningToolCall({
-        name: entry.name,
-        callId: entry.id,
-        input: entry.input ?? this.normalizeToolInput(block.input) ?? null,
-        output: null,
-      }),
+      approval ??
+        mapClaudeRunningToolCall({ name: entry.name, callId: entry.id, input, output: null }),
       items,
     );
   }
@@ -6306,25 +6560,19 @@ class ClaudeAgentSession implements AgentSession {
         ? block.tool_use_id
         : (entry?.id ?? null);
 
+    const normalizedBlock = normalizeClaudeAdvisorToolResultBlock(block);
+
     // Pull image blocks out of the result so base64 never reaches the tool output, and render each
     // one as an assistant_message markdown image after the tool_call (matching how Codex emits).
-    const { images, text } = splitClaudeToolResultImages(block.content);
-    const output = this.buildToolOutput(text, block, entry);
+    const { images, text } = splitClaudeToolResultImages(normalizedBlock.content);
+    const output = this.buildToolOutput(text, normalizedBlock, entry);
 
-    const settledToolCall = block.is_error
-      ? mapClaudeFailedToolCall({
-          name: toolName,
-          callId,
-          input: entry?.input ?? null,
-          output: output ?? null,
-          error: { ...block, content: text },
-        })
-      : mapClaudeCompletedToolCall({
-          name: toolName,
-          callId,
-          input: entry?.input ?? null,
-          output: output ?? null,
-        });
+    const call = { name: toolName, callId, input: entry?.input, output };
+    const settledToolCall =
+      this.restoreAnnotatedPlanApproval(call.name, call.callId, call.input) ??
+      (normalizedBlock.is_error
+        ? mapClaudeFailedToolCall({ ...call, error: { ...normalizedBlock, content: text } })
+        : mapClaudeCompletedToolCall(call));
     this.pushToolCall(settledToolCall, items);
     this.rememberSettledSubagentToolCall(settledToolCall, entry);
 

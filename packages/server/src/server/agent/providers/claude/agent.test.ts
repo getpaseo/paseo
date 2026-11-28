@@ -1605,6 +1605,137 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
+  test.each(["interrupted tool result", "missing tool result"] as const)(
+    "restores an annotated plan approval from its persisted handle with %s",
+    async (transcriptEnding) => {
+      const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-plan-replay-"));
+      const cwd = process.cwd();
+      const sessionId = "a4924618-4355-457e-b4a7-8f90927d3139";
+      const approvedCall = "toolu_approved";
+      const rejectedCall = "toolu_rejected";
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      });
+      const initial = { provider: "claude", sessionId, metadata: { cwd, modeId: "plan" } };
+      const interrupted = {
+        type: "tool_result",
+        tool_use_id: approvedCall,
+        is_error: true,
+        content: "The user approved implementation with notes in a separate turn.",
+      };
+      const declined = {
+        type: "tool_result",
+        tool_use_id: rejectedCall,
+        is_error: true,
+        content: "Permission denied.",
+      };
+      try {
+        const session = await client.resumeSession(initial);
+        let handle;
+        try {
+          await session.startTurn("Produce a plan");
+          const internal = session as unknown as {
+            handlePermissionRequest(
+              name: string,
+              input: Record<string, unknown>,
+              options: Record<string, unknown>,
+            ): Promise<PermissionResult>;
+          };
+          const decision = internal.handlePermissionRequest(
+            "ExitPlanMode",
+            { plan: "Use the approved plan" },
+            { toolUseID: approvedCall },
+          );
+          await session.respondToPermission(
+            session.getPendingPermissions()[0]!.id,
+            { behavior: "deny", interrupt: true, message: interrupted.content },
+            { planApproval: "implement_with_notes" },
+          );
+          await expect(decision).resolves.toMatchObject({ behavior: "deny", interrupt: true });
+          handle = session.describePersistence();
+          expect(handle?.metadata?.annotatedPlanApprovals).toEqual([approvedCall]);
+        } finally {
+          await session.close();
+        }
+
+        const projectDir = claudeProjectDirSync(cwd, { configDir });
+        await fs.mkdir(projectDir, { recursive: true });
+        const records = [
+          {
+            type: "assistant",
+            uuid: "assistant-plan",
+            cwd,
+            sessionId,
+            timestamp: "2026-11-29T00:00:00.000Z",
+            message: {
+              id: "message-plan",
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: approvedCall,
+                  name: "ExitPlanMode",
+                  input: { plan: "Use the approved plan" },
+                },
+                {
+                  type: "tool_use",
+                  id: rejectedCall,
+                  name: "ExitPlanMode",
+                  input: { plan: "Declined alternative" },
+                },
+              ],
+            },
+          },
+          {
+            type: "user",
+            uuid: "tool-results",
+            cwd,
+            sessionId,
+            timestamp: "2026-11-29T00:00:01.000Z",
+            message: {
+              role: "user",
+              content:
+                transcriptEnding === "interrupted tool result"
+                  ? [interrupted, declined]
+                  : [declined],
+            },
+          },
+        ];
+        await fs.writeFile(
+          path.join(projectDir, sessionId + ".jsonl"),
+          records.map((entry) => JSON.stringify(entry)).join("\n") + "\n",
+        );
+        const restored = await client.resumeSession(JSON.parse(JSON.stringify(handle)));
+        try {
+          const outcomes = new Map<string, AgentTimelineItem>();
+          for await (const event of restored.streamHistory()) {
+            if (event.type === "timeline" && event.item.type === "tool_call") {
+              outcomes.set(event.item.callId, event.item);
+            }
+          }
+          expect(outcomes.get(approvedCall)).toMatchObject({
+            status: "completed",
+            detail: { type: "plan", text: "Use the approved plan" },
+            metadata: { approved: true, actionId: "implement_with_notes" },
+          });
+          expect(outcomes.get(rejectedCall)).toMatchObject({
+            status: "completed",
+            detail: { type: "plan", text: "Declined alternative" },
+            metadata: { approved: false },
+          });
+        } finally {
+          await restored.close();
+        }
+      } finally {
+        await fs.rm(configDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("disables Claude hooks for internal agents only", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
@@ -2931,18 +3062,37 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
           await transcript.close();
         }
 
+        const childImports = `
+            import { deepStrictEqual } from "node:assert";
+            import { ClaudeAgentClient } from ${JSON.stringify(new URL("./agent.ts", import.meta.url).href)};
+            import pino from ${JSON.stringify(import.meta.resolve("pino"))};
+        `;
+        // Cap the listing at its own budget on top of what loading the modules retains. A fixed
+        // cap also counted the module graph, which grows with unrelated imports.
+        const { stdout: loadedHeap } = await promisify(execFile)(process.execPath, [
+          "--expose-gc",
+          "--import",
+          import.meta.resolve("tsx"),
+          "--input-type=module",
+          "--eval",
+          `${childImports}
+            globalThis.gc();
+            console.log(process.memoryUsage().heapUsed);
+          `,
+        ]);
+        // Well under the 128 MiB transcript, so loading a whole history still runs out of heap.
+        const listingBudgetMiB = 64;
+        const heapCapMiB = Math.ceil(Number(loadedHeap) / (1024 * 1024)) + listingBudgetMiB;
+
         const { stdout } = await promisify(execFile)(
           process.execPath,
           [
-            "--max-old-space-size=96",
+            `--max-old-space-size=${heapCapMiB}`,
             "--import",
             import.meta.resolve("tsx"),
             "--input-type=module",
             "--eval",
-            `
-            import { deepStrictEqual } from "node:assert";
-            import { ClaudeAgentClient } from ${JSON.stringify(new URL("./agent.ts", import.meta.url).href)};
-            import pino from ${JSON.stringify(import.meta.resolve("pino"))};
+            `${childImports}
             import { mkdir, symlink } from "node:fs/promises";
             import path from "node:path";
             const clients = [];

@@ -34,6 +34,8 @@ import {
 import type { Logger } from "pino";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+import type { AgentMessageDelivery } from "./agent-messages/index.js";
+import type { PromptDispatchResult } from "./agent-prompt.js";
 import type { AgentPlanReviewAction } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
@@ -91,6 +93,11 @@ import {
 import type { StoredAgentRecord, AgentStorage } from "./agent-storage.js";
 import type { AgentOwner } from "./agent-owner.js";
 import {
+  buildUnattendedHubPermissionDenyResponse,
+  isUnattendedHubExecutionAgent,
+  type UnattendedPermissionPolicyAgent,
+} from "./unattended-permission-policy.js";
+import {
   InMemoryAgentTimelineStore,
   type SeedAgentTimelineOptions,
 } from "./agent-timeline-store.js";
@@ -138,7 +145,8 @@ import { withTimeout } from "../../utils/promise-timeout.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
-const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
+const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
+const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
 const PLAN_REVIEW_SETTLE_TIMEOUT_MS = 15_000;
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
@@ -163,6 +171,17 @@ function submittedPromptText(prompt: AgentPromptInput): string {
     .flatMap((block) => (block.type === "text" && !("mimeType" in block) ? [block.text] : []))
     .join("\n")
     .trim();
+}
+
+function submittedPromptImages(
+  prompt: AgentPromptInput,
+): import("@getpaseo/protocol/agent-types").UploadedImage[] {
+  if (typeof prompt === "string") {
+    return [];
+  }
+  return prompt.flatMap((block) =>
+    block.type === "image" && block.uploadedImage ? [block.uploadedImage] : [],
+  );
 }
 
 export class AgentManagerShuttingDownError extends Error {
@@ -313,6 +332,11 @@ export type {
   AgentTimelineRow,
   AgentTimelineWindow,
 } from "./agent-timeline-store-types.js";
+
+export type UsageObservedListener = (
+  agentId: string,
+  observation: Extract<AgentStreamEvent, { type: "usage_observed" }>,
+) => void;
 
 export type AgentManagerEvent =
   | { type: "agent_state"; agent: ManagedAgent }
@@ -946,6 +970,7 @@ export class AgentManager {
   private readonly runs = new AgentRunState();
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly stopListeners = new Set<(agentId: string) => void>();
+  private readonly usageListeners = new Set<UsageObservedListener>();
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
   private readonly durableTimelineStore?: AgentTimelineStore;
@@ -1286,6 +1311,12 @@ export class AgentManager {
   onStop(listener: (agentId: string) => void): () => void {
     this.stopListeners.add(listener);
     return () => this.stopListeners.delete(listener);
+  }
+
+  /** Account usage an agent's provider observed while working (see `usage_observed`). */
+  onUsageObserved(listener: UsageObservedListener): () => void {
+    this.usageListeners.add(listener);
+    return () => this.usageListeners.delete(listener);
   }
 
   subscribe(callback: AgentSubscriber, options?: SubscribeOptions): () => void {
@@ -3299,6 +3330,26 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): Promise<AgentRunResult> {
+    try {
+      return await this.runAgentOnce(agentId, prompt, options);
+    } catch (error) {
+      if (!isStaleProviderSessionError(error)) {
+        throw error;
+      }
+      this.logger.info(
+        { agentId, err: error },
+        "Provider session went stale during runAgent; reopening from persistence",
+      );
+      await this.reloadAgentSession(agentId);
+      return await this.runAgentOnce(agentId, prompt, options);
+    }
+  }
+
+  private async runAgentOnce(
+    agentId: string,
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): Promise<AgentRunResult> {
     const events = this.streamAgent(agentId, prompt, options);
     const timeline: AgentTimelineItem[] = [];
     let finalText = "";
@@ -4080,7 +4131,10 @@ export class AgentManager {
       }
       const started = await this.waitWithTimeout({
         operation: Promise.race([admission.run.turnStartedPromise, admission.run.settledPromise]),
-        timeoutMs: this.rescueTimeouts.interruptSessionMs,
+        timeoutMs: Math.min(
+          INTERRUPT_SETTLEMENT_TIMEOUT_MS,
+          this.rescueTimeouts.interruptSessionMs,
+        ),
       });
       if (started === "timed_out") {
         stalledStart = admission.run;
@@ -4254,7 +4308,9 @@ export class AgentManager {
       } catch {
         // Ignore refresh errors - state sync after permission approval is best effort.
       }
+      agent.pendingPermissions.delete(requestId);
 
+      if (options?.planApproval) this.refreshSessionPersistence(agent);
       this.touchUpdatedAt(agent);
       await this.persistSnapshot(agent);
       this.emitState(agent);
@@ -4272,41 +4328,90 @@ export class AgentManager {
     }
   }
 
-  async reviewPlan(input: {
-    agentId: string;
-    permissionRequestId: string;
-    action: AgentPlanReviewAction;
-    text: string;
-  }): Promise<void> {
+  async reviewPlan(
+    input: {
+      agentId: string;
+      permissionRequestId: string;
+      action: AgentPlanReviewAction;
+      text: string;
+    },
+    delivery: Pick<AgentMessageDelivery, "sendDirect">,
+  ): Promise<void> {
     const { agentId, permissionRequestId, action } = input;
     const notes = input.text.trim();
     if (!notes) throw new Error("Enter feedback for this plan.");
 
     const startup = new AbortController();
     try {
-      const review = await this.runForegroundMutation(agentId, async () => {
-        const agent = this.requireSessionAgent(agentId);
-        await this.drainSessionEvents(agentId);
-        const { provider, plan } = this.readPlanReview(agent, permissionRequestId);
-        if (this.planReviewStarts.has(agentId)) {
-          throw new Error("A plan review is already being submitted.");
-        }
-        this.planReviewStarts.set(agentId, startup);
-
-        const clientMessageId = randomUUID();
-        const run = this.runs.getRun(agentId);
-        if (action === "request_changes") {
-          const prompt = [
-            "Revise the proposed plan using the feedback below. Stay in Plan mode and present the revised plan for approval before implementing.",
-            notes,
-          ].join("\n\n");
-          if (provider === "claude") {
-            await this.steerClaudePlanReview(agent, permissionRequestId, prompt, clientMessageId);
-            return null;
+      const { agent: reviewAgent, plan: planText } = await this.runForegroundMutation(
+        agentId,
+        async () => {
+          const agent = this.requireSessionAgent(agentId);
+          await this.drainSessionEvents(agentId);
+          const { plan } = this.readPlanReview(agent, permissionRequestId);
+          if (this.planReviewStarts.has(agentId)) {
+            throw new Error("A plan review is already being submitted.");
           }
-          return { agent, provider, run, prompt, clientMessageId };
-        }
+          this.planReviewStarts.set(agentId, startup);
+          return { agent, plan };
+        },
+      );
+      const mode = action === "request_changes" ? "plan" : "implement";
+      const prompt =
+        mode === "plan"
+          ? [
+              "Revise the proposed plan using the feedback below. Stay in Plan mode and present the revised plan for approval before implementing.",
+              notes,
+            ].join("\n\n")
+          : [
+              "Implement the approved plan. Follow the user's notes where they change the plan.",
+              "Approved plan:\n" + planText,
+              "User's implementation notes:\n" + notes,
+            ].join("\n\n");
+      const messageId = randomUUID();
 
+      // Enter recipient delivery without holding the foreground lane. Delivery may already
+      // be dispatching a prompt for this agent and waiting to enter that lane itself.
+      await delivery.sendDirect(
+        { recipientId: agentId, prompt, messageId, unarchive: false },
+        (joined) =>
+          this.dispatchPlanReview({
+            agent: reviewAgent,
+            mode,
+            permissionRequestId,
+            signal: startup.signal,
+            prompt: joined.prompt,
+            clientMessageId: joined.messageId,
+          }),
+      );
+    } finally {
+      if (this.planReviewStarts.get(agentId) === startup) this.planReviewStarts.delete(agentId);
+    }
+  }
+
+  private async dispatchPlanReview(input: {
+    agent: ActiveManagedAgent;
+    mode: "plan" | "implement";
+    permissionRequestId: string;
+    signal: AbortSignal;
+    prompt: AgentPromptInput;
+    clientMessageId: string | undefined;
+  }): Promise<PromptDispatchResult> {
+    const { agent, mode, permissionRequestId, signal, prompt, clientMessageId } = input;
+    const agentId = agent.id;
+    const review = await this.runForegroundMutation(agentId, async () => {
+      signal.throwIfAborted();
+      if (this.agents.get(agentId) !== agent) {
+        throw new Error("The agent changed before the plan review could start.");
+      }
+      await this.drainSessionEvents(agentId);
+      const { provider } = this.readPlanReview(agent, permissionRequestId);
+      if (mode === "plan" && provider === "claude") {
+        await this.steerClaudePlanReview(agent, permissionRequestId, prompt, clientMessageId);
+        return null;
+      }
+      const run = this.runs.getRun(agentId);
+      if (mode === "implement") {
         // Settle the parked ExitPlanMode turn before starting the annotated implementation.
         if (provider === "claude" && !run) {
           throw new Error("The planning turn is no longer active.");
@@ -4321,39 +4426,30 @@ export class AgentManager {
           },
           { planApproval: "implement_with_notes" },
         );
-        const prompt = [
-          "Implement the approved plan. Follow the user's notes where they change the plan.",
-          "Approved plan:\n" + plan,
-          "User's implementation notes:\n" + notes,
-        ].join("\n\n");
-        return { agent, provider, run, prompt, clientMessageId };
-      });
-      if (!review) return;
-
-      if (review.run) await this.waitForPlanReviewTurn(review.run.settledPromise);
-      const { agent, provider, prompt, clientMessageId } = review;
-      const mode = action === "request_changes" ? "plan" : "implement";
-      const reserve = () => {
-        startup.signal.throwIfAborted();
-        if (this.agents.get(agentId) !== agent || this.hasInFlightRun(agentId)) {
-          throw new Error("The agent changed before the plan review could start.");
-        }
-        if (mode === "plan") this.readPlanReview(agent, permissionRequestId);
-        return this.streamInteractiveAgent(agent, prompt, {
-          clientMessageId,
-          planReview: { mode, permissionRequestId, signal: startup.signal },
-        });
-      };
-
-      if (mode === "plan") {
-        const stream = await this.runForegroundMutation(agentId, async () => reserve());
-        await this.startPlanReviewTurn(agentId, stream);
-      } else {
-        await this.startPlanImplementation(agent, provider, reserve);
       }
-    } finally {
-      if (this.planReviewStarts.get(agentId) === startup) this.planReviewStarts.delete(agentId);
+      return { run, provider };
+    });
+    if (!review) return { disposition: "steered" };
+
+    if (review.run) await this.waitForPlanReviewTurn(review.run.settledPromise);
+    const reserve = () => {
+      signal.throwIfAborted();
+      if (this.agents.get(agentId) !== agent || this.hasInFlightRun(agentId)) {
+        throw new Error("The agent changed before the plan review could start.");
+      }
+      if (mode === "plan") this.readPlanReview(agent, permissionRequestId);
+      return this.streamInteractiveAgent(agent, prompt, {
+        clientMessageId,
+        planReview: { mode, permissionRequestId, signal },
+      });
+    };
+    if (mode === "plan") {
+      const stream = await this.runForegroundMutation(agentId, async () => reserve());
+      await this.startPlanReviewTurn(agentId, stream);
+    } else {
+      await this.startPlanImplementation(agent, review.provider, reserve);
     }
+    return { disposition: "turn_started", started: Promise.resolve() };
   }
 
   private readPlanReview(
@@ -4387,8 +4483,8 @@ export class AgentManager {
   private async steerClaudePlanReview(
     agent: ActiveManagedAgent,
     permissionRequestId: string,
-    prompt: string,
-    clientMessageId: string,
+    prompt: AgentPromptInput,
+    clientMessageId: string | undefined,
   ): Promise<void> {
     const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
     if (!expectedTurnId) throw new Error("The planning turn is no longer active.");
@@ -4531,9 +4627,7 @@ export class AgentManager {
     const interruptAcknowledged = await this.interruptSession(agent.session, agentId);
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
-      timeoutMs: interruptAcknowledged
-        ? INTERRUPT_SESSION_TIMEOUT_MS
-        : this.rescueTimeouts.interruptSessionMs,
+      timeoutMs: Math.min(INTERRUPT_SETTLEMENT_TIMEOUT_MS, this.rescueTimeouts.interruptSessionMs),
     });
 
     if (!interruptAcknowledged) {
@@ -5416,6 +5510,10 @@ export class AgentManager {
       this.dispatch({ type: "provider_subagent", event: update });
       return;
     }
+    if (event.type === "usage_observed") {
+      for (const listener of this.usageListeners) listener(agent.id, event);
+      return;
+    }
     if (event.type === "background_work") {
       const items =
         event.items === null
@@ -6017,8 +6115,7 @@ export class AgentManager {
         this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
         return undefined;
       case "permission_requested":
-        this.onStreamPermissionRequested(agent, event);
-        return undefined;
+        return this.onStreamPermissionRequested({ agent, event, options, flags });
       case "permission_resolved":
         this.onStreamPermissionResolved({ agent, event, options, flags });
         return undefined;
@@ -6260,10 +6357,65 @@ export class AgentManager {
     this.emitState(agent);
   }
 
-  private onStreamPermissionRequested(
-    agent: ActiveManagedAgent,
-    event: Extract<AgentStreamEvent, { type: "permission_requested" }>,
-  ): void {
+  private lookupAgentForPermissionPolicy(
+    agentId: string,
+  ): UnattendedPermissionPolicyAgent | null | Promise<UnattendedPermissionPolicyAgent | null> {
+    const live = this.agents.get(agentId);
+    if (live) {
+      return live;
+    }
+    return this.registry?.get(agentId) ?? null;
+  }
+
+  private async onStreamPermissionRequested(params: {
+    agent: ActiveManagedAgent;
+    event: Extract<AgentStreamEvent, { type: "permission_requested" }>;
+    options: HandleStreamEventOptions | undefined;
+    flags: StreamEventFlags;
+  }): Promise<void> {
+    const { agent, event, options, flags } = params;
+    if (
+      !options?.fromHistory &&
+      (await isUnattendedHubExecutionAgent(agent, (agentId) =>
+        this.lookupAgentForPermissionPolicy(agentId),
+      ))
+    ) {
+      const denyResponse = buildUnattendedHubPermissionDenyResponse();
+      try {
+        await this.respondToPermission(agent.id, event.request.id, denyResponse);
+        flags.shouldDispatchEvent = false;
+        flags.shouldNotifyWaiters = false;
+        this.logger.info(
+          {
+            agentId: agent.id,
+            provider: agent.provider,
+            requestId: event.request.id,
+            kind: event.request.kind,
+            name: event.request.name,
+          },
+          "Auto-denied unexpected permission request for unattended Hub execution",
+        );
+        return;
+      } catch (error) {
+        this.logger.warn(
+          {
+            err: error,
+            agentId: agent.id,
+            provider: agent.provider,
+            requestId: event.request.id,
+            kind: event.request.kind,
+            name: event.request.name,
+          },
+          "Failed to auto-deny unexpected permission request for unattended Hub execution",
+        );
+        if (this.agents.get(agent.id) !== agent) {
+          flags.shouldDispatchEvent = false;
+          flags.shouldNotifyWaiters = false;
+          return;
+        }
+      }
+    }
+
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
     agent.pendingPermissions.set(event.request.id, event.request);
     this.refreshSessionPersistence(agent);
@@ -6351,10 +6503,12 @@ export class AgentManager {
     outcome: "accepted" | "rejected",
     options?: { messageId?: string; providerMessageId?: string; turnId?: string },
   ): void {
+    const images = submittedPromptImages(prompt);
     const items = projectAgentMessages({
       type: "user_message",
       text: submittedPromptText(prompt),
       clientMessageId,
+      ...(images.length > 0 ? { images } : {}),
       ...(options?.messageId ? { messageId: options.messageId } : {}),
     });
     for (const item of items) {
