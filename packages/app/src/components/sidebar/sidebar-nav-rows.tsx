@@ -18,6 +18,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { WINDOW_CONTENT_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { SidebarNavResizeHandle } from "@/components/sidebar/sidebar-nav-resize-handle";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
@@ -59,6 +60,14 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
   footerHeight: number | null;
   /** Sits at the trailing edge of the group's header, which stays visible when the rows fold or scroll. */
   headerTrailing?: ReactNode;
+  /** Web only: the rows' scroll viewport emits no window regions (see WINDOW_CONTENT_DATASET). */
+  windowContent?: boolean;
+}
+
+/** The top-level items the user keeps visible, in display order. */
+export function useVisibleSidebarNavItems() {
+  const { items } = useSidebarNavItems("header");
+  return useMemo(() => items.filter((item) => item.visible), [items]);
 }
 
 /**
@@ -74,13 +83,13 @@ export function SidebarNavRows({
   onBeforeNavigate,
   footerHeight,
   headerTrailing,
+  windowContent,
 }: SidebarNavRowsProps) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const rowHeight = isCompact ? density.rowHeight.xs : density.rowHeight.md;
   const navigationRowHeight = isCompact ? density.tightRowHeight.xs : density.tightRowHeight.md;
-  const { items } = useSidebarNavItems("header");
-  const visibleItems = useMemo(() => items.filter((item) => item.visible), [items]);
+  const visibleItems = useVisibleSidebarNavItems();
   const collapsed = useSidebarViewStore((state) => state.navCollapsed);
   const toggleCollapsed = useSidebarViewStore((state) => state.toggleNavCollapsed);
   const storedHeight = usePanelStore((state) => state.sidebarNavHeight);
@@ -148,6 +157,7 @@ export function SidebarNavRows({
       ) : null}
       {showRows ? (
         <ScrollView
+          dataSet={windowContent ? WINDOW_CONTENT_DATASET : undefined}
           style={rowsStyle}
           onLayout={handleRowsLayout}
           contentContainerStyle={styles.rowsContent}

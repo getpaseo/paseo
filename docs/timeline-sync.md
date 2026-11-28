@@ -49,9 +49,22 @@ Large unbounded timeline responses can exceed relay frame limits, so catch-up us
 
 Page limits are projected-item targets. A tool call lifecycle is one projected item even if it spans many source sequence numbers, and assistant/reasoning chunks are merged before counting. The response carries `seqStart`, `seqEnd`, `sourceSeqRanges`, and `collapsed` so clients can advance sequence cursors without rendering delta rows.
 
-When live delivery detects a sequence gap, the app fetches `direction: "after"`. If the daemon
-responds with `hasNewer: true`, the app immediately fetches the next page from `endCursor`. Gap
-recovery is complete only when `hasNewer: false`.
+When live delivery detects a sequence gap, the app fetches `direction: "after"` its end cursor. If
+the daemon responds with `hasNewer: true`, the app immediately fetches the next page from
+`endCursor`. Gap recovery is complete only when `hasNewer: false`.
+
+A chat that was empty when it last caught up has no end cursor to compare a live row against. Such a
+row starts coverage only if it is the epoch's first row, seq 1. A later row means the chat missed the
+rows before it, such as a prompt sent while the app was offline, so the app drops it and recovers
+after seq 0. Coverage started at that later row would make the resume page look already applied, and
+the chat and its replica cache would keep only the end of the reply. A recovery that waits behind a
+running catch-up starts after whatever that catch-up applied, because the app applies a forward page
+row by row and an older cursor repeats rows.
+
+A live row whose epoch differs from the local cursor is a rewind or replacement this client never
+saw as an invalidation, not a stale row. The app recovers like a gap: it asks `after` its own
+cursor, and the daemon answers that stale epoch with a reset tail. Dropping the rows instead would
+leave the chat on pre-rewind history while the new epoch streams.
 
 Initialization timeouts guard lack of catch-up progress, not the full multi-page sync. A successful page that queues the next `after` page refreshes the watchdog.
 
@@ -95,10 +108,11 @@ Provider message IDs are not guaranteed for every displayed item. Paseo-generate
 Actions that address a point in chat history, such as Fork, use the daemon timeline `epoch` plus the projected item's `seqEnd`. The app carries that position on the rendered assistant item for both live and fetched history. When adjacent projected chunks merge, the merged item retains the newer chunk's position.
 
 The daemon validates the epoch and locates the projected item at the selected position. A fork
-includes projected items through that checkpoint. If an item the fork copies spans the checkpoint
-and changed afterward, the daemon refuses that fork with an actionable error: discarded historical
-payloads cannot be reconstructed from sequence metadata. Plugin cards are not copied, so a card
-updated after the checkpoint does not block it. Forking the current context remains available.
+includes projected items through that checkpoint. A tool call that started before the checkpoint
+and changed after it, such as background work that outlives a reply, is copied as still running:
+the projection keeps only its latest payload, so its state at the checkpoint can't be read back.
+Plugin cards are not copied. A position from another epoch, or one that is gone, is refused;
+forking the current context remains available.
 
 ## Resume behavior
 
@@ -117,11 +131,13 @@ agent, so an agent the daemon has not loaded answers `behind` and resumes in tha
 
 Cached history remains readable during recovery. The chat shows Reconnecting to host while the host
 is offline and until a reconnected chat's check answers, so an unchanged chat never shows a second
-toast. A check on cached content shows nothing. Updating messages appears for a chat that is behind,
-until the fetch completes, and for a check still unanswered `FRESHNESS_CHECK_QUIET_MS` after it was
-sent. That delay measures the daemon, so it starts at the request: on a cold start the cache read
-alone can take longer. Socket connectivity alone cannot certify that the displayed conversation is
-current. The timeline owner publishes freshness; the view renders it without a toast timer or a
+toast. Returning from background on a socket that stayed connected shows nothing until the check
+answers: the chat stayed subscribed, so a slow answer is no reason to doubt it, and a socket that
+died without closing fails the foreground liveness probe and becomes a reconnect. Updating messages
+appears for a chat that is behind, until the fetch completes, and for an opened chat whose check is
+still unanswered `FRESHNESS_CHECK_QUIET_MS` after it was sent. That delay measures the daemon, so it
+starts at the request: on a cold start the cache read alone can take longer. Socket connectivity
+alone cannot certify that the displayed conversation is current. The timeline owner publishes freshness; the view renders it without a toast timer or a
 separate resume workflow.
 
 The turn footer in a chat follows its messages, not the agent status. Turn activity comes from the
@@ -191,10 +207,23 @@ owner wraps cached preparation, network catch-up, accepted timeline application,
 behind one interface. React supplies transport and projection operations without selecting a cache
 path or issuing a separate persistence notification.
 
-Active-agent list reconciliation does not own transcript lifetime. An archived agent's fresh
-history response can arrive before the active-list response that omits it. Clearing history there
-would discard accepted rows while the viewed owner still considers them synchronized. Entity
-deletion clears the transcript; list membership changes do not.
+The viewed-timeline owner also owns how long a transcript stays in memory. An active agent's
+transcript stays resident while its chat is hidden, so switching back to it needs no fetch. An
+archived agent's transcript stays resident only while its chat is shown, for example when it is
+opened from History. When an agent is archived, or the active list drops it because its workspace
+was archived, the owner releases the transcript unless the chat is shown. It also releases the
+transcript when the chat stops being shown. A released chat leaves the opened chats. When it is
+shown again, it reads the replica cache and catches up again. A history page, live event, or cache
+read that arrives after the release is dropped.
+
+The active-list reconciliation does not release transcripts itself. An archived agent's fresh
+history response can arrive before the active-list response that omits it, while the chat is
+open in History. Clearing history there would discard rows the user is reading.
+
+An agent counts as archived when the active list omits it, when its row has an archive timestamp,
+or when the workspace list omits its workspace. The workspace check matters because a workspace
+archive can complete while one of its agents keeps a row with no archive timestamp. Until a list
+first hydrates, it marks no agent as archived. Deleting the agent clears the transcript.
 
 Removing the host from the registry is the destructive boundary: it stops the runtime and clears the
 session and host-scoped setup state together.
@@ -301,19 +330,35 @@ that starts or accepts them. Received messages retain sender attribution, while 
 notifications remain visible events. Collapse, timing and locally mounted history share
 these boundaries.
 
-Agent-message XML belongs to the daemon's `agent/agent-messages` boundary. Prompt delivery encodes
+Agent-message markup belongs to the daemon's `agent/agent-messages` boundary. Prompt delivery encodes
 provenance; acceptance, provider echoes, import, and replay share its projection. The delivery ID is
 also the projected call ID, so a provider echo cannot create a second row. Sender IDs are opaque and
 do not imply local ownership or authorization. Capture the sender title at delivery: archived or
 removed senders must remain understandable without a live directory lookup.
 
-The optional `agentMessage` payload carries event, sender, and delivered text. Shared client
-presentation (`protocol/paseo-tool-presentation`) owns its heading and expanded details, next to the
-labels for every Paseo MCP tool. The daemon
-must not construct UI labels or prepend sender labels to the semantic message body. The existing
-`tool_call` / `plain_text` envelope is a compatibility adapter: older clients still parse the row and
-expand its body. New clients use the typed payload, never infer the event from a tool name or parse
-XML. Stream reduction and disk-cache serialization preserve the payload without rendering it.
+Each delivered message keeps its text first and ends with a `<paseo-message … length="N"/>` marker.
+Text at character 0 stays the sender's, so a provider still reads a slash command there, and bodies
+are never escaped. `length` bounds the text before the marker, so marker syntax inside a body cannot
+split it, and a batch splits back into rows by reading markers from the end. A person's prompt gets a
+marker only when it shares a provider turn with other deliveries or contains `<paseo-message` or
+`<paseo-system`. Transcripts written before markers open with a `<paseo-system>` envelope; the
+projection still reads those (`COMPAT(leadingPaseoSystemEnvelope)`).
+
+The daemon decides whether a delivery is a message or a tool call, and clients render what it sends:
+
+- A person's text is a `user_message`.
+- A peer message is an `agent_message` tool call whose `agentMessage` carries sender and text. The
+  wire has no sender on `user_message`, so clients present it as a "Sent by" bubble.
+- Lifecycle notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`,
+  `agent_closed`), schedule fires (`heartbeat`), and change-request updates
+  are plain tool calls. `plain_text` detail carries the sender in `label`, the body in `text`, and
+  the icon. Clients render the heading from the tool name, so no notification event reaches them.
+
+`isTimelineTurnTrigger` (`packages/protocol/src/timeline-turn.ts`) lists the delivered tool names that
+start a turn. Add a name there when the daemon projects a new delivery. Rows that older daemons stored
+with notification `agentMessage` metadata are rewritten to the plain call at presentation
+(`COMPAT(agentNotificationMetadata)`). Stream reduction and disk-cache serialization preserve the
+payload without rendering it.
 
 The compatibility boundary for older daemons is snapshot normalization: running/idle status becomes an
 anonymous active turn or idle state once, and downstream code consumes the same activity shape. The app

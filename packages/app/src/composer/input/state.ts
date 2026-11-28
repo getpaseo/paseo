@@ -3,6 +3,10 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
+import {
+  getControlInteractionPhase,
+  type ControlInteractionPhase,
+} from "@/components/ui/control-geometry";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
 
@@ -234,21 +238,33 @@ export async function stopRealtimeVoice(ctx: StopRealtimeVoiceContext): Promise<
 }
 
 /**
- * Offset that aligns a glyph's visible ink with the Send arrow's ink when both sit in
- * equal controls on the same right rail. In Lucide's 24px viewBox ArrowUp ends at
- * x19 while Maximize2/Minimize2 end at x21, so equal boxes leave the fullscreen
- * glyphs visibly past the arrow.
+ * Put the fullscreen glyph's visible right edge on the text rail, letting its
+ * hit area extend into the padding. Both Lucide glyphs reach x21 of 24 and use
+ * the default 2-unit stroke (one viewBox unit beyond the path).
  */
 export function resolveGlyphRailOffset(input: {
   controlSize: number;
-  sendIconSize: number;
   glyphIconSize: number;
 }): number {
-  const arrowInkInset =
-    (input.controlSize - input.sendIconSize) / 2 + (5 * input.sendIconSize) / 24;
-  const glyphInkInset =
-    (input.controlSize - input.glyphIconSize) / 2 + (3 * input.glyphIconSize) / 24;
-  return arrowInkInset - glyphInkInset;
+  const inkInset = (input.controlSize - input.glyphIconSize) / 2 + (2 * input.glyphIconSize) / 24;
+  return -inkInset;
+}
+
+/**
+ * The composer frame follows the phases of the app's other inputs: focus wins over hover, and
+ * a frame you can't type into (read-only, disabled) stays at rest.
+ */
+export function resolveComposerFramePhase(input: {
+  hovered: boolean;
+  focused: boolean;
+  readOnly: boolean;
+  disabled: boolean;
+}): ControlInteractionPhase {
+  return getControlInteractionPhase({
+    hovered: input.hovered,
+    focused: input.focused,
+    disabled: input.readOnly || input.disabled,
+  });
 }
 
 export function resolveComposerSurfaceText(

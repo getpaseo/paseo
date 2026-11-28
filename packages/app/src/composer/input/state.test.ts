@@ -4,6 +4,7 @@ import {
   computeCanStartDictation,
   type MessageInputEnterContext,
   resolveActiveSendBehavior,
+  resolveComposerFramePhase,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
@@ -603,12 +604,34 @@ describe("retained selection", () => {
 });
 
 describe("fullscreen glyph rail", () => {
-  it("nudges 16px fullscreen glyphs onto the Send arrow's ink edge", () => {
-    expect(
-      resolveGlyphRailOffset({ controlSize: 28, sendIconSize: 16, glyphIconSize: 16 }),
-    ).toBeCloseTo(4 / 3);
-    expect(
-      resolveGlyphRailOffset({ controlSize: 28, sendIconSize: 20, glyphIconSize: 16 }),
-    ).toBeCloseTo(1 / 6);
+  it.each([
+    { controlSize: 28, glyphIconSize: 16 },
+    { controlSize: 44, glyphIconSize: 20 },
+  ])("puts the visible fullscreen edge on the text rail ($controlSize)", (geometry) => {
+    const offset = resolveGlyphRailOffset(geometry);
+    // Maximize2 and Minimize2 reach x21 in a 24-unit viewBox, with a 2-unit stroke.
+    const inkInset =
+      (geometry.controlSize - geometry.glyphIconSize) / 2 + (geometry.glyphIconSize * 2) / 24;
+    expect(offset + inkInset).toBeCloseTo(0);
+  });
+});
+
+describe("composer frame phase", () => {
+  const rest = { hovered: false, focused: false, readOnly: false, disabled: false };
+
+  it("shows the focus border while the editor has focus, hovered or not", () => {
+    expect(resolveComposerFramePhase({ ...rest, focused: true })).toBe("active");
+    expect(resolveComposerFramePhase({ ...rest, focused: true, hovered: true })).toBe("active");
+  });
+
+  it("shows the hover border only while the pointer is over an unfocused frame", () => {
+    expect(resolveComposerFramePhase({ ...rest, hovered: true })).toBe("hover");
+    expect(resolveComposerFramePhase(rest)).toBe("rest");
+  });
+
+  it("keeps a read-only or disabled frame at rest", () => {
+    const engaged = { ...rest, hovered: true, focused: true };
+    expect(resolveComposerFramePhase({ ...engaged, readOnly: true })).toBe("rest");
+    expect(resolveComposerFramePhase({ ...engaged, disabled: true })).toBe("rest");
   });
 });
