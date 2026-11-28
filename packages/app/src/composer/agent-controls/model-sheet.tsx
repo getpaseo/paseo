@@ -498,6 +498,7 @@ function ModelSheetTrigger({
         collapsable={false}
         disabled={disabled}
         onPress={onPress}
+        nativeTap={MODEL_PICKER_SHEET_ON_WIDE}
         style={triggerStyle}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}

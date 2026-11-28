@@ -16,6 +16,7 @@ import {
   type ViewStyle,
   type StyleProp,
 } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronDown } from "lucide-react-native";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -35,11 +36,14 @@ interface TriggerState {
 
 type TriggerStyleProp = StyleProp<ViewStyle> | ((state: TriggerState) => StyleProp<ViewStyle>);
 
-interface ComboboxTriggerProps extends Omit<PressableProps, "style" | "children"> {
+interface ComboboxTriggerProps extends Omit<PressableProps, "style" | "children" | "onPress"> {
   style?: TriggerStyleProp;
   children?: ReactNode;
   chevron?: ReactNode | null;
   tooltip?: ReactNode;
+  onPress?: () => void;
+  /** Track taps in the view's current bounds when the iOS keyboard translates its container. */
+  nativeTap?: boolean;
   // Fill the Pressable's width and use the standard sidebar-row gap, so the
   // trigger reads as a full-width row: the label expands and the chevron pins to
   // the trailing edge. Default (false) keeps the content-width pill used by the
@@ -48,7 +52,18 @@ interface ComboboxTriggerProps extends Omit<PressableProps, "style" | "children"
 }
 
 export const ComboboxTrigger = forwardRef<View, ComboboxTriggerProps>(function ComboboxTrigger(
-  { children, chevron, tooltip, style, block = false, onFocus, onBlur, ...props },
+  {
+    children,
+    chevron,
+    tooltip,
+    style,
+    block = false,
+    nativeTap,
+    onPress,
+    onFocus,
+    onBlur,
+    ...props
+  },
   ref,
 ): ReactElement {
   const [focused, setFocused] = useState(false);
@@ -77,6 +92,17 @@ export const ComboboxTrigger = forwardRef<View, ComboboxTriggerProps>(function C
   );
 
   const rowStyle = useMemo(() => [styles.row, block && styles.rowBlock], [block]);
+  const tapGesture = useMemo(
+    () =>
+      Gesture.Tap()
+        .enabled(Boolean(nativeTap) && !props.disabled)
+        .maxDistance(8)
+        .runOnJS(true)
+        .onEnd((_event, success) => {
+          if (success) onPress?.();
+        }),
+    [nativeTap, onPress, props.disabled],
+  );
 
   const button = (
     <Pressable
@@ -86,6 +112,8 @@ export const ComboboxTrigger = forwardRef<View, ComboboxTriggerProps>(function C
       onFocus={handleFocus}
       onBlur={handleBlur}
       {...props}
+      onPress={nativeTap ? undefined : onPress}
+      onAccessibilityTap={nativeTap && !props.disabled ? onPress : props.onAccessibilityTap}
     >
       <View style={rowStyle}>
         {children}
@@ -99,6 +127,7 @@ export const ComboboxTrigger = forwardRef<View, ComboboxTriggerProps>(function C
     </Pressable>
   );
 
+  if (nativeTap) return <GestureDetector gesture={tapGesture}>{button}</GestureDetector>;
   if (!tooltip) return button;
   return (
     <Tooltip>

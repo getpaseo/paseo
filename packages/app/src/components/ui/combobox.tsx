@@ -1096,6 +1096,7 @@ function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
       handleIndicatorStyle={props.handleIndicatorStyle}
       keyboardBehavior="extend"
       keyboardBlurBehavior="none"
+      accessible={false}
       presentation={props.presentation}
     >
       <OverlayLayerProvider layer={props.overlayLayer}>

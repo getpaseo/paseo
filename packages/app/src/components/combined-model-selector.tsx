@@ -274,6 +274,7 @@ export function CombinedModelSelector({
           collapsable={false}
           disabled={disabled}
           onPress={handleTriggerPress}
+          nativeTap={MODEL_PICKER_SHEET_ON_WIDE}
           style={triggerStyle}
           accessibilityRole="button"
           accessibilityLabel={t("modelSelector.selectedModel", {
