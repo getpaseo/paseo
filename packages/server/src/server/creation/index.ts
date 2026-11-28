@@ -14,6 +14,10 @@ import { generateWorkspaceId } from "../workspace-registry-model.js";
 import { WorkspaceProvisioningError } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { WorktreeRequestError, toWorktreeWireError } from "../worktree-errors.js";
 
+export class CreationPermissionError extends Error {
+  readonly code = "permission_denied";
+}
+
 type Observer = (snapshot: CreationSnapshot) => void;
 export interface CreatedAgent {
   agent: AgentSnapshotPayload;
@@ -378,6 +382,7 @@ function classifyCreationFailure(error: unknown): {
     code === "directory_not_found" ||
     code === "source_required" ||
     error instanceof WorkspaceProvisioningError ||
+    error instanceof CreationPermissionError ||
     worktreeError.code !== "unknown";
   return { code, rejectedBeforeProvision };
 }

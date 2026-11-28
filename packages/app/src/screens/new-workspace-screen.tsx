@@ -303,13 +303,12 @@ function normalizeBranchDetails(
 type SubmitOutcome = "navigated" | "background";
 
 interface SubmitDraftInput {
-  clearConsumedDraft: () => void;
+  clearConsumedDraft: (mode?: "handoff") => void;
   agentCreation?: {
     result: Promise<AgentSnapshotPayload>;
   };
   serverId: string;
   draftKey: string;
-  clearDraft: (lifecycle: "sent" | "abandoned") => void;
   draftId?: string;
   draftContextScopeKey: string | null;
   initialSetup?: WorkspaceDraftTabSetup;
@@ -481,9 +480,8 @@ interface CreateChatAgentInput {
   }) => Promise<WorkspaceCreationResult>;
   serverId: string;
   draftKey: string;
-  clearDraft: (lifecycle: "sent" | "abandoned") => void;
   draftId: string;
-  clearConsumedDraft: () => void;
+  clearConsumedDraft: (mode?: "handoff") => void;
   sourceDraftId?: string;
   draftContextScopeKey: string | null;
   supportsForgeSearch: boolean;
@@ -559,7 +557,7 @@ function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome>
 }
 
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
-  const { payload, composerState, ensureWorkspace, serverId, clearDraft } = input;
+  const { payload, composerState, ensureWorkspace, serverId } = input;
   const clearConsumedDraft = input.clearConsumedDraft;
   const { text, attachments, cwd } = payload;
   if (!composerState) {
@@ -634,7 +632,6 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       resolveClient: input.resolveClient,
       isStillOnCreateScreen: input.isStillOnCreateScreen,
       serverId,
-      clearDraft,
       draftId: input.draftId,
       initialSetup,
       workspaceId: workspace.id,
@@ -744,7 +741,6 @@ function resolveWorkspaceDraftSubmissionConfig(input: {
 function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
   const {
     serverId,
-    clearDraft,
     draftId: draftIdInput,
     workspaceId,
     workspaceDirectory,
@@ -801,7 +797,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
   });
   handOffDraftMetadata({ serverId, draftId, metadata: composerState.metadata });
   handOffDraftContext({ draftId, sourceScopeKey: input.draftContextScopeKey, attachments });
-  clearDraft("sent");
+  input.clearConsumedDraft("handoff");
   navigateToWorkspace({
     serverId,
     workspaceId,
@@ -1539,7 +1535,7 @@ export function NewWorkspaceScreen({
         }
 
         const outcome = await runCreateChatAgent({
-          clearConsumedDraft: () => consumeCapturedDraft(creationDraftId),
+          clearConsumedDraft: (mode) => consumeCapturedDraft(creationDraftId, mode),
           payload,
           composerState: composerState
             ? {
@@ -1550,7 +1546,6 @@ export function NewWorkspaceScreen({
           forkDraftSetup,
           ensureWorkspace: (request) => ensureWorkspace(request, creationDraftId),
           serverId: selectedServerId,
-          clearDraft: chatDraft.clear,
           draftKey,
           draftId: creationDraftId,
           sourceDraftId: draftId,

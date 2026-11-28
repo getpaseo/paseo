@@ -21,7 +21,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { relative } from "node:path";
 import { isAbsolute } from "node:path";
-import { CreationService, type CreatedAgent } from "./creation/index.js";
+import { CreationService, CreationPermissionError, type CreatedAgent } from "./creation/index.js";
 import type {
   AgentActiveTurnBehavior,
   CreationSnapshot,
@@ -4904,14 +4904,16 @@ export class Session {
           () => {},
         )
       : undefined;
-    try {
+    const requireAgentAuthorization = () => {
       if (
         request.agent &&
         !this.authorization.allowsPermission("workspace.write") &&
         !this.authorization.allowsPermission("hub.execute")
       ) {
-        throw new Error("Session is not authorized to create an agent");
+        throw new CreationPermissionError("Session is not authorized to create an agent");
       }
+    };
+    try {
       const agentInput = request.agent;
       const creation = await this.creationService.create(
         {
@@ -4924,6 +4926,7 @@ export class Session {
           hasPrompt: hasInitialCreationPrompt(agentInput),
           exists: this.creationResourceExists,
           provision: async (id) => {
+            requireAgentAuthorization();
             const descriptor = await this.createRequestedWorkspace(
               {
                 ...request,
@@ -4943,6 +4946,7 @@ export class Session {
           },
           createAgent: agentInput
             ? async (id, workspace, onReady) => {
+                requireAgentAuthorization();
                 if (!workspace?.workspaceDirectory)
                   throw new Error("Created workspace has no directory");
                 const sourceCwd =

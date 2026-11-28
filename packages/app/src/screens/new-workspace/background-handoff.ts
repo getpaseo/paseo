@@ -55,20 +55,20 @@ interface WorkspaceDraftCleanupInput {
 /** Capture content before async preparation; bind the creation ID when preparation finishes. */
 export function captureWorkspaceDraftCleanup(
   input: WorkspaceDraftCleanupInput,
-): (preparedDraftId?: string) => void {
+): (preparedDraftId?: string, mode?: "handoff") => void {
   const capturedSourceDraftId = input.sourceDraftId?.trim() || input.draftId?.trim() || "";
   const scopeKey = input.draftContextScopeKey ?? "";
   const draftVersion = useDraftStore.getState().drafts[input.draftKey]?.version;
   const setup = useWorkspaceDraftSubmissionStore.getState().setupByDraftId[capturedSourceDraftId];
   const attachments = useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey];
 
-  return (preparedDraftId = input.draftId) => {
+  return (preparedDraftId = input.draftId, mode) => {
     const draftId = preparedDraftId?.trim() ?? "";
     const sourceDraftId = capturedSourceDraftId || draftId;
     const store = useDraftStore.getState();
     if (store.getDraftCreationId(input) !== draftId) return;
     // Completion releases admission even when newer input must remain for the next creation.
-    store.clearDraftCreationId(input);
+    if (mode !== "handoff") store.clearDraftCreationId(input);
     // These stores update independently. A context-only edit does not bump the text version.
     // Any newer draft state owns the whole draft, including its unchanged context.
     if (
@@ -78,9 +78,12 @@ export function captureWorkspaceDraftCleanup(
     ) {
       return;
     }
-    useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId: sourceDraftId });
-    if (scopeKey) {
-      useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({ scopeKey });
+    // A same-identity handoff still reads this context in the destination draft.
+    if (mode !== "handoff" || sourceDraftId !== draftId) {
+      useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId: sourceDraftId });
+      if (scopeKey) {
+        useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({ scopeKey });
+      }
     }
     input.clearDraft("sent");
   };

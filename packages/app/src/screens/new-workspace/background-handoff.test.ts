@@ -333,3 +333,93 @@ it("hands submitted fork context to a replacement identity while preserving newe
     newer,
   ]);
 });
+
+it.each(["unchanged", "text", "context", "setup", "same identity"] as const)(
+  "cleans only consumed replacement handoff context when source is %s",
+  (edit) => {
+    const sourceScopeKey = buildDraftWorkspaceAttachmentScopeKey(DRAFT_ID);
+    const destinationId = edit === "same identity" ? DRAFT_ID : "replacement";
+    const context = {
+      kind: "chat_history" as const,
+      id: "fork-history",
+      source: { serverId: SERVER_ID, agentId: "source-agent" },
+      attachment: {
+        type: "text" as const,
+        mimeType: "text/plain" as const,
+        contextKind: "chat_history" as const,
+        title: "History",
+        text: "Submitted history",
+      },
+    };
+    const originalSetup = {
+      cwd: "/repo",
+      provider: "codex" as const,
+      modeId: null,
+      model: null,
+      thinkingOptionId: null,
+      providerOptions: {},
+    };
+    useWorkspaceAttachmentsStore
+      .getState()
+      .setWorkspaceAttachments({ scopeKey: sourceScopeKey, attachments: [context] });
+    useWorkspaceDraftSubmissionStore
+      .getState()
+      .setDraftSetup({ draftId: DRAFT_ID, setup: originalSetup });
+    useDraftStore.getState().clearDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY });
+    useDraftStore.getState().ensureDraftCreationId({
+      serverId: SERVER_ID,
+      draftKey: DRAFT_KEY,
+      proposedId: destinationId,
+    });
+    let clears = 0;
+    const cleanup = captureWorkspaceDraftCleanup({
+      serverId: SERVER_ID,
+      draftId: destinationId,
+      sourceDraftId: DRAFT_ID,
+      draftKey: DRAFT_KEY,
+      draftContextScopeKey: sourceScopeKey,
+      clearDraft: () => {
+        clears++;
+      },
+    });
+    if (edit === "text") saveDraft("A newer idea");
+    if (edit === "context")
+      useWorkspaceAttachmentsStore.getState().setWorkspaceAttachments({
+        scopeKey: sourceScopeKey,
+        attachments: [{ ...context, id: "newer-context" }],
+      });
+    if (edit === "setup")
+      useWorkspaceDraftSubmissionStore.getState().setDraftSetup({
+        draftId: DRAFT_ID,
+        setup: { ...originalSetup, cwd: "/newer-repo" },
+      });
+    const sourceContext =
+      useWorkspaceAttachmentsStore.getState().attachmentsByScope[sourceScopeKey];
+    const sourceSetup = useWorkspaceDraftSubmissionStore.getState().setupByDraftId[DRAFT_ID];
+    handOffDraftContext({ draftId: destinationId, sourceScopeKey, attachments: [context] });
+    cleanup(destinationId, "handoff");
+    expect(
+      useWorkspaceAttachmentsStore.getState().attachmentsByScope[
+        buildDraftWorkspaceAttachmentScopeKey(destinationId)
+      ],
+    ).toEqual([context]);
+    if (edit === "unchanged") {
+      expect(
+        useWorkspaceAttachmentsStore.getState().attachmentsByScope[sourceScopeKey],
+      ).toBeUndefined();
+      expect(useWorkspaceDraftSubmissionStore.getState().setupByDraftId[DRAFT_ID]).toBeUndefined();
+      expect(clears).toBe(1);
+    } else {
+      expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[sourceScopeKey]).toBe(
+        sourceContext,
+      );
+      expect(useWorkspaceDraftSubmissionStore.getState().setupByDraftId[DRAFT_ID]).toBe(
+        sourceSetup,
+      );
+      expect(clears).toBe(edit === "same identity" ? 1 : 0);
+    }
+    expect(
+      useDraftStore.getState().getDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY }),
+    ).toBe(destinationId);
+  },
+);

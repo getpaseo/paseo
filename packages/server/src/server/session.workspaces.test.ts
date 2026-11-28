@@ -11066,3 +11066,37 @@ test("newer workspace update supersedes an older pending update during multi-wor
     await session.cleanup();
   }
 });
+
+test("journals a denied Chat start before allowing an authorized empty workspace", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
+  session.setPermissions(["workspace.manage"]);
+  await session.handleMessage({
+    type: "workspace.create.request",
+    requestId: "denied-chat",
+    idempotencyKey: "denied-chat",
+    source: { kind: "directory", path: REPO_CWD },
+    agent: { config: { provider: "codex", cwd: REPO_CWD }, initialPrompt: "Start Chat" },
+  });
+  const denied = findByType(emitted, "workspace.create.response");
+  expect(denied?.payload).toMatchObject({
+    workspace: null,
+    errorCode: "permission_denied",
+    creation: {
+      kind: "workspace",
+      phase: "failed",
+      failedStage: "workspace",
+      outcomeUnknown: false,
+    },
+  });
+  emitted.length = 0;
+  await session.handleMessage({
+    type: "workspace.create.request",
+    requestId: "allowed-empty",
+    idempotencyKey: "allowed-empty",
+    source: { kind: "directory", path: REPO_CWD },
+  });
+  const allowed = findByType(emitted, "workspace.create.response");
+  expect(allowed?.payload.error).toBeNull();
+  expect(allowed?.payload.workspace?.workspaceDirectory).toBe(REPO_CWD);
+});

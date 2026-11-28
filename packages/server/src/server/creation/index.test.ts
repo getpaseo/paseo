@@ -9,7 +9,7 @@ import type {
   CreationSnapshot,
   WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
-import { CreationService, type CreationInput } from "./index.js";
+import { CreationService, CreationPermissionError, type CreationInput } from "./index.js";
 
 import { UnknownBranchError, BranchAlreadyCheckedOutError } from "../../utils/worktree.js";
 import { MissingCheckoutTargetError } from "../resolve-worktree-creation-intent.js";
@@ -495,6 +495,10 @@ test("validates committed resources before publishing an orphan as completed", a
 });
 
 test.each([
+  {
+    code: "permission_denied",
+    error: new CreationPermissionError("Session is not authorized to create an agent"),
+  },
   { code: "unknown_project", error: new WorkspaceProvisioningError("unknown_project", "deleted") },
   {
     code: "archived_project",
