@@ -6,7 +6,7 @@ nav: 连接
 
 # 连接 {#connectivity}
 
-你的 Paseo 应用连接的是运行在你电脑或服务器上的 daemon。Paseo 桌面端和 CLI 可以通过 SSH 隧道连接。移动客户端可以通过 Paseo 中继连接，或者用 Tailscale 直接连接。
+你的 Paseo 应用连接的是运行在你电脑或服务器上的 daemon。Paseo 桌面端、CLI 和 Android 应用可以通过 SSH 隧道连接。移动客户端也可以通过 Paseo 中继连接，或者用 Tailscale 直接连接。
 
 这里说的是客户端到 daemon 的传输。如果你要找的是由 GitHub、Slack 和 Discord 事件启动 Agent 的服务，那是 [Hub](/docs/hub)。
 
@@ -16,7 +16,7 @@ nav: 连接
 
 ## SSH {#ssh}
 
-SSH 传输通过你本地的 OpenSSH 客户端连接到一个已有的 daemon。它不会在远程主机上安装、启动或配置 Paseo。
+SSH 传输连接到一个已有的 daemon。它不会在远程主机上安装、启动或配置 Paseo。Paseo 桌面端和 CLI 使用你本地的 OpenSSH 客户端；Android 应用自带 SSH 客户端，设置方法见[从 Android 应用连接](#from-the-android-app)。
 
 连接之前：
 
@@ -46,6 +46,18 @@ paseo --host 'ssh://user@host?daemonPort=7777' ls -a
 在 Paseo 桌面端中，打开 **设置 → 添加主机 → 远程 SSH**，输入同样的 `ssh://` 目标地址；如果端口与默认值不同，请带上 `:port` 或 `?daemonPort=`。
 
 如果远程 daemon 设置了密码，请在 **守护进程密码** 中输入；它会随主机一起保存，并在每次连接时发送，与直连的密码一样。SSH 登录本身仍然基于密钥，Paseo 从不提示输入 SSH 密码。
+
+### 从 Android 应用连接 {#from-the-android-app}
+
+Android 应用使用它为本设备创建的密钥登录，并在第一次连接某台主机时请你核对该主机的密钥。
+
+1. 在远程主机上启动 Paseo daemon。
+2. 在 Paseo 中打开 **设置 → 添加主机 → 远程 SSH**。
+3. 复制 **此设备的密钥**，把它添加到主机上该 SSH 用户的 `~/.ssh/authorized_keys`。
+4. 输入带用户名的目标地址，例如 `ssh://user@host`。应用没有 OpenSSH 配置可以补全用户名。
+5. 应用显示主机密钥指纹时，把它与主机自己的指纹比较，例如在主机上运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 的输出，然后选择 **信任并连接**。
+
+应用只用设备密钥登录。它不会询问 SSH 密码或一次性密码，也不支持 SSH agent 或跳板机。SSH 服务器必须允许 TCP 转发（`AllowTcpForwarding`，默认开启）。如果主机密钥发生变化，应用会拒绝连接，直到你重新添加该主机并替换受信任的密钥。iOS 应用暂不提供远程 SSH。
 
 ## Paseo 中继 {#paseo-relay}
 

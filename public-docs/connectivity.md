@@ -8,7 +8,7 @@ category: Getting started
 
 # Connectivity
 
-Your Paseo app connects to the daemon running on your computer or server. Paseo Desktop and the CLI can tunnel through SSH. Mobile clients can connect through the Paseo relay or directly with Tailscale.
+Your Paseo app connects to the daemon running on your computer or server. Paseo Desktop, the CLI and the Android app can tunnel through SSH. Mobile clients can also connect through the Paseo relay or directly with Tailscale.
 
 This is client-to-daemon transport. If you are looking for the service that starts agents from GitHub, Slack, and Discord events, that is [Hub](/docs/hub).
 
@@ -18,7 +18,7 @@ This is client-to-daemon transport. If you are looking for the service that star
 
 ## SSH
 
-SSH transport connects to an existing daemon through your local OpenSSH client. It does not install, start, or configure Paseo on the remote host.
+SSH transport connects to an existing daemon. It does not install, start, or configure Paseo on the remote host. Paseo Desktop and the CLI use your local OpenSSH client; the Android app is its own SSH client, set up as described in [From the Android app](#from-the-android-app).
 
 Before connecting:
 
@@ -48,6 +48,18 @@ Put `--host` before the command. `paseo daemon status` observes the default loca
 In Paseo Desktop, open **Settings → Add host → Remote SSH** and enter the same `ssh://` destination, including `:port` or `?daemonPort=` when those differ from the defaults.
 
 If the remote daemon has a password, enter it in **Daemon password**; it is stored with the host and sent on every connection, the same as a direct connection's password. SSH login itself stays key-based — Paseo never prompts for an SSH password.
+
+### From the Android app
+
+The Android app logs in with a key it creates for the device, and asks you to check a host's key the first time it connects to it.
+
+1. Start the Paseo daemon on the remote host.
+2. In Paseo, open **Settings → Add host → Remote SSH**.
+3. Copy **This device's key** and add it to `~/.ssh/authorized_keys` for the SSH user on the host.
+4. Enter the destination with its user name, as in `ssh://user@host`. The app has no OpenSSH config to supply one.
+5. When the app shows the host key fingerprint, compare it with the host's own, such as the output of `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host, then choose **Trust and connect**.
+
+The app logs in with the device key only. It does not ask for SSH passwords or one-time passwords, and has no SSH agent or jump hosts. The SSH server must allow TCP forwarding (`AllowTcpForwarding`, on by default). If a host's key changes, the app refuses to connect until you add the host again and replace the trusted key. The iOS app does not offer Remote SSH yet.
 
 ## Paseo relay
 

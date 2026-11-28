@@ -1984,6 +1984,7 @@ export const ar: TranslationResources = {
       remoteSsh: {
         title: "SSH عن بُعد",
         description: "الاتصال عبر عميل SSH لسطح المكتب.",
+        deviceDescription: "سجّل الدخول عبر SSH باستخدام مفتاح هذا الجهاز.",
       },
       scanQr: {
         title: "مسح رمز QR",
@@ -2053,11 +2054,32 @@ export const ar: TranslationResources = {
         cancel: "إلغاء",
         connect: "اتصال",
         connecting: "جارٍ الاتصال...",
+        trustAndConnect: "الوثوق والاتصال",
+        replaceKeyAndConnect: "استبدال المفتاح والاتصال",
       },
       errors: {
         targetRequired: "مضيف SSH مطلوب",
         invalidTarget: "أدخل مضيف ssh:// صالحًا",
         failedToConnect: "تعذر الاتصال عبر SSH. {{detail}}",
+        usernameRequired: "أدرج اسم المستخدم، كما في ssh://user@host",
+        hostKeyCheckFailed: "تعذّر الوصول إلى مضيف SSH. {{detail}}",
+      },
+      deviceKey: {
+        label: "مفتاح هذا الجهاز",
+        hint: "أضِفه إلى ~/.ssh/authorized_keys على المضيف",
+        copy: "نسخ المفتاح",
+        copyLabel: "مفتاح SSH",
+        copyFailed: "تعذّر نسخ المفتاح",
+        loading: "جارٍ التحميل...",
+        unavailable: "تعذّر تحميل مفتاح هذا الجهاز",
+      },
+      hostKey: {
+        unknownTitle: "تحقّق من مفتاح المضيف",
+        unknownDescription:
+          "هذا أول اتصال بـ {{host}}. اتصل فقط إذا كانت بصمة مفتاح {{algorithm}} هذه مطابقة لبصمة المضيف.",
+        changedTitle: "تغيّر مفتاح المضيف",
+        changedDescription:
+          "مفتاح {{algorithm}} الخاص بـ {{host}} ليس المفتاح الموثوق سابقًا، لذا قد يكون هناك من يعترض الاتصال. لا تستبدل المفتاح الموثوق إلا إذا كنت تعلم أن مفتاح المضيف قد تغيّر.",
       },
     },
     link: {

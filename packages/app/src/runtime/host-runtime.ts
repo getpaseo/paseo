@@ -61,6 +61,7 @@ import {
   createDesktopDaemonTransportFactory,
 } from "@/desktop/daemon/desktop-daemon-transport";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
+import { createSshTunnelClientTransport } from "@/ssh/remote-ssh";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
   useSessionStore,
@@ -618,6 +619,9 @@ function createDefaultDeps(
         });
       }
       if (connection.type === "remoteSsh") {
+        // Only a platform with its own TCP sockets has a tunnel; Electron never does.
+        const tunnel = createSshTunnelClientTransport(connection);
+        if (tunnel) return new DaemonClient({ ...base, ...tunnel });
         if (!desktopTransportFactory) {
           throw new Error("Remote SSH is only available in the desktop app.");
         }

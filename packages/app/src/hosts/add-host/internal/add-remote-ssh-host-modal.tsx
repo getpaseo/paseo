@@ -1,5 +1,5 @@
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Text,
@@ -10,7 +10,7 @@ import {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Eye, EyeOff, Terminal } from "lucide-react-native";
-import { parseSshTransportUri } from "@getpaseo/protocol/ssh-transport";
+import { parseSshTransportUri, type SshTransportTarget } from "@getpaseo/protocol/ssh-transport";
 import type { HostProfile } from "@/types/host-connection";
 import { useHostMutations, useHosts } from "@/runtime/host-runtime";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,15 @@ import {
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { DaemonConnectionTestError } from "@/utils/test-daemon-connection";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { Alert } from "@/components/ui/alert";
+import { inspectSshHostKey, isSshTunnelAvailable, trustSshHostKey } from "@/ssh/remote-ssh";
+import { SshUsernameRequiredError } from "@/ssh/tunnel";
+import { RemoteSshDeviceKey } from "./remote-ssh-device-key";
+import {
+  isUntrustedHostKey,
+  RemoteSshHostKeyAlert,
+  type UntrustedHostKey,
+} from "./remote-ssh-host-key-alert";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 const ThemedTerminal = withUnistyles(Terminal);
@@ -77,6 +86,70 @@ const styles = StyleSheet.create((theme) => {
   };
 });
 
+/*
+ * On the desktop, OpenSSH on this machine checks the host key and logs in. Elsewhere the app is
+ * the SSH client: it shows the device's key to add to the host, and asks before trusting a host
+ * key it has not seen, the way ssh asks on a first connection.
+ */
+const usesDeviceTunnel = isSshTunnelAvailable();
+
+type SubmitState =
+  | { kind: "editing"; fieldError: string; connectError: string }
+  | { kind: "busy" }
+  | { kind: "confirmingHostKey"; target: SshTransportTarget; hostKey: UntrustedHostKey };
+
+type SubmitAction =
+  | { type: "reset" }
+  | { type: "targetEdited" }
+  | { type: "start" }
+  | { type: "fieldError"; message: string }
+  | { type: "connectError"; message: string }
+  | { type: "confirmHostKey"; target: SshTransportTarget; hostKey: UntrustedHostKey };
+
+const EDITING: SubmitState = { kind: "editing", fieldError: "", connectError: "" };
+
+function submitReducer(state: SubmitState, action: SubmitAction): SubmitState {
+  switch (action.type) {
+    case "reset":
+      return EDITING;
+    case "targetEdited":
+      // A host key was shown for the host typed before; it says nothing about a new one.
+      return state.kind === "confirmingHostKey" ? EDITING : state;
+    case "start":
+      return { kind: "busy" };
+    case "fieldError":
+      return { kind: "editing", fieldError: action.message, connectError: "" };
+    case "connectError":
+      return { kind: "editing", fieldError: "", connectError: action.message };
+    case "confirmHostKey":
+      return { kind: "confirmingHostKey", target: action.target, hostKey: action.hostKey };
+  }
+}
+
+function sameSshTarget(left: SshTransportTarget, right: SshTransportTarget): boolean {
+  return (
+    left.host === right.host &&
+    left.sshPort === right.sshPort &&
+    left.daemonPort === right.daemonPort
+  );
+}
+
+function formatSshHost(target: SshTransportTarget): string {
+  return target.sshPort === undefined ? target.host : `${target.host}:${target.sshPort}`;
+}
+
+function errorDetail(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function submitLabelKey(submit: SubmitState) {
+  if (submit.kind === "busy") return "pairing.remoteSsh.actions.connecting";
+  if (submit.kind !== "confirmingHostKey") return "pairing.remoteSsh.actions.connect";
+  return submit.hostKey.status.kind === "changed"
+    ? "pairing.remoteSsh.actions.replaceKeyAndConnect"
+    : "pairing.remoteSsh.actions.trustAndConnect";
+}
+
 export interface AddRemoteSshHostModalProps {
   visible: boolean;
   onClose: () => void;
@@ -103,8 +176,8 @@ export function AddRemoteSshHostModal({
   const inputRef = useRef<EditingTextInputHandle>(null);
   const passwordInputRef = useRef<EditingTextInputHandle>(null);
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
+  const [submit, dispatch] = useReducer(submitReducer, EDITING);
+  const isSaving = submit.kind === "busy";
   const header = useMemo<SheetHeader>(() => ({ title: t("pairing.remoteSsh.title") }), [t]);
 
   const clear = useCallback(() => {
@@ -113,7 +186,7 @@ export function AddRemoteSshHostModal({
     inputRef.current?.replaceText("");
     passwordInputRef.current?.replaceText("");
     setIsPasswordVisible(false);
-    setErrorMessage("");
+    dispatch({ type: "reset" });
   }, []);
 
   const handleClose = useCallback(() => {
@@ -128,11 +201,26 @@ export function AddRemoteSshHostModal({
     (onCancel ?? onClose)();
   }, [clear, isSaving, onCancel, onClose]);
 
+  /** Trusts the host key the user confirmed, or checks the host's key; false while one awaits a look. */
+  const settleHostKey = useCallback(
+    async (target: SshTransportTarget): Promise<boolean> => {
+      if (submit.kind === "confirmingHostKey" && sameSshTarget(submit.target, target)) {
+        await trustSshHostKey(target, submit.hostKey);
+        return true;
+      }
+      const inspection = await inspectSshHostKey(target);
+      if (!isUntrustedHostKey(inspection)) return true;
+      dispatch({ type: "confirmHostKey", target, hostKey: inspection });
+      return false;
+    },
+    [submit],
+  );
+
   const handleSave = useCallback(async () => {
     if (isSaving) return;
     const rawTarget = targetRef.current.trim();
     if (!rawTarget) {
-      setErrorMessage(t("pairing.remoteSsh.errors.targetRequired"));
+      dispatch({ type: "fieldError", message: t("pairing.remoteSsh.errors.targetRequired") });
       return;
     }
 
@@ -140,27 +228,42 @@ export function AddRemoteSshHostModal({
     try {
       target = parseSshTransportUri(rawTarget);
     } catch {
-      setErrorMessage(t("pairing.remoteSsh.errors.invalidTarget"));
+      dispatch({ type: "fieldError", message: t("pairing.remoteSsh.errors.invalidTarget") });
       return;
+    }
+
+    dispatch({ type: "start" });
+    if (usesDeviceTunnel) {
+      try {
+        if (!(await settleHostKey(target))) return;
+      } catch (error) {
+        if (error instanceof SshUsernameRequiredError) {
+          dispatch({ type: "fieldError", message: t("pairing.remoteSsh.errors.usernameRequired") });
+          return;
+        }
+        const detail = errorDetail(error);
+        dispatch({
+          type: "connectError",
+          message: t("pairing.remoteSsh.errors.hostKeyCheckFailed", { detail }),
+        });
+        return;
+      }
     }
 
     let result: Awaited<ReturnType<typeof probeAndUpsertRemoteSshConnection>>;
     try {
-      setIsSaving(true);
-      setErrorMessage("");
       result = await probeAndUpsertRemoteSshConnection({
         ...target,
         password: passwordRef.current === "" ? undefined : passwordRef.current,
       });
     } catch (error) {
-      const message =
-        error instanceof DaemonConnectionTestError
-          ? t("pairing.remoteSsh.errors.failedToConnect", { detail: error.message })
-          : t("common.errors.unableToSave");
-      setErrorMessage(message);
+      if (!(error instanceof DaemonConnectionTestError)) {
+        dispatch({ type: "fieldError", message: t("common.errors.unableToSave") });
+        return;
+      }
+      const message = t("pairing.remoteSsh.errors.failedToConnect", { detail: error.message });
+      dispatch({ type: usesDeviceTunnel ? "connectError" : "fieldError", message });
       return;
-    } finally {
-      setIsSaving(false);
     }
 
     clear();
@@ -169,9 +272,19 @@ export function AddRemoteSshHostModal({
       isNewHost: !hosts.some((profile) => profile.serverId === result.serverId),
     });
     onClose();
-  }, [clear, hosts, isSaving, onClose, onSaved, probeAndUpsertRemoteSshConnection, t]);
+  }, [
+    clear,
+    hosts,
+    isSaving,
+    onClose,
+    onSaved,
+    probeAndUpsertRemoteSshConnection,
+    settleHostKey,
+    t,
+  ]);
   const handleTargetChange = useCallback((value: string) => {
     targetRef.current = value;
+    dispatch({ type: "targetEdited" });
   }, []);
   const handlePasswordChange = useCallback((value: string) => {
     passwordRef.current = value;
@@ -213,7 +326,7 @@ export function AddRemoteSshHostModal({
       <Text style={styles.helper}>{t("pairing.remoteSsh.helper")}</Text>
       <Field
         label={t("pairing.remoteSsh.fields.target")}
-        error={errorMessage}
+        error={submit.kind === "editing" ? submit.fieldError : ""}
         testID="remote-ssh-target"
       >
         <FormTextInput
@@ -264,6 +377,17 @@ export function AddRemoteSshHostModal({
           </PressHighlight>
         </View>
       </Field>
+      {usesDeviceTunnel ? <RemoteSshDeviceKey /> : null}
+      {submit.kind === "confirmingHostKey" ? (
+        <RemoteSshHostKeyAlert host={formatSshHost(submit.target)} hostKey={submit.hostKey} />
+      ) : null}
+      {submit.kind === "editing" && submit.connectError ? (
+        <Alert
+          variant="error"
+          description={submit.connectError}
+          testID="remote-ssh-connect-error"
+        />
+      ) : null}
       <View style={styles.actions}>
         <Button
           style={FLEX_ONE_STYLE}
@@ -280,9 +404,7 @@ export function AddRemoteSshHostModal({
           leftIcon={ThemedTerminal}
           testID="remote-ssh-submit"
         >
-          {isSaving
-            ? t("pairing.remoteSsh.actions.connecting")
-            : t("pairing.remoteSsh.actions.connect")}
+          {t(submitLabelKey(submit))}
         </Button>
       </View>
     </AdaptiveModalSheet>

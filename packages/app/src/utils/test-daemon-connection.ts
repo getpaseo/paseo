@@ -20,6 +20,8 @@ import {
   createDesktopDaemonTransportFactory,
 } from "@/desktop/daemon/desktop-daemon-transport";
 import type { DesktopDaemonTransportTarget } from "@/desktop/daemon/desktop-daemon";
+import { createSshTunnelClientTransport } from "@/ssh/remote-ssh";
+import type { RemoteSshTarget, SshTunnelClientTransport } from "@/ssh/remote-ssh-types";
 
 export interface DaemonProbeClient {
   readonly lastError: string | null;
@@ -35,6 +37,8 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
   resolveAppVersion(): string | null;
   createDesktopTransportFactory(): DaemonClientConfig["transportFactory"] | null;
   buildDesktopTransportUrl(input: DesktopDaemonTransportTarget): string;
+  /** The app's own SSH tunnel, on platforms that have one; null leaves Remote SSH to the desktop. */
+  createSshTunnelClientTransport(target: RemoteSshTarget): SshTunnelClientTransport | null;
   createClient(config: DaemonClientConfig): TClient;
 }
 
@@ -44,6 +48,7 @@ const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonCl
   resolveAppVersion,
   createDesktopTransportFactory: createDesktopDaemonTransportFactory,
   buildDesktopTransportUrl: buildDesktopDaemonTransportUrl,
+  createSshTunnelClientTransport,
   createClient: (config) => new DaemonClient(config),
 };
 
@@ -52,7 +57,11 @@ function buildRemoteSshClientConfig(input: {
   base: Omit<DaemonClientConfig, "url">;
   desktopTransportFactory: DaemonClientConfig["transportFactory"] | null;
   buildDesktopTransportUrl: (target: DesktopDaemonTransportTarget) => string;
+  createSshTunnelClientTransport: (target: RemoteSshTarget) => SshTunnelClientTransport | null;
 }): DaemonClientConfig {
+  // Only a platform with its own TCP sockets has a tunnel; Electron never does.
+  const tunnel = input.createSshTunnelClientTransport(input.connection);
+  if (tunnel) return { ...input.base, ...tunnel };
   if (!input.desktopTransportFactory) {
     throw new Error("Remote SSH is only available in the desktop app.");
   }
@@ -149,6 +158,7 @@ export async function buildClientConfig(
     | "resolveAppVersion"
     | "createDesktopTransportFactory"
     | "buildDesktopTransportUrl"
+    | "createSshTunnelClientTransport"
   > = defaultDaemonConnectionDependencies,
 ): Promise<DaemonClientConfig> {
   if (connection.type === "routed")
@@ -188,6 +198,7 @@ export async function buildClientConfig(
       base,
       desktopTransportFactory,
       buildDesktopTransportUrl: deps.buildDesktopTransportUrl,
+      createSshTunnelClientTransport: deps.createSshTunnelClientTransport,
     });
   }
 

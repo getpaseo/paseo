@@ -2021,6 +2021,7 @@ export const ru: TranslationResources = {
       remoteSsh: {
         title: "Удалённый SSH",
         description: "Подключение через SSH-клиент настольного приложения.",
+        deviceDescription: "Вход по SSH с собственным ключом этого устройства.",
       },
       scanQr: {
         title: "Сканировать QR-код",
@@ -2090,11 +2091,32 @@ export const ru: TranslationResources = {
         cancel: "Отмена",
         connect: "Подключить",
         connecting: "Подключение...",
+        trustAndConnect: "Доверять и подключиться",
+        replaceKeyAndConnect: "Заменить ключ и подключиться",
       },
       errors: {
         targetRequired: "Укажите хост SSH",
         invalidTarget: "Укажите корректный хост ssh://",
         failedToConnect: "Не удалось подключиться по SSH. {{detail}}",
+        usernameRequired: "Укажите имя пользователя, например ssh://user@host",
+        hostKeyCheckFailed: "Не удаётся связаться с SSH-хостом. {{detail}}",
+      },
+      deviceKey: {
+        label: "Ключ этого устройства",
+        hint: "Добавьте его в ~/.ssh/authorized_keys на хосте",
+        copy: "Копировать ключ",
+        copyLabel: "SSH-ключ",
+        copyFailed: "Не удалось скопировать ключ",
+        loading: "Загрузка...",
+        unavailable: "Не удалось загрузить ключ этого устройства",
+      },
+      hostKey: {
+        unknownTitle: "Проверьте ключ хоста",
+        unknownDescription:
+          "Это первое подключение к {{host}}. Подключайтесь, только если этот отпечаток ключа {{algorithm}} совпадает с отпечатком хоста.",
+        changedTitle: "Ключ хоста изменился",
+        changedDescription:
+          "Ключ {{algorithm}} хоста {{host}} не совпадает с ранее доверенным: кто-то может перехватывать соединение. Заменяйте доверенный ключ, только если знаете, что ключ хоста изменился.",
       },
     },
     link: {
