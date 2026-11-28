@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { parseHostTarget } from "@getpaseo/client/node";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import {
   createOsSocketOwnerVerifier,
   openPlainWebSocketTunnel,
@@ -13,7 +13,7 @@ import {
   type WorkspaceScriptCommandOptions,
 } from "./shared.js";
 
-type ForwardOptions = WorkspaceScriptCommandOptions & { localPort?: string };
+export type ForwardOptions = WorkspaceScriptCommandOptions & { localPort?: string };
 function resolveForwardOptions(options: ForwardOptions) {
   const target =
     options.daemonTarget.kind === "endpoint" && parseHostTarget(options.daemonTarget.host);

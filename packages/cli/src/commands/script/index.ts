@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { withOutput } from "../../output/index.js";
-import { runForwardCommand } from "./forward.js";
+import type { ForwardOptions } from "./forward.js";
 import {
   withGlobalOptions,
   addDaemonHostOption,
@@ -53,6 +53,11 @@ export function createScriptCommand(): Command {
           "Require this local loopback port (default: prefer the service port)",
         ),
     ),
-  ).action(withGlobalOptions(runForwardCommand));
+  ).action(
+    withGlobalOptions(async (name: string, options: ForwardOptions, command: Command) => {
+      const { runForwardCommand } = await import("./forward.js");
+      await runForwardCommand(name, options, command);
+    }),
+  );
   return script;
 }

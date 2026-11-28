@@ -10,8 +10,13 @@ import {
   type Agent,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
-import type { ProviderConnection, ProviderEvent, ProviderInput } from "./provider.js";
-import { afterEach, describe, expect, it } from "vitest";
+import type {
+  ProviderConnection,
+  ProviderEvent,
+  ProviderInput,
+  ProviderPermissionResponse,
+} from "./provider.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import { runAcpProvider, type AcpStreamMessage } from "./acp.js";
@@ -567,7 +572,9 @@ describe("runAcpProvider", () => {
       id: "crash-replay",
       label: "Crash Replay",
       command: [process.execPath, script],
-      acpOptions: { loadReplayQuietPeriodMs: 100 },
+      // The exit has to be reported before the quiet period ends the replay, or the open
+      // succeeds. A Windows process exit can take longer than 100 ms.
+      acpOptions: { loadReplayQuietPeriodMs: 1_000 },
     }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -5511,7 +5518,7 @@ describe("deferTurnOnRunningTools", () => {
     }
   });
 
-  it("settles on the reply timer when reply usage arrives before the final background tool completes", async () => {
+  it("keeps the turn open after an interim status reply while another background tool is still running", async () => {
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -5519,9 +5526,9 @@ describe("deferTurnOnRunningTools", () => {
           sessionId: "connector-session",
           update: {
             sessionUpdate: "tool_call",
-            toolCallId: "bg-u1",
+            toolCallId: "bg-interim-1",
             name: "run_command",
-            title: "Job 1",
+            title: "Build",
             status: "in_progress",
           },
         });
@@ -5529,9 +5536,9 @@ describe("deferTurnOnRunningTools", () => {
           sessionId: "connector-session",
           update: {
             sessionUpdate: "tool_call",
-            toolCallId: "bg-u2",
+            toolCallId: "bg-interim-2",
             name: "run_command",
-            title: "Job 2",
+            title: "Review",
             status: "in_progress",
           },
         });
@@ -5540,12 +5547,12 @@ describe("deferTurnOnRunningTools", () => {
       },
     });
     const registration = runAcpProvider({
-      id: "deferred-usage-before-tool",
-      label: "Deferred Usage Before Tool",
+      id: "deferred-interim-reply-two-tools",
+      label: "Deferred Interim Reply Two Tools",
       connector,
       acpOptions: {
         deferTurnOnRunningTools: {
-          settleDelayMs: 30,
+          settleDelayMs: 40,
           quietLimitMs: 1_500,
         },
       },
@@ -5563,9 +5570,9 @@ describe("deferTurnOnRunningTools", () => {
         type: "session.prompt",
         sessionId: "session-1",
         prompt: {
-          clientMessageId: "usage-first-turn",
+          clientMessageId: "interim-two-tools-turn",
           delivery: "auto",
-          input: { type: "message", content: [{ type: "text", text: "run jobs" }] },
+          input: { type: "message", content: [{ type: "text", text: "build and review" }] },
         },
       });
       await waitForEvent(
@@ -5573,47 +5580,310 @@ describe("deferTurnOnRunningTools", () => {
         (event) =>
           event.type === "timeline.item" &&
           event.item.type === "tool_call" &&
-          event.item.id === "bg-u2",
+          event.item.id === "bg-interim-2",
       );
       await new Promise((resolve) => setTimeout(resolve, 20));
 
-      // Job 1 finishes, reply + usage_update arrive while Job 2 is still running.
+      // Job 1 completes and the agent sends an interim status reply + usage while Job 2 is still running.
       instances[1].notify("session/update", {
         sessionId: "connector-session",
-        update: { sessionUpdate: "tool_call_update", toolCallId: "bg-u1", status: "completed" },
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-interim-1",
+          status: "completed",
+        },
       });
       instances[1].notify("session/update", {
         sessionId: "connector-session",
-        update: textChunk("All done."),
+        update: textChunk("Build passed, waiting on review."),
       });
       instances[1].notify("session/update", {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 300, size: 1000 },
       });
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      // Still running because Job 2 has not completed yet.
+      await new Promise((resolve) => setTimeout(resolve, 60));
       expect(
         events.some(
           (event) =>
             event.type === "session.turn" &&
-            event.turnId === "acp:usage-first-turn" &&
+            event.turnId === "acp:interim-two-tools-turn" &&
             event.state !== "started",
         ),
       ).toBe(false);
 
-      // Job 2 completes -> should settle via settleDelayMs, not quietLimitMs.
+      // Job 2 completes; pause longer than settleDelayMs to simulate LLM TTFB before wakeup chunks stream.
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-interim-2",
+          status: "completed",
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:interim-two-tools-turn" &&
+            event.state !== "started",
+        ),
+      ).toBe(false);
+
+      // Follow-up reply arrives after all tools are complete -> settles via settleDelayMs.
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Reviewing findings..." },
+        },
+      });
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: textChunk("Review complete and applied."),
+      });
       const startedAt = Date.now();
       instances[1].notify("session/update", {
         sessionId: "connector-session",
-        update: { sessionUpdate: "tool_call_update", toolCallId: "bg-u2", status: "completed" },
+        update: { sessionUpdate: "usage_update", used: 450, size: 1000 },
       });
       await waitForEvent(
         events,
         (event) =>
           event.type === "session.turn" &&
-          event.turnId === "acp:usage-first-turn" &&
+          event.turnId === "acp:interim-two-tools-turn" &&
           event.state === "completed",
-        400,
+      );
+      expect(Date.now() - startedAt).toBeLessThan(400);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("keeps the turn open after a mid-wait status check reply on a single background tool", async () => {
+    const { connector, instances } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "bg-long",
+            name: "run_command",
+            title: "Long review",
+            status: "in_progress",
+          },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "deferred-interim-status-check",
+      label: "Deferred Interim Status Check",
+      connector,
+      acpOptions: {
+        deferTurnOnRunningTools: {
+          settleDelayMs: 40,
+          quietLimitMs: 1_500,
+        },
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "interim-status-check-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run long review" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.id === "bg-long",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // Mid-wait notification wakes the agent to inspect task status and send a progress update.
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "check-1",
+          name: "manage_task",
+          title: "Manage task",
+          status: "in_progress",
+        },
+      });
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "check-1",
+          status: "completed",
+        },
+      });
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: textChunk("Still running, continuing to wait."),
+      });
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "usage_update", used: 250, size: 1000 },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      // Long background job finally completes; turn must remain open past settleDelayMs for follow-up.
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-long",
+          status: "completed",
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:interim-status-check-turn" &&
+            event.state !== "started",
+        ),
+      ).toBe(false);
+
+      // Final reply arrives -> settles quickly via settleDelayMs.
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: textChunk("Long review finished."),
+      });
+      const startedAt = Date.now();
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "usage_update", used: 400, size: 1000 },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:interim-status-check-turn" &&
+          event.state === "completed",
+      );
+      expect(Date.now() - startedAt).toBeLessThan(400);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("settles on the reply timer when an open tool is reclassified as an excluded daemon after reply usage", async () => {
+    const { connector, instances } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "late-daemon",
+            name: "run_command",
+            title: "Dev server",
+            status: "in_progress",
+          },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "deferred-daemon-reclassify-after-usage",
+      label: "Deferred Daemon Reclassify After Usage",
+      connector,
+      acpOptions: {
+        deferTurnOnRunningTools: {
+          settleDelayMs: 40,
+          quietLimitMs: 1_500,
+          keepsTurnOpen(toolCall) {
+            const input = toolCall.input;
+            if (typeof input !== "object" || input === null || Array.isArray(input)) return true;
+            return input.IsDaemon !== true;
+          },
+        },
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "daemon-reclassify-after-usage-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "start dev server" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.id === "late-daemon",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // Final reply + usage arrive before rawInput identifies the running tool as a daemon.
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: textChunk("Dev server is up."),
+      });
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "usage_update", used: 200, size: 1000 },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:daemon-reclassify-after-usage-turn" &&
+            event.state !== "started",
+        ),
+      ).toBe(false);
+
+      // Reclassifying the still-running tool as a daemon releases the settled reply on settleDelayMs.
+      const startedAt = Date.now();
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "late-daemon",
+          status: "in_progress",
+          rawInput: { CommandLine: "npm run dev", IsDaemon: true },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:daemon-reclassify-after-usage-turn" &&
+          event.state === "completed",
       );
       expect(Date.now() - startedAt).toBeLessThan(400);
     } finally {
@@ -7583,6 +7853,830 @@ describe("respectful ACP probing defaults and hygiene", () => {
       expect(newSessionReq?.params).not.toHaveProperty("_meta");
     } finally {
       await connection.close();
+    }
+  });
+});
+
+describe("ACP form elicitation", () => {
+  const agySchema = {
+    type: "object",
+    properties: {
+      q1: {
+        type: "string",
+        title: "Pick one:",
+        oneOf: [
+          { const: "1", title: "alpha" },
+          { const: "2", title: "beta" },
+        ],
+      },
+      q1_other: {
+        type: "string",
+        title: "Other",
+        description: "Optional free-form answer",
+      },
+    },
+  };
+
+  type PermissionEvent = Extract<ProviderEvent, { type: "session.permission" }>;
+
+  const formPayload = (overrides: Record<string, unknown> = {}) => ({
+    sessionId: "connector-session",
+    message: "Pick one",
+    mode: "form",
+    requestedSchema: agySchema,
+    ...overrides,
+  });
+
+  const replyPermission = (
+    permissionId: string,
+    response: ProviderPermissionResponse,
+  ): ProviderInput => ({
+    type: "session.permission",
+    sessionId: "session-1",
+    permissionId,
+    response,
+  });
+
+  async function openSession(
+    options: {
+      acpOptions?: Parameters<typeof runAcpProvider>[0]["acpOptions"];
+      configOptions?: ConnectorHarnessOptions["configOptions"];
+      handleRequest?: ConnectorHarnessOptions["handleRequest"];
+      handleMessage?: ConnectorHarnessOptions["handleMessage"];
+      settings?: Record<string, string>;
+    } = {},
+  ) {
+    const harness = connectorHarness({
+      configOptions: options.configOptions,
+      handleRequest: options.handleRequest,
+      handleMessage: options.handleMessage,
+    });
+    const connection = await runAcpProvider({
+      id: "elicit",
+      label: "Elicit",
+      connector: harness.connector,
+      acpOptions: options.acpOptions,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput(options.settings));
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    return { harness, connection, events };
+  }
+
+  async function openInTurn(options: Parameters<typeof openSession>[0] = {}) {
+    let promptRequest: AcpRequestMessage | null = null;
+    const opened = await openSession({
+      ...options,
+      handleRequest(runtime, request) {
+        if (options.handleRequest?.(runtime, request)) return true;
+        if (request.method === "session/prompt") {
+          promptRequest = request;
+          return true;
+        }
+        return false;
+      },
+    });
+    await opened.connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "turn-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Ask me" }] },
+      },
+    });
+    await expect.poll(() => promptRequest).not.toBeNull();
+    return {
+      ...opened,
+      finishPrompt(stopReason = "end_turn") {
+        if (promptRequest) {
+          opened.harness.instances[1]!.respond(promptRequest, { stopReason });
+          promptRequest = null;
+        }
+      },
+    };
+  }
+
+  it("advertises elicitation.form on initialize by default", async () => {
+    const { harness, connection } = await openSession();
+    try {
+      const initReq = harness.instances
+        .flatMap((instance) => instance.requests)
+        .find((request) => request.method === "initialize");
+      expect(
+        (initReq?.params as { clientCapabilities?: unknown } | undefined)?.clientCapabilities,
+      ).toEqual({
+        elicitation: { form: {} },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("bridges form elicitation to a question card and maps chosen and custom answers", async () => {
+    const { harness, connection, events, finishPrompt } = await openInTurn();
+    try {
+      const agent = harness.instances[1]!;
+      const response = agent.request("elicitation/create", formPayload());
+      const event = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission",
+      )) as PermissionEvent;
+
+      expect(event.request).toMatchObject({
+        kind: "question",
+        input: {
+          questions: [
+            {
+              id: "q1",
+              header: "Question",
+              question: "Pick one:",
+              options: [{ label: "alpha" }, { label: "beta" }],
+              multiSelect: false,
+              allowOther: true,
+              allowEmpty: false,
+              placeholder: "Optional free-form answer",
+            },
+          ],
+        },
+      });
+
+      await connection.send(
+        replyPermission(event.request.id, {
+          behavior: "allow",
+          updatedInput: { answers: { Question: "beta" } },
+        }),
+      );
+      await expect(response).resolves.toEqual({ action: "accept", content: { q1: "2" } });
+      await waitForEvent(
+        events,
+        (e) => e.type === "session.permission_resolved" && e.permissionId === event.request.id,
+      );
+
+      // Second question answered via custom Other text.
+      const second = agent.request("elicitation/create", formPayload());
+      const secondEvent = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission" && e.request.id !== event.request.id,
+      )) as PermissionEvent;
+      await connection.send(
+        replyPermission(secondEvent.request.id, {
+          behavior: "allow",
+          updatedInput: { answers: { Question: "gamma" } },
+        }),
+      );
+      await expect(second).resolves.toEqual({ action: "accept", content: { q1_other: "gamma" } });
+      finishPrompt();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("declines url mode, unsupported schemas, out-of-turn requests, and mismatched sessions", async () => {
+    let duringOpenResult: unknown;
+    const { harness, connection, events } = await openSession({
+      handleRequest(runtime, request) {
+        if (request.method !== "session/new") return false;
+        void runtime.request("elicitation/create", formPayload()).then((result) => {
+          duringOpenResult = result;
+          runtime.respond(request, {
+            sessionId: "connector-session",
+            modes: null,
+            configOptions: [],
+          });
+          return undefined;
+        });
+        return true;
+      },
+    });
+    try {
+      // Out-of-turn during session/new
+      expect(duringOpenResult).toEqual({ action: "decline" });
+
+      // Out-of-turn while idle
+      const agent = harness.instances[1]!;
+      await expect(agent.request("elicitation/create", formPayload())).resolves.toEqual({
+        action: "decline",
+      });
+      expect(events.some((e) => e.type === "session.permission")).toBe(false);
+    } finally {
+      await connection.close();
+    }
+
+    // Active turn: mismatched sessionId, request-scoped, url mode, and number/integer schemas decline.
+    const active = await openInTurn();
+    try {
+      const agent = active.harness.instances[1]!;
+      await expect(
+        agent.request("elicitation/create", formPayload({ sessionId: "other-session" })),
+      ).resolves.toEqual({ action: "decline" });
+      await expect(
+        agent.request("elicitation/create", {
+          requestId: "req-1",
+          mode: "form",
+          message: "Auth",
+          requestedSchema: agySchema,
+        }),
+      ).resolves.toEqual({ action: "decline" });
+      await expect(
+        agent.request("elicitation/create", {
+          sessionId: "connector-session",
+          mode: "url",
+          elicitationId: "e-1",
+          url: "https://example.com",
+          message: "Sign in",
+        }),
+      ).resolves.toEqual({ action: "decline" });
+      await expect(
+        agent.request(
+          "elicitation/create",
+          formPayload({
+            requestedSchema: { type: "object", properties: { n: { type: "integer" } } },
+          }),
+        ),
+      ).resolves.toEqual({ action: "decline" });
+      expect(active.events.some((e) => e.type === "session.permission")).toBe(false);
+      active.finishPrompt();
+    } finally {
+      await active.connection.close();
+    }
+  });
+
+  it("never auto-accepts elicitations in autoAcceptMode", async () => {
+    const { harness, connection, events, finishPrompt } = await openInTurn({
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "default",
+          options: [{ value: "default", name: "Default" }],
+        },
+      ],
+      acpOptions: {
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access" },
+          nativeMode: "default",
+          default: true,
+        },
+      },
+    });
+    try {
+      const agent = harness.instances[1]!;
+      // Tool permission IS auto-accepted in autoAcceptMode.
+      await expect(
+        agent.request("session/request_permission", {
+          sessionId: "connector-session",
+          toolCall: { toolCallId: "tool-1", title: "Run cmd" },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        }),
+      ).resolves.toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+
+      // Form elicitation is NOT auto-accepted — it must surface as a question card.
+      const elicitation = agent.request("elicitation/create", formPayload());
+      const event = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission",
+      )) as PermissionEvent;
+      expect(event.request.kind).toBe("question");
+
+      await connection.send(replyPermission(event.request.id, { behavior: "deny" }));
+      await expect(elicitation).resolves.toEqual({ action: "decline" });
+      finishPrompt();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("cancels a pending elicitation when the turn is interrupted", async () => {
+    let stopping = false;
+    let elicitationPromise: Promise<unknown> | null = null;
+    const { connection, events } = await openSession({
+      handleMessage(_runtime, message) {
+        if ("method" in message && message.method === "session/cancel") {
+          stopping = true;
+          return true;
+        }
+        return false;
+      },
+      handleRequest(runtime, request) {
+        if (request.method !== "session/prompt") return false;
+        elicitationPromise = runtime.request("elicitation/create", formPayload());
+        void elicitationPromise.then(() => {
+          if (stopping) runtime.respond(request, { stopReason: "cancelled" });
+          return undefined;
+        });
+        return true;
+      },
+    });
+    try {
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "cancel-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Ask" }] },
+        },
+      });
+      const event = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission",
+      )) as PermissionEvent;
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-1",
+        sessionId: "session-1",
+      });
+      await expect(elicitationPromise).resolves.toEqual({ action: "cancel" });
+      await waitForEvent(
+        events,
+        (e) => e.type === "session.permission_resolved" && e.permissionId === event.request.id,
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("cancels a pending elicitation when the turn ends", async () => {
+    const { harness, connection, events, finishPrompt } = await openInTurn();
+    try {
+      const agent = harness.instances[1]!;
+      const elicitation = agent.request("elicitation/create", formPayload());
+      const event = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission",
+      )) as PermissionEvent;
+      finishPrompt("end_turn");
+      await expect(elicitation).resolves.toEqual({ action: "cancel" });
+      await waitForEvent(
+        events,
+        (e) => e.type === "session.permission_resolved" && e.permissionId === event.request.id,
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("cancels a pending elicitation when the connection closes", async () => {
+    const { harness, connection, events } = await openInTurn();
+    const agent = harness.instances[1]!;
+    const elicitation = agent.request("elicitation/create", formPayload());
+    await waitForEvent(events, (e) => e.type === "session.permission");
+    await connection.close();
+    await expect(elicitation).resolves.toEqual({ action: "cancel" });
+  });
+
+  it("settles cleanly on unexpected transport close while an elicitation is pending", async () => {
+    const { harness, connection, events } = await openInTurn();
+    try {
+      const agent = harness.instances[1]!;
+      void agent.request("elicitation/create", formPayload());
+      await waitForEvent(events, (e) => e.type === "session.permission");
+      agent.closeFromAgent();
+      await waitForEvent(events, (e) => e.type === "session.runtime_failed");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("declines cleanly without emitting session.runtime_failed on an invalid elicitation response", async () => {
+    const { harness, connection, events, finishPrompt } = await openInTurn();
+    try {
+      const agent = harness.instances[1]!;
+      const elicitation = agent.request(
+        "elicitation/create",
+        formPayload({
+          requestedSchema: {
+            type: "object",
+            required: ["choice"],
+            properties: {
+              choice: { type: "string", title: "Choice", description: "Pick", enum: ["A", "B"] },
+            },
+          },
+        }),
+      );
+      const event = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission",
+      )) as PermissionEvent;
+
+      await connection.send(
+        replyPermission(event.request.id, {
+          behavior: "allow",
+          updatedInput: { answers: { Choice: "InvalidOption" } },
+        }),
+      );
+      await expect(elicitation).resolves.toEqual({ action: "decline" });
+      await waitForEvent(
+        events,
+        (e) => e.type === "session.permission_resolved" && e.permissionId === event.request.id,
+      );
+      expect(events.some((e) => e.type === "session.runtime_failed")).toBe(false);
+      finishPrompt();
+      await waitForEvent(events, (e) => e.type === "session.turn" && e.state === "completed");
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
+describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)", () => {
+  async function writeAcpInterruptScript(
+    dir: string,
+    config: {
+      pidFile: string;
+      cancelMode: "responsive" | "ignore";
+      ignoreSigterm?: boolean;
+      loadSession: boolean;
+      responsiveDelayMs?: number;
+    },
+  ): Promise<string> {
+    const scriptPath = path.join(dir, "interrupt-acp.mjs");
+    await writeFile(
+      scriptPath,
+      [
+        `import { appendFileSync } from "node:fs";`,
+        `import { createInterface } from "node:readline";`,
+        `const cfg = ${JSON.stringify(config)};`,
+        `appendFileSync(cfg.pidFile, String(process.pid) + "\\n");`,
+        `if (cfg.ignoreSigterm) { process.on("SIGTERM", () => {}); }`,
+        `const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");`,
+        `let pendingPromptId = null;`,
+        `createInterface({ input: process.stdin }).on("line", (line) => {`,
+        `  if (!line.trim()) return;`,
+        `  const msg = JSON.parse(line);`,
+        `  if (msg.method === "initialize") {`,
+        `    write({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: cfg.loadSession ? { loadSession: true } : {} } });`,
+        `    return;`,
+        `  }`,
+        `  if (msg.method === "session/new") {`,
+        `    write({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "plugin-acp-session" } });`,
+        `    return;`,
+        `  }`,
+        `  if (msg.method === "session/load") {`,
+        `    write({ jsonrpc: "2.0", id: msg.id, result: {} });`,
+        `    return;`,
+        `  }`,
+        `  if (msg.method === "session/prompt") {`,
+        `    const text = msg.params?.prompt?.[0]?.text ?? "";`,
+        `    if (text.startsWith("hang")) {`,
+        `      pendingPromptId = msg.id;`,
+        `      write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "hang-tool", name: "run", title: "Work", status: "in_progress" } } });`,
+        `      return;`,
+        `    }`,
+        `    write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok:" + text } } } });`,
+        `    write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });`,
+        `    return;`,
+        `  }`,
+        `  if (msg.method === "session/cancel") {`,
+        `    if (cfg.cancelMode === "responsive" && pendingPromptId !== null) {`,
+        `      const id = pendingPromptId;`,
+        `      pendingPromptId = null;`,
+        `      setTimeout(() => write({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } }), cfg.responsiveDelayMs ?? 60);`,
+        `    }`,
+        `  }`,
+        `});`,
+      ].join("\n"),
+      "utf8",
+    );
+    return scriptPath;
+  }
+
+  it("waits for a responsive ACP child to settle before completing session.interrupt and keeps the process alive", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-plugin-acp-responsive-"));
+    temporaryDirectories.push(dir);
+    const pidFile = path.join(dir, "pids.log");
+    const scriptPath = await writeAcpInterruptScript(dir, {
+      pidFile,
+      cancelMode: "responsive",
+      loadSession: true,
+      responsiveDelayMs: 80,
+    });
+    const registration = runAcpProvider({
+      id: "responsive-interrupt-acp",
+      label: "Responsive Interrupt ACP",
+      command: [process.execPath, scriptPath],
+      acpOptions: { interruptGraceMs: 500 },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const pidsBefore = (await readFile(pidFile, "utf8")).trim().split("\n").map(Number);
+      const sessionPid = pidsBefore.at(-1)!;
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "resp-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "hang-1" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "timeline.item" && event.item.type === "tool_call",
+      );
+
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-resp",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "stop-resp",
+      );
+
+      // The turn settled BEFORE request.completed, without retiring or killing the child.
+      const cancelIdx = events.findIndex(
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:resp-1" &&
+          event.state === "canceled",
+      );
+      const completedIdx = events.findIndex(
+        (event) => event.type === "request.completed" && event.requestId === "stop-resp",
+      );
+      expect(cancelIdx).toBeGreaterThanOrEqual(0);
+      expect(cancelIdx).toBeLessThan(completedIdx);
+      expect(events.some((event) => event.type === "session.closed")).toBe(false);
+      expect(() => process.kill(sessionPid, 0)).not.toThrow();
+
+      // Next prompt runs on the same process.
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "resp-2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "still-alive" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:resp-2" &&
+          event.state === "completed",
+      );
+      expect(
+        events.some(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.item.type === "assistant_message" &&
+            event.item.text === "ok:still-alive",
+        ),
+      ).toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("kills and retires a hung resumable ACP child (even ignoring SIGTERM) without emitting duplicate turn failures", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-plugin-acp-hung-resumable-"));
+    temporaryDirectories.push(dir);
+    const pidFile = path.join(dir, "pids.log");
+    const scriptPath = await writeAcpInterruptScript(dir, {
+      pidFile,
+      cancelMode: "ignore",
+      ignoreSigterm: true,
+      loadSession: true,
+    });
+    const registration = runAcpProvider({
+      id: "hung-resumable-acp",
+      label: "Hung Resumable ACP",
+      command: [process.execPath, scriptPath],
+      acpOptions: { interruptGraceMs: 120, interruptKillGraceMs: 120 },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const sessionPid = (await readFile(pidFile, "utf8")).trim().split("\n").map(Number).at(-1)!;
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "hung-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "hang-forever" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "timeline.item" && event.item.type === "tool_call",
+      );
+
+      await Promise.all([
+        connection.send({ type: "session.interrupt", requestId: "stop-1", sessionId: "session-1" }),
+        connection.send({ type: "session.interrupt", requestId: "stop-2", sessionId: "session-1" }),
+      ]);
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "stop-1",
+        3_000,
+      );
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "stop-2",
+        3_000,
+      );
+      const closedEvent = await waitForEvent(events, (event) => event.type === "session.closed");
+
+      expect(() => process.kill(sessionPid, 0)).toThrow();
+      expect(closedEvent.type === "session.closed" && closedEvent.error).toBeUndefined();
+      expect(events.filter((event) => event.type === "session.closed")).toHaveLength(1);
+      expect(
+        events.filter(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:hung-1" &&
+            event.state !== "started",
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          type: "session.turn",
+          turnId: "acp:hung-1",
+          state: "canceled",
+        }),
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("kills and retires a hung non-resumable ACP child and includes a clear error on session.closed", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-plugin-acp-hung-nonresumable-"));
+    temporaryDirectories.push(dir);
+    const pidFile = path.join(dir, "pids.log");
+    const scriptPath = await writeAcpInterruptScript(dir, {
+      pidFile,
+      cancelMode: "ignore",
+      loadSession: false,
+    });
+    const registration = runAcpProvider({
+      id: "hung-nonresumable-acp",
+      label: "Hung Non-Resumable ACP",
+      command: [process.execPath, scriptPath],
+      acpOptions: { interruptGraceMs: 120, interruptKillGraceMs: 120 },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const sessionPid = (await readFile(pidFile, "utf8")).trim().split("\n").map(Number).at(-1)!;
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "hung-nr-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "hang-forever" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "timeline.item" && event.item.type === "tool_call",
+      );
+
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-nr",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "stop-nr",
+        3_000,
+      );
+      const closedEvent = await waitForEvent(events, (event) => event.type === "session.closed");
+
+      expect(() => process.kill(sessionPid, 0)).toThrow();
+      expect(closedEvent).toMatchObject({
+        type: "session.closed",
+        sessionId: "session-1",
+        error: { message: expect.stringMatching(/does not support session resume/i) },
+      });
+      expect(
+        events.filter(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:hung-nr-1" &&
+            event.state !== "started",
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          type: "session.turn",
+          turnId: "acp:hung-nr-1",
+          state: "canceled",
+        }),
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("waits a full 10s default grace window before retiring an unresponsive prompt", async () => {
+    vi.useFakeTimers();
+    const hasEvent = (events: ProviderEvent[], predicate: (event: ProviderEvent) => boolean) =>
+      events.some(predicate);
+    try {
+      const { connector } = connectorHarness({
+        handleRequest(_instance, request) {
+          if (request.method === "session/prompt") {
+            return true; // Intentionally never answer prompt or cancel.
+          }
+          return false;
+        },
+      });
+      const registration = runAcpProvider({
+        id: "default-10s-grace-acp",
+        label: "Default 10s Grace ACP",
+        connector,
+      });
+      const connection = await registration.connect({
+        versions: [1],
+        capabilities: ["prompt.message"],
+      });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      const isReady = (event: ProviderEvent) => event.type === "session.ready";
+      const isTurnStarted = (event: ProviderEvent) =>
+        event.type === "session.turn" &&
+        event.turnId === "acp:slow-grace" &&
+        event.state === "started";
+      try {
+        await connection.send(openInput());
+        await vi.waitFor(() => expect(hasEvent(events, isReady)).toBe(true));
+        await connection.send({
+          type: "session.prompt",
+          sessionId: "session-1",
+          prompt: {
+            clientMessageId: "slow-grace",
+            delivery: "auto",
+            input: { type: "message", content: [{ type: "text", text: "hang" }] },
+          },
+        });
+        await vi.waitFor(() => expect(hasEvent(events, isTurnStarted)).toBe(true));
+
+        await connection.send({
+          type: "session.interrupt",
+          requestId: "stop-10s",
+          sessionId: "session-1",
+        });
+
+        // Must NOT escalate at 3.5s or 9.9s (3s is too tight for event-loop stalls).
+        await vi.advanceTimersByTimeAsync(3_500);
+        expect(events.some((event) => event.type === "session.closed")).toBe(false);
+        expect(
+          events.some(
+            (event) => event.type === "request.completed" && event.requestId === "stop-10s",
+          ),
+        ).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(6_400);
+        expect(events.some((event) => event.type === "session.closed")).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(200);
+        expect(
+          events.some(
+            (event) => event.type === "request.completed" && event.requestId === "stop-10s",
+          ),
+        ).toBe(true);
+        expect(events.some((event) => event.type === "session.closed")).toBe(true);
+      } finally {
+        await connection.close();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
