@@ -1,5 +1,5 @@
 import { describe, expect, onTestFinished, test } from "vitest";
-import { setImmediate as waitForImmediate } from "node:timers/promises";
+import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,6 +15,9 @@ import { OmpHarness } from "./test-utils/omp-harness.js";
 import { OmpAgentClient } from "./agent.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { isolatePaseoHome } from "../../../../test-utils/isolated-paseo-home.js";
+
+isolatePaseoHome();
 
 const TURN_LIFECYCLE_EVENTS = new Set<AgentStreamEvent["type"]>([
   "turn_started",
@@ -144,6 +147,9 @@ class ManualIdleScheduler implements OmpProviderIdleScheduler {
   waitForWaits(count: number): Promise<void> {
     if (this.waitCount >= count) return Promise.resolve();
     return new Promise((resolve) => this.waiters.push({ count, resolve }));
+  }
+  waits(): number {
+    return this.waitCount;
   }
 
   retry(): void {
@@ -537,10 +543,78 @@ describe("OMP agent client and session", () => {
       args: { command: "sleep 30" },
     });
     expect(omp.runningToolCallIds()).toEqual(["tool-at-deadline"]);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await delay(60);
     scheduler.retry();
     await expect(completion).rejects.toThrow(/provider idle/i);
     expect(omp.runningToolCallIds()).toEqual([]);
+    // The provider still owned the turn when the gate expired. Abort it so the
+    // next prompt is not rejected with "Agent is already processing".
+    expect(omp.wasAborted()).toBe(true);
+  });
+
+  test("does not start the idle wait for a non-terminal agent_end", async () => {
+    const scheduler = new ManualIdleScheduler();
+    const omp = new OmpHarness({ providerIdleScheduler: scheduler, providerIdleDeadlineMs: 50 });
+    await omp.start();
+    const { completion } = await omp.startPromptWithNonTerminalEnd("first", "first done");
+
+    await delay(70);
+    expect(scheduler.waits()).toBe(0);
+    expect(omp.completedTurnCount()).toBe(0);
+
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    runtime.streamAssistantText("continued");
+    runtime.state = { ...runtime.state, isStreaming: false, isCompacting: false };
+    runtime.finishTurn();
+
+    await expect(completion).resolves.toMatchObject({
+      finalText: expect.stringContaining("continued"),
+    });
+  });
+
+  test("extends the idle deadline while the provider keeps producing events", async () => {
+    const scheduler = new ManualIdleScheduler();
+    const omp = new OmpHarness({ providerIdleScheduler: scheduler, providerIdleDeadlineMs: 80 });
+    await omp.start();
+    const { completion } = await omp.startPromptUntilProviderIdle("first", "first done", {
+      isStreaming: true,
+      isCompacting: false,
+    });
+    await scheduler.waitForWaits(1);
+
+    await delay(50);
+    omp.runtime().emit({ type: "turn_start" });
+    await delay(50);
+    scheduler.retry();
+    await waitForImmediate();
+
+    expect(omp.completedTurnCount()).toBe(0);
+
+    omp.reportProviderState({ isStreaming: false, isCompacting: false });
+    scheduler.retry();
+    await expect(completion).resolves.toMatchObject({ finalText: "first done" });
+  });
+
+  test("keeps the turn active while an OMP question waits for the user", async () => {
+    const scheduler = new ManualIdleScheduler();
+    const omp = new OmpHarness({ providerIdleScheduler: scheduler, providerIdleDeadlineMs: 50 });
+    await omp.start();
+    const { completion } = await omp.startPromptUntilProviderIdle("first", "first done", {
+      isStreaming: true,
+      isCompacting: false,
+    });
+    await scheduler.waitForWaits(1);
+
+    omp.requestToolApproval({ id: "approval-1", tool: "bash", detail: "echo hi" });
+    scheduler.retry();
+    await delay(70);
+
+    expect(omp.completedTurnCount()).toBe(0);
+
+    omp.reportProviderState({ isStreaming: false, isCompacting: false });
+    await omp.respondToPermission("approval-1", { behavior: "allow" });
+    await expect(completion).resolves.toMatchObject({ finalText: "first done" });
   });
 
   test("steers a running turn and correlates a template-expanded echo exactly once", async () => {
@@ -979,6 +1053,84 @@ describe("OMP agent client and session", () => {
         error: null,
       },
     ]);
+  });
+
+  test("preserves tool intent across live updates and completion", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    omp.emit(
+      OmpRuntimeEventSchema.parse({
+        type: "tool_execution_start",
+        toolCallId: "intent-call",
+        toolName: "bash",
+        args: { command: "echo hello" },
+        intent: "Inspect output",
+      }),
+    );
+    omp.emit({
+      type: "tool_execution_update",
+      toolCallId: "intent-call",
+      toolName: "bash",
+      partialResult: { output: "hello" },
+    });
+    omp.emit({
+      type: "tool_execution_end",
+      toolCallId: "intent-call",
+      toolName: "bash",
+      result: { output: "hello" },
+    });
+    expect(omp.timeline().filter((item) => item.type === "tool_call")).toMatchObject([
+      { status: "running", metadata: { intent: "Inspect output" } },
+      { status: "running", metadata: { intent: "Inspect output" } },
+      { status: "completed", metadata: { intent: "Inspect output" } },
+    ]);
+  });
+
+  test("does not treat a live tool argument named i as intent", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    omp.emit(
+      OmpRuntimeEventSchema.parse({
+        type: "tool_execution_start",
+        toolCallId: "ordinary-i",
+        toolName: "bash",
+        args: { command: "echo hello", i: "ordinary input" },
+      }),
+    );
+    expect(omp.timeline().find((item) => item.type === "tool_call")).not.toHaveProperty("metadata");
+  });
+
+  test.each([
+    { outcome: "failed", isError: true },
+    { outcome: "canceled", isError: false },
+  ])("keeps tool intent on a $outcome live tool call", async ({ outcome, isError }) => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.startTurn("run it");
+    omp.emit({ type: "agent_start" });
+    omp.emit({
+      type: "tool_execution_start",
+      toolCallId: "intent-call",
+      toolName: "bash",
+      args: { command: "sleep 10" },
+      intent: "Wait for output",
+    });
+    if (isError) {
+      omp.emit({
+        type: "tool_execution_end",
+        toolCallId: "intent-call",
+        toolName: "bash",
+        result: { output: "boom" },
+        isError,
+      });
+    } else {
+      await omp.interrupt();
+    }
+
+    expect(omp.timeline().findLast((item) => item.type === "tool_call")).toMatchObject({
+      status: outcome,
+      metadata: { intent: "Wait for output" },
+    });
   });
 
   test("shows a concise error for a failed tool while keeping shell output", async () => {
@@ -1675,6 +1827,270 @@ describe("OMP agent client and session", () => {
     expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_canceled"]);
   });
 
+  test("streams OMP content blocks by content index when an earlier thinking delta arrives late", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.requireStartTurn("hello");
+    const runtime = omp.runtime();
+    const message: OmpAgentMessage = {
+      role: "assistant",
+      responseId: "omp-response-1",
+      content: [
+        { type: "thinking", thinking: "" },
+        { type: "text", text: "" },
+      ],
+    };
+
+    runtime.emit({ type: "message_start", message });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "verify" },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "Answer" },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "." },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "thinking_end", contentIndex: 0 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: " complete." },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_end", contentIndex: 1 },
+    });
+
+    expect(omp.timeline()).toEqual([
+      { type: "reasoning", text: "verify" },
+      { type: "reasoning", text: "." },
+      { type: "assistant_message", text: "Answer", messageId: "omp-response-1" },
+      { type: "assistant_message", text: " complete.", messageId: "omp-response-1" },
+    ]);
+  });
+
+  test("keeps OMP answer text and fenced code blocks intact when thinking interleaves mid-word", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.requireStartTurn("show code");
+    const runtime = omp.runtime();
+    const message: OmpAgentMessage = {
+      role: "assistant",
+      responseId: "omp-response-1",
+      content: [],
+    };
+
+    runtime.emit({ type: "message_start", message });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: {
+        type: "text_delta",
+        contentIndex: 0,
+        delta: '```ts\nconst msg = "Validation makes that fail lou',
+      },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 1 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: {
+        type: "thinking_delta",
+        contentIndex: 1,
+        delta: "All green. Note: the broker caches this value.",
+      },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "thinking_end", contentIndex: 1 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: {
+        type: "text_delta",
+        contentIndex: 0,
+        delta: 'dly instead of silently";\n```',
+      },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_end", contentIndex: 0 },
+    });
+
+    expect(omp.timeline()).toEqual([
+      {
+        type: "assistant_message",
+        text: '```ts\nconst msg = "Validation makes that fail lou',
+        messageId: "omp-response-1",
+      },
+      {
+        type: "assistant_message",
+        text: 'dly instead of silently";\n```',
+        messageId: "omp-response-1",
+      },
+      {
+        type: "reasoning",
+        text: "All green. Note: the broker caches this value.",
+      },
+    ]);
+  });
+
+  test("flushes buffered OMP content when Stop interrupts a turn mid-stream", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.requireStartTurn("stop mid-stream");
+    const runtime = omp.runtime();
+    const message: OmpAgentMessage = {
+      role: "assistant",
+      responseId: "omp-response-1",
+      content: [],
+    };
+    runtime.beginTurn();
+    runtime.emit({ type: "message_start", message });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "plan" },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "partial answer" },
+    });
+
+    expect(omp.timeline()).toEqual([{ type: "reasoning", text: "plan" }]);
+
+    // OMP aborts without emitting message_end before agent_end.
+    runtime.onAbort = () => {
+      runtime.finishTurn(ABORTED_TERMINAL_RESPONSE);
+    };
+    await omp.interrupt();
+    await waitForImmediate();
+    await waitForImmediate();
+
+    expect(omp.timeline()).toEqual([
+      { type: "reasoning", text: "plan" },
+      { type: "assistant_message", text: "partial answer", messageId: "omp-response-1" },
+    ]);
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_canceled"]);
+  });
+
+  test("does not stall later OMP text blocks behind a non-streamed or toolCall entry at index 0", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.requireStartTurn("hello");
+    const runtime = omp.runtime();
+    const message: OmpAgentMessage = {
+      role: "assistant",
+      responseId: "omp-response-1",
+      content: [
+        { type: "toolCall", id: "tc-1", name: "bash", arguments: {} },
+        { type: "text", text: "" },
+      ],
+    };
+
+    const parsedToolStart = OmpRuntimeEventSchema.parse({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "toolcall_start", contentIndex: 0 },
+    });
+    runtime.emit({ type: "message_start", message });
+    runtime.emit(parsedToolStart);
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "Immediate" },
+    });
+
+    expect(omp.timeline()).toEqual([
+      { type: "assistant_message", text: "Immediate", messageId: "omp-response-1" },
+    ]);
+  });
+
+  test("flushes indexed OMP blocks under the previous message id when its end event is missing", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.requireStartTurn("hello");
+    const runtime = omp.runtime();
+    const firstMessage: OmpAgentMessage = {
+      role: "assistant",
+      responseId: "omp-response-1",
+      content: [],
+    };
+    const secondMessage: OmpAgentMessage = {
+      role: "assistant",
+      responseId: "omp-response-2",
+      content: [],
+    };
+
+    runtime.emit({ type: "message_start", message: firstMessage });
+    runtime.emit({
+      type: "message_update",
+      message: firstMessage,
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "think" },
+    });
+    runtime.emit({
+      type: "message_update",
+      message: firstMessage,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "answer" },
+    });
+    runtime.emit({ type: "message_start", message: secondMessage });
+
+    expect(omp.timeline()).toEqual([
+      { type: "reasoning", text: "think" },
+      { type: "assistant_message", text: "answer", messageId: "omp-response-1" },
+    ]);
+  });
+
   test("a resumed session does not re-emit replayed events as live timeline items", async () => {
     const omp = new OmpHarness();
     await omp.resume({
@@ -1950,4 +2366,27 @@ describe("OMP catalog model labels", () => {
     expect(catalog.models.map((entry) => entry.label)).toEqual([label]);
     expect(catalog.models[0]?.id).toBe(`${model.provider}/${model.id}`);
   });
+});
+
+test("OMP catalog sessions skip startup work that agent sessions keep", async () => {
+  const runtime = new FakeOmp();
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+  const catalogOnlyFlags = ["--no-skills", "--no-session", "--no-title"];
+
+  await client.fetchCatalog({ scope: "workspace", cwd: "/workspace/project", force: false });
+  const session = await client.createSession({ provider: "omp", cwd: "/workspace/project" });
+  onTestFinished(() => session.close());
+
+  const [catalogLaunch, agentLaunch] = runtime.recordedLaunches;
+  expect(catalogLaunch?.argv).toEqual([
+    "omp",
+    "--mode",
+    "rpc-ui",
+    "--approval-mode",
+    "yolo",
+    ...catalogOnlyFlags,
+  ]);
+  for (const flag of catalogOnlyFlags) {
+    expect(agentLaunch?.argv).not.toContain(flag);
+  }
 });

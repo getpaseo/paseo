@@ -246,6 +246,9 @@ export const ja: TranslationResources = {
       searchPlaceholder: "モードを検索...",
       selectWithValue: "エージェントモードを選択（{{value}}）",
     },
+    sheet: {
+      title: "エージェント設定",
+    },
     hints: {
       thinking: "思考モード",
       model: "モデルを変更",
@@ -518,7 +521,20 @@ export const ja: TranslationResources = {
       copyBranchName: "ブランチ名をコピー",
       copied: "コピーしました",
     },
+    linkActions: {
+      openInPaseo: "Paseo で開く",
+      openInDefaultBrowser: "既定のブラウザで開く",
+      copyLink: "リンクをコピー",
+      linkCopiedLabel: "リンク",
+    },
     fileActions: {
+      revealInFiles: "ファイル一覧で表示",
+      openInDefaultApp: "既定のアプリで開く",
+      pathCopiedLabel: "パス",
+      relativePathCopiedLabel: "相対パス",
+      openInDefaultAppFailed: "既定のアプリでファイルを開けませんでした",
+      outsideWorkspace: "このファイルはワークスペースの外にあります",
+      notFoundInFiles: "ファイル一覧にファイルが見つかりません",
       openFile: "ファイルを開く",
       openIn: "{{target}}で開く",
       openToSide: "横に開く",
@@ -551,6 +567,12 @@ export const ja: TranslationResources = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "ファイルを検索",
+        clear: "検索をクリア",
+        loading: "ファイルを検索中...",
+        empty: "一致するファイルはありません",
+      },
       sort: {
         name: "名前",
         modified: "更新日時",
@@ -662,6 +684,24 @@ export const ja: TranslationResources = {
         invalidUrl: "無効なブラウザURL",
         unsupportedProtocol: "サポートされていないブラウザURLをブロック: {{protocol}}",
       },
+      routing: {
+        tooltipHost: "{{hostName}} 経由で閲覧中。クリックしてローカルで閲覧。",
+        tooltipLocal: "ローカルで閲覧中。クリックして {{hostName}} 経由で閲覧。",
+        switchToLocal: "ブラウザルーティングを {{hostName}} からローカルに切り替え",
+        switchToHost: "ブラウザルーティングをローカルから {{hostName}} に切り替え",
+      },
+      proxy: {
+        connecting: "{{hostName}} に接続中...",
+        reconnecting: "{{hostName}} に再接続中...",
+        updateTitle: "このホスト経由で閲覧するには {{hostName}} を更新してください",
+        updateDescription: "このホストはまだブラウザプロキシに対応していません。",
+        routedTitle: "ルーティングされたホストではブラウザプロキシを利用できません",
+        routedDescription: "このホストに直接接続するか、ローカルで閲覧してください。",
+        offlineTitle: "{{hostName}} はオフラインです",
+        offlineDescription: "ホストの再接続を待つか、ローカルで閲覧してください。",
+        errorTitle: "ブラウザプロキシに接続できませんでした",
+        browseLocally: "ローカルで閲覧",
+      },
     },
     terminal: {
       hostDisconnected: "ホストが接続されていません",
@@ -744,7 +784,6 @@ export const ja: TranslationResources = {
         agentIdCopiedLabel: "エージェントID",
         terminalIdCopiedLabel: "ターミナルID",
         resumeCommandCopiedLabel: "再開コマンド",
-        filePathCopiedLabel: "ファイルパス",
         resumeIdUnavailable: "再開IDが利用できません",
         resumeCommandUnavailable: "再開コマンドが利用できません",
         reloadingAgent: "エージェントを再読み込み中...",
@@ -1870,6 +1909,12 @@ export const ja: TranslationResources = {
     searchAllPlaceholder: "すべてのモデルを検索...",
     searchPlaceholder: "モデルを検索...",
     openProviderSettings: "{{provider}}の設定を開く",
+    searchModelsAndProfilesPlaceholder: "モデルとプロファイルを検索...",
+    shownOfTotal: "{{total}} 件中 {{shown}} 件を表示",
+    olderModels: "以前のモデル ({{count}})",
+    allModels: "すべてのモデル ({{count}})",
+    olderTag: "以前",
+    allModelsTag: "すべてのモデル",
   },
   providerCatalog: {
     title: "プロバイダーを追加",
@@ -2540,7 +2585,7 @@ export const ja: TranslationResources = {
     metadataGeneration: {
       title: "メタデータ生成",
       description:
-        "ワークスペースのタイトル、ブランチ名、コミットメッセージ、プルリクエストの下書きに使用するモデルを選択します",
+        "ワークスペースのタイトル、ブランチ名、コミットメッセージ、プルリクエストの下書きに使用するモデルと指示を選択します",
       selection: "モデル選択",
       automatic: "自動",
       preferred: "手動",
@@ -2548,6 +2593,10 @@ export const ja: TranslationResources = {
       preferredHint: "Paseo が使用するモデルを選択します",
       model: "モデル",
       modelHint: "このモデルのみを使用します。失敗しても、Paseo は別のモデルを試しません",
+      instructions: "指示",
+      instructionsHint: "このホストで生成されるすべてのメタデータに適用されます",
+      instructionsPlaceholder:
+        "例：日本語で書く。タイトルとコミットメッセージの表現を統一する。全角ダッシュを使わない。",
       docs: "ドキュメント",
       saveError: "メタデータ生成を更新できません",
     },
@@ -3148,6 +3197,8 @@ export const ja: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "エージェントプロファイル",
+        sectionDescription:
+          "素早く選べるエージェント設定を保存します。エージェントが作業を委任するときにも使えます",
         unavailable: "エージェントプロファイルを管理するにはこのホストに接続してください",
         unsupported: "このホストで動作するデーモンはまだエージェントプロファイルに対応していません",
         emptyState:
@@ -3172,6 +3223,10 @@ export const ja: TranslationResources = {
         featuresLabel: "機能",
         featureCount: "{{count}}個の機能",
         featureCountOne: "{{count}}個の機能",
+        systemPromptLabel: "システムプロンプト",
+        systemPromptPlaceholder:
+          "レイアウト、アクセシビリティ、デザイントークンに集中してください。",
+        systemPromptHint: "新しいエージェントにのみ適用されます",
         notesLabel: "使用する場面",
         notesPlaceholder: "UI作業に使用 — コンポーネント、レイアウト、デザイントークンなど。",
         notesHint: "別のエージェントを起動するとき、このプロファイルを選ぶために使用されます。",
@@ -3346,6 +3401,13 @@ export const ja: TranslationResources = {
         retrying: "再試行中...",
         noSearchMatches: "検索に一致するモデルがありません",
         noneDetected: "モデルが検出されませんでした",
+        shownInfo: "チェックしたモデルが選択肢の先頭に表示されます。残りも検索で見つかります。",
+        shownCount: "表示中 ({{count}})",
+        allShown: "すべてのモデルを表示中",
+        resetShown: "リセット",
+        resetShownLabel: "選択肢にすべてのモデルを表示",
+        shownReset: "すべてのモデルを表示しています",
+        failedToSaveShown: "表示するモデルを保存できませんでした",
         noCustom: "カスタムモデルはありません",
         title: "モデル",
         custom: "カスタムモデル",
