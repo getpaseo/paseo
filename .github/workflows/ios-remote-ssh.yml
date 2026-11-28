@@ -139,9 +139,10 @@ jobs:
             sleep 2
           done
 
-          # The link's key reaches the daemon from here, as it should from the app.
+          # The link's key reaches the daemon from here, as it should from the app. The daemon
+          # refuses a request without its own address as Host (DNS rebinding protection).
           printf '[127.0.0.1]:%s %s\n' "$SSH_PORT" "$(cut -d' ' -f1,2 "$dir/host_ed25519.pub")" > "$dir/known_hosts"
-          status=$(printf 'GET /api/health HTTP/1.0\r\n\r\n' | ssh -F none -T \
+          status=$(printf 'GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:%s\r\n\r\n' "$DAEMON_PORT" | ssh -F none -T \
             -o UserKnownHostsFile="$dir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes \
             -o IdentityAgent=none -i "$dir/login_key" -p "$SSH_PORT" \
             -W "127.0.0.1:$DAEMON_PORT" "$(id -un)@127.0.0.1" | head -n 1)
