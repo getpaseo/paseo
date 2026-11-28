@@ -3,6 +3,16 @@
 This directory contains local mobile UI flows. Keep flows small enough that a
 failure screenshot proves the intended behavior, not just that the app launched.
 
+## iOS Remote SSH From A Link
+
+`remote-ssh-link-ios.yaml` opens a `#ssh=` link in a Release build, confirms it,
+and waits for the host's start screen, so the app's own SSH client reached the
+daemon. `.github/workflows/ios-remote-ssh.yml` runs it on a simulator with a
+daemon and an unprivileged sshd on the runner, and makes the link with
+`e2e/mobile/remote-ssh/make-link.mjs`. Build the app signed to run locally
+(`CODE_SIGN_IDENTITY=-`): an unsigned simulator app cannot use the keychain,
+where the app keeps its SSH keys.
+
 ## iOS Sidebar Close Regression
 
 `ios-sidebar-close-regression.yaml` exercises close swipes over a semantic header

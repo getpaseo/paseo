@@ -58,34 +58,16 @@ jobs:
       - name: Build workspace packages
         run: npm run build:app-deps && npm run build:server
 
-      # ccache keeps compiled C, C++ and Objective-C between runs; React Native's pods are most
-      # of the native build. Expo's Podfile reads the switch from Podfile.properties.json.
       - name: Generate the iOS project
         working-directory: packages/app
-        run: |
-          brew install ccache
-          npx expo prebuild --platform ios --clean --non-interactive --no-install
-          node -e '
-            const fs = require("node:fs");
-            const file = "ios/Podfile.properties.json";
-            const properties = JSON.parse(fs.readFileSync(file, "utf8"));
-            fs.writeFileSync(file, JSON.stringify({ ...properties, "apple.ccacheEnabled": "true" }, null, 2));'
-          cd ios && pod install
-
-      - uses: actions/cache/restore@v4
-        with:
-          path: ~/Library/Caches/ccache
-          key: ios-ccache-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
-          restore-keys: ios-ccache-
+        run: npx expo prebuild --platform ios --clean --non-interactive
 
       # Release embeds the JavaScript bundle, so no Metro server is needed. The app is signed to
       # run locally ("-"): the simulator keychain, which holds the app's SSH keys, refuses an app
       # without a signature.
       - name: Build the app for the simulator
-        id: build
         working-directory: packages/app/ios
         run: |
-          ccache --zero-stats > /dev/null
           workspace=$(ls -d *.xcworkspace | head -n 1)
           if ! xcodebuild -workspace "$workspace" -scheme "${workspace%.xcworkspace}" \
             -configuration Release -sdk iphonesimulator \
@@ -99,13 +81,6 @@ jobs:
             exit 1
           fi
           tail -n 3 "$RUNNER_TEMP/xcodebuild.log"
-          ccache --show-stats
-
-      - uses: actions/cache/save@v4
-        if: always() && steps.build.outcome != 'skipped'
-        with:
-          path: ~/Library/Caches/ccache
-          key: ios-ccache-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
 
       - name: Boot a simulator and install the app
         run: |

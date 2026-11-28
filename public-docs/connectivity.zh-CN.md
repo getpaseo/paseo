@@ -6,7 +6,7 @@ nav: 连接
 
 # 连接 {#connectivity}
 
-你的 Paseo 应用连接的是运行在你电脑或服务器上的 daemon。Paseo 桌面端、CLI 和 Android 应用可以通过 SSH 隧道连接。移动客户端也可以通过 Paseo 中继连接，或者用 Tailscale 直接连接。
+你的 Paseo 应用连接的是运行在你电脑或服务器上的 daemon。Paseo 桌面端、CLI 和移动应用可以通过 SSH 隧道连接。移动客户端也可以通过 Paseo 中继连接，或者用 Tailscale 直接连接。
 
 这里说的是客户端到 daemon 的传输。如果你要找的是由 GitHub、Slack 和 Discord 事件启动 Agent 的服务，那是 [Hub](/docs/hub)。
 
@@ -16,7 +16,7 @@ nav: 连接
 
 ## SSH {#ssh}
 
-SSH 传输连接到一个已有的 daemon。它不会在远程主机上安装、启动或配置 Paseo。Paseo 桌面端和 CLI 使用你本地的 OpenSSH 客户端；Android 应用自带 SSH 客户端，设置方法见[从 Android 应用连接](#from-the-android-app)。
+SSH 传输连接到一个已有的 daemon。它不会在远程主机上安装、启动或配置 Paseo。Paseo 桌面端和 CLI 使用你本地的 OpenSSH 客户端；Android 和 iOS 应用自带 SSH 客户端，设置方法见[从移动应用连接](#from-the-mobile-app)。
 
 连接之前：
 
@@ -41,7 +41,7 @@ paseo --host ssh://user@host:2222 ls -a
 paseo --host 'ssh://user@host?daemonPort=7777' ls -a
 ```
 
-用 `identityFile` 只使用一个密钥登录、不使用其他密钥。它是运行 `ssh` 的机器上的路径，必须是绝对路径或以 `~/` 开头。Paseo 会传入 `-o IdentitiesOnly=yes -i <file>`，因此不会提供 SSH agent 和 SSH 配置中的密钥。这样，只能连接 daemon 端口的受限密钥（例如[从 Android 应用连接](#from-the-android-app)中的 `authorized_keys` 行）不会与你平常的登录混用：
+用 `identityFile` 只使用一个密钥登录、不使用其他密钥。它是运行 `ssh` 的机器上的路径，必须是绝对路径或以 `~/` 开头。Paseo 会传入 `-o IdentitiesOnly=yes -i <file>`，因此不会提供 SSH agent 和 SSH 配置中的密钥。这样，只能连接 daemon 端口的受限密钥（例如[从移动应用连接](#from-the-mobile-app)中的 `authorized_keys` 行）不会与你平常的登录混用：
 
 ```bash
 paseo --host 'ssh://user@host?identityFile=~/.ssh/paseo_ed25519' ls -a
@@ -55,9 +55,9 @@ paseo --host 'ssh://user@host?identityFile=~/.ssh/paseo_ed25519' ls -a
 
 如果远程 daemon 设置了密码，请在 **守护进程密码** 中输入；它会随主机一起保存，并在每次连接时发送，与直连的密码一样。SSH 登录本身仍然基于密钥，Paseo 从不提示输入 SSH 密码。
 
-### 从 Android 应用连接 {#from-the-android-app}
+### 从移动应用连接 {#from-the-mobile-app}
 
-Android 应用使用它为本设备创建的密钥登录，并在第一次连接某台主机时请你核对该主机的密钥。
+Android 和 iOS 应用使用它们为本设备创建的密钥登录，并在第一次连接某台主机时请你核对该主机的密钥。
 
 1. 在远程主机上启动 Paseo daemon。
 2. 在 Paseo 中打开 **设置 → 添加主机 → 远程 SSH**。
@@ -83,7 +83,7 @@ ssh://user@host[:port]?daemonPort=<port>&hostKey=<host key>&password=<daemon pas
 
 包含密码或密钥的链接就是该 daemon 的凭据。只在屏幕上显示它，不要保存或发送。
 
-应用使用设备密钥或链接中的登录密钥登录。它不会询问 SSH 密码或一次性密码，也不支持 SSH agent 或跳板机。SSH 服务器必须允许 TCP 转发（`AllowTcpForwarding`，默认开启）。如果主机密钥发生变化，应用会拒绝连接，直到你重新添加该主机并替换受信任的密钥。iOS 应用暂不提供远程 SSH。
+应用使用设备密钥或链接中的登录密钥登录。它不会询问 SSH 密码或一次性密码，也不支持 SSH agent 或跳板机。SSH 服务器必须允许 TCP 转发（`AllowTcpForwarding`，默认开启）。如果主机密钥发生变化，应用会拒绝连接，直到你重新添加该主机并替换受信任的密钥。
 
 ## Paseo 中继 {#paseo-relay}
 

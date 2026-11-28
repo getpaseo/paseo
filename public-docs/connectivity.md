@@ -8,7 +8,7 @@ category: Getting started
 
 # Connectivity
 
-Your Paseo app connects to the daemon running on your computer or server. Paseo Desktop, the CLI and the Android app can tunnel through SSH. Mobile clients can also connect through the Paseo relay or directly with Tailscale.
+Your Paseo app connects to the daemon running on your computer or server. Paseo Desktop, the CLI and the mobile apps can tunnel through SSH. Mobile clients can also connect through the Paseo relay or directly with Tailscale.
 
 This is client-to-daemon transport. If you are looking for the service that starts agents from GitHub, Slack, and Discord events, that is [Hub](/docs/hub).
 
@@ -18,7 +18,7 @@ This is client-to-daemon transport. If you are looking for the service that star
 
 ## SSH
 
-SSH transport connects to an existing daemon. It does not install, start, or configure Paseo on the remote host. Paseo Desktop and the CLI use your local OpenSSH client; the Android app is its own SSH client, set up as described in [From the Android app](#from-the-android-app).
+SSH transport connects to an existing daemon. It does not install, start, or configure Paseo on the remote host. Paseo Desktop and the CLI use your local OpenSSH client; the Android and iOS apps are their own SSH client, set up as described in [From the mobile app](#from-the-mobile-app).
 
 Before connecting:
 
@@ -43,7 +43,7 @@ Set a different remote daemon port with `daemonPort`:
 paseo --host 'ssh://user@host?daemonPort=7777' ls -a
 ```
 
-Log in with one key and no other with `identityFile`, a path on the machine that runs `ssh`, absolute or under `~/`. Paseo passes `-o IdentitiesOnly=yes -i <file>`, so keys from your agent and SSH config are not offered. That keeps a key restricted to the daemon's port, such as the `authorized_keys` line under [From the Android app](#from-the-android-app), from meeting your ordinary logins:
+Log in with one key and no other with `identityFile`, a path on the machine that runs `ssh`, absolute or under `~/`. Paseo passes `-o IdentitiesOnly=yes -i <file>`, so keys from your agent and SSH config are not offered. That keeps a key restricted to the daemon's port, such as the `authorized_keys` line under [From the mobile app](#from-the-mobile-app), from meeting your ordinary logins:
 
 ```bash
 paseo --host 'ssh://user@host?identityFile=~/.ssh/paseo_ed25519' ls -a
@@ -57,9 +57,9 @@ In Paseo Desktop, open **Settings → Add host → Remote SSH** and enter the sa
 
 If the remote daemon has a password, enter it in **Daemon password**; it is stored with the host and sent on every connection, the same as a direct connection's password. SSH login itself stays key-based — Paseo never prompts for an SSH password.
 
-### From the Android app
+### From the mobile app
 
-The Android app logs in with a key it creates for the device, and asks you to check a host's key the first time it connects to it.
+The Android and iOS apps log in with a key they create for the device, and ask you to check a host's key the first time it connects to it.
 
 1. Start the Paseo daemon on the remote host.
 2. In Paseo, open **Settings → Add host → Remote SSH**.
@@ -85,7 +85,7 @@ ssh://user@host[:port]?daemonPort=<port>&hostKey=<host key>&password=<daemon pas
 
 A link with a password or key is a credential for the daemon. Show it on screen; don't save or send it.
 
-The app logs in with the device key, or a link's login key. It does not ask for SSH passwords or one-time passwords, and has no SSH agent or jump hosts. The SSH server must allow TCP forwarding (`AllowTcpForwarding`, on by default). If a host's key changes, the app refuses to connect until you add the host again and replace the trusted key. The iOS app does not offer Remote SSH yet.
+The app logs in with the device key, or a link's login key. It does not ask for SSH passwords or one-time passwords, and has no SSH agent or jump hosts. The SSH server must allow TCP forwarding (`AllowTcpForwarding`, on by default). If a host's key changes, the app refuses to connect until you add the host again and replace the trusted key.
 
 ## Paseo relay
 
