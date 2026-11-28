@@ -9,6 +9,7 @@ import type {
   RestartRequestedStatusPayloadSchema,
   ServerInfoStatusPayload,
   SessionInboundMessage,
+  SessionOutboundMessage,
   ShutdownRequestedStatusPayloadSchema,
   WSOutboundMessage,
 } from "@getpaseo/protocol/messages";
@@ -25,7 +26,10 @@ export type RestartRequestedStatusPayload = z.infer<typeof RestartRequestedStatu
 export type ShutdownRequestedStatusPayload = z.infer<typeof ShutdownRequestedStatusPayloadSchema>;
 
 export interface DaemonProtocolCodec {
-  validateOutbound(input: unknown): OutboundValidationResult;
+  validateOutbound(
+    input: unknown,
+    onUnsupportedWorkspaceTabs?: (messageType: SessionOutboundMessage["type"]) => void,
+  ): OutboundValidationResult;
   parseInbound(message: unknown): SessionInboundMessage;
   parseServerInfo(payload: unknown): ServerInfoStatusPayload | null;
   parseAgentCreatedStatus(payload: unknown): AgentCreatedStatusPayload | null;

@@ -1541,6 +1541,7 @@ export class DaemonClientCore {
   private pluginClientBundlesWrite: PluginClientBundle[] | undefined;
   private pluginClientBundlesWriting = false;
   private logger: Logger;
+  private warnedUnsupportedWorkspaceTabs = false;
   private pendingSendQueue: PendingSend[] = [];
   /**
    * Lowest relay endpoint security this client accepts on its next attempt.
@@ -7781,7 +7782,7 @@ export class DaemonClientCore {
     const validationTrace = this.beginTraceSection("paseo.ws.validate");
     let parsed: OutboundValidationResult;
     try {
-      parsed = this.codec.validateOutbound(parsedJson);
+      parsed = this.codec.validateOutbound(parsedJson, this.warnUnsupportedWorkspaceTabs);
     } finally {
       this.endTraceSection(validationTrace);
     }
@@ -7844,6 +7845,12 @@ export class DaemonClientCore {
       this.runtimeMetrics?.recordAgentStream(parsed.data.message.payload);
     }
   }
+
+  private readonly warnUnsupportedWorkspaceTabs = (msgType: SessionOutboundMessage["type"]) => {
+    if (this.warnedUnsupportedWorkspaceTabs) return;
+    this.warnedUnsupportedWorkspaceTabs = true;
+    this.logger.warn({ msgType }, "Skipped unsupported shared workspace tabs");
+  };
 
   private handlePluginFrame(rawBytes: Uint8Array): void {
     const frame = decodePluginFrame(rawBytes);
