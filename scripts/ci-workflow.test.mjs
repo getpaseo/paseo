@@ -13,6 +13,7 @@ const repoRoot = new URL("../", import.meta.url);
 const ciWorkflowPath = new URL(".github/workflows/ci.yml", repoRoot);
 const dockerWorkflowPath = new URL(".github/workflows/docker.yml", repoRoot);
 const nixWorkflowPath = new URL(".github/workflows/nix.yml", repoRoot);
+const desktopPackagesWorkflowPath = new URL(".github/workflows/desktop-packages.yml", repoRoot);
 const filtersPath = new URL(".github/ci-paths.yml", repoRoot);
 const serverTsconfigPath = new URL("packages/server/tsconfig.server.json", repoRoot);
 const desktopPackagePath = new URL("packages/desktop/package.json", repoRoot);
@@ -94,6 +95,20 @@ function filesUnder(relativeDirectory, predicate) {
     .sort();
 }
 
+// Evaluates a workflow's own cancel-in-progress expression for a given trigger.
+function cancelsInProgress(workflowPath, { ref, event = "push", inputs = {} }) {
+  const source = readFileSync(workflowPath, "utf8");
+  const expression = /^concurrency:\n  group: .+\n  cancel-in-progress: \$\{\{ (.+) \}\}$/m.exec(
+    source,
+  );
+  assert.ok(expression, `${workflowPath.pathname} decides cancellation per run`);
+  return runInNewContext(expression[1], {
+    github: { ref, event_name: event },
+    inputs,
+    startsWith: (value, prefix) => value.startsWith(prefix),
+  });
+}
+
 test("gated checks are statically named jobs with real job-level gating", () => {
   const workflowSource = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(workflowSource);
@@ -115,10 +130,7 @@ test("gated checks are statically named jobs with real job-level gating", () => 
 });
 
 test("pull-request checks run for every base branch, including stacked PRs", () => {
-  for (const workflowPath of [
-    ciWorkflowPath,
-    new URL(".github/workflows/desktop-packages.yml", repoRoot),
-  ]) {
+  for (const workflowPath of [ciWorkflowPath, nixWorkflowPath, desktopPackagesWorkflowPath]) {
     const trigger = readFileSync(workflowPath, "utf8").split("jobs:", 1)[0];
     const pullRequest = trigger.match(/^  pull_request:\n((?:    .*\n)*)/m);
     assert.ok(pullRequest, `${workflowPath.pathname} runs on pull requests`);
@@ -126,13 +138,19 @@ test("pull-request checks run for every base branch, including stacked PRs", () 
   }
 });
 
-test("change gating allows superseded workflow runs to cancel", () => {
-  const ci = readFileSync(ciWorkflowPath, "utf8");
+test("superseded CI and packaging runs cancel everywhere except main", () => {
   assert.match(
-    ci,
-    /^concurrency:\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\n  cancel-in-progress: true$/m,
-    "a newer push to any ref, main included, cancels the superseded run",
+    readFileSync(ciWorkflowPath, "utf8"),
+    /^concurrency:\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}$/m,
+    "CI groups runs by ref",
   );
+  for (const workflowPath of [ciWorkflowPath, dockerWorkflowPath, desktopPackagesWorkflowPath]) {
+    const cancels = (ref) => cancelsInProgress(workflowPath, { ref });
+    // A run cancelled mid-flight leaves CANCELLED checks, which paint the main commit red.
+    assert.equal(cancels("refs/heads/main"), false, workflowPath.pathname);
+    assert.equal(cancels("refs/pull/1/merge"), true, workflowPath.pathname);
+    assert.equal(cancels("refs/heads/release/1.0"), true, workflowPath.pathname);
+  }
   for (const workflowPath of [ciWorkflowPath, dockerWorkflowPath, nixWorkflowPath]) {
     const source = readFileSync(workflowPath, "utf8");
     assert.doesNotMatch(
@@ -146,6 +164,14 @@ test("change gating allows superseded workflow runs to cancel", () => {
 test("published npm packages declare and ship the repository license", () => {
   const rootManifest = JSON.parse(readFileSync(new URL("package.json", repoRoot), "utf8"));
   assert.match(rootManifest.scripts["release:publish"], /scripts\/publish-release-packages\.mjs/);
+  assert.match(
+    rootManifest.scripts["release:ship"],
+    /^npm run release:push && npm run release:publish$/,
+  );
+  assert.match(
+    rootManifest.scripts["release:ship:beta"],
+    /^npm run release:push && npm run release:publish:beta$/,
+  );
   const workspaceArgs = PUBLISH_WORKSPACES.map((workspace) => `--workspace=${workspace}`);
   const packed = JSON.parse(
     execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json", ...workspaceArgs], {
@@ -286,7 +312,7 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/react-native-enriched-markdown/**",
     ],
     relay: ["packages/relay/**"],
-    cli: ["packages/cli/**"],
+    cli: ["packages/cli/**", "packages/server/**", "plugins/**"],
   });
 });
 
@@ -367,40 +393,70 @@ test("browser and desktop tests have exclusive, directory-owned suites", () => {
   ]);
 });
 
-test("packaging runs on main without allocating pull-request runners", () => {
-  for (const workflowPath of [dockerWorkflowPath, nixWorkflowPath]) {
-    const source = readFileSync(workflowPath, "utf8");
-    const trigger = source.split("jobs:", 1)[0];
-    assert.match(trigger, /push:\s*\n\s+branches: \[main\]/);
-    assert.doesNotMatch(trigger, /pull_request/);
-    assert.doesNotMatch(source, /dorny\/paths-filter/);
-  }
+test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
   const docker = readFileSync(dockerWorkflowPath, "utf8");
+  const dockerTrigger = docker.split("jobs:", 1)[0];
+  assert.match(dockerTrigger, /push:\s*\n\s+branches: \[main\]/);
+  assert.doesNotMatch(dockerTrigger, /pull_request/);
+  assert.doesNotMatch(docker, /dorny\/paths-filter/);
   assert.match(
     docker,
     /group: docker-\$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.publish == 'true' && format\('publish-\{0\}', inputs\.paseo_version \|\| github\.run_id\) \|\| github\.ref \}\}/,
     "manual Docker release retries use their own concurrency group so main pushes never cancel them",
   );
-  assert.match(
-    docker,
-    /cancel-in-progress: \$\{\{ !startsWith\(github\.ref, 'refs\/tags\/'\) && !\(github\.event_name == 'workflow_dispatch' && inputs\.publish == 'true'\) \}\}/,
-    "Docker cancels superseded non-tag main checks while preserving tag and manual publish runs",
+  assert.equal(
+    cancelsInProgress(dockerWorkflowPath, { ref: "refs/tags/v1.0.0" }),
+    false,
+    "tag publishes finish",
   );
+  const dispatch = (publish) =>
+    cancelsInProgress(dockerWorkflowPath, {
+      ref: "refs/heads/release/1.0",
+      event: "workflow_dispatch",
+      inputs: { publish },
+    });
+  assert.equal(dispatch("true"), false, "manual publishes finish");
+  assert.equal(dispatch("false"), true, "a newer manual check supersedes the running one");
+
   const nix = readFileSync(nixWorkflowPath, "utf8");
-  assert.match(nix.split("jobs:", 1)[0], /^\s+workflow_dispatch:/m);
+  const nixTrigger = nix.split("jobs:", 1)[0];
+  assert.match(nixTrigger, /push:\s*\n\s+branches: \[main\]/);
+  assert.match(nixTrigger, /^\s+workflow_dispatch:/m);
+  assert.match(nixTrigger, /pull_request:\s*\n\s+paths:/);
+  for (const expectedPath of [
+    "nix/**",
+    "packages/server/**",
+    "packages/cli/**",
+    "packages/desktop/**",
+    "scripts/trace-daemon.mjs",
+    "scripts/is-main-module.mjs",
+    ".github/workflows/nix.yml",
+  ]) {
+    assert.match(
+      nixTrigger,
+      new RegExp(`- "${expectedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`),
+      `Nix PR paths include ${expectedPath}`,
+    );
+  }
+  assert.match(nixTrigger, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+  assert.doesNotMatch(nix, /dorny\/paths-filter/);
+  assert.match(
+    jobBlocks(nix).get("build-desktop-darwin").join("\n"),
+    /^    if: \$\{\{ github\.event_name != 'pull_request' \}\}$/m,
+    "Nix PR checks run the Linux build and daemon smoke without allocating macOS runners",
+  );
 });
 
 test("CI and desktop packaging verify release branches isolated from main traffic", () => {
   const ciTrigger = readFileSync(ciWorkflowPath, "utf8").split("jobs:", 1)[0];
   assert.match(ciTrigger, /push:\s*\n\s+branches: \[main, "release\/\*\*"\]/);
 
-  const source = readFileSync(new URL(".github/workflows/desktop-packages.yml", repoRoot), "utf8");
+  const source = readFileSync(desktopPackagesWorkflowPath, "utf8");
   const trigger = source.split("jobs:", 1)[0];
   assert.match(trigger, /push:\s*\n\s+branches: \[main, "release\/\*\*"\]/);
   assert.match(trigger, /^\s+workflow_dispatch:/m);
   assert.match(trigger, /pull_request:\s*\n\s+paths:/);
   assert.match(trigger, /- "packages\/desktop\/\*\*"/);
-  assert.match(trigger, /^\s+cancel-in-progress: true$/m);
   assert.doesNotMatch(source, /dorny\/paths-filter/);
   for (const action of ["actions/checkout", "actions/setup-node", "actions/upload-artifact"]) {
     assert.match(source, new RegExp(`${action}@[0-9a-f]{40} # v\\d+\\.\\d+\\.\\d+`));
@@ -432,7 +488,68 @@ test("stable iOS releases upload once and distribute to external testers before 
     review,
     /APP_BUILD_VERSION="\$\{\{ needs\.build_ios\.outputs\.app_build_version \}\}"/,
   );
+  assert.match(review, /REPLACE_IN_REVIEW="false"/);
   assert.match(review, /bundle exec fastlane ios submit_review/);
+});
+
+test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and tested", () => {
+  const resubmit = readFileSync(
+    new URL("packages/app/.eas/workflows/resubmit-ios-review.yml", repoRoot),
+    "utf8",
+  );
+  assert.match(
+    resubmit,
+    /replace_in_review:\s*\n\s+type: boolean\s*\n\s+required: false\s*\n\s+default: false/,
+  );
+  assert.match(resubmit, /export REPLACE_IN_REVIEW="\$\{\{ inputs\.replace_in_review \}\}"/);
+  assert.match(resubmit, /bundle exec fastlane ios submit_review/);
+
+  const status = readFileSync(
+    new URL("packages/app/.eas/workflows/ios-review-status.yml", repoRoot),
+    "utf8",
+  );
+  assert.match(status, /^  workflow_dispatch: \{\}$/m);
+  assert.match(status, /bundle exec fastlane ios review_status/);
+
+  const cancel = readFileSync(
+    new URL("packages/app/.eas/workflows/cancel-ios-review.yml", repoRoot),
+    "utf8",
+  );
+  assert.match(cancel, /expected_version:\s*\n\s+type: string\s*\n\s+required: false/);
+  assert.match(cancel, /export EXPECTED_VERSION="\$\{\{ inputs\.expected_version \}\}"/);
+  assert.match(cancel, /bundle exec fastlane ios cancel_review/);
+
+  // Validate all EAS workflow YAML files with Ruby's built-in Psych YAML parser,
+  // check Ruby syntax on Fastlane files, and run the Ruby unit test suite.
+  const yamlCheck = spawnSync(
+    "ruby",
+    [
+      "-ryaml",
+      "-e",
+      'ARGV.each { |p| data = YAML.safe_load_file(p); raise "Invalid YAML: #{p}" unless data.is_a?(Hash) && data["jobs"].is_a?(Hash) }',
+      "packages/app/.eas/workflows/release-mobile.yml",
+      "packages/app/.eas/workflows/resubmit-ios-review.yml",
+      "packages/app/.eas/workflows/ios-review-status.yml",
+      "packages/app/.eas/workflows/cancel-ios-review.yml",
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.equal(yamlCheck.status, 0, yamlCheck.stderr || yamlCheck.stdout);
+
+  for (const rubyFile of [
+    "packages/app/fastlane/Fastfile",
+    "packages/app/fastlane/ios_review.rb",
+    "packages/app/fastlane/ios_review_test.rb",
+  ]) {
+    const syntax = spawnSync("ruby", ["-c", rubyFile], { cwd: repoRoot, encoding: "utf8" });
+    assert.equal(syntax.status, 0, syntax.stderr || syntax.stdout);
+  }
+
+  const unitTests = spawnSync("ruby", ["packages/app/fastlane/ios_review_test.rb"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  assert.equal(unitTests.status, 0, `${unitTests.stdout}\n${unitTests.stderr}`);
 });
 
 test("eight Playwright shards share two-worker coverage", () => {
