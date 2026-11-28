@@ -117,6 +117,8 @@ export const fr: TranslationResources = {
       groupByProject: "Grouper par projet",
       groupByStatus: "Grouper par statut",
       copyBrowserHostName: "Copier le nom de l’hôte du navigateur",
+      profileGroupLabel: "Profil",
+      profileSearchKeywords: "profil appliquer un profil profil d'agent préréglage",
       modelGroupLabel: "Modèle",
       modelSearchKeywords:
         "changer de modèle modifier le modèle définir le modèle sélectionner le modèle model",
@@ -245,6 +247,9 @@ export const fr: TranslationResources = {
       searchPlaceholder: "Rechercher un mode…",
       selectWithValue: "Choisir le mode de l’agent ({{value}})",
     },
+    sheet: {
+      title: "Réglages de l'agent",
+    },
     hints: {
       thinking: "Mode de réflexion",
       model: "Changer de modèle",
@@ -297,6 +302,7 @@ export const fr: TranslationResources = {
     archived: {
       callout: "Cet agent est archivé",
       unarchive: "Désarchiver",
+      unarchiving: "Désarchivage...",
     },
   },
   sessions: {
@@ -350,6 +356,7 @@ export const fr: TranslationResources = {
       viewDiagram: "Afficher le diagramme",
     },
     actions: {
+      copyQuote: "Copier la citation",
       copyCode: "Copier le code",
       copyTurn: "Copier l’échange",
       copyMessage: "Copier le message",
@@ -513,7 +520,20 @@ export const fr: TranslationResources = {
       copyBranchName: "Copier le nom de la branche",
       copied: "Copié",
     },
+    linkActions: {
+      openInPaseo: "Ouvrir dans Paseo",
+      openInDefaultBrowser: "Ouvrir dans le navigateur par défaut",
+      copyLink: "Copier le lien",
+      linkCopiedLabel: "Lien",
+    },
     fileActions: {
+      revealInFiles: "Afficher dans Fichiers",
+      openInDefaultApp: "Ouvrir avec l’application par défaut",
+      pathCopiedLabel: "Chemin",
+      relativePathCopiedLabel: "Chemin relatif",
+      openInDefaultAppFailed: "Impossible d’ouvrir le fichier avec son application par défaut",
+      outsideWorkspace: "Ce fichier est en dehors de l’espace de travail",
+      notFoundInFiles: "Fichier introuvable dans Fichiers",
       openFile: "Ouvrir le fichier",
       openIn: "Ouvrir dans {{target}}",
       openToSide: "Ouvrir sur le côté",
@@ -546,6 +566,12 @@ export const fr: TranslationResources = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "Rechercher des fichiers",
+        clear: "Effacer la recherche",
+        loading: "Recherche de fichiers...",
+        empty: "Aucun fichier correspondant",
+      },
       sort: {
         name: "Nom",
         modified: "Date de modification",
@@ -658,6 +684,24 @@ export const fr: TranslationResources = {
         invalidUrl: "URL du navigateur invalide",
         unsupportedProtocol: "URL bloquée, protocole non pris en charge : {{protocol}}",
       },
+      routing: {
+        tooltipHost: "Navigation via {{hostName}}. Cliquez pour naviguer en local.",
+        tooltipLocal: "Navigation locale. Cliquez pour naviguer via {{hostName}}.",
+        switchToLocal: "Basculer le routage du navigateur de {{hostName}} vers Local",
+        switchToHost: "Basculer le routage du navigateur de Local vers {{hostName}}",
+      },
+      proxy: {
+        connecting: "Connexion à {{hostName}}...",
+        reconnecting: "Reconnexion à {{hostName}}...",
+        updateTitle: "Mettez à jour {{hostName}} pour naviguer via cet hôte",
+        updateDescription: "Cet hôte ne prend pas encore en charge le proxy du navigateur.",
+        routedTitle: "Le proxy du navigateur n’est pas disponible pour les hôtes routés",
+        routedDescription: "Connectez-vous directement à cet hôte ou naviguez en local.",
+        offlineTitle: "{{hostName}} est hors ligne",
+        offlineDescription: "Attendez la reconnexion de l’hôte ou naviguez en local.",
+        errorTitle: "Impossible de connecter le proxy du navigateur",
+        browseLocally: "Naviguer en local",
+      },
     },
     terminal: {
       hostDisconnected: "L’hôte n’est pas connecté",
@@ -740,7 +784,6 @@ export const fr: TranslationResources = {
         agentIdCopiedLabel: "ID de l’agent",
         terminalIdCopiedLabel: "ID du terminal",
         resumeCommandCopiedLabel: "Commande de reprise",
-        filePathCopiedLabel: "Chemin du fichier",
         resumeIdUnavailable: "ID de reprise indisponible",
         resumeCommandUnavailable: "Commande de reprise indisponible",
         reloadingAgent: "Rechargement de l’agent…",
@@ -926,6 +969,7 @@ export const fr: TranslationResources = {
           pushBehind:
             "Push indisponible pour l’instant : des modifications plus récentes doivent d’abord être récupérées",
           pushNothing: "Push indisponible : il n’y a rien de nouveau à pousser",
+          pushUpstreamGone: "Push indisponible : la branche suivie par cette branche n’existe plus",
           pullAndPushNoRemote:
             "Pull et push indisponibles : cette branche n’est pas encore liée à un dépôt distant",
           pullAndPushDirty:
@@ -982,6 +1026,8 @@ export const fr: TranslationResources = {
         },
         archiveWarning: {
           title: "Archiver « {{workspaceName}} » ?",
+          bulkTitle: "Archiver {{count}} espaces de travail ?",
+          bulkWorkspaceReason: "{{workspaceName}} : {{reason}}",
           confirm: "Archiver",
           cancel: "Annuler",
           uncommittedChanges: "Modifications non commitées",
@@ -1395,6 +1441,7 @@ export const fr: TranslationResources = {
         rename: "Renommer l’espace de travail",
         pin: "Épingler en haut",
         unpin: "Désépingler",
+        select: "Sélectionner",
         archive: "Archiver",
         archiveWorkspace: "Archiver l’espace de travail",
         hideFromSidebar: "Masquer de la barre latérale",
@@ -1413,6 +1460,10 @@ export const fr: TranslationResources = {
         submit: "Renommer",
         invalidBranchName: "Nom de branche invalide",
       },
+      selection: {
+        count: "{{count}} sélectionnés",
+        exit: "Quitter la sélection",
+      },
       toasts: {
         workspacePathUnavailable: "Chemin de l’espace de travail indisponible",
         pathCopied: "Chemin copié",
@@ -1420,7 +1471,9 @@ export const fr: TranslationResources = {
         hostDisconnected: "L’hôte n’est pas connecté",
         hideFailed: "Impossible de masquer l’espace de travail",
         archiveFailed: "Impossible d’archiver l’espace de travail",
+        archiveMultipleFailed: "Impossible d’archiver {{count}} espaces de travail",
         archived: "Espace de travail archivé",
+        archivedCount: "{{count}} espaces de travail archivés",
         undoArchive: "Annuler",
         undoArchiveFailed: "Impossible d’annuler l’archivage",
       },
@@ -1567,6 +1620,8 @@ export const fr: TranslationResources = {
       status: {
         checking: "Recherche de mises à jour de l’application…",
         installing: "Installation de la mise à jour de l’application…",
+        downloadingVersionProgress: "Téléchargement de {{version}}… {{percent}} %",
+        downloadingProgress: "Téléchargement de la mise à jour… {{percent}} %",
         upToDate: "L’application est à jour.",
         upToDateWithLastChecked: "À jour. Dernière vérification à {{time}}.",
         pending: "Nous vous préviendrons quand la mise à jour sera prête.",
@@ -1575,6 +1630,16 @@ export const fr: TranslationResources = {
         pendingWithVersion: "Mise à jour trouvée : {{version}}. Téléchargement…",
         pendingWithVersionAndLastChecked:
           "Mise à jour trouvée : {{version}}. Téléchargement… Dernière vérification à {{time}}.",
+        pendingWithVersionProgress:
+          "Mise à jour trouvée : {{version}}. Téléchargement… {{percent}} %",
+        pendingWithVersionProgressAndLastChecked:
+          "Mise à jour trouvée : {{version}}. Téléchargement… {{percent}} % Dernière vérification à {{time}}.",
+        downloadAvailableWithVersion: "Mise à jour disponible : {{version}}",
+        downloadAvailableWithVersionAndLastChecked:
+          "Mise à jour disponible : {{version}}. Dernière vérification à {{time}}.",
+        downloadAvailable: "Une mise à jour de l’application est disponible.",
+        downloadAvailableWithLastChecked:
+          "Une mise à jour de l’application est disponible. Dernière vérification à {{time}}.",
         availableWithVersion: "Mise à jour prête : {{version}}",
         availableWithVersionAndLastChecked:
           "Mise à jour prête : {{version}}. Dernière vérification à {{time}}.",
@@ -1587,14 +1652,21 @@ export const fr: TranslationResources = {
       },
       installError: "Impossible d’installer la mise à jour de l’application de bureau.",
       callout: {
+        downloadingTitle: "Téléchargement de la mise à jour",
         installingTitle: "Installation de la mise à jour",
         failedTitle: "Échec de la mise à jour",
         availableTitle: "Mise à jour disponible",
         genericError: "Une erreur s’est produite.",
         whatsNew: "Nouveautés",
+        downloadingAction: "Téléchargement…",
         installingAction: "Installation…",
+        downloadAndRestart: "Télécharger",
         installAndRestart: "Installer et redémarrer",
+        downloadingVersionDescription: "Téléchargement de {{version}}… {{percent}} %",
+        downloadingDescription: "Téléchargement de la mise à jour… {{percent}} %",
         installingDescription: "Installation et redémarrage…",
+        versionAvailable: "La version {{version}} est disponible au téléchargement.",
+        newVersionAvailable: "Une nouvelle version est disponible au téléchargement.",
         versionReady: "La version {{version}} est prête à être installée.",
         newVersionReady: "Une nouvelle version est prête à être installée.",
         restartWarning:
@@ -1824,12 +1896,6 @@ export const fr: TranslationResources = {
             "L'application mobile native complète vous permet de contrôler n'importe quel ordinateur Paseo depuis votre téléphone",
           appStore: "App Store",
           googlePlay: "Google Play",
-          connectTitle: "Choisissez comment vous connecter",
-          connectDocs: "Docs",
-          openConnectDocs: "Ouvrir la documentation sur la connectivité",
-          recommended: "Recommandé",
-          relay: { title: "Relais", hint: "Chiffré de bout en bout, scannez un QR code" },
-          tailscale: { title: "Tailscale", hint: "Demande un peu de configuration" },
         },
       },
     },
@@ -1850,11 +1916,15 @@ export const fr: TranslationResources = {
     defaultModel: "Par défaut",
     profiles: "Profils",
     providers: "Fournisseurs",
+    models: "Modèles",
     model: "Modèle",
     editProfiles: "Modifier",
     editProfilesLabel: "Modifier les profils d’agent",
     createProfile: "Créer un profil",
     createProfileFromModel: "Créer un profil à partir de ce modèle",
+    profileSaved: "« {{name}} » enregistré",
+    undo: "Annuler",
+    undoProfileSave: "Annuler l’enregistrement du profil",
     editProfileLabel: "Modifier {{name}}",
     editProfilesCount: "Modifier les profils ({{count}})",
     modelCount: "{{count}} modèle",
@@ -1866,6 +1936,12 @@ export const fr: TranslationResources = {
     searchAllPlaceholder: "Rechercher dans tous les modèles…",
     searchPlaceholder: "Rechercher des modèles…",
     openProviderSettings: "Ouvrir les paramètres de {{provider}}",
+    searchModelsAndProfilesPlaceholder: "Rechercher des modèles et des profils…",
+    shownOfTotal: "{{shown}} affichés sur {{total}}",
+    olderModels: "Modèles plus anciens ({{count}})",
+    allModels: "Tous les modèles ({{count}})",
+    olderTag: "Ancien",
+    allModelsTag: "Tous les modèles",
   },
   providerCatalog: {
     title: "Ajouter un fournisseur",
@@ -1902,6 +1978,36 @@ export const fr: TranslationResources = {
       noModelAvailable: "Aucun modèle disponible pour le fournisseur sélectionné",
       workspaceDirectoryNotFound: "Répertoire de l’espace de travail introuvable",
       hostDisconnected: "L’hôte n’est pas connecté",
+    },
+  },
+  devices: {
+    title: "Appareils",
+    waysToConnect: "Moyens de connexion",
+    docs: "Docs",
+    docsAccessibility: "Ouvrir la documentation sur la connectivité",
+    relay: {
+      title: "Relais",
+      hint: "Aucune configuration, chiffré de bout en bout, scannez un QR code",
+    },
+    tailscale: {
+      hint: "Connexion directe via votre tailnet, saisissez une adresse",
+      unavailable: "Tailscale ne fonctionne pas sur cet hôte",
+      install: "Obtenir Tailscale",
+      refresh: "Actualiser",
+      refreshing: "Actualisation...",
+      waiting: "En attente du démarrage de Tailscale sur cet hôte",
+      alwaysOn: "Toujours activé, car cet hôte accepte déjà les connexions Tailscale",
+      socket: "Désactivé, car cet hôte écoute sur un socket local",
+      launch: "Contrôlé par la commande qui démarre cet hôte",
+      update: "Mettez cet hôte à jour pour utiliser Tailscale",
+      updateDocs: "Comment mettre à jour",
+      address: "Sur un téléphone avec Tailscale, ajoutez un hôte à cette adresse",
+      statusError: "Impossible de vérifier Tailscale",
+      turnOnError: "Impossible d’activer Tailscale",
+      turnOffError: "Impossible de désactiver Tailscale",
+      confirmTitle: "Désactiver Tailscale ?",
+      confirmMessage: "Cet appareil est connecté via Tailscale et perdra sa connexion à l’hôte.",
+      confirmAction: "Désactiver",
     },
   },
   pairing: {
@@ -2374,7 +2480,7 @@ export const fr: TranslationResources = {
     title: "Paramètres",
     loading: "Chargement des paramètres…",
     groups: {
-      app: "Application",
+      app: "Cet appareil",
       host: "Hôte",
     },
     hostPicker: {
@@ -2392,7 +2498,9 @@ export const fr: TranslationResources = {
     groupInfo: "À propos de {{title}}",
     sections: {
       general: "Général",
+      hosts: "Hôtes",
       chat: "Discussion",
+      chatAndPanes: "Chat et panneaux",
       appearance: "Apparence",
       sidebar: "Barre latérale",
       terminal: "Terminal",
@@ -2405,6 +2513,16 @@ export const fr: TranslationResources = {
       permissions: "Autorisations",
       diagnostics: "Diagnostic",
       about: "À propos",
+    },
+    clientHosts: {
+      title: "Hôtes enregistrés",
+      info: "Hôtes auxquels cet appareil se connecte. Les noms, icônes, badges et routes ici ne concernent que cet appareil.",
+      backToHosts: "Retour aux hôtes",
+      routesTitle: "Comment cet appareil se connecte",
+      routesInfo:
+        "Routes enregistrées utilisées par cet appareil pour joindre cet hôte. Paseo choisit la plus rapide disponible.",
+      addRoute: "Ajouter une route",
+      activeRoute: "Active",
     },
     layout: en.settings.layout,
     editor: {
@@ -2422,6 +2540,50 @@ export const fr: TranslationResources = {
     },
     notifications: {
       title: "Notifications",
+      enabled: {
+        label: "Activer les notifications",
+        description: "Recevoir les notifications des agents, terminaux et plugins sur cet appareil",
+        pausedDescription:
+          "Toutes les notifications, y compris celles des plugins, sont suspendues sur cet appareil",
+      },
+      events: {
+        title: "Événements",
+        agentPermission: {
+          label: "L’agent demande une autorisation",
+          description: "Approbations, plans et questions",
+        },
+        agentError: {
+          label: "Erreur de l’agent",
+          description: "Quand un agent s’arrête avec une erreur",
+        },
+        agentFinished: {
+          label: "L’agent a terminé",
+          description: "Quand un agent termine un tour",
+        },
+        terminalNeedsInput: {
+          label: "Le terminal attend une saisie",
+          description: "Quand une commande de terminal attend une saisie",
+        },
+        terminalFinished: {
+          label: "Le terminal a terminé",
+          description: "Quand une commande de terminal se termine",
+        },
+      },
+      plugins: {
+        title: "Plugins",
+        enabled: {
+          label: "Notifications des plugins",
+          description: "Autoriser les plugins installés à envoyer des notifications",
+        },
+        empty:
+          "Les plugins installés apparaissent ici pour les mettre en sourdine individuellement",
+      },
+      legacyHostTitle: "Mettez à jour l’hôte pour les préférences push",
+      legacyHostHint:
+        "Mettez à jour les hôtes connectés pour synchroniser les préférences de notifications push de cet appareil",
+      desktop: {
+        title: "Système",
+      },
       permission: "Autorisation des notifications",
       refreshAccessibility: "Actualiser l’autorisation des notifications",
       playSound: "Émettre un son",
@@ -2439,6 +2601,8 @@ export const fr: TranslationResources = {
       projects: "Projets",
       connections: "Connexions",
       agents: "Agents",
+      tools: "Outils et instructions",
+      agentProfiles: "Profils d’agent",
       metadata: "Métadonnées",
       voice: "Voix",
       workspaces: "Espaces de travail",
@@ -2447,12 +2611,13 @@ export const fr: TranslationResources = {
       terminals: "Terminaux",
       plugins: "Plugins",
       host: "Aperçu",
+      daemon: "Daemon",
     },
     plugins: pluginSettings.fr,
     metadataGeneration: {
       title: "Génération de métadonnées",
       description:
-        "Choisissez le modèle utilisé par Paseo pour les titres d’espaces de travail, les noms de branches, les messages de commit et les brouillons de pull request",
+        "Choisissez le modèle et les instructions utilisés par Paseo pour les titres d’espaces de travail, les noms de branches, les messages de commit et les brouillons de pull request",
       selection: "Sélection du modèle",
       automatic: "Automatique",
       preferred: "Manuel",
@@ -2460,6 +2625,10 @@ export const fr: TranslationResources = {
       preferredHint: "Choisissez le modèle utilisé par Paseo",
       model: "Modèle",
       modelHint: "Seul ce modèle est utilisé. S’il échoue, Paseo n’essaie pas d’autre modèle",
+      instructions: "Instructions",
+      instructionsHint: "Appliquées à toutes les métadonnées générées sur cet hôte",
+      instructionsPlaceholder:
+        "Exemple : Écrire en français. Garder une formulation cohérente entre les titres et les commits. Ne pas utiliser de tirets cadratins.",
       docs: "Documentation",
       saveError: "Impossible de mettre à jour la génération de métadonnées",
     },
@@ -2659,9 +2828,28 @@ export const fr: TranslationResources = {
         stable: "Stable",
         beta: "Bêta",
       },
+      autoUpdate: {
+        label: "Mises à jour automatiques",
+        options: {
+          automatic: "Auto",
+          notify: "Notifier",
+          off: "Désactivé",
+        },
+        descriptions: {
+          automatic: "Vérifier et télécharger les mises à jour en arrière-plan",
+          notify: "Vérifier les mises à jour, mais ne télécharger que lorsque vous choisissez",
+          off: "Ne jamais vérifier automatiquement. Vérifier uniquement sur clic sur Vérifier",
+        },
+      },
       updates: {
         label: "Mises à jour de l’application",
         readyToInstall: "Prête à installer : {{version}}",
+        downloadTitle: "Télécharger la mise à jour de l’app de bureau",
+        downloadMessage: "La mise à jour de Paseo sera téléchargée et installée sur cet ordinateur",
+        downloadConfirm: "Télécharger et installer",
+        download: "Télécharger",
+        downloadTo: "Télécharger {{version}}",
+        downloading: "Téléchargement…",
         installTitle: "Installer la mise à jour de l’app de bureau",
         installMessage: "Paseo sera mis à jour sur cet ordinateur",
         installConfirm: "Installer la mise à jour",
@@ -2866,6 +3054,23 @@ export const fr: TranslationResources = {
         name: {
           label: "Nom",
         },
+        icon: {
+          label: "Icône",
+          accessibilityLabel: "Icône, {{value}}",
+          auto: "Auto",
+          autoDetected: "Auto ({{icon}})",
+          options: {
+            server: "Serveur",
+            laptop: "Portable",
+            desktop: "Bureau",
+            mini: "Mini",
+            workstation: "Station de travail",
+            cloud: "Cloud",
+            container: "Conteneur",
+            board: "Ordinateur monocarte",
+            terminal: "Terminal",
+          },
+        },
         color: {
           label: "Couleur",
           accessibilityLabel: "Couleur, {{value}}",
@@ -2902,6 +3107,14 @@ export const fr: TranslationResources = {
         local: "Local",
         remoteSsh: "SSH distant",
       },
+      connectionKinds: {
+        local: "Local",
+        relay: "Relais",
+        tailscale: "Tailscale",
+        ssh: "SSH",
+        direct: "Direct",
+        routed: "Via",
+      },
       connections: {
         title: "Connexions",
         removeTitle: "Supprimer la connexion",
@@ -2912,9 +3125,7 @@ export const fr: TranslationResources = {
         timeout: "Délai dépassé",
       },
       pairDevices: {
-        title: "Associer des appareils",
         rowTitle: "Associer un appareil",
-        rowHint: "Scannez un QR code ou copiez un lien pour connecter votre téléphone à cet hôte",
       },
       skills: {
         ...en.settings.host.skills,
@@ -2954,6 +3165,10 @@ export const fr: TranslationResources = {
           update: "Mettre à jour le skill",
           delete: "Supprimer le skill",
         },
+      },
+      tools: {
+        instructionsTitle: "Instructions",
+        toolsTitle: "Outils des agents",
       },
       orchestration: {
         title: "Orchestration",
@@ -3022,6 +3237,8 @@ export const fr: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "Profils d’agent",
+        sectionDescription:
+          "Enregistrez des réglages d’agent à sélectionner rapidement et utilisables par les agents pour déléguer du travail",
         unavailable: "Connectez-vous à cet hôte pour gérer les profils d’agent",
         unsupported: "Le daemon de cet hôte ne prend pas encore en charge les profils d’agent",
         emptyState:
@@ -3046,6 +3263,10 @@ export const fr: TranslationResources = {
         featuresLabel: "Fonctionnalités",
         featureCount: "{{count}} fonctionnalités",
         featureCountOne: "{{count}} fonctionnalité",
+        systemPromptLabel: "Prompt système",
+        systemPromptPlaceholder:
+          "Concentre-toi sur la mise en page, l’accessibilité et les jetons de design.",
+        systemPromptHint: "S’applique uniquement aux nouveaux agents",
         notesLabel: "Quand l’utiliser",
         notesPlaceholder:
           "À utiliser pour le travail sur l’UI : composants, mise en page et design tokens.",
@@ -3057,8 +3278,34 @@ export const fr: TranslationResources = {
         removeConfirmMessage: "Supprimer « {{name}} » ?",
         moveUp: "Monter",
         moveDown: "Descendre",
+        searchPlaceholder: "Rechercher des profils",
+        clearSearch: "Effacer la recherche",
+        noSearchMatches: "Aucun profil ne correspond à « {{query}} »",
+        noRoutingNote: "Aucune note",
+        duplicate: "Dupliquer",
+        copyName: "{{name}} (copie)",
+        moveToTop: "Placer en haut",
+        profileActions: "Actions pour {{name}}",
+        reorderProfile: "Réorganiser {{name}}",
+        previousProfile: "Profil précédent",
+        nextProfile: "Profil suivant",
+        chooseModelPlaceholder: "Sélectionner un modèle",
+        searchModelsPlaceholder: "Rechercher des modèles",
+        chooseModelSubtitle: "Sélectionner un modèle",
+        customizeSettings: "Personnaliser les réglages",
+        addRoutingNoteShort: "Ajouter une note",
+        providerOptionsLabel: "Options {{provider}}",
+        discardTitle: "Ignorer les modifications ?",
+        discardMessage: "Vous avez des modifications non enregistrées pour ce profil.",
+        discardConfirm: "Ignorer",
+        columns: {
+          profile: "Profil",
+          runtime: "Modèle et exécution",
+          whenToUse: "Quand l’utiliser",
+        },
       },
       daemon: {
+        runtimeTitle: "Exécution des agents",
         rename: {
           editLabel: "Modifier le libellé",
           title: "Renommer l’hôte",
@@ -3198,6 +3445,14 @@ export const fr: TranslationResources = {
         retrying: "Nouvelle tentative…",
         noSearchMatches: "Aucun modèle ne correspond à votre recherche",
         noneDetected: "Aucun modèle détecté",
+        shownInfo:
+          "Les modèles cochés apparaissent en premier dans les sélecteurs. La recherche trouve toujours les autres.",
+        shownCount: "Affichés ({{count}})",
+        allShown: "Tous les modèles affichés",
+        resetShown: "Réinitialiser",
+        resetShownLabel: "Afficher tous les modèles dans les sélecteurs",
+        shownReset: "Tous les modèles sont affichés",
+        failedToSaveShown: "Impossible d'enregistrer les modèles affichés",
         noCustom: "Aucun modèle personnalisé",
         title: "Modèles",
         custom: "Modèles personnalisés",

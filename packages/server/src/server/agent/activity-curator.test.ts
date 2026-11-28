@@ -118,10 +118,38 @@ describe("curateAgentActivity", () => {
         { kind: "agent-notification", agentId: "agt_child", event: "finished" },
         "Child is done.",
       ),
+      delivered(
+        {
+          kind: "agent-notification",
+          agentId: "agt_child",
+          title: "Child",
+          event: "permission-required",
+        },
+        "Child needs approval.",
+      ),
+      // A row an older daemon persisted with notification metadata.
+      {
+        type: "tool_call",
+        callId: "legacy",
+        name: "agent_message",
+        status: "completed",
+        error: null,
+        agentMessage: { event: "errored", sender: { id: "agt_old" }, text: "Old failure." },
+        detail: { type: "plain_text", text: "Old failure.", icon: "bot" },
+      },
     ];
 
     expect(curateAgentActivity(timeline)).toBe(
-      "[Message received] CI lead\nTake ownership.\nRead the handoff.\n[Agent finished] agt_child\nChild is done.",
+      [
+        "[Message received] CI lead",
+        "Take ownership.\nRead the handoff.",
+        "[Agent finished] agt_child",
+        "Child is done.",
+        "[Agent needs permission] Child",
+        "Child needs approval.",
+        "[Agent errored] agt_old",
+        "Old failure.",
+      ].join("\n"),
     );
   });
 
@@ -235,6 +263,20 @@ second line'`,
     const result = curateAgentActivity(timeline);
 
     expect(result).toBe('[paseo__create_agent] {"cwd":"/tmp/repo","initialPrompt":"do the thing"}');
+  });
+
+  it("summarizes a typed row by its detail when its name looks external", () => {
+    const timeline: AgentTimelineItem[] = [
+      toolCallItem({
+        callId: "hermes-terminal",
+        name: 'terminal: echo "whoami: $(whoami)" + 1 command',
+        detail: { type: "shell", command: 'echo "whoami: $(whoami)" && uname -s' },
+      }),
+    ];
+
+    const result = curateAgentActivity(timeline);
+
+    expect(result).toBe('[Shell] echo "whoami: $(whoami)" && uname -s');
   });
 
   it("collapses repeated tool updates by callId", () => {
