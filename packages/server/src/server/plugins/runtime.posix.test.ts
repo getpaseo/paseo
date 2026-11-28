@@ -2619,7 +2619,13 @@ describe("open-hook launch wrap across plugins", () => {
       if (message.type === "initialize") {
         callback?.(null);
         queueMicrotask(() =>
-          child.emitMessage({ type: "ready", methods: [], providers: [], hooks }),
+          child.emitMessage({
+            type: "ready",
+            methods: [],
+            providers: [],
+            hooks,
+            forgeProviders: [],
+          }),
         );
         return true;
       }
