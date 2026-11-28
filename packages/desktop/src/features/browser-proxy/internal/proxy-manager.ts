@@ -91,7 +91,11 @@ function isLoopbackRemoteAddress(address: string | undefined): boolean {
 function targetsEqual(left: BrowserProxyTarget, right: BrowserProxyTarget): boolean {
   if (left.type !== right.type) return false;
   if (left.type === "directTcp" && right.type === "directTcp") {
-    return left.endpoint === right.endpoint && (left.useTls ?? false) === (right.useTls ?? false);
+    return (
+      left.endpoint === right.endpoint &&
+      (left.useTls ?? false) === (right.useTls ?? false) &&
+      left.daemonPublicKeyB64 === right.daemonPublicKeyB64
+    );
   }
   if (left.type === "remoteSsh" && right.type === "remoteSsh") {
     return (

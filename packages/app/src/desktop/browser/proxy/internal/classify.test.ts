@@ -140,6 +140,43 @@ describe("classifyHostBrowserRouting", () => {
     });
   });
 
+  it("retains the pinned daemon key for a learned direct browser route", () => {
+    const learned: HostConnection = {
+      id: "direct:100.101.102.103:6767",
+      type: "directTcp",
+      endpoint: "100.101.102.103:6767",
+      useTls: false,
+      learnedFromConnectionId: relayConn.id,
+      daemonPublicKeyB64: "pinned-daemon-key",
+    };
+    expect(
+      classifyHostBrowserRouting({
+        serverId: "remote-learned",
+        connections: [relayConn, learned],
+        activeConnection: {
+          type: "directTcp",
+          endpoint: learned.endpoint,
+          display: learned.endpoint,
+        },
+        activeConnectionId: learned.id,
+        connectionStatus: "online",
+        supportsNetworkTunnel: true,
+      }),
+    ).toEqual({
+      kind: "remote",
+      support: "supported",
+      target: {
+        type: "directTcp",
+        endpoint: learned.endpoint,
+        useTls: false,
+        daemonPublicKeyB64: "pinned-daemon-key",
+      },
+    });
+    expect(
+      extractBrowserProxyTarget("remote-learned", { ...learned, daemonPublicKeyB64: undefined }),
+    ).toBeNull();
+  });
+
   it("fails closed for old daemons, routed hosts, connecting hosts, and offline remote hosts", () => {
     expect(
       classifyHostBrowserRouting({

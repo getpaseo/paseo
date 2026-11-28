@@ -55,6 +55,7 @@ export function extractBrowserProxyTarget(
   connection: HostConnection,
 ): DesktopBrowserProxyTarget | null {
   if (connection.type === "directTcp") {
+    if (connection.learnedFromConnectionId && !connection.daemonPublicKeyB64) return null;
     if (isLoopbackDirectTcpEndpoint(connection.endpoint)) {
       return null;
     }
@@ -62,6 +63,9 @@ export function extractBrowserProxyTarget(
       type: "directTcp",
       endpoint: connection.endpoint,
       ...(connection.useTls !== undefined ? { useTls: connection.useTls } : {}),
+      ...(connection.daemonPublicKeyB64
+        ? { daemonPublicKeyB64: connection.daemonPublicKeyB64 }
+        : {}),
     };
   }
   if (connection.type === "remoteSsh") {

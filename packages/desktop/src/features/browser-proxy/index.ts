@@ -52,10 +52,12 @@ function readNonEmptyString(value: unknown): string | null {
 function parseDirectTcpTarget(raw: Record<string, unknown>): BrowserProxyTarget | null {
   const endpoint = readNonEmptyString(raw.endpoint);
   if (!endpoint) return null;
+  const daemonPublicKeyB64 = readNonEmptyString(raw.daemonPublicKeyB64);
   return {
     type: "directTcp",
     endpoint,
     ...(typeof raw.useTls === "boolean" ? { useTls: raw.useTls } : {}),
+    ...(daemonPublicKeyB64 ? { daemonPublicKeyB64 } : {}),
   };
 }
 

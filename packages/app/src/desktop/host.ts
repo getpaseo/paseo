@@ -151,6 +151,7 @@ export type DesktopBrowserProxyTarget =
       type: "directTcp";
       endpoint: string;
       useTls?: boolean;
+      daemonPublicKeyB64?: string;
     }
   | {
       type: "remoteSsh";

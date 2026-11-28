@@ -1,5 +1,13 @@
 import net from "node:net";
+import { once } from "node:events";
 import { afterEach, describe, expect, test } from "vitest";
+import { WebSocketServer } from "ws";
+import {
+  exportPublicKey,
+  generateKeyPair,
+  openDaemonSecureChannel,
+  type Transport,
+} from "@getpaseo/relay/e2ee";
 import {
   decodeNetworkTunnelFrame,
   encodeNetworkTunnelFrame,
@@ -13,7 +21,11 @@ import {
   type BrowserProxySessionLike,
   type BrowserProxyStatusSnapshot,
 } from "./proxy-manager.js";
-import type { BrowserProxyTarget, TunnelWireConnection } from "./tunnel-transport.js";
+import {
+  openTunnelWireConnection,
+  type BrowserProxyTarget,
+  type TunnelWireConnection,
+} from "./tunnel-transport.js";
 
 function createFakeSession(resolveProxyResult?: (url: string, proxyRules: string) => string) {
   const sessionObj: BrowserProxySessionLike & {
@@ -362,4 +374,115 @@ describe("BrowserProxyManager", () => {
     expect(recovered.status).toBe("ready");
     expect(recovered.socksPort).toBe(ready.socksPort);
   });
+});
+
+test("encrypts a learned direct browser tunnel with the pinned daemon key", async () => {
+  const keyPair = generateKeyPair();
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/ws" });
+  await once(server, "listening");
+  const bound = server.address();
+  if (!bound || typeof bound === "string") throw new Error("Expected TCP listener");
+
+  const ticket = "ticket-must-remain-private";
+  const request = "request-must-remain-private";
+  const response = "response-must-remain-private";
+  const rawFrames: string[] = [];
+  let requestPath: string | undefined;
+  let receivedTicket: string | undefined;
+  let receivedRequest: string | undefined;
+  let resolveTicket!: () => void;
+  let resolveRequest!: () => void;
+  const ticketReceived = new Promise<void>((resolve) => {
+    resolveTicket = resolve;
+  });
+  const requestReceived = new Promise<void>((resolve) => {
+    resolveRequest = resolve;
+  });
+  let serverWork: Promise<void> | null = null;
+  let wire: TunnelWireConnection | null = null;
+
+  server.on("connection", (socket, upgrade) => {
+    requestPath = upgrade.url;
+    const transport: Transport = {
+      send: (data) =>
+        new Promise<void>((resolve, reject) => {
+          socket.send(data, (error) => {
+            if (error) {
+              reject(error);
+              return;
+            }
+            resolve();
+          });
+        }),
+      close: (code, reason) => socket.close(code, reason),
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+    };
+    socket.on("message", (data, isBinary) => {
+      const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      rawFrames.push(bytes.toString("utf8"));
+      const copy = new Uint8Array(bytes);
+      transport.onmessage?.({ data: isBinary ? copy.buffer : bytes.toString("utf8"), isBinary });
+    });
+    socket.on("close", (code, reason) => transport.onclose?.(code, reason.toString("utf8")));
+    socket.on("error", (error) => transport.onerror?.(error));
+    serverWork = (async () => {
+      const channel = await openDaemonSecureChannel(transport, {
+        daemonKeyPair: keyPair,
+        minimumMode: "protected",
+        events: {
+          onmessage: (data) => {
+            if (typeof data === "string") {
+              receivedTicket = (JSON.parse(data) as { ticket: string }).ticket;
+              resolveTicket();
+            } else {
+              receivedRequest = Buffer.from(data).toString("utf8");
+              resolveRequest();
+            }
+          },
+        },
+      });
+      await ticketReceived;
+      await channel.send(
+        JSON.stringify({
+          type: "tunnel_ready",
+          maxFramePayloadBytes: 65536,
+          initialStreamWindowBytes: 65536,
+          initialConnectionWindowBytes: 65536,
+        }),
+      );
+      await requestReceived;
+      await channel.send(Uint8Array.from(Buffer.from(response)).buffer);
+    })();
+  });
+
+  try {
+    wire = await openTunnelWireConnection({
+      target: {
+        type: "directTcp",
+        endpoint: `127.0.0.1:${bound.port}`,
+        daemonPublicKeyB64: exportPublicKey(keyPair.publicKey),
+      },
+      ticket,
+      timeoutMs: 5_000,
+    });
+    const receivedResponse = new Promise<string>((resolve) => {
+      wire!.onBinary((bytes) => resolve(Buffer.from(bytes).toString("utf8")));
+    });
+    await wire.sendBinary(Buffer.from(request));
+    await serverWork;
+    expect(await receivedResponse).toBe(response);
+    expect(requestPath).toBe("/ws?secure=1");
+    expect(receivedTicket).toBe(ticket);
+    expect(receivedRequest).toBe(request);
+    expect(
+      rawFrames.every(
+        (frame) => !frame.includes(ticket) && !frame.includes(request) && !frame.includes(response),
+      ),
+    ).toBe(true);
+  } finally {
+    wire?.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

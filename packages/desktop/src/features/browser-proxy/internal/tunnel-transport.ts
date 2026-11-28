@@ -19,6 +19,7 @@ export type BrowserProxyTarget =
       type: "directTcp";
       endpoint: string;
       useTls?: boolean;
+      daemonPublicKeyB64?: string;
     }
   | {
       type: "remoteSsh";
@@ -312,18 +313,14 @@ async function openPlainWebSocketTunnel(input: {
   };
 }
 
-async function openRelayE2eeTunnel(input: {
-  target: Extract<BrowserProxyTarget, { type: "relay" }>;
+async function openEncryptedTunnel(input: {
+  url: string;
+  daemonPublicKeyB64: string;
+  minimumSecurityMode?: "protected";
   ticket: string;
   timeoutMs: number;
 }): Promise<TunnelWireConnection> {
-  const wsUrl = buildRelayWebSocketUrl({
-    endpoint: input.target.relayEndpoint,
-    useTls: input.target.useTls ?? shouldUseTlsForDefaultHostedRelay(input.target.relayEndpoint),
-    serverId: input.target.serverId,
-    role: "client",
-  });
-  const rawWs = new WebSocket(wsUrl, { perMessageDeflate: false });
+  const rawWs = new WebSocket(input.url, { perMessageDeflate: false });
   await waitForWebSocketOpen(rawWs, input.timeoutMs);
 
   const binaryListeners = new Set<(bytes: Uint8Array) => void>();
@@ -353,7 +350,7 @@ async function openRelayE2eeTunnel(input: {
     send: (data) =>
       new Promise<void>((resolve, reject) => {
         if (rawWs.readyState !== WebSocket.OPEN) {
-          reject(new Error("Relay tunnel WebSocket is not open"));
+          reject(new Error("Encrypted tunnel WebSocket is not open"));
           return;
         }
         rawWs.send(data, (err) => {
@@ -390,7 +387,7 @@ async function openRelayE2eeTunnel(input: {
   rawWs.on("close", (code, reason) => {
     const detail = reason.toString("utf8");
     transport.onclose?.(code, detail);
-    const err = new Error(`Relay tunnel closed (${code}${detail ? `: ${detail}` : ""})`);
+    const err = new Error(`Encrypted tunnel closed (${code}${detail ? `: ${detail}` : ""})`);
     if (!handshakeDone) {
       handshakeDone = true;
       rejectHandshake(err);
@@ -409,23 +406,21 @@ async function openRelayE2eeTunnel(input: {
   const handshakeTimer = setTimeout(() => {
     if (!handshakeDone) {
       handshakeDone = true;
-      rejectHandshake(new Error("Timed out waiting for encrypted relay tunnel handshake"));
+      rejectHandshake(new Error("Timed out waiting for encrypted tunnel handshake"));
       try {
         rawWs.terminate();
       } catch {
         // ignore
       }
-      notifyClose(new Error("Relay tunnel handshake timeout"));
+      notifyClose(new Error("Encrypted tunnel handshake timeout"));
     }
   }, input.timeoutMs);
   handshakeTimer.unref?.();
 
   try {
     channel = await openClientSecureChannel(transport, {
-      daemonPublicKeyB64: input.target.daemonPublicKeyB64,
-      ...(input.target.minimumSecurityMode
-        ? { minimumMode: input.target.minimumSecurityMode }
-        : {}),
+      daemonPublicKeyB64: input.daemonPublicKeyB64,
+      ...(input.minimumSecurityMode ? { minimumMode: input.minimumSecurityMode } : {}),
       events: {
         onmessage: (data) => {
           if (!handshakeDone) {
@@ -461,7 +456,7 @@ async function openRelayE2eeTunnel(input: {
           }
         },
         onclose: (code, reason) => {
-          const err = new Error(`Relay E2EE tunnel closed (${code}${reason ? `: ${reason}` : ""})`);
+          const err = new Error(`Encrypted tunnel closed (${code}${reason ? `: ${reason}` : ""})`);
           if (!handshakeDone) {
             handshakeDone = true;
             clearTimeout(handshakeTimer);
@@ -499,7 +494,7 @@ async function openRelayE2eeTunnel(input: {
       },
       sendBinary: async (bytes) => {
         if (closed) {
-          throw new Error("Relay tunnel channel is closed");
+          throw new Error("Encrypted tunnel channel is closed");
         }
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
@@ -556,6 +551,17 @@ export async function openTunnelWireConnection(input: {
   const { target, ticket } = input;
 
   if (target.type === "directTcp") {
+    if (target.daemonPublicKeyB64) {
+      const url = new URL(buildDirectTcpWebSocketUrl(target));
+      url.searchParams.set("secure", "1");
+      return await openEncryptedTunnel({
+        url: url.toString(),
+        daemonPublicKeyB64: target.daemonPublicKeyB64,
+        minimumSecurityMode: "protected",
+        ticket,
+        timeoutMs,
+      });
+    }
     return await openPlainWebSocketTunnel({
       url: buildDirectTcpWebSocketUrl(target),
       ticket,
@@ -578,5 +584,16 @@ export async function openTunnelWireConnection(input: {
     });
   }
 
-  return await openRelayE2eeTunnel({ target, ticket, timeoutMs });
+  return await openEncryptedTunnel({
+    url: buildRelayWebSocketUrl({
+      endpoint: target.relayEndpoint,
+      useTls: target.useTls ?? shouldUseTlsForDefaultHostedRelay(target.relayEndpoint),
+      serverId: target.serverId,
+      role: "client",
+    }),
+    daemonPublicKeyB64: target.daemonPublicKeyB64,
+    ...(target.minimumSecurityMode ? { minimumSecurityMode: target.minimumSecurityMode } : {}),
+    ticket,
+    timeoutMs,
+  });
 }
