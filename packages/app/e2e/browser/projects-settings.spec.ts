@@ -47,11 +47,7 @@ import {
 } from "../support/helpers/project-settings";
 import { gotoAppShell } from "../support/helpers/app";
 import { openCompactSettings } from "../support/helpers/settings";
-import {
-  addProjectFlowInput,
-  chooseAddProjectMethod,
-  openAddProjectFlow,
-} from "../support/helpers/add-project-flow";
+import { addProjectFlowInput, openAddProjectFlow } from "../support/helpers/add-project-flow";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
   buildOpenProjectRoute,
@@ -207,7 +203,6 @@ async function installFinderTarget(
 
 async function addProjectFromSidebar(page: Page, projectPath: string): Promise<string> {
   await openAddProjectFlow(page);
-  await chooseAddProjectMethod(page, "directory-search");
 
   const input = addProjectFlowInput(page);
   await input.fill(projectPath);
@@ -278,7 +273,7 @@ test.describe("Projects settings", () => {
     page,
     editableProject,
   }) => {
-    await installLocalDesktopHost(page, editableProject.path, "srv_other_desktop");
+    await installLocalDesktopHost(page, editableProject.path, { serverId: "srv_other_desktop" });
     await openProjects(page);
     await installFinderTarget(page, () => {
       throw new Error("Should not open a path from a remote host");
