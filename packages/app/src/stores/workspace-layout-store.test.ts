@@ -5739,3 +5739,51 @@ describe("tab departure focus policy", () => {
     ).toBe(tabA);
   });
 });
+
+it("checkpoints an admitted retry setup before reload", async () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      values.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      values.delete(key);
+    },
+  };
+  const store = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds(), storage);
+  await store.persist.rehydrate();
+  const workspaceKey = "host:retry-workspace";
+  const original = {
+    provider: "mock",
+    cwd: "/repo",
+    modeId: null,
+    model: "original",
+    thinkingOptionId: null,
+    providerOptions: {},
+  };
+  const tabId = store.getState().openTab({
+    workspaceKey,
+    target: { kind: "draft", draftId: "retry", setup: original },
+    intent: "reveal",
+  })!;
+  const latest = {
+    ...original,
+    provider: "codex",
+    model: "retry-model",
+    modeId: "auto",
+    thinkingOptionId: "high",
+    providerOptions: { effort: "high" },
+    systemPrompt: "Retry instructions",
+  };
+  await store.getState().checkpointDraftSetup(workspaceKey, tabId, "retry", latest);
+  const restored = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds(), storage);
+  await restored.persist.rehydrate();
+  expect(
+    restored
+      .getState()
+      .getWorkspaceTabs(workspaceKey)
+      .find((tab) => tab.tabId === tabId)?.target,
+  ).toEqual({ kind: "draft", draftId: "retry", setup: latest });
+});

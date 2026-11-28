@@ -1,3 +1,4 @@
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -144,6 +145,7 @@ async function submitDraftCreateRequest(input: {
   draftStoreKey: string;
   serverId: string;
   draftId: string;
+  tabId: string;
   attempt: { clientMessageId: string };
   text: string;
   images?: AttachmentMetadata[];
@@ -223,6 +225,24 @@ async function submitDraftCreateRequest(input: {
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   };
   const result = await submitAgentWithWorkspaceReceipt({
+    persistConfig: async () => {
+      const workspaceKey = buildWorkspaceTabPersistenceKey({
+        serverId: input.serverId,
+        workspaceId,
+      });
+      if (!workspaceKey) throw new Error("Workspace identity is required");
+      await useWorkspaceLayoutStore
+        .getState()
+        .checkpointDraftSetup(workspaceKey, input.tabId, input.draftId, {
+          provider: config.provider,
+          cwd: config.cwd,
+          modeId: config.modeId ?? null,
+          model: config.model ?? null,
+          thinkingOptionId: config.thinkingOptionId ?? null,
+          providerOptions: config.providerOptions ?? {},
+          systemPrompt: config.systemPrompt ?? null,
+        });
+    },
     serverId: input.serverId,
     draftId: creationDraftId,
     workspaceId,
@@ -239,6 +259,7 @@ async function submitDraftCreateRequest(input: {
 
 async function submitAgentWithWorkspaceReceipt(input: {
   draftStoreKey: string;
+  persistConfig: () => Promise<void>;
   serverId: string;
   draftId: string;
   workspaceId: string;
@@ -258,12 +279,14 @@ async function submitAgentWithWorkspaceReceipt(input: {
       serverId: input.serverId,
       draftId: input.draftId,
       kind: "agent",
-      onAdmitted: () =>
-        claimDraftCreation({
+      onAdmitted: async () => {
+        await claimDraftCreation({
           serverId: input.serverId,
           draftKey: input.draftStoreKey,
           expectedId: input.draftId,
-        }),
+        });
+        await input.persistConfig();
+      },
       request: input.request,
       send: (options) => input.client.createAgent({ ...input.request, ...options }),
     }))
@@ -525,6 +548,7 @@ export function WorkspaceDraftComposer({
           return { agentId: result.id, result };
         }
         return submitDraftCreateRequest({
+          tabId,
           draftStoreKey,
           serverId,
           draftId,

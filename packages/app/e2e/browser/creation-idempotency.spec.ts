@@ -1,6 +1,6 @@
 import { draftCreationKey } from "../../src/composer/draft/creation-key";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
-import { reselectModel } from "../support/helpers/model-memory";
+import { chooseModel, reselectModel } from "../support/helpers/model-memory";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1134,6 +1134,50 @@ test("an unchanged saved image draft recovers its completed workspace after relo
     ).toHaveLength(1);
   } finally {
     delay.release();
+    await startup.release();
+    await client.close();
+  }
+});
+
+test("a handed-off retry restores its admitted model after reload", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  const client = await connectNewWorkspaceDaemonClient();
+  const prompt = "Recover the admitted retry configuration";
+  try {
+    await creation.openWorkspaceForm("local");
+    await reselectModel(page, "mock", "Ten second stream");
+    await creation.submitPrompt(prompt, "Create");
+    await creation.expectAgentStillStarting();
+    await startup.fail();
+    await creation.expectStartupFailure();
+    await chooseModel(page, "mock", "Max-only thinking stream");
+    await startup.hold();
+    await creation.submitPrompt(prompt);
+    await page.waitForFunction(() =>
+      Object.keys(localStorage).some((key) => {
+        if (!key.startsWith("draft-creation:")) return false;
+        const record = JSON.parse(localStorage.getItem(key)!);
+        return record.attempt?.kind === "agent" && record.attempt.outcome === "pending";
+      }),
+    );
+    await page.reload();
+    await expect(
+      page.getByRole("button", { name: "Select model (Max-only thinking stream)", exact: true }),
+    ).toBeVisible();
+    await startup.release();
+    await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
+    await creation.submitPrompt(prompt);
+    await expect(
+      page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+    ).toBeVisible();
+    await creation.expectPromptVisible(prompt);
+    expect(
+      (await client.fetchAgents()).entries.filter((entry) => Boolean(entry.agent.workspaceId)),
+    ).toHaveLength(1);
+  } finally {
     await startup.release();
     await client.close();
   }

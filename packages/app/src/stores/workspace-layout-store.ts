@@ -5,7 +5,11 @@ import { persist, type StateStorage } from "zustand/middleware";
 import type { z } from "zod";
 import { WorkspaceLayoutPersistedStateSchema } from "./workspace-layout-storage";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type {
+  WorkspaceTab,
+  WorkspaceTabTarget,
+  WorkspaceDraftTabSetup,
+} from "@/workspace-tabs/model";
 import {
   allocateWorkspaceTabId,
   createWorkspaceTabInstanceId,
@@ -189,6 +193,12 @@ interface WorkspaceLayoutStore {
   getTabDestination: (workspaceKey: string, tabId: string) => WorkspaceTabDestination | null;
   focusTab: (workspaceKey: string, tabId: string) => void;
   selectTabInPane: (workspaceKey: string, paneId: string, tabId: string) => void;
+  checkpointDraftSetup: (
+    workspaceKey: string,
+    tabId: string,
+    draftId: string,
+    setup: WorkspaceDraftTabSetup,
+  ) => Promise<void>;
   replaceTab: (
     workspaceKey: string,
     tabId: string,
@@ -1093,6 +1103,21 @@ export function createWorkspaceLayoutStore(
   ids: WorkspaceLayoutIdSource = defaultWorkspaceLayoutIds,
   storage: StateStorage = AsyncStorage,
 ) {
+  let persistedWrites = Promise.resolve();
+  const trackWrite = (write: unknown | Promise<unknown>) => {
+    const pending = Promise.resolve(write);
+    persistedWrites = Promise.all([persistedWrites.catch(() => undefined), pending]).then(
+      () => undefined,
+    );
+    // Ordinary layout writes can run without an awaiting creation checkpoint.
+    void persistedWrites.catch(() => undefined);
+    return pending;
+  };
+  const checkpointStorage: StateStorage = {
+    getItem: (name) => storage.getItem(name),
+    setItem: (name, value) => trackWrite(storage.setItem(name, value)),
+    removeItem: (name) => trackWrite(storage.removeItem(name)),
+  };
   return create<WorkspaceLayoutStore>()(
     persist(
       (set, get) => ({
@@ -1599,6 +1624,17 @@ export function createWorkspaceLayoutStore(
                 }
               : state;
           });
+        },
+        checkpointDraftSetup: async (workspaceKey, tabId, draftId, setup) => {
+          // Finish older writes before checkpointing the admitted request.
+          await persistedWrites;
+          const tab = get()
+            .getWorkspaceTabs(workspaceKey)
+            .find((candidate) => candidate.tabId === tabId);
+          if (tab?.target.kind !== "draft" || tab.target.draftId !== draftId) return;
+          get().replaceTab(workspaceKey, tabId, { ...tab.target, setup });
+          // Wait for the automatic persistence write before sending the request.
+          await persistedWrites;
         },
         replaceTab: (workspaceKey, tabId, target, tabState) => {
           const normalizedWorkspaceKey = trimNonEmpty(workspaceKey);
@@ -2326,9 +2362,13 @@ export function createWorkspaceLayoutStore(
       {
         name: "workspace-layout-state",
         version: WORKSPACE_LAYOUT_PERSIST_VERSION,
-        storage: createValidatedPersistStorage(storage, WorkspaceLayoutPersistedStateSchema, {
-          skipUnchanged: true,
-        }),
+        storage: createValidatedPersistStorage(
+          checkpointStorage,
+          WorkspaceLayoutPersistedStateSchema,
+          {
+            skipUnchanged: true,
+          },
+        ),
         migrate: (persistedState, version) =>
           migrateWorkspaceLayoutPersistedState(persistedState, version, ids),
         partialize: createPersistedStateProjection(),
