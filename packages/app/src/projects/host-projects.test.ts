@@ -201,13 +201,21 @@ describe("host project lookups", () => {
     });
   });
 
-  test("keeps the remembered project host-local until its placement is projected", () => {
+  test.each([
+    { label: "an allocated ID", projectId: "prj_a", directory: "/repo/app" },
+    {
+      label: "a legacy ID with trailing whitespace",
+      projectId: "remote:github.com/acme/app#subdir:web ",
+      directory: "/repo/app/web ",
+    },
+  ])("preserves the remembered placement for $label", ({ projectId, directory }) => {
+    const serverId = "host-a";
     const workspace = normalizeWorkspaceDescriptor({
       id: "workspace-a",
-      projectId: "prj_a",
+      projectId,
       projectDisplayName: "App",
-      projectRootPath: "/repo/app",
-      workspaceDirectory: "/repo/app",
+      projectRootPath: directory,
+      workspaceDirectory: directory,
       projectKind: "git",
       workspaceKind: "local_checkout",
       name: "main",
@@ -221,7 +229,7 @@ describe("host project lookups", () => {
         projectKey: "remote:github.com/acme/app",
         projectName: "App",
         checkout: {
-          cwd: "/repo/app",
+          cwd: directory,
           isGit: true,
           currentBranch: "main",
           remoteUrl: "https://github.com/acme/app.git",
@@ -232,20 +240,29 @@ describe("host project lookups", () => {
       },
     });
 
-    expect(hostProjectFromWorkspace({ serverId: "host-a", workspace, projects: [] })).toMatchObject(
-      {
-        viewKey: JSON.stringify(["host-a", "prj_a"]),
-        projectKey: null,
-        hosts: [{ serverId: "host-a", projectId: "prj_a" }],
-      },
-    );
     const projected = project();
-    expect(
-      hostProjectFromWorkspace({ serverId: "host-a", workspace, projects: [projected] }),
-    ).toMatchObject({
+    projected.hosts[0] = { ...projected.hosts[0]!, projectId, iconWorkingDir: directory };
+    const projects = [projected];
+    const lastActiveProject = hostProjectFromWorkspace({ serverId, workspace, projects });
+    expect(lastActiveProject).toMatchObject({
       viewKey: projected.viewKey,
       projectKey: projected.projectKey,
       hosts: [projected.hosts[0]],
+    });
+    const selectedProject = resolveInitialWorkspaceProject({
+      routeProject: null,
+      lastActiveProject,
+      projects,
+      serverId,
+      allowAllProjects: false,
+    });
+    expect(selectedProject).toBe(projected);
+    expect(getHostProjectSourceDirectory(selectedProject!, serverId)).toBe(directory);
+
+    expect(hostProjectFromWorkspace({ serverId, workspace, projects: [] })).toMatchObject({
+      viewKey: JSON.stringify([serverId, projectId]),
+      projectKey: null,
+      hosts: [{ serverId, projectId, iconWorkingDir: directory }],
     });
   });
 });

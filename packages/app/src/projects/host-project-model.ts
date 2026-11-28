@@ -57,8 +57,8 @@ export function hostProjectFromWorkspace(input: {
   if (!input.workspace) {
     return null;
   }
-  const projectId = input.workspace.projectId.trim() || undefined;
-  if (!projectId) {
+  const projectId = input.workspace.projectId;
+  if (!projectId.trim()) {
     return null;
   }
   for (const project of input.projects) {
@@ -67,8 +67,8 @@ export function hostProjectFromWorkspace(input: {
       return { ...project, iconWorkingDir: placement.iconWorkingDir, hosts: [placement] };
     }
   }
-  const iconWorkingDir = input.workspace.projectRootPath.trim();
-  if (!iconWorkingDir) {
+  const iconWorkingDir = input.workspace.projectRootPath;
+  if (!iconWorkingDir.trim()) {
     return null;
   }
   const canCreate = canCreateWorktreeForProjectKind(input.workspace.projectKind);
