@@ -1182,3 +1182,47 @@ test("a handed-off retry restores its admitted model after reload", async ({
     await client.close();
   }
 });
+
+test("New workspace keeps submitted metadata when preferences preparation yields to a newer edit", async ({
+  creation,
+  composerMetadata,
+  page,
+}) => {
+  await creation.openWorkspaceForm("local");
+  await composerMetadata.set({ "composer-metadata.tag": "submitted" });
+  await fillComposerDraft(page, "Task with captured metadata");
+  await attachComposerTestImage(page);
+  await expectAttachmentPill(page, "composer-image-attachment-pill");
+  const imageRead = await pauseNextImageRead(page);
+  await page.evaluate(() => {
+    const runtime = globalThis as typeof globalThis & {
+      metadataComposer: { setMetadata(patch: Record<string, string>): Promise<void> };
+      metadataEdit?: Promise<void>;
+    };
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      original.call(this, key, value);
+      if (key !== "@paseo:create-agent-preferences") return;
+      Storage.prototype.setItem = original;
+      runtime.metadataEdit = runtime.metadataComposer.setMetadata({
+        "composer-metadata.tag": "newer",
+      });
+      void runtime.metadataEdit.catch(() => undefined);
+    };
+  });
+  try {
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await imageRead.wait();
+    await page.evaluate(async () => {
+      const runtime = globalThis as typeof globalThis & { metadataEdit?: Promise<void> };
+      if (!runtime.metadataEdit) throw new Error("Preferences preparation was not intercepted");
+      await runtime.metadataEdit;
+    });
+    await imageRead.release();
+    await creation.expectOneCreatedWorkspace();
+    await creation.expectAgentCount(1);
+    await creation.expectAgentMetadata({ "composer-metadata.tag": "submitted" });
+  } finally {
+    await imageRead.release();
+  }
+});

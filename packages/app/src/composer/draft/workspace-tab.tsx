@@ -19,7 +19,7 @@ import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/dra
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
-import { prepareDraftCreation, claimDraftCreation, useDraftStore } from "@/stores/draft-store";
+import { prepareDraftCreation, claimDraftCreation } from "@/stores/draft-store";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { Agent } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
@@ -197,6 +197,7 @@ async function submitDraftCreateRequest(input: {
     composerState,
   });
 
+  const metadata = { ...composerState.metadata };
   const creationDraftId = await prepareDraftCreation({
     serverId: input.serverId,
     draftKey: input.draftStoreKey,
@@ -215,7 +216,6 @@ async function submitDraftCreateRequest(input: {
       }),
   });
   const mergedAttachments = [...attachmentsArray, ...(uploadedImageAttachments ?? [])];
-  const metadata = useDraftStore.getState().metadataByDraftKey[input.draftStoreKey] ?? {};
   const request = {
     config,
     workspaceId,

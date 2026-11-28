@@ -1481,6 +1481,12 @@ export function NewWorkspaceScreen({
   const handleSubmitNewWorkspace = useCallback(
     async (payload: MessagePayload) => {
       try {
+        const submittedComposerState = composerState
+          ? {
+              ...composerState,
+              metadata: { ...useDraftStore.getState().metadataByDraftKey[draftKey] },
+            }
+          : composerState;
         const consumeCapturedDraft = captureWorkspaceDraftCleanup({
           serverId: selectedServerId,
           sourceDraftId: draftId,
@@ -1537,12 +1543,7 @@ export function NewWorkspaceScreen({
         const outcome = await runCreateChatAgent({
           clearConsumedDraft: (mode) => consumeCapturedDraft(creationDraftId, mode),
           payload,
-          composerState: composerState
-            ? {
-                ...composerState,
-                metadata: useDraftStore.getState().metadataByDraftKey[draftKey] ?? {},
-              }
-            : composerState,
+          composerState: submittedComposerState,
           forkDraftSetup,
           ensureWorkspace: (request) => ensureWorkspace(request, creationDraftId),
           serverId: selectedServerId,
