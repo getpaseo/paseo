@@ -1973,6 +1973,11 @@ export const ar: TranslationResources = {
       hostLabel: "المضيف",
       fingerprintLabel: "بصمة المفتاح",
       relayLabel: "المُرحّل",
+      descriptionChangedHostKey:
+        "يستبدل هذا الرابط مفتاح مضيف SSH الموثوق لهذا المضيف. لا تتصل إلا إذا كنت تعلم أن مفتاح المضيف قد تغيّر. سيتمكن المضيف من تشغيل التعليمات البرمجية في هذا التطبيق والوصول إلى مضيفيك المتصلين الآخرين.",
+      hostKeyLabel: "مفتاح مضيف SSH",
+      loginKeyLabel: "مفتاح تسجيل الدخول",
+      loginKeyIncluded: "مضمَّن، لهذا المضيف فقط",
       connect: "اتصال",
     },
     connectionMethods: {

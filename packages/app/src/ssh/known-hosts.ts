@@ -1,4 +1,7 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import type { SshPublicKey } from "@getpaseo/protocol/ssh-transport";
 import { z } from "zod";
+import { fromBase64, toBase64 } from "./base64";
 
 /** Where trusted host keys are kept. They are public, so ordinary app storage will do. */
 export interface KnownHostsStore {
@@ -22,6 +25,15 @@ export type HostKeyStatus =
   | { kind: "trusted" }
   | { kind: "unknown" }
   | { kind: "changed"; trusted: TrustedHostKey };
+
+/** A host key a connection link vouches for, as the known-hosts entry it becomes. */
+export function trustedHostKeyFromPublicKey(key: SshPublicKey): TrustedHostKey {
+  return {
+    algorithm: key.type,
+    fingerprint: toBase64(sha256(fromBase64(key.base64))).replace(/=+$/, ""),
+    publicKey: `${key.type} ${key.base64}`,
+  };
+}
 
 /** The known-hosts entry of a host, as OpenSSH names one on a port other than 22. */
 export function knownHostName(hostname: string, port: number): string {

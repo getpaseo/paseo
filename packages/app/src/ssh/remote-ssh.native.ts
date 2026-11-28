@@ -1,16 +1,26 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { requireOptionalNativeModule } from "expo-modules-core";
-import { DEFAULT_SSH_DAEMON_PORT } from "@getpaseo/protocol/ssh-transport";
+import { DEFAULT_SSH_DAEMON_PORT, type SshConnectionLink } from "@getpaseo/protocol/ssh-transport";
 import { buildDaemonWebSocketUrl } from "@/utils/daemon-endpoints";
-import { loadDeviceSshKey, type DeviceSshKey, type SecretStore } from "./device-key";
-import { knownHostName, trustHostKey, type KnownHostsStore } from "./known-hosts";
+import { fromBase64 } from "./base64";
+import { loadDeviceSshKey, type SecretStore } from "./device-key";
+import type { SshKeyPair } from "./ed25519-key";
+import {
+  checkHostKey,
+  knownHostName,
+  trustedHostKeyFromPublicKey,
+  trustHostKey,
+  type KnownHostsStore,
+} from "./known-hosts";
+import { loadPairingKey, storePairingKey } from "./pairing-key";
 import { createTcpConnector, type TcpConnector, type TcpSocketModule } from "./tcp-socket";
 import {
   inspectHostKey,
   openSshTunnel,
   parseSshDestination,
   SshTunnelUnavailableError,
+  type SshDestination,
   type SshHostKeyInspection,
   type SshTunnelDependencies,
 } from "./tunnel";
@@ -19,6 +29,7 @@ import { createStreamWebSocketTransport } from "./websocket";
 import type {
   DeviceSshKeySummary,
   RemoteSshTarget,
+  SshConnectionLinkReview,
   SshTunnelClientTransport,
 } from "./remote-ssh-types";
 
@@ -50,10 +61,10 @@ const knownHosts: KnownHostsStore = {
   write: (value) => AsyncStorage.setItem(KNOWN_HOSTS_STORAGE_KEY, value),
 };
 
-let deviceKey: Promise<DeviceSshKey> | null = null;
+let deviceKey: Promise<SshKeyPair> | null = null;
 
 /** One load for every caller, so the first connections cannot each make a different key. */
-function loadDeviceKey(): Promise<DeviceSshKey> {
+function loadDeviceKey(): Promise<SshKeyPair> {
   deviceKey ??= loadDeviceSshKey(secretStore).catch((error: unknown) => {
     deviceKey = null;
     throw error;
@@ -68,7 +79,13 @@ async function loadUndershell() {
 
 function tunnelDependencies(): SshTunnelDependencies {
   if (!connectTcp) throw new SshTunnelUnavailableError();
-  return { loadUndershell, connectSocket: connectTcp, loadDeviceKey, knownHosts };
+  return {
+    loadUndershell,
+    connectSocket: connectTcp,
+    loadDeviceKey,
+    loadPairingKey: (slot) => loadPairingKey(secretStore, slot),
+    knownHosts,
+  };
 }
 
 export function isSshTunnelAvailable(): boolean {
@@ -111,4 +128,46 @@ export function trustSshHostKey(
     knownHostName(destination.hostname, destination.port),
     inspection.hostKey,
   );
+}
+
+function formatDestination(destination: SshDestination): string {
+  const account = `${destination.username}@${destination.hostname}`;
+  if (destination.port === 22) return account;
+  const hostname = destination.hostname.includes(":")
+    ? `[${destination.hostname}]`
+    : destination.hostname;
+  return `${destination.username}@${hostname}:${destination.port}`;
+}
+
+export async function reviewSshConnectionLink(
+  link: SshConnectionLink,
+): Promise<SshConnectionLinkReview> {
+  if (!connectTcp) throw new SshTunnelUnavailableError();
+  const destination = parseSshDestination(link.target.host, link.target.sshPort);
+  const hostKey = trustedHostKeyFromPublicKey(link.hostKey);
+  const name = knownHostName(destination.hostname, destination.port);
+  const status = await checkHostKey(knownHosts, name, hostKey);
+  return {
+    destination: formatDestination(destination),
+    hostKey,
+    hostKeyStatus: status.kind,
+    includesLoginKey: link.privateKey !== undefined,
+  };
+}
+
+/** Trusts the link's host key and keeps its login key, before the host is first reached. */
+export async function acceptSshConnectionLink(link: SshConnectionLink): Promise<void> {
+  const destination = parseSshDestination(link.target.host, link.target.sshPort);
+  await trustHostKey(
+    knownHosts,
+    knownHostName(destination.hostname, destination.port),
+    trustedHostKeyFromPublicKey(link.hostKey),
+  );
+  if (link.privateKey) {
+    await storePairingKey(
+      secretStore,
+      { destination, daemonPort: link.target.daemonPort },
+      fromBase64(link.privateKey.seed),
+    );
+  }
 }

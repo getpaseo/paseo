@@ -2024,6 +2024,11 @@ export const fr: TranslationResources = {
       hostLabel: "Hôte",
       fingerprintLabel: "Empreinte de la clé",
       relayLabel: "Relais",
+      descriptionChangedHostKey:
+        "Ce lien remplace la clé d’hôte SSH approuvée pour cet hôte. Ne vous connectez que si vous savez que la clé de l’hôte a changé. L’hôte pourra exécuter du code dans cette app et atteindre vos autres hôtes connectés.",
+      hostKeyLabel: "Clé d’hôte SSH",
+      loginKeyLabel: "Clé de connexion",
+      loginKeyIncluded: "Incluse, pour cet hôte uniquement",
       connect: "Se connecter",
     },
     connectionMethods: {

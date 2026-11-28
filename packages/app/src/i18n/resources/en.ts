@@ -2003,6 +2003,11 @@ export const en = {
       hostLabel: "Host",
       fingerprintLabel: "Key fingerprint",
       relayLabel: "Relay",
+      descriptionChangedHostKey:
+        "This link replaces the SSH host key trusted for this host. Only connect if you know the host's key changed. The host will be able to run code in this app and reach your other connected hosts.",
+      hostKeyLabel: "SSH host key",
+      loginKeyLabel: "Login key",
+      loginKeyIncluded: "Included, for this host only",
       connect: "Connect",
     },
     connectionMethods: {

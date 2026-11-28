@@ -1954,6 +1954,11 @@ export const zhCN: TranslationResources = {
       hostLabel: "主机",
       fingerprintLabel: "密钥指纹",
       relayLabel: "中继",
+      descriptionChangedHostKey:
+        "此链接会替换该主机受信任的 SSH 主机密钥。仅在确知主机密钥已更改时连接。该主机将能够在此应用中运行代码，并访问你已连接的其他主机。",
+      hostKeyLabel: "SSH 主机密钥",
+      loginKeyLabel: "登录密钥",
+      loginKeyIncluded: "已包含，仅用于此主机",
       connect: "连接",
     },
     connectionMethods: {

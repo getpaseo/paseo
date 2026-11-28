@@ -2010,6 +2010,11 @@ export const ru: TranslationResources = {
       hostLabel: "Хост",
       fingerprintLabel: "Отпечаток ключа",
       relayLabel: "Реле",
+      descriptionChangedHostKey:
+        "Эта ссылка заменяет доверенный SSH-ключ этого хоста. Подключайтесь, только если знаете, что ключ хоста изменился. Хост сможет выполнять код в этом приложении и обращаться к другим вашим подключённым хостам.",
+      hostKeyLabel: "SSH-ключ хоста",
+      loginKeyLabel: "Ключ входа",
+      loginKeyIncluded: "Включён, только для этого хоста",
       connect: "Подключить",
     },
     connectionMethods: {

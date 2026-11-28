@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import {
   checkHostKey,
   knownHostName,
+  trustedHostKeyFromPublicKey,
   trustHostKey,
   type KnownHostsStore,
   type TrustedHostKey,
@@ -52,5 +54,16 @@ describe("known hosts", () => {
     await trustHostKey(store, first, ROTATED);
     expect(await checkHostKey(store, first, ROTATED)).toEqual({ kind: "trusted" });
     expect(await checkHostKey(store, second, ED25519)).toEqual({ kind: "trusted" });
+  });
+
+  it("trusts a host key from a link under the fingerprint ssh-keygen shows for it", () => {
+    const base64 = "AAAAC3NzaC1lZDI1NTE5AAAAIKjGy0mQ7RZbm2hLQK4DkYJfBd9uX4j0B0pE9yG2hW3t";
+    const expected = createHash("sha256").update(Buffer.from(base64, "base64")).digest("base64");
+
+    expect(trustedHostKeyFromPublicKey({ type: "ssh-ed25519", base64 })).toEqual({
+      algorithm: "ssh-ed25519",
+      fingerprint: expected.replace(/=+$/, ""),
+      publicKey: `ssh-ed25519 ${base64}`,
+    });
   });
 });

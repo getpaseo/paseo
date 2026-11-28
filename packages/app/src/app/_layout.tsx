@@ -18,6 +18,7 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native";
 import * as Linking from "expo-linking";
+import { isSshConnectionLink } from "@getpaseo/protocol/ssh-transport";
 import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import {
   createContext,
@@ -737,8 +738,12 @@ function OfferLinkListener() {
     let cancelled = false;
     const handleUrl = async (url: string | null) => {
       if (!url) return;
-      if (!url.includes("#offer=") && !url.includes("#connect=") && !url.startsWith("relay://"))
-        return;
+      const isPairingLink =
+        url.includes("#offer=") ||
+        url.includes("#connect=") ||
+        url.startsWith("relay://") ||
+        isSshConnectionLink(url);
+      if (!isPairingLink) return;
       try {
         const result = await getHostRuntimeStore().importConnectionLink(url, "openProject");
         if (!cancelled && result.status === "connected") router.replace(buildOpenProjectRoute());

@@ -1985,6 +1985,11 @@ export const ko: TranslationResources = {
       hostLabel: "호스트",
       fingerprintLabel: "키 지문",
       relayLabel: "릴레이",
+      descriptionChangedHostKey:
+        "이 링크는 이 호스트에 대해 신뢰하는 SSH 호스트 키를 교체합니다. 호스트 키가 변경된 것을 알고 있을 때만 연결하세요. 호스트는 이 앱에서 코드를 실행하고 연결된 다른 호스트에 접근할 수 있게 됩니다.",
+      hostKeyLabel: "SSH 호스트 키",
+      loginKeyLabel: "로그인 키",
+      loginKeyIncluded: "포함됨(이 호스트 전용)",
       connect: "연결",
     },
     connectionMethods: {

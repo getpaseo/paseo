@@ -1,4 +1,5 @@
 import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
+import type { SshConnectionLinkReview } from "@/ssh/remote-ssh-types";
 import {
   hostHasConnection,
   relayConnectionFromOffer,
@@ -9,15 +10,34 @@ import {
  * The question shown before a pairing link adds a host that is not saved, or
  * changes the key, relay, or TLS setting of a saved one.
  */
-export interface HostConfirmationRequest {
+export interface RelayHostConfirmationRequest {
   /** Identifies this question, so an answer shown for it never answers a newer one. */
   id: number;
+  transport: "relay";
   serverId: string;
   /** Grouped daemon public key the user can compare with the one their daemon shows. */
   keyFingerprint: string;
   relayEndpoint: string;
   kind: "newHost" | "changedConnection";
 }
+
+/**
+ * The question shown before an SSH connection link adds a host. The link brings the host key
+ * the app will trust, and may bring a login key, so it is always asked.
+ */
+export interface SshHostConfirmationRequest {
+  id: number;
+  transport: "ssh";
+  /** `user@host`, with the port when it is not 22. */
+  destination: string;
+  /** As `ssh-keygen -lf` prints it. */
+  hostKeyFingerprint: string;
+  includesLoginKey: boolean;
+  /** Changed when the app trusts another key for this host. */
+  kind: "newHost" | "changedConnection";
+}
+
+export type HostConfirmationRequest = RelayHostConfirmationRequest | SshHostConfirmationRequest;
 
 interface PendingConfirmation {
   request: HostConfirmationRequest;
@@ -61,10 +81,22 @@ export class HostConfirmations {
     if (savedHost && hostHasConnection(savedHost, connection)) return Promise.resolve(true);
     return this.ask({
       id: this.nextRequestId++,
+      transport: "relay",
       serverId: offer.serverId,
       keyFingerprint: formatDaemonKeyFingerprint(connection.daemonPublicKeyB64),
       relayEndpoint: connection.relayEndpoint,
       kind: savedHost ? "changedConnection" : "newHost",
+    });
+  }
+
+  confirmSshLink(review: SshConnectionLinkReview): Promise<boolean> {
+    return this.ask({
+      id: this.nextRequestId++,
+      transport: "ssh",
+      destination: review.destination,
+      hostKeyFingerprint: `SHA256:${review.hostKey.fingerprint}`,
+      includesLoginKey: review.includesLoginKey,
+      kind: review.hostKeyStatus === "changed" ? "changedConnection" : "newHost",
     });
   }
 

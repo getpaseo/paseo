@@ -1,6 +1,6 @@
 import { HOST_KEYS } from "@workeryard/undershell";
 import { describe, expect, it } from "vitest";
-import { deviceSshKeyFromSeed } from "./device-key";
+import { ed25519SshKey } from "./ed25519-key";
 import type { KnownHostsStore } from "./known-hosts";
 import {
   openSshTunnel,
@@ -60,7 +60,8 @@ describe("opening a tunnel", () => {
           connections.push(hostname);
           throw new Error("not expected to connect");
         },
-        loadDeviceKey: async () => deviceSshKeyFromSeed(new Uint8Array(32).fill(7)),
+        loadDeviceKey: async () => ed25519SshKey(new Uint8Array(32).fill(7)),
+        loadPairingKey: async () => null,
         knownHosts: emptyKnownHosts,
       },
     );

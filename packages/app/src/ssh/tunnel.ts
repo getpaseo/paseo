@@ -1,5 +1,5 @@
 import type { ByteSocket, HostKey, HostKeyName, SshClient } from "@workeryard/undershell";
-import type { DeviceSshKey } from "./device-key";
+import type { SshKeyPair } from "./ed25519-key";
 import {
   checkHostKey,
   findTrustedHostKey,
@@ -18,11 +18,19 @@ export interface SshDestination {
   port: number;
 }
 
+/** An account and the daemon reached through it, which a connection link's login key is for. */
+export interface PairingKeySlot {
+  destination: SshDestination;
+  daemonPort: number;
+}
+
 export interface SshTunnelDependencies {
   /** undershell, loaded only once Web Crypto is in place: it reads `crypto.subtle` on load. */
   loadUndershell(): Promise<Undershell>;
   connectSocket(hostname: string, port: number): Promise<ByteSocket>;
-  loadDeviceKey(): Promise<DeviceSshKey>;
+  loadDeviceKey(): Promise<SshKeyPair>;
+  /** The login key a connection link brought for this account and daemon, if one did. */
+  loadPairingKey(slot: PairingKeySlot): Promise<SshKeyPair | null>;
   knownHosts: KnownHostsStore;
 }
 
@@ -70,8 +78,8 @@ export class SshDeviceKeyRefusedError extends Error {
   override name = "SshDeviceKeyRefusedError";
   constructor(readonly destination: SshDestination) {
     super(
-      `${destination.username}@${destination.hostname} did not accept this device's SSH key. ` +
-        "Add it to ~/.ssh/authorized_keys on the host.",
+      `${destination.username}@${destination.hostname} did not accept this device's SSH keys. ` +
+        "Add the device key to ~/.ssh/authorized_keys on the host, or pair it again.",
     );
   }
 }
@@ -151,9 +159,10 @@ export async function openSshTunnel(
   deps: SshTunnelDependencies,
 ): Promise<SshTunnel> {
   const name = knownHostName(destination.hostname, destination.port);
-  const [undershell, deviceKey, trusted] = await Promise.all([
+  const [undershell, deviceKey, pairingKey, trusted] = await Promise.all([
     deps.loadUndershell(),
     deps.loadDeviceKey(),
+    deps.loadPairingKey({ destination, daemonPort }),
     findTrustedHostKey(deps.knownHosts, name),
   ]);
   if (trusted === null) throw new SshHostKeyNotTrustedError(name);
@@ -164,7 +173,10 @@ export async function openSshTunnel(
     client = await undershell.SshClient.connect({
       socket,
       username: destination.username,
-      auth: { kind: "privateKey", privateKey: deviceKey.privateKey },
+      // A key made for this host goes first: it is the one its authorized_keys line was added for.
+      auth: [pairingKey, deviceKey]
+        .filter((key) => key !== null)
+        .map((key) => ({ kind: "privateKey" as const, privateKey: key.privateKey })),
       verifyHostKey(key) {
         if (key.fingerprint !== trusted.fingerprint) {
           throw new SshHostKeyChangedError(name, trustedHostKeyOf(key), trusted);

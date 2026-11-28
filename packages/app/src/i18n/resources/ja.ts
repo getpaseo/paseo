@@ -1994,6 +1994,11 @@ export const ja: TranslationResources = {
       hostLabel: "ホスト",
       fingerprintLabel: "鍵のフィンガープリント",
       relayLabel: "リレー",
+      descriptionChangedHostKey:
+        "このリンクは、このホストで信頼している SSH ホスト鍵を置き換えます。ホストの鍵が変わったことがわかっている場合にのみ接続してください。ホストはこのアプリでコードを実行し、接続中の他のホストにアクセスできるようになります。",
+      hostKeyLabel: "SSH ホスト鍵",
+      loginKeyLabel: "ログイン鍵",
+      loginKeyIncluded: "含まれています（このホスト専用）",
       connect: "接続",
     },
     connectionMethods: {

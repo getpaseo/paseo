@@ -6,6 +6,17 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
 import { useHostConfirmation } from "@/runtime/host-runtime";
+import type {
+  HostConfirmationRequest,
+  RelayHostConfirmationRequest,
+  SshHostConfirmationRequest,
+} from "@/runtime/host-confirmation";
+
+function descriptionKey(request: HostConfirmationRequest) {
+  if (request.kind === "newHost") return "pairing.hostConfirmation.description";
+  if (request.transport === "ssh") return "pairing.hostConfirmation.descriptionChangedHostKey";
+  return "pairing.hostConfirmation.descriptionChanged";
+}
 
 /** Shows the host confirmation the host runtime is waiting on. Mount once at the app root. */
 export function HostConfirmationSheet() {
@@ -20,29 +31,13 @@ export function HostConfirmationSheet() {
 
   return (
     <AdaptiveModalSheet header={header} visible onClose={cancel} testID="host-confirmation">
-      <Text style={styles.confirmText}>
-        {pending.kind === "changedConnection"
-          ? t("pairing.hostConfirmation.descriptionChanged")
-          : t("pairing.hostConfirmation.description")}
-      </Text>
+      <Text style={styles.confirmText}>{t(descriptionKey(pending))}</Text>
       <View style={settingsStyles.card}>
-        <DetailRow
-          label={t("pairing.hostConfirmation.hostLabel")}
-          value={pending.serverId}
-          testID="host-confirmation-server-id"
-        />
-        <DetailRow
-          label={t("pairing.hostConfirmation.fingerprintLabel")}
-          value={pending.keyFingerprint}
-          testID="host-confirmation-fingerprint"
-          showBorder
-        />
-        <DetailRow
-          label={t("pairing.hostConfirmation.relayLabel")}
-          value={pending.relayEndpoint}
-          testID="host-confirmation-relay"
-          showBorder
-        />
+        {pending.transport === "relay" ? (
+          <RelayDetails request={pending} />
+        ) : (
+          <SshDetails request={pending} />
+        )}
       </View>
       <View style={styles.confirmActions}>
         <Button
@@ -63,6 +58,58 @@ export function HostConfirmationSheet() {
         </Button>
       </View>
     </AdaptiveModalSheet>
+  );
+}
+
+function RelayDetails({ request }: { request: RelayHostConfirmationRequest }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <DetailRow
+        label={t("pairing.hostConfirmation.hostLabel")}
+        value={request.serverId}
+        testID="host-confirmation-server-id"
+      />
+      <DetailRow
+        label={t("pairing.hostConfirmation.fingerprintLabel")}
+        value={request.keyFingerprint}
+        testID="host-confirmation-fingerprint"
+        showBorder
+      />
+      <DetailRow
+        label={t("pairing.hostConfirmation.relayLabel")}
+        value={request.relayEndpoint}
+        testID="host-confirmation-relay"
+        showBorder
+      />
+    </>
+  );
+}
+
+function SshDetails({ request }: { request: SshHostConfirmationRequest }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <DetailRow
+        label={t("pairing.hostConfirmation.hostLabel")}
+        value={request.destination}
+        testID="host-confirmation-ssh-destination"
+      />
+      <DetailRow
+        label={t("pairing.hostConfirmation.hostKeyLabel")}
+        value={request.hostKeyFingerprint}
+        testID="host-confirmation-ssh-host-key"
+        showBorder
+      />
+      {request.includesLoginKey ? (
+        <DetailRow
+          label={t("pairing.hostConfirmation.loginKeyLabel")}
+          value={t("pairing.hostConfirmation.loginKeyIncluded")}
+          testID="host-confirmation-ssh-login-key"
+          showBorder
+        />
+      ) : null}
+    </>
   );
 }
 

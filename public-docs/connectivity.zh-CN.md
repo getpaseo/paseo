@@ -57,7 +57,25 @@ Android 应用使用它为本设备创建的密钥登录，并在第一次连接
 4. 输入带用户名的目标地址，例如 `ssh://user@host`。应用没有 OpenSSH 配置可以补全用户名。
 5. 应用显示主机密钥指纹时，把它与主机自己的指纹比较，例如在主机上运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 的输出，然后选择 **信任并连接**。
 
-应用只用设备密钥登录。它不会询问 SSH 密码或一次性密码，也不支持 SSH agent 或跳板机。SSH 服务器必须允许 TCP 转发（`AllowTcpForwarding`，默认开启）。如果主机密钥发生变化，应用会拒绝连接，直到你重新添加该主机并替换受信任的密钥。iOS 应用暂不提供远程 SSH。
+已经能访问该主机的工具可以用二维码或链接代替这些步骤。扫描它，或在 **添加主机 → 粘贴配对链接** 中粘贴它，应用只询问一次就会连接。链接是 `https://app.paseo.sh/#ssh=` 加上以下内容经 URL 编码后的形式：
+
+```text
+ssh://user@host[:port]?daemonPort=<port>&hostKey=<host key>&password=<daemon password>&key=ssh-ed25519:<seed>
+```
+
+- `hostKey` 为必填：主机公钥，格式为 `type base64`，例如 `/etc/ssh/ssh_host_ed25519_key.pub` 的前两个字段。应用会直接信任它，不再询问。
+- `password` 是 daemon 密码，可选。
+- `key` 可选：仅用于此主机的登录密钥，即 Ed25519 私钥 32 字节种子的 base64url 编码（JWK 的 `d`）。把它的公钥添加到 `authorized_keys`，并限制为只能连接 daemon 的端口，这样该密钥不能做其他任何事：
+
+  ```text
+  restrict,port-forwarding,permitopen="127.0.0.1:6767",command="/bin/false" ssh-ed25519 AAAA… paseo-phone
+  ```
+
+- 每个值都要做 URL 编码：主机公钥中含有 `+` 和 `/`。
+
+包含密码或密钥的链接就是该 daemon 的凭据。只在屏幕上显示它，不要保存或发送。
+
+应用使用设备密钥或链接中的登录密钥登录。它不会询问 SSH 密码或一次性密码，也不支持 SSH agent 或跳板机。SSH 服务器必须允许 TCP 转发（`AllowTcpForwarding`，默认开启）。如果主机密钥发生变化，应用会拒绝连接，直到你重新添加该主机并替换受信任的密钥。iOS 应用暂不提供远程 SSH。
 
 ## Paseo 中继 {#paseo-relay}
 

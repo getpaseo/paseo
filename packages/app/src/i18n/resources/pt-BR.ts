@@ -2011,6 +2011,11 @@ export const ptBR: TranslationResources = {
       hostLabel: "Host",
       fingerprintLabel: "Impressão da chave",
       relayLabel: "Relay",
+      descriptionChangedHostKey:
+        "Este link substitui a chave de host SSH confiável para este host. Conecte-se somente se souber que a chave do host mudou. O host poderá executar código neste app e acessar seus outros hosts conectados.",
+      hostKeyLabel: "Chave de host SSH",
+      loginKeyLabel: "Chave de login",
+      loginKeyIncluded: "Incluída, apenas para este host",
       connect: "Conectar",
     },
     connectionMethods: {

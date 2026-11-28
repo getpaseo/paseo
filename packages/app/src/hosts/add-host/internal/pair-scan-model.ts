@@ -1,3 +1,4 @@
+import { isSshConnectionLink } from "@getpaseo/protocol/ssh-transport";
 import type { ConnectionLinkImport, PasswordRequiredPairing } from "@/runtime/host-runtime";
 
 /**
@@ -96,7 +97,12 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
 function pairingLinkFromScan(data: string): string | null {
   const raw = data.trim();
-  if (raw.includes("#offer=") || raw.includes("#connect=") || raw.startsWith("relay://")) {
+  if (
+    raw.includes("#offer=") ||
+    raw.includes("#connect=") ||
+    raw.startsWith("relay://") ||
+    isSshConnectionLink(raw)
+  ) {
     return raw;
   }
   return null;

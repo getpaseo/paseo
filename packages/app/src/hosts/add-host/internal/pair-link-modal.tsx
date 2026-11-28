@@ -15,6 +15,7 @@ import {
 } from "@/components/adaptive-modal-sheet";
 import { getConnectionAuthFailureReason } from "@/utils/test-daemon-connection";
 import { PairingTargetTracker } from "@/components/pair-link-credentials";
+import { isSshConnectionLink, parseSshConnectionLink } from "@getpaseo/protocol/ssh-transport";
 import { Button } from "@/components/ui/button";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 
@@ -22,6 +23,7 @@ const FLEX_ONE_STYLE = { flex: 1 } as const;
 
 function parsedHostLabel(input: string): string {
   try {
+    if (isSshConnectionLink(input)) return parseSshConnectionLink(input).target.host;
     if (input.startsWith("relay://") || input.includes("#connect=")) {
       return parseRelayConnectionUri(input).offer.serverId;
     }
@@ -153,7 +155,12 @@ function PairLinkModalContent({
         setErrorMessage(t("pairing.link.errors.required"));
         return;
       }
-      if (!raw.includes("#offer=") && !raw.startsWith("relay://") && !raw.includes("#connect=")) {
+      const isPairingLink =
+        raw.includes("#offer=") ||
+        raw.startsWith("relay://") ||
+        raw.includes("#connect=") ||
+        isSshConnectionLink(raw);
+      if (!isPairingLink) {
         setErrorMessage(t("pairing.link.errors.missingOffer"));
         return;
       }

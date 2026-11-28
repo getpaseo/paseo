@@ -2027,6 +2027,11 @@ export const es: TranslationResources = {
       hostLabel: "Host",
       fingerprintLabel: "Huella de la clave",
       relayLabel: "Relay",
+      descriptionChangedHostKey:
+        "Este enlace reemplaza la clave de host SSH de confianza para este host. Conéctate solo si sabes que la clave del host cambió. El host podrá ejecutar código en esta app y acceder a tus otros hosts conectados.",
+      hostKeyLabel: "Clave de host SSH",
+      loginKeyLabel: "Clave de acceso",
+      loginKeyIncluded: "Incluida, solo para este host",
       connect: "Conectar",
     },
     connectionMethods: {

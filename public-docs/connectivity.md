@@ -59,7 +59,25 @@ The Android app logs in with a key it creates for the device, and asks you to ch
 4. Enter the destination with its user name, as in `ssh://user@host`. The app has no OpenSSH config to supply one.
 5. When the app shows the host key fingerprint, compare it with the host's own, such as the output of `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host, then choose **Trust and connect**.
 
-The app logs in with the device key only. It does not ask for SSH passwords or one-time passwords, and has no SSH agent or jump hosts. The SSH server must allow TCP forwarding (`AllowTcpForwarding`, on by default). If a host's key changes, the app refuses to connect until you add the host again and replace the trusted key. The iOS app does not offer Remote SSH yet.
+A tool that can already reach the host can replace these steps with a QR code or link. Scanning it, or pasting it under **Add host → Paste pairing link**, asks once and connects. The link is `https://app.paseo.sh/#ssh=` followed by the URL-encoded form of:
+
+```text
+ssh://user@host[:port]?daemonPort=<port>&hostKey=<host key>&password=<daemon password>&key=ssh-ed25519:<seed>
+```
+
+- `hostKey` is required: the host's public key as `type base64`, such as the first two fields of `/etc/ssh/ssh_host_ed25519_key.pub`. The app trusts it without asking.
+- `password` is the daemon password, and optional.
+- `key` is optional: a login key for this host only, an Ed25519 private key given as the base64url of its 32-byte seed (a JWK's `d`). Add its public key to `authorized_keys` limited to the daemon's port, so the key can do nothing else:
+
+  ```text
+  restrict,port-forwarding,permitopen="127.0.0.1:6767",command="/bin/false" ssh-ed25519 AAAA… paseo-phone
+  ```
+
+- URL-encode each value: host keys contain `+` and `/`.
+
+A link with a password or key is a credential for the daemon. Show it on screen; don't save or send it.
+
+The app logs in with the device key, or a link's login key. It does not ask for SSH passwords or one-time passwords, and has no SSH agent or jump hosts. The SSH server must allow TCP forwarding (`AllowTcpForwarding`, on by default). If a host's key changes, the app refuses to connect until you add the host again and replace the trusted key. The iOS app does not offer Remote SSH yet.
 
 ## Paseo relay
 

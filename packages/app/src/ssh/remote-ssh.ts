@@ -1,7 +1,9 @@
+import type { SshConnectionLink } from "@getpaseo/protocol/ssh-transport";
 import { SshTunnelUnavailableError, type SshHostKeyInspection } from "./tunnel";
 import type {
   DeviceSshKeySummary,
   RemoteSshTarget,
+  SshConnectionLinkReview,
   SshTunnelClientTransport,
 } from "./remote-ssh-types";
 
@@ -29,5 +31,15 @@ export function trustSshHostKey(
   _target: RemoteSshTarget,
   _inspection: SshHostKeyInspection,
 ): Promise<void> {
+  return Promise.reject(new SshTunnelUnavailableError());
+}
+
+export function reviewSshConnectionLink(
+  _link: SshConnectionLink,
+): Promise<SshConnectionLinkReview> {
+  return Promise.reject(new SshTunnelUnavailableError());
+}
+
+export function acceptSshConnectionLink(_link: SshConnectionLink): Promise<void> {
   return Promise.reject(new SshTunnelUnavailableError());
 }
