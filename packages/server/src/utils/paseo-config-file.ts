@@ -206,6 +206,7 @@ const READ_BUDGET_MS = 5_000;
 const MAX_SNAPSHOTS = 1_024;
 const MAX_WATCH_RELOAD_RETRIES = 2;
 const UNAVAILABLE = Symbol("project config unavailable");
+class ProjectConfigReadTimeoutError extends Error {}
 
 /**
  * Daemon-scoped owner of `paseo.json` admission, cached snapshots, ref-counted file observation,
@@ -316,7 +317,8 @@ export class ProjectConfigStore {
   async readForEdit(repoRoot: string): Promise<ReadPaseoConfigForEditResult> {
     try {
       return (await this.readFresh(repoRoot)).edit;
-    } catch {
+    } catch (error) {
+      if (error instanceof ProjectConfigReadTimeoutError) throw error;
       return { ok: false, error: { code: "invalid_project_config" } };
     }
   }
@@ -567,7 +569,9 @@ export class ProjectConfigStore {
 
   private async readFresh(repoRoot: string): Promise<Snapshot> {
     const checked = await this.check({ root: resolve(repoRoot), kind: "read" });
-    if (checked === UNAVAILABLE) throw new Error("Project config unavailable");
+    if (checked === UNAVAILABLE) {
+      throw new ProjectConfigReadTimeoutError("Timed out reading paseo.json. Reload to try again.");
+    }
     return checked;
   }
 

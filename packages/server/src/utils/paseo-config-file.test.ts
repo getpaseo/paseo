@@ -261,6 +261,19 @@ describe("paseo config file substrate", () => {
     expect(result).toEqual({ ok: true, config: null, revision: null });
   });
 
+  it("reports a timed out edit read and opens the same valid file on retry", async () => {
+    await writeFile(join(tempDir, "paseo.json"), "{}");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const read = store.readForEdit(tempDir);
+      vi.advanceTimersByTime(5_000);
+      await expect(read).rejects.toThrow("Timed out reading paseo.json. Reload to try again.");
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect(store.readForEdit(tempDir)).resolves.toMatchObject({ ok: true, config: {} });
+  });
+
   it("returns invalid_project_config for invalid JSON", async () => {
     writeFileSync(join(tempDir, "paseo.json"), "{ invalid json\n");
 
