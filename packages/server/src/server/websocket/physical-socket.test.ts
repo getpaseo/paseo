@@ -174,7 +174,8 @@ test("ordinary frames expose a paused real socket's backlog and terminate at the
 test("an awaited framing failure terminates its real socket immediately", async () => {
   const { once } = await import("node:events");
   const { WebSocket, WebSocketServer } = await import("ws");
-  const { ChunkedTransport } = await import("@getpaseo/protocol/chunked-transport");
+  const { ChunkedTransport, ChunkedTransportCapacityError } =
+    await import("@getpaseo/protocol/chunked-transport");
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
   const connected = once(server, "connection");
@@ -201,11 +202,13 @@ test("an awaited framing failure terminates its real socket immediately", async 
     tcp.cork();
     const closed = once(socket, "close");
     const first = transport.send(new Uint8Array(100 * 1024 * 1024), { waitForDrain: true });
-    const overflow = transport.send(new Uint8Array([1]), { waitForDrain: true });
-    const settled = Promise.allSettled([first, overflow]);
+    const settled = Promise.allSettled([first]);
+    expect(() => transport.send(new Uint8Array([1]), { waitForDrain: true })).toThrow(
+      ChunkedTransportCapacityError,
+    );
     await closed;
     expect(socket.readyState).toBe(WebSocket.CLOSED);
-    expect((await settled).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    expect((await settled).map((result) => result.status)).toEqual(["rejected"]);
   } finally {
     transport.close();
     client.terminate();

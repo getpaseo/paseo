@@ -982,14 +982,13 @@ describe("creation receipt reconciliation and retirement", () => {
     },
   );
 
-  it.each(["pending", "unknown", "completed"] as const)(
+  it.each(["pending", "unknown"] as const)(
     "does not retire a workspace whose Chat attempt is %s",
     async (outcome) => {
       const disk = storage();
       const phases = {
         pending: "workspace_ready",
         unknown: "failed",
-        completed: "completed",
       } as const;
       await creationsFor(disk).submit({
         ...scope,
@@ -1000,7 +999,6 @@ describe("creation receipt reconciliation and retirement", () => {
             ...failure({ kind: "workspace", idempotencyKey, unknown: outcome === "unknown" }),
             phase: phases[outcome],
             workspace: handedOffWorkspace,
-            ...(outcome === "completed" ? { agent: recoveredAgent } : {}),
           },
         }),
       });
@@ -1708,3 +1706,59 @@ it("rejects an image descriptor that could not be durably checkpointed", async (
     }),
   ).rejects.toThrow("Image checkpoint failed");
 });
+
+it.each([
+  { priorKind: "workspace", launch: "terminal" },
+  { priorKind: "workspace", launch: "empty" },
+  { priorKind: "agent", launch: "terminal" },
+  { priorKind: "agent", launch: "empty" },
+] as const)(
+  "retires completed $priorKind ownership after $launch reuse and reload",
+  async ({ priorKind, launch }) => {
+    const disk = storage();
+    await seedWorkspaceAttempt(disk, priorKind === "workspace");
+    if (priorKind === "agent") {
+      await creationsFor(disk).submit({
+        ...scope,
+        kind: "agent",
+        request: destinationRequest,
+        send: async () => undefined,
+      });
+    }
+    const restored = creationsFor(disk);
+    const workspaceOnlyRequest = {
+      source: handedOffRequest.source,
+      launchTarget: { kind: launch },
+    };
+    expect(
+      await restored.workspaceRetry({
+        ...scope,
+        request: workspaceOnlyRequest,
+        observe: async (kind, key, onEvent) => {
+          const snapshot: CreationSnapshot = {
+            ...failure({ kind, idempotencyKey: key, unknown: false }),
+            phase: "completed",
+            error: null,
+            workspace: handedOffWorkspace,
+            agent: recoveredAgent,
+          };
+          onEvent(snapshot);
+          return snapshot;
+        },
+      }),
+    ).toEqual({ kind: "reuse", workspace: handedOffWorkspace });
+    // Completion remains conclusive across another reload before Terminal/empty succeeds.
+    const reloaded = creationsFor(disk);
+    let retirements = 0;
+    const retirement = {
+      ...scope,
+      workspaceId: handedOffWorkspace.id,
+      retire: () => {
+        retirements++;
+      },
+    };
+    expect(await reloaded.retireWorkspace({ ...retirement, workspaceId: "unrelated" })).toBe(false);
+    expect(await reloaded.retireWorkspace(retirement)).toBe(true);
+    expect(retirements).toBe(1);
+  },
+);

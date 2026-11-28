@@ -13,6 +13,7 @@ import { CreationService, type CreationInput } from "./index.js";
 
 import { UnknownBranchError, BranchAlreadyCheckedOutError } from "../../utils/worktree.js";
 import { MissingCheckoutTargetError } from "../resolve-worktree-creation-intent.js";
+import { WorkspaceProvisioningError } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { WorktreeRequestError } from "../worktree-errors.js";
 
 const silentLogger = pino({ level: "silent" });
@@ -494,6 +495,11 @@ test("validates committed resources before publishing an orphan as completed", a
 });
 
 test.each([
+  { code: "unknown_project", error: new WorkspaceProvisioningError("unknown_project", "deleted") },
+  {
+    code: "archived_project",
+    error: new WorkspaceProvisioningError("archived_project", "archived"),
+  },
   {
     code: "unknown_branch",
     error: new UnknownBranchError({ branchName: "deleted", cwd: "/project" }),
@@ -535,31 +541,38 @@ test.each([
   },
 );
 
-test("does not treat an untyped branch code after partial provisioning as proof of rejection", async () => {
-  const f = await fixture();
-  let provisions = 0;
-  f.input.provision = async () => {
-    provisions += 1;
-    await writeFile(join(f.directory, "partial-checkout"), "partial worktree");
-    throw Object.assign(new Error("Checkout failed after writing"), { code: "unknown_branch" });
-  };
-  const failed = await f.service.create(f.input);
-  expect(failed).toMatchObject({ phase: "failed", outcomeUnknown: true });
-  expect(await new CreationService(f.directory, silentLogger).create(f.input)).toEqual(failed);
-  expect(provisions).toBe(1);
-});
+test.each(["unknown_branch", "unknown_project", "archived_project"])(
+  "does not treat untyped %s after partial provisioning as proof of rejection",
+  async (code) => {
+    const f = await fixture();
+    let provisions = 0;
+    f.input.provision = async () => {
+      provisions += 1;
+      await writeFile(join(f.directory, "partial-checkout"), "partial worktree");
+      throw Object.assign(new Error("Checkout failed after writing"), { code });
+    };
+    const failed = await f.service.create(f.input);
+    expect(failed).toMatchObject({ phase: "failed", outcomeUnknown: true });
+    expect(await new CreationService(f.directory, silentLogger).create(f.input)).toEqual(failed);
+    expect(provisions).toBe(1);
+  },
+);
 
-test("preserves uncertainty when a validation error follows workspace registration", async () => {
+test.each([
+  new UnknownBranchError({ branchName: "deleted", cwd: "/project" }),
+  new WorkspaceProvisioningError("unknown_project", "deleted"),
+  new WorkspaceProvisioningError("archived_project", "archived"),
+])("preserves uncertainty when $name follows workspace registration", async (error) => {
   const f = await fixture();
   let exists = false;
   f.input.exists = async (kind) => kind === "workspace" && exists;
   f.input.provision = async () => {
     exists = true;
-    throw new UnknownBranchError({ branchName: "deleted", cwd: "/project" });
+    throw error;
   };
   expect(await f.service.create(f.input)).toMatchObject({
     phase: "failed",
     outcomeUnknown: true,
-    errorCode: "unknown_branch",
+    errorCode: error instanceof WorkspaceProvisioningError ? error.code : "unknown_branch",
   });
 });

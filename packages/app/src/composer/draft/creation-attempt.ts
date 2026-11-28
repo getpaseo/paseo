@@ -412,11 +412,12 @@ export function createDraftCreations(deps: Dependencies) {
         await scope.writes;
         const prior = scope.record.attempt;
         // A retained workspace with no attempt is the legacy agent-not-sent rollback.
-        const noAgentStart = prior
+        const canRetire = prior
           ? (prior.kind === "workspace" && prior.agentRequested === false) ||
-            prior.outcome === "failed"
+            prior.outcome === "failed" ||
+            prior.outcome === "completed"
           : scope.record.workspace !== undefined;
-        if (!noAgentStart || scope.record.workspace?.id !== input.workspaceId) return false;
+        if (!canRetire || scope.record.workspace?.id !== input.workspaceId) return false;
         input.retire();
         return true;
       },

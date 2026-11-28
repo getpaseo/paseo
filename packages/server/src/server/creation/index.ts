@@ -11,6 +11,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import { writeFileAtomic } from "../atomic-file.js";
 import { generateWorkspaceId } from "../workspace-registry-model.js";
+import { WorkspaceProvisioningError } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { WorktreeRequestError, toWorktreeWireError } from "../worktree-errors.js";
 
 type Observer = (snapshot: CreationSnapshot) => void;
@@ -376,6 +377,7 @@ function classifyCreationFailure(error: unknown): {
   const rejectedBeforeProvision =
     code === "directory_not_found" ||
     code === "source_required" ||
+    error instanceof WorkspaceProvisioningError ||
     worktreeError.code !== "unknown";
   return { code, rejectedBeforeProvision };
 }
