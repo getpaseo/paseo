@@ -321,7 +321,7 @@ async function runBoundedPreview() {
 }
 
 function visiblePickerModels(snap) {
-  const list = nodeById(snap, "compact-model-list")?.rect;
+  const list = nodeById(snap, "mobile-model-search-results")?.rect;
   const keyboard = snap.data.nodes.find((node) => node.type === "Keyboard" && node.rect)?.rect;
   if (!list || !keyboard) return [];
   const bottom = Math.min(list.y + list.height, keyboard.y);
@@ -345,20 +345,22 @@ async function runWideModelPicker() {
   focusAtEnd(form);
   await waitFor("wide-composer-keyboard", keyboardShown);
   ad("press", 'id="combined-model-selector"');
-  const opened = await waitFor(
+  await waitFor(
     "wide-picker-open",
-    (snap) =>
-      !keyboardShown(snap) &&
-      (nodeById(snap, "compact-provider-list") || nodeById(snap, "compact-model-list")),
+    (snap) => !keyboardShown(snap) && nodeById(snap, "model-selector-sheet"),
   );
-  if (nodeById(opened, "sheet-header-back")) ad("press", 'id="sheet-header-back"');
   await waitFor("wide-picker-providers", (snap) => nodeById(snap, "model-provider-codex"));
   ad("press", 'id="model-provider-codex"');
-  await waitFor("wide-picker-search", (snap) => nodeById(snap, "model-search-input"));
-  ad("press", 'id="model-search-input"');
+  await waitFor("wide-picker-codex-expanded", (snap) =>
+    snap.data.nodes.some((node) => node.identifier?.startsWith("model-row-codex-") && node.rect),
+  );
+  await waitFor("wide-picker-search", (snap) => nodeById(snap, "model-search-all-input"));
+  ad("press", 'id="model-search-all-input"');
+  await waitFor("wide-picker-search-focused", keyboardShown);
+  ad("type", "gpt");
   let previousListHeight;
   const before = await waitFor("wide-picker-keyboard", (snap) => {
-    const listHeight = nodeById(snap, "compact-model-list")?.rect.height;
+    const listHeight = nodeById(snap, "mobile-model-search-results")?.rect.height;
     const stable = listHeight === previousListHeight;
     previousListHeight = listHeight;
     return stable && visiblePickerModels(snap).length > 0;
@@ -385,7 +387,7 @@ async function runWideModelPicker() {
   );
   await waitFor("wide-picker-selected", (snap) => {
     const updated = nodeById(snap, "combined-model-selector");
-    return updated && updated.label !== trigger.label && !nodeById(snap, "compact-model-list");
+    return updated && updated.label !== trigger.label && !nodeById(snap, "model-selector-sheet");
   });
 }
 

@@ -60,4 +60,9 @@ export {
 } from "./render-async.js";
 
 // Command wrapper
-export { withOutput, createOutputOptions, type CommandOptions } from "./with-output.js";
+export {
+  withOutput,
+  createOutputOptions,
+  isHumanOutput,
+  type CommandOptions,
+} from "./with-output.js";

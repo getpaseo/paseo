@@ -27,6 +27,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { BottomSheetScrollView, type BottomSheetBackgroundProps } from "@gorhom/bottom-sheet";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
@@ -57,7 +58,6 @@ import {
   AdaptiveTextInput,
   InlineHeaderView,
   SheetHeaderView,
-  useBottomSheetPresentation,
   type SheetHeader,
   type SheetKeyboard,
 } from "@/components/adaptive-modal-sheet";
@@ -116,12 +116,11 @@ export interface ComboboxProps {
    * and any leading icon at the sheet's shared indent.
    */
   header?: SheetHeader;
-  /** Use the sheet on wide layouts as well as compact ones. */
-  sheetOnWide?: boolean;
-  /** Let custom sheet children own scrolling, for example a virtualized list. */
   mobileChildrenScrollEnabled?: boolean;
   /** Let custom desktop children own scrolling, for example a virtualized list. */
   desktopChildrenScrollEnabled?: boolean;
+  /** Overrides the mobile scroll container spacing for custom child content. */
+  mobileChildrenContentContainerStyle?: StyleProp<ViewStyle>;
   presentation?: "push" | "replace";
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -150,8 +149,8 @@ export interface ComboboxProps {
   /** Where focus goes when the picker closes. Defaults to whatever had focus when it opened. */
   restoreFocusRef?: React.RefObject<unknown>;
   /**
-   * Keys custom `children` handle while the combobox is the top overlay. Escape always
-   * closes the combobox. Return true from `onKeyDown` to claim the key.
+   * Keys custom `children` handle while the combobox is the top overlay. Return true from
+   * `onKeyDown` to claim the key. Escape closes the combobox unless `onKeyDown` claims it.
    */
   keyboard?: SheetKeyboard;
   children?: ReactNode;
@@ -1033,6 +1032,7 @@ interface MobileBodyProps {
   searchable: boolean;
   hasChildren: boolean;
   mobileChildrenScrollEnabled: boolean;
+  mobileChildrenContentContainerStyle: StyleProp<ViewStyle>;
   presentation?: "push" | "replace";
   searchResetKey: number;
   searchPlaceholder: string;
@@ -1096,7 +1096,6 @@ function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
       handleIndicatorStyle={props.handleIndicatorStyle}
       keyboardBehavior="extend"
       keyboardBlurBehavior="none"
-      accessible={false}
       presentation={props.presentation}
     >
       <OverlayLayerProvider layer={props.overlayLayer}>
@@ -1125,11 +1124,14 @@ function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
             </>
           )}
           {props.hasChildren && !props.mobileChildrenScrollEnabled ? (
-            <View style={styles.mobileSheetBody}>{body}</View>
+            body
           ) : (
             <BottomSheetScrollView
               style={styles.mobileSheetBody}
-              contentContainerStyle={styles.comboboxScrollContent}
+              contentContainerStyle={[
+                styles.comboboxScrollContent,
+                props.mobileChildrenContentContainerStyle,
+              ]}
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
@@ -1421,9 +1423,9 @@ export function Combobox({
   optionsPosition = "below-search",
   title,
   header,
-  sheetOnWide,
   mobileChildrenScrollEnabled = true,
   desktopChildrenScrollEnabled = true,
+  mobileChildrenContentContainerStyle,
   presentation,
   open,
   onOpenChange,
@@ -1446,7 +1448,7 @@ export function Combobox({
   const resolvedPlaceholder = placeholder ?? t("common.placeholders.search");
   const resolvedEmptyText = emptyText ?? t("common.empty.noOptionsMatchSearch");
   const resolvedTitle = title ?? t("common.actions.select");
-  const isMobile = useBottomSheetPresentation(sheetOnWide);
+  const isMobile = useIsCompactFormFactor();
   const active = useRetainedPanelActive();
   const floatingLayer = useOverlayLayer("floating");
   const titleColor = theme.colors.foreground;
@@ -1733,12 +1735,13 @@ export function Combobox({
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
       if (keyboard) {
-        if (event.key === "Escape") {
+        // The children get first refusal on Escape, so a search can clear before the picker closes.
+        if (event.key === "Escape" && !keyboard.onKeyDown(event)) {
           event.preventDefault();
           handleClose();
           return true;
         }
-        if (!keyboard.onKeyDown(event)) return false;
+        if (event.key !== "Escape" && !keyboard.onKeyDown(event)) return false;
         event.preventDefault();
         return true;
       }
@@ -1779,6 +1782,7 @@ export function Combobox({
         searchable={searchable}
         hasChildren={hasChildren}
         mobileChildrenScrollEnabled={mobileChildrenScrollEnabled}
+        mobileChildrenContentContainerStyle={mobileChildrenContentContainerStyle}
         presentation={presentation}
         searchResetKey={searchResetKey}
         searchPlaceholder={effectiveSearchPlaceholder}
