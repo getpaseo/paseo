@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useDraftStore } from "@/stores/draft-store";
-import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
+import {
+  buildDraftWorkspaceAttachmentScopeKey,
+  useWorkspaceAttachmentsStore,
+} from "@/attachments/workspace-attachments-store";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
 import {
   captureWorkspaceDraftCleanup,
+  handOffDraftContext,
   createWorkspaceAgentInBackground,
 } from "./background-handoff";
 
@@ -294,4 +298,38 @@ it("consumes the unchanged empty draft after its prepared identity is bound", ()
   expect(
     useDraftStore.getState().getDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY }),
   ).toBeUndefined();
+});
+
+it("hands submitted fork context to a replacement identity while preserving newer source context", () => {
+  const original = {
+    kind: "chat_history" as const,
+    id: "fork-history",
+    source: { serverId: SERVER_ID, agentId: "source-agent" },
+    attachment: {
+      type: "text" as const,
+      mimeType: "text/plain" as const,
+      contextKind: "chat_history" as const,
+      title: "Fork history",
+      text: "Submitted history",
+    },
+  };
+  const newer = { ...original, id: "newer-context" };
+  const sourceScopeKey = buildDraftWorkspaceAttachmentScopeKey(DRAFT_ID);
+  useWorkspaceAttachmentsStore.getState().setWorkspaceAttachments({
+    scopeKey: sourceScopeKey,
+    attachments: [newer],
+  });
+  handOffDraftContext({ draftId: "replacement", sourceScopeKey, attachments: [original] });
+  expect(
+    useWorkspaceAttachmentsStore.getState().attachmentsByScope[
+      buildDraftWorkspaceAttachmentScopeKey("replacement")
+    ],
+  ).toEqual([original]);
+  expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[sourceScopeKey]).toEqual([
+    newer,
+  ]);
+  handOffDraftContext({ draftId: DRAFT_ID, sourceScopeKey, attachments: [original] });
+  expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[sourceScopeKey]).toEqual([
+    newer,
+  ]);
 });

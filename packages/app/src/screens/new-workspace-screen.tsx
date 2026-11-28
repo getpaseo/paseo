@@ -144,6 +144,7 @@ import {
 import {
   captureWorkspaceDraftCleanup,
   handOffDraftMetadata,
+  handOffDraftContext,
 } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
 
@@ -799,6 +800,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     agentCreation: input.agentCreation,
   });
   handOffDraftMetadata({ serverId, draftId, metadata: composerState.metadata });
+  handOffDraftContext({ draftId, sourceScopeKey: input.draftContextScopeKey, attachments });
   clearDraft("sent");
   navigateToWorkspace({
     serverId,

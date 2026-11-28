@@ -455,3 +455,27 @@ it("accounts for independently draining writes and a rejected admission", async 
   expect(sender.queuedByteLength).toBe(0);
   await sender.send("usable");
 });
+
+it("reports write ownership only after a logical frame leaves the queue", async () => {
+  let rejectWrite!: (error: Error) => void;
+  const firstWrite = new Promise<void>((_, reject) => {
+    rejectWrite = reject;
+  });
+  const started: string[] = [];
+  const transport = new ChunkedTransport({
+    frameBytes: 1024,
+    send: () => firstWrite,
+    deliver() {},
+  });
+  const active = transport
+    .send("active", { onWriteStart: () => started.push("active") })
+    .catch((error: unknown) => error);
+  const queued = transport
+    .send("queued", { onWriteStart: () => started.push("queued") })
+    .catch((error: unknown) => error);
+  expect(started).toEqual(["active"]);
+  rejectWrite(new Error("Write failed"));
+  expect(await active).toBeInstanceOf(Error);
+  expect(await queued).toBeInstanceOf(Error);
+  expect(started).toEqual(["active"]);
+});

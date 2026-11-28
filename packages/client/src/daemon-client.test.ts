@@ -9729,6 +9729,99 @@ test.each([false, true])(
   },
 );
 
+test.each(["agent", "workspace", "legacy agent", "legacy workspace"] as const)(
+  "preserves unsent proof for a transport-queued %s creation",
+  async (kind) => {
+    for (const failure of [
+      "disconnect",
+      "write failure",
+      "write failure without close event",
+    ] as const) {
+      const mock = createMockTransport();
+      const client = new DaemonClient({
+        url: "ws://test",
+        clientId: "transport-queued-creation",
+        transportFactory: () => mock.transport,
+        reconnect: { enabled: false },
+      });
+      clients.push(client);
+      const connected = client.connect();
+      mock.triggerOpen({ features: { creationLifecycle: !kind.startsWith("legacy") } });
+      await connected;
+      mock.transport.close = () => {
+        if (failure !== "write failure without close event")
+          mock.triggerClose({ code: 4003, reason: "Write failed" });
+      };
+      let rejectWrite!: (error: Error) => void;
+      const draining = new Promise<void>((_, reject) => {
+        rejectWrite = reject;
+      });
+      const send = mock.transport.send;
+      mock.transport.send = (frame) => {
+        send(frame);
+        return draining;
+      };
+      const active = client
+        .createAgent({ provider: "codex", cwd: "/project", initialPrompt: "active" })
+        .catch((error: unknown) => error);
+      const queued = (
+        kind.endsWith("workspace")
+          ? client.createWorkspace({
+              source: { kind: "directory", path: "/project" },
+              agent: { config: { provider: "codex", cwd: "/project" }, initialPrompt: "queued" },
+            })
+          : client.createAgent({ provider: "codex", cwd: "/project", initialPrompt: "queued" })
+      ).catch((error: unknown) => error);
+      expect(mock.sent).toHaveLength(1);
+      if (failure === "disconnect") mock.triggerClose({ code: 1006, reason: "Disconnected" });
+      rejectWrite(new Error("Write failed"));
+      expect(await queued).toBeInstanceOf(CreationNotSentError);
+      expect(mock.sent).toHaveLength(1);
+      await client.close();
+      expect(await active).toBeInstanceOf(Error);
+      expect(await active).not.toBeInstanceOf(CreationNotSentError);
+    }
+  },
+);
+
+test("does not transmit a transport-queued creation after its deadline releases admission", async () => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "expired-transport-creation",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+  let release!: () => void;
+  const draining = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const send = mock.transport.send;
+  mock.transport.send = (frame) => {
+    send(frame);
+    return draining;
+  };
+  const active = client
+    .createAgent({ provider: "codex", cwd: "/project", initialPrompt: "active" })
+    .catch((error: unknown) => error);
+  const queued = client
+    .createAgent({ provider: "codex", cwd: "/project", initialPrompt: "queued" })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(await queued).toBeInstanceOf(CreationNotSentError);
+  expect(await active).toBeInstanceOf(Error);
+  expect(await active).not.toBeInstanceOf(CreationNotSentError);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mock.sent).toHaveLength(1);
+  await client.close();
+});
+
 test("sends worktree target and autoArchive in create_agent_request", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

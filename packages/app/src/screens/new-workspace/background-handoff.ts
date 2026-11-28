@@ -1,4 +1,9 @@
-import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
+import type { ComposerAttachment } from "@/attachments/types";
+import { isWorkspaceAttachment } from "@/attachments/workspace-attachment-utils";
+import {
+  buildDraftWorkspaceAttachmentScopeKey,
+  useWorkspaceAttachmentsStore,
+} from "@/attachments/workspace-attachments-store";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -21,6 +26,20 @@ export function handOffDraftMetadata(input: {
       draftId: input.draftId,
     }),
     patch: { ...input.metadata },
+  });
+}
+
+/** Copy the submitted context when a retired route draft receives a replacement identity. */
+export function handOffDraftContext(input: {
+  draftId: string;
+  sourceScopeKey: string | null;
+  attachments: readonly ComposerAttachment[];
+}): void {
+  const scopeKey = buildDraftWorkspaceAttachmentScopeKey(input.draftId);
+  if (scopeKey === input.sourceScopeKey) return;
+  useWorkspaceAttachmentsStore.getState().setWorkspaceAttachments({
+    scopeKey,
+    attachments: input.attachments.filter(isWorkspaceAttachment),
   });
 }
 

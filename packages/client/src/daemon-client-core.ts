@@ -2243,16 +2243,22 @@ export class DaemonClientCore {
         messageType,
         ...describeRequestIdentity(message),
       });
+    let writeStarted = false;
     const rejectSend = (error: unknown): never => {
       if (
         isCreationRequest(messageType) &&
-        (error instanceof MessageTooLargeError || error instanceof ChunkedTransportCapacityError)
+        (!writeStarted ||
+          error instanceof MessageTooLargeError ||
+          error instanceof ChunkedTransportCapacityError)
       )
         throw new CreationNotSentError(error);
       throw error;
     };
     try {
-      return this.sendTransportFrame(JSON.stringify(message), submitted).catch(rejectSend);
+      return this.sendTransportFrame(JSON.stringify(message), () => {
+        writeStarted = true;
+        submitted?.();
+      }).catch(rejectSend);
     } catch (error) {
       return rejectSend(error);
     } finally {
@@ -2260,9 +2266,13 @@ export class DaemonClientCore {
     }
   }
 
-  private sendSessionPayload(payload: SessionInboundMessage): Promise<void> {
+  private sendSessionPayload(
+    payload: SessionInboundMessage,
+    onDispatch?: () => void,
+  ): Promise<void> {
     const wire = this.legacyProviderOptions()?.prepare(payload) ?? payload;
     return this.sendJsonMessage("session", payload.type, { type: "session", message: wire }, () => {
+      onDispatch?.();
       if (!("requestId" in payload) || typeof payload.requestId !== "string") return;
       for (const waiter of this.waiters) {
         if (waiter.requestId === payload.requestId) waiter.submitted = true;
@@ -2285,9 +2295,8 @@ export class DaemonClientCore {
       sizeUnit: typeof frame === "string" ? "utf16-code-units" : "bytes",
     });
     try {
-      submitted?.();
       const payload = typeof frame === "string" ? frame : asUint8Array(frame)!;
-      return this.chunkedTransport!.send(payload);
+      return this.chunkedTransport!.send(payload, { onWriteStart: submitted });
     } finally {
       this.endTraceSection(isOpen);
     }
@@ -2348,9 +2357,8 @@ export class DaemonClientCore {
     onDispatch?: () => void,
   ): Promise<void> {
     return this.sendWhenConnected(() => {
-      onDispatch?.();
       const payload = this.codec.parseInbound(message);
-      return this.sendSessionPayload(payload);
+      return this.sendSessionPayload(payload, onDispatch);
     }, message);
   }
 
@@ -2467,12 +2475,14 @@ export class DaemonClientCore {
 
     // Custom transmitters own handoff; only session sends can prove they stayed queued.
     let dispatched = params.transmit !== undefined;
+    let dispatchRejection: Error | undefined;
     // The response deadline still applies while the transport waits for drain.
     void promise.catch(() => undefined);
     try {
       const sent = params.transmit
         ? params.transmit()
         : this.sendSessionMessageOrThrow(wire.message, () => {
+            if (dispatchRejection) throw dispatchRejection;
             dispatched = true;
           });
       const result = await Promise.race([promise, sent.then(() => promise)]);
@@ -2485,9 +2495,13 @@ export class DaemonClientCore {
       if (
         !dispatched &&
         isCreationRequest(wire.message.type) &&
-        (err instanceof DaemonConnectionError || err instanceof DaemonClientClosedError)
+        (err instanceof DaemonConnectionError ||
+          err instanceof DaemonClientClosedError ||
+          err instanceof CreationNotSentError)
       ) {
-        err = new CreationNotSentError(err);
+        if (!(err instanceof CreationNotSentError)) err = new CreationNotSentError(err);
+        // Expiry can leave a frame in the logical transport queue. Prevent a later write.
+        dispatchRejection = err;
         const index = this.pendingSendQueue.findIndex(
           (pending) => pending.message === wire.message,
         );
