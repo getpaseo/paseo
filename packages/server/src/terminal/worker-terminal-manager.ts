@@ -294,8 +294,8 @@ export function createWorkerTerminalManager(
         return record.state.workspaceScriptName;
       },
       get mayBeUnstampedWorkspaceScript() {
-        // COMPAT(unstampedWorkspaceScript): remove once protocol-6 workers no longer drain.
-        return managerOptions.workerProtocolVersion === 6;
+        // COMPAT(unstampedWorkspaceScript): v7 predates launch metadata; remove when v7 stops draining.
+        return managerOptions.workerProtocolVersion === 7;
       },
       send(message: ClientMessage): void {
         if (message.type === "resize") {
@@ -303,6 +303,11 @@ export function createWorkerTerminalManager(
             ...record.state,
             rows: message.rows,
             cols: message.cols,
+          };
+        } else if (message.type === "palette") {
+          record.state = {
+            ...record.state,
+            defaultColors: message.defaultColors,
           };
         }
         sendBestEffortRequest({ type: "send", terminalId: record.info.id, message });
@@ -371,6 +376,9 @@ export function createWorkerTerminalManager(
           rows: record.state.rows,
           cols: record.state.cols,
         };
+      },
+      getDefaultColors() {
+        return record.state.defaultColors;
       },
       hasOutput(): boolean {
         return record.state.hasOutput;
@@ -700,6 +708,14 @@ export function createWorkerTerminalManager(
           workerDisconnected = false;
           attachWorker();
           await adoptTerminals();
+          if (detached || worker !== recovered || workerDisconnected) return;
+          // Absence from listTerminals does not acknowledge a close. Retry
+          // requests lost with the old connection before releasing their owners.
+          for (const terminalId of closingRecordsById.keys()) {
+            void manager.killTerminalAndWait(terminalId).catch(() => {
+              // Keep ownership on failure; the next recovery can retry it.
+            });
+          }
           // Output emitted without a controller is retained in the worker's screen. Existing
           // streams must fetch that screen before applying further live output.
           for (const record of recordsById.values()) {
@@ -1007,7 +1023,7 @@ export function createWorkerTerminalManager(
     ): Promise<void> {
       const record = recordsById.get(id) ?? closingRecordsById.get(id);
       const { preserveSession: requestedPreserveSession, ...killOptions } = options ?? {};
-      // COMPAT(workspaceLaunchRetainedStop): added in v0.15.0-beta.1, remove after 2027-05-03 once protocol 6 workers drain.
+      // COMPAT(workspaceLaunchRetainedStop): protocol 7 does not support retaining a stopped session.
       const preserveSession =
         requestedPreserveSession === true &&
         !closingRecordsById.has(id) &&

@@ -1670,6 +1670,69 @@ it("retains hidden block owners after exit and failed stop until a retry confirm
   expect(worker.connected).toBe(false);
 });
 
+it("retries hidden terminal closes after reconnect and releases the drained worker", async () => {
+  const worker = new FakeTerminalWorker();
+  const recovered = new FakeTerminalWorker();
+  const ownedManager = createWorkerTerminalManager({
+    worker,
+    reconnect: async () => recovered,
+    requestTimeoutMs: 1000,
+  });
+  const terminal = {
+    id: "pending-close",
+    name: "Launch",
+    cwd: "/workspace",
+    workspaceId: "ws-reconnect",
+    activity: null,
+  };
+  worker.emitWorkerMessage({
+    type: "terminalCreated",
+    terminal,
+    state: createTerminalState(),
+  });
+  const drained: number[] = [];
+  const pool = createTerminalWorkerPool({
+    current: null,
+    draining: [
+      {
+        manager: ownedManager,
+        workerPid: 1,
+        exited: new Promise<void>(() => {}),
+        ready: async () => true,
+        stopRecovery() {},
+      },
+    ],
+    incompatible: null,
+    closeAll: () => ownedManager.closeTerminals(),
+    onDrained: (member) => drained.push(member.workerPid),
+  });
+  manager = pool;
+  pool.killTerminal(terminal.id);
+  worker.disconnect();
+  await waitForCondition(
+    () => recovered.sentMessages.some((request) => request.type === "listTerminals"),
+    1000,
+  );
+  const listing = recovered.sentMessages.find((request) => request.type === "listTerminals")!;
+  recovered.emitWorkerMessage({
+    type: "response",
+    requestId: listing.requestId,
+    ok: true,
+    result: [],
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(pool.getClosingTerminals?.().map(({ id }) => id)).toEqual([terminal.id]);
+  expect(drained).toEqual([]);
+  const retry = recovered.sentMessages.find((request) => request.type === "killTerminalAndWait");
+  expect(retry).toMatchObject({ terminalId: terminal.id });
+  if (!retry) throw new Error("Expected a retry after reconnect");
+  recovered.emitWorkerMessage({ type: "response", requestId: retry.requestId, ok: true });
+  await waitForCondition(() => drained.length === 1, 1000);
+  expect(pool.getClosingTerminals?.()).toEqual([]);
+  expect(drained).toEqual([1]);
+  expect(recovered.connected).toBe(false);
+});
+
 it("delivers missed exits for hidden closes during adoption or confirmed retry exactly once", async () => {
   const worker = new FakeTerminalWorker();
   const ownedManager = createWorkerTerminalManager({ worker, requestTimeoutMs: 1000 });
@@ -2212,8 +2275,8 @@ it("drains a worker one protocol older: it keeps its terminal, new ones open in 
   expect(manager.getTerminal(added.id)).toBeDefined();
 });
 
-it.each([1, 4])(
-  "hard cuts unreleased worker protocol %s, closing its terminals",
+it.each([1, 4, 5, 6])(
+  "hard cuts obsolete worker protocol %s, closing its terminals",
   async (version) => {
     const paseoHome = createTemporaryHome();
     const old = await leaveWorkerWithTerminal(paseoHome, version);
@@ -2243,15 +2306,53 @@ it.each([1, 4])(
   },
 );
 
+it("preserves creation and live palettes on v8 and draining v7 workers", async () => {
+  const paseoHome = createTemporaryHome();
+  const draining = await leaveWorkerWithTerminal(paseoHome, 7);
+  const light = { foreground: "#1a1a1e", background: "#ffffff", cursor: "#1a1a1e" };
+  const dark = { foreground: "#fafafa", background: "#181b1a", cursor: "#fafafa" };
+
+  manager = await startRealWorkerManager({ paseoHome });
+
+  const drainingSession = manager.getTerminal(draining.terminalId);
+  expect(drainingSession).toBeDefined();
+  expect(drainingSession?.getDefaultColors?.()).toBeUndefined();
+  drainingSession?.send({ type: "palette", defaultColors: light });
+  expect(drainingSession?.getDefaultColors?.()).toEqual(light);
+  expect(isProcessAlive(draining.programPid)).toBe(true);
+
+  // New terminals land on the v8 worker with creation-time and live palette state.
+  const created = await manager.createTerminal({
+    workspaceId: "ws-protocol",
+    cwd: draining.cwd,
+    defaultColors: light,
+    ...nodeTerminalCommand("setInterval(() => {}, 1000);"),
+  });
+  expect(created.getDefaultColors?.()).toEqual(light);
+
+  created.send({ type: "palette", defaultColors: dark });
+  expect(created.getDefaultColors?.()).toEqual(dark);
+
+  // Both workers retain their live palettes across daemon restarts.
+  await manager.detach({ afterPendingRequests: true });
+  manager = await startRealWorkerManager({ paseoHome });
+  expect(manager.getTerminal(created.id)?.getDefaultColors?.()).toEqual(dark);
+  expect(manager.getTerminal(draining.terminalId)?.getDefaultColors?.()).toEqual(light);
+
+  const workers = await workerRecords(paseoHome);
+  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([7, 8]);
+}, 30000);
+
 it("leaves a worker from a newer Paseo running, reports it incompatible, and closes it on a kill stop", async () => {
   const paseoHome = createTemporaryHome();
-  const newer = await leaveWorkerWithTerminal(paseoHome, TERMINAL_WORKER_PROTOCOL_VERSION + 1);
+  const newerProtocol = TERMINAL_WORKER_PROTOCOL_VERSION + 1;
+  const newer = await leaveWorkerWithTerminal(paseoHome, newerProtocol);
 
   manager = await startRealWorkerManager({ paseoHome });
 
   const unavailable = manager.getUnavailableError?.();
   expect(unavailable).toBeInstanceOf(TerminalWorkerIncompatibleError);
-  expect(unavailable?.message).toContain(`worker protocol ${TERMINAL_WORKER_PROTOCOL_VERSION + 1}`);
+  expect(unavailable?.message).toContain(`worker protocol ${newerProtocol}`);
   await expect(manager.getTerminals(newer.cwd)).rejects.toBeInstanceOf(
     TerminalWorkerIncompatibleError,
   );
@@ -2958,12 +3059,27 @@ it.each(["replacement", "socket-overflow"] as const)(
         expect(existsSync(drained), "terminal finished writing the overflow burst").toBe(true);
       }
       await waitForCondition(() => viewers.replayed(desktop), 10000);
+      const replayEnd = viewers.frames.findIndex(
+        (row) => row.frame.opcode === TerminalStreamOpcode.ReplayEnd,
+      );
       const replay = viewers.frames
+        .slice(0, replayEnd)
         .filter((row) => row.frame.opcode === TerminalStreamOpcode.ReplayData)
         .map((row) => Buffer.from(row.frame.payload).toString("utf8"))
         .join("");
       expect(replay).toContain("BEFORE-LOSS");
-      if (loss === "socket-overflow") expect(replay).toContain("AFTER-LOSS");
+      if (loss === "socket-overflow") {
+        // The PTY finishing its write does not mean the worker has parsed it.
+        // When the reconnect snapshot is cut first (ConPTY on Windows lags), the
+        // rest must reach the viewer as live output after the replay.
+        const afterReplay = () =>
+          viewers.frames
+            .slice(replayEnd + 1)
+            .filter((row) => row.frame.opcode === TerminalStreamOpcode.Output)
+            .map((row) => Buffer.from(row.frame.payload).toString("utf8"))
+            .join("");
+        await waitForCondition(() => (replay + afterReplay()).includes("AFTER-LOSS"), 10000);
+      }
       expect((await workerRecords(paseoHome)).map((worker) => worker.pid)).toEqual([record!.pid]);
       session.send({ type: "input", data: "RECOVERED\r" });
       await waitForCondition(() => viewers.text(desktop).includes("ECHO:RECOVERED"), 3000);
@@ -2973,7 +3089,7 @@ it.each(["replacement", "socket-overflow"] as const)(
       await viewers.delivery.close();
     }
   },
-  30000,
+  40000,
 );
 
 it.each([true, false])(

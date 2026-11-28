@@ -16,6 +16,7 @@ import { type CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { resolve, sep } from "node:path";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
+import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
 
@@ -75,6 +76,7 @@ export interface TerminalManagerCreateOptions {
   workspaceLaunch?: WorkspaceLaunchTerminalMetadata;
   workspacePortBlock?: WorkspacePortBlockTerminalMetadata;
   workspaceScriptName?: string;
+  defaultColors?: TerminalDefaultColors;
   name?: string;
   title?: string;
   env?: Record<string, string>;
@@ -394,6 +396,7 @@ export function createTerminalManager(
             workspaceLaunch: options.workspaceLaunch,
             workspacePortBlock: options.workspacePortBlock,
             workspaceScriptName: options.workspaceScriptName,
+            defaultColors: options.defaultColors,
             name: options.name ?? defaultName,
             ...(options.title ? { title: options.title } : {}),
             ...(options.command ? { command: options.command } : {}),

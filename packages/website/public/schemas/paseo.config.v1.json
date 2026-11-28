@@ -504,6 +504,12 @@
                   "required": ["id", "label"]
                 }
               },
+              "shownModels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "disallowedTools": {
                 "type": "array",
                 "items": {
@@ -571,6 +577,9 @@
                 "required": ["provider"],
                 "additionalProperties": false
               }
+            },
+            "instructions": {
+              "type": "string"
             }
           },
           "additionalProperties": false

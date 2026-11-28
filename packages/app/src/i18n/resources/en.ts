@@ -242,6 +242,9 @@ export const en = {
       searchPlaceholder: "Search modes...",
       selectWithValue: "Select agent mode ({{value}})",
     },
+    sheet: {
+      title: "Agent settings",
+    },
     hints: {
       thinking: "Thinking mode",
       model: "Change model",
@@ -511,7 +514,20 @@ export const en = {
       copyBranchName: "Copy branch name",
       copied: "Copied",
     },
+    linkActions: {
+      openInPaseo: "Open in Paseo",
+      openInDefaultBrowser: "Open in default browser",
+      copyLink: "Copy link",
+      linkCopiedLabel: "Link",
+    },
     fileActions: {
+      revealInFiles: "Reveal in Files",
+      openInDefaultApp: "Open in default app",
+      pathCopiedLabel: "Path",
+      relativePathCopiedLabel: "Relative path",
+      openInDefaultAppFailed: "Couldn't open the file in its default app",
+      outsideWorkspace: "This file is outside the workspace",
+      notFoundInFiles: "File not found in Files",
       openFile: "Open file",
       openIn: "Open in {{target}}",
       openToSide: "Open to the side",
@@ -544,6 +560,12 @@ export const en = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "Search files",
+        clear: "Clear search",
+        loading: "Searching files...",
+        empty: "No matching files",
+      },
       sort: {
         name: "Name",
         modified: "Modified",
@@ -754,7 +776,6 @@ export const en = {
         agentIdCopiedLabel: "Agent ID",
         terminalIdCopiedLabel: "Terminal ID",
         resumeCommandCopiedLabel: "resume command",
-        filePathCopiedLabel: "File path",
         resumeIdUnavailable: "Resume ID not available",
         resumeCommandUnavailable: "Resume command not available",
         reloadingAgent: "Reloading agent...",
@@ -1924,6 +1945,12 @@ export const en = {
     searchAllPlaceholder: "Search all models...",
     searchPlaceholder: "Search models...",
     openProviderSettings: "Open {{provider}} settings",
+    searchModelsAndProfilesPlaceholder: "Search models and profiles...",
+    shownOfTotal: "{{shown}} shown of {{total}}",
+    olderModels: "Older models ({{count}})",
+    allModels: "All models ({{count}})",
+    olderTag: "Older",
+    allModelsTag: "All models",
   },
   providerCatalog: {
     title: "Add provider",
@@ -2694,7 +2721,7 @@ export const en = {
     metadataGeneration: {
       title: "Metadata generation",
       description:
-        "Choose the model Paseo uses for workspace titles, branch names, commit messages, and pull request drafts",
+        "Choose the model and instructions Paseo uses for workspace titles, branch names, commit messages, and pull request drafts",
       selection: "Model selection",
       automatic: "Automatic",
       preferred: "Manual",
@@ -2702,6 +2729,10 @@ export const en = {
       preferredHint: "Choose the model Paseo uses",
       model: "Model",
       modelHint: "Only this model is used. If it fails, Paseo does not try another model",
+      instructions: "Instructions",
+      instructionsHint: "Applied to all generated metadata on this host",
+      instructionsPlaceholder:
+        "Example: Write in Simplified Chinese. Keep phrasing consistent across titles and commits. Do not use em dashes.",
       docs: "Docs",
       saveError: "Unable to update metadata generation",
     },
@@ -3499,6 +3530,13 @@ export const en = {
         retrying: "Retrying...",
         noSearchMatches: "No models match your search",
         noneDetected: "No models detected",
+        shownInfo: "Checked models show first in pickers. Search still finds the rest.",
+        shownCount: "Shown ({{count}})",
+        allShown: "All models shown",
+        resetShown: "Reset",
+        resetShownLabel: "Show all models in pickers",
+        shownReset: "Showing all models",
+        failedToSaveShown: "Couldn't save shown models",
         noCustom: "No custom models",
         title: "Models",
         custom: "Custom models",

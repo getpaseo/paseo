@@ -1918,7 +1918,7 @@ describe("WorkspaceLaunchManager", () => {
     }
   });
 
-  it.each(["runtime store", "surviving worker", "protocol 6"] as const)(
+  it.each(["runtime store", "surviving worker", "protocol 7"] as const)(
     "protects a peer service port tracked by the %s",
     async (owner) => {
       const directory = mkdtempSync(join(tmpdir(), "paseo-launch-running-peer-service-"));
@@ -1944,10 +1944,10 @@ describe("WorkspaceLaunchManager", () => {
         const terminal = await terminalManager.manager.createTerminal({
           cwd: join(directory, "previous-checkout"),
           workspaceId,
-          name: owner === "protocol 6" ? "full" : "renamed-service-terminal",
-          workspaceScriptName: owner === "protocol 6" ? undefined : "full",
+          name: owner === "protocol 7" ? "full" : "renamed-service-terminal",
+          workspaceScriptName: owner === "protocol 7" ? undefined : "full",
         });
-        if (owner === "protocol 6")
+        if (owner === "protocol 7")
           Object.assign(terminal, { mayBeUnstampedWorkspaceScript: true });
       } else {
         await ensureWorkspaceServicePortPlan({
@@ -2001,7 +2001,7 @@ describe("WorkspaceLaunchManager", () => {
           new Set(owner === "runtime store" ? [43_001] : []),
         );
         expect(terminalManager.killed).toEqual([]);
-        if (owner === "protocol 6") {
+        if (owner === "protocol 7") {
           await expect(manager.start(context, "full")).rejects.toThrow(
             "Close the existing terminal named 'full'",
           );

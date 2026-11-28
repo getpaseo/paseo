@@ -274,6 +274,7 @@ function runWorker(argv: string[]): void {
   }
 
   function terminalMetadata(session: LocalTerminalSession) {
+    const defaultColors = session.getDefaultColors?.();
     return {
       ...session.getSize(),
       createdAt: session.createdAt,
@@ -282,6 +283,7 @@ function runWorker(argv: string[]): void {
       workspaceLaunch: session.workspaceLaunch,
       workspacePortBlock: session.workspacePortBlock,
       workspaceScriptName: session.workspaceScriptName,
+      ...(defaultColors ? { defaultColors } : {}),
     };
   }
 

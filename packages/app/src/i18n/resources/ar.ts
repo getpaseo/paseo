@@ -244,6 +244,9 @@ export const ar: TranslationResources = {
       searchPlaceholder: "أوضاع البحث...",
       selectWithValue: "حدد وضع الوكيل ({{value}})",
     },
+    sheet: {
+      title: "إعدادات الوكيل",
+    },
     hints: {
       thinking: "وضع التفكير",
       model: "تغيير النموذج",
@@ -512,7 +515,20 @@ export const ar: TranslationResources = {
       copyBranchName: "نسخ اسم الفرع",
       copied: "تم النسخ",
     },
+    linkActions: {
+      openInPaseo: "فتح في Paseo",
+      openInDefaultBrowser: "فتح في المتصفح الافتراضي",
+      copyLink: "نسخ الرابط",
+      linkCopiedLabel: "الرابط",
+    },
     fileActions: {
+      revealInFiles: "إظهار في الملفات",
+      openInDefaultApp: "فتح بالتطبيق الافتراضي",
+      pathCopiedLabel: "المسار",
+      relativePathCopiedLabel: "المسار النسبي",
+      openInDefaultAppFailed: "تعذر فتح الملف بالتطبيق الافتراضي",
+      outsideWorkspace: "هذا الملف خارج مساحة العمل",
+      notFoundInFiles: "لم يُعثر على الملف في الملفات",
       openFile: "افتح الملف",
       openIn: "فتح في {{target}}",
       openToSide: "فتح إلى الجانب",
@@ -545,6 +561,12 @@ export const ar: TranslationResources = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "البحث في الملفات",
+        clear: "مسح البحث",
+        loading: "جارٍ البحث في الملفات...",
+        empty: "لا توجد ملفات مطابقة",
+      },
       sort: {
         name: "اسم",
         modified: "معدل",
@@ -755,7 +777,6 @@ export const ar: TranslationResources = {
         agentIdCopiedLabel: "AgentID",
         terminalIdCopiedLabel: "معرف المحطة",
         resumeCommandCopiedLabel: "أمر الاستئناف",
-        filePathCopiedLabel: "File path",
         resumeIdUnavailable: "السيرة الذاتية ID غير متوفرة",
         resumeCommandUnavailable: "أمر الاستئناف غير متوفر",
         reloadingAgent: "وكيل إعادة التحميل...",
@@ -1895,6 +1916,12 @@ export const ar: TranslationResources = {
     searchAllPlaceholder: "ابحث في كل النماذج...",
     searchPlaceholder: "نماذج البحث...",
     openProviderSettings: "افتح إعدادات{{provider}}",
+    searchModelsAndProfilesPlaceholder: "البحث في النماذج والملفات الشخصية...",
+    shownOfTotal: "{{shown}} معروضة من {{total}}",
+    olderModels: "نماذج أقدم ({{count}})",
+    allModels: "كل النماذج ({{count}})",
+    olderTag: "أقدم",
+    allModelsTag: "كل النماذج",
   },
   providerCatalog: {
     title: "إضافة مزود",
@@ -2596,7 +2623,7 @@ export const ar: TranslationResources = {
     metadataGeneration: {
       title: "إنشاء البيانات الوصفية",
       description:
-        "اختر النموذج الذي يستخدمه Paseo لعناوين مساحات العمل وأسماء الفروع ورسائل الالتزام ومسودات طلبات السحب",
+        "اختر النموذج والتعليمات التي يستخدمها Paseo لعناوين مساحات العمل وأسماء الفروع ورسائل الالتزام ومسودات طلبات السحب",
       selection: "اختيار النموذج",
       automatic: "تلقائي",
       preferred: "يدوي",
@@ -2604,6 +2631,10 @@ export const ar: TranslationResources = {
       preferredHint: "اختر النموذج الذي يستخدمه Paseo",
       model: "النموذج",
       modelHint: "يُستخدم هذا النموذج فقط. إذا فشل، لا يجرّب Paseo نموذجًا آخر",
+      instructions: "التعليمات",
+      instructionsHint: "تُطبَّق على جميع البيانات الوصفية المنشأة على هذا المضيف",
+      instructionsPlaceholder:
+        "مثال: اكتب باللغة العربية. حافظ على أسلوب متسق بين العناوين ورسائل الالتزام. لا تستخدم الشرطات الطويلة.",
       docs: "الوثائق",
       saveError: "تعذر تحديث إنشاء البيانات الوصفية",
     },
@@ -3398,6 +3429,13 @@ export const ar: TranslationResources = {
         retrying: "جارٍ إعادة المحاولة...",
         noSearchMatches: "لا توجد نماذج تطابق بحثك",
         noneDetected: "لم يتم اكتشاف أي نماذج",
+        shownInfo: "تظهر النماذج المحددة أولاً في أدوات الاختيار. يظل البحث يجد البقية.",
+        shownCount: "المعروضة ({{count}})",
+        allShown: "كل النماذج معروضة",
+        resetShown: "إعادة تعيين",
+        resetShownLabel: "عرض كل النماذج في أدوات الاختيار",
+        shownReset: "عرض كل النماذج",
+        failedToSaveShown: "تعذر حفظ النماذج المعروضة",
         noCustom: "لا توجد نماذج مخصصة",
         title: "النماذج",
         custom: "نماذج مخصصة",
