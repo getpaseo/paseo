@@ -36,8 +36,8 @@ import type {
 
 /*
  * Remote SSH in the mobile app: the app is the SSH client, over a TCP socket from the
- * PaseoTcpSocket native module. A platform without that module (iOS, until it has one) reports
- * Remote SSH as unavailable and the app does not offer it.
+ * PaseoTcpSocket native module (Kotlin on Android, Network.framework on iOS). A build without
+ * that module reports Remote SSH as unavailable and the app does not offer it.
  */
 
 const tcpSocketModule = requireOptionalNativeModule<TcpSocketModule>("PaseoTcpSocket");

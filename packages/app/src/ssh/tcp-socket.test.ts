@@ -68,6 +68,14 @@ describe("TCP sockets from the native module", () => {
     await expect(broken.readable.getReader().read()).rejects.toThrow("Connection reset by peer");
   });
 
+  it("takes a close without an error field as clean, as the iOS bridge may send nil", async () => {
+    const fake = createFakeTcpSocketModule();
+    const socket = await createTcpConnector(fake.module)("build.example.com", 22);
+
+    fake.emit("closed", { id: "socket-1" });
+    expect(await socket.readable.getReader().read()).toEqual({ done: true, value: undefined });
+  });
+
   it("reports a connection that fails as a TcpSocketError naming the host", async () => {
     const fake = createFakeTcpSocketModule();
 

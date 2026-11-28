@@ -37,7 +37,8 @@ export class TcpSocketError extends Error {
 const CONNECT_TIMEOUT_MS = 10_000;
 
 const DataEventSchema = z.object({ id: z.string(), data: z.string() });
-const ClosedEventSchema = z.object({ id: z.string(), error: z.string().nullable() });
+// Swift's bridge may drop a nil value instead of sending null; both mean an orderly close.
+const ClosedEventSchema = z.object({ id: z.string(), error: z.string().nullish() });
 
 export function createTcpConnector(module: TcpSocketModule): TcpConnector {
   const streams = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
@@ -55,7 +56,7 @@ export function createTcpConnector(module: TcpSocketModule): TcpConnector {
       const stream = streams.get(id);
       if (!stream) return;
       streams.delete(id);
-      if (error === null) stream.close();
+      if (error === null || error === undefined) stream.close();
       else stream.error(new TcpSocketError(error));
     });
   }

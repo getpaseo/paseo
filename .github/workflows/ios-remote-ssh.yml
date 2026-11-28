@@ -1,0 +1,193 @@
+name: iOS Remote SSH
+
+# Builds the iOS app for the simulator and adds a Remote SSH host from a #ssh= link, against a
+# daemon and an sshd on the same runner. Proves the app's own SSH client on iOS: undershell over
+# the PaseoTcpSocket module's Network.framework sockets, through to the daemon's WebSocket.
+on:
+  push:
+    paths: &paths
+      - "packages/app/src/ssh/**"
+      - "packages/app/modules/paseo-tcp-socket/**"
+      - "packages/app/e2e/mobile/remote-ssh/**"
+      - "packages/app/maestro/remote-ssh-link-ios.yaml"
+      - "packages/protocol/src/ssh-transport.ts"
+      - ".github/workflows/ios-remote-ssh.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: ios-remote-ssh-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+  APP_VARIANT: production
+  DAEMON_PORT: "6767"
+  SSH_PORT: "2222"
+
+jobs:
+  remote-ssh:
+    name: iOS simulator, Remote SSH from a link
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      # Maestro runs on Java.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install dependencies
+        run: node scripts/npm-retry.mjs ci
+
+      - name: Build workspace packages
+        run: npm run build:app-deps && npm run build:server
+
+      - name: Generate the iOS project
+        working-directory: packages/app
+        run: npx expo prebuild --platform ios --clean --non-interactive
+
+      # Release embeds the JavaScript bundle, so no Metro server is needed.
+      - name: Build the app for the simulator
+        working-directory: packages/app/ios
+        run: |
+          workspace=$(ls -d *.xcworkspace | head -n 1)
+          if ! xcodebuild -workspace "$workspace" -scheme "${workspace%.xcworkspace}" \
+            -configuration Release -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" ARCHS=arm64 \
+            -derivedDataPath "$RUNNER_TEMP/ios-build" \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1; then
+            grep -E "error:|fatal error|\\*\\* BUILD FAILED" -A3 "$RUNNER_TEMP/xcodebuild.log" | head -n 200
+            tail -n 60 "$RUNNER_TEMP/xcodebuild.log"
+            exit 1
+          fi
+          tail -n 3 "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Boot a simulator and install the app
+        run: |
+          udid=$(xcrun simctl list devices available --json | node -e '
+            let input = "";
+            process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+              const runtimes = Object.entries(JSON.parse(input).devices)
+                .filter(([runtime]) => runtime.includes("iOS"))
+                .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }));
+              for (const [, devices] of runtimes) {
+                const device =
+                  devices.find((candidate) => /^iPhone \d+$/.test(candidate.name)) ??
+                  devices.find((candidate) => candidate.name.startsWith("iPhone"));
+                if (device) return console.log(device.udid);
+              }
+              process.exit(1);
+            });')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          app=$(find "$RUNNER_TEMP/ios-build/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -n 1)
+          xcrun simctl install "$udid" "$app"
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+
+      # The simulator shares the runner's network, so the app reaches both on 127.0.0.1. sshd runs
+      # as the runner's own user, which is the account the app logs in to.
+      - name: Start a daemon and an sshd
+        run: |
+          dir="$RUNNER_TEMP/remote-ssh"
+          mkdir -p "$dir" && chmod 700 "$dir"
+          password=$(openssl rand -hex 16)
+          echo "::add-mask::$password"
+          echo "REMOTE_SSH_DIR=$dir" >> "$GITHUB_ENV"
+
+          PASEO_HOME="$dir/paseo-home" PASEO_LISTEN="127.0.0.1:$DAEMON_PORT" PASEO_RELAY_ENABLED=false \
+            PASEO_PASSWORD="$password" \
+            nohup node packages/server/dist/scripts/supervisor-entrypoint.js > "$dir/daemon.out" 2>&1 &
+
+          ssh-keygen -q -t ed25519 -N "" -C ios-ci-host -f "$dir/host_ed25519"
+          PASEO_PASSWORD="$password" node packages/app/e2e/mobile/remote-ssh/make-link.mjs \
+            "$dir" "$(id -un)" "$SSH_PORT" "$DAEMON_PORT"
+          cat > "$dir/sshd_config" <<EOF
+          Port $SSH_PORT
+          ListenAddress 127.0.0.1
+          HostKey $dir/host_ed25519
+          AuthorizedKeysFile $dir/authorized_keys
+          PidFile $dir/sshd.pid
+          UsePAM no
+          StrictModes no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PubkeyAuthentication yes
+          LogLevel DEBUG1
+          EOF
+          /usr/sbin/sshd -f "$dir/sshd_config" -E "$dir/sshd.log"
+
+          for attempt in $(seq 1 60); do
+            curl -sf "http://127.0.0.1:$DAEMON_PORT/api/health" > /dev/null && break
+            [ "$attempt" -lt 60 ] || { cat "$dir/daemon.out"; exit 1; }
+            sleep 2
+          done
+
+          # The link's key reaches the daemon from here, as it should from the app.
+          printf '[127.0.0.1]:%s %s\n' "$SSH_PORT" "$(cut -d' ' -f1,2 "$dir/host_ed25519.pub")" > "$dir/known_hosts"
+          status=$(printf 'GET /api/health HTTP/1.0\r\n\r\n' | ssh -F none -T \
+            -o UserKnownHostsFile="$dir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o IdentityAgent=none -i "$dir/login_key" -p "$SSH_PORT" \
+            -W "127.0.0.1:$DAEMON_PORT" "$(id -un)@127.0.0.1" | head -n 1)
+          echo "Through the tunnel: $status"
+          case "$status" in HTTP/1.[01]\ 200*) ;; *) cat "$dir/sshd.log"; exit 1 ;; esac
+          # Only the app's logins from here on.
+          : > "$dir/sshd.log"
+
+      - name: Install Maestro
+        run: |
+          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Add the host from a link in the app
+        run: |
+          mkdir -p "$RUNNER_TEMP/maestro"
+          cd "$RUNNER_TEMP/maestro"
+          maestro --device "$SIMULATOR_UDID" test \
+            --debug-output "$RUNNER_TEMP/maestro/debug" \
+            -e SSH_LINK="$(cat "$REMOTE_SSH_DIR/link.txt")" \
+            "$GITHUB_WORKSPACE/packages/app/maestro/remote-ssh-link-ios.yaml"
+
+      - name: Check that the app logged in with the link's key
+        run: |
+          fingerprint=$(ssh-keygen -lf "$REMOTE_SSH_DIR/login_key" | awk '{print $2}')
+          grep -E "remote software version|Accepted publickey" "$REMOTE_SSH_DIR/sshd.log"
+          grep -q "remote software version undershell" "$REMOTE_SSH_DIR/sshd.log"
+          grep -q "Accepted publickey for $(id -un) .*ED25519 $fingerprint" "$REMOTE_SSH_DIR/sshd.log"
+
+      - name: Screenshot the simulator
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/maestro"
+          [ -n "$SIMULATOR_UDID" ] && xcrun simctl io "$SIMULATOR_UDID" screenshot "$RUNNER_TEMP/maestro/final.png" || true
+          # Logs to upload, without the key, link or password from the same directory.
+          mkdir -p "$RUNNER_TEMP/logs"
+          for file in sshd.log daemon.out paseo-home/daemon.log; do
+            [ -f "$REMOTE_SSH_DIR/$file" ] && cp "$REMOTE_SSH_DIR/$file" "$RUNNER_TEMP/logs/" || true
+          done
+          [ -f "$RUNNER_TEMP/xcodebuild.log" ] && cp "$RUNNER_TEMP/xcodebuild.log" "$RUNNER_TEMP/logs/" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-remote-ssh
+          path: |
+            ${{ runner.temp }}/maestro
+            ${{ runner.temp }}/logs
+          retention-days: 7
