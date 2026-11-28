@@ -298,6 +298,10 @@ try {
     assert.strictEqual(human.exitCode, 0, human.stderr);
     assert.match(human.stderr, /1 hidden.*--all/);
 
+    const alias = await ctx.paseo(["--format", "cli", "schedule", "ls"]);
+    assert.strictEqual(alias.exitCode, 0, alias.stderr);
+    assert.match(alias.stderr, /1 hidden.*--all/);
+
     const all = await ctx.paseo(["schedule", "ls", "--all", "--json"]);
     assert.strictEqual(all.exitCode, 0, all.stderr);
     assert(

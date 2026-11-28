@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import type { ListResult } from "../../output/index.js";
+import { isHumanOutput, type ListResult } from "../../output/index.js";
 import { scheduleSchema } from "./schema.js";
 import {
   connectScheduleClient,
@@ -23,16 +23,9 @@ export async function runLsCommand(
       ? payload.schedules
       : payload.schedules.filter((schedule) => schedule.target.type === "new-agent");
     const hiddenCount = payload.schedules.length - visible.length;
-    if (
-      hiddenCount > 0 &&
-      !options.json &&
-      (!options.format || options.format === "table") &&
-      !options.quiet
-    ) {
+    if (hiddenCount > 0 && isHumanOutput(options)) {
       console.error(
-        "Schedules targeting existing agents: " +
-          hiddenCount +
-          " hidden. Use --all to include them.",
+        `Schedules targeting existing agents: ${hiddenCount} hidden. Use --all to include them.`,
       );
     }
     return {
