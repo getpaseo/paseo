@@ -23,14 +23,35 @@ export const PROVIDER_CAPABILITIES = [
   "session.unarchive",
   "permission",
   "permission.tool_policy",
+  "request.cancel",
   "timeline.plugin",
 ] as const;
 
 export type ProviderCapability = (typeof PROVIDER_CAPABILITIES)[number];
 
+export const ProviderCatalogRefreshModeSchema = z.enum(["background", "on_demand"]);
+
+export type ProviderCatalogRefreshMode = z.infer<typeof ProviderCatalogRefreshModeSchema>;
+
+export const ProviderClientInfoSchema = z
+  .object({
+    name: z.string().min(1),
+    title: z.string().min(1).optional(),
+    version: z.string().min(1),
+  })
+  .strip();
+
+export type ProviderClientInfo = z.infer<typeof ProviderClientInfoSchema>;
+
 export interface ProviderRegistration {
   /** Activate only while agents.providers contains this provider ID, independently of enabled. */
   requiresConfiguration?: boolean;
+  /**
+   * How Paseo refreshes this provider's model/mode catalog:
+   * - `"background"`: refreshes passively on open and on the background timer (default for direct providers).
+   * - `"on_demand"`: discovers once when uncached or when the binary changes, caches on disk across restarts, and skips the background timer (default for ACP providers).
+   */
+  catalogRefresh?: ProviderCatalogRefreshMode;
   /** Equal keys share discovery within this provider. Include effective configuration and execution environment. */
   getCatalogCacheKey?(options: ProviderCatalogOptions): Promise<string | undefined>;
   /** Default executable and arguments; the daemon resolves overrides before status/connect. */
@@ -168,6 +189,7 @@ export type ProviderStatus = z.infer<typeof ProviderStatusSchema>;
 
 export interface ProviderConnectRequest {
   launch?: ProviderLaunch;
+  clientInfo?: ProviderClientInfo;
   versions: readonly number[];
   capabilities: readonly string[];
 }
@@ -387,7 +409,13 @@ export type ProviderInput =
   | { type: "session.archive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.unarchive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.can_stop_runtime"; requestId: string; sessionId: string }
-  | { type: "session.close"; requestId: string; sessionId: string };
+  | { type: "session.close"; requestId: string; sessionId: string }
+  /**
+   * Paseo stopped waiting for the request with this `requestId`, such as a catalogue refresh that
+   * passed its deadline. Stop its work and release what it started; Paseo ignores later events for
+   * it. Sent only when the connection offers `request.cancel`.
+   */
+  | { type: "request.cancel"; requestId: string };
 
 export interface ProviderThinkingOption {
   id: string;
@@ -803,6 +831,8 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
   switch (input.type) {
     case "session.can_stop_runtime":
       return ["session.can_stop_runtime"];
+    case "request.cancel":
+      return ["request.cancel"];
     case "catalog":
     case "session.interrupt":
     case "session.close":
@@ -1135,6 +1165,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
     })
     .strict(),
   z.object({ type: z.literal("session.close"), requestId: idSchema, sessionId: idSchema }).strict(),
+  z.object({ type: z.literal("request.cancel"), requestId: idSchema }).strict(),
 ]);
 
 const modeSchema = z

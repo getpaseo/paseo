@@ -25,10 +25,20 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { createBranchChangeRouteHandler } from "./script-route-branch-handler.js";
 
-export type ListenTarget =
-  | { type: "tcp"; host: string; port: number }
-  | { type: "socket"; path: string }
-  | { type: "pipe"; path: string };
+import {
+  createDaemonListeners,
+  parseListenString,
+  formatListenTarget,
+  splitListen,
+  type ListenTarget,
+  type TailscaleNetwork,
+} from "./listeners.js";
+export { parseListenString, formatListenTarget, type ListenTarget } from "./listeners.js";
+import {
+  createLoopbackAgentEndpoint,
+  isLoopbackRemoteAddress,
+  type LoopbackAgentEndpoint,
+} from "./loopback-agent-endpoint.js";
 
 function resolveBoundListenTarget(
   listenTarget: ListenTarget,
@@ -48,60 +58,6 @@ function resolveBoundListenTarget(
     host: listenTarget.host,
     port: address.port,
   };
-}
-
-// Matches a Windows drive-letter path like C:\ or D:\
-const WINDOWS_DRIVE_RE = /^[A-Za-z]:\\/;
-
-export function parseListenString(listen: string): ListenTarget {
-  // 1. Windows named pipes: \\.\pipe\... or pipe://...
-  if (listen.startsWith("\\\\.\\pipe\\") || listen.startsWith("pipe://")) {
-    return {
-      type: "pipe",
-      path: listen.startsWith("pipe://") ? listen.slice("pipe://".length) : listen,
-    };
-  }
-  // 2. Explicit unix:// prefix
-  if (listen.startsWith("unix://")) {
-    return { type: "socket", path: listen.slice(7) };
-  }
-  // 3. Reject Windows absolute drive paths — they are not Unix sockets
-  if (WINDOWS_DRIVE_RE.test(listen)) {
-    throw new Error(`Invalid listen string (Windows path is not a valid listen target): ${listen}`);
-  }
-  // 4. POSIX absolute path (/ or ~) — Unix socket
-  if (listen.startsWith("/") || listen.startsWith("~")) {
-    return { type: "socket", path: listen };
-  }
-  // 5. Pure numeric — TCP port on 127.0.0.1
-  const trimmed = listen.trim();
-  if (/^\d+$/.test(trimmed)) {
-    const port = parseInt(trimmed, 10);
-    return { type: "tcp", host: "127.0.0.1", port };
-  }
-  // 6. host:port — TCP
-  if (listen.includes(":")) {
-    const lastColonIdx = listen.lastIndexOf(":");
-    const host = listen.slice(0, lastColonIdx);
-    const portStr = listen.slice(lastColonIdx + 1);
-    const parsedPort = parseInt(portStr, 10);
-    if (!Number.isFinite(parsedPort)) {
-      throw new Error(`Invalid port in listen string: ${listen}`);
-    }
-    const cleanHost = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-    return { type: "tcp", host: cleanHost || "127.0.0.1", port: parsedPort };
-  }
-  throw new Error(`Invalid listen string: ${listen}`);
-}
-
-export function formatListenTarget(listenTarget: ListenTarget | null): string | null {
-  if (!listenTarget) {
-    return null;
-  }
-  if (listenTarget.type === "tcp") {
-    return `${formatHostForHttpUrl(listenTarget.host)}:${listenTarget.port}`;
-  }
-  return listenTarget.path;
 }
 
 export async function fanOutReconciledWorkspaceUpdates(input: {
@@ -173,6 +129,7 @@ import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-sto
 import { createOrchestrationSkills } from "./orchestration-skills/index.js";
 import {
   resolveReloadableConfig,
+  resolveListenAddress,
   type ResolvedDaemonSettings,
   type CliConfigOverrides,
 } from "./config.js";
@@ -197,7 +154,7 @@ import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
 import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
-import type { PushNotificationSender } from "./push/index.js";
+import type { PushNotifications, PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
 import type { AgentClient, AgentProvider } from "./agent/agent-sdk-types.js";
@@ -262,6 +219,7 @@ import {
 } from "./hub/relationship-remote.js";
 import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { PluginService } from "./plugins/index.js";
+import { TunnelManager } from "./tunnels/index.js";
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
 
@@ -269,42 +227,6 @@ const MCP_DEBUG_BATCH_LIMIT = 10;
 const MCP_DEBUG_SECRET = "[redacted]";
 const DOWNLOAD_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
-
-function formatHostForHttpUrl(host: string): string {
-  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-}
-
-function resolveAgentMcpClientHost(host: string): string {
-  if (host === "0.0.0.0") {
-    return "127.0.0.1";
-  }
-  if (host === "::" || host === "[::]") {
-    return "::1";
-  }
-  return host;
-}
-
-function createAgentMcpBaseUrl(listenTarget: ListenTarget | null): string | null {
-  if (!listenTarget || listenTarget.type !== "tcp") {
-    return null;
-  }
-  const host = resolveAgentMcpClientHost(listenTarget.host);
-  return new URL(
-    "/mcp/agents",
-    `http://${formatHostForHttpUrl(host)}:${listenTarget.port}`,
-  ).toString();
-}
-
-function createTerminalActivityUrl(listenTarget: ListenTarget | null): string | null {
-  if (!listenTarget || listenTarget.type !== "tcp") {
-    return null;
-  }
-  const host = resolveAgentMcpClientHost(listenTarget.host);
-  return new URL(
-    "/api/terminal-activity",
-    `http://${formatHostForHttpUrl(host)}:${listenTarget.port}`,
-  ).toString();
-}
 
 const TerminalActivityReportSchema = z.object({
   terminalId: z.string().min(1),
@@ -317,12 +239,6 @@ const TERMINAL_ACTIVITY_STATE_MAP = {
   idle: "idle",
   "needs-input": "attention",
 } as const;
-
-const LOOPBACK_REMOTE_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
-
-function isLoopbackRemoteAddress(remoteAddress: string | undefined): boolean {
-  return remoteAddress !== undefined && LOOPBACK_REMOTE_ADDRESSES.has(remoteAddress);
-}
 
 export function createTerminalActivityRouteHandler(
   terminalManager: TerminalManager,
@@ -489,11 +405,13 @@ export interface PaseoDaemonConfig {
       model?: string;
       thinkingOptionId?: string;
     }>;
+    instructions?: string;
   };
   providerOverrides?: Record<string, ProviderOverride>;
   log?: PersistedConfig["log"];
   onLifecycleIntent?: (intent: DaemonLifecycleIntent) => void;
   pushNotificationSender?: PushNotificationSender;
+  pushNotifications?: PushNotifications;
   managedProcesses?: ManagedProcessRegistry;
   configReload?: {
     env: NodeJS.ProcessEnv;
@@ -510,6 +428,7 @@ export interface PaseoDaemon {
   agentStorage: AgentStorage;
   terminalManager: TerminalManager;
   serviceProxy: ServiceProxySubsystem;
+  tunnelManager: TunnelManager;
   scriptRuntimeStore: WorkspaceScriptRuntimeStore;
   browserToolsBroker: BrowserToolsBroker;
   start(): Promise<void>;
@@ -522,6 +441,7 @@ export interface PaseoDaemon {
 export interface PaseoDaemonDependencies {
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
+  getTailscaleNetwork?: () => TailscaleNetwork;
   hubRelationshipRemote?: HubRelationshipRemote;
   hubRelationshipClock?: HubRelationshipClock;
   hubRelationshipRetryPolicy?: HubRelationshipRetryPolicy;
@@ -584,8 +504,22 @@ function createInitialRelayConfig(config: ResolvedDaemonSettings): MutableDaemon
   };
 }
 
+function createInitialMetadataGenerationConfig(
+  config: ResolvedDaemonSettings,
+): MutableDaemonConfig["metadataGeneration"] {
+  const instructions = config.metadataGeneration?.instructions?.trim();
+  return {
+    providers: config.metadataGeneration?.providers ?? [],
+    ...(instructions ? { instructions } : {}),
+  };
+}
+
 function resolveReloadEnv(config: PaseoDaemonConfig): NodeJS.ProcessEnv {
   return config.configReload?.env ?? process.env;
+}
+
+function isListenOverridden(config: PaseoDaemonConfig): boolean {
+  return config.configReload?.overrideControlledPaths.includes("daemon.listen") === true;
 }
 
 function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): MutableDaemonConfig {
@@ -608,9 +542,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     usage: { enabled: config.usageEnabled !== false },
     browserTools: { enabled: config.browserToolsEnabled ?? false },
     providers,
-    metadataGeneration: {
-      providers: config.metadataGeneration?.providers ?? [],
-    },
+    metadataGeneration: createInitialMetadataGenerationConfig(config),
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
     enableTerminalAgentHooks: config.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
@@ -677,6 +609,9 @@ export async function createPaseoDaemon(
         });
         return {
           mutable: createInitialMutableDaemonConfig(reloaded),
+          listen: config.configReload
+            ? resolveListenAddress(resolveReloadEnv(config), config.configReload.cli, persisted)
+            : persisted.daemon?.listen,
           overrideControlledPaths: reloaded.overrideControlledPaths,
         };
       },
@@ -688,10 +623,13 @@ export async function createPaseoDaemon(
   });
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
   const browserToolsBroker = new BrowserToolsBroker({});
+  const tunnelManager = new TunnelManager({ logger });
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
+    tunnelManager,
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,
       usageSession: (id) => agentManager.usageSession(id),
+      providerEnvironments: () => providerSnapshotManager.listProviderEnvironments(),
       resolveLaunch: (provider) => providerSnapshotManager.resolveUsageLaunch(provider),
       isProviderActive: (provider, options) =>
         providerSnapshotManager.isProviderActiveForUsage(provider, options),
@@ -731,7 +669,7 @@ export async function createPaseoDaemon(
   // pattern.
   const agentMcpAuthToken = randomUUID();
 
-  const listenTarget = parseListenString(config.listen);
+  const listenTarget = parseListenString(splitListen(config.listen)[0]);
 
   const app = express();
   app.set("trust proxy", resolveExpressTrustProxySetting(config));
@@ -739,13 +677,14 @@ export async function createPaseoDaemon(
     app.set("trust proxy", value ?? ["loopback"]);
   });
   let boundListenTarget: ListenTarget | null = null;
+  let loopbackAgentEndpoint: LoopbackAgentEndpoint | null = null;
   let workspaceRegistry: FileBackedWorkspaceRegistry | null = null;
   const terminalManager = withTerminalCreateHook(
     await startWorkerTerminalManager({
       paseoHome: config.paseoHome,
       paseoVersion: daemonVersion,
       logger,
-      getTerminalActivityUrl: () => createTerminalActivityUrl(boundListenTarget),
+      getTerminalActivityUrl: () => loopbackAgentEndpoint?.getTerminalActivityUrl() ?? null,
       eagerLaunch: !dependencies.lazyTerminalWorker,
     }),
     pluginRuntime,
@@ -802,17 +741,17 @@ export async function createPaseoDaemon(
   app.use(serviceProxy.middleware());
 
   // Host allowlist / DNS rebinding protection (vite-like semantics).
-  // For non-TCP (unix sockets), skip host validation.
-  if (listenTarget.type === "tcp") {
-    app.use((req, res, next) => {
+  // Validate the accepted connection so extra TCP listeners also enforce the allowlist.
+  app.use((req, res, next) => {
+    if (req.socket.localPort !== undefined) {
       const hostHeader = typeof req.headers.host === "string" ? req.headers.host : undefined;
       if (!isHostnameAllowed(hostHeader, configuredHostnames)) {
         res.status(403).json({ error: "Invalid Host header" });
         return;
       }
-      next();
-    });
-  }
+    }
+    next();
+  });
 
   // CORS - allow same-origin + configured origins
   const fixedAllowedOrigins = [
@@ -850,12 +789,10 @@ export async function createPaseoDaemon(
     next();
   });
 
+  const handleTerminalActivityRequest = createTerminalActivityRouteHandler(terminalManager);
+
   // Local, harmless, and token-gated; deliberately skips daemon auth.
-  app.post(
-    "/api/terminal-activity",
-    express.json(),
-    createTerminalActivityRouteHandler(terminalManager),
-  );
+  app.post("/api/terminal-activity", express.json(), handleTerminalActivityRequest);
 
   // Serve the bundled browser web UI when enabled. Mounted after service-proxy
   // classification and host/CORS handling, but before daemon bearer auth, so
@@ -953,6 +890,14 @@ export async function createPaseoDaemon(
   });
 
   const httpServer = createHTTPServer(app);
+  const listeners = createDaemonListeners({
+    http: httpServer,
+    listen: config.listen,
+    overridden: isListenOverridden(config),
+    getMain: () => boundListenTarget,
+    getTailscaleNetwork: dependencies.getTailscaleNetwork,
+  });
+  daemonConfigStore.attachListeners(listeners);
 
   // Script proxy WebSocket upgrade handler — must be registered before the
   // VoiceAssistantWebSocketServer attaches its own "upgrade" listener so that
@@ -1071,6 +1016,9 @@ export async function createPaseoDaemon(
   };
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);
+  const unsubscribeObservedUsage = agentManager.onUsageObserved((agentId, observation) =>
+    pluginRuntime.observeUsage(agentId, observation),
+  );
 
   const detachAgentStoragePersistence = attachAgentStoragePersistence(
     logger,
@@ -1815,6 +1763,11 @@ export async function createPaseoDaemon(
     app.get(agentMcpRoute, handleAgentMcpRequest);
     app.delete(agentMcpRoute, handleAgentMcpRequest);
     logger.info({ route: agentMcpRoute, enabled: mcpEnabled }, "Agent MCP route mounted");
+
+    loopbackAgentEndpoint = createLoopbackAgentEndpoint({
+      handleAgentMcpRequest,
+      handleTerminalActivityRequest,
+    });
   }
 
   logger.info({ elapsed: elapsed() }, "Bootstrap complete, ready to start listening");
@@ -1862,7 +1815,21 @@ export async function createPaseoDaemon(
           mainStarted = true;
           const logAndResolve = async () => {
             boundListenTarget = resolveBoundListenTarget(listenTarget, httpServer);
-            const mcpBaseUrl = createAgentMcpBaseUrl(boundListenTarget);
+            if (!loopbackAgentEndpoint) {
+              throw new Error("Loopback agent endpoint was not initialized");
+            }
+            const startedAgentEndpoint = await loopbackAgentEndpoint.start(boundListenTarget);
+            if (startedAgentEndpoint.dedicated) {
+              logger.info(
+                {
+                  host: startedAgentEndpoint.target.host,
+                  port: startedAgentEndpoint.target.port,
+                  elapsed: elapsed(),
+                },
+                `Internal loopback agent endpoint listening on http://${startedAgentEndpoint.target.host}:${startedAgentEndpoint.target.port}`,
+              );
+            }
+            const mcpBaseUrl = loopbackAgentEndpoint.getMcpBaseUrl();
             agentMcpBaseUrl =
               !mcpEnabled || config.mcpInjectIntoAgents === false ? null : mcpBaseUrl;
             agentManager.setMcpBaseUrl(agentMcpBaseUrl);
@@ -1960,6 +1927,9 @@ export async function createPaseoDaemon(
               providerSnapshotManager,
               {
                 listen: formatListenTarget(boundListenTarget ?? listenTarget),
+                getListenStatus: listeners.refreshStatus,
+                setTailscaleEnabled: (enabled, localEndpoint, confirmed) =>
+                  daemonConfigStore.setTailscaleEnabled(enabled, localEndpoint, confirmed),
                 worktreesRoot: config.worktreesRoot,
                 get appBaseUrl() {
                   return appBaseUrl;
@@ -1985,6 +1955,8 @@ export async function createPaseoDaemon(
               orchestrationSkills,
               workspaceLabelService,
               workspaceArchiveOperations,
+              config.pushNotifications,
+              tunnelManager,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
@@ -1992,6 +1964,7 @@ export async function createPaseoDaemon(
             restartRecovery.resumePending();
             await finishSubscriptions.start();
             await changeRequestWatches.start();
+            await listeners.apply(config.listen);
             wsServer.beginAcceptingConnections();
             const relaySecurityLogger = logger.child({ module: "relay-security" });
             relayRuntime = createRelayRuntime({
@@ -2052,9 +2025,13 @@ export async function createPaseoDaemon(
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
       unsubscribePluginProviders();
+      await tunnelManager.closeAll().catch(() => undefined);
+      unsubscribeObservedUsage();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await serviceProxy.stopStandalone().catch(() => undefined);
       await agentProviderRuntime.shutdown().catch(() => undefined);
+      await listeners.stop();
+      await loopbackAgentEndpoint?.stop().catch(() => undefined);
       if (mainStarted) {
         httpServer.closeAllConnections();
         await new Promise<void>((resolve) => httpServer.close(() => resolve()));
@@ -2073,6 +2050,7 @@ export async function createPaseoDaemon(
     // that is still open. Plugins themselves are stopped once every session
     // they serve has been closed, further down.
     unsubscribePluginProviders();
+    unsubscribeObservedUsage();
     await hubRelationships.stop();
     workspaceReconciliation.dispose();
     scriptHealthMonitor.stop();
@@ -2113,6 +2091,11 @@ export async function createPaseoDaemon(
       );
       await agentStorage.flush().catch(() => undefined);
     }
+    await withTimeout({
+      promise: tunnelManager.closeAll(),
+      timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
+      label: "close active tunnels",
+    }).catch((error) => logger.warn({ err: error }, "Failed to close active tunnels"));
     await pluginRuntime.stopAllPlugins();
     try {
       if (keepTerminals) {
@@ -2130,11 +2113,13 @@ export async function createPaseoDaemon(
     await speechService.stop();
     await scheduleService.stop().catch(() => undefined);
     await relayRuntime?.stop().catch(() => undefined);
+    await listeners.stop();
     if (wsServer) {
       await wsServer.close();
     }
     forgeResolver.dispose();
     await serviceProxy.stopStandalone();
+    await loopbackAgentEndpoint?.stop();
     // Force-drop remaining sockets so httpServer.close() resolves promptly.
     // We've already closed wsServer (which sent ws-layer close frames) and
     // stopped every other service, so anything still attached is a TCP
@@ -2161,6 +2146,7 @@ export async function createPaseoDaemon(
     agentStorage,
     terminalManager,
     serviceProxy,
+    tunnelManager,
     scriptRuntimeStore,
     browserToolsBroker,
     start,

@@ -242,6 +242,9 @@ export const en = {
       searchPlaceholder: "Search modes...",
       selectWithValue: "Select agent mode ({{value}})",
     },
+    sheet: {
+      title: "Agent settings",
+    },
     hints: {
       thinking: "Thinking mode",
       model: "Change model",
@@ -293,6 +296,7 @@ export const en = {
     archived: {
       callout: "This agent is archived",
       unarchive: "Unarchive",
+      unarchiving: "Unarchiving...",
     },
   },
   sessions: {
@@ -510,7 +514,20 @@ export const en = {
       copyBranchName: "Copy branch name",
       copied: "Copied",
     },
+    linkActions: {
+      openInPaseo: "Open in Paseo",
+      openInDefaultBrowser: "Open in default browser",
+      copyLink: "Copy link",
+      linkCopiedLabel: "Link",
+    },
     fileActions: {
+      revealInFiles: "Reveal in Files",
+      openInDefaultApp: "Open in default app",
+      pathCopiedLabel: "Path",
+      relativePathCopiedLabel: "Relative path",
+      openInDefaultAppFailed: "Couldn't open the file in its default app",
+      outsideWorkspace: "This file is outside the workspace",
+      notFoundInFiles: "File not found in Files",
       openFile: "Open file",
       openIn: "Open in {{target}}",
       openToSide: "Open to the side",
@@ -543,6 +560,12 @@ export const en = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "Search files",
+        clear: "Clear search",
+        loading: "Searching files...",
+        empty: "No matching files",
+      },
       sort: {
         name: "Name",
         modified: "Modified",
@@ -654,6 +677,24 @@ export const en = {
         invalidUrl: "Invalid browser URL",
         unsupportedProtocol: "Blocked unsupported browser URL: {{protocol}}",
       },
+      routing: {
+        tooltipHost: "Browsing through {{hostName}}. Click to browse locally.",
+        tooltipLocal: "Browsing locally. Click to browse through {{hostName}}.",
+        switchToLocal: "Switch browser routing from {{hostName}} to Local",
+        switchToHost: "Switch browser routing from Local to {{hostName}}",
+      },
+      proxy: {
+        connecting: "Connecting to {{hostName}}...",
+        reconnecting: "Reconnecting to {{hostName}}...",
+        updateTitle: "Update {{hostName}} to browse through this host",
+        updateDescription: "This host does not support browser proxying yet.",
+        routedTitle: "Browser proxy is not available for routed hosts",
+        routedDescription: "Connect directly to this host or browse locally.",
+        offlineTitle: "{{hostName}} is offline",
+        offlineDescription: "Wait for the host to reconnect or browse locally.",
+        errorTitle: "Could not connect browser proxy",
+        browseLocally: "Browse locally",
+      },
     },
     terminal: {
       hostDisconnected: "Host is not connected",
@@ -735,7 +776,6 @@ export const en = {
         agentIdCopiedLabel: "Agent ID",
         terminalIdCopiedLabel: "Terminal ID",
         resumeCommandCopiedLabel: "resume command",
-        filePathCopiedLabel: "File path",
         resumeIdUnavailable: "Resume ID not available",
         resumeCommandUnavailable: "Resume command not available",
         reloadingAgent: "Reloading agent...",
@@ -1577,6 +1617,8 @@ export const en = {
       status: {
         checking: "Checking for app updates...",
         installing: "Installing app update...",
+        downloadingVersionProgress: "Downloading {{version}}... {{percent}}%",
+        downloadingProgress: "Downloading app update... {{percent}}%",
         upToDate: "App is up to date.",
         upToDateWithLastChecked: "Up to date. Last checked at {{time}}.",
         pending: "We'll let you know when the update is ready.",
@@ -1585,6 +1627,14 @@ export const en = {
         pendingWithVersion: "Update found: {{version}}. Downloading...",
         pendingWithVersionAndLastChecked:
           "Update found: {{version}}. Downloading... Last checked at {{time}}.",
+        pendingWithVersionProgress: "Update found: {{version}}. Downloading... {{percent}}%",
+        pendingWithVersionProgressAndLastChecked:
+          "Update found: {{version}}. Downloading... {{percent}}% Last checked at {{time}}.",
+        downloadAvailableWithVersion: "Update available: {{version}}",
+        downloadAvailableWithVersionAndLastChecked:
+          "Update available: {{version}}. Last checked at {{time}}.",
+        downloadAvailable: "An app update is available.",
+        downloadAvailableWithLastChecked: "An app update is available. Last checked at {{time}}.",
         availableWithVersion: "Update ready: {{version}}",
         availableWithVersionAndLastChecked: "Update ready: {{version}}. Last checked at {{time}}.",
         available: "An app update is ready to install.",
@@ -1595,14 +1645,21 @@ export const en = {
       },
       installError: "Unable to install the desktop app update.",
       callout: {
+        downloadingTitle: "Downloading update",
         installingTitle: "Installing update",
         failedTitle: "Update failed",
         availableTitle: "Update available",
         genericError: "Something went wrong.",
         whatsNew: "What's new",
+        downloadingAction: "Downloading...",
         installingAction: "Installing...",
+        downloadAndRestart: "Download",
         installAndRestart: "Install & restart",
+        downloadingVersionDescription: "Downloading {{version}}... {{percent}}%",
+        downloadingDescription: "Downloading update... {{percent}}%",
         installingDescription: "Installing and restarting...",
+        versionAvailable: "{{version}} is available to download.",
+        newVersionAvailable: "A new version is available to download.",
         versionReady: "{{version}} is ready to install.",
         newVersionReady: "A new version is ready to install.",
         restartWarning: "Upgrading the app will stop running agents and close terminal sessions.",
@@ -1820,12 +1877,6 @@ export const en = {
             "The fully featured native mobile app allows you to control any Paseo computer from your phone",
           appStore: "App Store",
           googlePlay: "Google Play",
-          connectTitle: "Choose how to connect",
-          connectDocs: "Docs",
-          openConnectDocs: "Open connectivity documentation",
-          recommended: "Recommended",
-          relay: { title: "Relay", hint: "End-to-end encrypted, scan a QR code" },
-          tailscale: { title: "Tailscale", hint: "Requires some setup" },
         },
       },
     },
@@ -1866,6 +1917,12 @@ export const en = {
     searchAllPlaceholder: "Search all models...",
     searchPlaceholder: "Search models...",
     openProviderSettings: "Open {{provider}} settings",
+    searchModelsAndProfilesPlaceholder: "Search models and profiles...",
+    shownOfTotal: "{{shown}} shown of {{total}}",
+    olderModels: "Older models ({{count}})",
+    allModels: "All models ({{count}})",
+    olderTag: "Older",
+    allModelsTag: "All models",
   },
   providerCatalog: {
     title: "Add provider",
@@ -1902,6 +1959,34 @@ export const en = {
       noModelAvailable: "No model is available for the selected provider",
       workspaceDirectoryNotFound: "Workspace directory not found",
       hostDisconnected: "Host is not connected",
+    },
+  },
+  devices: {
+    title: "Devices",
+    waysToConnect: "Ways to connect",
+    docs: "Docs",
+    docsAccessibility: "Open connectivity documentation",
+    relay: { title: "Relay", hint: "No setup, end-to-end encrypted, scan a QR code" },
+    tailscale: {
+      hint: "Direct over your tailnet, enter an address",
+      unavailable: "Tailscale is not running on this host",
+      install: "Get Tailscale",
+      refresh: "Refresh",
+      refreshing: "Refreshing...",
+      waiting: "Waiting for Tailscale to start on this host",
+      alwaysOn: "Always on, because this host already accepts Tailscale connections",
+      socket: "Off, because this host listens on a local socket",
+      launch: "Controlled by the command that starts this host",
+      update: "Update this host to use Tailscale",
+      updateDocs: "How to update",
+      address: "On a phone with Tailscale, add a host at this address",
+      statusError: "Could not check Tailscale",
+      turnOnError: "Could not turn on Tailscale",
+      turnOffError: "Could not turn off Tailscale",
+      confirmTitle: "Turn off Tailscale?",
+      confirmMessage:
+        "This device is connected through Tailscale and will lose its connection to the host.",
+      confirmAction: "Turn off",
     },
   },
   pairing: {
@@ -2370,7 +2455,7 @@ export const en = {
     title: "Settings",
     loading: "Loading settings...",
     groups: {
-      app: "App",
+      app: "This device",
       host: "Host",
     },
     hostPicker: {
@@ -2428,7 +2513,9 @@ export const en = {
     groupInfo: "About {{title}}",
     sections: {
       general: "General",
+      hosts: "Hosts",
       chat: "Chat",
+      chatAndPanes: "Chat & panes",
       appearance: "Appearance",
       sidebar: "Sidebar",
       editor: "Editor",
@@ -2441,6 +2528,16 @@ export const en = {
       permissions: "Permissions",
       diagnostics: "Diagnostics",
       about: "About",
+    },
+    clientHosts: {
+      title: "Saved hosts",
+      info: "Hosts this device connects to. Names, icons, badges, and routes here only affect this device.",
+      backToHosts: "Back to hosts",
+      routesTitle: "How this device connects",
+      routesInfo:
+        "Saved routes this device uses to reach this host. Paseo picks the fastest available route.",
+      addRoute: "Add route",
+      activeRoute: "Active",
     },
     layout: {
       openInSidePane: {
@@ -2496,6 +2593,48 @@ export const en = {
     },
     notifications: {
       title: "Notifications",
+      enabled: {
+        label: "Enable notifications",
+        description: "Receive notifications from agents, terminals, and plugins on this device",
+        pausedDescription: "All notifications, including plugins, are paused on this device",
+      },
+      events: {
+        title: "Events",
+        agentPermission: {
+          label: "Agent needs permission",
+          description: "Approvals, plans, and questions",
+        },
+        agentError: {
+          label: "Agent errored",
+          description: "When an agent stops with an error",
+        },
+        agentFinished: {
+          label: "Agent finished",
+          description: "When an agent completes a turn",
+        },
+        terminalNeedsInput: {
+          label: "Terminal needs input",
+          description: "When a terminal command is waiting for input",
+        },
+        terminalFinished: {
+          label: "Terminal finished",
+          description: "When a terminal command finishes",
+        },
+      },
+      plugins: {
+        title: "Plugins",
+        enabled: {
+          label: "Plugin notifications",
+          description: "Allow installed plugins to send notifications",
+        },
+        empty: "Installed plugins appear here so you can mute them individually",
+      },
+      legacyHostTitle: "Update host for push preferences",
+      legacyHostHint:
+        "Update connected hosts to sync custom push notification preferences from this device",
+      desktop: {
+        title: "System",
+      },
       permission: "Notification permission",
       refreshAccessibility: "Refresh notification permission",
       playSound: "Play sound",
@@ -2513,6 +2652,7 @@ export const en = {
       projects: "Projects",
       connections: "Connections",
       agents: "Agents",
+      tools: "Tools & prompts",
       agentProfiles: "Agent profiles",
       metadata: "Metadata",
       voice: "Voice",
@@ -2522,6 +2662,7 @@ export const en = {
       terminals: "Terminals",
       plugins: "Plugins",
       host: "Overview",
+      daemon: "Daemon",
     },
     plugins: {
       gallery: pluginGallery.en,
@@ -2592,7 +2733,7 @@ export const en = {
     metadataGeneration: {
       title: "Metadata generation",
       description:
-        "Choose the model Paseo uses for workspace titles, branch names, commit messages, and pull request drafts",
+        "Choose the model and instructions Paseo uses for workspace titles, branch names, commit messages, and pull request drafts",
       selection: "Model selection",
       automatic: "Automatic",
       preferred: "Manual",
@@ -2600,6 +2741,10 @@ export const en = {
       preferredHint: "Choose the model Paseo uses",
       model: "Model",
       modelHint: "Only this model is used. If it fails, Paseo does not try another model",
+      instructions: "Instructions",
+      instructionsHint: "Applied to all generated metadata on this host",
+      instructionsPlaceholder:
+        "Example: Write in Simplified Chinese. Keep phrasing consistent across titles and commits. Do not use em dashes.",
       docs: "Docs",
       saveError: "Unable to update metadata generation",
     },
@@ -2792,9 +2937,28 @@ export const en = {
         stable: "Stable",
         beta: "Beta",
       },
+      autoUpdate: {
+        label: "Automatic updates",
+        options: {
+          automatic: "Auto",
+          notify: "Notify",
+          off: "Off",
+        },
+        descriptions: {
+          automatic: "Check and download updates in the background",
+          notify: "Check for updates, but only download when you choose",
+          off: "Never check automatically. Only check when you click Check",
+        },
+      },
       updates: {
         label: "App updates",
         readyToInstall: "Ready to install: {{version}}",
+        downloadTitle: "Download desktop update",
+        downloadMessage: "This downloads and installs the Paseo update on this computer",
+        downloadConfirm: "Download & install",
+        download: "Download",
+        downloadTo: "Download {{version}}",
+        downloading: "Downloading...",
         installTitle: "Install desktop update",
         installMessage: "This updates Paseo on this computer",
         installConfirm: "Install update",
@@ -3064,14 +3228,12 @@ export const en = {
         timeout: "Timeout",
       },
       pairDevices: {
-        title: "Pair devices",
         rowTitle: "Pair a device",
-        rowHint: "Scan a QR code or copy a link to connect your phone to this host",
       },
       skills: {
-        sectionTitle: "Orchestration skills",
-        title: "Orchestration skills",
-        description: "Teach your agents how to use Paseo tools",
+        sectionTitle: "Skills",
+        title: "Paseo skills",
+        description: "Install bundled help, plugin, and orchestration skills",
         docs: "Skills",
         openDocs: "Open skills documentation",
         unavailable: "Connect to this host to manage orchestration skills",
@@ -3108,6 +3270,10 @@ export const en = {
           update: "Update skill",
           delete: "Delete skill",
         },
+      },
+      tools: {
+        instructionsTitle: "Instructions",
+        toolsTitle: "Agent tools",
       },
       orchestration: {
         title: "Orchestration",
@@ -3175,6 +3341,8 @@ export const en = {
       },
       agentProfiles: {
         sectionTitle: "Agent profiles",
+        sectionDescription:
+          "Save agent settings that you can pick quickly and that agents can use to delegate work",
         unavailable: "Connect to this host to manage agent profiles",
         unsupported: "This host runs a daemon that does not support agent profiles yet",
         emptyState: "No profiles yet. Add one to start agents from a saved provider and model.",
@@ -3198,6 +3366,9 @@ export const en = {
         featuresLabel: "Features",
         featureCount: "{{count}} features",
         featureCountOne: "{{count}} feature",
+        systemPromptLabel: "System prompt",
+        systemPromptPlaceholder: "Focus on layout, accessibility, and design tokens.",
+        systemPromptHint: "Applies to new agents only",
         notesLabel: "When to use",
         notesPlaceholder: "Use for UI work — components, layout and design tokens.",
         notesHint: "Tells agents when to pick this profile",
@@ -3235,6 +3406,7 @@ export const en = {
         },
       },
       daemon: {
+        runtimeTitle: "Agent runtime",
         rename: {
           editLabel: "Edit label",
           title: "Rename host",
@@ -3370,6 +3542,13 @@ export const en = {
         retrying: "Retrying...",
         noSearchMatches: "No models match your search",
         noneDetected: "No models detected",
+        shownInfo: "Checked models show first in pickers. Search still finds the rest.",
+        shownCount: "Shown ({{count}})",
+        allShown: "All models shown",
+        resetShown: "Reset",
+        resetShownLabel: "Show all models in pickers",
+        shownReset: "Showing all models",
+        failedToSaveShown: "Couldn't save shown models",
         noCustom: "No custom models",
         title: "Models",
         custom: "Custom models",

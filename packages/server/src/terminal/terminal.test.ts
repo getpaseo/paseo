@@ -22,6 +22,7 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -672,16 +673,12 @@ describe("createTerminal", () => {
     );
 
     // Poll the parsed buffer until the final line lands, so the exit summary
-    // (which reads the headless buffer) can't race the async xterm parse.
-    const finalLineParsed = (): boolean =>
-      session.captureLines({ start: -12 }).lines.some((line) => line.includes("line-2999"));
-    const deadline = Date.now() + 10000;
-    while (!finalLineParsed()) {
-      if (Date.now() > deadline) {
-        throw new Error("Timed out waiting for the final line to be parsed");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    // (which reads the headless buffer) can't race the async xterm parse. On a
+    // loaded Windows runner these 3000 writes take from under 1s to over 10s.
+    // A failure here prints the last rows, which shows how far the output got.
+    await expect
+      .poll(() => session.captureLines({ start: -12 }).lines, { timeout: 25_000, interval: 20 })
+      .toContainEqual("line-2999");
 
     const exitInfo = await new Promise<NonNullable<ReturnType<TerminalSession["getExitInfo"]>>>(
       (resolve) => {
@@ -1175,6 +1172,88 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     expect(result.stdout.split(/\r?\n/)).toContain("PASEO_CUSTOM_PROMPT> ");
   });
 
+  it.skipIf(!hasZsh || !isPlatform("linux"))(
+    "strips AppImage runtime vars and ARGV0 before spawning zsh terminals",
+    () => {
+      const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-appimage-home-"));
+      temporaryDirs.push(homeDir);
+      writeFileSync(join(homeDir, ".zshrc"), "");
+      const appDir = "/tmp/.mount_Paseo-terminal";
+
+      const env = buildTerminalEnvironment({
+        shell: "/bin/zsh",
+        baseEnv: {
+          HOME: homeDir,
+          PATH: `${appDir}:${appDir}/usr/sbin:/usr/local/bin:/usr/bin:/bin`,
+          APPIMAGE: "/home/user/app/Paseo-x86_64.AppImage",
+          APPDIR: appDir,
+          ARGV0: "/home/user/app/Paseo-x86_64.AppImage",
+          OWD: "/home/user",
+          APPIMAGE_LIBRARY_PATH: `${appDir}/usr/lib`,
+        },
+        paseoCliBinDir: null,
+        paseoHookCliPath: null,
+      });
+
+      expect("APPIMAGE" in env).toBe(false);
+      expect("APPDIR" in env).toBe(false);
+      expect("ARGV0" in env).toBe(false);
+      expect("OWD" in env).toBe(false);
+      expect("APPIMAGE_LIBRARY_PATH" in env).toBe(false);
+      expect(env.PATH).toBe("/usr/local/bin:/usr/bin:/bin");
+
+      const result = spawnSync("/bin/zsh", ["-c", 'sh -c "echo \\$0"'], {
+        cwd: homeDir,
+        env,
+        encoding: "utf8",
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout.trim()).toBe("sh");
+    },
+  );
+
+  it("derives COLORFGBG from defaultColors unless already set in env", () => {
+    const defaultEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(defaultEnv.COLORFGBG).toBe("15;0");
+
+    const lightEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
+      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(lightEnv.COLORFGBG).toBe("0;15");
+
+    const darkEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "0;15" },
+      defaultColors: { foreground: "#fafafa", background: "#181b1a" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(darkEnv.COLORFGBG).toBe("15;0");
+
+    const explicitEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { COLORFGBG: "7;0" },
+      baseEnv: { PATH: "/usr/bin:/bin" },
+      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(explicitEnv.COLORFGBG).toBe("7;0");
+  });
+
   it.skipIf(!hasZsh)("emits zsh shell integration command completion", async () => {
     const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-command-finished-home-"));
     temporaryDirs.push(homeDir);
@@ -1495,6 +1574,47 @@ describe("terminal activity interruption", () => {
     session.send({ type: "input", data });
 
     expect(session.getActivity()).toMatchObject({ state: "working" });
+  });
+});
+
+describe("killAndWait", () => {
+  function isAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // The worker's shutdown and "Restart and close terminals" end every terminal with
+  // killAndWait and then exit, so the program must be gone when it resolves.
+  it("ends a program that survives the soft kill before it resolves", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "terminal-kill-and-wait-"));
+    temporaryDirs.push(dir);
+    const pidFile = join(dir, "program.pid");
+    const session = trackSession(
+      await createTerminal({
+        workspaceId: "ws-test",
+        cwd: dir,
+        name: "Stubborn",
+        command: process.execPath,
+        args: [
+          "-e",
+          `process.on("SIGHUP", () => {});
+           require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+           setInterval(() => {}, 1e9);`,
+        ],
+      }),
+    );
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(pidFile) && Date.now() < deadline) await delay(50);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    expect(isAlive(pid)).toBe(true);
+
+    await session.killAndWait({ gracefulTimeoutMs: 0 });
+
+    expect(isAlive(pid)).toBe(false);
   });
 });
 

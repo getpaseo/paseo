@@ -41,6 +41,7 @@ const workspace: PluginWorkspaceSnapshot = {
   statusEnteredAt: null,
   archivingAt: null,
   diffStat: null,
+  metadata: {},
 };
 
 const agent: PluginAgentSnapshot = {
@@ -148,6 +149,7 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    notificationOpenHandlers: [],
   };
 }
 
