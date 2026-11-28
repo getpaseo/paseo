@@ -5,6 +5,7 @@ import {
   DEFAULT_SSH_DAEMON_PORT,
   validatePort,
   validateSshHost,
+  validateSshIdentityFile,
 } from "@getpaseo/protocol/ssh-transport";
 import { stripAppImageRuntimeEnv } from "@getpaseo/server/process";
 
@@ -12,6 +13,7 @@ export interface SshProxyTarget {
   host: string;
   sshPort?: number;
   daemonPort?: number;
+  identityFile?: string;
 }
 
 export interface SshProxyEndpoint {
@@ -31,11 +33,14 @@ export function buildSshProxyArgs(target: SshProxyTarget): string[] {
     target.daemonPort !== undefined
       ? validatePort(target.daemonPort, "Daemon port")
       : DEFAULT_SSH_DAEMON_PORT;
+  const identityFile =
+    target.identityFile !== undefined ? validateSshIdentityFile(target.identityFile) : undefined;
 
   return buildSshTunnelArgs({
     host,
     ...(sshPort !== undefined ? { sshPort } : {}),
     daemonPort,
+    ...(identityFile !== undefined ? { identityFile } : {}),
   });
 }
 

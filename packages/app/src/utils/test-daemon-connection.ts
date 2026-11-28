@@ -75,6 +75,9 @@ function buildRemoteSshClientConfig(input: {
       ...(input.connection.daemonPort !== undefined
         ? { daemonPort: input.connection.daemonPort }
         : {}),
+      ...(input.connection.identityFile !== undefined
+        ? { identityFile: input.connection.identityFile }
+        : {}),
     }),
   };
 }

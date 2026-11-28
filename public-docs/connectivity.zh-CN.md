@@ -41,9 +41,17 @@ paseo --host ssh://user@host:2222 ls -a
 paseo --host 'ssh://user@host?daemonPort=7777' ls -a
 ```
 
+用 `identityFile` 只使用一个密钥登录、不使用其他密钥。它是运行 `ssh` 的机器上的路径，必须是绝对路径或以 `~/` 开头。Paseo 会传入 `-o IdentitiesOnly=yes -i <file>`，因此不会提供 SSH agent 和 SSH 配置中的密钥。这样，只能连接 daemon 端口的受限密钥（例如[从 Android 应用连接](#from-the-android-app)中的 `authorized_keys` 行）不会与你平常的登录混用：
+
+```bash
+paseo --host 'ssh://user@host?identityFile=~/.ssh/paseo_ed25519' ls -a
+```
+
+要在 daemon 上保存这类主机，该 daemon 必须支持密钥文件；较旧的 daemon 会提示你更新。
+
 请把 `--host` 放在命令之前。`paseo daemon status` 查看的是默认的本地 home；要查询远程 daemon，请使用 `paseo --host ssh://user@host daemon status`。`paseo --host ssh://user@host run --cwd /path/on/remote ...` 需要一个在远程主机上存在的工作目录。
 
-在 Paseo 桌面端中，打开 **设置 → 添加主机 → 远程 SSH**，输入同样的 `ssh://` 目标地址；如果端口与默认值不同，请带上 `:port` 或 `?daemonPort=`。
+在 Paseo 桌面端中，打开 **设置 → 添加主机 → 远程 SSH**，输入同样的 `ssh://` 目标地址；需要时带上 `:port`、`?daemonPort=` 或 `identityFile=`。
 
 如果远程 daemon 设置了密码，请在 **守护进程密码** 中输入；它会随主机一起保存，并在每次连接时发送，与直连的密码一样。SSH 登录本身仍然基于密钥，Paseo 从不提示输入 SSH 密码。
 

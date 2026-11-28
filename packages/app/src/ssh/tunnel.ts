@@ -97,6 +97,14 @@ export class SshForwardRefusedError extends Error {
   }
 }
 
+/** A key file is read by OpenSSH on a desktop; the app's own client logs in with its own keys. */
+export class SshIdentityFileUnsupportedError extends Error {
+  override name = "SshIdentityFileUnsupportedError";
+  constructor() {
+    super("This app logs in with its own SSH keys and cannot use a key file.");
+  }
+}
+
 /** Remote SSH needs the desktop app, or a device whose app can open TCP sockets. */
 export class SshTunnelUnavailableError extends Error {
   override name = "SshTunnelUnavailableError";

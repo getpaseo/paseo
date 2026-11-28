@@ -2068,6 +2068,7 @@ export const ar: TranslationResources = {
         failedToConnect: "تعذر الاتصال عبر SSH. {{detail}}",
         usernameRequired: "أدرج اسم المستخدم، كما في ssh://user@host",
         hostKeyCheckFailed: "تعذّر الوصول إلى مضيف SSH. {{detail}}",
+        identityFileUnsupported: "أزِل identityFile: يستخدم هذا التطبيق مفاتيحه الخاصة",
       },
       deviceKey: {
         label: "مفتاح هذا الجهاز",

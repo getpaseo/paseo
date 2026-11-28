@@ -2106,6 +2106,7 @@ export const ptBR: TranslationResources = {
         failedToConnect: "Não foi possível conectar por SSH. {{detail}}",
         usernameRequired: "Inclua o nome de usuário, como em ssh://usuario@host",
         hostKeyCheckFailed: "Não foi possível acessar o host SSH. {{detail}}",
+        identityFileUnsupported: "Remova identityFile: este app usa as próprias chaves",
       },
       deviceKey: {
         label: "Chave deste dispositivo",

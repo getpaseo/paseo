@@ -1,4 +1,8 @@
-import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
+import {
+  validatePort,
+  validateSshHost,
+  validateSshIdentityFile,
+} from "@getpaseo/protocol/ssh-transport";
 import { BrowserWindow } from "electron";
 import { WebSocket, type RawData } from "ws";
 import {
@@ -18,6 +22,7 @@ export interface SshTransportTarget {
   host: string;
   sshPort?: number;
   daemonPort?: number;
+  identityFile?: string;
 }
 
 export type TransportTarget = LocalTransportTarget | SshTransportTarget;
@@ -135,11 +140,16 @@ function parseSshTransportTarget(value: Record<string, unknown>): SshTransportTa
     value.sshPort === undefined ? undefined : validatePortValue(value.sshPort, "SSH port");
   const daemonPort =
     value.daemonPort === undefined ? undefined : validatePortValue(value.daemonPort, "Daemon port");
+  const identityFile =
+    value.identityFile === undefined
+      ? undefined
+      : validateSshIdentityFile(typeof value.identityFile === "string" ? value.identityFile : "");
   return {
     transportType: "ssh",
     host,
     ...(sshPort !== undefined ? { sshPort } : {}),
     ...(daemonPort !== undefined ? { daemonPort } : {}),
+    ...(identityFile !== undefined ? { identityFile } : {}),
   };
 }
 

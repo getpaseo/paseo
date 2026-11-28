@@ -25,7 +25,7 @@ import { DaemonConnectionTestError } from "@/utils/test-daemon-connection";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Alert } from "@/components/ui/alert";
 import { inspectSshHostKey, isSshTunnelAvailable, trustSshHostKey } from "@/ssh/remote-ssh";
-import { SshUsernameRequiredError } from "@/ssh/tunnel";
+import { SshIdentityFileUnsupportedError, SshUsernameRequiredError } from "@/ssh/tunnel";
 import { RemoteSshDeviceKey } from "./remote-ssh-device-key";
 import {
   isUntrustedHostKey,
@@ -239,6 +239,13 @@ export function AddRemoteSshHostModal({
       } catch (error) {
         if (error instanceof SshUsernameRequiredError) {
           dispatch({ type: "fieldError", message: t("pairing.remoteSsh.errors.usernameRequired") });
+          return;
+        }
+        if (error instanceof SshIdentityFileUnsupportedError) {
+          dispatch({
+            type: "fieldError",
+            message: t("pairing.remoteSsh.errors.identityFileUnsupported"),
+          });
           return;
         }
         const detail = errorDetail(error);

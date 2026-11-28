@@ -2105,6 +2105,7 @@ export const ru: TranslationResources = {
         failedToConnect: "Не удалось подключиться по SSH. {{detail}}",
         usernameRequired: "Укажите имя пользователя, например ssh://user@host",
         hostKeyCheckFailed: "Не удаётся связаться с SSH-хостом. {{detail}}",
+        identityFileUnsupported: "Уберите identityFile: приложение использует свои ключи",
       },
       deviceKey: {
         label: "Ключ этого устройства",

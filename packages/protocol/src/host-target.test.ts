@@ -23,6 +23,13 @@ test("SSH daemon credentials are separate from SSH authentication and excluded f
     description: "ssh://build-box:2222 (daemon port 7777)",
   });
 });
+test("an SSH key file reaches the connector and stays out of display text", () => {
+  expect(parseHostTarget("ssh://deploy@build-box?identityFile=%7E%2F.ssh%2Fpaseo")).toEqual({
+    kind: "ssh",
+    ssh: { host: "deploy@build-box", daemonPort: 6767, identityFile: "~/.ssh/paseo" },
+    description: "ssh://build-box (daemon port 6767)",
+  });
+});
 test.each([
   "",
   "ssh://-bad",

@@ -2088,6 +2088,7 @@ export const ja: TranslationResources = {
         failedToConnect: "SSH で接続できません。{{detail}}",
         usernameRequired: "ssh://user@host のようにユーザー名を含めてください",
         hostKeyCheckFailed: "SSH ホストに接続できません。{{detail}}",
+        identityFileUnsupported: "identityFile を外してください。このアプリは独自の鍵を使います",
       },
       deviceKey: {
         label: "このデバイスの鍵",

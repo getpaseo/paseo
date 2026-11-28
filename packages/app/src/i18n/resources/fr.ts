@@ -2119,6 +2119,7 @@ export const fr: TranslationResources = {
         failedToConnect: "Impossible de se connecter en SSH. {{detail}}",
         usernameRequired: "Indiquez le nom d’utilisateur, comme dans ssh://utilisateur@hôte",
         hostKeyCheckFailed: "Impossible de joindre l’hôte SSH. {{detail}}",
+        identityFileUnsupported: "Retirez identityFile : cette app utilise ses propres clés",
       },
       deviceKey: {
         label: "Clé de cet appareil",

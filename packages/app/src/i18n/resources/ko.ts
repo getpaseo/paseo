@@ -2078,6 +2078,7 @@ export const ko: TranslationResources = {
         failedToConnect: "SSH로 연결할 수 없습니다. {{detail}}",
         usernameRequired: "ssh://user@host처럼 사용자 이름을 포함하세요",
         hostKeyCheckFailed: "SSH 호스트에 연결할 수 없습니다. {{detail}}",
+        identityFileUnsupported: "identityFile을 빼세요. 이 앱은 자체 키를 사용합니다",
       },
       deviceKey: {
         label: "이 기기의 키",

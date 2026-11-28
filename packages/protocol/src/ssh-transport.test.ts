@@ -6,6 +6,7 @@ import {
   parseSshConnectionLink,
   parseSshTransportUri,
   validateSshHost,
+  validateSshIdentityFile,
   type SshConnectionLink,
 } from "./ssh-transport.js";
 
@@ -126,5 +127,49 @@ describe("SSH connection links", () => {
         link(`ssh://deploy@build.example.com?hostKey=${hostKey}&key=ssh-rsa:abc`),
       ),
     ).toThrow("invalid login key");
+  });
+});
+
+describe("SSH key files", () => {
+  it("reads a key file option and passes only that key to OpenSSH", () => {
+    const target = parseSshTransportUri(
+      `ssh://deploy@build.example.com?daemonPort=7777&identityFile=${encodeURIComponent("~/.ssh/paseo key")}`,
+    );
+
+    expect(target).toEqual({
+      host: "deploy@build.example.com",
+      daemonPort: 7777,
+      identityFile: "~/.ssh/paseo key",
+    });
+    expect(buildSshTunnelArgs(target).slice(-7)).toEqual([
+      "-o",
+      "IdentitiesOnly=yes",
+      "-i",
+      "~/.ssh/paseo key",
+      "-W",
+      "127.0.0.1:7777",
+      "deploy@build.example.com",
+    ]);
+  });
+
+  it("accepts absolute, home and Windows drive paths, and nothing relative", () => {
+    for (const path of ["/home/deploy/.ssh/key", "~/.ssh/key", "C:\\Users\\me\\.ssh\\key"]) {
+      expect(validateSshIdentityFile(path)).toBe(path);
+    }
+    for (const path of ["", "key", "./key", "-oProxyCommand=x", "~other/key", "/tmp/a\nb"]) {
+      expect(() => validateSshIdentityFile(path)).toThrow();
+    }
+    expect(() => parseSshTransportUri("ssh://host?identityFile=%2Fa&identityFile=%2Fb")).toThrow(
+      "identityFile may only be specified once",
+    );
+  });
+
+  it("keeps key files out of connection links", () => {
+    const hostKey = encodeURIComponent("ssh-ed25519 AAAA");
+    const uri = `ssh://deploy@build.example.com?hostKey=${hostKey}&identityFile=%2Fk`;
+
+    expect(() =>
+      parseSshConnectionLink(`https://app.paseo.sh/#ssh=${encodeURIComponent(uri)}`),
+    ).toThrow("Unsupported SSH link option: identityFile");
   });
 });

@@ -2,7 +2,10 @@ import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-cl
 import type { RemoteSshHostConnection } from "@/types/host-connection";
 import type { HostKeyStatus, TrustedHostKey } from "./known-hosts";
 
-export type RemoteSshTarget = Pick<RemoteSshHostConnection, "host" | "sshPort" | "daemonPort">;
+export type RemoteSshTarget = Pick<
+  RemoteSshHostConnection,
+  "host" | "sshPort" | "daemonPort" | "identityFile"
+>;
 
 /** The daemon client's URL and transport for a host reached through the app's own SSH tunnel. */
 export interface SshTunnelClientTransport {

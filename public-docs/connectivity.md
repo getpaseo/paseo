@@ -43,9 +43,17 @@ Set a different remote daemon port with `daemonPort`:
 paseo --host 'ssh://user@host?daemonPort=7777' ls -a
 ```
 
+Log in with one key and no other with `identityFile`, a path on the machine that runs `ssh`, absolute or under `~/`. Paseo passes `-o IdentitiesOnly=yes -i <file>`, so keys from your agent and SSH config are not offered. That keeps a key restricted to the daemon's port, such as the `authorized_keys` line under [From the Android app](#from-the-android-app), from meeting your ordinary logins:
+
+```bash
+paseo --host 'ssh://user@host?identityFile=~/.ssh/paseo_ed25519' ls -a
+```
+
+Saving such a host on a daemon needs a daemon that supports key files; an older one asks you to update it.
+
 Put `--host` before the command. `paseo daemon status` observes the default local home; use `paseo --host ssh://user@host daemon status` to query a remote daemon. `paseo --host ssh://user@host run --cwd /path/on/remote ...` requires a working directory that exists on the remote host.
 
-In Paseo Desktop, open **Settings → Add host → Remote SSH** and enter the same `ssh://` destination, including `:port` or `?daemonPort=` when those differ from the defaults.
+In Paseo Desktop, open **Settings → Add host → Remote SSH** and enter the same `ssh://` destination, including `:port`, `?daemonPort=` or `identityFile=` when you need them.
 
 If the remote daemon has a password, enter it in **Daemon password**; it is stored with the host and sent on every connection, the same as a direct connection's password. SSH login itself stays key-based — Paseo never prompts for an SSH password.
 

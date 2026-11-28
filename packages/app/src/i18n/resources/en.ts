@@ -2097,6 +2097,7 @@ export const en = {
         failedToConnect: "Unable to connect over SSH. {{detail}}",
         usernameRequired: "Include the user name, as in ssh://user@host",
         hostKeyCheckFailed: "Unable to reach the SSH host. {{detail}}",
+        identityFileUnsupported: "Remove identityFile: this app uses its own keys",
       },
       deviceKey: {
         label: "This device's key",

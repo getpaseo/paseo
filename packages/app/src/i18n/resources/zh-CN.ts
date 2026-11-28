@@ -2047,6 +2047,7 @@ export const zhCN: TranslationResources = {
         failedToConnect: "无法通过 SSH 连接。{{detail}}",
         usernameRequired: "请包含用户名，例如 ssh://user@host",
         hostKeyCheckFailed: "无法连接到 SSH 主机。{{detail}}",
+        identityFileUnsupported: "请去掉 identityFile：此应用使用自己的密钥",
       },
       deviceKey: {
         label: "此设备的密钥",

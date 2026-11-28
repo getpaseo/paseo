@@ -102,6 +102,33 @@ describe("Remote SSH desktop transport", () => {
     ]);
   });
 
+  it("logs in with only the key file a target names", () => {
+    const target = parseTransportTarget({
+      transportType: "ssh",
+      host: "deploy@example.com",
+      identityFile: "~/.local/share/paseo/remote-deploy/keys/abc",
+    });
+
+    expect(target).toEqual({
+      transportType: "ssh",
+      host: "deploy@example.com",
+      identityFile: "~/.local/share/paseo/remote-deploy/keys/abc",
+    });
+    if (target.transportType !== "ssh") throw new Error("Expected an SSH target");
+    expect(buildSshArgs(target).slice(-7)).toEqual([
+      "-o",
+      "IdentitiesOnly=yes",
+      "-i",
+      "~/.local/share/paseo/remote-deploy/keys/abc",
+      "-W",
+      "127.0.0.1:6767",
+      "deploy@example.com",
+    ]);
+    expect(() =>
+      parseTransportTarget({ transportType: "ssh", host: "build-box", identityFile: "key" }),
+    ).toThrow("SSH key file must be an absolute path or start with ~/");
+  });
+
   it("rejects unsafe SSH targets at the IPC boundary", () => {
     expect(() =>
       parseTransportTarget({ transportType: "ssh", host: "-oProxyCommand=bad" }),

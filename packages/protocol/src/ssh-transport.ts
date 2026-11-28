@@ -4,6 +4,11 @@ export interface SshTransportTarget {
   host: string;
   sshPort?: number;
   daemonPort: number;
+  /**
+   * The only key OpenSSH logs in with, on the machine that runs `ssh`: an absolute path or one
+   * under `~/`. Without it, OpenSSH chooses keys from its config and agent as usual.
+   */
+  identityFile?: string;
 }
 
 export function validatePort(value: string | number, label: string): number {
@@ -23,6 +28,24 @@ export function validateSshHost(host: string): string {
   return normalized;
 }
 
+/**
+ * A key file path OpenSSH reads the same way from any working directory: absolute, under `~/`, or
+ * a Windows drive path.
+ */
+export function validateSshIdentityFile(path: string): string {
+  const normalized = path.trim();
+  if (!normalized) throw new Error("SSH key file is required");
+  if ([...normalized].some((character) => character.charCodeAt(0) < 0x20)) {
+    throw new Error("SSH key file is invalid");
+  }
+  if (!/^(\/|~\/|[A-Za-z]:[\\/])/u.test(normalized)) {
+    throw new Error("SSH key file must be an absolute path or start with ~/");
+  }
+  return normalized;
+}
+
+const SSH_TARGET_OPTIONS = new Set(["daemonPort", "identityFile"]);
+
 export function parseSshTransportUri(value: string): SshTransportTarget {
   let url: URL;
   try {
@@ -37,10 +60,12 @@ export function parseSshTransportUri(value: string): SshTransportTarget {
   if (url.hash) throw new Error("SSH host URI does not support fragments");
 
   for (const key of url.searchParams.keys()) {
-    if (key !== "daemonPort") throw new Error(`Unsupported SSH host option: ${key}`);
+    if (!SSH_TARGET_OPTIONS.has(key)) throw new Error(`Unsupported SSH host option: ${key}`);
   }
   const daemonPorts = url.searchParams.getAll("daemonPort");
   if (daemonPorts.length > 1) throw new Error("daemonPort may only be specified once");
+  const identityFiles = url.searchParams.getAll("identityFile");
+  if (identityFiles.length > 1) throw new Error("identityFile may only be specified once");
 
   const urlHostname = url.hostname;
   const hostname = validateSshHost(
@@ -57,6 +82,9 @@ export function parseSshTransportUri(value: string): SshTransportTarget {
       daemonPorts[0] === undefined
         ? DEFAULT_SSH_DAEMON_PORT
         : validatePort(daemonPorts[0], "Daemon port"),
+    ...(identityFiles[0] === undefined
+      ? {}
+      : { identityFile: validateSshIdentityFile(identityFiles[0]) }),
   };
 }
 
@@ -76,6 +104,11 @@ export function buildSshTunnelArgs(target: SshTransportTarget): string[] {
   ];
   if (target.sshPort !== undefined) {
     args.push("-p", String(validatePort(target.sshPort, "SSH port")));
+  }
+  if (target.identityFile !== undefined) {
+    // Only this key: an agent's or config's key accepted first would bypass a key restricted to
+    // the daemon's port, and a restricted key's forced command must not meet an ordinary login.
+    args.push("-o", "IdentitiesOnly=yes", "-i", validateSshIdentityFile(target.identityFile));
   }
   args.push("-W", `127.0.0.1:${daemonPort}`, host);
   return args;

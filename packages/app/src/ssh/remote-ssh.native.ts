@@ -19,6 +19,7 @@ import {
   inspectHostKey,
   openSshTunnel,
   parseSshDestination,
+  SshIdentityFileUnsupportedError,
   SshTunnelUnavailableError,
   type SshDestination,
   type SshHostKeyInspection,
@@ -96,6 +97,7 @@ export function createSshTunnelClientTransport(
   target: RemoteSshTarget,
 ): SshTunnelClientTransport | null {
   if (!connectTcp) return null;
+  if (target.identityFile !== undefined) throw new SshIdentityFileUnsupportedError();
   const destination = parseSshDestination(target.host, target.sshPort);
   const daemonPort = target.daemonPort ?? DEFAULT_SSH_DAEMON_PORT;
   const deps = tunnelDependencies();
@@ -114,7 +116,8 @@ export async function getDeviceSshKey(): Promise<DeviceSshKeySummary> {
   return { authorizedKey: key.authorizedKey, fingerprint: key.fingerprint };
 }
 
-export function inspectSshHostKey(target: RemoteSshTarget): Promise<SshHostKeyInspection> {
+export async function inspectSshHostKey(target: RemoteSshTarget): Promise<SshHostKeyInspection> {
+  if (target.identityFile !== undefined) throw new SshIdentityFileUnsupportedError();
   return inspectHostKey(parseSshDestination(target.host, target.sshPort), tunnelDependencies());
 }
 
