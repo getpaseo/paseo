@@ -137,7 +137,7 @@ export async function closeBulkWorkspaceTabs(input: CloseBulkWorkspaceTabsInput)
       try {
         await closeLayoutOnlyAgent(agentId);
       } catch (error) {
-        warn?.(`[WorkspaceScreen] Failed to close subagent tab ${logLabel}`, { error, agentId });
+        warn?.(`[workspaceTabClose] Failed to close subagent tab ${logLabel}`, { error, agentId });
         return;
       }
       closeWorkspaceTabWithCleanup({
@@ -154,10 +154,10 @@ export async function closeBulkWorkspaceTabs(input: CloseBulkWorkspaceTabsInput)
         terminalIds: groups.terminalTabs.map((tab) => tab.terminalId),
       })
       .catch((error) => {
-        warn?.(`[WorkspaceScreen] Failed to bulk close tabs ${logLabel}`, { error });
+        warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, { error });
       });
   } else if (hasDestructiveTabs) {
-    warn?.(`[WorkspaceScreen] Failed to bulk close tabs ${logLabel}`, {
+    warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, {
       error: new Error(i18n.t("common.errors.daemonClientUnavailable")),
     });
   }

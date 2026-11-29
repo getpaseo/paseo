@@ -3,7 +3,7 @@ import {
   buildBulkCloseConfirmationMessage,
   classifyBulkClosableTabs,
   closeBulkWorkspaceTabs,
-} from "@/screens/workspace/workspace-bulk-close";
+} from "@/workspace-tabs/close/internal/bulk";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 
 function makeAgentTab(id: string): WorkspaceTabDescriptor {
