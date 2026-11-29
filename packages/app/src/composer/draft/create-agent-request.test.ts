@@ -4,14 +4,22 @@ import type { AttachmentMetadata, AttachmentStore } from "@/attachments/types";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { requestWorkspaceDraftAgent } from "./create-agent-request";
 
-function createFakeStore(bytesById: Record<string, Uint8Array>): AttachmentStore {
+function createFakeStore(
+  bytesById: Record<string, Uint8Array>,
+  options: { allowEncodeBase64?: boolean } = {},
+): AttachmentStore {
   return {
     storageType: "web-indexeddb",
     async save() {
       throw new Error("not used");
     },
-    async encodeBase64() {
-      throw new Error("encodeBase64 must not be called when uploading images");
+    async encodeBase64({ attachment }) {
+      if (!options.allowEncodeBase64) {
+        throw new Error("encodeBase64 must not be called when uploading images");
+      }
+      const bytes = bytesById[attachment.id];
+      if (!bytes) throw new Error(`missing ${attachment.id}`);
+      return Buffer.from(bytes).toString("base64");
     },
     async readBytes({ attachment }) {
       const bytes = bytesById[attachment.id];
@@ -54,7 +62,11 @@ describe("requestWorkspaceDraftAgent", () => {
       id: "agent-new",
       ...input,
     }));
-    const client = { uploadFile, createAgent } as unknown as DaemonClient;
+    const client = {
+      uploadFile,
+      createAgent,
+      getLastServerInfoMessage: () => ({ features: { uploadedImageAttachments: true } }),
+    } as unknown as DaemonClient;
 
     const images: AttachmentMetadata[] = [
       {
@@ -108,6 +120,52 @@ describe("requestWorkspaceDraftAgent", () => {
         path: "/home/user/.paseo/uploads/upload_second.png/second.png",
         role: "image",
       },
+    ]);
+  });
+
+  it("falls back to inline base64 images when the daemon does not advertise uploadedImageAttachments", async () => {
+    const photoBytes = new Uint8Array([9, 8, 7, 6]);
+    __setAttachmentStoreForTests(
+      createFakeStore({ imgLegacy: photoBytes }, { allowEncodeBase64: true }),
+    );
+
+    const uploadFile = vi.fn(async () => {
+      throw new Error("uploadFile must not be called against legacy daemons");
+    });
+    const createAgent = vi.fn(async (input: Record<string, unknown>) => ({
+      id: "agent-legacy",
+      ...input,
+    }));
+    const client = {
+      uploadFile,
+      createAgent,
+      getLastServerInfoMessage: () => ({ features: {} }),
+    } as unknown as DaemonClient;
+
+    await requestWorkspaceDraftAgent(client, {
+      workspaceId: "ws-legacy",
+      config: { provider: "claude", cwd: "/repo" },
+      text: "Inspect legacy photo",
+      clientMessageId: "draft:legacy-image",
+      images: [
+        {
+          id: "imgLegacy",
+          mimeType: "image/png",
+          storageType: "web-indexeddb",
+          storageKey: "imgLegacy",
+          fileName: "legacy.png",
+          byteSize: photoBytes.byteLength,
+          createdAt: 1,
+        },
+      ],
+    });
+
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(createAgent).toHaveBeenCalledTimes(1);
+    const createCall = createAgent.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(createCall.attachments).toBeUndefined();
+    expect(createCall.images).toEqual([
+      { data: Buffer.from(photoBytes).toString("base64"), mimeType: "image/png" },
     ]);
   });
 });

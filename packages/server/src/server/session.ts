@@ -9533,7 +9533,7 @@ export class Session {
     try {
       const agentId = resolved.agentId;
 
-      const prompt = await resolveAgentPrompt({
+      const { prompt, uploadedImages } = await resolveAgentPrompt({
         paseoHome: this.paseoHome,
         text: msg.text,
         images: msg.images,
@@ -9563,6 +9563,7 @@ export class Session {
             recipientId: agentId,
             messageId: msg.messageId,
             prompt,
+            ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
             ...(msg.sourceAgentId
               ? {
                   source: {
@@ -9591,6 +9592,7 @@ export class Session {
           agentStorage: this.agentStorage,
           agentId,
           prompt,
+          ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           messageId: msg.messageId,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
           sessionMode: msg.sessionMode,
@@ -9613,6 +9615,7 @@ export class Session {
             messageId: msg.messageId,
             request: {
               prompt,
+              ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
               sourceAgentId: msg.sourceAgentId,
               sourceAgentServerId: msg.sourceAgentServerId,
               sessionMode: msg.sessionMode,
