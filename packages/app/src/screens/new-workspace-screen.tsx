@@ -77,6 +77,16 @@ import {
 import { useProjectIcons } from "@/projects/icons";
 import type { ComposerAttachment } from "@/attachments/types";
 import { useDraftWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
+import { useDraftStore } from "@/stores/draft-store";
+import {
+  markAgentCreated,
+  markAgentRequestStarted,
+  markLaunchOutcomeUnknown,
+  markWorkspaceCreated,
+  markWorkspaceRequestStarted,
+  LAUNCH_OUTCOME_UNKNOWN_MESSAGE,
+  useLaunchOutcomeUnknown,
+} from "@/plugins/agent-launch";
 import type { MessagePayload } from "@/composer/types";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { AgentAttachment, ForgeSearchItem } from "@getpaseo/protocol/messages";
@@ -140,6 +150,7 @@ import {
   handOffDraftMetadata,
 } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
+import { useClientForgeHost } from "@/git/client-forge-registry";
 
 function useIsNewWorkspaceDraftHandoffActive(input: {
   draftId: string | undefined;
@@ -168,8 +179,14 @@ function resolveVisibleDraftContextScopeKeys(input: {
 function isNewWorkspacePending(input: {
   pendingAction: "chat" | "empty" | "terminal" | null;
   isDraftHandoffActive: boolean;
+  launchReadOnly: boolean;
 }): boolean {
-  return input.pendingAction !== null || input.isDraftHandoffActive;
+  return input.pendingAction !== null || input.isDraftHandoffActive || input.launchReadOnly;
+}
+
+/** A journal-backed launch with an unknown outcome locks the composer regardless of mode. */
+function resolveTerminalReadOnly(terminalTakesPrompt: boolean, launchReadOnly: boolean): boolean {
+  return !terminalTakesPrompt || launchReadOnly;
 }
 
 function buildFirstAgentContext(input: {
@@ -488,6 +505,58 @@ function buildComposerInitialValues(input: {
   return undefined;
 }
 
+/**
+ * Plugin launch journal for the combined workspace + agent request. `ensureWorkspace` persists the
+ * workspace request-start before the request goes out. The agent request-start milestone (and its
+ * plugin event) needs a workspace id, so it is recorded at the first workspace snapshot. A failure
+ * is attributed to the agent stage only once that milestone is on disk; otherwise it falls back to
+ * the workspace stage, whose request-start already locks the draft as outcome unknown.
+ */
+function createChatLaunchJournal(launchDraftId: string | null) {
+  let workspaceId: string | null = null;
+  let agentRequestRecorded: Promise<boolean> = Promise.resolve(false);
+  const recordWorkspace = (id: string): Promise<boolean> => {
+    if (!launchDraftId || workspaceId) return agentRequestRecorded;
+    workspaceId = id;
+    // Both calls enqueue on the journal's per-key queue synchronously, so they land before any
+    // later agent-created or outcome-unknown write.
+    agentRequestRecorded = Promise.all([
+      markWorkspaceCreated(launchDraftId, id),
+      markAgentRequestStarted(launchDraftId, id),
+    ]).then(
+      () => true,
+      (error) => {
+        console.warn("[Plugins] Failed to record agent launch workspace", {
+          draftId: launchDraftId,
+          error: toErrorMessage(error),
+        });
+        return false;
+      },
+    );
+    return agentRequestRecorded;
+  };
+  return {
+    workspaceKnown: (id: string): void => {
+      void recordWorkspace(id);
+    },
+    agentCreated: async (id: string, agentId: string): Promise<void> => {
+      if (!launchDraftId) return;
+      await recordWorkspace(id);
+      await markAgentCreated({ draftId: launchDraftId, workspaceId: id, agentId });
+    },
+    failed: async (error: unknown): Promise<void> => {
+      if (!launchDraftId) return;
+      const agentStage = workspaceId !== null && (await agentRequestRecorded);
+      await markLaunchOutcomeUnknown({
+        draftId: launchDraftId,
+        stage: agentStage ? "agent_create" : "workspace_create",
+        message: toErrorMessage(error),
+        ...(workspaceId ? { workspaceId } : {}),
+      });
+    },
+  };
+}
+
 const pendingWorkspaceSubmissions = new Map<string, Promise<SubmitOutcome>>();
 function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
   const key = JSON.stringify([input.serverId, input.draftId]);
@@ -497,6 +566,14 @@ function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome>
   pendingWorkspaceSubmissions.set(key, submission);
   void submission.finally(() => pendingWorkspaceSubmissions.delete(key)).catch(() => undefined);
   return submission;
+}
+
+function editableLaunchMetadata(draftId: string | undefined) {
+  const metadata = draftId ? useDraftStore.getState().getAgentLaunchMetadata(draftId) : undefined;
+  if (metadata?.submissionState === "outcome_unknown_readonly") {
+    throw new Error(LAUNCH_OUTCOME_UNKNOWN_MESSAGE);
+  }
+  return metadata;
 }
 
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
@@ -510,6 +587,8 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   if (!provider) {
     throw new Error(input.labels.selectModel);
   }
+  const launchMetadata = editableLaunchMetadata(input.draftId);
+  const launchJournal = createChatLaunchJournal(launchMetadata?.draftId ?? null);
   const attachmentSubmitFormat = resolveComposerAttachmentSubmitFormat({
     supportsForgeAttachments: input.supportsForgeSearch,
   });
@@ -544,11 +623,12 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     },
     ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
     initialPrompt: text,
-    clientMessageId: `${input.draftId}:initial-message`,
+    clientMessageId: launchMetadata?.clientMessageId ?? `${input.draftId}:initial-message`,
+    ...(launchMetadata ? { labels: { ...launchMetadata.labels } } : {}),
     attachments: mergedAttachments.length > 0 ? mergedAttachments : undefined,
   };
   const execute = async (): Promise<AgentSnapshotPayload> => {
-    const { agent } = await ensureWorkspace({
+    const { workspace: createdWorkspace, agent } = await ensureWorkspace({
       cwd,
       prompt: text,
       attachments: workspaceNamingAttachments,
@@ -557,8 +637,9 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       onEvent: (snapshot) => {
         if (!snapshot.workspace || navigated) return;
         navigated = true;
-        if (!input.isStillOnCreateScreen()) return;
         const workspace = normalizeWorkspaceDescriptor(snapshot.workspace);
+        launchJournal.workspaceKnown(workspace.id);
+        if (!input.isStillOnCreateScreen()) return;
         getHostRuntimeStore().acceptWorkspaceSnapshots(serverId, [
           { ...workspace, status: "running" },
         ]);
@@ -590,10 +671,16 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       },
     });
     if (!agent) throw new Error("Workspace creation returned no agent");
+    await launchJournal.agentCreated(createdWorkspace.id, agent.id);
     return agent;
   };
+  const executeWithLaunchJournal = () =>
+    execute().catch(async (error: unknown) => {
+      await launchJournal.failed(error);
+      throw error;
+    });
   // A retry after a failed agent start belongs to the ready workspace's draft, not to this creation.
-  const agentCreation = { result: Promise.resolve().then(() => execute()) };
+  const agentCreation = { result: Promise.resolve().then(executeWithLaunchJournal) };
   try {
     await agentCreation.result;
   } catch (error) {
@@ -681,7 +768,10 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     initialSetup,
   } = input;
   const draftId = draftIdInput?.trim() || generateDraftId();
-  const clientMessageId = `${draftId}:initial-message`;
+  const launchMetadata = useDraftStore.getState().getAgentLaunchMetadata(draftId);
+  // Must equal the combined create request's `initialAgent.clientMessageId`; draft-tab retries
+  // replay that request, so the optimistic message and the daemon receipt share one id.
+  const clientMessageId = launchMetadata?.clientMessageId ?? `${draftId}:initial-message`;
   const timestamp = Date.now();
   const wirePayload = splitComposerAttachmentsForSubmit(attachments, {
     format: resolveComposerAttachmentSubmitFormat({
@@ -701,6 +791,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     workspaceId,
     agentId: null,
     clientMessageId,
+    ...(launchMetadata ? { labels: { ...launchMetadata.labels } } : {}),
     text: text.trim(),
     timestamp,
     ...(wirePayload.images.length > 0 ? { images: wirePayload.images } : {}),
@@ -716,6 +807,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     cwd: submission.cwd,
     provider: submission.provider,
     clientMessageId,
+    ...(launchMetadata ? { labels: { ...launchMetadata.labels } } : {}),
     timestamp,
     ...(submission.modeId ? { modeId: submission.modeId } : {}),
     ...(submission.model ? { model: submission.model } : {}),
@@ -969,6 +1061,7 @@ export function NewWorkspaceScreen({
     projectId,
     displayName: displayNameProp,
   });
+  const clientForgeHost = useClientForgeHost(selectedServerId);
   // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
   const supportsWorkspaceMultiplicity = useHostFeature(selectedServerId, "workspaceMultiplicity");
   const supportsForgeSearch = useHostFeature(selectedServerId, "forgeSearch");
@@ -1077,6 +1170,7 @@ export function NewWorkspaceScreen({
     projects: projectIconTargets,
   });
   const draftKey = buildNewWorkspaceDraftKey(draftId);
+  const launchOutcome = useLaunchOutcomeUnknown(draftKey);
   const forkDraftSetup = usePendingWorkspaceDraftSetup(draftId);
   const draftContextScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
   const visibleDraftContextScopeKeys = useMemo(
@@ -1107,6 +1201,7 @@ export function NewWorkspaceScreen({
     supportsMultiplicity: supportsWorkspaceMultiplicity,
     pendingAction,
     isDraftHandoffActive,
+    launchReadOnly: launchOutcome.readOnly,
     updatePreferences: updateFormPreferences,
     setAttachments: chatDraft.setAttachments,
   });
@@ -1179,6 +1274,7 @@ export function NewWorkspaceScreen({
     client,
     clientReady,
     serverId: selectedServerId,
+    clientForgeHost,
     sourceDirectory: selectedSourceDirectory,
     pickerOpen,
     showRefPicker,
@@ -1199,13 +1295,14 @@ export function NewWorkspaceScreen({
         branchDetails,
         prItems,
         baseItem,
+        clientForgeHost,
       }),
-    [baseItem, branchDetails, prItems],
+    [baseItem, branchDetails, clientForgeHost, prItems],
   );
   const triggerLabel = useMemo(() => {
     const displayItem = itemById.get(selectedOptionId);
-    return displayItem ? pickerItemLabel(displayItem) : "main";
-  }, [itemById, selectedOptionId]);
+    return displayItem ? pickerItemLabel(displayItem, clientForgeHost) : "main";
+  }, [clientForgeHost, itemById, selectedOptionId]);
   const selectPickerItem = useCallback(
     (item: PickerItem) => {
       setup.chooseRef(item);
@@ -1343,6 +1440,20 @@ export function NewWorkspaceScreen({
             cwd: selectedSourceDirectory,
           })
         : null;
+      const launchMetadata = useDraftStore
+        .getState()
+        .getAgentLaunchMetadata(creationIdentity.draftId);
+      if (launchMetadata) {
+        const selectedProjectId = getHostProjectId(selectedProject, selectedServerId);
+        if (
+          selectedServerId !== launchMetadata.serverId ||
+          selectedProjectId !== launchMetadata.projectId
+        ) {
+          throw new Error("The launch host or project changed. Reopen the Todo launch.");
+        }
+        // Persisted before the request goes out, including the combined workspace + agent one.
+        await markWorkspaceRequestStarted(creationIdentity.draftId);
+      }
       const checkoutRequest = checkoutStatusForCreate
         ? checkoutRequestOrExplain(
             () =>
@@ -1394,6 +1505,32 @@ export function NewWorkspaceScreen({
     ],
   );
 
+  /**
+   * Journals a workspace-only create (empty workspace, terminal). `markLaunchOutcomeUnknown` only
+   * locks the draft once `workspaceRequestStartedAt` exists, so earlier validation errors stay
+   * editable. The chat path journals its combined workspace + agent request itself.
+   */
+  const ensureWorkspaceWithLaunchJournal = useCallback(
+    async (input: Parameters<typeof ensureWorkspace>[0]) => {
+      const launchDraftId = creationIdentity.draftId;
+      try {
+        const result = await ensureWorkspace(input);
+        if (useDraftStore.getState().getAgentLaunchMetadata(launchDraftId)) {
+          await markWorkspaceCreated(launchDraftId, result.workspace.id);
+        }
+        return result;
+      } catch (error) {
+        await markLaunchOutcomeUnknown({
+          draftId: launchDraftId,
+          stage: "workspace_create",
+          message: toErrorMessage(error),
+        });
+        throw error;
+      }
+    },
+    [creationIdentity, ensureWorkspace],
+  );
+
   const handleSubmitNewWorkspace = useCallback(
     async (payload: MessagePayload) => {
       try {
@@ -1405,7 +1542,8 @@ export function NewWorkspaceScreen({
           let outcome: SubmitOutcome = "background";
           await runCreateEmptyWorkspace({
             payload,
-            ensureWorkspace: async (request) => (await ensureWorkspace(request)).workspace,
+            ensureWorkspace: async (request) =>
+              (await ensureWorkspaceWithLaunchJournal(request)).workspace,
             serverId: selectedServerId,
             navigate: (targetServerId, workspaceId) => {
               if (!isStillOnCreateScreen()) {
@@ -1462,6 +1600,7 @@ export function NewWorkspaceScreen({
       chatDraft.clear,
       draftKey,
       ensureWorkspace,
+      ensureWorkspaceWithLaunchJournal,
       forkDraftSetup,
       isStillOnCreateScreen,
       launchTarget,
@@ -1486,7 +1625,8 @@ export function NewWorkspaceScreen({
         prompt: terminalPromptText,
         profile: selectedTerminalProfile,
         profileName: selectedTerminalProfile?.name,
-        ensureWorkspace: async (request) => (await ensureWorkspace(request)).workspace,
+        ensureWorkspace: async (request) =>
+          (await ensureWorkspaceWithLaunchJournal(request)).workspace,
         createTerminal: async (input) => {
           const connectedClient = withConnectedClient();
           const createdTerminal = await connectedClient.createTerminal(
@@ -1543,7 +1683,7 @@ export function NewWorkspaceScreen({
       }
     }
   }, [
-    ensureWorkspace,
+    ensureWorkspaceWithLaunchJournal,
     isStillOnCreateScreen,
     launchTarget,
     queryClient,
@@ -1644,6 +1784,7 @@ export function NewWorkspaceScreen({
       onActionChange: setup.chooseRefAction,
       canChooseAction: supportsRefActions,
       changeRequestContext,
+      clientForgeHost,
     },
     launch: {
       serverId: selectedServerId,
@@ -1662,7 +1803,7 @@ export function NewWorkspaceScreen({
       key="terminal"
       inputMode="terminal"
       editingSession={composerEditing.terminal}
-      readOnly={!terminalTakesPrompt}
+      readOnly={resolveTerminalReadOnly(terminalTakesPrompt, launchOutcome.readOnly)}
       placeholder={terminalPlaceholder}
       submitLabel={terminalSubmitLabel}
       agentId={draftKey}
@@ -1700,6 +1841,8 @@ export function NewWorkspaceScreen({
       submitButtonTestID="workspace-create-submit"
       submitIcon="return"
       isSubmitLoading={isPending}
+      readOnly={launchOutcome.readOnly}
+      placeholder={launchOutcome.placeholder}
       waitForForgeAutoAttachOnSubmit
       submitBehavior="preserve-and-lock"
       blurOnSubmit={true}
@@ -1748,6 +1891,7 @@ function usePluginSetup(input: {
   supportsMultiplicity: boolean;
   pendingAction: Parameters<typeof isNewWorkspacePending>[0]["pendingAction"];
   isDraftHandoffActive: boolean;
+  launchReadOnly: boolean;
   updatePreferences: ReturnType<typeof useFormPreferences>["updatePreferences"];
   setAttachments: ReturnType<typeof useAgentInputDraft>["setAttachments"];
 }) {
@@ -1758,6 +1902,7 @@ function usePluginSetup(input: {
     supportsMultiplicity,
     pendingAction,
     isDraftHandoffActive,
+    launchReadOnly,
     updatePreferences,
     setAttachments,
   } = input;
@@ -1765,7 +1910,7 @@ function usePluginSetup(input: {
     ? getWorktreeSupportForHostProject({ project, serverId })
     : "unsupported";
   const canCreateWorktree = supportsMultiplicity && worktreeSupport !== "unsupported";
-  const locked = isNewWorkspacePending({ pendingAction, isDraftHandoffActive });
+  const locked = isNewWorkspacePending({ pendingAction, isDraftHandoffActive, launchReadOnly });
   const supportsMetadata = useHostFeature(serverId, "entityMetadata");
   const projectId = project ? getHostProjectId(project, serverId) : null;
   const projectName = project?.projectName ?? null;
@@ -1903,6 +2048,7 @@ function useRefPickerQueries(input: {
   client: ReturnType<typeof useHostRuntimeClient>;
   clientReady: boolean;
   serverId: string;
+  clientForgeHost: ReturnType<typeof useClientForgeHost>;
   sourceDirectory: string | null;
   pickerOpen: boolean;
   showRefPicker: boolean;
@@ -1959,6 +2105,7 @@ function useRefPickerQueries(input: {
 
   const changeRequestContext = useChangeRequestContext({
     serverId,
+    clientForgeHost: input.clientForgeHost,
     cwd: sourceDirectory,
     pickerOpen: pickerQueryEnabled || warmEnabled,
     selectedItem,
@@ -2002,6 +2149,7 @@ function useRefPickerQueries(input: {
  */
 function useChangeRequestContext(input: {
   serverId: string;
+  clientForgeHost: ReturnType<typeof useClientForgeHost>;
   cwd: string | null;
   pickerOpen: boolean;
   selectedItem: PickerItem | null;
@@ -2011,5 +2159,5 @@ function useChangeRequestContext(input: {
     cwd: input.cwd ?? "",
     enabled: input.pickerOpen || input.selectedItem?.kind === "github-pr",
   });
-  return getForgePresentation(forge).changeRequestContext;
+  return getForgePresentation(forge, input.clientForgeHost).changeRequestContext;
 }
