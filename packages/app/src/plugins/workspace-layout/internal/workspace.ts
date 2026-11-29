@@ -1,4 +1,5 @@
 import { PluginWorkspaceUnavailableError } from "@getpaseo/plugin/client";
+import { getFocusedWorkspaceSelection } from "@/navigation/workspace-route-navigation";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { useSessionStore } from "@/stores/session-store";
 import {
@@ -11,6 +12,7 @@ import {
   type WorkspaceLayout,
 } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTab } from "@/workspace-tabs/model";
+import type { AppOverlays } from "@/workspace-tabs/navigation";
 
 /** A workspace this client knows, ready to be read and arranged. */
 export interface Workspace {
@@ -71,6 +73,18 @@ export function listOpenTabs(workspace: Workspace): OpenTab[] {
   }));
   const inSheets = readSheets(workspace).map((sheet) => ({ tab: sheet.tab, paneId: null }));
   return [...inPanes, ...inSheets];
+}
+
+/**
+ * The app's overlays follow a command only when its workspace is the one on screen. Another
+ * workspace, a screen that is not a workspace, and an app that has not mounted its navigation yet
+ * (nothing is drawn) all count as not on screen.
+ */
+export function appOverlaysFor(workspace: Workspace): AppOverlays {
+  const shown = getFocusedWorkspaceSelection();
+  const onScreen =
+    shown?.serverId === workspace.serverId && shown.workspaceId === workspace.workspaceId;
+  return onScreen ? "follow" : "keep";
 }
 
 export function isCompactLayout(): boolean {

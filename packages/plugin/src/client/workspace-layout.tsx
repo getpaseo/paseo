@@ -5,7 +5,8 @@ import { shallowEqual } from "./shallow.js";
 
 /**
  * A workspace's panes and tabs on this client. One per workspace, stable for the installation.
- * Commands arrange the workspace and never change the screen the user is on.
+ * Commands arrange the workspace and never change the screen the user is on. For a workspace that
+ * is not on screen, they do not open or close what is.
  *
  * Every command throws `PluginWorkspaceUnavailableError` when the client does not know the
  * workspace on the plugin's host. `get` returns an empty state then.
@@ -69,6 +70,7 @@ export interface PluginWorkspaceLayoutState {
   readonly focusedPaneId: string | null;
   /** The focused pane's active tab, or the tab shown over the workspace on a phone. */
   readonly focusedTabId: string | null;
+  /** On a phone, the app's one Explorer overlay, whichever workspace is on screen. */
   readonly explorer: { readonly visible: boolean };
 }
 

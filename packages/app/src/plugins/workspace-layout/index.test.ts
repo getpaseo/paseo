@@ -5,7 +5,9 @@ import {
   type PluginTabPlacement,
   type PluginWorkspaceLayout,
 } from "@getpaseo/plugin/client";
+import type { NavigationContainerRefWithCurrent } from "expo-router/react-navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import { setPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
@@ -221,6 +223,21 @@ function answerDialogs(): { prompts: string[]; answer: boolean; restore: () => v
   return dialog;
 }
 
+let leaveScreen = () => {};
+
+/** The app's navigation, showing a workspace of a host, or a screen that is not a workspace. */
+function showScreen(workspaceId: string | null, serverId = SERVER_ID): void {
+  const route = workspaceId
+    ? { name: "workspace/[workspaceId]/index", params: { serverId, workspaceId } }
+    : { name: "settings/[section]", params: {} };
+  const container = { isReady: () => true, getCurrentRoute: () => route };
+  leaveScreen();
+  leaveScreen = registerWorkspaceRouteNavigationRef({
+    current: container,
+    addListener: () => () => {},
+  } as unknown as NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>);
+}
+
 const file = (path: string): PluginPanelTarget => ({ panelId: "paseo/file", params: { path } });
 
 beforeEach(async () => {
@@ -243,9 +260,12 @@ beforeEach(async () => {
   useSessionStore.getState().updateSessionClient(SERVER_ID, daemon.client);
   seedSessionWorkspaces(SERVER_ID, new Map([[WORKSPACE_ID, descriptor()]]));
   install();
+  showScreen(WORKSPACE_ID);
 });
 
 afterEach(() => {
+  leaveScreen();
+  leaveScreen = () => {};
   const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
   for (const open of layout ? collectAllTabs(layout.root) : []) setModified(open.tabId, false);
   pluginRegistry.removeHost(SERVER_ID);
@@ -855,6 +875,111 @@ describe("focusing and closing", () => {
     const root = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY].root;
     expect(collectAllPanes(root).map((pane) => pane.id)).toEqual(["main"]);
     expect(layout.get().tabs.map((open) => open.panelId)).toContain("paseo/files");
+  });
+});
+
+type Overlay = "agent" | "agent-list" | "file-explorer";
+
+function showOverlay(overlay: Overlay): void {
+  const panels = usePanelStore.getState();
+  if (overlay === "agent") panels.showMobileAgent();
+  else if (overlay === "agent-list") panels.showMobileAgentList();
+  else panels.showMobileFileExplorer();
+}
+
+const overlayShown = () => usePanelStore.getState().mobilePanel.target;
+
+/** Every command that shows or puts away something, with a main tab and an Explorer tab open. */
+const UNCOVERING_COMMANDS: Array<
+  [string, (layout: PluginWorkspaceLayout, tabs: { main: string; explorer: string }) => void]
+> = [
+  ["a revealing open into a main pane", (layout) => layout.open({ panelId: "overview" })],
+  ["a revealing open into the Explorer", (layout) => layout.open({ panelId: "tree" })],
+  ["focus on a main tab", (layout, tabs) => layout.focus(tabs.main)],
+  ["focus on an Explorer tab", (layout, tabs) => layout.focus(tabs.explorer)],
+  ["explorer.show", (layout) => layout.explorer.show()],
+  ["explorer.hide", (layout) => layout.explorer.hide()],
+  ["explorer.toggle", (layout) => layout.explorer.toggle()],
+  ["closePane on the Explorer", (layout) => layout.closePane(explorerPaneId())],
+];
+
+function openOneTabInEachHost(layout: PluginWorkspaceLayout) {
+  return {
+    main: layout.open({ panelId: "overview" }, { intent: "background" }).tabId,
+    explorer: layout.open({ panelId: "tree" }, { intent: "background" }).tabId,
+  };
+}
+
+describe.each(MODES)("arranging a workspace that is not on screen, %s layout", (mode) => {
+  beforeEach(() => {
+    setMode(mode);
+    showScreen("workspace-elsewhere");
+  });
+
+  it.each(UNCOVERING_COMMANDS)("leaves the app's overlays alone on %s", (_name, command) => {
+    const layout = handle();
+    const tabs = openOneTabInEachHost(layout);
+
+    for (const overlay of ["agent", "agent-list", "file-explorer"] as const) {
+      showOverlay(overlay);
+      command(layout, tabs);
+      expect(overlayShown()).toBe(overlay);
+    }
+  });
+
+  it("still selects tabs inside that workspace", () => {
+    const layout = handle();
+    const explorerTab = () => layout.get().panes.find((pane) => pane.kind === "explorer");
+
+    const notes = layout.open({ panelId: "notes" }, { placement: { type: "explorer" } });
+    const tree = layout.open({ panelId: "tree" });
+    const overview = layout.open({ panelId: "overview" });
+    layout.focus(notes.tabId);
+
+    expect(layout.get().focusedTabId).toBe(overview.tabId);
+    // A phone does not list its Explorer while the app's overlay is closed.
+    showOverlay("file-explorer");
+    if (mode !== "compact") layout.explorer.show();
+    expect(explorerTab()?.activeTabId).toBe(notes.tabId);
+    expect(tree.paneId).toBe("explorer");
+  });
+});
+
+describe("what counts as on screen", () => {
+  beforeEach(() => setMode("compact"));
+
+  it.each([
+    ["another workspace", () => showScreen("workspace-elsewhere")],
+    ["the same workspace id on another host", () => showScreen(WORKSPACE_ID, "server-other")],
+    ["a screen that is not a workspace", () => showScreen(null)],
+    ["no navigation yet", () => leaveScreen()],
+  ])("treats %s as off screen", (_name, arrange) => {
+    arrange();
+
+    handle().explorer.show();
+
+    expect(overlayShown()).toBe("agent");
+  });
+
+  it.each([
+    ["a revealing open into a main pane", "file-explorer", "agent"],
+    ["a revealing open into a main pane", "agent-list", "agent"],
+    ["a revealing open into the Explorer", "agent", "file-explorer"],
+    ["focus on a main tab", "file-explorer", "agent"],
+    ["focus on an Explorer tab", "agent", "file-explorer"],
+    ["explorer.show", "agent-list", "file-explorer"],
+    ["explorer.hide", "file-explorer", "agent"],
+    ["explorer.toggle", "agent", "file-explorer"],
+    ["closePane on the Explorer", "file-explorer", "agent"],
+  ] as const)("lets the overlays follow %s on screen, from %s", (name, from, to) => {
+    const layout = handle();
+    const tabs = openOneTabInEachHost(layout);
+    const command = UNCOVERING_COMMANDS.find(([candidate]) => candidate === name)?.[1];
+    showOverlay(from);
+
+    command?.(layout, tabs);
+
+    expect(overlayShown()).toBe(to);
   });
 });
 

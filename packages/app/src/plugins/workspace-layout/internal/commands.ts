@@ -20,11 +20,13 @@ import {
   hideExplorerSidebar,
   showExplorerSidebar,
   toggleExplorerSidebar,
+  type ExplorerSidebarCommand,
 } from "@/workspace-tabs/explorer-sidebar";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { describePanel, panelLocations, type ResolvedPanel } from "./panels";
 import {
+  appOverlaysFor,
   hasSplitPanes,
   isCompactLayout,
   listOpenTabs,
@@ -74,7 +76,7 @@ export function openTab(
     });
     if (!opened) throw new Error(`Panel "${panel.panelId}" could not be opened`);
     tabId = opened;
-    if (intent !== "background") revealWorkspaceTab(workspace.key, tabId);
+    if (intent !== "background") reveal(workspace, tabId);
   }
 
   if (panel.revealPath) revealFile(workspace, panel.revealPath);
@@ -93,7 +95,7 @@ export function focusTab(workspace: Workspace, tabId: string): void {
     }
     return;
   }
-  revealWorkspaceTab(workspace.key, tabId);
+  reveal(workspace, tabId);
 }
 
 export function closeTab(workspace: Workspace, tabId: string): void {
@@ -126,15 +128,27 @@ export function closePane(workspace: Workspace, paneId: string): void {
 }
 
 export function showExplorer(workspace: Workspace): void {
-  showExplorerSidebar({ isCompact: isCompactLayout(), workspaceKey: workspace.key });
+  showExplorerSidebar(explorerCommand(workspace));
 }
 
 export function hideExplorer(workspace: Workspace): void {
-  hideExplorerSidebar({ isCompact: isCompactLayout(), workspaceKey: workspace.key });
+  hideExplorerSidebar(explorerCommand(workspace));
 }
 
 export function toggleExplorer(workspace: Workspace): void {
-  toggleExplorerSidebar({ isCompact: isCompactLayout(), workspaceKey: workspace.key });
+  toggleExplorerSidebar(explorerCommand(workspace));
+}
+
+function explorerCommand(workspace: Workspace): ExplorerSidebarCommand {
+  return {
+    isCompact: isCompactLayout(),
+    workspaceKey: workspace.key,
+    overlays: appOverlaysFor(workspace),
+  };
+}
+
+function reveal(workspace: Workspace, tabId: string): void {
+  revealWorkspaceTab(workspace.key, tabId, { overlays: appOverlaysFor(workspace) });
 }
 
 function resolveIntent(target: WorkspaceTabTarget, intent: OpenIntent): OpenIntent {
@@ -192,7 +206,7 @@ function preparePlacement(
       return undefined;
     case "explorer": {
       const paneId = takeFocus
-        ? showExplorerSidebar({ isCompact: isCompactLayout(), workspaceKey: workspace.key })
+        ? showExplorerSidebar(explorerCommand(workspace))
         : store.ensureExplorerSidebar(workspace.key);
       return paneId ? { mode: "pane", paneId } : undefined;
     }

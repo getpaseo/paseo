@@ -2275,9 +2275,18 @@ On a phone:
 
 - A file, a subagent, or a child agent's chat opened into the main pane shows over the workspace.
   Its `paneId` is `null`.
-- The Explorer covers the screen, and it is one overlay for the whole app. `explorer.show()` or a
-  revealing `open` into the Explorer for a workspace that is not on screen opens the overlay over
-  the workspace that is.
+- The Explorer covers the screen. The app has one Explorer overlay and one agent list, over
+  whichever workspace is on screen.
+
+For a workspace that is not on screen, layout commands change that workspace's layout and do not
+open or close what is on screen. Tabs are still selected inside it. `close` and `closePane` still
+ask the user first, as in the UI.
+
+- After `navigation.openWorkspace` on a phone, the Explorer is closed, and the tab you opened is
+  selected inside it. Call `explorer.show()` once the workspace is on screen, for example from a
+  command the user runs there.
+- On a phone, `get().explorer.visible` reports the app's one overlay, whichever workspace is on
+  screen.
 
 ### Arrange what you create
 

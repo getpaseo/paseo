@@ -1886,8 +1886,14 @@ const path = useWorkspaceLayout(workspaceId, (state) => {
 在手机上：
 
 - 打开到主窗格的文件、subagent 或子 Agent 聊天会覆盖在工作区之上显示。它的 `paneId` 是 `null`。
-- Explorer 覆盖整个屏幕，并且整个应用只有这一个浮层。对不在屏幕上的工作区调用 `explorer.show()`，或以显示方式 `open`
-  到它的 Explorer，会在屏幕上的工作区之上打开浮层。
+- Explorer 覆盖整个屏幕。整个应用只有一个 Explorer 浮层和一个 Agent 列表，它们覆盖在屏幕上的那个工作区之上。
+
+对不在屏幕上的工作区，布局命令只改变该工作区的布局，不会打开或关闭屏幕上的任何内容。标签页仍会在该工作区内被选中。`close`
+和 `closePane` 仍会像 UI 一样先询问用户。
+
+- 在手机上调用 `navigation.openWorkspace` 之后，Explorer 处于关闭状态，你打开的标签页已在其中被选中。请在工作区显示到屏幕上之后再调用
+  `explorer.show()`，例如在用户于该工作区运行的命令中调用。
+- 在手机上，`get().explorer.visible` 反映的是整个应用唯一的浮层，与屏幕上是哪个工作区无关。
 
 ### 编排你创建的内容 {#arrange-what-you-create}
 
