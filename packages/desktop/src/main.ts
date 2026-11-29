@@ -48,7 +48,9 @@ import {
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
-import { setupDarwinInputWatchdog } from "./window/input-watchdog/index.js";
+// TEMP validation build: watchdog disabled so the Electron input-router
+// patch is validated on its own (no self-heal masking the wedge).
+// import { setupDarwinInputWatchdog } from "./window/input-watchdog/index.js";
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
@@ -759,7 +761,9 @@ async function createWindow(
   }
 
   setupDarwinCompositorWatchdog(mainWindow);
-  setupDarwinInputWatchdog(mainWindow);
+  // TEMP validation build: watchdog disabled so the Electron input-router
+  // patch is validated on its own (no self-heal masking the wedge).
+  // setupDarwinInputWatchdog(mainWindow);
   reloadWhenRendererExits(mainWindow);
   setupWindowResizeEvents(mainWindow);
   if (windowStateStore) {
