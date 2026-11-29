@@ -1,5 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { useTranslation } from "react-i18next";
+import { View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { RenderErrorBoundary } from "@/components/render-error-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import {
   WorkspacePaneContent,
@@ -52,16 +58,43 @@ const MountedTab = memo(function MountedTab({
   return (
     <RenderProfile id={`DesktopMountedTab:${tab.kind}:${tab.tabId}`}>
       <RetainedPanel active={visible}>
-        <WorkspacePaneContent
-          content={content}
-          isWorkspaceFocused={isWorkspaceFocused}
-          isPaneFocused={interactive}
-          onFocusPane={onFocusPane ? handleFocusPane : undefined}
-        />
+        <RenderErrorBoundary
+          resetKeys={[tab]}
+          onError={logPanelRenderError}
+          renderError={renderPanelError}
+        >
+          <WorkspacePaneContent
+            content={content}
+            isWorkspaceFocused={isWorkspaceFocused}
+            isPaneFocused={interactive}
+            onFocusPane={onFocusPane ? handleFocusPane : undefined}
+          />
+        </RenderErrorBoundary>
       </RetainedPanel>
     </RenderProfile>
   );
 });
+
+function logPanelRenderError(error: unknown, componentStack: string | null | undefined): void {
+  console.error("[WorkspacePanel] Render failed", error, componentStack);
+}
+
+function renderPanelError(error: string, retry: () => void) {
+  return <PanelRenderError error={error} onRetry={retry} />;
+}
+
+function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.renderError} testID="panel-render-error">
+      <Alert variant="error" title={t("panels.renderError.title")} description={error}>
+        <Button variant="outline" size="sm" onPress={onRetry} testID="panel-render-error-retry">
+          {t("common.actions.retry")}
+        </Button>
+      </Alert>
+    </View>
+  );
+}
 
 function useStableTabs(tabs: WorkspaceTabDescriptor[]) {
   const cacheRef = useRef(new Map<string, WorkspaceTabDescriptor>());
@@ -136,3 +169,9 @@ export function WorkspacePanelHost({
     );
   });
 }
+
+const styles = StyleSheet.create((theme) => ({
+  renderError: {
+    padding: theme.spacing[4],
+  },
+}));
