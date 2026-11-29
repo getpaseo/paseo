@@ -177,7 +177,11 @@ export function setupDarwinInputWatchdog(win: BrowserWindow): void {
 
   win.once("closed", () => {
     clearInterval(probeTimer);
-    win.webContents.off("did-finish-load", handleDidFinishLoad);
+    // During app quit the webContents can already be destroyed by the time
+    // this handler runs; touching it then throws "Object has been destroyed".
+    if (!win.isDestroyed()) {
+      win.webContents.off("did-finish-load", handleDidFinishLoad);
+    }
     powerMonitor.off("lock-screen", handleScreenLocked);
     powerMonitor.off("unlock-screen", handleScreenUnlocked);
   });
