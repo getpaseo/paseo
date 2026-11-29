@@ -1886,6 +1886,70 @@ test("steers a run Pi started by itself instead of aborting it", async () => {
   }
 });
 
+test.each([
+  { behavior: "interrupt", options: {} },
+  { behavior: "steer", options: { activeTurnBehavior: "steer" as const } },
+])(
+  "runs a Pi extension command sent mid-turn ($behavior) without aborting the turn",
+  async ({ options }) => {
+    const runtime = new FakePi();
+    const manager = new AgentManager({
+      clients: {
+        pi: new PiRpcAgentClient({
+          runtime,
+          logger,
+          runtimeSettings: { command: { mode: "replace", argv: [process.execPath] } },
+        }),
+      },
+      logger,
+    });
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-pi-extension-command-"));
+    let agentId: string | null = null;
+
+    try {
+      const agent = await manager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      agentId = agent.id;
+      const fakeSession = runtime.latestSession();
+      fakeSession.commands = [{ name: "keepwarm", description: "Keep warm", source: "extension" }];
+      await startAgentRun(manager, agent.id, "long task", logger);
+      await vi.waitFor(() =>
+        expect(fakeSession.prompts).toEqual([{ message: "long task", imageCount: 0 }]),
+      );
+      const turnId = manager.getAgent(agent.id)?.activeTurnId;
+      expect(turnId).toEqual(expect.any(String));
+
+      const result = await startAgentRun(manager, agent.id, "/keepwarm on", logger, {
+        ...options,
+        replaceRunning: true,
+        runOptions: { clientMessageId: "keepwarm-client" },
+      });
+
+      expect(result).toEqual({ disposition: "out_of_band" });
+      await vi.waitFor(() =>
+        expect(fakeSession.prompts).toEqual([
+          { message: "long task", imageCount: 0 },
+          { message: "/keepwarm on", imageCount: 0 },
+        ]),
+      );
+      expect(fakeSession.controlRequests).toEqual([]);
+      expect(fakeSession.steerCalls).toEqual([]);
+      expect(manager.getAgent(agent.id)?.activeTurnId).toBe(turnId);
+      expect(manager.getTimeline(agent.id)).toContainEqual(
+        expect.objectContaining({
+          type: "user_message",
+          text: "/keepwarm on",
+          clientMessageId: "keepwarm-client",
+        }),
+      );
+    } finally {
+      if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("isolated rewind falls back from steering to the normal replacement path", async () => {
   const session = new SteeringTestSession({ provider: "claude", cwd: process.cwd() });
   session.steerResult = "unavailable";
