@@ -577,6 +577,10 @@ export class TerminalEmulatorRuntime {
       },
       scrollback: input.scrollback,
       theme: withOverviewRulerBorderHidden(input.theme),
+      // The daemon owns DEC 2031 and DSR 996: it tracks the mode and reports each
+      // palette switch once. xterm would otherwise send its own unsolicited
+      // ESC[?997;Nn on every theme change, which no query suppression can catch.
+      vtExtensions: { colorSchemeQuery: false },
     });
     const fitAddon = new FitAddon();
     let webglAddon: WebglAddon | null = null;
