@@ -1216,6 +1216,7 @@ export class PiRpcAgentSession implements AgentSession {
   private outOfBandCompactionStarted = false;
   private outOfBandCompactionCompleted = false;
   private commandCache: AgentSlashCommand[] | null = null;
+  private extensionCommandNames = new Set<string>();
   private state: PiSessionState;
   private readonly currentModeId: string | null;
   private readonly logger: Logger;
@@ -1332,6 +1333,12 @@ export class PiRpcAgentSession implements AgentSession {
     this.activePromptRequestId = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
+    // tryHandleOutOfBand decides synchronously, so learn the extension commands before a
+    // slash command can arrive mid-turn.
+    void this.runtimeSession.getCommands().then(
+      (commands) => this.rememberExtensionCommands(commands),
+      () => undefined,
+    );
     const payload = await convertPromptInput(prompt, { model: this.state.model });
     if (this.closed) throw new Error("Pi session is closed");
     if (this.activeTurnId !== turnId) return { turnId };
@@ -1698,8 +1705,15 @@ export class PiRpcAgentSession implements AgentSession {
       return this.commandCache;
     }
     const commands = await this.runtimeSession.getCommands();
+    this.rememberExtensionCommands(commands);
     const mappedCommands = mapPiSlashCommands(commands);
     return mappedCommands;
+  }
+
+  private rememberExtensionCommands(commands: PiRpcSlashCommand[]): void {
+    this.extensionCommandNames = new Set(
+      commands.filter((command) => command.source === "extension").map((command) => command.name),
+    );
   }
 
   tryHandleOutOfBand(
@@ -1724,6 +1738,34 @@ export class PiRpcAgentSession implements AgentSession {
       return {
         run: async ({ emit }) => {
           await this.executeAutoCompactCommand(parsed.args, emit);
+        },
+      };
+    }
+    if (
+      (this.activeTurnId || this.autonomousTurnId) &&
+      this.extensionCommandNames.has(parsed.commandName)
+    ) {
+      // Pi runs extension commands as soon as the prompt arrives, even mid-turn, so the turn
+      // keeps running. Pi acks only when the command returns; waiting here would hold the
+      // foreground lane, and Stop with it, while an interactive command waits for an answer.
+      const text = prompt.trim();
+      return {
+        run: async ({ emit }) => {
+          void (async () => {
+            try {
+              const ack = await this.runtimeSession.prompt(text);
+              if (ack.requestId) this.pendingPromptResults.delete(ack.requestId);
+            } catch (error) {
+              emit({
+                type: "timeline",
+                provider: this.provider,
+                item: {
+                  type: "assistant_message",
+                  text: `[Error] ${toDiagnosticErrorMessage(error)}`,
+                },
+              });
+            }
+          })();
         },
       };
     }
@@ -2017,13 +2059,16 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private waitForExtensionResult(requestId: string): Promise<unknown> {
-    return new Promise((resolve, reject) => {
+    const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingExtensionResults.delete(requestId);
         reject(new Error(`Pi extension result timed out for request ${requestId}`));
       }, this.extensionTimeoutMs);
       this.pendingExtensionResults.set(requestId, { resolve, reject, timer });
     });
+    // The prompt can fail before the caller awaits the extension result.
+    void result.catch(() => undefined);
+    return result;
   }
 
   private resolveExtensionResult(requestId: string, result: unknown): void {

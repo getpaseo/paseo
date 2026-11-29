@@ -3548,6 +3548,10 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async canStopRuntime(): Promise<boolean> {
+    return this.isRuntimeSafeToStop();
+  }
+
+  private isRuntimeSafeToStop(): boolean {
     return (
       !this.activeForegroundTurnId &&
       !this.autonomousTurn &&
@@ -4318,6 +4322,8 @@ class ClaudeAgentSession implements AgentSession {
         type: "preset",
         preset: "claude_code",
         append: appendedSystemPrompt,
+        // Rebuild on resume so the current launch can replace or remove plugin instructions.
+        ...(sessionBinding.resume ? { snapshot: false } : {}),
       },
       settingSources: CLAUDE_SETTING_SOURCES,
       stderr: (data: string) => {
@@ -4736,6 +4742,22 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
     this.childProcess = null;
+    if (
+      code === 0 &&
+      signal === null &&
+      this.isRuntimeSafeToStop() &&
+      !this.notificationTurnId &&
+      !this.taskProtocolSource.hasRunningTasks()
+    ) {
+      this.query = null;
+      this.input = null;
+      this.failRunningRuntimeTasks();
+      this.logger.info(
+        { agentId: this.agentId, pid: child.pid },
+        "Claude runtime exited cleanly while idle",
+      );
+      return;
+    }
     this.logger.warn(
       { agentId: this.agentId, pid: child.pid, code, signal },
       "Claude runtime exited unexpectedly",

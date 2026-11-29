@@ -2015,6 +2015,30 @@ describe("PiRpcAgentSession", () => {
     expect(pi.latestSession().closeCalls).toBe(1);
   });
 
+  test("reports a rejected Pi capture prompt without an unhandled rejection", async () => {
+    const pi = new FakePi();
+    const session = await createClient(pi).resumeSession(
+      {
+        provider: "pi",
+        sessionId: "pi-session-1",
+        nativeHandle: "/tmp/native-pi-session",
+        metadata: { cwd: tmpdir() },
+      },
+      {},
+      undefined,
+      { purpose: "history" },
+    );
+    onTestFinished(() => session.close());
+    const runtime = pi.latestSession();
+    const error = new Error("Capture prompt rejected");
+
+    runtime.holdNextPrompt();
+    const assertion = expect(session.streamHistory().next()).rejects.toThrow(error);
+    await runtime.failHeldPrompt(error);
+    await assertion;
+    expect(runtime.closeCalls).toBe(1);
+  });
+
   test("keeps an interactive Pi runtime open after replaying history", async () => {
     const pi = new FakePi();
     const session = await createClient(pi).resumeSession({
@@ -3001,6 +3025,62 @@ describe("PiRpcAgentSession steering", () => {
 
     expect(result).toEqual({ status: "unavailable" });
     expect(fakeSession.steerCalls).toEqual([]);
+  });
+
+  test("runs a Pi extension command sent mid-turn without interrupting the turn", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    fakeSession.commands = [
+      { name: "keepwarm", description: "Keep the cache warm", source: "extension" },
+      { name: "skill:review", description: "Review", source: "skill" },
+      { name: "fix-tests", description: "Fix tests", source: "prompt" },
+    ];
+    const { turnId } = await session.startTurn("run");
+    await flushTurnScheduling();
+
+    const handler = session.tryHandleOutOfBand("  /keepwarm on 3h ");
+    expect(handler).not.toBeNull();
+    await handler?.run({ emit: () => {} });
+    await flushTurnScheduling();
+
+    expect(fakeSession.prompts).toEqual([
+      { message: "run", imageCount: 0 },
+      { message: "/keepwarm on 3h", imageCount: 0 },
+    ]);
+    expect(fakeSession.controlRequests).toEqual([]);
+    // Skills, prompt templates and commands Pi doesn't list keep the normal path.
+    for (const input of ["/skill:review", "/fix-tests", "/model", "/keepwarmer"]) {
+      expect(session.tryHandleOutOfBand(input)).toBeNull();
+    }
+
+    fakeSession.finishTurn();
+    await events.nextTurnCompletion();
+    expect(events.turnLifecycleEvents()).toContainEqual({ type: "turn_completed", turnId });
+    expect(session.tryHandleOutOfBand("/keepwarm off")).toBeNull();
+  });
+
+  test("reports a mid-turn extension command failure without waiting for its ack", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+    fakeSession.commands = [{ name: "keepwarm", description: "Keep warm", source: "extension" }];
+    await session.startTurn("run");
+    await flushTurnScheduling();
+    fakeSession.holdNextPrompt();
+    const emitted: AgentStreamEvent[] = [];
+
+    // The handler returns while Pi still runs the command, so Stop stays available.
+    await session.tryHandleOutOfBand("/keepwarm on")?.run({ emit: (event) => emitted.push(event) });
+    expect(emitted).toEqual([]);
+    await fakeSession.failHeldPrompt(new Error("keepwarm exploded"));
+
+    expect(emitted).toEqual([
+      {
+        type: "timeline",
+        provider: "pi",
+        item: { type: "assistant_message", text: "[Error] keepwarm exploded" },
+      },
+    ]);
+    expect(fakeSession.controlRequests).toEqual([]);
   });
 
   test("falls back when the Pi binary lacks the steer RPC", async () => {

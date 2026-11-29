@@ -660,7 +660,7 @@ const styles = StyleSheet.create((theme) => ({
   sliderValue: {
     marginLeft: theme.spacing[3],
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+    fontSize: theme.fontSize.base,
   },
   radioRow: {
     minHeight: 44,

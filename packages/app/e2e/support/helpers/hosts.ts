@@ -76,15 +76,24 @@ export async function addOfflineHostsAndReload(
 
 export async function addConnectedHostAndReload(
   page: Page,
-  input: { serverId: string; label: string; port: number; primaryLabel?: string },
+  input: {
+    serverId: string;
+    label: string;
+    port: number;
+    primaryLabel?: string;
+    destination?: string;
+  },
 ): Promise<void> {
-  await addConnectedHostsAndReload(page, [input], { primaryLabel: input.primaryLabel });
+  await addConnectedHostsAndReload(page, [input], {
+    primaryLabel: input.primaryLabel,
+    destination: input.destination,
+  });
 }
 
 export async function addConnectedHostsAndReload(
   page: Page,
   inputs: Array<{ serverId: string; label: string; port: number }>,
-  options?: { primaryLabel?: string },
+  options?: { primaryLabel?: string; destination?: string },
 ): Promise<void> {
   const connectedHosts = inputs.map((input) =>
     buildSeededHost({
@@ -123,7 +132,8 @@ export async function addConnectedHostsAndReload(
     },
   );
 
-  await page.reload();
+  if (options?.destination) await page.goto(options.destination);
+  else await page.reload();
 }
 
 export async function waitForConnectedHost(

@@ -152,6 +152,15 @@ export interface ImageUploadClient {
   }>;
 }
 
+export interface ImageSendClient extends ImageUploadClient {
+  getLastServerInfoMessage: () => { features?: { uploadedImageAttachments?: boolean } } | null;
+}
+
+export interface PreparedImagePayload {
+  images?: Array<{ data: string; mimeType: string }>;
+  attachments?: UploadedFileAttachment[];
+}
+
 export async function readAttachmentBytes(attachment: AttachmentMetadata): Promise<Uint8Array> {
   const store = await getAttachmentStore();
   return await store.readBytes({ attachment });
@@ -160,9 +169,8 @@ export async function readAttachmentBytes(attachment: AttachmentMetadata): Promi
 /**
  * Uploads persisted image attachments sequentially via `file.upload.request` so multi-photo
  * batches drain cleanly between files instead of queueing concurrently on mobile sockets.
- * Each uploaded image is marked with `role: "image"` inside `uploaded_file` so current daemons
- * resolve it into a native vision block + timeline thumbnail, while older daemons (v0.1.91-v0.18.1)
- * strip the unknown `role` field and still deliver the uploaded file path instead of dropping it.
+ * Each uploaded image is marked with `role: "image"` inside `uploaded_file` so capable daemons
+ * resolve it into a native vision block + timeline thumbnail.
  */
 export async function uploadImageAttachments(input: {
   client: ImageUploadClient;
@@ -194,6 +202,34 @@ export async function uploadImageAttachments(input: {
   }
 
   return uploaded;
+}
+
+/**
+ * Prepares image attachments for agent prompt/create RPCs.
+ *
+ * Hosts advertising `server_info.features.uploadedImageAttachments` receive sequential
+ * `file.upload.request` uploads tagged with `role: "image"`. Older hosts strip `role: "image"`
+ * and degrade the upload to plain file-path text, so they keep receiving inline base64 `images`.
+ */
+export async function prepareImageAttachmentsForSend(input: {
+  client: ImageSendClient;
+  images: readonly AttachmentMetadata[] | undefined;
+}): Promise<PreparedImagePayload> {
+  if (!input.images || input.images.length === 0) {
+    return {};
+  }
+
+  // COMPAT(uploadedImageAttachments): added in v0.18.2, remove gate after 2027-06-01.
+  if (input.client.getLastServerInfoMessage()?.features?.uploadedImageAttachments === true) {
+    const attachments = await uploadImageAttachments({
+      client: input.client,
+      images: input.images,
+    });
+    return attachments ? { attachments } : {};
+  }
+
+  const images = await encodeAttachmentsForSend(input.images);
+  return images ? { images } : {};
 }
 
 export async function resolveAttachmentPreviewUrl(attachment: AttachmentMetadata): Promise<string> {
