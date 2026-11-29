@@ -24,6 +24,11 @@ import {
   type PushPayload,
 } from "./push/index.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
+import {
+  InactiveWorkspaceGitService,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
 
 const WORKSPACE_ID = "workspace-1";
 
@@ -58,6 +63,7 @@ import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 
 interface WebSocketServerInternals {
   sessions: Map<unknown, unknown>;
+  workspaceGitService: WorkspaceGitService;
   broadcastAgentAttention(params: {
     agentId: string;
     reason: string;
@@ -244,6 +250,24 @@ function readAttentionRequiredMessage(ws: ReturnType<typeof createOpenSocket>) {
 describe("VoiceAssistantWebSocketServer notification payloads", () => {
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("uses a typed inactive Workspace Git service when the constructor omits one", () => {
+    const { server } = createServer();
+    const workspaceGitService = asInternals<WebSocketServerInternals>(server).workspaceGitService;
+    let unavailableError: unknown;
+
+    try {
+      workspaceGitService.availability.assertAvailable();
+    } catch (error) {
+      unavailableError = error;
+    }
+
+    expect(workspaceGitService).toBeInstanceOf(InactiveWorkspaceGitService);
+    expect(unavailableError).toMatchObject({
+      code: WORKSPACE_GIT_UNAVAILABLE_CODE,
+      name: "WorkspaceGitUnavailableError",
+    });
   });
 
   it("does not emit attention or include presence without an agent-directory subscription", async () => {

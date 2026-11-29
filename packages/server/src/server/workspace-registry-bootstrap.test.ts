@@ -1,14 +1,23 @@
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
-import type { WorkspaceGitService } from "./workspace-git-service.js";
-import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "./workspace-registry.js";
+import {
+  InactiveWorkspaceGitService,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
+import {
+  createPersistedProjectRecord,
+  createPersistedWorkspaceRecord,
+  FileBackedProjectRegistry,
+  FileBackedWorkspaceRegistry,
+} from "./workspace-registry.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
 import { deriveProjectKey } from "./project-key.js";
 
@@ -576,5 +585,156 @@ describe("bootstrapWorkspaceRegistries", () => {
     const projects = await projectRegistry.list();
     expect(projects).toHaveLength(1);
     expect(projects[0]?.projectId).toBe(NON_GIT_PROJECT);
+  });
+
+  test.each([
+    { name: "projects only", projectsExist: true, workspacesExist: false },
+    { name: "workspaces only", projectsExist: false, workspacesExist: true },
+    { name: "both registries", projectsExist: true, workspacesExist: true },
+    { name: "neither registry", projectsExist: false, workspacesExist: false },
+  ])(
+    "Workspace Git-off preserves $name exactly and never observes or writes Git state",
+    async ({ projectsExist, workspacesExist }) => {
+      const project = createPersistedProjectRecord({
+        projectId: "project-retained-git-identity",
+        projectKey: "remote:github.com/acme/retained-bootstrap",
+        rootPath: GIT_PROJECT,
+        kind: "git",
+        displayName: "retained-bootstrap",
+        customName: "Retained project",
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-02T00:00:00.000Z",
+      });
+      const workspace = createPersistedWorkspaceRecord({
+        workspaceId: "workspace-retained-worktree-identity",
+        projectId: project.projectId,
+        cwd: GIT_WORKTREE,
+        kind: "worktree",
+        displayName: "feature/retained-bootstrap",
+        title: "Retained workspace",
+        branch: "feature/retained-bootstrap",
+        baseBranch: "refs/remotes/origin/main",
+        worktreeRoot: GIT_WORKTREE,
+        mainRepoRoot: GIT_PROJECT,
+        isPaseoOwnedWorktree: true,
+        createdAt: "2026-03-01T01:00:00.000Z",
+        updatedAt: "2026-03-02T01:00:00.000Z",
+      });
+      if (projectsExist) {
+        await projectRegistry.initialize();
+        await projectRegistry.upsert(project);
+      }
+      if (workspacesExist) {
+        await workspaceRegistry.initialize();
+        await workspaceRegistry.upsert(workspace);
+      }
+      await agentStorage.initialize();
+      const projectRegistryPath = path.join(paseoHome, "projects", "projects.json");
+      const workspaceRegistryPath = path.join(paseoHome, "projects", "workspaces.json");
+      const projectsBefore = projectsExist ? readFileSync(projectRegistryPath) : null;
+      const workspacesBefore = workspacesExist ? readFileSync(workspaceRegistryPath) : null;
+
+      const gitServiceAccesses: PropertyKey[] = [];
+      const workspaceGitService = new Proxy<WorkspaceGitService>(
+        new InactiveWorkspaceGitService(),
+        {
+          get(target, property, receiver) {
+            if (property !== "availability") {
+              gitServiceAccesses.push(property);
+            }
+            return Reflect.get(target, property, receiver);
+          },
+        },
+      );
+      const bootstrap = bootstrapWorkspaceRegistries({
+        paseoHome,
+        agentStorage,
+        projectRegistry,
+        workspaceRegistry,
+        workspaceGitService,
+        logger,
+      });
+
+      if (workspacesExist && !projectsExist) {
+        await expect(bootstrap).rejects.toMatchObject({
+          code: WORKSPACE_GIT_UNAVAILABLE_CODE,
+          name: "WorkspaceGitUnavailableError",
+        });
+      } else {
+        await expect(bootstrap).resolves.toBeUndefined();
+      }
+
+      expect(await projectRegistry.list()).toEqual(projectsExist ? [project] : []);
+      expect(await workspaceRegistry.listAll()).toEqual(workspacesExist ? [workspace] : []);
+      expect(await projectRegistry.existsOnDisk()).toBe(projectsExist);
+      expect(await workspaceRegistry.existsOnDisk()).toBe(workspacesExist);
+      if (projectsBefore) {
+        expect(readFileSync(projectRegistryPath)).toEqual(projectsBefore);
+      }
+      if (workspacesBefore) {
+        expect(readFileSync(workspaceRegistryPath)).toEqual(workspacesBefore);
+      }
+      expect(gitServiceAccesses).toEqual([]);
+    },
+  );
+
+  test("Workspace Git-off fails closed when agents require a missing workspace identity", async () => {
+    const project = createPersistedProjectRecord({
+      projectId: "project-retained-before-missing-workspaces",
+      projectKey: "remote:github.com/acme/retained-before-missing-workspaces",
+      rootPath: GIT_PROJECT,
+      kind: "git",
+      displayName: "retained-before-missing-workspaces",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-02T00:00:00.000Z",
+    });
+    await projectRegistry.initialize();
+    await projectRegistry.upsert(project);
+    await agentStorage.initialize();
+    await agentStorage.upsert({
+      id: "agent-with-missing-workspace-identity",
+      provider: "codex",
+      cwd: GIT_PROJECT,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-02T00:00:00.000Z",
+      lastActivityAt: "2026-03-02T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: null,
+      labels: {},
+      lastStatus: "idle",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: null,
+    });
+    const projectRegistryPath = path.join(paseoHome, "projects", "projects.json");
+    const projectsBefore = readFileSync(projectRegistryPath);
+    const gitServiceAccesses: PropertyKey[] = [];
+    const inactiveService = new Proxy<WorkspaceGitService>(new InactiveWorkspaceGitService(), {
+      get(target, property, receiver) {
+        if (property !== "availability") {
+          gitServiceAccesses.push(property);
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+
+    await expect(
+      bootstrapWorkspaceRegistries({
+        paseoHome,
+        agentStorage,
+        projectRegistry,
+        workspaceRegistry,
+        workspaceGitService: inactiveService,
+        logger,
+      }),
+    ).rejects.toMatchObject({ code: WORKSPACE_GIT_UNAVAILABLE_CODE });
+
+    expect(await projectRegistry.list()).toEqual([project]);
+    expect(await workspaceRegistry.listAll()).toEqual([]);
+    expect(await workspaceRegistry.existsOnDisk()).toBe(false);
+    expect(readFileSync(projectRegistryPath)).toEqual(projectsBefore);
+    expect(gitServiceAccesses).toEqual([]);
   });
 });

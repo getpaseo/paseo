@@ -104,10 +104,15 @@ function resolveGitProcessConfig(
   env: NodeJS.ProcessEnv,
   persisted: ReturnType<typeof loadPersistedConfig>,
 ): NonNullable<PaseoDaemonConfig["git"]> {
-  return resolveGitProcessPolicy({
+  const processPolicy = resolveGitProcessPolicy({
     env,
     persisted: persisted.daemon?.git,
   });
+  return {
+    enabled:
+      parseBooleanEnv(env.PASEO_GIT_ENABLED) ?? persisted.daemon?.git?.enabled ?? true,
+    ...processPolicy,
+  };
 }
 
 export type CliConfigOverrides = Partial<{
@@ -752,6 +757,9 @@ function resolveCoreDaemonOverridePaths(
   }
   if (parsePositiveGitOverride(env.PASEO_GIT_MAX_PROCESSES_PER_SECOND)) {
     paths.push("daemon.git.maxProcessesPerSecond");
+  }
+  if (parseBooleanEnv(env.PASEO_GIT_ENABLED) !== undefined) {
+    paths.push("daemon.git.enabled");
   }
   if (
     parsePositiveGitOverride(env.PASEO_GIT_MAX_PROCESS_CONCURRENCY ?? env.PASEO_GIT_CONCURRENCY)

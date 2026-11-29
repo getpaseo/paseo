@@ -5,7 +5,10 @@ import {
   setPaseoWorktreeBaseRef,
 } from "../../../utils/worktree-metadata.js";
 import type { WorkspaceRegistry } from "../../workspace-registry.js";
-import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+} from "../../workspace-git-service.js";
 
 interface Dependencies {
   paseoHome: string;
@@ -36,6 +39,7 @@ export function createWorkspaceBaseBranchService(deps: Dependencies) {
   }
 
   async function setBaseBranch(input: { workspaceId: string; baseRef: string }): Promise<string> {
+    assertWorkspaceGitAvailable(deps.workspaceGitService);
     const workspace = await deps.workspaceRegistry.get(input.workspaceId);
     if (!workspace || workspace.archivedAt) throw new Error("Workspace is unavailable");
     const facts = await getCheckoutSnapshotFacts(workspace.cwd, {

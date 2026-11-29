@@ -172,6 +172,28 @@ describe("searchDirectoryEntries", () => {
     );
   });
 
+  it("does not start Git when ignore filtering is off", async () => {
+    mkdirSync(path.join(searchRoot, "generated", "matching-directory"), {
+      recursive: true,
+    });
+
+    startGitCommandMetrics();
+    const results = await searchDirectoryEntries({
+      root: searchRoot,
+      query: "matching",
+      pathFormat: "relative",
+      includeFiles: false,
+      includeDirectories: true,
+      respectGitIgnore: false,
+    });
+    const gitMetrics = stopGitCommandMetrics();
+
+    expect(results).toEqual([
+      { path: "generated/matching-directory", kind: "directory" },
+    ]);
+    expect(gitMetrics.commands).toEqual([]);
+  });
+
   it.skipIf(isWindows)(
     "prunes a symlink whose target is inside a Git-ignored directory",
     async () => {

@@ -55,6 +55,7 @@ import {
   writePaseoWorktreeMetadata,
 } from "../utils/worktree-metadata.js";
 import {
+  InactiveWorkspaceGitService,
   WorkspaceGitServiceImpl,
   type WorkspaceGitRuntimeSnapshot,
 } from "./workspace-git-service.js";
@@ -576,7 +577,9 @@ function createSessionForWorkspaceTests(
     workspaceGitService?: ReturnType<typeof createNoopWorkspaceGitService>;
     terminalManager?: TerminalManager | null;
     agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
+    agentManagerInstance?: SessionOptions["agentManager"];
     agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
+    agentStorageInstance?: SessionOptions["agentStorage"];
     projectRegistry?: SessionOptions["projectRegistry"];
     workspaceRegistry?: SessionOptions["workspaceRegistry"];
     github?: ForgeService;
@@ -597,20 +600,23 @@ function createSessionForWorkspaceTests(
     warn: vi.fn(),
     error: vi.fn(),
   };
-  const agentManager = asAgentManager({
-    subscribe: () => () => {},
-    listAgents: () => [],
-    listProviderSubagentActivity: () => [],
-    getAgent: () => null,
-    getLastAssistantMessage: async () => null,
-    archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
-    archiveSnapshot: async () => ({}),
-    unarchiveSnapshot: async () => true,
-    clearAgentAttention: async () => {},
-    markAgentUnread: async () => {},
-    notifyAgentState: () => {},
-    ...options.agentManager,
-  });
+  let agentManager = options.agentManagerInstance;
+  if (!agentManager) {
+    agentManager = asAgentManager({
+      subscribe: () => () => {},
+      listAgents: () => [],
+      listProviderSubagentActivity: () => [],
+      getAgent: () => null,
+      getLastAssistantMessage: async () => null,
+      archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
+      archiveSnapshot: async () => ({}),
+      unarchiveSnapshot: async () => true,
+      clearAgentAttention: async () => {},
+      markAgentUnread: async () => {},
+      notifyAgentState: () => {},
+      ...options.agentManager,
+    });
+  }
   const workspaceRegistry: SessionOptions["workspaceRegistry"] = options.workspaceRegistry ?? {
     initialize: async () => {},
     existsOnDisk: async () => true,
@@ -672,33 +678,35 @@ function createSessionForWorkspaceTests(
       paseoHome: options.paseoHome ?? "/tmp/paseo-test",
       worktreesRoot: options.worktreesRoot,
       agentManager,
-      agentStorage: asAgentStorage({
-        listAll: async () => [
-          createPersistedWorkspaceRecord({
-            workspaceId: "ws-repo-running",
-            projectId: "proj-repo-running",
-            cwd: REPO_CWD,
-            kind: "directory",
-            displayName: "repo",
-            createdAt: "2026-03-01T12:00:00.000Z",
-            updatedAt: "2026-03-01T12:00:00.000Z",
-          }),
-        ],
-        get: async (workspaceId: string) =>
-          workspaceId === "ws-repo-running"
-            ? createPersistedWorkspaceRecord({
-                workspaceId: "ws-repo-running",
-                projectId: "proj-repo-running",
-                cwd: REPO_CWD,
-                kind: "directory",
-                displayName: "repo",
-                createdAt: "2026-03-01T12:00:00.000Z",
-                updatedAt: "2026-03-01T12:00:00.000Z",
-              })
-            : null,
-        upsert: async () => {},
-        ...options.agentStorage,
-      }),
+      agentStorage:
+        options.agentStorageInstance ??
+        asAgentStorage({
+          listAll: async () => [
+            createPersistedWorkspaceRecord({
+              workspaceId: "ws-repo-running",
+              projectId: "proj-repo-running",
+              cwd: REPO_CWD,
+              kind: "directory",
+              displayName: "repo",
+              createdAt: "2026-03-01T12:00:00.000Z",
+              updatedAt: "2026-03-01T12:00:00.000Z",
+            }),
+          ],
+          get: async (workspaceId: string) =>
+            workspaceId === "ws-repo-running"
+              ? createPersistedWorkspaceRecord({
+                  workspaceId: "ws-repo-running",
+                  projectId: "proj-repo-running",
+                  cwd: REPO_CWD,
+                  kind: "directory",
+                  displayName: "repo",
+                  createdAt: "2026-03-01T12:00:00.000Z",
+                  updatedAt: "2026-03-01T12:00:00.000Z",
+                })
+              : null,
+          upsert: async () => {},
+          ...options.agentStorage,
+        }),
       projectRegistry: options.projectRegistry ?? {
         initialize: async () => {},
         existsOnDisk: async () => true,
@@ -4041,10 +4049,11 @@ test("archiving the last workspace emits a remove carrying the now-empty project
   });
 });
 
-test("project.remove.request archives active workspaces and removes the project record", async () => {
+test("project.remove.request archives a directory checkout with retained Git metadata when Workspace Git is unavailable", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests({
     onMessage: (message) => emitted.push(message),
+    workspaceGitService: new InactiveWorkspaceGitService(),
   });
   const project = createPersistedProjectRecord({
     projectId: "proj-remove-with-workspace",
@@ -4060,6 +4069,7 @@ test("project.remove.request archives active workspaces and removes the project 
     projectId: project.projectId,
     cwd: REPO_CWD,
     kind: "local_checkout",
+    worktreeRoot: REPO_CWD,
     displayName: "main",
     createdAt: "2026-03-01T12:00:00.000Z",
     updatedAt: "2026-03-01T12:00:00.000Z",
@@ -9737,6 +9747,189 @@ test("checkout.rename_branch.request renames the branch without a denormalized b
   const persisted = workspaces.get(workspace.workspaceId);
   expect(persisted?.displayName).toBe("Refactor auth flow");
   expect(persisted?.title).toBe("Refactor auth flow");
+});
+
+test("Workspace Git-off creates and opens absent directory records without Git calls", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const inactiveWorkspaceGitService = new InactiveWorkspaceGitService();
+  const getCheckout = vi.fn(async () => {
+    throw new Error("getCheckout must not run while Workspace Git is unavailable");
+  });
+  const getSnapshot = vi.fn(async () => {
+    throw new Error("getSnapshot must not run while Workspace Git is unavailable");
+  });
+  const workspaceGitService = createNoopWorkspaceGitService({
+    availability: inactiveWorkspaceGitService.availability,
+    getCheckout,
+    getSnapshot,
+  });
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    workspaceGitService,
+  });
+  const workspaces = new Map<string, PersistedWorkspaceRecord>();
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values());
+  session.workspaceRegistry.get = async (workspaceId: string) =>
+    workspaces.get(workspaceId) ?? null;
+  session.workspaceRegistry.upsert = async (workspace: PersistedWorkspaceRecord) => {
+    workspaces.set(workspace.workspaceId, workspace);
+  };
+
+  await session.handleMessage({
+    type: "workspace.create.request",
+    requestId: "req-create-directory-without-git",
+    source: { kind: "directory", path: REPO_CWD },
+  });
+
+  expect(findByType(emitted, "workspace.create.response")?.payload).toMatchObject({
+    requestId: "req-create-directory-without-git",
+    workspace: {
+      workspaceDirectory: REPO_CWD,
+      workspaceKind: "directory",
+    },
+    error: null,
+  });
+
+  await session.handleMessage({
+    type: "open_project_request",
+    cwd: UNREGISTERED_CWD,
+    requestId: "req-open-directory-without-git",
+  });
+
+  expect(findByType(emitted, "open_project_response")?.payload).toMatchObject({
+    requestId: "req-open-directory-without-git",
+    workspace: {
+      workspaceDirectory: UNREGISTERED_CWD,
+      workspaceKind: "directory",
+    },
+    error: null,
+  });
+  expect(getCheckout).not.toHaveBeenCalled();
+  expect(getSnapshot).not.toHaveBeenCalled();
+});
+
+test("Workspace Git-off rejects worktree-backed workspace creation before Git work", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const workspaceGitService = new InactiveWorkspaceGitService();
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    workspaceGitService,
+  });
+
+  await session.handleMessage({
+    type: "workspace.create.request",
+    requestId: "req-create-worktree-without-git",
+    source: {
+      kind: "worktree",
+      cwd: REPO_CWD,
+      action: "branch-off",
+      worktreeSlug: "must-not-run",
+      refName: "main",
+    },
+  });
+
+  expect(findByType(emitted, "workspace.create.response")?.payload).toMatchObject({
+    requestId: "req-create-worktree-without-git",
+    workspace: null,
+    errorCode: "workspace_git_unavailable",
+  });
+  expect(workspaceGitService.getMetrics()).toMatchObject({
+    workspaceTargetCount: 0,
+    repositoryTargetCount: 0,
+    fetchInFlightCount: 0,
+    fileObserver: { activeObservationCount: 0, nativeHandleCount: 0 },
+  });
+});
+
+test("Workspace Git-off rejects agent worktree placement while directory agents remain available", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const workspaceGitService = new InactiveWorkspaceGitService();
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    workspaceGitService,
+  });
+
+  await session.handleMessage({
+    type: "create_agent_request",
+    requestId: "req-create-agent-worktree-without-git",
+    workspaceId: "ws-repo-running",
+    config: { provider: "codex", cwd: REPO_CWD },
+    attachments: [],
+    worktree: {
+      mode: "branch-off",
+      base: "main",
+      newBranch: "must-not-run",
+    },
+  });
+
+  expect(findByType(emitted, "status")?.payload).toMatchObject({
+    status: "agent_create_failed",
+    requestId: "req-create-agent-worktree-without-git",
+    errorCode: "workspace_git_unavailable",
+  });
+  expect(workspaceGitService.getMetrics()).toMatchObject({
+    workspaceTargetCount: 0,
+    repositoryTargetCount: 0,
+    fetchInFlightCount: 0,
+    fileObserver: { activeObservationCount: 0, nativeHandleCount: 0 },
+  });
+});
+
+test("Workspace Git-off still starts a directory-backed agent session", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-git-off-directory-agent-"));
+  const logger = createTestLogger();
+  const agentStorage = new AgentStorage(path.join(workdir, "agents"), logger);
+  const agentManager = new AgentManager({
+    clients: { codex: new CreateAgentTestClient() },
+    registry: agentStorage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000901",
+  });
+  const workspaceGitService = new InactiveWorkspaceGitService();
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManagerInstance: agentManager,
+    agentStorageInstance: agentStorage,
+    workspaceGitService,
+    paseoHome: path.join(workdir, "paseo-home"),
+  });
+
+  try {
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-create-directory-agent-without-git",
+      workspaceId: "ws-repo-running",
+      config: { provider: "codex", cwd: REPO_CWD },
+      attachments: [],
+    });
+
+    const [createdAgent] = agentManager.listAgents();
+    expect(createdAgent).toMatchObject({
+      id: "00000000-0000-4000-8000-000000000901",
+      cwd: REPO_CWD,
+      workspaceId: "ws-repo-running",
+    });
+    expect(findByType(emitted, "status")?.payload).toMatchObject({
+      status: "agent_created",
+      requestId: "req-create-directory-agent-without-git",
+      agent: { id: "00000000-0000-4000-8000-000000000901" },
+    });
+    expect(workspaceGitService.getMetrics()).toMatchObject({
+      workspaceTargetCount: 0,
+      repositoryTargetCount: 0,
+      fetchInFlightCount: 0,
+      fileObserver: { activeObservationCount: 0, nativeHandleCount: 0 },
+    });
+  } finally {
+    const [createdAgent] = agentManager.listAgents();
+    if (createdAgent) {
+      await agentManager.closeAgent(createdAgent.id);
+    }
+    await session.cleanup();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("workspace.create.response persists the first prompt as the initial title", async () => {

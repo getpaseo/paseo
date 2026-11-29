@@ -102,7 +102,7 @@ export interface WorkspaceReconciliationServiceOptions {
   workspaceRegistry: WorkspaceRegistry;
   logger: pino.Logger;
   onChanges?: (changes: ReconciliationChange[]) => void;
-  workspaceGitService?: Pick<WorkspaceGitService, "getCheckout">;
+  workspaceGitService: Pick<WorkspaceGitService, "availability" | "getCheckout">;
   onProjectUpdate?: (update: ProjectUpdate) => void;
   onWorkspaceArchived?: (workspaceId: string) => void | Promise<void>;
   onWorkspacesChanged?: (workspaceIds: string[]) => Promise<void>;
@@ -155,7 +155,10 @@ export class WorkspaceReconciliationService {
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly logger: pino.Logger;
   private readonly onChanges: ((changes: ReconciliationChange[]) => void) | null;
-  private readonly workspaceGitService: Pick<WorkspaceGitService, "getCheckout"> | null;
+  private readonly workspaceGitService: Pick<
+    WorkspaceGitService,
+    "availability" | "getCheckout"
+  >;
   private readonly onProjectUpdate: ((update: ProjectUpdate) => void) | null;
   private readonly onWorkspaceArchived: ((workspaceId: string) => void | Promise<void>) | null;
   private readonly onWorkspacesChanged: ((workspaceIds: string[]) => Promise<void>) | null;
@@ -185,7 +188,7 @@ export class WorkspaceReconciliationService {
     this.workspaceRegistry = options.workspaceRegistry;
     this.logger = options.logger.child({ module: "workspace-reconciliation" });
     this.onChanges = options.onChanges ?? null;
-    this.workspaceGitService = options.workspaceGitService ?? null;
+    this.workspaceGitService = options.workspaceGitService;
     this.onProjectUpdate = options.onProjectUpdate ?? null;
     this.onWorkspaceArchived = options.onWorkspaceArchived ?? null;
     this.onWorkspacesChanged = options.onWorkspacesChanged ?? null;
@@ -196,6 +199,9 @@ export class WorkspaceReconciliationService {
   }
 
   async start(): Promise<void> {
+    if (!this.workspaceGitService.availability.available) {
+      return;
+    }
     if (this.started) return;
     this.started = true;
     this.unsubscribeRegistry =
@@ -238,6 +244,9 @@ export class WorkspaceReconciliationService {
    * `rootPaths`, read projects and workspaces whose checkouts can change under those paths.
    */
   async reconcileGitMetadata(options?: { rootPaths?: string[] }): Promise<ReconciliationResult> {
+    if (!this.workspaceGitService.availability.available) {
+      return { changesApplied: [], durationMs: 0 };
+    }
     const start = Date.now();
     const changes: ReconciliationChange[] = [];
     const [allProjects, workspaces] = await Promise.all([
@@ -287,6 +296,9 @@ export class WorkspaceReconciliationService {
   }
 
   async runOnce(): Promise<ReconciliationResult> {
+    if (!this.workspaceGitService.availability.available) {
+      return { changesApplied: [], durationMs: 0 };
+    }
     const start = Date.now();
     const changes: ReconciliationChange[] = [];
 
@@ -383,6 +395,9 @@ export class WorkspaceReconciliationService {
 
   /** Runs the boot-time convergence path and publishes every affected workspace. */
   async reconcileNow(): Promise<void> {
+    if (!this.workspaceGitService.availability.available) {
+      return;
+    }
     await this.reconcileObservedGitMetadata("full");
   }
 
@@ -643,17 +658,6 @@ export class WorkspaceReconciliationService {
     cwd: string,
     readSession: CheckoutReadSession,
   ): Promise<ProjectCheckoutLitePayload> {
-    if (!this.workspaceGitService) {
-      return {
-        cwd,
-        isGit: false as const,
-        currentBranch: null,
-        remoteUrl: null,
-        worktreeRoot: null,
-        isPaseoOwnedWorktree: false as const,
-        mainRepoRoot: null,
-      };
-    }
     // Reconciliation converges in the background; it must not queue ahead of
     // Git work a user is waiting for.
     return this.workspaceGitService.getCheckout(cwd, { priority: "background", readSession });

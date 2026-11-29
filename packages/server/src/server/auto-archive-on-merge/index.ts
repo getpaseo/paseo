@@ -3,13 +3,35 @@ import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
 
 import { archiveIfSafe, type AutoArchiveArchiveOptions } from "./archive-if-safe.js";
-import type {
-  WorkspaceGitRuntimeSnapshot,
-  WorkspaceGitSubscription,
+import {
+  WORKSPACE_GIT_UNAVAILABLE,
+  type WorkspaceGitRuntimeSnapshot,
+  type WorkspaceGitService,
+  type WorkspaceGitSubscription,
 } from "../workspace-git-service.js";
 
-export interface AutoArchiveOnMergeOptions extends AutoArchiveArchiveOptions {
+export interface AutoArchiveOnMergeOptions
+  extends Omit<AutoArchiveArchiveOptions, "workspaceGitService"> {
   logger: Logger;
+  workspaceGitService: AutoArchiveArchiveOptions["workspaceGitService"] &
+    Pick<WorkspaceGitService, "onSnapshotUpdated">;
+}
+
+/** No archive dependency exists on the startup-fixed unavailable branch. */
+export interface AutoArchiveOnMergeUnavailableOptions {
+  workspaceGitService: Pick<WorkspaceGitService, "onSnapshotUpdated"> & {
+    readonly availability: typeof WORKSPACE_GIT_UNAVAILABLE;
+  };
+}
+
+type AutoArchiveOnMergeStartupOptions =
+  | AutoArchiveOnMergeOptions
+  | AutoArchiveOnMergeUnavailableOptions;
+
+function hasAvailableWorkspaceGit(
+  options: AutoArchiveOnMergeStartupOptions,
+): options is AutoArchiveOnMergeOptions {
+  return options.workspaceGitService.availability.available;
 }
 
 export interface AutoArchiveOnMergeDependencies {
@@ -25,9 +47,13 @@ const defaultDependencies: AutoArchiveOnMergeDependencies = {
 };
 
 export function setupAutoArchiveOnMerge(
-  options: AutoArchiveOnMergeOptions,
+  options: AutoArchiveOnMergeStartupOptions,
   deps: AutoArchiveOnMergeDependencies = defaultDependencies,
 ): WorkspaceGitSubscription {
+  if (!hasAvailableWorkspaceGit(options)) {
+    return { unsubscribe() {} };
+  }
+
   const log = options.logger.child({ module: "auto-archive-on-merge" });
   const inFlightCwds = new Set<string>();
   const openPullRequestUrlsByCwd = new LRUCache<string, string>({

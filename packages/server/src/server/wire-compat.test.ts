@@ -21,6 +21,7 @@ import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
+import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import type { AgentTimelineRow } from "./agent/agent-manager.js";
 import { InMemoryAgentTimelineStore } from "./agent/agent-timeline-store.js";
 import type { AgentTimelineFetchOptions } from "./agent/agent-timeline-store-types.js";
@@ -270,33 +271,7 @@ function createSessionForWireCompatTest(options?: {
         return null;
       },
     } as unknown as SessionOptions["github"],
-    workspaceGitService: {
-      async getCheckoutDiff() {
-        return null;
-      },
-      async getSnapshot() {
-        return null;
-      },
-      async suggestBranchesForCwd() {
-        return [];
-      },
-      async listStashes() {
-        return [];
-      },
-
-      async validateBranchRef() {
-        return { ok: false, error: "not found" };
-      },
-      async hasLocalBranch() {
-        return false;
-      },
-      async resolveRepoRemoteUrl() {
-        return null;
-      },
-      async getProjectSlug() {
-        return "project";
-      },
-    } as unknown as SessionOptions["workspaceGitService"],
+    workspaceGitService: createNoopWorkspaceGitService(),
     daemonConfigStore:
       new EmptyDaemonConfigStore() as unknown as SessionOptions["daemonConfigStore"],
     stt: null,

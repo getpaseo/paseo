@@ -17,7 +17,10 @@ import {
   type ProjectRegistry,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
-import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+} from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
@@ -111,13 +114,28 @@ export function createWorkspaceProvisioningService(deps: {
   serverId?: string;
   workspaceRegistry: WorkspaceRegistry;
   projectRegistry: ProjectRegistry;
-  workspaceGitService: Pick<WorkspaceGitService, "getCheckout" | "getSnapshot">;
+  workspaceGitService: Pick<
+    WorkspaceGitService,
+    "availability" | "getCheckout" | "getSnapshot"
+  >;
   isDirectory: (path: string) => Promise<boolean>;
   logger: Logger;
   lifecycle?: PluginLifecycle;
   withCheckoutLock?: <T>(root: string, operation: () => Promise<T>) => Promise<T>;
 }): WorkspaceProvisioningService {
   const { serverId, workspaceRegistry, projectRegistry, workspaceGitService, logger } = deps;
+
+  function createUnobservedDirectoryCheckout(cwd: string): ProjectCheckoutLitePayload {
+    return {
+      cwd,
+      isGit: false,
+      currentBranch: null,
+      remoteUrl: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    };
+  }
 
   /**
    * Placement facts at a workspace directory, or null when there is nothing
@@ -128,6 +146,7 @@ export function createWorkspaceProvisioningService(deps: {
    * unmounted while the read is in flight stays an absence.
    */
   async function observeWorkspaceCheckout(cwd: string): Promise<ProjectCheckoutLitePayload | null> {
+    if (!workspaceGitService.availability.available) return null;
     if (!(await deps.isDirectory(cwd))) return null;
     const checkout = await workspaceGitService.getCheckout(cwd);
     if (!checkout.isGit && !(await deps.isDirectory(cwd))) return null;
@@ -210,7 +229,22 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function findOrCreateProjectForDirectory(cwd: string): Promise<PersistedProjectRecord> {
     const rootPath = resolve(cwd);
-    const checkout = await workspaceGitService.getCheckout(rootPath);
+    if (!workspaceGitService.availability.available) {
+      const existing = (await projectRegistry.list())
+        .filter(
+          (project) => !project.archivedAt && areEquivalentPaths(project.rootPath, rootPath),
+        )
+        .sort(
+          (left, right) =>
+            Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+            left.projectId.localeCompare(right.projectId),
+        )[0];
+      if (existing) return existing;
+    }
+    let checkout = createUnobservedDirectoryCheckout(rootPath);
+    if (workspaceGitService.availability.available) {
+      checkout = await workspaceGitService.getCheckout(rootPath);
+    }
     const timestamp = new Date().toISOString();
     return projectRegistry.getOrCreateActiveByRoot({
       rootPath,
@@ -264,11 +298,21 @@ export function createWorkspaceProvisioningService(deps: {
     },
   ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
-    const checkout = await workspaceGitService.getCheckout(normalizedCwd);
-    const project = projectId
-      ? await refreshProjectKind(await requireActiveProject(projectId), normalizedCwd, checkout)
-      : // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
-        await findOrCreateProjectForDirectory(normalizedCwd);
+    let checkout = createUnobservedDirectoryCheckout(normalizedCwd);
+    if (workspaceGitService.availability.available) {
+      checkout = await workspaceGitService.getCheckout(normalizedCwd);
+    }
+    let project: PersistedProjectRecord;
+    if (projectId) {
+      project = await refreshProjectKind(
+        await requireActiveProject(projectId),
+        normalizedCwd,
+        checkout,
+      );
+    } else {
+      // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
+      project = await findOrCreateProjectForDirectory(normalizedCwd);
+    }
     const create = async () => {
       const baseMetadata =
         checkout.isGit && checkout.isPaseoOwnedWorktree
@@ -307,6 +351,7 @@ export function createWorkspaceProvisioningService(deps: {
   async function createWorkspaceForWorktree(
     input: CreateWorktreeWorkspaceInput,
   ): Promise<PersistedWorkspaceRecord> {
+    assertWorkspaceGitAvailable(workspaceGitService);
     const sourceCwd = resolve(input.sourceCwd);
     const repoRoot = resolve(input.repoRoot);
     const cwd = resolve(input.cwd);
@@ -476,6 +521,9 @@ export function createWorkspaceProvisioningService(deps: {
     if (!workspace.archivedAt) {
       return workspace.autoArchivedChangeRequestUrl;
     }
+    if (!workspaceGitService.availability.available) {
+      return workspace.autoArchivedChangeRequestUrl;
+    }
     const snapshot = await workspaceGitService.getSnapshot(workspace.cwd, {
       force: true,
       includeForge: true,
@@ -553,7 +601,18 @@ export function createWorkspaceProvisioningService(deps: {
         updatedAt: timestamp,
       };
     }
-    if (project.archivedAt || workspace.archivedAt) {
+    if (
+      !workspaceGitService.availability.available &&
+      (project.archivedAt || workspace.archivedAt)
+    ) {
+      if (project.archivedAt) {
+        await projectRegistry.upsert({
+          ...project,
+          archivedAt: null,
+          updatedAt: timestamp,
+        });
+      }
+    } else if (project.archivedAt || workspace.archivedAt) {
       const projectCheckout =
         checkout && areEquivalentPaths(project.rootPath, workspace.cwd)
           ? checkout
@@ -602,6 +661,7 @@ export function createWorkspaceProvisioningService(deps: {
     workspaceCwd?: string,
     workspaceCheckout?: Awaited<ReturnType<WorkspaceGitService["getCheckout"]>>,
   ): Promise<PersistedProjectRecord> {
+    if (!workspaceGitService.availability.available) return project;
     const projectCheckout =
       workspaceCwd && workspaceCheckout && areEquivalentPaths(project.rootPath, workspaceCwd)
         ? workspaceCheckout

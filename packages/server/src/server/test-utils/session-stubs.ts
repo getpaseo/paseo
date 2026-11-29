@@ -18,6 +18,7 @@ import {
 import type { SessionOptions } from "../session.js";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { asInternals, createStub } from "./class-mocks.js";
+import { WORKSPACE_GIT_AVAILABLE } from "../workspace-git-service.js";
 
 // ---------------------------------------------------------------------------
 // Typed stub wrappers — unsafe cast is in createStub (class-mocks.ts), never
@@ -112,7 +113,10 @@ export function asGitHubService(stub: {
 export function asWorkspaceGitService(stub: {
   [K in keyof SessionOptions["workspaceGitService"]]?: unknown;
 }): SessionOptions["workspaceGitService"] {
-  return createStub<SessionOptions["workspaceGitService"]>(stub);
+  return createStub<SessionOptions["workspaceGitService"]>({
+    availability: WORKSPACE_GIT_AVAILABLE,
+    ...stub,
+  });
 }
 
 export function asServiceProxy(stub: {

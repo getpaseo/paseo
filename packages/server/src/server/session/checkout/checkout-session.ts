@@ -33,6 +33,7 @@ import type {
   WorkspaceGitService,
   WorkspaceGitSnapshotOptions,
 } from "../../workspace-git-service.js";
+import { assertWorkspaceGitAvailable } from "../../workspace-git-service.js";
 import { assertSafeGitRef } from "../../worktree-session.js";
 import type { GitMutationService } from "../git-mutation/git-mutation-service.js";
 import type {
@@ -236,6 +237,7 @@ export class CheckoutSession {
   }
 
   async handleStatusRequest(msg: CheckoutStatusRequest): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
     const resolvedCwd = expandTilde(cwd);
 
@@ -273,6 +275,7 @@ export class CheckoutSession {
   }
 
   async handleCommitsListRequest(msg: CheckoutCommitsListRequest): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -293,6 +296,7 @@ export class CheckoutSession {
   }
 
   async handleWorktreesListRequest(msg: CheckoutWorktreesListRequest): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -313,6 +317,7 @@ export class CheckoutSession {
     msg: CheckoutCommitFileDiffRequest,
     signal: AbortSignal,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, sha, path, requestId } = msg;
 
     try {
@@ -339,6 +344,7 @@ export class CheckoutSession {
   }
 
   async handleValidateBranchRequest(msg: ValidateBranchRequest): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, branchName, requestId } = msg;
 
     try {
@@ -403,6 +409,7 @@ export class CheckoutSession {
   }
 
   async handleBranchSuggestionsRequest(msg: BranchSuggestionsRequest): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, query, limit, refMode, requestId } = msg;
 
     try {
@@ -437,6 +444,7 @@ export class CheckoutSession {
   async handleReadDiffRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout.diff.get.request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const snapshot = await this.checkoutDiffManager.read({
       cwd: expandTilde(msg.cwd),
       compare: msg.compare,
@@ -451,6 +459,7 @@ export class CheckoutSession {
     msg: SubscribeCheckoutDiffRequest,
     ownership: SessionDelivery,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     let bootstrap: Promise<CheckoutDiffSubscription> | undefined;
     const owner = ownership.begin(
       "diffs",
@@ -508,6 +517,7 @@ export class CheckoutSession {
   }
 
   async handleRefreshRequest(msg: CheckoutRefreshRequest): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
     const resolvedCwd = expandTilde(cwd);
 
@@ -587,6 +597,7 @@ export class CheckoutSession {
   async handleCheckoutSwitchBranchRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout_switch_branch_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, branch, requestId } = msg;
 
     try {
@@ -623,6 +634,7 @@ export class CheckoutSession {
   }
 
   async handleCheckoutRenameBranchRequest(msg: CheckoutRenameBranchRequest): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, branch, requestId } = msg;
     const validation = validateBranchSlug(branch);
 
@@ -681,6 +693,7 @@ export class CheckoutSession {
   async handleCheckoutDiscardChangesRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout.discard_changes.request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, paths, requestId } = msg;
     try {
       await discardChanges(cwd, paths);
@@ -701,6 +714,7 @@ export class CheckoutSession {
   async handleStashSaveRequest(
     msg: Extract<SessionInboundMessage, { type: "stash_save_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
     try {
       const branchLabel = msg.branch?.trim() ?? "";
@@ -728,6 +742,7 @@ export class CheckoutSession {
   async handleStashPopRequest(
     msg: Extract<SessionInboundMessage, { type: "stash_pop_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, stashIndex, requestId } = msg;
     try {
       await runGitCommand(["stash", "pop", `stash@{${stashIndex}}`], {
@@ -751,6 +766,7 @@ export class CheckoutSession {
   async handleStashListRequest(
     msg: Extract<SessionInboundMessage, { type: "stash_list_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
     const paseoOnly = msg.paseoOnly !== false;
     try {
@@ -771,6 +787,7 @@ export class CheckoutSession {
   async handleCheckoutCommitRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout_commit_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -814,6 +831,7 @@ export class CheckoutSession {
   async handleCheckoutMergeRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout_merge_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -875,6 +893,7 @@ export class CheckoutSession {
   async handleCheckoutMergeFromBaseRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout_merge_from_base_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -921,6 +940,7 @@ export class CheckoutSession {
   async handleCheckoutPullRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout_pull_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -953,6 +973,7 @@ export class CheckoutSession {
   async handleCheckoutPushRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout_push_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -986,6 +1007,7 @@ export class CheckoutSession {
   async handleCheckoutPrCreateRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout_pr_create_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -1038,6 +1060,7 @@ export class CheckoutSession {
   async handleCheckoutPrMergeRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout_pr_merge_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -1085,6 +1108,7 @@ export class CheckoutSession {
       }
     >,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
     const responseType =
       msg.type === "checkout.forge.set_auto_merge.request"
@@ -1167,6 +1191,7 @@ export class CheckoutSession {
   async handleCheckoutPrStatusRequest(
     msg: Extract<SessionInboundMessage, { type: "checkout_pr_status_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, requestId } = msg;
 
     try {
@@ -1199,6 +1224,7 @@ export class CheckoutSession {
   async handlePullRequestTimelineRequest(
     msg: Extract<SessionInboundMessage, { type: "pull_request_timeline_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, prNumber, repoOwner, repoName, requestId } = msg;
 
     if (!isValidPullRequestTimelineIdentity({ prNumber, repoOwner, repoName })) {
@@ -1325,6 +1351,7 @@ export class CheckoutSession {
       }
     >,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, repoOwner, repoName, checkRunId, workflowRunId, changeRequestNumber, requestId } =
       msg;
     const responseType =
@@ -1384,6 +1411,7 @@ export class CheckoutSession {
   async handleForgeSearchRequest(
     msg: Extract<SessionInboundMessage, { type: "forge.search.request" | "github_search_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const { cwd, query, limit, kinds, requestId } = msg;
 
     try {

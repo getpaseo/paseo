@@ -322,7 +322,38 @@ session rather than an already-running one.
 
 `agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/metadata-generation.md](../public-docs/metadata-generation.md#how-a-model-is-chosen).
 
-### Git process limits
+### Workspace Git and process limits
+
+The Workspace Git subsystem owns checkout observation, polling, background fetches, and the
+checkout, diff, branch, stash, clone, and worktree RPC paths. It is on by default. Turn it off for a
+daemon that only needs directory-backed agent sessions:
+
+```json
+{
+  "daemon": {
+    "git": {
+      "enabled": false
+    }
+  }
+}
+```
+
+With Workspace Git off, Paseo retains the persisted Git placement and project identity of existing
+records without re-observing them, and treats genuinely new directories as non-Git. It does not
+create checkout observers, reconciliation watchers, polling loops, or fetch loops. All Git-owned
+checkout RPCs, including checkout status, commits, diffs, branches, stashes, clones, and worktrees,
+return `workspace_git_unavailable` before they reach a Git subprocess or filesystem watcher.
+Startup accepts empty or project-only registries in this mode when no retained workspace identity
+must be reconstructed. A workspace-only registry, or retained agents without their workspace
+registry, fails closed instead of synthesizing downgraded non-Git identity.
+Directory-backed agent sessions still start and run.
+Their file browsing and config editing remain available, while Git-aware ignore filtering, tracked
+rename handling, setup-commit status, and background Git metadata reconciliation are skipped.
+The switch does not govern Git commands started by an agent process, a project script or terminal,
+or the separate plugin-source installer. This setting is applied at daemon startup; `paseo reload`
+reports a restart requirement when `config.json` changes it, unless the launch environment owns the
+setting.
+`PASEO_GIT_ENABLED=off` is the equivalent launch environment override and takes effect on restart.
 
 Git process limits are global to one daemon. The start-rate limit defaults to `64` processes per
 second, and the concurrency limit defaults to `8`:
@@ -356,6 +387,7 @@ Environment variables override `config.json`:
 
 | Environment variable                 | Setting                  |
 | ------------------------------------ | ------------------------ |
+| `PASEO_GIT_ENABLED`                  | `enabled`                |
 | `PASEO_GIT_MAX_PROCESSES_PER_SECOND` | `maxProcessesPerSecond`  |
 | `PASEO_GIT_MAX_PROCESS_CONCURRENCY`  | `maxProcessConcurrency`  |
 | `PASEO_GIT_CONCURRENCY`              | Legacy concurrency alias |

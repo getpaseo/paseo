@@ -81,6 +81,13 @@ import {
 } from "../services/github-service.js";
 import type { CheckDetails, ForgeService } from "../services/forge-service.js";
 import type { GitHubPullRequestStatusFacts } from "../services/github-facts.js";
+import {
+  InactiveWorkspaceGitService,
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+  WORKSPACE_GIT_UNAVAILABLE_MESSAGE,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
 
 interface SessionHandlerInternals {
   interruptAgentIfRunning(agentId: string): Promise<void>;
@@ -320,6 +327,7 @@ interface SessionForTestOptions {
   github?: Partial<ForgeService & GitHubService>;
   checkoutDiffManager?: { scheduleRefreshForCwd: ReturnType<typeof vi.fn> };
   workspaceGitService?: {
+    availability?: WorkspaceGitService["availability"];
     getCheckout?: ReturnType<typeof vi.fn>;
     getCheckoutDiff?: ReturnType<typeof vi.fn>;
     getSnapshot?: ReturnType<typeof vi.fn>;
@@ -373,6 +381,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     scheduleRefreshForCwd: vi.fn(),
   };
   const workspaceGitService = {
+    availability: WORKSPACE_GIT_AVAILABLE,
     getCheckout: vi.fn(),
     getCheckoutDiff: vi.fn(),
     getSnapshot: vi.fn(),
@@ -476,6 +485,276 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);
 }
+
+test("Workspace Git-off rejects every routed Git RPC with its typed error before side effects", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const inactive = new InactiveWorkspaceGitService();
+  const getSnapshot = vi.fn((cwd: string) => inactive.getSnapshot(cwd));
+  const getWorkspace = vi.fn();
+  const checkoutDiffManager = { scheduleRefreshForCwd: vi.fn() };
+  const session = createSessionForTest({
+    messages,
+    checkoutDiffManager,
+    workspaceRegistry: { get: getWorkspace },
+    workspaceGitService: {
+      availability: inactive.availability,
+      getSnapshot,
+    },
+  });
+  checkoutGitMocks.commitChanges.mockClear();
+  gitCommandMocks.runGitCommand.mockClear();
+  paseoWorktreeServiceMocks.createPaseoWorktree.mockClear();
+  getWorkspace.mockClear();
+
+  const blocked: SessionInboundMessage[] = [
+    {
+      type: "diff.subscribe.request",
+      cwd: "/workspace",
+      base: { kind: "rev", rev: "HEAD" },
+      head: { kind: "worktree" },
+      requestId: "git-off-slot-diff",
+    },
+    {
+      type: "checkout_status_request",
+      cwd: "/workspace",
+      requestId: "git-off-status",
+    },
+    {
+      type: "checkout.commits.list.request",
+      cwd: "/workspace",
+      requestId: "git-off-commits",
+    },
+    {
+      type: "checkout.worktrees.list.request",
+      cwd: "/workspace",
+      requestId: "git-off-worktrees",
+    },
+    {
+      type: "checkout.commits.file_diff.request",
+      cwd: "/workspace",
+      sha: "HEAD",
+      path: "file.txt",
+      requestId: "git-off-commit-file",
+    },
+    {
+      type: "validate_branch_request",
+      cwd: "/workspace",
+      branchName: "main",
+      requestId: "git-off-validate",
+    },
+    {
+      type: "branch_suggestions_request",
+      cwd: "/workspace",
+      requestId: "git-off-suggestions",
+    },
+    {
+      type: "checkout.diff.get.request",
+      cwd: "/workspace",
+      compare: { mode: "uncommitted" },
+      requestId: "git-off-read-diff",
+    },
+    {
+      type: "subscribe_checkout_diff_request",
+      subscriptionId: "git-off-subscription",
+      cwd: "/workspace",
+      compare: { mode: "uncommitted" },
+      requestId: "git-off-subscribe-diff",
+    },
+    {
+      type: "checkout_switch_branch_request",
+      cwd: "/workspace",
+      branch: "main",
+      requestId: "git-off-switch",
+    },
+    {
+      type: "checkout.rename_branch.request",
+      cwd: "/workspace",
+      branch: "renamed",
+      requestId: "git-off-rename",
+    },
+    {
+      type: "checkout_commit_request",
+      cwd: "/workspace",
+      message: "commit",
+      addAll: true,
+      requestId: "git-off-commit",
+    },
+    {
+      type: "checkout_merge_request",
+      cwd: "/workspace",
+      baseRef: "main",
+      requestId: "git-off-merge",
+    },
+    {
+      type: "checkout_merge_from_base_request",
+      cwd: "/workspace",
+      baseRef: "main",
+      requestId: "git-off-merge-from-base",
+    },
+    {
+      type: "checkout_pull_request",
+      cwd: "/workspace",
+      requestId: "git-off-pull",
+    },
+    {
+      type: "checkout_push_request",
+      cwd: "/workspace",
+      requestId: "git-off-push",
+    },
+    {
+      type: "checkout.refresh.request",
+      cwd: "/workspace",
+      requestId: "git-off-refresh",
+    },
+    {
+      type: "checkout.discard_changes.request",
+      cwd: "/workspace",
+      paths: ["file.txt"],
+      requestId: "git-off-discard",
+    },
+    {
+      type: "stash_save_request",
+      cwd: "/workspace",
+      requestId: "git-off-stash",
+    },
+    {
+      type: "stash_pop_request",
+      cwd: "/workspace",
+      stashIndex: 0,
+      requestId: "git-off-stash-pop",
+    },
+    {
+      type: "stash_list_request",
+      cwd: "/workspace",
+      requestId: "git-off-stash-list",
+    },
+    {
+      type: "checkout_pr_create_request",
+      cwd: "/workspace",
+      title: "must not create",
+      body: "must not create",
+      requestId: "git-off-pr-create",
+    },
+    {
+      type: "checkout_pr_merge_request",
+      cwd: "/workspace",
+      mergeMethod: "merge",
+      requestId: "git-off-pr-merge",
+    },
+    {
+      type: "checkout.forge.set_auto_merge.request",
+      cwd: "/workspace",
+      enabled: true,
+      mergeMethod: "merge",
+      requestId: "git-off-forge-auto-merge",
+    },
+    {
+      type: "checkout.github.set_auto_merge.request",
+      cwd: "/workspace",
+      enabled: true,
+      mergeMethod: "merge",
+      requestId: "git-off-github-auto-merge",
+    },
+    {
+      type: "checkout.forge.get_check_details.request",
+      cwd: "/workspace",
+      checkRunId: 1,
+      requestId: "git-off-forge-check-details",
+    },
+    {
+      type: "checkout.github.get_check_details.request",
+      cwd: "/workspace",
+      checkRunId: 1,
+      requestId: "git-off-github-check-details",
+    },
+    {
+      type: "checkout_pr_status_request",
+      cwd: "/workspace",
+      requestId: "git-off-pr-status",
+    },
+    {
+      type: "pull_request_timeline_request",
+      cwd: "/workspace",
+      prNumber: 1,
+      repoOwner: "acme",
+      repoName: "repo",
+      requestId: "git-off-timeline",
+    },
+    {
+      type: "forge.search.request",
+      cwd: "/workspace",
+      query: "must not search",
+      requestId: "git-off-forge-search",
+    },
+    {
+      type: "github_search_request",
+      cwd: "/workspace",
+      query: "must not search",
+      requestId: "git-off-github-search",
+    },
+    {
+      type: "project.github.clone.request",
+      repo: "acme/repo",
+      cloneProtocol: "https",
+      targetDirectory: "/workspace",
+      requestId: "git-off-clone",
+    },
+    {
+      type: "paseo_worktree_list_request",
+      cwd: "/workspace",
+      requestId: "git-off-paseo-worktree-list",
+    },
+    {
+      type: "paseo_worktree_archive_request",
+      worktreePath: "/workspace",
+      scope: "worktree",
+      requestId: "git-off-paseo-worktree-archive",
+    },
+    {
+      type: "create_paseo_worktree_request",
+      cwd: "/workspace",
+      worktreeSlug: "feature",
+      requestId: "git-off-worktree",
+    },
+    {
+      type: "workspace.base_branch.set.request",
+      workspaceId: "workspace-1",
+      baseRef: "main",
+      requestId: "git-off-base",
+    },
+  ];
+
+  for (const request of blocked) {
+    await session.handleMessage(request);
+  }
+
+  const errors = messages.filter(
+    (message): message is Extract<SessionOutboundMessage, { type: "rpc_error" }> =>
+      message.type === "rpc_error",
+  );
+  expect(errors).toHaveLength(blocked.length);
+  const expectedErrors = blocked.map((request) => {
+    let requestId = "";
+    if ("requestId" in request && typeof request.requestId === "string") {
+      requestId = request.requestId;
+    }
+    return {
+      requestId,
+      requestType: request.type,
+      error: `Request failed: ${WORKSPACE_GIT_UNAVAILABLE_MESSAGE}`,
+      code: WORKSPACE_GIT_UNAVAILABLE_CODE,
+    };
+  });
+  expect(errors.map((message) => message.payload)).toEqual(
+    expectedErrors,
+  );
+  expect(checkoutGitMocks.commitChanges).not.toHaveBeenCalled();
+  expect(gitCommandMocks.runGitCommand).not.toHaveBeenCalled();
+  expect(paseoWorktreeServiceMocks.createPaseoWorktree).not.toHaveBeenCalled();
+  expect(checkoutDiffManager.scheduleRefreshForCwd).not.toHaveBeenCalled();
+  expect(getWorkspace).not.toHaveBeenCalled();
+  expect(getSnapshot).not.toHaveBeenCalled();
+});
 
 test("routes host-scoped agent skills requests through the daemon owner", async () => {
   const messages: SessionOutboundMessage[] = [];

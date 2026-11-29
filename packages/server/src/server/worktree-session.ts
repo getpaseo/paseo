@@ -146,7 +146,7 @@ export async function handlePaseoWorktreeListRequest(
   dependencies: {
     emit: EmitSessionMessage;
     paseoHome?: string;
-    workspaceGitService: WorkspaceGitService;
+    workspaceGitService: Pick<WorkspaceGitService, "availability" | "listWorktrees">;
   },
   msg: Extract<SessionInboundMessage, { type: "paseo_worktree_list_request" }>,
 ): Promise<void> {
@@ -202,7 +202,7 @@ export async function handlePaseoWorktreeArchiveRequest(
     emit: EmitSessionMessage;
     workspaceGitService: Pick<
       WorkspaceGitService,
-      "getSnapshot" | "listWorktrees" | "invalidateWorktrees"
+      "availability" | "getSnapshot" | "listWorktrees" | "invalidateWorktrees"
     >;
     emitWorkspaceUpdatesForWorkspaceIds: (workspaceIds: Iterable<string>) => Promise<void>;
   },

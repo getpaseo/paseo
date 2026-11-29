@@ -12,6 +12,7 @@ import {
 } from "../workspace-registry.js";
 import { WorkspaceReconciliationService } from "../workspace-reconciliation-service.js";
 import { deriveProjectKey } from "../project-key.js";
+import { WORKSPACE_GIT_AVAILABLE } from "../workspace-git-service.js";
 
 const rootPath = process.argv[2];
 if (!rootPath) throw new Error("Project root is required");
@@ -52,6 +53,18 @@ for (let i = 0; i < 20000; i++) {
 const service = new WorkspaceReconciliationService({
   projectRegistry,
   workspaceRegistry,
+  workspaceGitService: {
+    availability: WORKSPACE_GIT_AVAILABLE,
+    getCheckout: async (cwd) => ({
+      cwd,
+      isGit: false,
+      currentBranch: null,
+      remoteUrl: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    }),
+  },
   logger: createTestLogger(),
 });
 

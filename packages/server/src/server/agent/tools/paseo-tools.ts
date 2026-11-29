@@ -100,7 +100,10 @@ import {
   updateAgentCommand,
 } from "../lifecycle-command.js";
 import type { ForgeService } from "../../../services/forge-service.js";
-import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+} from "../../workspace-git-service.js";
 import type {
   PersistedWorkspaceRecord,
   ProjectRegistry,
@@ -142,7 +145,11 @@ export interface PaseoToolHostDependencies {
   github?: ForgeService;
   workspaceGitService?: Pick<
     WorkspaceGitService,
-    "getSnapshot" | "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees"
+    | "availability"
+    | "getSnapshot"
+    | "listWorktrees"
+    | "resolveRepoRoot"
+    | "invalidateWorktrees"
   >;
   findWorkspaceIdForCwd?: ArchiveDependencies["findWorkspaceIdForCwd"];
   worktreeManagers?: ArchiveDependencies["worktreeManagers"];
@@ -1578,6 +1585,10 @@ function createToolCatalog(
           ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
         });
       } else {
+        if (!options.workspaceGitService) {
+          throw new Error("WorkspaceGitService is required to create worktrees");
+        }
+        assertWorkspaceGitAvailable(options.workspaceGitService);
         let cwd =
           path !== undefined || !projectId ? resolveScopedCwd(path, { required: true }) : null;
         if (!cwd) {

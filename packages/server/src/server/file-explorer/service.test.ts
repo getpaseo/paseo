@@ -15,6 +15,10 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { runGitCommand, snapshotGitCommandRuntimeMetrics } from "../../utils/run-git-command.js";
 import {
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE,
+} from "../workspace-git-service.js";
+import {
   createExplorerEntry,
   deleteExplorerEntry,
   duplicateExplorerEntry,
@@ -82,6 +86,33 @@ describe("file explorer service", () => {
 
         expect(result.status).toBe("written");
         expect((await stat(filePath)).mode & 0o7777).toBe(0o764);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
+    "renames through the filesystem without invoking Git when Workspace Git is unavailable",
+    async () => {
+      const root = await createTempDir("paseo-file-rename-without-git-");
+      const runGit = vi.fn(async () => {
+        throw new Error("Git must not run");
+      });
+      try {
+        await writeFile(path.join(root, "before.txt"), "content", "utf8");
+
+        const result = await renameExplorerEntry({
+          root,
+          relativePath: "before.txt",
+          name: "after.txt",
+          workspaceGitAvailability: WORKSPACE_GIT_UNAVAILABLE,
+          runGit,
+        });
+
+        expect(result).toEqual({ status: "ok", path: "after.txt" });
+        expect(runGit).not.toHaveBeenCalled();
+        expect(await readFile(path.join(root, "after.txt"), "utf8")).toBe("content");
       } finally {
         await rm(root, { recursive: true, force: true });
       }
@@ -577,6 +608,7 @@ describe("file explorer service", () => {
         root,
         relativePath: "tracked.txt",
         name: "renamed.txt",
+        workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
       });
       expect(tracked).toEqual({ status: "ok", path: "renamed.txt" });
       expect((await runGitCommand(["status", "--short"], { cwd: root })).stdout.trim()).toBe(
@@ -587,6 +619,7 @@ describe("file explorer service", () => {
         root,
         relativePath: "tracked-folder",
         name: "renamed-folder",
+        workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
       });
       expect(trackedFolder).toEqual({ status: "ok", path: "renamed-folder" });
       const gitStatus = (await runGitCommand(["status", "--short"], { cwd: root })).stdout;
@@ -597,6 +630,7 @@ describe("file explorer service", () => {
         root,
         relativePath: "untracked.txt",
         name: "moved.txt",
+        workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
       });
       expect(untracked).toEqual({ status: "ok", path: "moved.txt" });
       expect((await stat(path.join(root, "moved.txt"))).isFile()).toBe(true);
@@ -618,6 +652,7 @@ describe("file explorer service", () => {
         root,
         relativePath: "[id].tsx",
         name: "renamed.tsx",
+        workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
       });
 
       expect(result).toEqual({ status: "ok", path: "renamed.tsx" });
@@ -644,7 +679,12 @@ describe("file explorer service", () => {
       await mkdir(path.join(root, "[id]"));
       await writeFile(path.join(root, "[id]", "route.tsx"), "untracked\n", "utf8");
 
-      const result = await renameExplorerEntry({ root, relativePath: "[id]", name: "route" });
+      const result = await renameExplorerEntry({
+        root,
+        relativePath: "[id]",
+        name: "route",
+        workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
+      });
 
       expect(result).toEqual({ status: "ok", path: "route" });
       expect(await readFile(path.join(root, "route", "route.tsx"), "utf8")).toBe("untracked\n");
@@ -668,6 +708,7 @@ describe("file explorer service", () => {
         root,
         relativePath: "[id].tsx",
         name: "renamed.tsx",
+        workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
       });
 
       expect(result).toEqual({ status: "ok", path: "renamed.tsx" });
@@ -711,6 +752,7 @@ describe("file explorer service", () => {
           root,
           relativePath: sourcePath,
           name: targetName,
+          workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
         });
 
         expect(result).toEqual({ status: "ok", path: targetName });
@@ -741,12 +783,22 @@ describe("file explorer service", () => {
       );
 
       await expect(
-        renameExplorerEntry({ root, relativePath: "Tracked.txt", name: "tracked.txt" }),
+        renameExplorerEntry({
+          root,
+          relativePath: "Tracked.txt",
+          name: "tracked.txt",
+          workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
+        }),
       ).resolves.toEqual({ status: "ok", path: "tracked.txt" });
       expect((await stat(path.join(root, "tracked.txt"))).isFile()).toBe(true);
 
       await expect(
-        renameExplorerEntry({ root, relativePath: "Loose.txt", name: "loose.txt" }),
+        renameExplorerEntry({
+          root,
+          relativePath: "Loose.txt",
+          name: "loose.txt",
+          workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
+        }),
       ).resolves.toEqual({ status: "ok", path: "loose.txt" });
       expect((await stat(path.join(root, "loose.txt"))).isFile()).toBe(true);
     } finally {
@@ -762,16 +814,36 @@ describe("file explorer service", () => {
       await link(path.join(root, "source.txt"), path.join(root, "source-link.txt"));
 
       await expect(
-        renameExplorerEntry({ root, relativePath: "source.txt", name: "existing.txt" }),
+        renameExplorerEntry({
+          root,
+          relativePath: "source.txt",
+          name: "existing.txt",
+          workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
+        }),
       ).resolves.toEqual({ status: "error", error: '"existing.txt" already exists' });
       await expect(
-        renameExplorerEntry({ root, relativePath: "source.txt", name: "source-link.txt" }),
+        renameExplorerEntry({
+          root,
+          relativePath: "source.txt",
+          name: "source-link.txt",
+          workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
+        }),
       ).resolves.toEqual({ status: "error", error: '"source-link.txt" already exists' });
       await expect(
-        renameExplorerEntry({ root, relativePath: "source.txt", name: "../outside.txt" }),
+        renameExplorerEntry({
+          root,
+          relativePath: "source.txt",
+          name: "../outside.txt",
+          workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
+        }),
       ).resolves.toEqual({ status: "error", error: "Name cannot contain path separators" });
       await expect(
-        renameExplorerEntry({ root, relativePath: ".", name: "renamed-root" }),
+        renameExplorerEntry({
+          root,
+          relativePath: ".",
+          name: "renamed-root",
+          workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
+        }),
       ).resolves.toEqual({ status: "error", error: "Cannot rename the workspace root" });
     } finally {
       await rm(root, { recursive: true, force: true });

@@ -4,6 +4,7 @@ import path from "path";
 import { randomUUID } from "crypto";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
+import type { WorkspaceGitAvailability } from "../workspace-git-service.js";
 
 export type ExplorerEntryKind = "file" | "directory";
 export type ExplorerFileKind = "text" | "image" | "binary";
@@ -601,6 +602,8 @@ export interface ExplorerRenameEntryParams {
   root: string;
   relativePath: string;
   name: string;
+  workspaceGitAvailability: WorkspaceGitAvailability;
+  runGit?: typeof runGitCommand;
 }
 
 export type ExplorerEntryMutationResult =
@@ -701,6 +704,8 @@ export async function renameExplorerEntry({
   root,
   relativePath,
   name,
+  workspaceGitAvailability,
+  runGit = runGitCommand,
 }: ExplorerRenameEntryParams): Promise<ExplorerEntryMutationResult> {
   const trimmedName = name.trim();
   if (!trimmedName || trimmedName === "." || trimmedName === "..") {
@@ -736,22 +741,26 @@ export async function renameExplorerEntry({
     if (sourcePath === renamedPath) {
       return { status: "ok", path: renamedPath };
     }
-    const repository = await runGitCommand(["rev-parse", "--is-inside-work-tree"], {
-      cwd: realRoot,
-      acceptExitCodes: [0, 128],
-    });
-    const tracked =
-      repository.exitCode === 0
-        ? await runGitCommand(["ls-files", "-z", "--", `:(literal)${sourcePath}`], {
-            cwd: realRoot,
-            // Inherited literal mode disables the :(literal) pathspec magic.
-            envOverlay: { GIT_LITERAL_PATHSPECS: undefined },
-          })
-        : null;
-    if (tracked?.stdout) {
-      await runGitCommand(["mv", "--", sourcePath, renamedPath], { cwd: realRoot });
-    } else {
+    if (!workspaceGitAvailability.available) {
       await fs.rename(source.requestedPath, targetPath);
+    } else {
+      const repository = await runGit(["rev-parse", "--is-inside-work-tree"], {
+        cwd: realRoot,
+        acceptExitCodes: [0, 128],
+      });
+      let tracked: Awaited<ReturnType<typeof runGit>> | null = null;
+      if (repository.exitCode === 0) {
+        tracked = await runGit(["ls-files", "-z", "--", `:(literal)${sourcePath}`], {
+          cwd: realRoot,
+          // Inherited literal mode disables the :(literal) pathspec magic.
+          envOverlay: { GIT_LITERAL_PATHSPECS: undefined },
+        });
+      }
+      if (tracked?.stdout) {
+        await runGit(["mv", "--", sourcePath, renamedPath], { cwd: realRoot });
+      } else {
+        await fs.rename(source.requestedPath, targetPath);
+      }
     }
     return { status: "ok", path: renamedPath };
   } catch (error) {

@@ -11,12 +11,17 @@ import {
   type AutoArchiveOnMergeOptions,
 } from "./index.js";
 import {
+  WORKSPACE_GIT_AVAILABLE,
   WorkspaceGitServiceImpl,
   type WorkspaceGitRuntimeSnapshot,
+  type WorkspaceGitService,
 } from "../workspace-git-service.js";
 import { createGitHubService } from "../../services/github-service.js";
 import { archiveIfSafe } from "./archive-if-safe.js";
-import { killTerminalsForWorkspace } from "../workspace-archive-service.js";
+import {
+  killTerminalsForWorkspace,
+  type ActiveWorkspaceRef,
+} from "../workspace-archive-service.js";
 import { isPaseoOwnedWorktreeCwd, createWorktree } from "../../utils/worktree.js";
 
 type PullRequestState = "open" | "closed" | "merged";
@@ -29,6 +34,66 @@ interface PullRequestObservation {
 
 const cleanupPaths: string[] = [];
 const cleanupServices: WorkspaceGitServiceImpl[] = [];
+
+type AutoArchiveObservationService = Pick<
+  WorkspaceGitService,
+  "availability" | "getSnapshot" | "onSnapshotUpdated"
+>;
+
+function createActiveWorktree(workspaceId: string, cwd: string): ActiveWorkspaceRef {
+  return {
+    workspaceId,
+    cwd,
+    kind: "worktree",
+    worktreeRoot: cwd,
+    isPaseoOwnedWorktree: true,
+    mainRepoRoot: null,
+  };
+}
+
+function createAutoArchiveOptions(input: {
+  logger: Logger;
+  paseoHome?: string;
+  workspaceGitService: AutoArchiveObservationService;
+  listActiveWorkspaces: AutoArchiveOnMergeOptions["listActiveWorkspaces"];
+  getAutoArchivedChangeRequestUrl?: AutoArchiveOnMergeOptions["getAutoArchivedChangeRequestUrl"];
+}): AutoArchiveOnMergeOptions {
+  return {
+    logger: input.logger,
+    paseoHome: input.paseoHome ?? "/paseo-home",
+    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: true }) },
+    workspaceGitService: {
+      ...input.workspaceGitService,
+      invalidateWorktrees() {},
+    },
+    github: {
+      invalidate() {},
+    },
+    agentManager: {
+      listAgents: () => [],
+      getAgent: () => null,
+      archiveAgent: async () => ({ archivedAt: "2026-11-29T00:00:00.000Z" }),
+      archiveSnapshot: async () => {
+        throw new Error("archiveSnapshot is not expected in this fixture");
+      },
+    },
+    agentStorage: {
+      listByWorkspace: async () => [],
+    },
+    terminalManager: null,
+    findWorkspaceIdForCwd: async () => null,
+    listActiveWorkspaces: input.listActiveWorkspaces,
+    getAutoArchivedChangeRequestUrl:
+      input.getAutoArchivedChangeRequestUrl ?? (async () => null),
+    archiveWorkspaceRecord: async () => {},
+    markWorkspaceArchiving() {},
+    clearWorkspaceArchiving() {},
+    emitWorkspaceUpdatesForWorkspaceIds: async () => {},
+    assertWorkspaceAutomationAllowed: async () => {},
+    isCheckoutUntrusted: async () => false,
+    lifecycle: null,
+  };
+}
 
 function run(cwd: string, args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "pipe" });
@@ -110,10 +175,10 @@ async function createWorkspaceJourney() {
     };
   }
 
-  const options = {
-    logger: { child: () => ({ warn: vi.fn() }) } as unknown as Logger,
-    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: true }) },
+  const options = createAutoArchiveOptions({
+    logger: pino({ level: "silent" }),
     workspaceGitService: {
+      availability: WORKSPACE_GIT_AVAILABLE,
       onSnapshotUpdated: (nextListener: (next: WorkspaceGitRuntimeSnapshot) => void) => {
         listener = nextListener;
         return {
@@ -125,8 +190,8 @@ async function createWorkspaceJourney() {
       getSnapshot: async () => snapshot(),
     },
     listActiveWorkspaces: async () =>
-      active ? [{ workspaceId, cwd: worktree.worktreePath, kind: "worktree" as const }] : [],
-  } as unknown as AutoArchiveOnMergeOptions;
+      active ? [createActiveWorktree(workspaceId, worktree.worktreePath)] : [],
+  });
   const dependencies: AutoArchiveOnMergeDependencies = {
     archiveIfSafe: async () => {
       active = false;
@@ -206,11 +271,11 @@ async function createUnobservedWorkspace(journeyOptions?: {
     },
   });
   cleanupServices.push(service);
-  const options = {
+  const options = createAutoArchiveOptions({
     logger,
     paseoHome,
-    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: true }) },
     workspaceGitService: {
+      availability: service.availability,
       onSnapshotUpdated: service.onSnapshotUpdated.bind(service),
       getSnapshot: async (
         snapshotCwd: string,
@@ -227,8 +292,8 @@ async function createUnobservedWorkspace(journeyOptions?: {
     },
     getAutoArchivedChangeRequestUrl: async () => null,
     listActiveWorkspaces: async () =>
-      active ? [{ workspaceId: "workspace-under-test", cwd, kind: "worktree" }] : [],
-  } as unknown as AutoArchiveOnMergeOptions;
+      active ? [createActiveWorktree("workspace-under-test", cwd)] : [],
+  });
   setupAutoArchiveOnMerge(options, {
     resolvePath: path.resolve,
     archiveIfSafe: async (input) => {

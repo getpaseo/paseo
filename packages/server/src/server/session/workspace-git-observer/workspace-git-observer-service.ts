@@ -48,7 +48,7 @@ export interface WorkspaceGitObserverService {
 }
 
 export function createWorkspaceGitObserverService(deps: {
-  workspaceGitService: Pick<WorkspaceGitService, "registerWorkspace">;
+  workspaceGitService: Pick<WorkspaceGitService, "availability" | "registerWorkspace">;
   emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
   emitStatusUpdate: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => void;
   onBranchChanged?: (
@@ -134,7 +134,7 @@ export function createWorkspaceGitObserverService(deps: {
     if (currentState && currentState.cwd !== normalizedCwd) {
       removeForWorkspaceId(options.workspaceId);
     }
-    if (!options.isGit) {
+    if (!workspaceGitService.availability.available || !options.isGit) {
       removeForWorkspaceId(options.workspaceId);
       return;
     }

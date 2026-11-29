@@ -24,6 +24,10 @@ import type {
   WorkspaceGitService,
 } from "../../workspace-git-service.js";
 import {
+  InactiveWorkspaceGitService,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+} from "../../workspace-git-service.js";
+import {
   createNoGitWorkspaceRuntimeSnapshot,
   createNoopWorkspaceGitService,
 } from "../../test-utils/workspace-git-service-stub.js";
@@ -110,6 +114,7 @@ interface RecordedGeneratorCalls {
 function makeCheckoutSession(options?: {
   paseoHome?: string;
   git?: Partial<WorkspaceGitService>;
+  gitService?: WorkspaceGitService;
   diff?: CheckoutDiffSubscriber;
   github?: Partial<ForgeService>;
   host?: Partial<CheckoutSessionHost>;
@@ -169,7 +174,8 @@ function makeCheckoutSession(options?: {
   const checkout = new CheckoutSession({
     host,
     gitMutation,
-    workspaceGitService: createNoopWorkspaceGitService(options?.git),
+    workspaceGitService:
+      options?.gitService ?? createNoopWorkspaceGitService(options?.git),
     github,
     checkoutDiffManager:
       options?.diff ?? createFakeDiffSubscriber({ cwd: "", files: [], error: null }).subscriber,
@@ -224,6 +230,346 @@ function createGitSnapshot(
 }
 
 describe("CheckoutSession", () => {
+  const unavailableOwnerCases: Array<{
+    name: string;
+    invoke(checkout: CheckoutSession, delivery: SessionDelivery): Promise<void>;
+  }> = [
+    {
+      name: "status",
+      invoke: (checkout) =>
+        checkout.handleStatusRequest({
+          type: "checkout_status_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-status",
+        }),
+    },
+    {
+      name: "commit list",
+      invoke: (checkout) =>
+        checkout.handleCommitsListRequest({
+          type: "checkout.commits.list.request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-commits",
+        }),
+    },
+    {
+      name: "worktree list",
+      invoke: (checkout) =>
+        checkout.handleWorktreesListRequest({
+          type: "checkout.worktrees.list.request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-worktrees",
+        }),
+    },
+    {
+      name: "commit file diff",
+      invoke: (checkout) =>
+        checkout.handleCommitFileDiffRequest(
+          {
+            type: "checkout.commits.file_diff.request",
+            cwd: "/workspace-git-off-owner-must-not-run",
+            sha: "HEAD",
+            path: "file.txt",
+            requestId: "git-off-commit-file",
+          },
+          new AbortController().signal,
+        ),
+    },
+    {
+      name: "branch validation",
+      invoke: (checkout) =>
+        checkout.handleValidateBranchRequest({
+          type: "validate_branch_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          branchName: "main",
+          requestId: "git-off-validate",
+        }),
+    },
+    {
+      name: "branch suggestions",
+      invoke: (checkout) =>
+        checkout.handleBranchSuggestionsRequest({
+          type: "branch_suggestions_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-suggestions",
+        }),
+    },
+    {
+      name: "diff read",
+      invoke: (checkout) =>
+        checkout.handleReadDiffRequest({
+          type: "checkout.diff.get.request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          compare: { mode: "uncommitted" },
+          requestId: "git-off-diff-read",
+        }),
+    },
+    {
+      name: "diff subscription",
+      invoke: (checkout, delivery) =>
+        checkout.handleSubscribeDiffRequest(
+          {
+            type: "subscribe_checkout_diff_request",
+            subscriptionId: "git-off-subscription",
+            cwd: "/workspace-git-off-owner-must-not-run",
+            compare: { mode: "uncommitted" },
+            requestId: "git-off-subscribe",
+          },
+          delivery,
+        ),
+    },
+    {
+      name: "refresh",
+      invoke: (checkout) =>
+        checkout.handleRefreshRequest({
+          type: "checkout.refresh.request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-refresh",
+        }),
+    },
+    {
+      name: "branch switch",
+      invoke: (checkout) =>
+        checkout.handleCheckoutSwitchBranchRequest({
+          type: "checkout_switch_branch_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          branch: "main",
+          requestId: "git-off-switch",
+        }),
+    },
+    {
+      name: "branch rename",
+      invoke: (checkout) =>
+        checkout.handleCheckoutRenameBranchRequest({
+          type: "checkout.rename_branch.request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          branch: "renamed",
+          requestId: "git-off-rename",
+        }),
+    },
+    {
+      name: "discard",
+      invoke: (checkout) =>
+        checkout.handleCheckoutDiscardChangesRequest({
+          type: "checkout.discard_changes.request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          paths: ["file.txt"],
+          requestId: "git-off-discard",
+        }),
+    },
+    {
+      name: "stash save",
+      invoke: (checkout) =>
+        checkout.handleStashSaveRequest({
+          type: "stash_save_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-stash-save",
+        }),
+    },
+    {
+      name: "stash pop",
+      invoke: (checkout) =>
+        checkout.handleStashPopRequest({
+          type: "stash_pop_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          stashIndex: 0,
+          requestId: "git-off-stash-pop",
+        }),
+    },
+    {
+      name: "stash list",
+      invoke: (checkout) =>
+        checkout.handleStashListRequest({
+          type: "stash_list_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-stash-list",
+        }),
+    },
+    {
+      name: "commit",
+      invoke: (checkout) =>
+        checkout.handleCheckoutCommitRequest({
+          type: "checkout_commit_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          message: "must not commit",
+          requestId: "git-off-commit",
+        }),
+    },
+    {
+      name: "merge",
+      invoke: (checkout) =>
+        checkout.handleCheckoutMergeRequest({
+          type: "checkout_merge_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          baseRef: "main",
+          requestId: "git-off-merge",
+        }),
+    },
+    {
+      name: "merge from base",
+      invoke: (checkout) =>
+        checkout.handleCheckoutMergeFromBaseRequest({
+          type: "checkout_merge_from_base_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          baseRef: "main",
+          requestId: "git-off-merge-from-base",
+        }),
+    },
+    {
+      name: "pull",
+      invoke: (checkout) =>
+        checkout.handleCheckoutPullRequest({
+          type: "checkout_pull_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-pull",
+        }),
+    },
+    {
+      name: "push",
+      invoke: (checkout) =>
+        checkout.handleCheckoutPushRequest({
+          type: "checkout_push_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-push",
+        }),
+    },
+    {
+      name: "change request creation",
+      invoke: (checkout) =>
+        checkout.handleCheckoutPrCreateRequest({
+          type: "checkout_pr_create_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          title: "must not create",
+          body: "must not create",
+          requestId: "git-off-pr-create",
+        }),
+    },
+    {
+      name: "change request merge",
+      invoke: (checkout) =>
+        checkout.handleCheckoutPrMergeRequest({
+          type: "checkout_pr_merge_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          mergeMethod: "merge",
+          requestId: "git-off-pr-merge",
+        }),
+    },
+    {
+      name: "change request auto-merge",
+      invoke: (checkout) =>
+        checkout.handleCheckoutForgeSetAutoMergeRequest({
+          type: "checkout.forge.set_auto_merge.request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          enabled: true,
+          mergeMethod: "merge",
+          requestId: "git-off-auto-merge",
+        }),
+    },
+    {
+      name: "change request status",
+      invoke: (checkout) =>
+        checkout.handleCheckoutPrStatusRequest({
+          type: "checkout_pr_status_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          requestId: "git-off-pr-status",
+        }),
+    },
+    {
+      name: "change request timeline",
+      invoke: (checkout) =>
+        checkout.handlePullRequestTimelineRequest({
+          type: "pull_request_timeline_request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          prNumber: 1,
+          repoOwner: "acme",
+          repoName: "repo",
+          requestId: "git-off-timeline",
+        }),
+    },
+    {
+      name: "check details",
+      invoke: (checkout) =>
+        checkout.handleCheckoutForgeGetCheckDetailsRequest({
+          type: "checkout.forge.get_check_details.request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          checkRunId: 1,
+          requestId: "git-off-check-details",
+        }),
+    },
+    {
+      name: "forge search",
+      invoke: (checkout) =>
+        checkout.handleForgeSearchRequest({
+          type: "forge.search.request",
+          cwd: "/workspace-git-off-owner-must-not-run",
+          query: "must not search",
+          requestId: "git-off-forge-search",
+        }),
+    },
+  ];
+
+  it.each(unavailableOwnerCases)(
+    "$name rejects before owner side effects when Workspace Git is unavailable",
+    async ({ invoke }) => {
+      let deliveryEmits = 0;
+      const delivery = new SessionDelivery(() => {
+        deliveryEmits += 1;
+      });
+      const workspaceGitAccesses: PropertyKey[] = [];
+      const workspaceGitService = new Proxy<WorkspaceGitService>(
+        new InactiveWorkspaceGitService(),
+        {
+          get(target, property, receiver) {
+            if (property !== "availability") {
+              workspaceGitAccesses.push(property);
+            }
+            return Reflect.get(target, property, receiver);
+          },
+        },
+      );
+      const diffAccesses: PropertyKey[] = [];
+      const diff = new Proxy<CheckoutDiffSubscriber>(
+        createFakeDiffSubscriber({ cwd: "", files: [], error: null }).subscriber,
+        {
+          get(target, property, receiver) {
+            diffAccesses.push(property);
+            return Reflect.get(target, property, receiver);
+          },
+        },
+      );
+      const {
+        checkout,
+        emitted,
+        hostCalls,
+        gitMutationCalls,
+        generatorCalls,
+      } = makeCheckoutSession({ gitService: workspaceGitService, diff });
+
+      await expect(invoke(checkout, delivery)).rejects.toMatchObject({
+        code: WORKSPACE_GIT_UNAVAILABLE_CODE,
+        name: "WorkspaceGitUnavailableError",
+      });
+      expect(emitted).toEqual([]);
+      expect(hostCalls).toEqual({
+        emitWorkspaceUpdateForCwd: [],
+        handleWorkspaceGitBranchSnapshot: [],
+        renameCurrentBranch: [],
+      });
+      expect(gitMutationCalls).toEqual({
+        notifyGitMutation: [],
+        checkoutExistingBranch: [],
+      });
+      expect(generatorCalls).toEqual({
+        generateCommitMessage: [],
+        generatePullRequestText: [],
+      });
+      expect(workspaceGitAccesses).toEqual([]);
+      expect(diffAccesses).toEqual([]);
+      expect(deliveryEmits).toBe(0);
+      await delivery.close();
+    },
+  );
+
   describe("status", () => {
     it("emits a checkout status response built from the git snapshot", async () => {
       const { checkout, emitted } = makeCheckoutSession({

@@ -8,7 +8,10 @@ import type { AgentStorage } from "./agent/agent-storage.js";
 import { classifyDirectoryForProjectMembership } from "./workspace-registry-bootstrap-legacy.js";
 import { generateWorkspaceId } from "./workspace-registry-model.js";
 import { backfillWorkspaceIdForLegacyAgents } from "./migrations/backfill-workspace-id.migration.js";
-import type { WorkspaceGitService } from "./workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
@@ -45,6 +48,17 @@ function resolveAgentUpdatedAt(record: StoredAgentRecord): string {
   return record.lastActivityAt || record.updatedAt || record.createdAt || new Date(0).toISOString();
 }
 
+function isMaterializableAgentRecord(record: StoredAgentRecord): boolean {
+  if (record.archivedAt) {
+    return false;
+  }
+  try {
+    return statSync(record.cwd).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export async function bootstrapWorkspaceRegistries(options: {
   serverId?: string;
   paseoHome: string;
@@ -60,6 +74,24 @@ export async function bootstrapWorkspaceRegistries(options: {
   ]);
 
   await Promise.all([options.projectRegistry.initialize(), options.workspaceRegistry.initialize()]);
+
+  if (!options.workspaceGitService.availability.available) {
+    if (!projectsExists || !workspacesExists) {
+      const [existingWorkspaces, agentRecords] = await Promise.all([
+        options.workspaceRegistry.listAll(),
+        options.agentStorage.listAll(),
+      ]);
+      const requiresMissingProjectIdentity =
+        !projectsExists && existingWorkspaces.length > 0;
+      const requiresMissingWorkspaceIdentity =
+        !workspacesExists && agentRecords.some(isMaterializableAgentRecord);
+      if (requiresMissingProjectIdentity || requiresMissingWorkspaceIdentity) {
+        assertWorkspaceGitAvailable(options.workspaceGitService);
+      }
+    }
+    await backfillWorkspaceIdForLegacyAgents(options);
+    return;
+  }
 
   // COMPAT(worktree-branch-identity): added in v0.4.0 on 2026-08-15; remove after
   // 2027-02-15. Older worktrees did not pin branch-off/check-out branch identity.
@@ -100,14 +132,7 @@ export async function bootstrapWorkspaceRegistries(options: {
   // A legacy agent can outlive its working directory. Reconciliation treats a
   // missing directory as absent rather than asking Git about it; bootstrap must
   // do the same before materializing its first workspace record.
-  const activeRecords = records.filter((record) => {
-    if (record.archivedAt) return false;
-    try {
-      return statSync(record.cwd).isDirectory();
-    } catch {
-      return false;
-    }
-  });
+  const activeRecords = records.filter(isMaterializableAgentRecord);
   const recordsByDirectoryKey = new Map<
     string,
     {

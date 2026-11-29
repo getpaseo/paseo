@@ -88,16 +88,15 @@ import type { HubExecutionAgents } from "./hub/daemon-executions.js";
 import type { AgentProvider } from "./agent/agent-sdk-types.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { attachMutableProviderConfigOwner } from "./agent/mutable-provider-config-owner.js";
-import type {
-  WorkspaceGitRuntimeSnapshot,
-  WorkspaceGitService,
-  WorkspaceGitServiceMetrics,
+import {
+  InactiveWorkspaceGitService,
+  type WorkspaceGitService,
+  type WorkspaceGitServiceMetrics,
 } from "./workspace-git-service.js";
 import type { GitCommandRuntimeMetricsSnapshot } from "../utils/git-command-runtime-metrics.js";
 import { snapshotGitCommandRuntimeMetrics } from "../utils/run-git-command.js";
 import { createPluginClientId, isPluginClientId } from "./plugins/plugin-session-identity.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
-import { deriveProjectSlug } from "./workspace-git-metadata.js";
 import {
   createPushNotifications,
   type PushNotifications,
@@ -238,125 +237,6 @@ function resolveTerminalAttentionReason(input: {
 
 function terminalAttentionTitle(reason: TerminalAttentionReason): string {
   return reason === "needs_input" ? "Terminal needs input" : "Terminal finished";
-}
-
-function createFallbackWorkspaceGitSnapshot(cwd: string): WorkspaceGitRuntimeSnapshot {
-  return {
-    cwd,
-    git: {
-      isGit: false,
-      repoRoot: null,
-      mainRepoRoot: null,
-      currentBranch: null,
-      remoteUrl: null,
-      isPaseoOwnedWorktree: false,
-      isDirty: null,
-      baseRef: null,
-      aheadBehind: null,
-      upstreamRef: null,
-      aheadOfOrigin: null,
-      behindOfOrigin: null,
-      upstreamState: "none",
-      hasRemote: false,
-      pullRemote: null,
-      pushRemote: null,
-      firstPushRemote: null,
-      diffStat: null,
-    },
-    forge: {
-      featuresEnabled: false,
-      authState: "no_remote",
-      pullRequest: null,
-      error: null,
-    },
-  };
-}
-
-function createFallbackWorkspaceGitService(): WorkspaceGitService {
-  return {
-    registerWorkspace: () => ({
-      unsubscribe: () => {},
-    }),
-    onSnapshotUpdated: () => ({
-      unsubscribe: () => {},
-    }),
-    getCheckout: async (cwd: string) => ({
-      cwd,
-      isGit: false,
-      currentBranch: null,
-      remoteUrl: null,
-      worktreeRoot: null,
-      isPaseoOwnedWorktree: false,
-      mainRepoRoot: null,
-    }),
-    getSnapshot: async (cwd: string) => createFallbackWorkspaceGitSnapshot(cwd),
-    resolveForge: async () => null,
-    getCheckoutDiff: async () => ({ diff: "" }),
-    validateBranchRef: async () => ({ kind: "not-found" }),
-    hasLocalBranch: async () => false,
-    suggestBranchesForCwd: async () => [],
-    listStashes: async () => [],
-    listWorktrees: async () => [],
-    invalidateWorktrees: () => {},
-    getProjectSlug: async (cwd: string) => {
-      const snapshot = createFallbackWorkspaceGitSnapshot(cwd);
-      return deriveProjectSlug(cwd, snapshot.git.isGit ? snapshot.git.remoteUrl : null);
-    },
-    resolveRepoRoot: async (cwd: string) => cwd,
-    resolveDefaultBranch: async () => "main",
-    resolveRepoRemoteUrl: async () => null,
-    refresh: async () => {},
-    requestWorkingTreeWatch: async () => ({
-      repoRoot: null,
-      unsubscribe: () => {},
-    }),
-    scheduleRefreshForCwd: () => {},
-    onWorkspaceStateMayHaveChanged: () => {},
-    invalidateForge: () => {},
-    getMetrics: () => ({
-      workspaceTargetCount: 0,
-      workspaceListenerCount: 0,
-      repositoryTargetCount: 0,
-      repositoryWorkspaceLinkCount: 0,
-      workingTreeWatchTargetCount: 0,
-      workingTreeWatchListenerCount: 0,
-      workspaceObservationSetupInFlightCount: 0,
-      workingTreeWatchSetupInFlightCount: 0,
-      workspaceRefreshInFlightCount: 0,
-      workspaceRefreshQueuedCount: 0,
-      workspaceRefreshAdmissionActiveCount: 0,
-      workspaceRefreshAdmissionPendingCount: 0,
-      workspaceObservationSetupAdmissionActiveCount: 0,
-      workspaceObservationSetupAdmissionPendingCount: 0,
-      fetchInFlightCount: 0,
-      snapshotUpdatedListenerCount: 0,
-      watcherErrorCallbackCount: 0,
-      fileObserver: {
-        activeObservationCount: 0,
-        nativeHandleCount: 0,
-        nativeTrackedFileCount: 0,
-        pendingEventCount: 0,
-        pendingReconciliationWorkCount: 0,
-        pendingClassificationCount: 0,
-        reconciliationInFlightCount: 0,
-        reconciliationCount: 0,
-        scopedReconciliationCount: 0,
-        fullReconciliationCount: 0,
-        reconciliationFailureCount: 0,
-        observerFailureCount: 0,
-        directoryLimitFailureCount: 0,
-        nativeEventCount: 0,
-        nativeChangeEventCount: 0,
-        nativeRenameEventCount: 0,
-        nativePathlessEventCount: 0,
-        nativeClassificationCount: 0,
-        nativeShallowScanCount: 0,
-        lastReconciliationDurationMs: 0,
-        maxReconciliationDurationMs: 0,
-      },
-    }),
-    dispose: async () => {},
-  };
 }
 
 function createNoopProjectRegistry(): ProjectRegistry {
@@ -847,7 +727,7 @@ export class VoiceAssistantWebSocketServer {
     this.scheduleService = requiredServices.scheduleService;
     this.checkoutDiffManager = requiredServices.checkoutDiffManager;
     this.github = github ?? createGitHubService();
-    this.workspaceGitService = workspaceGitService ?? createFallbackWorkspaceGitService();
+    this.workspaceGitService = workspaceGitService ?? new InactiveWorkspaceGitService();
     this.worktreesRoot = daemonRuntimeConfig?.worktreesRoot;
     this.workspaceBaseBranch = createWorkspaceBaseBranchService({
       paseoHome,

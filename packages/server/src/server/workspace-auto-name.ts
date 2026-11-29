@@ -10,7 +10,10 @@ import {
   type AttemptFirstAgentBranchAutoNameResult,
 } from "./paseo-worktree-service.js";
 import type { GitMutationService } from "./session/git-mutation/git-mutation-service.js";
-import type { WorkspaceGitService } from "./workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 import {
   generateBranchNameFromFirstAgentContext,
@@ -26,7 +29,7 @@ interface WorkspaceAutoNameOptions {
   agentManager: AgentManager;
   workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   workspaceGitService: WorkspaceGitService;
-  providerSnapshotManager: ProviderSnapshotManager;
+  providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   gitMutation: Pick<GitMutationService, "notifyGitMutation">;
   emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
@@ -43,7 +46,7 @@ export class WorkspaceAutoName {
   private readonly agentManager: AgentManager;
   private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   private readonly workspaceGitService: WorkspaceGitService;
-  private readonly providerSnapshotManager: ProviderSnapshotManager;
+  private readonly providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
   private readonly readDaemonConfig: () => StructuredGenerationDaemonConfig;
   private readonly gitMutation: Pick<GitMutationService, "notifyGitMutation">;
   private readonly emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
@@ -72,6 +75,7 @@ export class WorkspaceAutoName {
     },
     context: ScheduleContext = {},
   ): void {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     this.schedule(
       () =>
         this.maybeAutoNameWorkspaceBranchForFirstAgent({
@@ -108,6 +112,7 @@ export class WorkspaceAutoName {
     firstAgentContext: FirstAgentContext;
     currentSelection: CurrentSelection;
   }): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const worktreeRoot = input.workspace.worktreeRoot ?? input.workspace.cwd;
     let generated: GeneratedWorkspaceName | null = null;
     const result: AttemptFirstAgentBranchAutoNameResult = await attemptFirstAgentBranchAutoName({

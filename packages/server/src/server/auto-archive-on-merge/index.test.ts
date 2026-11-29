@@ -1,13 +1,83 @@
 import { resolve } from "node:path";
-import type { Logger } from "pino";
+import pino, { type Logger } from "pino";
 import { expect, test, vi } from "vitest";
 
 import {
   setupAutoArchiveOnMerge,
   type AutoArchiveOnMergeDependencies,
   type AutoArchiveOnMergeOptions,
+  type AutoArchiveOnMergeUnavailableOptions,
 } from "./index.js";
-import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import {
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE,
+  type WorkspaceGitRuntimeSnapshot,
+  type WorkspaceGitService,
+} from "../workspace-git-service.js";
+import type { ActiveWorkspaceRef } from "../workspace-archive-service.js";
+
+type AutoArchiveObservationService = Pick<
+  WorkspaceGitService,
+  "availability" | "getSnapshot" | "onSnapshotUpdated"
+>;
+
+function createActiveWorkspace(
+  workspaceId: string,
+  cwd: string,
+): ActiveWorkspaceRef {
+  return {
+    workspaceId,
+    cwd,
+    kind: "directory",
+    worktreeRoot: null,
+    isPaseoOwnedWorktree: false,
+    mainRepoRoot: null,
+  };
+}
+
+function createOptions(input: {
+  workspaceGitService: AutoArchiveObservationService;
+  listActiveWorkspaces: AutoArchiveOnMergeOptions["listActiveWorkspaces"];
+  autoArchiveAfterMerge?: boolean;
+  logger?: Logger;
+}): AutoArchiveOnMergeOptions {
+  return {
+    logger: input.logger ?? pino({ level: "silent" }),
+    paseoHome: "/paseo-home",
+    daemonConfigStore: {
+      get: () => ({ autoArchiveAfterMerge: input.autoArchiveAfterMerge ?? true }),
+    },
+    workspaceGitService: {
+      ...input.workspaceGitService,
+      invalidateWorktrees() {},
+    },
+    github: {
+      invalidate() {},
+    },
+    agentManager: {
+      listAgents: () => [],
+      getAgent: () => null,
+      archiveAgent: async () => ({ archivedAt: "2026-11-29T00:00:00.000Z" }),
+      archiveSnapshot: async () => {
+        throw new Error("archiveSnapshot is not expected in this fixture");
+      },
+    },
+    agentStorage: {
+      listByWorkspace: async () => [],
+    },
+    terminalManager: null,
+    findWorkspaceIdForCwd: async () => null,
+    listActiveWorkspaces: input.listActiveWorkspaces,
+    getAutoArchivedChangeRequestUrl: async () => null,
+    archiveWorkspaceRecord: async () => {},
+    markWorkspaceArchiving() {},
+    clearWorkspaceArchiving() {},
+    emitWorkspaceUpdatesForWorkspaceIds: async () => {},
+    assertWorkspaceAutomationAllowed: async () => {},
+    isCheckoutUntrusted: async () => false,
+    lifecycle: null,
+  };
+}
 
 function createSnapshot(
   cwd: string,
@@ -51,10 +121,9 @@ test("fans one fresh observation out to every workspace attached to its exact cw
   const eventSnapshot = createSnapshot("/repo/worktree/.");
   const freshSnapshot = createSnapshot("/repo/worktree");
   const getSnapshot = vi.fn(async () => freshSnapshot);
-  const options = {
-    logger: { child: () => ({ warn: vi.fn() }) } as unknown as Logger,
-    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: true }) },
+  const options = createOptions({
     workspaceGitService: {
+      availability: WORKSPACE_GIT_AVAILABLE,
       onSnapshotUpdated: (listener: (next: WorkspaceGitRuntimeSnapshot) => void) => {
         onSnapshotUpdated = listener;
         return { unsubscribe: vi.fn() };
@@ -62,11 +131,11 @@ test("fans one fresh observation out to every workspace attached to its exact cw
       getSnapshot,
     },
     listActiveWorkspaces: async () => [
-      { workspaceId: "workspace-a", cwd: "/repo/worktree" },
-      { workspaceId: "workspace-b", cwd: "/repo/worktree/child/.." },
-      { workspaceId: "workspace-other", cwd: "/repo/other" },
+      createActiveWorkspace("workspace-a", "/repo/worktree"),
+      createActiveWorkspace("workspace-b", "/repo/worktree/child/.."),
+      createActiveWorkspace("workspace-other", "/repo/other"),
     ],
-  } as unknown as AutoArchiveOnMergeOptions;
+  });
   const calls: Array<{ workspaceId: string; pullRequest: unknown }> = [];
   let resolveFinished: (() => void) | null = null;
   const finished = new Promise<void>((resolvePromise) => {
@@ -104,10 +173,9 @@ test("fans one fresh observation out to every workspace attached to its exact cw
 test("serializes the complete fan-out for duplicate merge events on one cwd", async () => {
   let onSnapshotUpdated: ((snapshot: WorkspaceGitRuntimeSnapshot) => void) | null = null;
   const snapshot = createSnapshot("/repo/worktree/.");
-  const options = {
-    logger: { child: () => ({ warn: vi.fn() }) } as unknown as Logger,
-    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: true }) },
+  const options = createOptions({
     workspaceGitService: {
+      availability: WORKSPACE_GIT_AVAILABLE,
       onSnapshotUpdated: (listener: (next: WorkspaceGitRuntimeSnapshot) => void) => {
         onSnapshotUpdated = listener;
         return { unsubscribe: vi.fn() };
@@ -115,10 +183,10 @@ test("serializes the complete fan-out for duplicate merge events on one cwd", as
       getSnapshot: async () => snapshot,
     },
     listActiveWorkspaces: async () => [
-      { workspaceId: "workspace-a", cwd: "/repo/worktree" },
-      { workspaceId: "workspace-b", cwd: "/repo/worktree/child/.." },
+      createActiveWorkspace("workspace-a", "/repo/worktree"),
+      createActiveWorkspace("workspace-b", "/repo/worktree/child/.."),
     ],
-  } as unknown as AutoArchiveOnMergeOptions;
+  });
   const archivedWorkspaceIds: string[] = [];
   let releaseFirstArchive: (() => void) | null = null;
   const firstArchivePaused = new Promise<void>((resolvePromise) => {
@@ -161,20 +229,20 @@ test("does not fan out a stale merged event when the fresh observation has no PR
   freshSnapshot.forge.pullRequest = null;
   const archiveIfSafe = vi.fn();
   const getSnapshot = vi.fn(async () => freshSnapshot);
-  const options = {
-    logger: { child: () => ({ warn: vi.fn() }) } as unknown as Logger,
-    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: true }) },
+  const listActiveWorkspaces = vi.fn<AutoArchiveOnMergeOptions["listActiveWorkspaces"]>(
+    async () => [createActiveWorkspace("workspace-a", "/repo/worktree")],
+  );
+  const options = createOptions({
     workspaceGitService: {
+      availability: WORKSPACE_GIT_AVAILABLE,
       onSnapshotUpdated: (listener: (next: WorkspaceGitRuntimeSnapshot) => void) => {
         onSnapshotUpdated = listener;
         return { unsubscribe: vi.fn() };
       },
       getSnapshot,
     },
-    listActiveWorkspaces: vi.fn(async () => [
-      { workspaceId: "workspace-a", cwd: "/repo/worktree" },
-    ]),
-  } as unknown as AutoArchiveOnMergeOptions;
+    listActiveWorkspaces,
+  });
 
   setupAutoArchiveOnMerge(options, { archiveIfSafe, resolvePath: resolve });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
@@ -188,12 +256,18 @@ test("does not fan out a stale merged event when the fresh observation has no PR
 
 test("logs and skips when the fresh observation cannot be read", async () => {
   let onSnapshotUpdated: ((snapshot: WorkspaceGitRuntimeSnapshot) => void) | null = null;
-  const warn = vi.fn();
+  const logger = pino({ level: "silent" });
+  const childLogger = logger.child({ module: "auto-archive-on-merge-test" });
+  const warn = vi.spyOn(childLogger, "warn").mockImplementation(() => undefined);
+  vi.spyOn(logger, "child").mockReturnValue(childLogger);
   const archiveIfSafe = vi.fn();
-  const options = {
-    logger: { child: () => ({ warn }) } as unknown as Logger,
-    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: true }) },
+  const listActiveWorkspaces = vi.fn<AutoArchiveOnMergeOptions["listActiveWorkspaces"]>(
+    async () => [],
+  );
+  const options = createOptions({
+    logger,
     workspaceGitService: {
+      availability: WORKSPACE_GIT_AVAILABLE,
       onSnapshotUpdated: (listener: (next: WorkspaceGitRuntimeSnapshot) => void) => {
         onSnapshotUpdated = listener;
         return { unsubscribe: vi.fn() };
@@ -202,8 +276,8 @@ test("logs and skips when the fresh observation cannot be read", async () => {
         throw new Error("snapshot failed");
       },
     },
-    listActiveWorkspaces: vi.fn(),
-  } as unknown as AutoArchiveOnMergeOptions;
+    listActiveWorkspaces,
+  });
 
   setupAutoArchiveOnMerge(options, { archiveIfSafe, resolvePath: resolve });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
@@ -221,24 +295,44 @@ test("logs and skips when the fresh observation cannot be read", async () => {
 
 test("does not read an observation when auto-archive is disabled", async () => {
   let onSnapshotUpdated: ((snapshot: WorkspaceGitRuntimeSnapshot) => void) | null = null;
-  const getSnapshot = vi.fn();
+  const getSnapshot = vi.fn<WorkspaceGitService["getSnapshot"]>(async (cwd) =>
+    createSnapshot(cwd),
+  );
   const archiveIfSafe = vi.fn();
-  const options = {
-    logger: { child: () => ({ warn: vi.fn() }) } as unknown as Logger,
-    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: false }) },
+  const listActiveWorkspaces = vi.fn<AutoArchiveOnMergeOptions["listActiveWorkspaces"]>(
+    async () => [],
+  );
+  const options = createOptions({
+    autoArchiveAfterMerge: false,
     workspaceGitService: {
+      availability: WORKSPACE_GIT_AVAILABLE,
       onSnapshotUpdated: (listener: (next: WorkspaceGitRuntimeSnapshot) => void) => {
         onSnapshotUpdated = listener;
         return { unsubscribe: vi.fn() };
       },
       getSnapshot,
     },
-    listActiveWorkspaces: vi.fn(),
-  } as unknown as AutoArchiveOnMergeOptions;
+    listActiveWorkspaces,
+  });
 
   setupAutoArchiveOnMerge(options, { archiveIfSafe, resolvePath: resolve });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   onSnapshotUpdated(createSnapshot("/repo/worktree"));
   expect(getSnapshot).not.toHaveBeenCalled();
   expect(archiveIfSafe).not.toHaveBeenCalled();
+});
+
+test("does not register a snapshot listener when Workspace Git is unavailable", () => {
+  const onSnapshotUpdated = vi.fn();
+  const options = {
+    workspaceGitService: {
+      availability: WORKSPACE_GIT_UNAVAILABLE,
+      onSnapshotUpdated,
+    },
+  } satisfies AutoArchiveOnMergeUnavailableOptions;
+
+  const subscription = setupAutoArchiveOnMerge(options);
+
+  expect(onSnapshotUpdated).not.toHaveBeenCalled();
+  expect(() => subscription.unsubscribe()).not.toThrow();
 });

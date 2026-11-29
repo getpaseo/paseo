@@ -1,6 +1,10 @@
 import type { CheckoutDiffResult } from "../../utils/checkout-git.js";
 import { deriveProjectSlug } from "../workspace-git-metadata.js";
-import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "../workspace-git-service.js";
+import {
+  WORKSPACE_GIT_AVAILABLE,
+  type WorkspaceGitRuntimeSnapshot,
+  type WorkspaceGitService,
+} from "../workspace-git-service.js";
 
 export function createNoGitWorkspaceRuntimeSnapshot(cwd: string): WorkspaceGitRuntimeSnapshot {
   return {
@@ -32,6 +36,7 @@ export function createNoopWorkspaceGitService(
   overrides: Partial<WorkspaceGitService> = {},
 ): WorkspaceGitService {
   const service: WorkspaceGitService = {
+    availability: WORKSPACE_GIT_AVAILABLE,
     registerWorkspace: () => ({
       unsubscribe: () => {},
     }),

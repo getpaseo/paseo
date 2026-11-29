@@ -6,7 +6,10 @@ import type { Logger } from "pino";
 
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
-import type { WorkspaceGitService } from "./workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
 import type { ForgeService } from "../services/forge-service.js";
 import {
   deletePaseoWorktree,
@@ -48,8 +51,11 @@ export interface ArchiveDependencies {
   paseoWorktreesBaseRoot?: string;
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   workspaceArchiveOperations?: Pick<WorkspaceArchiveOperations, "withCheckout">;
-  github: ForgeService;
-  workspaceGitService: Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">;
+  github: Pick<ForgeService, "invalidate">;
+  workspaceGitService: Pick<
+    WorkspaceGitService,
+    "availability" | "getSnapshot" | "invalidateWorktrees"
+  >;
   agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot">;
   agentStorage: Pick<AgentStorage, "listByWorkspace">;
   // Resolves the worktree at a path to its workspaceId for archive-by-path. The
@@ -78,7 +84,9 @@ export interface ArchiveDependencies {
 export interface KillTerminalsForWorkspaceDependencies {
   detachTerminalStream?: (terminalId: string, options: { emitExit: boolean }) => void;
   sessionLogger: Logger;
-  terminalManager: TerminalManager | null;
+  terminalManager:
+    | Pick<TerminalManager, "listDirectories" | "getTerminals" | "killTerminalAndWait">
+    | null;
 }
 
 export type ArchiveScope =
@@ -342,6 +350,9 @@ async function resolveArchiveTarget(
         workspaceIds: [],
       };
     }
+    if (record.kind === "worktree" || record.isPaseoOwnedWorktree === true) {
+      assertWorkspaceGitAvailable(dependencies.workspaceGitService);
+    }
     const isArchived = "archivedAt" in record && Boolean(record.archivedAt);
     const backing = await resolveWorkspaceBackingDirectory(record, dependencies);
     const activeOnCheckout = await listActiveWorkspacesOnBacking(
@@ -370,6 +381,7 @@ async function resolveArchiveTarget(
     };
   }
 
+  assertWorkspaceGitAvailable(dependencies.workspaceGitService);
   const backing = await resolveBackingDirectory(scope.targetPath, dependencies);
   const matchesBackingDirectory = createRealpathAwarePathMatcher(backing.path);
   const targetWorkspaces = await listActiveWorkspacesOnBacking(
@@ -885,6 +897,7 @@ export async function killTerminalsForWorkspace(
 export async function archivePersistedWorkspaceRecord(input: {
   workspaceId: string;
   workspaceRegistry: Pick<WorkspaceRegistry, "get" | "archive">;
+  workspaceGitService: Pick<WorkspaceGitService, "availability">;
   archivedAt?: string;
   context?: WorkspaceArchiveContext;
 }): Promise<PersistedWorkspaceRecord | null> {
@@ -900,6 +913,7 @@ export async function archivePersistedWorkspaceRecord(input: {
   const archivedAt = input.archivedAt ?? new Date().toISOString();
   let head: string | null = null;
   if (existingWorkspace.kind === "worktree") {
+    assertWorkspaceGitAvailable(input.workspaceGitService);
     const cwd = existingWorkspace.worktreeRoot ?? existingWorkspace.cwd;
     head = await readWorktreeHeadReference(cwd);
   }

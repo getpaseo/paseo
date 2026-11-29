@@ -136,7 +136,10 @@ import {
 import { resolvePaseoToolPolicy } from "./agent/paseo-tool-policy.js";
 import { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { DaemonConfigBrowserToolsPolicy } from "./browser-tools/policy.js";
-import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
+import {
+  createWorkspaceGitService,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
   archiveByScope,
@@ -352,6 +355,7 @@ export interface PaseoDaemonConfig {
   usageEnabled?: boolean;
   browserToolsEnabled?: boolean;
   git?: {
+    enabled?: boolean;
     maxProcessesPerSecond: number;
     maxProcessConcurrency: number;
   };
@@ -441,6 +445,7 @@ export interface PaseoDaemon {
 export interface PaseoDaemonDependencies {
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
+  createWorkspaceGitService?: typeof createWorkspaceGitService;
   getTailscaleNetwork?: () => TailscaleNetwork;
   hubRelationshipRemote?: HubRelationshipRemote;
   hubRelationshipClock?: HubRelationshipClock;
@@ -518,6 +523,17 @@ function resolveReloadEnv(config: PaseoDaemonConfig): NodeJS.ProcessEnv {
   return config.configReload?.env ?? process.env;
 }
 
+function createInitialGitProcessConfig(config: ResolvedDaemonSettings): MutableDaemonConfig["git"] {
+  if (config.git === undefined) {
+    return resolveGitProcessPolicy({ env: process.env });
+  }
+
+  return {
+    maxProcessesPerSecond: config.git.maxProcessesPerSecond,
+    maxProcessConcurrency: config.git.maxProcessConcurrency,
+  };
+}
+
 function isListenOverridden(config: PaseoDaemonConfig): boolean {
   return config.configReload?.overrideControlledPaths.includes("daemon.listen") === true;
 }
@@ -534,7 +550,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     ...(config.hostnames !== undefined ? { hostnames: config.hostnames } : {}),
     cors: { allowedOrigins: config.corsAllowedOrigins },
     trustedProxies: config.trustedProxies ?? ["loopback"],
-    git: config.git ?? resolveGitProcessPolicy({ env: process.env }),
+    git: createInitialGitProcessConfig(config),
     app: { baseUrl: config.appBaseUrl ?? "https://app.paseo.sh" },
     ...(config.providerCatalogRefreshTimeoutMs !== undefined
       ? { catalogRefreshTimeoutMs: config.providerCatalogRefreshTimeoutMs }
@@ -926,7 +942,14 @@ export async function createPaseoDaemon(
   const forgeResolver = createForgeResolver({
     createService: (forge) => (forge === "github" ? github : createForgeService(forge)),
   });
-  const workspaceGitService = new WorkspaceGitServiceImpl({
+  const workspaceGitEnabled = config.git?.enabled !== false;
+  if (!workspaceGitEnabled) {
+    logger.info("Workspace Git is off by configuration");
+  }
+  const workspaceGitServiceFactory =
+    dependencies.createWorkspaceGitService ?? createWorkspaceGitService;
+  const workspaceGitService: WorkspaceGitService = workspaceGitServiceFactory({
+    enabled: workspaceGitEnabled,
     logger,
     paseoHome: config.paseoHome,
     worktreesRoot: config.worktreesRoot,
@@ -1099,6 +1122,7 @@ export async function createPaseoDaemon(
     const existingWorkspace = await archivePersistedWorkspaceRecord({
       workspaceId,
       workspaceRegistry,
+      workspaceGitService,
       context,
       archivedAt,
     });

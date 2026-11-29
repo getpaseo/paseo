@@ -1,21 +1,18 @@
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import type { Logger } from "pino";
 
-import type { AgentManager } from "../agent/agent-manager.js";
-import type { AgentStorage } from "../agent/agent-storage.js";
-import type { DaemonConfigStore } from "../daemon-config-store.js";
 import {
   archiveByScope,
   type ActiveWorkspaceRef,
   type ArchiveDependencies,
+  type KillTerminalsForWorkspaceDependencies,
   killTerminalsForWorkspace,
 } from "../workspace-archive-service.js";
-import type {
-  WorkspaceGitRuntimeSnapshot,
-  WorkspaceGitServiceImpl,
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitRuntimeSnapshot,
+  type WorkspaceGitService,
 } from "../workspace-git-service.js";
-import type { ForgeService } from "../../services/forge-service.js";
-import type { TerminalManager } from "../../terminal/terminal-manager.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
 import type { WorkspaceArchiveContext } from "../workspace-registry.js";
 import type { PluginWorktreeManagerRuntime } from "../plugins/runtime.js";
@@ -28,12 +25,15 @@ export interface AutoArchiveArchiveOptions {
   getWorkspace?: ArchiveDependencies["getWorkspace"];
   assertWorkspaceAutomationAllowed: ArchiveDependencies["assertWorkspaceAutomationAllowed"];
   isCheckoutUntrusted: ArchiveDependencies["isCheckoutUntrusted"];
-  daemonConfigStore: DaemonConfigStore;
-  workspaceGitService: WorkspaceGitServiceImpl;
-  github: ForgeService;
-  agentManager: AgentManager;
-  agentStorage: AgentStorage;
-  terminalManager: TerminalManager;
+  daemonConfigStore: { get(): { autoArchiveAfterMerge?: boolean } };
+  workspaceGitService: Pick<
+    WorkspaceGitService,
+    "availability" | "getSnapshot" | "invalidateWorktrees"
+  >;
+  github: ArchiveDependencies["github"];
+  agentManager: ArchiveDependencies["agentManager"];
+  agentStorage: ArchiveDependencies["agentStorage"];
+  terminalManager: KillTerminalsForWorkspaceDependencies["terminalManager"];
   findWorkspaceIdForCwd: (cwd: string) => Promise<string | null>;
   listActiveWorkspaces: () => Promise<ActiveWorkspaceRef[]>;
   getAutoArchivedChangeRequestUrl: (workspaceId: string) => Promise<string | null>;
@@ -90,6 +90,7 @@ export async function archiveIfSafe(input: {
     return;
   }
 
+  assertWorkspaceGitAvailable(options.workspaceGitService);
   const ownership = await deps.isPaseoOwnedWorktreeCwd(cwd, {
     paseoHome: options.paseoHome,
     worktreesRoot: options.paseoWorktreesBaseRoot,

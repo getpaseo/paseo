@@ -22,6 +22,11 @@ import {
   WorkspaceReconciliationService,
 } from "./workspace-reconciliation-service.js";
 import { deriveProjectKey } from "./project-key.js";
+import {
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
 
 let probeDirectory: string;
 let probePath: string;
@@ -85,6 +90,7 @@ function createWorkspaceGitServiceStub(
   >,
 ) {
   return {
+    availability: WORKSPACE_GIT_AVAILABLE,
     getCheckout: async (cwd: string) => {
       const metadata = metadataByCwd[cwd];
       if (!metadata) {
@@ -127,7 +133,13 @@ function createCheckout(
   };
 }
 
+const activeNoGitWorkspaceService = {
+  availability: WORKSPACE_GIT_AVAILABLE,
+  getCheckout: async (cwd: string) => createCheckout(cwd),
+} satisfies Pick<WorkspaceGitService, "availability" | "getCheckout">;
+
 class TestCheckouts {
+  readonly availability = WORKSPACE_GIT_AVAILABLE;
   readonly reads: string[] = [];
   private readonly checkouts = new Map<string, ProjectCheckoutLitePayload>();
 
@@ -175,6 +187,81 @@ describe("WorkspaceReconciliationService", () => {
     tempDirs.length = 0;
   });
 
+  test("does not create Git watchers, polls, or reads when Workspace Git is unavailable", async () => {
+    const { projectRegistry, workspaceRegistry } = createTestRegistries();
+    let watchCount = 0;
+    let timeoutCount = 0;
+    let intervalCount = 0;
+    let subscriptionCount = 0;
+    let checkoutReadCount = 0;
+    let registryReadCount = 0;
+    let callbackCount = 0;
+    const listProjects = projectRegistry.list.bind(projectRegistry);
+    const listWorkspaces = workspaceRegistry.listActive.bind(workspaceRegistry);
+    projectRegistry.list = async () => {
+      registryReadCount += 1;
+      return listProjects();
+    };
+    projectRegistry.subscribeToMutations = () => {
+      subscriptionCount += 1;
+      return () => {};
+    };
+    workspaceRegistry.listActive = async () => {
+      registryReadCount += 1;
+      return listWorkspaces();
+    };
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger: createTestLogger(),
+      workspaceGitService: {
+        availability: WORKSPACE_GIT_UNAVAILABLE,
+        getCheckout: async () => {
+          checkoutReadCount += 1;
+          throw new Error("Git checkout reads must not start");
+        },
+      },
+      watchProjectRoot: () => {
+        watchCount += 1;
+        return { close() {} };
+      },
+      onChanges: () => {
+        callbackCount += 1;
+      },
+      onWorkspacesChanged: async () => {
+        callbackCount += 1;
+      },
+      clock: {
+        setTimeout: () => {
+          timeoutCount += 1;
+          return { unref() {} };
+        },
+        clearTimeout() {},
+        setInterval: () => {
+          intervalCount += 1;
+          return { unref() {} };
+        },
+        clearInterval() {},
+      },
+    });
+
+    await service.start();
+    await service.reconcileNow();
+    await expect(service.reconcileGitMetadata()).resolves.toEqual({
+      changesApplied: [],
+      durationMs: 0,
+    });
+    await expect(service.runOnce()).resolves.toEqual({ changesApplied: [], durationMs: 0 });
+    expect(watchCount).toBe(0);
+    expect(timeoutCount).toBe(0);
+    expect(intervalCount).toBe(0);
+    expect(subscriptionCount).toBe(0);
+    expect(checkoutReadCount).toBe(0);
+    expect(registryReadCount).toBe(0);
+    expect(callbackCount).toBe(0);
+    service.dispose();
+  });
+
   test("does not emit a duplicate archive when user archival commits before reconciliation's archive", async () => {
     const rootPath = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-archive-commit-")));
     tempDirs.push(rootPath);
@@ -208,6 +295,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger: createTestLogger(),
       onWorkspaceArchived: (id) => {
         callbacks.push(id);
@@ -268,6 +356,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger,
       inspectionTimeoutMs: 30,
       inspectDirectory: async (targetPath) => {
@@ -352,6 +441,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger,
       inspectionTimeoutMs: 100,
       inspectDirectory: async (targetPath) => {
@@ -416,6 +506,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger: createTestLogger(),
       inspectionTimeoutMs: 30,
       inspectDirectory: async (targetPath) => {
@@ -620,6 +711,7 @@ describe("WorkspaceReconciliationService", () => {
       workspaceRegistry,
       logger: createTestLogger(),
       workspaceGitService: {
+        availability: WORKSPACE_GIT_AVAILABLE,
         getCheckout: async (cwd) => {
           readStarted.resolve();
           await allowRead.promise;
@@ -690,6 +782,7 @@ describe("WorkspaceReconciliationService", () => {
       logger: createTestLogger(),
       inspectDirectory: async () => "directory",
       workspaceGitService: {
+        availability: WORKSPACE_GIT_AVAILABLE,
         getCheckout: async (cwd) => {
           if (cwd === projectRoot) {
             return createCheckout(cwd, { isGit: true, currentBranch: "main", worktreeRoot: cwd });
@@ -753,6 +846,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger: createTestLogger(),
     });
 
@@ -886,6 +980,7 @@ describe("WorkspaceReconciliationService", () => {
       logger: createTestLogger(),
       inspectDirectory: async () => "directory",
       workspaceGitService: {
+        availability: WORKSPACE_GIT_AVAILABLE,
         async getCheckout(cwd, options) {
           reads.push({ cwd, priority: options?.priority });
           inFlight += 1;
@@ -1110,6 +1205,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger: createTestLogger(),
       onWorkspaceArchived: (workspaceId) => {
         archivedWorkspaceIds.push(workspaceId);
@@ -1164,6 +1260,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger: createTestLogger(),
     });
 
@@ -1205,6 +1302,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger: createTestLogger(),
     });
 
@@ -1703,6 +1801,7 @@ describe("WorkspaceReconciliationService", () => {
       workspaceRegistry,
       logger: createTestLogger(),
       workspaceGitService: {
+        availability: WORKSPACE_GIT_AVAILABLE,
         getCheckout: async (cwd) => {
           if (cwd === workspaceRoot) throw new Error("Git read failed");
           return createCheckout(cwd, { isGit: true, currentBranch: "main", worktreeRoot: cwd });
@@ -1767,6 +1866,7 @@ describe("WorkspaceReconciliationService", () => {
       workspaceRegistry,
       logger: createTestLogger(),
       workspaceGitService: {
+        availability: WORKSPACE_GIT_AVAILABLE,
         getCheckout: async (cwd) => {
           if (cwd === replacedWorkspace) {
             throw new Error("Git cannot use a regular file as cwd");
@@ -1904,6 +2004,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger: createTestLogger(),
     });
 
@@ -1947,6 +2048,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger: createTestLogger(),
       onChanges: (changes) => reportedChanges.push(...changes),
     });
@@ -1998,6 +2100,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger,
     });
 
@@ -2030,6 +2133,7 @@ describe("WorkspaceReconciliationService", () => {
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
+      workspaceGitService: activeNoGitWorkspaceService,
       logger,
     });
 

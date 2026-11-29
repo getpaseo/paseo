@@ -5,10 +5,16 @@ import { join } from "node:path";
 import { pino } from "pino";
 import { afterEach, describe, expect, test } from "vitest";
 import type {
+  WorkspaceGitAvailability,
   WorkspaceGitBranchValidationResult,
-  WorkspaceGitRuntimeSnapshot,
   WorkspaceGitService,
 } from "../../workspace-git-service.js";
+import {
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+} from "../../workspace-git-service.js";
+import { createNoGitWorkspaceRuntimeSnapshot } from "../../test-utils/workspace-git-service-stub.js";
 import { createGitMutationService } from "./git-mutation-service.js";
 
 // The production module reads only WorkspaceGitService.{validateBranchRef,getSnapshot,
@@ -18,12 +24,17 @@ import { createGitMutationService } from "./git-mutation-service.js";
 
 type GitSource = Pick<
   WorkspaceGitService,
-  "validateBranchRef" | "getSnapshot" | "hasLocalBranch" | "invalidateForge"
+  | "availability"
+  | "validateBranchRef"
+  | "getSnapshot"
+  | "hasLocalBranch"
+  | "invalidateForge"
 >;
 
 const logger = pino({ level: "silent" });
 
 interface FakeGitOptions {
+  availability?: WorkspaceGitAvailability;
   resolution?: WorkspaceGitBranchValidationResult;
   isDirty?: boolean | null;
   branchExists?: boolean;
@@ -37,6 +48,7 @@ function createFakeGit(opts: FakeGitOptions = {}) {
   const snapshotCalls: Array<{ cwd: string; force: boolean; reason?: string }> = [];
   const invalidateCalls: Array<{ cwd: string }> = [];
   const git: GitSource = {
+    availability: opts.availability ?? WORKSPACE_GIT_AVAILABLE,
     async validateBranchRef() {
       return resolution;
     },
@@ -45,7 +57,8 @@ function createFakeGit(opts: FakeGitOptions = {}) {
       if (opts.getSnapshotThrows) {
         throw new Error("snapshot boom");
       }
-      return { git: { isDirty } } as unknown as WorkspaceGitRuntimeSnapshot;
+      const snapshot = createNoGitWorkspaceRuntimeSnapshot(cwd);
+      return { ...snapshot, git: { ...snapshot.git, isDirty } };
     },
     async hasLocalBranch() {
       return branchExists;
@@ -263,6 +276,18 @@ describe("createBranchFromBase", () => {
 });
 
 describe("notifyGitMutation", () => {
+  test("rejects unavailable Git before invalidation or snapshot refresh", async () => {
+    const { service, snapshotCalls, invalidateCalls } = buildService({
+      availability: WORKSPACE_GIT_UNAVAILABLE,
+    });
+
+    await expect(
+      service.notifyGitMutation("/tmp/repo", "commit-changes", { invalidateForge: true }),
+    ).rejects.toMatchObject({ code: WORKSPACE_GIT_UNAVAILABLE_CODE });
+    expect(invalidateCalls).toEqual([]);
+    expect(snapshotCalls).toEqual([]);
+  });
+
   test("invalidates github and force-refreshes when invalidateForge is set", async () => {
     const { service, snapshotCalls, invalidateCalls } = buildService();
     await service.notifyGitMutation("/tmp/repo", "commit-changes", { invalidateForge: true });

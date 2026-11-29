@@ -32,6 +32,12 @@ import {
 } from "../../workspace-registry.js";
 import { createWorkspaceProvisioningService } from "../workspace-provisioning/workspace-provisioning-service.js";
 import { createWorkspaceRecoveryService } from "./workspace-recovery-service.js";
+import {
+  InactiveWorkspaceGitService,
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+} from "../../workspace-git-service.js";
+import { createNoGitWorkspaceRuntimeSnapshot } from "../../test-utils/workspace-git-service-stub.js";
 
 const NOW = "2026-07-11T10:12:30.752Z";
 const tempDirectories: string[] = [];
@@ -81,6 +87,7 @@ function createHarness(input?: {
   directories?: string[];
   paseoHome?: string;
   worktreesRoot?: string;
+  workspaceGitService?: InactiveWorkspaceGitService;
 }) {
   const workspace = input?.workspace === undefined ? createWorkspace() : input.workspace;
   const project = input?.project === undefined ? createProject() : input.project;
@@ -93,6 +100,7 @@ function createHarness(input?: {
       workspace?.workspaceId === workspaceId ? workspace : null,
     getProject: async (projectId) => (project?.projectId === projectId ? project : null),
     isDirectory: async (path) => directories.has(path),
+    workspaceGitService: input?.workspaceGitService ?? { availability: WORKSPACE_GIT_AVAILABLE },
     unarchiveWorkspace: async (record) => {
       unarchived.push(record.workspaceId);
     },
@@ -126,6 +134,29 @@ describe("workspace recovery", () => {
       action: "unarchive",
     });
     expect(unarchived).toEqual([workspace.workspaceId]);
+  });
+
+  test("rejects missing-worktree recreation before Git while directory unarchive stays available", async () => {
+    const workspaceGitService = new InactiveWorkspaceGitService();
+    const missing = createHarness({ workspaceGitService });
+
+    await expect(missing.service.restore("wks_15a1b5630ebaab33")).rejects.toMatchObject({
+      code: WORKSPACE_GIT_UNAVAILABLE_CODE,
+      name: "WorkspaceGitUnavailableError",
+    });
+    expect(missing.unarchived).toEqual([]);
+
+    const directory = createWorkspace({ kind: "directory", branch: null });
+    const existing = createHarness({
+      workspace: directory,
+      directories: [directory.cwd],
+      workspaceGitService,
+    });
+    await expect(existing.service.restore(directory.workspaceId)).resolves.toEqual({
+      workspaceId: directory.workspaceId,
+      action: "unarchive",
+    });
+    expect(existing.unarchived).toEqual([directory.workspaceId]);
   });
 
   test("does not offer recovery for a missing non-worktree directory", async () => {
@@ -184,6 +215,7 @@ describe("workspace recovery", () => {
     const service = createWorkspaceRecoveryService({
       paseoHome,
       worktreesRoot,
+      workspaceGitService: { availability: WORKSPACE_GIT_AVAILABLE },
       getWorkspace: async (workspaceId) =>
         workspaceId === workspace.workspaceId ? workspace : null,
       getProject: async (projectId) => (projectId === project.projectId ? project : null),
@@ -233,6 +265,7 @@ describe("workspace recovery", () => {
     const service = createWorkspaceRecoveryService({
       paseoHome,
       worktreesRoot,
+      workspaceGitService: { availability: WORKSPACE_GIT_AVAILABLE },
       getWorkspace: async (workspaceId) =>
         workspaceId === workspace.workspaceId ? workspace : null,
       getProject: async (projectId) => (projectId === project.projectId ? project : null),
@@ -345,6 +378,7 @@ async function createBaseRecoveryFixture(
   await registry.upsert(workspace);
   const service = createWorkspaceRecoveryService({
     paseoHome,
+    workspaceGitService: { availability: WORKSPACE_GIT_AVAILABLE },
     getWorkspace: (id) => registry.get(id),
     getProject: async () => project,
     isDirectory: async (target) => existsSync(target) && statSync(target).isDirectory(),
@@ -359,6 +393,7 @@ async function createBaseRecoveryFixture(
       await archivePersistedWorkspaceRecord({
         workspaceId: workspace.workspaceId,
         workspaceRegistry: registry,
+        workspaceGitService: { availability: WORKSPACE_GIT_AVAILABLE },
       });
     }
     await deletePaseoWorktree({ cwd: repoDir, worktreePath: workspace.cwd, paseoHome });
@@ -397,6 +432,7 @@ test("archives a workspace whose worktree Git administration is missing", async 
   await archivePersistedWorkspaceRecord({
     workspaceId: fixture.workspace.workspaceId,
     workspaceRegistry: fixture.registry,
+    workspaceGitService: { availability: WORKSPACE_GIT_AVAILABLE },
   });
   expect((await fixture.registry.get(fixture.workspace.workspaceId))?.archivedAt).toBeTruthy();
 });
@@ -478,6 +514,7 @@ test.each(["manual", "reconciliation"] as const)(
       await archivePersistedWorkspaceRecord({
         workspaceId: fixture.workspace.workspaceId,
         workspaceRegistry: fixture.registry,
+        workspaceGitService: { availability: WORKSPACE_GIT_AVAILABLE },
       });
     } else {
       await fixture.registry.archive(fixture.workspace.workspaceId, new Date().toISOString());
@@ -701,6 +738,7 @@ test("restores a user-created worktree at its recorded path outside Paseo's root
   const unarchived: string[] = [];
   const service = createWorkspaceRecoveryService({
     paseoHome: join(tempDir, "paseo-home"),
+    workspaceGitService: { availability: WORKSPACE_GIT_AVAILABLE },
     getWorkspace: async () => workspace,
     getProject: async () => createProject({ rootPath: repoDir }),
     isDirectory: async (target) => existsSync(target) && statSync(target).isDirectory(),
@@ -739,11 +777,9 @@ describe("recovery approval ownership for shared archived history", () => {
       workspaceRegistry,
       projectRegistry,
       workspaceGitService: {
+        availability: WORKSPACE_GIT_AVAILABLE,
         getCheckout: async (cwd) => getCheckoutStatus(cwd),
-        getSnapshot: async () => ({
-          checkout: null,
-          forge: { pullRequest: null, checkedAt: null, error: null },
-        }),
+        getSnapshot: async (cwd) => createNoGitWorkspaceRuntimeSnapshot(cwd),
       },
       isDirectory: async (target) => existsSync(target) && statSync(target).isDirectory(),
       logger: pino({ level: "silent" }),
@@ -810,6 +846,7 @@ describe("recovery approval ownership for shared archived history", () => {
 
     const recovery = createWorkspaceRecoveryService({
       paseoHome,
+      workspaceGitService: { availability: WORKSPACE_GIT_AVAILABLE },
       getWorkspace: (id) => workspaceRegistry.get(id),
       getProject: (id) => projectRegistry.get(id),
       isDirectory: async (target) => existsSync(target) && statSync(target).isDirectory(),
@@ -886,6 +923,7 @@ describe("recovery approval ownership for shared archived history", () => {
     const unarchiveWorkspace = vi.fn(async () => {});
     const service = createWorkspaceRecoveryService({
       paseoHome: "/tmp/paseo-home",
+      workspaceGitService: { availability: WORKSPACE_GIT_AVAILABLE },
       getWorkspace: async () => workspace,
       getProject: async () => null,
       isDirectory: async () => true,

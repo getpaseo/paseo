@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path, { join } from "node:path";
-import type pino from "pino";
+import pino from "pino";
 import type { ForgeService } from "../services/forge-service.js";
 import type {
   CheckoutSnapshotFacts,
@@ -16,6 +16,10 @@ import type {
 import {
   BACKGROUND_GIT_FETCH_INTERVAL_MS,
   BACKGROUND_GIT_FETCH_MAX_BACKOFF_MS,
+  createWorkspaceGitService,
+  InactiveWorkspaceGitService,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+  WORKSPACE_GIT_UNAVAILABLE_MESSAGE,
   WORKSPACE_GIT_OBSERVATION_REENSURE_INTERVAL_MS,
   WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY,
   WORKSPACE_GIT_REFRESH_CONCURRENCY,
@@ -531,6 +535,99 @@ function createStallingWatchSetup(watchPath: string) {
     },
   };
 }
+
+describe("InactiveWorkspaceGitService", () => {
+  test("bootstrap selection does not construct or start any active Git owner", () => {
+    const spawnGit = vi.fn();
+    const watch = vi.fn();
+    const poll = vi.fn();
+    const fetch = vi.fn();
+    const createActive = vi.fn(() => {
+      spawnGit();
+      watch();
+      poll();
+      fetch();
+      throw new Error("Active Workspace Git must not be constructed");
+    });
+
+    const service = createWorkspaceGitService(
+      {
+        enabled: false,
+        logger: pino({ level: "silent" }),
+        paseoHome: "/paseo-home",
+      },
+      { createActive },
+    );
+
+    expect(service).toBeInstanceOf(InactiveWorkspaceGitService);
+    expect(service.availability.available).toBe(false);
+    expect(createActive).not.toHaveBeenCalled();
+    expect(spawnGit).not.toHaveBeenCalled();
+    expect(watch).not.toHaveBeenCalled();
+    expect(poll).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test("returns non-Git state without registering observation work", async () => {
+    const service = new InactiveWorkspaceGitService();
+    const listener = vi.fn();
+
+    const subscription = service.registerWorkspace({ cwd: "/workspace" }, listener);
+    const checkout = await service.getCheckout("/workspace");
+    const snapshot = await service.getSnapshot("/workspace", {
+      force: true,
+      reason: "test",
+    });
+    const watch = await service.requestWorkingTreeWatch("/workspace", listener);
+    service.scheduleRefreshForCwd("/workspace");
+    service.onWorkspaceStateMayHaveChanged("/workspace");
+    await service.refresh("/workspace");
+
+    expect(checkout.isGit).toBe(false);
+    expect(snapshot.git.isGit).toBe(false);
+    expect(watch.repoRoot).toBeNull();
+    expect(listener).not.toHaveBeenCalled();
+    expect(service.getMetrics()).toMatchObject({
+      workspaceTargetCount: 0,
+      workspaceListenerCount: 0,
+      repositoryTargetCount: 0,
+      workingTreeWatchTargetCount: 0,
+      fetchInFlightCount: 0,
+      fileObserver: {
+        activeObservationCount: 0,
+        nativeHandleCount: 0,
+      },
+    });
+
+    subscription.unsubscribe();
+    watch.unsubscribe();
+    await service.dispose();
+  });
+
+  test("rejects repository-only operations", async () => {
+    const service = new InactiveWorkspaceGitService();
+
+    const operations = [
+      () => service.resolveRepoRoot("/workspace"),
+      () => service.resolveDefaultBranch("/workspace"),
+      () => service.resolveRepoRemoteUrl("/workspace"),
+      () => service.getCheckoutDiff("/workspace", { mode: "uncommitted" }),
+      () => service.validateBranchRef("/workspace", "main"),
+      () => service.hasLocalBranch("/workspace", "main"),
+      () => service.suggestBranchesForCwd("/workspace"),
+      () => service.listStashes("/workspace"),
+      () => service.listWorktrees("/workspace"),
+    ];
+
+    for (const operation of operations) {
+      await expect(operation()).rejects.toMatchObject({
+        code: WORKSPACE_GIT_UNAVAILABLE_CODE,
+        message: WORKSPACE_GIT_UNAVAILABLE_MESSAGE,
+        name: "WorkspaceGitUnavailableError",
+      });
+    }
+  });
+});
 
 describe("WorkspaceGitServiceImpl", () => {
   beforeEach(() => {

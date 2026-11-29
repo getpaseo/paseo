@@ -90,6 +90,9 @@
         "git": {
           "type": "object",
           "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
             "maxProcessesPerSecond": {
               "type": "integer",
               "exclusiveMinimum": 0,

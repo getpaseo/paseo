@@ -7,6 +7,7 @@ import pino from "pino";
 import {
   createPaseoDaemon,
   type PaseoDaemonConfig,
+  type PaseoDaemonDependencies,
   type PaseoOpenAIConfig,
   type PaseoSpeechConfig,
 } from "../bootstrap.js";
@@ -63,6 +64,8 @@ interface TestPaseoDaemonOptions {
   pluginRegistryUrl?: PaseoDaemonConfig["pluginRegistryUrl"];
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
+  createWorkspaceGitService?: PaseoDaemonDependencies["createWorkspaceGitService"];
+  git?: PaseoDaemonConfig["git"];
   plugins?: PaseoDaemonConfig["plugins"];
 }
 
@@ -118,6 +121,7 @@ export async function createTestPaseoDaemon(
       getTailscaleNetwork: options.getTailscaleNetwork,
       builtinPlugins: options.builtinPlugins ?? new BuiltinPluginLoader(undefined, []),
       lazyTerminalWorker: options.lazyTerminalWorker ?? true,
+      createWorkspaceGitService: options.createWorkspaceGitService,
       serverFeatureOverrides: {
         daemonStatusRpc: options.daemonStatusRpcCapability,
         relayConfig: options.relayConfigCapability,
@@ -244,6 +248,7 @@ async function prepareTestDaemonConfig(
     pluginsEnabled: options.pluginsEnabled,
     plugins: options.plugins,
     pluginRegistryUrl: options.pluginRegistryUrl,
+    git: options.git,
   };
   return { config, paseoHomeRoot, paseoHome, staticDir, createdDirs };
 }

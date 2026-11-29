@@ -44,8 +44,10 @@ import {
   createPaseoWorktree as createPaseoWorktreeService,
   type CreatePaseoWorktreeFn,
 } from "./paseo-worktree-service.js";
-import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
-import type { WorkspaceGitService } from "./workspace-git-service.js";
+import {
+  WORKSPACE_GIT_AVAILABLE,
+  WorkspaceGitServiceImpl,
+} from "./workspace-git-service.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { WorkspaceAutomationBlockedError } from "./workspace-automation-gate.js";
@@ -378,6 +380,7 @@ describe("handlePaseoWorktreeListRequest", () => {
   test("lists worktrees through the workspace git service", async () => {
     const emitted: SessionOutboundMessage[] = [];
     const workspaceGitService = {
+      availability: WORKSPACE_GIT_AVAILABLE,
       listWorktrees: vi.fn().mockResolvedValue([
         {
           path: "/tmp/paseo-home/worktrees/repo/feature",
@@ -392,7 +395,7 @@ describe("handlePaseoWorktreeListRequest", () => {
       {
         emit: (message) => emitted.push(message),
         paseoHome: "/tmp/paseo-home",
-        workspaceGitService: workspaceGitService as unknown as WorkspaceGitService,
+        workspaceGitService,
       },
       {
         type: "paseo_worktree_list_request",
@@ -1733,6 +1736,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
         paseoHome,
         github: createGitHubServiceStub(),
         workspaceGitService: {
+          availability: WORKSPACE_GIT_AVAILABLE,
           getSnapshot: vi.fn(async () => null),
           listWorktrees: vi.fn(async () => []),
           invalidateWorktrees: () => {},
@@ -1807,6 +1811,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
         paseoHome,
         github: createGitHubServiceStub(),
         workspaceGitService: {
+          availability: WORKSPACE_GIT_AVAILABLE,
           getSnapshot: vi.fn(async () => null),
           listWorktrees: vi.fn(async () => []),
           invalidateWorktrees: () => {},
@@ -1886,6 +1891,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
         paseoHome,
         github: createGitHubServiceStub(),
         workspaceGitService: {
+          availability: WORKSPACE_GIT_AVAILABLE,
           getSnapshot: vi.fn(async () => null),
           listWorktrees: vi.fn(async () => []),
           invalidateWorktrees: () => {},
@@ -1965,6 +1971,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
       paseoHome,
       github: createGitHubServiceStub(),
       workspaceGitService: {
+        availability: WORKSPACE_GIT_AVAILABLE,
         getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         invalidateWorktrees: () => {},

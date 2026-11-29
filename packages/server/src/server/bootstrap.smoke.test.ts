@@ -37,6 +37,7 @@ import {
   snapshotGitCommandRuntimeMetrics,
 } from "../utils/run-git-command.js";
 import { DEFAULT_GIT_PROCESS_POLICY } from "../utils/git-process-scheduler.js";
+import { createWorkspaceGitService } from "./workspace-git-service.js";
 import type {
   HubEnrollment,
   HubEnrollmentResult,
@@ -67,6 +68,45 @@ type WebSocketProbeResult =
 describe("paseo daemon bootstrap", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  test("selects the inactive Workspace Git service before active owners can start", async () => {
+    const spawnGit = vi.fn();
+    const watch = vi.fn();
+    const poll = vi.fn();
+    const fetch = vi.fn();
+    const createActive = vi.fn(() => {
+      spawnGit();
+      watch();
+      poll();
+      fetch();
+      throw new Error("Active Workspace Git must not be constructed");
+    });
+    const workspaceGitFactory = vi.fn(
+      (options: Parameters<typeof createWorkspaceGitService>[0]) =>
+        createWorkspaceGitService(options, { createActive }),
+    );
+    const daemon = await createTestPaseoDaemon({
+      git: {
+        enabled: false,
+        maxProcessesPerSecond: 64,
+        maxProcessConcurrency: 8,
+      },
+      createWorkspaceGitService: workspaceGitFactory,
+    });
+
+    try {
+      expect(workspaceGitFactory).toHaveBeenCalledWith(
+        expect.objectContaining({ enabled: false }),
+      );
+      expect(createActive).not.toHaveBeenCalled();
+      expect(spawnGit).not.toHaveBeenCalled();
+      expect(watch).not.toHaveBeenCalled();
+      expect(poll).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      await daemon.close();
+    }
   });
 
   test("switches Tailscale live and requires confirmation from the extra listener", async () => {

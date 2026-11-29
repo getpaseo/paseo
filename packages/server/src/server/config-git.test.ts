@@ -23,6 +23,7 @@ describe("daemon Git process config", () => {
     const home = await createHome();
 
     expect(loadConfig(home, { env: {} }).git).toEqual({
+      enabled: true,
       maxProcessesPerSecond: 64,
       maxProcessConcurrency: 8,
     });
@@ -39,6 +40,7 @@ describe("daemon Git process config", () => {
     });
 
     expect(loadConfig(home, { env: {} }).git).toEqual({
+      enabled: true,
       maxProcessesPerSecond: 5,
       maxProcessConcurrency: 4,
     });
@@ -62,9 +64,41 @@ describe("daemon Git process config", () => {
         },
       }).git,
     ).toEqual({
+      enabled: true,
       maxProcessesPerSecond: 12,
       maxProcessConcurrency: 6,
     });
+  });
+
+  test("turns off all workspace Git integration from config", async () => {
+    const home = await createHome({
+      daemon: {
+        git: {
+          enabled: false,
+        },
+      },
+    });
+
+    expect(loadConfig(home, { env: {} }).git?.enabled).toBe(false);
+  });
+
+  test("environment overrides the persisted workspace Git switch", async () => {
+    const home = await createHome({
+      daemon: {
+        git: {
+          enabled: true,
+        },
+      },
+    });
+
+    const config = loadConfig(home, {
+      env: {
+        PASEO_GIT_ENABLED: "off",
+      },
+    });
+
+    expect(config.git?.enabled).toBe(false);
+    expect(config.configReload?.overrideControlledPaths).toContain("daemon.git.enabled");
   });
 
   test("accepts legacy PASEO_GIT_CONCURRENCY below the renamed variable", async () => {

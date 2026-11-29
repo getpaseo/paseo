@@ -23,6 +23,7 @@ import {
 } from "./workspace-files-session.js";
 import { DownloadTokenStore } from "../../file-download/token-store.js";
 import type { SessionOutboundMessage } from "../../messages.js";
+import { WORKSPACE_GIT_AVAILABLE } from "../../workspace-git-service.js";
 
 const tempDirs: string[] = [];
 
@@ -60,6 +61,7 @@ function makeSubsystem(
     host,
     downloadTokenStore: new DownloadTokenStore({ ttlMs: 60_000 }),
     paseoHome,
+    workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
     logger: pino({ level: "silent" }),
   });
   return {

@@ -22,6 +22,10 @@ import {
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
 } from "../../workspace-registry.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+} from "../../workspace-git-service.js";
 
 export type WorkspaceRecoveryAction = "unarchive" | "restore";
 
@@ -77,6 +81,7 @@ export function createWorkspaceRecoveryService(deps: {
   getProject: (projectId: string) => Promise<PersistedProjectRecord | null>;
   isDirectory: (path: string) => Promise<boolean>;
   unarchiveWorkspace: (workspace: PersistedWorkspaceRecord) => Promise<void>;
+  workspaceGitService: Pick<WorkspaceGitService, "availability">;
   waitForDeferredPublication?: (workspaceId: string) => Promise<boolean>;
   isCheckoutUntrusted?: (checkoutPath: string) => Promise<boolean>;
   syncCheckoutWorktreeManager?: (input: {
@@ -162,6 +167,9 @@ export function createWorkspaceRecoveryService(deps: {
     const resolved = await resolveRecovery(workspaceId);
     if (resolved.kind === "unavailable") {
       throw new Error(resolved.message);
+    }
+    if (resolved.workspace.kind === "worktree") {
+      assertWorkspaceGitAvailable(deps.workspaceGitService);
     }
 
     let workspaceToUnarchive = resolved.workspace;

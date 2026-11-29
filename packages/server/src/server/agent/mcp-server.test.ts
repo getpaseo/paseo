@@ -46,6 +46,10 @@ import {
 import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createProviderSnapshotManagerStub } from "../test-utils/session-stubs.js";
 import {
+  createNoGitWorkspaceRuntimeSnapshot,
+  createNoopWorkspaceGitService,
+} from "../test-utils/workspace-git-service-stub.js";
+import {
   AgentListItemPayloadSchema,
   AgentPermissionRequestPayloadSchema,
   AgentSnapshotPayloadSchema,
@@ -64,7 +68,6 @@ import type {
   UpdateScheduleInput,
 } from "@getpaseo/protocol/schedule/types";
 import type { ScheduleService } from "../schedule/service.js";
-import type { WorkspaceGitService } from "../workspace-git-service.js";
 import {
   createPaseoWorktree as createPaseoWorktreeService,
   type CreatePaseoWorktreeInput,
@@ -73,7 +76,13 @@ import {
   createPaseoWorktreeWorkflow,
   type CreatePaseoWorktreeWorkflowFn,
 } from "../worktree-session.js";
-import { WorkspaceGitServiceImpl } from "../workspace-git-service.js";
+import {
+  InactiveWorkspaceGitService,
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+  WorkspaceGitServiceImpl,
+  type WorkspaceGitService,
+} from "../workspace-git-service.js";
 import { WorkspaceAutoName } from "../workspace-auto-name.js";
 import { createGitMutationService } from "../session/git-mutation/git-mutation-service.js";
 import type { GeneratedWorkspaceName } from "../worktree-branch-name-generator.js";
@@ -757,6 +766,22 @@ function createArchiveWorkspaceRecordMutator(
   };
 }
 
+type McpWorkspaceGitService = NonNullable<
+  Parameters<typeof createAgentMcpServerWithDependencies>[0]["workspaceGitService"]
+>;
+
+function createMcpWorkspaceGitService(repoDir: string): McpWorkspaceGitService {
+  return {
+    availability: WORKSPACE_GIT_AVAILABLE,
+    getSnapshot: vi.fn<McpWorkspaceGitService["getSnapshot"]>(async (cwd) =>
+      createNoGitWorkspaceRuntimeSnapshot(cwd),
+    ),
+    listWorktrees: vi.fn(async () => []),
+    resolveRepoRoot: vi.fn(async () => repoDir),
+    invalidateWorktrees: vi.fn(),
+  };
+}
+
 function createPaseoWorktreeForMcpTest(options: {
   paseoHome: string;
   broadcasts: string[];
@@ -846,7 +871,6 @@ function createPaseoWorktreeForMcpTest(options: {
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: createGitMutationService({
       workspaceGitService,
-      github,
       logger: createTestLogger(),
     }),
     emitWorkspaceUpdateForCwd: async (cwd) => {
@@ -2206,7 +2230,7 @@ describe("create_agent MCP tool", () => {
     const workspaceGitService = new WorkspaceGitServiceImpl({
       logger: createTestLogger(),
       paseoHome: join(tempDir, ".paseo"),
-      deps: { github: createGitHubServiceStub() },
+      deps: { forgeOverrides: { github: createGitHubServiceStub() } },
     });
     const workspaceAutoName = new WorkspaceAutoName({
       agentManager,
@@ -2224,7 +2248,6 @@ describe("create_agent MCP tool", () => {
       readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
       gitMutation: createGitMutationService({
         workspaceGitService,
-        github: createGitHubServiceStub(),
         logger: createTestLogger(),
       }),
       emitWorkspaceUpdateForCwd: async () => {},
@@ -2307,6 +2330,29 @@ describe("create_agent MCP tool", () => {
     }
   });
 
+  it("rejects worktree isolation before invoking its workflow when Workspace Git is unavailable", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const createPaseoWorktree = vi.fn();
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      workspaceGitService: new InactiveWorkspaceGitService(),
+      createPaseoWorktree,
+      logger,
+    });
+
+    const tool = registeredTool(server, "create_workspace");
+    await expect(
+      tool.handler({
+        isolation: "worktree",
+        path: REPO_CWD,
+        worktreeSlug: "must-not-run",
+      }),
+    ).rejects.toMatchObject({ code: WORKSPACE_GIT_UNAVAILABLE_CODE });
+    expect(createPaseoWorktree).not.toHaveBeenCalled();
+  });
+
   it("creates a worktree-isolated workspace", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const tempDir = await mkdtemp(join(tmpdir(), "paseo-mcp-create-worktree-"));
@@ -2329,11 +2375,7 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "pipe" });
       execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
-      const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
-        listWorktrees: vi.fn(async () => []),
-        resolveRepoRoot: vi.fn(async () => repoDir),
-      };
+      const workspaceGitService = createMcpWorkspaceGitService(repoDir);
 
       const server = await createAgentMcpServer({
         agentManager,
@@ -2344,10 +2386,7 @@ describe("create_agent MCP tool", () => {
           paseoHome,
           broadcasts,
         }),
-        workspaceGitService: workspaceGitService as unknown as Pick<
-          WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
-        >,
+        workspaceGitService,
         logger,
       });
       const tool = registeredTool(server, "create_workspace");
@@ -2409,6 +2448,7 @@ describe("create_agent MCP tool", () => {
         list: async () => [project],
       },
       createPaseoWorktree,
+      workspaceGitService: createNoopWorkspaceGitService(),
       logger,
     });
 
@@ -2537,11 +2577,7 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
-      const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
-        listWorktrees: vi.fn(async () => []),
-        resolveRepoRoot: vi.fn(async () => repoDir),
-      };
+      const workspaceGitService = createMcpWorkspaceGitService(repoDir);
       const archiveWorkspaceRecord = vi.fn(async () => undefined);
       const emitWorkspaceUpdatesForWorkspaceIds = vi.fn(async () => undefined);
       const markWorkspaceArchiving = vi.fn();
@@ -2553,10 +2589,7 @@ describe("create_agent MCP tool", () => {
         providerSnapshotManager: createOpenCodeManager().manager,
         paseoHome,
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
-        workspaceGitService: workspaceGitService as unknown as Pick<
-          WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
-        >,
+        workspaceGitService,
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-tool-worktree"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2649,11 +2682,7 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
-      const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
-        listWorktrees: vi.fn(async () => []),
-        resolveRepoRoot: vi.fn(async () => repoDir),
-      };
+      const workspaceGitService = createMcpWorkspaceGitService(repoDir);
       const archivedWorkspaceIds: string[] = [];
       let activeWorkspaces: Array<{
         workspaceId: string;
@@ -2671,10 +2700,7 @@ describe("create_agent MCP tool", () => {
         providerSnapshotManager: createOpenCodeManager().manager,
         paseoHome,
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
-        workspaceGitService: workspaceGitService as unknown as Pick<
-          WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
-        >,
+        workspaceGitService,
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-A"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2750,12 +2776,7 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
-      const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
-        listWorktrees: vi.fn(async () => []),
-        resolveRepoRoot: vi.fn(async () => repoDir),
-        invalidateWorktrees: vi.fn(),
-      };
+      const workspaceGitService = createMcpWorkspaceGitService(repoDir);
       const archivedWorkspaceIds: string[] = [];
       const activeWorkspaces: Array<{
         workspaceId: string;
@@ -2774,10 +2795,7 @@ describe("create_agent MCP tool", () => {
         providerSnapshotManager: createOpenCodeManager().manager,
         paseoHome,
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
-        workspaceGitService: workspaceGitService as unknown as Pick<
-          WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees"
-        >,
+        workspaceGitService,
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-blocked"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2850,21 +2868,14 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
-      const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
-        listWorktrees: vi.fn(async () => []),
-        resolveRepoRoot: vi.fn(async () => repoDir),
-      };
+      const workspaceGitService = createMcpWorkspaceGitService(repoDir);
       const server = await createAgentMcpServer({
         agentManager,
         agentStorage,
         providerSnapshotManager: createOpenCodeManager().manager,
         paseoHome,
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
-        workspaceGitService: workspaceGitService as unknown as Pick<
-          WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
-        >,
+        workspaceGitService,
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-mcp"),
         listActiveWorkspaces: vi.fn(async () => []),
         archiveWorkspaceRecord: vi.fn(async () => undefined),
@@ -2973,6 +2984,7 @@ describe("create_agent MCP tool", () => {
           created: true,
         };
       },
+      workspaceGitService: createNoopWorkspaceGitService(),
       logger,
     });
 

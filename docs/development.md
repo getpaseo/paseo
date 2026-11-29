@@ -360,8 +360,15 @@ defaults. The default rotation is `10m` x `3` files everywhere.
 
 ### Git process pressure
 
-If Git refreshes consume too much CPU, disk, or antivirus capacity, especially on Windows, reduce
-the daemon-global Git process limits in `$PASEO_HOME/config.json`:
+If the daemon does not need Git-backed workspace controls, set `daemon.git.enabled` to `false` and
+restart it. This turns off the Workspace Git observers, reconciliation watchers, polling, fetch,
+and background metadata loops. It preserves persisted Git placement without re-observing it and
+rejects all Git-owned checkout RPCs, including status, mutations, commit, diff, branch, stash, clone,
+and worktree operations, with `workspace_git_unavailable`. Directory-backed agent sessions remain
+available; Git-aware file and config refinements are skipped. Git started by agent processes,
+project scripts or terminals, and plugin-source installation is outside this switch.
+If Workspace Git is needed but its refreshes consume too much CPU, disk, or antivirus capacity,
+especially on Windows, reduce the daemon-global Git process limits in `$PASEO_HOME/config.json`:
 
 ```json
 {
@@ -374,9 +381,10 @@ the daemon-global Git process limits in `$PASEO_HOME/config.json`:
 }
 ```
 
-Reload the daemon with `paseo reload`. Environment-variable overrides still require a restart because
-the launch environment remains authoritative. Lower values reduce machine pressure but make Git-backed workspace state and
-Git RPCs wait longer. See [Git process limits](data-model.md#git-process-limits) for defaults,
+Reload the daemon with `paseo reload`. The Workspace Git switch and environment-variable overrides
+require a restart because the launch environment remains authoritative. Lower limits reduce machine
+pressure but make Git-backed workspace state and Git RPCs wait longer. See
+[Workspace Git and process limits](data-model.md#workspace-git-and-process-limits) for defaults,
 semantics, and environment-variable overrides.
 
 ### Agent Tool Catalog Measurement

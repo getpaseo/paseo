@@ -2,10 +2,13 @@ import { resolve } from "node:path";
 import type pino from "pino";
 import { describe, expect, test } from "vitest";
 import type { WorkspaceDescriptorPayload } from "../../messages.js";
-import type {
-  WorkspaceGitListener,
-  WorkspaceGitRuntimeSnapshot,
-  WorkspaceGitService,
+import {
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE,
+  type WorkspaceGitAvailability,
+  type WorkspaceGitListener,
+  type WorkspaceGitRuntimeSnapshot,
+  type WorkspaceGitService,
 } from "../../workspace-git-service.js";
 import { createWorkspaceGitObserverService } from "./workspace-git-observer-service.js";
 
@@ -49,7 +52,9 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((done) => setImmediate(done));
 }
 
-function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
+function buildHarness(
+  opts: { emitCwdRejects?: boolean; workspaceGitAvailable?: boolean } = {},
+) {
   const listeners = new Map<string, WorkspaceGitListener>();
   const registerCalls: string[] = [];
   const unsubscribeCalls: string[] = [];
@@ -58,7 +63,15 @@ function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
   const branchChanges: Array<[string, string | null, string | null]> = [];
   const warnCalls: unknown[][] = [];
 
-  const workspaceGitService: Pick<WorkspaceGitService, "registerWorkspace"> = {
+  let availability: WorkspaceGitAvailability = WORKSPACE_GIT_AVAILABLE;
+  if (opts.workspaceGitAvailable === false) {
+    availability = WORKSPACE_GIT_UNAVAILABLE;
+  }
+  const workspaceGitService: Pick<
+    WorkspaceGitService,
+    "availability" | "registerWorkspace"
+  > = {
+    availability,
     registerWorkspace({ cwd }, listener) {
       registerCalls.push(cwd);
       listeners.set(cwd, listener);
@@ -126,6 +139,26 @@ describe("syncObservers", () => {
       }),
     ]);
     expect(h.registerCalls).toEqual([]);
+  });
+
+  test("does not register or retain observers when Workspace Git is unavailable", () => {
+    const h = buildHarness({ workspaceGitAvailable: false });
+
+    h.service.syncObservers([makeDescriptor({ id: "ws1", workspaceDirectory: WS1 })]);
+    h.service.reconcileObservers([
+      {
+        id: "ws2",
+        workspaceDirectory: WS2,
+        workspaceKind: "worktree",
+      },
+    ]);
+
+    expect(h.registerCalls).toEqual([]);
+    expect(h.service.getMetrics()).toEqual({
+      watchedDirectoryCount: 0,
+      workspaceRecordCount: 0,
+      subscriptionCount: 0,
+    });
   });
 
   test("registers a Git workspace even when its owning project is non-Git", () => {

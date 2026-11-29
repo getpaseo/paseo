@@ -301,6 +301,7 @@ export const PersistedConfigSchema = z
           .optional(),
         git: z
           .object({
+            enabled: z.boolean().optional(),
             maxProcessesPerSecond: z.number().int().positive().optional(),
             maxProcessConcurrency: z.number().int().positive().optional(),
           })

@@ -9,6 +9,7 @@ import {
   type ProjectConfigRpcError,
 } from "../../../utils/paseo-config-file.js";
 import { hasUncommittedWorktreeSetupChanges } from "./worktree-setup-commit-status.js";
+import type { WorkspaceGitAvailability } from "../../workspace-git-service.js";
 
 export interface ProjectConfigSessionHost {
   emit(msg: SessionOutboundMessage): void;
@@ -17,25 +18,32 @@ export interface ProjectConfigSessionHost {
 export interface ProjectConfigSessionOptions {
   host: ProjectConfigSessionHost;
   projectRegistry: Pick<ProjectRegistry, "list">;
+  workspaceGitAvailability: WorkspaceGitAvailability;
   logger: pino.Logger;
+  hasUncommittedWorktreeSetupChanges?: typeof hasUncommittedWorktreeSetupChanges;
 }
 
 /**
  * A client's read/write surface for a project's on-disk paseo.json. Resolves the
  * request's repoRoot against the known (non-archived) project roots — accepting a
  * trailing slash or a symlink via realpath — then reads or writes the config
- * substrate and emits the matching response. Reaches no state beyond the injected
- * project registry and the outbound channel.
+ * substrate and emits the matching response. Workspace Git availability controls
+ * whether the optional setup-commit status probe runs.
  */
 export class ProjectConfigSession {
   private readonly host: ProjectConfigSessionHost;
   private readonly projectRegistry: Pick<ProjectRegistry, "list">;
+  private readonly workspaceGitAvailability: WorkspaceGitAvailability;
   private readonly logger: pino.Logger;
+  private readonly inspectSetupCommit: typeof hasUncommittedWorktreeSetupChanges;
 
   constructor(options: ProjectConfigSessionOptions) {
     this.host = options.host;
     this.projectRegistry = options.projectRegistry;
+    this.workspaceGitAvailability = options.workspaceGitAvailability;
     this.logger = options.logger;
+    this.inspectSetupCommit =
+      options.hasUncommittedWorktreeSetupChanges ?? hasUncommittedWorktreeSetupChanges;
   }
 
   async handleReadProjectConfigRequest(
@@ -132,8 +140,11 @@ export class ProjectConfigSession {
     repoRoot: string,
     config: Parameters<typeof hasUncommittedWorktreeSetupChanges>[0]["currentConfig"],
   ): Promise<boolean | null> {
+    if (!this.workspaceGitAvailability.available) {
+      return null;
+    }
     try {
-      return await hasUncommittedWorktreeSetupChanges({ repoRoot, currentConfig: config });
+      return await this.inspectSetupCommit({ repoRoot, currentConfig: config });
     } catch (error) {
       this.logger.debug({ repoRoot, error }, "Could not inspect committed worktree setup");
       return null;

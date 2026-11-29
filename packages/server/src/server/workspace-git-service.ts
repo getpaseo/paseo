@@ -246,6 +246,12 @@ export interface WorkspaceGitRuntimeSnapshot {
 }
 
 export interface WorkspaceGitService {
+  /**
+   * Startup-fixed availability shared by every owner that can reach a Git side effect.
+   * Production services and test doubles both provide it so callers cannot fail open.
+   */
+  readonly availability: WorkspaceGitAvailability;
+
   registerWorkspace(
     params: { cwd: string },
     listener: WorkspaceGitListener,
@@ -304,6 +310,42 @@ export interface WorkspaceGitService {
   dispose(): Promise<void>;
 }
 
+export interface WorkspaceGitAvailability {
+  readonly available: boolean;
+  assertAvailable(): void;
+}
+
+export const WORKSPACE_GIT_UNAVAILABLE_CODE = "workspace_git_unavailable";
+export const WORKSPACE_GIT_UNAVAILABLE_MESSAGE =
+  "Workspace Git is unavailable because daemon.git.enabled is false";
+
+export class WorkspaceGitUnavailableError extends Error {
+  readonly code = WORKSPACE_GIT_UNAVAILABLE_CODE;
+
+  constructor() {
+    super(WORKSPACE_GIT_UNAVAILABLE_MESSAGE);
+    this.name = "WorkspaceGitUnavailableError";
+  }
+}
+
+export const WORKSPACE_GIT_AVAILABLE = Object.freeze({
+  available: true,
+  assertAvailable() {},
+}) satisfies WorkspaceGitAvailability;
+
+export const WORKSPACE_GIT_UNAVAILABLE = Object.freeze({
+  available: false,
+  assertAvailable() {
+    throw new WorkspaceGitUnavailableError();
+  },
+}) satisfies WorkspaceGitAvailability;
+
+export function assertWorkspaceGitAvailable(
+  source: Pick<WorkspaceGitService, "availability">,
+): void {
+  source.availability.assertAvailable();
+}
+
 export interface WorkspaceGitServiceMetrics {
   workspaceTargetCount: number;
   workspaceListenerCount: number;
@@ -323,6 +365,149 @@ export interface WorkspaceGitServiceMetrics {
   snapshotUpdatedListenerCount: number;
   watcherErrorCallbackCount: number;
   fileObserver: FileObserverDiagnostics;
+}
+
+export class InactiveWorkspaceGitService implements WorkspaceGitService {
+  readonly availability = WORKSPACE_GIT_UNAVAILABLE;
+
+  registerWorkspace(): WorkspaceGitSubscription {
+    return { unsubscribe: () => {} };
+  }
+
+  onSnapshotUpdated(): WorkspaceGitSubscription {
+    return { unsubscribe: () => {} };
+  }
+
+  getCheckout(cwd: string): Promise<ProjectCheckoutLitePayload> {
+    const normalizedCwd = resolve(cwd);
+    return Promise.resolve(
+      checkoutLiteFromGitSnapshot(normalizedCwd, {
+        isGit: false,
+        currentBranch: null,
+        remoteUrl: null,
+        repoRoot: null,
+        isPaseoOwnedWorktree: false,
+        mainRepoRoot: null,
+      }),
+    );
+  }
+
+  getSnapshot(cwd: string): Promise<WorkspaceGitRuntimeSnapshot> {
+    return Promise.resolve(buildNotGitSnapshot(resolve(cwd)));
+  }
+
+  resolveForge(): Promise<ForgeResolution | null> {
+    return Promise.resolve(null);
+  }
+
+  getCheckoutDiff(): Promise<CheckoutDiffResult> {
+    return this.rejectUnavailable();
+  }
+
+  validateBranchRef(): Promise<WorkspaceGitBranchValidationResult> {
+    return this.rejectUnavailable();
+  }
+
+  hasLocalBranch(): Promise<boolean> {
+    return this.rejectUnavailable();
+  }
+
+  suggestBranchesForCwd(): Promise<WorkspaceGitBranchSuggestion[]> {
+    return this.rejectUnavailable();
+  }
+
+  listStashes(): Promise<WorkspaceGitStashEntry[]> {
+    return this.rejectUnavailable();
+  }
+
+  listWorktrees(): Promise<WorkspaceGitWorktreeInfo[]> {
+    return this.rejectUnavailable();
+  }
+
+  invalidateWorktrees(): void {}
+
+  getProjectSlug(cwd: string): Promise<string> {
+    return Promise.resolve(deriveProjectSlug(resolve(cwd), null));
+  }
+
+  resolveRepoRoot(): Promise<string> {
+    return this.rejectUnavailable();
+  }
+
+  resolveDefaultBranch(): Promise<string> {
+    return this.rejectUnavailable();
+  }
+
+  resolveRepoRemoteUrl(): Promise<string | null> {
+    return this.rejectUnavailable();
+  }
+
+  refresh(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  requestWorkingTreeWatch(): Promise<{ repoRoot: string | null; unsubscribe: () => void }> {
+    return Promise.resolve({ repoRoot: null, unsubscribe: () => {} });
+  }
+
+  scheduleRefreshForCwd(): void {}
+
+  onWorkspaceStateMayHaveChanged(): void {}
+
+  invalidateForge(): void {}
+
+  getMetrics(): WorkspaceGitServiceMetrics {
+    return {
+      workspaceTargetCount: 0,
+      workspaceListenerCount: 0,
+      repositoryTargetCount: 0,
+      repositoryWorkspaceLinkCount: 0,
+      workingTreeWatchTargetCount: 0,
+      workingTreeWatchListenerCount: 0,
+      workspaceObservationSetupInFlightCount: 0,
+      workingTreeWatchSetupInFlightCount: 0,
+      workspaceRefreshInFlightCount: 0,
+      workspaceRefreshQueuedCount: 0,
+      workspaceRefreshAdmissionActiveCount: 0,
+      workspaceRefreshAdmissionPendingCount: 0,
+      workspaceObservationSetupAdmissionActiveCount: 0,
+      workspaceObservationSetupAdmissionPendingCount: 0,
+      fetchInFlightCount: 0,
+      snapshotUpdatedListenerCount: 0,
+      watcherErrorCallbackCount: 0,
+      fileObserver: {
+        activeObservationCount: 0,
+        nativeHandleCount: 0,
+        nativeTrackedFileCount: 0,
+        pendingEventCount: 0,
+        pendingReconciliationWorkCount: 0,
+        pendingClassificationCount: 0,
+        reconciliationInFlightCount: 0,
+        reconciliationCount: 0,
+        scopedReconciliationCount: 0,
+        fullReconciliationCount: 0,
+        reconciliationFailureCount: 0,
+        observerFailureCount: 0,
+        directoryLimitFailureCount: 0,
+        nativeEventCount: 0,
+        nativeChangeEventCount: 0,
+        nativeRenameEventCount: 0,
+        nativePathlessEventCount: 0,
+        nativeClassificationCount: 0,
+        nativeShallowScanCount: 0,
+        lastReconciliationDurationMs: 0,
+        maxReconciliationDurationMs: 0,
+      },
+    };
+  }
+
+  dispose(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  private rejectUnavailable<T>(): Promise<T> {
+    return Promise.reject(new WorkspaceGitUnavailableError());
+  }
 }
 
 export type WorkspaceGitListener = (snapshot: WorkspaceGitRuntimeSnapshot) => void;
@@ -470,7 +655,7 @@ interface WorkspaceGitServiceDependencies {
   monotonicNow: () => number;
 }
 
-interface WorkspaceGitServiceOptions {
+export interface WorkspaceGitServiceOptions {
   logger: pino.Logger;
   paseoHome: string;
   worktreesRoot?: string;
@@ -478,6 +663,28 @@ interface WorkspaceGitServiceOptions {
   deps?: Partial<WorkspaceGitServiceDependencies>;
   /** How long a workspace target outlives its last listener; 0 releases it immediately. */
   releaseGraceMs?: number;
+}
+
+export interface WorkspaceGitServiceFactoryOptions extends WorkspaceGitServiceOptions {
+  enabled: boolean;
+}
+
+export interface WorkspaceGitServiceFactories {
+  createActive?: (options: WorkspaceGitServiceOptions) => WorkspaceGitService;
+  createInactive?: () => WorkspaceGitService;
+}
+
+export function createWorkspaceGitService(
+  options: WorkspaceGitServiceFactoryOptions,
+  factories: WorkspaceGitServiceFactories = {},
+): WorkspaceGitService {
+  const { enabled, ...serviceOptions } = options;
+  if (!enabled) {
+    return factories.createInactive?.() ?? new InactiveWorkspaceGitService();
+  }
+  return (
+    factories.createActive?.(serviceOptions) ?? new WorkspaceGitServiceImpl(serviceOptions)
+  );
 }
 
 class WorkspaceGitServiceDisposedError extends Error {
@@ -719,6 +926,8 @@ function resolveWorkspaceGitServiceDeps(
 }
 
 export class WorkspaceGitServiceImpl implements WorkspaceGitService {
+  readonly availability = WORKSPACE_GIT_AVAILABLE;
+
   private readonly logger: pino.Logger;
   private readonly paseoHome: string;
   private readonly worktreesRoot: string | undefined;

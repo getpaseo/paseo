@@ -5,13 +5,12 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 
-import type { ForgeService } from "../../services/forge-service.js";
 import { createWorktree } from "../../utils/worktree.js";
+import type { ArchiveDependencies } from "../workspace-archive-service.js";
 import { WorkspaceAutomationBlockedError } from "../workspace-automation-gate.js";
-import type { WorkspaceGitService } from "../workspace-git-service.js";
+import { WORKSPACE_GIT_AVAILABLE } from "../workspace-git-service.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
-import type { AgentManager, AgentManagerEvent, AgentSubscriber } from "./agent-manager.js";
-import type { AgentStorage } from "./agent-storage.js";
+import type { AgentManagerEvent, AgentSubscriber } from "./agent-manager.js";
 import {
   CreateAgentLifecycleDispatch,
   registerAgentAutoArchive,
@@ -110,20 +109,32 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string) 
     listAgents: () => [],
     getAgent: () => null,
     archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
-    archiveSnapshot: vi.fn(async () => ({})),
-  } as unknown as AgentManager;
+    archiveSnapshot: vi.fn(async () => {
+      throw new Error("archiveSnapshot is not expected in this fixture");
+    }),
+  };
+  const agentStorage = {
+    listByWorkspace: async () => [],
+  } satisfies ArchiveDependencies["agentStorage"];
+  const github = {
+    invalidate() {},
+  } satisfies ArchiveDependencies["github"];
+  const workspaceGitService = {
+    availability: WORKSPACE_GIT_AVAILABLE,
+    getSnapshot: vi.fn(async () => {
+      throw new Error("getSnapshot is not expected in this fixture");
+    }),
+    invalidateWorktrees() {},
+  } satisfies ArchiveDependencies["workspaceGitService"];
   const dispatch = new CreateAgentLifecycleDispatch({
     paseoHome,
     getWorkspace: async (id) => (id === workspace.workspaceId ? workspace : null),
     assertWorkspaceAutomationAllowed,
     isCheckoutUntrusted: async () => false,
     agentManager,
-    agentStorage: { listByWorkspace: async () => [] } as unknown as AgentStorage,
-    github: { invalidate: () => {} } as unknown as ForgeService,
-    workspaceGitService: {
-      getSnapshot: vi.fn(async () => null),
-      invalidateWorktrees: () => {},
-    } as unknown as WorkspaceGitService,
+    agentStorage,
+    github,
+    workspaceGitService,
     createPaseoWorktreeWorkflow: vi.fn(),
     archiveAgentForClose: vi.fn(async () => undefined),
     findWorkspaceIdForCwd: async () => workspace.workspaceId,
@@ -138,6 +149,7 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string) 
     clearWorkspaceArchiving: vi.fn(),
     killTerminalsForWorkspace: vi.fn(async () => undefined),
     logger: pino({ level: "silent" }),
+    lifecycle: null,
   });
 
   return {

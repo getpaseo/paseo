@@ -36,6 +36,7 @@ import {
 } from "../../file-explorer/service.js";
 import { workspaceFileObserver, type FileObserver } from "../../file-explorer/observer.js";
 import { getProjectIcon } from "../../../utils/project-icon.js";
+import type { WorkspaceGitAvailability } from "../../workspace-git-service.js";
 
 /**
  * What a workspace file-access request reaches outside its own domain: the
@@ -53,6 +54,7 @@ export interface WorkspaceFilesSessionOptions {
   host: WorkspaceFilesSessionHost;
   downloadTokenStore: DownloadTokenStore;
   paseoHome: string;
+  workspaceGitAvailability: WorkspaceGitAvailability;
   logger: pino.Logger;
   fileObserver?: FileObserver;
 }
@@ -60,14 +62,15 @@ export interface WorkspaceFilesSessionOptions {
 /**
  * A client's workspace file-access surface: browsing directories, reading file
  * contents (inline JSON or binary frames), receiving uploads, issuing download
- * tokens, and reading project icons. It owns the upload store and reaches no
- * workspace-git, registry, or subscription state — file I/O scoped to a cwd is
- * the whole concern.
+ * tokens, and reading project icons. It owns the upload store and consults only
+ * Workspace Git availability to choose between Git-aware and filesystem-only
+ * rename behavior; file I/O scoped to a cwd is the whole concern.
  */
 export class WorkspaceFilesSession {
   private readonly host: WorkspaceFilesSessionHost;
   private readonly downloadTokenStore: DownloadTokenStore;
   private readonly logger: pino.Logger;
+  private readonly workspaceGitAvailability: WorkspaceGitAvailability;
   private readonly fileUploads: FileUploadStore;
   private readonly fileObserver: FileObserver;
 
@@ -75,6 +78,7 @@ export class WorkspaceFilesSession {
     this.host = options.host;
     this.downloadTokenStore = options.downloadTokenStore;
     this.logger = options.logger;
+    this.workspaceGitAvailability = options.workspaceGitAvailability;
     this.fileUploads = new FileUploadStore({ paseoHome: options.paseoHome });
     this.fileObserver = options.fileObserver ?? workspaceFileObserver;
   }
@@ -195,6 +199,7 @@ export class WorkspaceFilesSession {
       root: request.cwd,
       relativePath: request.path,
       name: request.name,
+      workspaceGitAvailability: this.workspaceGitAvailability,
     });
     this.host.emit({
       type: "fs.entry.rename.response",

@@ -2,12 +2,16 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import pino from "pino";
 import { ProjectConfigSession, type ProjectConfigSessionHost } from "./project-config-session.js";
 import { statPaseoConfigPath } from "../../../utils/paseo-config-file.js";
 import type { PersistedProjectRecord } from "../../workspace-registry.js";
 import type { SessionOutboundMessage } from "../../messages.js";
+import {
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE,
+} from "../../workspace-git-service.js";
 
 const tempDirs: string[] = [];
 
@@ -41,12 +45,48 @@ function makeSubsystem(records: PersistedProjectRecord[]) {
   const subsystem = new ProjectConfigSession({
     host,
     projectRegistry: { list: async () => records },
+    workspaceGitAvailability: WORKSPACE_GIT_AVAILABLE,
     logger: pino({ level: "silent" }),
   });
   return { subsystem, emitted };
 }
 
 describe("ProjectConfigSession", () => {
+  test("reads config without probing Git when Workspace Git is unavailable", async () => {
+    const repoRoot = makeRoot();
+    writeFileSync(join(repoRoot, "paseo.json"), JSON.stringify({ worktree: { setup: "npm ci" } }));
+    const inspectSetupCommit = vi.fn(async () => {
+      throw new Error("Git must not run");
+    });
+    const emitted: SessionOutboundMessage[] = [];
+    const subsystem = new ProjectConfigSession({
+      host: { emit: (msg) => emitted.push(msg) },
+      projectRegistry: { list: async () => [projectRecord(repoRoot)] },
+      workspaceGitAvailability: WORKSPACE_GIT_UNAVAILABLE,
+      logger: pino({ level: "silent" }),
+      hasUncommittedWorktreeSetupChanges: inspectSetupCommit,
+    });
+
+    await subsystem.handleReadProjectConfigRequest({
+      type: "read_project_config_request",
+      requestId: "read-without-workspace-git",
+      repoRoot,
+    });
+
+    expect(inspectSetupCommit).not.toHaveBeenCalled();
+    expect(emitted).toEqual([
+      {
+        type: "read_project_config_response",
+        payload: expect.objectContaining({
+          requestId: "read-without-workspace-git",
+          repoRoot,
+          ok: true,
+        }),
+      },
+    ]);
+    expect(emitted[0]?.payload).not.toHaveProperty("hasUncommittedWorktreeSetupChanges");
+  });
+
   test("read reports when the saved worktree setup differs from HEAD", async () => {
     const repoRoot = makeRoot();
     execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot });

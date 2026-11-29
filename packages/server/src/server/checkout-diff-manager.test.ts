@@ -3,9 +3,14 @@ import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import pino from "pino";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { DiffOpcode } from "@getpaseo/protocol/binary-frames/index";
 import { CheckoutDiffManager, type CheckoutDiffSnapshotPayload } from "./checkout-diff-manager.js";
+import {
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE,
+  WorkspaceGitUnavailableError,
+} from "./workspace-git-service.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { createFileObserver } from "./file-observer/index.js";
 
@@ -24,6 +29,7 @@ async function withCheckout(
     paseoHome: cwd,
     workspaceRuntimeStore: createWorkspaceRuntimeStore(),
     workspaceGitService: {
+      availability: WORKSPACE_GIT_AVAILABLE,
       async requestWorkingTreeWatch(root, onChange) {
         const subscription = await observer.subscribe(root, () => onChange(), {
           ignore: [join(root, ".git")],
@@ -51,6 +57,38 @@ async function withCheckout(
     await rm(cwd, { recursive: true, force: true });
   }
 }
+
+test("unavailable Workspace Git rejects before diff reads or watchers", async () => {
+  const requestWorkingTreeWatch = vi.fn(async () => {
+    throw new Error("Watcher must not start");
+  });
+  const manager = new CheckoutDiffManager({
+    logger: pino({ level: "silent" }),
+    paseoHome: "/paseo-home",
+    workspaceRuntimeStore: createWorkspaceRuntimeStore(),
+    workspaceGitService: {
+      availability: WORKSPACE_GIT_UNAVAILABLE,
+      requestWorkingTreeWatch,
+    },
+  });
+
+  await expect(
+    manager.subscribe(
+      { cwd: "/workspace", compare: { mode: "uncommitted" } },
+      () => undefined,
+    ),
+  ).rejects.toBeInstanceOf(WorkspaceGitUnavailableError);
+  expect(() => manager.scheduleRefreshForCwd("/workspace")).toThrow(
+    WorkspaceGitUnavailableError,
+  );
+  expect(requestWorkingTreeWatch).not.toHaveBeenCalled();
+  expect(manager.getMetrics()).toMatchObject({
+    checkoutDiffTargetCount: 0,
+    checkoutDiffSubscriptionCount: 0,
+    checkoutDiffWatcherCount: 0,
+  });
+  await manager.dispose();
+});
 
 test("legacy callers share one live comparison, receive edits, and release it", async () => {
   await withCheckout(async ({ cwd, manager }) => {

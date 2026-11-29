@@ -3,7 +3,6 @@ import type { CreatePaseoWorktreeInput } from "../paseo-worktree-service.js";
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
 
-import type { ForgeService } from "../../services/forge-service.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
 import {
   archiveByScope,
@@ -14,14 +13,15 @@ import type {
   CreatePaseoWorktreeWorkflowFn,
   CreatePaseoWorktreeWorkflowResult,
 } from "../worktree-session.js";
-import type { WorkspaceGitService } from "../workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+} from "../workspace-git-service.js";
 import type {
   FirstAgentContext,
   CreateAgentWorktreeTarget,
   SessionOutboundMessage,
 } from "../messages.js";
-import type { AgentManager, AgentSubscriber, SubscribeOptions } from "./agent-manager.js";
-import type { AgentStorage } from "./agent-storage.js";
+import type { AgentSubscriber, SubscribeOptions } from "./agent-manager.js";
 import type { PluginWorktreeManagerRuntime } from "../plugins/runtime.js";
 
 interface CreateAgentLifecycleDispatchDependencies {
@@ -32,10 +32,12 @@ interface CreateAgentLifecycleDispatchDependencies {
   getWorkspace?: ArchiveDependencies["getWorkspace"];
   assertWorkspaceAutomationAllowed: ArchiveDependencies["assertWorkspaceAutomationAllowed"];
   isCheckoutUntrusted: ArchiveDependencies["isCheckoutUntrusted"];
-  agentManager: AgentManager;
-  agentStorage: AgentStorage;
-  github: ForgeService;
-  workspaceGitService: WorkspaceGitService;
+  agentManager: ArchiveDependencies["agentManager"] & {
+    subscribe(callback: AgentSubscriber, options?: SubscribeOptions): () => void;
+  };
+  agentStorage: ArchiveDependencies["agentStorage"];
+  github: ArchiveDependencies["github"];
+  workspaceGitService: ArchiveDependencies["workspaceGitService"];
   createPaseoWorktreeWorkflow: CreatePaseoWorktreeWorkflowFn;
   archiveAgentForClose: (agentId: string) => Promise<unknown>;
   findWorkspaceIdForCwd: (cwd: string) => Promise<string | null>;
@@ -78,7 +80,10 @@ export class CreateAgentLifecycleDispatch {
     callerWorkspaceId?: string;
   }): Promise<CreatePaseoWorktreeWorkflowResult | null> {
     const target = input.target;
-    if (!target) return null;
+    if (!target) {
+      return null;
+    }
+    assertWorkspaceGitAvailable(this.dependencies.workspaceGitService);
     const placement: CreatePaseoWorktreeInput = { cwd: input.cwd };
     switch (target.mode) {
       case "branch-off":
@@ -184,6 +189,7 @@ export class CreateAgentLifecycleDispatch {
   }): Promise<void> {
     const { createdWorktree } = options;
     const worktreePath = createdWorktree.worktree.worktreePath;
+    assertWorkspaceGitAvailable(this.dependencies.workspaceGitService);
     const ownership = await isPaseoOwnedWorktreeCwd(worktreePath, {
       paseoHome: this.dependencies.paseoHome,
       worktreesRoot: this.dependencies.worktreesRoot,

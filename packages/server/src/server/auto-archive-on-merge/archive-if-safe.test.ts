@@ -2,8 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Logger } from "pino";
-import pino from "pino";
+import pino, { type Logger } from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
@@ -12,10 +11,11 @@ import {
   type AutoArchiveArchiveOptions,
 } from "./archive-if-safe.js";
 import type { ArchiveResult, ActiveWorkspaceRef } from "../workspace-archive-service.js";
-import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import {
+  WORKSPACE_GIT_AVAILABLE,
+  type WorkspaceGitRuntimeSnapshot,
+} from "../workspace-git-service.js";
 import { createWorktree, type WorktreeConfig } from "../../utils/worktree.js";
-import type { ForgeService } from "../../../services/forge-service.js";
-import type { StoredAgentRecord } from "../agent/agent-storage.js";
 
 const CWD = "/tmp/paseo/worktrees/repo/branch";
 const PASEO_HOME = "/tmp/paseo";
@@ -72,12 +72,10 @@ function createSnapshot(overrides?: {
 }
 
 function createLogger(): Logger {
-  const logger = {
-    child: () => logger,
-    info: vi.fn(),
-    warn: vi.fn(),
-  };
-  return logger as unknown as Logger;
+  const logger = pino({ level: "silent" });
+  vi.spyOn(logger, "info").mockImplementation(() => undefined);
+  vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+  return logger;
 }
 
 function createHarness(overrides?: {
@@ -86,22 +84,35 @@ function createHarness(overrides?: {
   isPaseoOwnedWorktreeCwd?: ArchiveIfSafeDependencies["isPaseoOwnedWorktreeCwd"];
   archiveByScope?: ArchiveIfSafeDependencies["archiveByScope"];
 }) {
-  const getSnapshot = vi.fn(async () =>
-    createSnapshot(),
-  ) as unknown as AutoArchiveArchiveOptions["workspaceGitService"]["getSnapshot"];
+  const getSnapshot = vi.fn<
+    AutoArchiveArchiveOptions["workspaceGitService"]["getSnapshot"]
+  >(async () => createSnapshot());
   const workspaceGitService = {
+    availability: WORKSPACE_GIT_AVAILABLE,
     getSnapshot,
-  } as unknown as AutoArchiveArchiveOptions["workspaceGitService"];
+    invalidateWorktrees: vi.fn(),
+  } satisfies AutoArchiveArchiveOptions["workspaceGitService"];
   const options: AutoArchiveArchiveOptions = {
     paseoHome: PASEO_HOME,
     daemonConfigStore: {
       get: () => ({ autoArchiveAfterMerge: true }),
-    } as unknown as AutoArchiveArchiveOptions["daemonConfigStore"],
+    },
     workspaceGitService,
-    github: {} as AutoArchiveArchiveOptions["github"],
-    agentManager: {} as AutoArchiveArchiveOptions["agentManager"],
-    agentStorage: {} as AutoArchiveArchiveOptions["agentStorage"],
-    terminalManager: {} as AutoArchiveArchiveOptions["terminalManager"],
+    github: {
+      invalidate() {},
+    },
+    agentManager: {
+      listAgents: () => [],
+      getAgent: () => null,
+      archiveAgent: async () => ({ archivedAt: "2026-11-29T00:00:00.000Z" }),
+      archiveSnapshot: async () => {
+        throw new Error("archiveSnapshot is not expected in this fixture");
+      },
+    },
+    agentStorage: {
+      listByWorkspace: async () => [],
+    },
+    terminalManager: null,
     findWorkspaceIdForCwd: vi.fn(async () => "ws-auto-archive"),
     listActiveWorkspaces: vi.fn(async () => []),
     getAutoArchivedChangeRequestUrl: vi.fn(
@@ -113,25 +124,26 @@ function createHarness(overrides?: {
     emitWorkspaceUpdatesForWorkspaceIds: vi.fn(),
     assertWorkspaceAutomationAllowed: vi.fn(async () => undefined),
     isCheckoutUntrusted: vi.fn(async () => false),
+    lifecycle: null,
   };
-  const archiveByScope = vi.fn(
+  const archiveByScopeImplementation: ArchiveIfSafeDependencies["archiveByScope"] =
     overrides?.archiveByScope ??
-      (async () =>
-        ({
-          archivedAgentIds: [],
-          archivedWorkspaceIds: [],
-          removedDirectory: false,
-        }) satisfies ArchiveResult),
-  ) as unknown as ArchiveIfSafeDependencies["archiveByScope"];
-  const isPaseoOwnedWorktreeCwd = vi.fn(
+    (async () =>
+      ({
+        archivedAgentIds: [],
+        archivedWorkspaceIds: [],
+        removedDirectory: false,
+      }) satisfies ArchiveResult);
+  const archiveByScope = vi.fn(archiveByScopeImplementation);
+  const isPaseoOwnedWorktreeCwdImplementation: ArchiveIfSafeDependencies["isPaseoOwnedWorktreeCwd"] =
     overrides?.isPaseoOwnedWorktreeCwd ??
-      (async () => ({
-        allowed: true,
-        repoRoot: "/tmp/repo",
-        worktreeRoot: WORKTREES_ROOT,
-        worktreePath: CWD,
-      })),
-  ) as unknown as ArchiveIfSafeDependencies["isPaseoOwnedWorktreeCwd"];
+    (async () => ({
+      allowed: true,
+      repoRoot: "/tmp/repo",
+      worktreeRoot: WORKTREES_ROOT,
+      worktreePath: CWD,
+    }));
+  const isPaseoOwnedWorktreeCwd = vi.fn(isPaseoOwnedWorktreeCwdImplementation);
   const deps: ArchiveIfSafeDependencies = {
     archiveByScope,
     isPaseoOwnedWorktreeCwd,
@@ -209,42 +221,8 @@ async function createPaseoOwnedWorktree(
   });
 }
 
-function createGitHubServiceStub(): ForgeService {
+function createGitHubServiceStub(): AutoArchiveArchiveOptions["github"] {
   return {
-    listPullRequests: async () => [],
-    listIssues: async () => [],
-    searchIssuesAndPrs: async () => ({
-      items: [],
-      featuresEnabled: true,
-      githubFeaturesEnabled: true,
-    }),
-    getPullRequest: async ({ number }) => ({
-      number,
-      title: `PR ${number}`,
-      url: `https://github.com/acme/repo/pull/${number}`,
-      state: "OPEN",
-      body: null,
-      baseRefName: "main",
-      headRefName: `pr-${number}`,
-      labels: [],
-    }),
-    getPullRequestHeadRef: async ({ number }) => `pr-${number}`,
-    getPullRequestCheckoutTarget: async ({ number }) => ({
-      number,
-      baseRefName: "main",
-      headRefName: `pr-${number}`,
-      headOwnerLogin: null,
-      headRepositorySshUrl: null,
-      headRepositoryUrl: null,
-      isCrossRepository: false,
-    }),
-    getCurrentPullRequestStatus: async () => null,
-    createPullRequest: async () => ({
-      number: 1,
-      url: "https://github.com/acme/repo/pull/1",
-    }),
-    mergePullRequest: async () => ({ success: true }),
-    isAuthenticated: async () => true,
     invalidate: () => {},
   };
 }
@@ -267,8 +245,10 @@ function createRealOutcomeHarness(input: {
     paseoHome: input.paseoHome,
     daemonConfigStore: {
       get: () => ({ autoArchiveAfterMerge: true }),
-    } as unknown as AutoArchiveArchiveOptions["daemonConfigStore"],
+    },
     workspaceGitService: {
+      availability: WORKSPACE_GIT_AVAILABLE,
+      invalidateWorktrees: vi.fn(),
       getSnapshot: async () =>
         ({
           cwd: input.worktreePath,
@@ -294,22 +274,20 @@ function createRealOutcomeHarness(input: {
             error: null,
           },
         }) satisfies WorkspaceGitRuntimeSnapshot,
-    } as unknown as AutoArchiveArchiveOptions["workspaceGitService"],
+    },
     github: createGitHubServiceStub(),
     agentManager: {
       listAgents: () => [],
+      getAgent: () => null,
       archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
       archiveSnapshot: vi.fn(async () => {
         throw new Error("not expected without stored agents");
       }),
-    } as unknown as AutoArchiveArchiveOptions["agentManager"],
+    },
     agentStorage: {
-      list: async (): Promise<StoredAgentRecord[]> => [],
-    } as unknown as AutoArchiveArchiveOptions["agentStorage"],
-    terminalManager: {
-      listDirectories: () => [],
-      getTerminals: vi.fn().mockResolvedValue([]),
-    } as unknown as AutoArchiveArchiveOptions["terminalManager"],
+      listByWorkspace: async () => [],
+    },
+    terminalManager: null,
     findWorkspaceIdForCwd: async (cwd: string) => {
       const match = active.find((workspace) => workspace.cwd === cwd);
       return match?.workspaceId ?? null;
@@ -333,6 +311,7 @@ function createRealOutcomeHarness(input: {
     assertWorkspaceAutomationAllowed: async () => {},
     isCheckoutUntrusted: async () => false,
     emitWorkspaceUpdatesForWorkspaceIds: vi.fn(),
+    lifecycle: null,
   };
 
   return {

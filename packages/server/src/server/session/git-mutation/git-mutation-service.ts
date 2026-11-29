@@ -6,7 +6,10 @@ import {
   type GitMutationRefreshReason,
 } from "../../../utils/checkout-git.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
-import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+} from "../../workspace-git-service.js";
 import { assertSafeGitRef as assertWorktreeSafeGitRef } from "../../worktree-session.js";
 
 /**
@@ -36,7 +39,11 @@ export interface GitMutationService {
 
 type GitMutationGitSource = Pick<
   WorkspaceGitService,
-  "validateBranchRef" | "getSnapshot" | "hasLocalBranch" | "invalidateForge"
+  | "availability"
+  | "validateBranchRef"
+  | "getSnapshot"
+  | "hasLocalBranch"
+  | "invalidateForge"
 >;
 
 export function createGitMutationService(deps: {
@@ -77,6 +84,7 @@ export function createGitMutationService(deps: {
     reason: GitMutationRefreshReason,
     options?: { invalidateForge?: boolean },
   ): Promise<void> {
+    assertWorkspaceGitAvailable(workspaceGitService);
     if (options?.invalidateForge) {
       workspaceGitService.invalidateForge(cwd);
     }
@@ -92,6 +100,7 @@ export function createGitMutationService(deps: {
 
   return {
     async checkoutExistingBranch(cwd, branch) {
+      assertWorkspaceGitAvailable(workspaceGitService);
       assertSafeGitRef(branch, "branch");
       const resolution = await workspaceGitService.validateBranchRef(cwd, branch);
       if (resolution.kind === "not-found") {
@@ -104,6 +113,7 @@ export function createGitMutationService(deps: {
     },
 
     async createBranchFromBase({ cwd, baseBranch, newBranchName }) {
+      assertWorkspaceGitAvailable(workspaceGitService);
       assertSafeGitRef(baseBranch, "base branch");
       assertSafeGitRef(newBranchName, "new branch");
 

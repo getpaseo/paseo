@@ -1,6 +1,9 @@
 import type pino from "pino";
 import type { SubscribeCheckoutDiffRequest, SessionOutboundMessage } from "./messages.js";
-import type { WorkspaceGitService } from "./workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
 import type { WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { DiffSubscriptions, type CommitFileRead } from "./diff/index.js";
 import {
@@ -44,10 +47,17 @@ export interface CheckoutDiffSubscription {
 export class CheckoutDiffManager {
   readonly streams: DiffSubscriptions;
   private readonly paseoHome: string;
+  private readonly workspaceGitService: Pick<
+    WorkspaceGitService,
+    "availability" | "requestWorkingTreeWatch"
+  >;
   constructor(options: {
     logger: pino.Logger;
     paseoHome: string;
-    workspaceGitService: Pick<WorkspaceGitService, "requestWorkingTreeWatch">;
+    workspaceGitService: Pick<
+      WorkspaceGitService,
+      "availability" | "requestWorkingTreeWatch"
+    >;
     workspaceRuntimeStore: WorkspaceRuntimeStore;
   }) {
     this.streams = new DiffSubscriptions(
@@ -55,8 +65,10 @@ export class CheckoutDiffManager {
       options.logger.child({ module: "checkout-diff" }),
     );
     this.paseoHome = options.paseoHome;
+    this.workspaceGitService = options.workspaceGitService;
   }
   readCommitFile(input: CommitFileRead) {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     return this.streams.readCommitFile(input);
   }
   async read(
@@ -70,6 +82,7 @@ export class CheckoutDiffManager {
     params: CheckoutDiffSubscriptionRequest,
     listener: (snapshot: CheckoutDiffSnapshotPayload) => void,
   ): Promise<CheckoutDiffSubscription> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     const cwd = expandTilde(params.cwd);
     let resolveInitial!: (snapshot: CheckoutDiffSnapshotPayload) => void;
     const initial = new Promise<CheckoutDiffSnapshotPayload>((resolve) => {
@@ -173,6 +186,7 @@ export class CheckoutDiffManager {
     }
   }
   scheduleRefreshForCwd(cwd: string): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     return this.streams.invalidateForCwd(expandTilde(cwd));
   }
   getMetrics(): CheckoutDiffMetrics {

@@ -12,10 +12,14 @@ import type {
   CreatePaseoWorktreeResult,
 } from "../paseo-worktree-service.js";
 import { toWorktreeWireError, type WorktreeWireError } from "../worktree-errors.js";
-import type { WorkspaceGitService, WorkspaceGitWorktreeInfo } from "../workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitService,
+  type WorkspaceGitWorktreeInfo,
+} from "../workspace-git-service.js";
 
 export interface ListPaseoWorktreesCommandDependencies {
-  workspaceGitService: Pick<WorkspaceGitService, "listWorktrees">;
+  workspaceGitService: Pick<WorkspaceGitService, "availability" | "listWorktrees">;
 }
 
 export interface ListPaseoWorktreesCommandInput {
@@ -27,6 +31,7 @@ export async function listPaseoWorktreesCommand(
   dependencies: ListPaseoWorktreesCommandDependencies,
   input: ListPaseoWorktreesCommandInput,
 ): Promise<WorkspaceGitWorktreeInfo[]> {
+  assertWorkspaceGitAvailable(dependencies.workspaceGitService);
   if (input.reason) {
     return dependencies.workspaceGitService.listWorktrees(input.cwd, { reason: input.reason });
   }
@@ -92,7 +97,7 @@ export interface ArchiveCommandDependencies extends Omit<
 > {
   workspaceGitService: Pick<
     WorkspaceGitService,
-    "getSnapshot" | "listWorktrees" | "invalidateWorktrees"
+    "availability" | "getSnapshot" | "listWorktrees" | "invalidateWorktrees"
   >;
 }
 
@@ -122,6 +127,7 @@ export async function archiveCommand(
   dependencies: ArchiveCommandDependencies,
   input: ArchiveCommandInput,
 ): Promise<ArchiveCommandResult> {
+  assertWorkspaceGitAvailable(dependencies.workspaceGitService);
   const targetPath = await resolveArchiveTarget(dependencies, input);
   const scope = input.scope ?? "workspace";
   const ownership = await isPaseoOwnedWorktreeCwd(targetPath, {

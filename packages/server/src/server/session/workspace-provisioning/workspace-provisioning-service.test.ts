@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { getCheckoutStatus } from "../../../utils/checkout-git.js";
 import {
@@ -19,6 +19,7 @@ import {
 import {
   FileBackedProjectRegistry,
   FileBackedWorkspaceRegistry,
+  createPersistedProjectRecord,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
   type WorkspaceMutationContext,
@@ -32,6 +33,12 @@ import {
   WorkspaceProvisioningError,
   type WorkspaceProvisioningService,
 } from "./workspace-provisioning-service.js";
+import {
+  WORKSPACE_GIT_UNAVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+  type WorkspaceGitService,
+} from "../../workspace-git-service.js";
+import { deriveProjectKey } from "../../project-key.js";
 
 // Real file-backed registries + a fake git-service port (the only dependency that
 // shells out to git in production). No module mocks — the service is exercised
@@ -102,6 +109,38 @@ function gitService() {
       };
     },
   });
+}
+
+function createUnavailableProvisioning(options?: {
+  unarchiveWorkspaceAgents?: (request: { workspaceId: string }) => Promise<void>;
+  onWorkspaceCreated?: () => void;
+}) {
+  const getCheckout = vi.fn(async (_cwd: string) => {
+    throw new Error("Git checkout observation must not start");
+  });
+  const getSnapshot = vi.fn(async (_cwd: string) => {
+    throw new Error("Git snapshot observation must not start");
+  });
+  const workspaceGitService = {
+    availability: WORKSPACE_GIT_UNAVAILABLE,
+    getCheckout,
+    getSnapshot,
+  } satisfies Pick<WorkspaceGitService, "availability" | "getCheckout" | "getSnapshot">;
+  const service = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: options?.unarchiveWorkspaceAgents ?? (async () => {}),
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService,
+    isDirectory,
+    logger,
+    lifecycle: options?.onWorkspaceCreated
+      ? {
+          emit: () => options.onWorkspaceCreated?.(),
+          before: async (_name, request) => request,
+        }
+      : undefined,
+  });
+  return { service, getCheckout, getSnapshot };
 }
 
 beforeEach(async () => {
@@ -208,6 +247,214 @@ test("fresh non-git directory creates a directory workspace at the exact path", 
   const workspace = await provisioning.findOrCreateWorkspaceForDirectory(dir);
 
   expect(workspace.cwd).toBe(dir);
+});
+
+test("Workspace Git-off reuses an existing local checkout for open and import without rewriting placement", async () => {
+  const cwd = path.join(tmpDir, "retained-local-checkout");
+  mkdirSync(cwd, { recursive: true });
+  const project = createPersistedProjectRecord({
+    projectId: "project-retained-local-checkout",
+    projectKey: "remote:github.com/acme/retained-local-checkout",
+    rootPath: cwd,
+    kind: "git",
+    displayName: "retained-local-checkout",
+    createdAt: ARCHIVED_AT,
+    updatedAt: ARCHIVED_AT,
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "workspace-retained-local-checkout",
+    projectId: project.projectId,
+    cwd,
+    kind: "local_checkout",
+    displayName: "main",
+    branch: "main",
+    worktreeRoot: cwd,
+    createdAt: ARCHIVED_AT,
+    updatedAt: ARCHIVED_AT,
+  });
+  await projectRegistry.upsert(project);
+  await workspaceRegistry.upsert(workspace);
+  const { service, getCheckout, getSnapshot } = createUnavailableProvisioning();
+
+  const opened = await service.findOrCreateWorkspaceForDirectory(cwd);
+  const imported = await service.runInImportWorkspace(
+    { cwd },
+    async (target) => target.workspaceId,
+  );
+
+  expect(opened).toEqual(workspace);
+  expect(imported).toEqual({ value: workspace.workspaceId, createdWorkspace: null });
+  expect(await projectRegistry.get(project.projectId)).toEqual(project);
+  expect(getCheckout).not.toHaveBeenCalled();
+  expect(getSnapshot).not.toHaveBeenCalled();
+});
+
+test("Workspace Git-off restores and undoes archive for an owned worktree without observing or rewriting it", async () => {
+  const cwd = path.join(tmpDir, "retained-owned-worktree");
+  mkdirSync(cwd, { recursive: true });
+  const project = createPersistedProjectRecord({
+    projectId: "project-retained-owned-worktree",
+    projectKey: "remote:github.com/acme/retained-owned-worktree",
+    rootPath: path.join(tmpDir, "retained-owned-main"),
+    kind: "git",
+    displayName: "retained-owned-worktree",
+    createdAt: ARCHIVED_AT,
+    updatedAt: ARCHIVED_AT,
+    archivedAt: ARCHIVED_AT,
+  });
+  const archived = createPersistedWorkspaceRecord({
+    workspaceId: "workspace-retained-owned-worktree",
+    projectId: project.projectId,
+    cwd,
+    kind: "worktree",
+    displayName: "feature/retained",
+    branch: "feature/retained",
+    baseBranch: "main",
+    worktreeRoot: cwd,
+    mainRepoRoot: project.rootPath,
+    isPaseoOwnedWorktree: true,
+    autoArchivedChangeRequestUrl: "https://github.com/acme/retained-owned-worktree/pull/7",
+    createdAt: ARCHIVED_AT,
+    updatedAt: ARCHIVED_AT,
+    archivedAt: ARCHIVED_AT,
+  });
+  await projectRegistry.upsert(project);
+  await workspaceRegistry.upsert(archived);
+  const unarchivedAgentRequests: string[] = [];
+  const { service, getCheckout, getSnapshot } = createUnavailableProvisioning({
+    unarchiveWorkspaceAgents: async (request) => {
+      unarchivedAgentRequests.push(request.workspaceId);
+    },
+  });
+
+  const restored = await service.ensureWorkspaceRecordUnarchived(archived);
+  const undone = await service.ensureWorkspaceRecordUnarchived(restored, ARCHIVED_AT);
+
+  expect(restored).toMatchObject({
+    workspaceId: archived.workspaceId,
+    kind: "worktree",
+    branch: "feature/retained",
+    baseBranch: "main",
+    worktreeRoot: cwd,
+    mainRepoRoot: project.rootPath,
+    isPaseoOwnedWorktree: true,
+    autoArchivedChangeRequestUrl: archived.autoArchivedChangeRequestUrl,
+    archivedAt: null,
+  });
+  expect(undone).toEqual(restored);
+  expect(await projectRegistry.get(project.projectId)).toMatchObject({
+    kind: "git",
+    projectKey: project.projectKey,
+    archivedAt: null,
+  });
+  expect(unarchivedAgentRequests).toEqual([archived.workspaceId, archived.workspaceId]);
+  expect(getCheckout).not.toHaveBeenCalled();
+  expect(getSnapshot).not.toHaveBeenCalled();
+});
+
+test("Workspace Git-off preserves an explicit Git project while creating its new directory workspace as non-Git", async () => {
+  const projectRoot = path.join(tmpDir, "explicit-project-root");
+  const workspaceCwd = path.join(projectRoot, "new-directory");
+  mkdirSync(workspaceCwd, { recursive: true });
+  const project = createPersistedProjectRecord({
+    projectId: "project-explicit-retained-git",
+    projectKey: "remote:github.com/acme/explicit-retained-git",
+    rootPath: projectRoot,
+    kind: "git",
+    displayName: "explicit-retained-git",
+    createdAt: ARCHIVED_AT,
+    updatedAt: ARCHIVED_AT,
+  });
+  await projectRegistry.upsert(project);
+  const { service, getCheckout, getSnapshot } = createUnavailableProvisioning();
+
+  const workspace = await service.createWorkspaceForDirectory(
+    workspaceCwd,
+    null,
+    project.projectId,
+  );
+
+  expect(workspace).toMatchObject({
+    projectId: project.projectId,
+    cwd: workspaceCwd,
+    kind: "directory",
+    branch: null,
+    worktreeRoot: null,
+  });
+  expect(await projectRegistry.get(project.projectId)).toEqual(project);
+  expect(getCheckout).not.toHaveBeenCalled();
+  expect(getSnapshot).not.toHaveBeenCalled();
+});
+
+test("Workspace Git-off reuses a project added at an existing Git root without rewriting its identity", async () => {
+  const cwd = path.join(tmpDir, "existing-project-add");
+  mkdirSync(cwd, { recursive: true });
+  const project = createPersistedProjectRecord({
+    projectId: "project-existing-add",
+    projectKey: "remote:github.com/acme/existing-project-add",
+    rootPath: cwd,
+    kind: "git",
+    displayName: "existing-project-add",
+    createdAt: ARCHIVED_AT,
+    updatedAt: ARCHIVED_AT,
+  });
+  await projectRegistry.upsert(project);
+  const { service, getCheckout, getSnapshot } = createUnavailableProvisioning();
+
+  const added = await service.findOrCreateProjectForDirectory(cwd);
+
+  expect(added).toEqual(project);
+  expect(await projectRegistry.get(project.projectId)).toEqual(project);
+  expect(getCheckout).not.toHaveBeenCalled();
+  expect(getSnapshot).not.toHaveBeenCalled();
+});
+
+test("Workspace Git-off adds a genuinely new directory project as non-Git without observation", async () => {
+  const cwd = path.join(tmpDir, "new-directory-project");
+  mkdirSync(cwd, { recursive: true });
+  const { service, getCheckout, getSnapshot } = createUnavailableProvisioning();
+
+  const project = await service.findOrCreateProjectForDirectory(cwd);
+
+  expect(project).toMatchObject({
+    rootPath: cwd,
+    kind: "non_git",
+    projectKey: deriveProjectKey({
+      rootPath: cwd,
+      remoteUrl: null,
+      worktreeRoot: null,
+      mainRepoRoot: null,
+    }),
+  });
+  expect(getCheckout).not.toHaveBeenCalled();
+  expect(getSnapshot).not.toHaveBeenCalled();
+});
+
+test("Workspace Git-off rejects direct worktree record creation before registry or lifecycle effects", async () => {
+  const createdEvents: string[] = [];
+  const { service, getCheckout, getSnapshot } = createUnavailableProvisioning({
+    onWorkspaceCreated: () => createdEvents.push("created"),
+  });
+
+  await expect(
+    service.createWorkspaceForWorktree({
+      sourceCwd: path.join(tmpDir, "source"),
+      repoRoot: path.join(tmpDir, "source"),
+      cwd: path.join(tmpDir, "worktree"),
+      worktreeRoot: path.join(tmpDir, "worktree"),
+      branch: "feature/must-not-run",
+      baseBranch: "main",
+      title: null,
+    }),
+  ).rejects.toMatchObject({
+    code: WORKSPACE_GIT_UNAVAILABLE_CODE,
+    name: "WorkspaceGitUnavailableError",
+  });
+  expect(await workspaceRegistry.listAll()).toEqual([]);
+  expect(await projectRegistry.list()).toEqual([]);
+  expect(createdEvents).toEqual([]);
+  expect(getCheckout).not.toHaveBeenCalled();
+  expect(getSnapshot).not.toHaveBeenCalled();
 });
 
 test("workspace parentage survives reload and parent archive without changing placement", async () => {

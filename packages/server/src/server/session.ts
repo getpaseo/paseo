@@ -108,7 +108,12 @@ import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-uti
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { applyRecordPatch } from "./record-patch.js";
-import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
+import {
+  assertWorkspaceGitAvailable,
+  type WorkspaceGitRuntimeSnapshot,
+  type WorkspaceGitService,
+  WorkspaceGitUnavailableError,
+} from "./workspace-git-service.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import {
   CLIENT_SHUTDOWN_RPC_REASON,
@@ -344,6 +349,72 @@ const LEGACY_PROVIDER_IDS = new Set(["claude", "codex", "opencode"]);
 const FULL_AGENT_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const MIN_VERSION_ALL_PROVIDERS = "0.1.45";
 const MIN_VERSION_EXPLICIT_WORKSPACE_RECOVERY = "0.1.105";
+type CheckoutSessionGitHandlerName = Exclude<
+  Extract<keyof CheckoutSession, `handle${string}Request`>,
+  "handleUnsubscribeDiffRequest"
+>;
+type FirstHandlerArgument<T> = T extends (...args: infer Args) => unknown ? Args[0] : never;
+type CheckoutSessionGitRequest = Extract<
+  FirstHandlerArgument<CheckoutSession[CheckoutSessionGitHandlerName]>,
+  SessionInboundMessage
+>;
+type WorkspaceGitCheckoutRequestType =
+  | CheckoutSessionGitRequest["type"]
+  | "diff.subscribe.request";
+type WorkspaceGitWorkspaceHandlerName =
+  | "handlePaseoWorktreeListRequest"
+  | "handlePaseoWorktreeArchiveRequest"
+  | "handleCreatePaseoWorktreeRequest"
+  | "handleProjectGithubCloneRequest"
+  | "handleWorkspaceBaseBranchSetRequest";
+type WorkspaceGitWorkspaceRequest = Extract<
+  FirstHandlerArgument<Session[WorkspaceGitWorkspaceHandlerName]>,
+  SessionInboundMessage
+>;
+type WorkspaceGitWorkspaceRequestType = WorkspaceGitWorkspaceRequest["type"];
+
+const WORKSPACE_GIT_CHECKOUT_REQUEST_TYPES = {
+  "diff.subscribe.request": true,
+  checkout_status_request: true,
+  "checkout.commits.list.request": true,
+  "checkout.worktrees.list.request": true,
+  "checkout.commits.file_diff.request": true,
+  validate_branch_request: true,
+  branch_suggestions_request: true,
+  "checkout.diff.get.request": true,
+  subscribe_checkout_diff_request: true,
+  checkout_switch_branch_request: true,
+  "checkout.rename_branch.request": true,
+  checkout_commit_request: true,
+  checkout_merge_request: true,
+  checkout_merge_from_base_request: true,
+  checkout_pull_request: true,
+  checkout_push_request: true,
+  "checkout.refresh.request": true,
+  "checkout.discard_changes.request": true,
+  checkout_pr_create_request: true,
+  checkout_pr_merge_request: true,
+  checkout_pr_status_request: true,
+  "checkout.forge.set_auto_merge.request": true,
+  "checkout.github.set_auto_merge.request": true,
+  "checkout.forge.get_check_details.request": true,
+  "checkout.github.get_check_details.request": true,
+  pull_request_timeline_request: true,
+  "forge.search.request": true,
+  github_search_request: true,
+  stash_save_request: true,
+  stash_pop_request: true,
+  stash_list_request: true,
+} satisfies Record<WorkspaceGitCheckoutRequestType, true>;
+
+const WORKSPACE_GIT_WORKSPACE_REQUEST_TYPES = {
+  paseo_worktree_list_request: true,
+  paseo_worktree_archive_request: true,
+  create_paseo_worktree_request: true,
+  "project.github.clone.request": true,
+  "workspace.base_branch.set.request": true,
+} satisfies Record<WorkspaceGitWorkspaceRequestType, true>;
+
 function errorToFriendlyMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
@@ -1053,6 +1124,7 @@ export class Session {
       },
       downloadTokenStore,
       paseoHome,
+      workspaceGitAvailability: options.workspaceGitService.availability,
       logger: this.sessionLogger,
     });
     this.agentManager = agentManager;
@@ -1104,6 +1176,7 @@ export class Session {
       getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
       getProject: (projectId) => this.projectRegistry.get(projectId),
       isDirectory: (path) => this.filesystem.isDirectory(path),
+      workspaceGitService: this.workspaceGitService,
       unarchiveWorkspace: async (workspace) => {
         await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace);
       },
@@ -1243,6 +1316,7 @@ export class Session {
         emit: (msg) => this.emit(msg),
       },
       projectRegistry: this.projectRegistry,
+      workspaceGitAvailability: this.workspaceGitService.availability,
       logger: this.sessionLogger,
     });
     this.getSourceLocalEndpoint = options.getSourceLocalEndpoint;
@@ -1783,7 +1857,11 @@ export class Session {
     try {
       await this.agentUpdates.flushPendingUpdates();
       await this.syncWorkspaceGitObserverForWorkspace(workspace);
-      if (workspace.kind !== "directory" && this.wantsEvent("checkout_status_update")) {
+      if (
+        this.workspaceGitService.availability.available &&
+        workspace.kind !== "directory" &&
+        this.wantsEvent("checkout_status_update")
+      ) {
         // Recovery can refresh Git before this session starts observing again.
         // Publish the current status to replace any read made while archived.
         const snapshot = await this.workspaceGitService.getSnapshot(workspace.cwd, {
@@ -2584,6 +2662,10 @@ export class Session {
         const requestId =
           "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
         if (typeof requestId === "string") {
+          let code = "handler_error";
+          if (err instanceof WorkspaceGitUnavailableError) {
+            code = err.code;
+          }
           try {
             this.emit({
               type: "rpc_error",
@@ -2591,7 +2673,7 @@ export class Session {
                 requestId,
                 requestType: msg.type,
                 error: `Request failed: ${err.message}`,
-                code: "handler_error",
+                code,
               },
             });
           } catch (emitError) {
@@ -3497,6 +3579,9 @@ export class Session {
 
   // eslint-disable-next-line complexity
   private dispatchCheckoutMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    if (Object.prototype.hasOwnProperty.call(WORKSPACE_GIT_CHECKOUT_REQUEST_TYPES, msg.type)) {
+      assertWorkspaceGitAvailable(this.workspaceGitService);
+    }
     switch (msg.type) {
       case "diff.subscribe.request":
         return this.diffSession.subscribe(msg, this.delivery, (reply) => this.emit(reply));
@@ -3571,6 +3656,9 @@ export class Session {
   private dispatchWorkspaceAndProjectMessage(
     msg: SessionInboundMessage,
   ): Promise<void> | undefined {
+    if (Object.prototype.hasOwnProperty.call(WORKSPACE_GIT_WORKSPACE_REQUEST_TYPES, msg.type)) {
+      assertWorkspaceGitAvailable(this.workspaceGitService);
+    }
     switch (msg.type) {
       case "fetch_workspaces_request":
         return this.handleFetchWorkspacesRequest(msg);
@@ -4340,6 +4428,14 @@ export class Session {
       const projectWorkspaces = (await this.workspaceRegistry.listActive()).filter(
         (workspace) => workspace.projectId === resolvedProjectId,
       );
+      if (
+        projectWorkspaces.some(
+          (workspace) =>
+            workspace.kind === "worktree" || workspace.isPaseoOwnedWorktree === true,
+        )
+      ) {
+        assertWorkspaceGitAvailable(this.workspaceGitService);
+      }
       const activeWorkspaceIds = projectWorkspaces
         .filter((workspace) => !workspace.archivedAt)
         .map((workspace) => workspace.workspaceId);
@@ -4401,6 +4497,9 @@ export class Session {
         },
       });
     } catch (error) {
+      if (error instanceof WorkspaceGitUnavailableError) {
+        throw error;
+      }
       this.sessionLogger.error(
         { err: error, projectId, requestId },
         "session: project.remove.request error",
@@ -4572,9 +4671,10 @@ export class Session {
     }
   }
 
-  private async handleWorkspaceBaseBranchSetRequest(
+  async handleWorkspaceBaseBranchSetRequest(
     msg: WorkspaceBaseBranchSetRequest,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     try {
       this.workspaceBaseBranch ??= createWorkspaceBaseBranchService({
         paseoHome: this.paseoHome,
@@ -4681,6 +4781,9 @@ export class Session {
         },
       });
     } catch (error) {
+      if (error instanceof WorkspaceGitUnavailableError) {
+        throw error;
+      }
       const message = getErrorMessageOr(error, "Failed to recover workspace");
       this.sessionLogger.warn(
         { err: error, workspaceId: request.workspaceId, requestId: request.requestId },
@@ -5044,7 +5147,12 @@ export class Session {
         },
       });
     } catch (error) {
-      const wireError = error instanceof SessionRequestError ? error : toWorktreeWireError(error);
+      let wireError: { code: string; message: string };
+      if (error instanceof SessionRequestError || error instanceof WorkspaceGitUnavailableError) {
+        wireError = error;
+      } else {
+        wireError = toWorktreeWireError(error);
+      }
       this.sessionLogger.error({ err: error }, "Failed to create agent");
       this.emit({
         type: "status",
@@ -5922,7 +6030,7 @@ export class Session {
           ? WORKSPACE_SEARCH_HIDDEN_DIRECTORIES
           : [],
         confidentResultScanThreshold: searchesWorkspace ? undefined : 5_000,
-        respectGitIgnore: searchesWorkspace,
+        respectGitIgnore: searchesWorkspace && this.workspaceGitService.availability.available,
         excludedDiscoveryPaths,
         includeFiles,
         includeDirectories,
@@ -5954,9 +6062,10 @@ export class Session {
     }
   }
 
-  private async handlePaseoWorktreeListRequest(
+  async handlePaseoWorktreeListRequest(
     msg: Extract<SessionInboundMessage, { type: "paseo_worktree_list_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     return handleWorktreeListRequest(
       {
         emit: (message) => this.emit(message),
@@ -5967,9 +6076,10 @@ export class Session {
     );
   }
 
-  private async handlePaseoWorktreeArchiveRequest(
+  async handlePaseoWorktreeArchiveRequest(
     msg: Extract<SessionInboundMessage, { type: "paseo_worktree_archive_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     return handleWorktreeArchiveRequest(
       {
         lifecycle: this.commandLifecycle,
@@ -6819,6 +6929,9 @@ export class Session {
     if (!workspace) {
       return run(null);
     }
+    if (workspace.kind === "worktree" || workspace.isPaseoOwnedWorktree === true) {
+      assertWorkspaceGitAvailable(this.workspaceGitService);
+    }
     const checkoutPath = await resolveWorkspaceBackingPath(workspace, {
       paseoHome: this.paseoHome,
       paseoWorktreesBaseRoot: this.worktreesRoot,
@@ -6848,11 +6961,15 @@ export class Session {
     }
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {
-      checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {
-        paseoHome: this.paseoHome,
-        paseoWorktreesBaseRoot: this.worktreesRoot,
-      });
-    } else {
+      if (this.workspaceGitService.availability.available) {
+        checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {
+          paseoHome: this.paseoHome,
+          paseoWorktreesBaseRoot: this.worktreesRoot,
+        });
+      } else {
+        checkoutPath = resolve(matchingWorkspace.worktreeRoot ?? matchingWorkspace.cwd);
+      }
+    } else if (this.workspaceGitService.availability.available) {
       const checkout = await this.workspaceGitService.getCheckout(normalizedCwd);
       if (checkout.isGit && checkout.worktreeRoot) {
         checkoutPath = resolve(checkout.worktreeRoot);
@@ -6956,6 +7073,7 @@ export class Session {
       workspaceId,
       archivedAt: archiveTimestamp,
       workspaceRegistry: this.workspaceRegistry,
+      workspaceGitService: this.workspaceGitService,
     });
     if (!existingWorkspace) {
       this.workspaceGitObserver.removeForWorkspaceId(workspaceId);
@@ -7888,6 +8006,9 @@ export class Session {
       );
     if (request.agent?.background !== undefined)
       throw new Error("Configure background on the workspace, not its initial agent.");
+    if (request.source.kind === "worktree") {
+      assertWorkspaceGitAvailable(this.workspaceGitService);
+    }
     let creationRequest = request;
     // Hooks belong to the operation: retries fingerprint the caller's input
     // and must not rerun hooks or compare their potentially changing output.
@@ -7895,6 +8016,9 @@ export class Session {
       const { type, requestId, ...input } = request;
       const transformed = await this.pluginRuntime.before("workspace.create.before", input);
       creationRequest = { ...transformed, type, requestId };
+    }
+    if (creationRequest.source.kind === "worktree") {
+      assertWorkspaceGitAvailable(this.workspaceGitService);
     }
     return creationRequest.source.kind === "directory"
       ? this.handleWorkspaceCreateLocal(creationRequest, workspaceId)
@@ -7939,14 +8063,16 @@ export class Session {
       descriptor,
       request.firstAgentContext ? "running" : undefined,
     );
-    void this.workspaceGitService
-      .getSnapshot(workspace.cwd, { force: true, includeForge: true, reason: "open_project" })
-      .catch((error) => {
-        this.sessionLogger.warn(
-          { err: error, cwd: workspace.cwd },
-          "Background snapshot refresh failed after workspace.create",
-        );
-      });
+    if (this.workspaceGitService.availability.available) {
+      void this.workspaceGitService
+        .getSnapshot(workspace.cwd, { force: true, includeForge: true, reason: "open_project" })
+        .catch((error) => {
+          this.sessionLogger.warn(
+            { err: error, cwd: workspace.cwd },
+            "Background snapshot refresh failed after workspace.create",
+          );
+        });
+    }
     if (request.firstAgentContext) {
       const firstAgentContext = request.firstAgentContext;
       this.workspaceAutoName.scheduleForDirectory(
@@ -8079,18 +8205,20 @@ export class Session {
           error: null,
         },
       });
-      void this.workspaceGitService
-        .getSnapshot(workspace.cwd, {
-          force: true,
-          includeForge: true,
-          reason: "open_project",
-        })
-        .catch((error) => {
-          this.sessionLogger.warn(
-            { err: error, cwd: workspace.cwd },
-            "Background snapshot refresh failed after open_project",
-          );
-        });
+      if (this.workspaceGitService.availability.available) {
+        void this.workspaceGitService
+          .getSnapshot(workspace.cwd, {
+            force: true,
+            includeForge: true,
+            reason: "open_project",
+          })
+          .catch((error) => {
+            this.sessionLogger.warn(
+              { err: error, cwd: workspace.cwd },
+              "Background snapshot refresh failed after open_project",
+            );
+          });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to open project";
       this.sessionLogger.error({ err: error, cwd }, "Failed to open project");
@@ -8294,9 +8422,10 @@ export class Session {
     }
   }
 
-  private async handleProjectGithubCloneRequest(
+  async handleProjectGithubCloneRequest(
     request: Extract<SessionInboundMessage, { type: "project.github.clone.request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     let normalizedRepo = request.repo;
     let checkoutPath: string | null = null;
     try {
@@ -8496,9 +8625,10 @@ export class Session {
     });
   }
 
-  private async handleCreatePaseoWorktreeRequest(
+  async handleCreatePaseoWorktreeRequest(
     request: Extract<SessionInboundMessage, { type: "create_paseo_worktree_request" }>,
   ): Promise<void> {
+    assertWorkspaceGitAvailable(this.workspaceGitService);
     return handleCreateWorktreeRequest(
       {
         paseoHome: this.paseoHome,
@@ -8686,6 +8816,9 @@ export class Session {
         },
       });
     } catch (error) {
+      if (error instanceof WorkspaceGitUnavailableError) {
+        throw error;
+      }
       const message = error instanceof Error ? error.message : "Failed to archive workspace";
       this.sessionLogger.error(
         { err: error, workspaceId: request.workspaceId },
@@ -8722,6 +8855,9 @@ export class Session {
         },
       });
     } catch (error) {
+      if (error instanceof WorkspaceGitUnavailableError) {
+        throw error;
+      }
       this.sessionLogger.warn(
         { err: error, workspaceId: request.workspaceId, requestId: request.requestId },
         "session: workspace.archive.undo.request rejected",

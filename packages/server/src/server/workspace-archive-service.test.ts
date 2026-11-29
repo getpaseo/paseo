@@ -16,10 +16,17 @@ import { archiveCommand } from "./worktree/commands.js";
 import { createWorktree, listPaseoWorktrees, type WorktreeConfig } from "../utils/worktree.js";
 import type { ManagedAgent } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
-import type { WorkspaceGitService } from "./workspace-git-service.js";
+import { createNoGitWorkspaceRuntimeSnapshot } from "./test-utils/workspace-git-service-stub.js";
+import {
+  InactiveWorkspaceGitService,
+  WORKSPACE_GIT_AVAILABLE,
+  WORKSPACE_GIT_UNAVAILABLE_CODE,
+  type WorkspaceGitService,
+} from "./workspace-git-service.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import {
   archiveByScope,
+  archivePersistedWorkspaceRecord,
   unarchiveWorkspaceAgents,
   type ActiveWorkspaceRef,
   type ArchiveDependencies,
@@ -36,6 +43,7 @@ import {
 import {
   createPersistedWorkspaceRecord,
   FileBackedWorkspaceRegistry,
+  type WorkspaceRegistry,
 } from "./workspace-registry.js";
 
 const cleanupPaths: string[] = [];
@@ -152,14 +160,23 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
   const archivedAgentIds: string[] = [];
   const archivedSnapshotIds: string[] = [];
 
+  const workspaceGitService = {
+    availability: WORKSPACE_GIT_AVAILABLE,
+    getSnapshot: vi.fn(async (cwd: string) => createNoGitWorkspaceRuntimeSnapshot(cwd)),
+    invalidateWorktrees: () => {},
+  } satisfies Pick<
+    WorkspaceGitService,
+    "availability" | "getSnapshot" | "invalidateWorktrees"
+  >;
+  const agentStorage = {
+    listByWorkspace: async (): Promise<StoredAgentRecord[]> => [],
+  } satisfies Pick<AgentStorage, "listByWorkspace">;
+
   return {
     paseoHome: input.paseoHome,
     paseoWorktreesBaseRoot: input.paseoWorktreesBaseRoot,
     github: createGitHubServiceStub(),
-    workspaceGitService: {
-      getSnapshot: vi.fn(async () => null),
-      invalidateWorktrees: () => {},
-    } as unknown as Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">,
+    workspaceGitService,
     agentManager: {
       listAgents: () => [],
       getAgent: () => null,
@@ -172,9 +189,7 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
         return {};
       }),
     },
-    agentStorage: {
-      listByWorkspace: async (): Promise<StoredAgentRecord[]> => [],
-    } as Pick<AgentStorage, "listByWorkspace">,
+    agentStorage,
     findWorkspaceIdForCwd: input.findWorkspaceIdForCwd ?? vi.fn(async () => null),
     listActiveWorkspaces: async () =>
       active.filter((workspace) => !archivedWorkspaceIds.has(workspace.workspaceId)),
@@ -197,6 +212,73 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
     archivedSnapshotIds,
   };
 }
+
+describe("archivePersistedWorkspaceRecord with Workspace Git unavailable", () => {
+  test("archives a retained local checkout without observing Git", async () => {
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "workspace-git-off-local-checkout",
+      projectId: "project-git-off-local-checkout",
+      cwd: "/repo",
+      kind: "local_checkout",
+      displayName: "main",
+      worktreeRoot: "/repo",
+      createdAt: "2026-11-29T00:00:00.000Z",
+      updatedAt: "2026-11-29T00:00:00.000Z",
+    });
+    const archive = vi.fn(async () => true);
+    const workspaceRegistry = {
+      get: async () => workspace,
+      archive,
+    } satisfies Pick<WorkspaceRegistry, "get" | "archive">;
+
+    await expect(
+      archivePersistedWorkspaceRecord({
+        workspaceId: workspace.workspaceId,
+        workspaceRegistry,
+        workspaceGitService: new InactiveWorkspaceGitService(),
+        archivedAt: "2026-11-29T01:00:00.000Z",
+      }),
+    ).resolves.toEqual(workspace);
+    expect(archive).toHaveBeenCalledWith(
+      workspace.workspaceId,
+      "2026-11-29T01:00:00.000Z",
+      {},
+    );
+  });
+
+  test("rejects a retained owned worktree before archive mutation", async () => {
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "workspace-git-off-owned-worktree",
+      projectId: "project-git-off-owned-worktree",
+      cwd: "/worktrees/topic",
+      kind: "worktree",
+      displayName: "topic",
+      branch: "topic",
+      worktreeRoot: "/worktrees/topic",
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: "/repo",
+      createdAt: "2026-11-29T00:00:00.000Z",
+      updatedAt: "2026-11-29T00:00:00.000Z",
+    });
+    const archive = vi.fn(async () => true);
+    const workspaceRegistry = {
+      get: async () => workspace,
+      archive,
+    } satisfies Pick<WorkspaceRegistry, "get" | "archive">;
+
+    await expect(
+      archivePersistedWorkspaceRecord({
+        workspaceId: workspace.workspaceId,
+        workspaceRegistry,
+        workspaceGitService: new InactiveWorkspaceGitService(),
+      }),
+    ).rejects.toMatchObject({
+      code: WORKSPACE_GIT_UNAVAILABLE_CODE,
+      name: "WorkspaceGitUnavailableError",
+    });
+    expect(archive).not.toHaveBeenCalled();
+  });
+});
 
 function assertArchiveResult(
   result: ArchiveResult,

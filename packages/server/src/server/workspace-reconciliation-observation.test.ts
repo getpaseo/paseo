@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
+  WORKSPACE_GIT_AVAILABLE,
   WorkspaceGitServiceImpl,
   type WorkspaceGitCheckoutReadOptions,
 } from "./workspace-git-service.js";
@@ -208,7 +209,10 @@ class ObservedPlacements {
     this.service = new WorkspaceReconciliationService({
       projectRegistry: this.projects,
       workspaceRegistry: this.workspaces,
-      workspaceGitService: { getCheckout: async (cwd, options) => this.readCheckout(cwd, options) },
+      workspaceGitService: {
+        availability: WORKSPACE_GIT_AVAILABLE,
+        getCheckout: async (cwd, options) => this.readCheckout(cwd, options),
+      },
       logger,
       watchProjectRoot,
       clock: this.clock,

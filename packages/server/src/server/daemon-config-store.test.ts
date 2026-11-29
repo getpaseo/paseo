@@ -1570,7 +1570,7 @@ describe("DaemonConfigStore reload", () => {
         ...persisted.daemon,
         listen: "127.0.0.1:7777",
         browserTools: { enabled: true },
-        git: { maxProcessesPerSecond: 12, maxProcessConcurrency: 3 },
+        git: { enabled: false, maxProcessesPerSecond: 12, maxProcessConcurrency: 3 },
       },
     });
 
@@ -1580,7 +1580,7 @@ describe("DaemonConfigStore reload", () => {
         "daemon.git.maxProcessConcurrency",
         "daemon.git.maxProcessesPerSecond",
       ],
-      restartRequiredPaths: ["daemon.listen"],
+      restartRequiredPaths: ["daemon.git.enabled", "daemon.listen"],
       overrideControlledPaths: [],
     });
     expect(store.get().browserTools.enabled).toBe(true);
