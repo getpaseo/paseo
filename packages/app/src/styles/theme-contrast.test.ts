@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
 import { buildPluginTheme } from "@/plugins/themes";
-import { contrastRatio } from "@/utils/color";
+import { contrastRatio, mixHexColors } from "@/utils/color";
 import { THEME_OPTIONS, type Theme } from "./theme";
 
 // Palettes of the plugin themes users run into: Catppuccin (the e2e fixture) and
@@ -92,12 +92,20 @@ const SELECTED_TEXT_FLOOR = 2.5;
 const NEUTRAL_FILL_STEP = 1.2;
 const NEUTRAL_FILL_TEXT_FLOOR = 3;
 const TERTIARY_TEXT_FLOOR = 2.5;
-// A tree guide is one quiet line in every theme, and stays a line when its row is hovered.
+// A tree guide is one quiet line in every theme. Trees also sit on the page, a workspace pane and
+// a hovered row, and the line has to stay a line on all of them.
 const TREE_GUIDE_STEP = { dark: 1.35, light: 1.47 };
-const TREE_GUIDE_OVER_HOVER_STEP = 1.15;
+const TREE_GUIDE_FLOOR = 1.18;
 // The bright hues are dim on a cream or white background by design; the floor only has to catch a
 // color that disappears.
 const TERMINAL_COLOR_FLOOR = 1.5;
+
+/** The color a translucent `rgba()` token shows once painted over `surface`. */
+function paintedOver(surface: string, token: string): string {
+  const [r, g, b, alpha] = (token.match(/[\d.]+/g) ?? []).map(Number);
+  const ink = `#${[r, g, b].map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+  return mixHexColors(surface, ink, alpha);
+}
 
 it("keeps Solarized Dark's selected workspace timestamp readable", () => {
   const { colors } = buildPluginTheme(SOLARIZED_DARK);
@@ -121,15 +129,21 @@ describe.each(themes)("$name", ({ theme }) => {
     ).toBeGreaterThanOrEqual(SELECTED_OVER_HOVER_STEP);
   });
 
-  it("draws tree guides at the same strength, visible on a hovered row", () => {
-    expect(contrastRatio(colors.surfaceSidebar, colors.treeGuide)).toBeCloseTo(
+  it("draws tree guides at the same strength on the sidebar", () => {
+    const painted = paintedOver(colors.surfaceSidebar, colors.treeGuide);
+    expect(contrastRatio(colors.surfaceSidebar, painted)).toBeCloseTo(
       TREE_GUIDE_STEP[theme.colorScheme],
       1,
     );
-    expect(contrastRatio(colors.surfaceSidebarHover, colors.treeGuide)).toBeGreaterThanOrEqual(
-      TREE_GUIDE_OVER_HOVER_STEP,
-    );
   });
+
+  it.each(["surfaceSidebarHover", "surface0", "surfaceWorkspace"] as const)(
+    "keeps tree guides visible on %s",
+    (surface) => {
+      const painted = paintedOver(colors[surface], colors.treeGuide);
+      expect(contrastRatio(colors[surface], painted)).toBeGreaterThanOrEqual(TREE_GUIDE_FLOOR);
+    },
+  );
 
   it("keeps the selected row's title readable", () => {
     const onSidebar = contrastRatio(colors.foreground, colors.surfaceSidebar);
