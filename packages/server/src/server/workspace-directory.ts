@@ -15,7 +15,7 @@ import {
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { SortablePager } from "./pagination/sortable-pager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
-import { resolveProjectDisplayName, resolveWorkspaceDisplayName } from "./workspace-registry.js";
+import { resolveProjectDisplayName } from "./workspace-registry.js";
 import {
   deriveTerminalActivityStatusBucket,
   type TerminalActivity,
@@ -89,7 +89,7 @@ export interface WorkspaceDirectoryDeps {
     Array<{ cwd: string; workspaceId?: string; activity: TerminalActivity | null }>
   >;
   isProviderVisibleToClient(provider: string): boolean;
-  resolveWorkspaceName?(
+  resolveWorkspaceName(
     workspace: PersistedWorkspaceRecord,
     options: { includeGitData: boolean },
   ): string;
@@ -698,15 +698,6 @@ export class WorkspaceDirectory {
     );
   }
 
-  private resolveWorkspaceName(
-    workspace: PersistedWorkspaceRecord,
-    options: { includeGitData: boolean },
-  ): string {
-    return (
-      this.deps.resolveWorkspaceName?.(workspace, options) ?? resolveWorkspaceDisplayName(workspace)
-    );
-  }
-
   private matchesRecordFilter(input: {
     workspace: PersistedWorkspaceRecord;
     filter: FetchWorkspacesRequestFilter | undefined;
@@ -716,7 +707,7 @@ export class WorkspaceDirectory {
       id: workspace.workspaceId,
       projectId: workspace.projectId,
       background: workspace.background === true,
-      getName: () => this.resolveWorkspaceName(workspace, { includeGitData: true }),
+      getName: () => this.deps.resolveWorkspaceName(workspace, { includeGitData: true }),
       filter,
     });
   }

@@ -5,6 +5,7 @@ import type { HeapProfiler } from "node:inspector";
 import {
   FileBackedWorkspaceRegistry,
   createPersistedWorkspaceRecord,
+  resolveWorkspaceDisplayName,
 } from "./workspace-registry.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -100,6 +101,7 @@ class WorkspaceStatus {
     listProviderSubagentActivity: async () => this.providerSubagents,
     listTerminalActivityContributions: async () => this.terminals,
     isProviderVisibleToClient: () => true,
+    resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
     buildWorkspaceDescriptor: async ({ workspace }) => ({
       id: workspace.workspaceId,
       projectId: workspace.projectId,
@@ -645,6 +647,7 @@ describe("WorkspaceDirectory empty projects", () => {
       listProviderSubagentActivity: async () => [],
       listTerminalActivityContributions: async () => [],
       isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
       buildWorkspaceDescriptor: async ({ workspace }) => ({
         id: workspace.workspaceId,
         projectId: workspace.projectId,
@@ -835,6 +838,7 @@ describe("WorkspaceDirectory empty projects", () => {
       listProviderSubagentActivity: async () => [],
       listTerminalActivityContributions: async () => [],
       isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
       buildWorkspaceDescriptor: async ({ workspace }) => {
         builtWorkspaceIds.push(workspace.workspaceId);
         return {
@@ -847,7 +851,7 @@ describe("WorkspaceDirectory empty projects", () => {
           projectKind: "git",
           workspaceKind: workspace.kind,
           background: workspace.background,
-          name: workspace.title ?? workspace.displayName,
+          name: resolveWorkspaceDisplayName(workspace),
           archivingAt: null,
           status: "done",
           activityAt: null,
@@ -999,6 +1003,7 @@ test("Git observation targets exclude archived records without hydrating app des
     workspaceLastUserMessageTimes: unexpectedHydration,
     listProviderSubagentActivity: unexpectedHydration,
     listTerminalActivityContributions: unexpectedHydration,
+    resolveWorkspaceName: (w) => resolveWorkspaceDisplayName(w),
     buildWorkspaceDescriptor: unexpectedHydration,
     isProviderVisibleToClient: () => true,
   });
@@ -1180,6 +1185,7 @@ test("scoped descriptor builds allocate independently of archived history", asyn
       listProviderSubagentActivity: async () => [],
       listTerminalActivityContributions: async () => [],
       isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
       buildWorkspaceDescriptor: async ({ workspace }) => ({
         id: workspace.workspaceId,
         projectId: "p",
