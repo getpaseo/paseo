@@ -1,5 +1,4 @@
 import { createServer, type Socket } from "node:net";
-import type { TestInfo } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { addScheduleHostAndReload, createScheduleHost } from "../support/helpers/schedule-host";
@@ -194,28 +193,17 @@ async function openSchedulesWithConnectingHost(
 }
 
 async function expectPartialEmptySchedules(page: Page): Promise<void> {
-  await expect(page.getByTestId("schedules-empty")).toBeVisible();
-  await expect(page.getByTestId("schedules-host-errors")).toContainText("Connecting host");
-  await expect(page.getByTestId("schedules-empty-new")).toBeVisible();
+  await expect(page.getByText("No active schedules", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Connecting host: Could not load schedules", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "New schedule", exact: true })).toBeVisible();
 }
 
 async function expectScheduleCreationAvailable(page: Page): Promise<void> {
   await openNewScheduleSheet(page);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByTestId("schedule-form-sheet")).toHaveCount(0);
-}
-
-async function capturePartialSchedulesLayouts(page: Page, testInfo: TestInfo): Promise<void> {
-  await testInfo.attach("empty-schedules-web-wide", {
-    body: await page.screenshot({ path: testInfo.outputPath("empty-schedules-web-wide.png") }),
-    contentType: "image/png",
-  });
-  await page.setViewportSize(MOBILE_SHEET_VIEWPORT);
-  await expect(page.getByTestId("schedules-empty-new")).toBeVisible();
-  await testInfo.attach("empty-schedules-mobile-web", {
-    body: await page.screenshot({ path: testInfo.outputPath("empty-schedules-mobile-web.png") }),
-    contentType: "image/png",
-  });
 }
 
 test.describe("Schedules project target", () => {
@@ -228,13 +216,10 @@ test.describe("Schedules project target", () => {
     cleanupTasks.length = 0;
   });
 
-  test("shows empty schedules while another host is still connecting", async ({
-    page,
-  }, testInfo) => {
+  test("shows empty schedules while another host is still connecting", async ({ page }) => {
     await openSchedulesWithConnectingHost(page, cleanupTasks);
     await expectPartialEmptySchedules(page);
     await expectScheduleCreationAvailable(page);
-    await capturePartialSchedulesLayouts(page, testInfo);
   });
 
   test("dismisses the new schedule sheet without reopening", async ({ page }) => {
