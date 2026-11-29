@@ -60,6 +60,10 @@ export interface SheetHeaderSearch {
   testID?: string;
 }
 
+/**
+ * One step back inside the sheet, such as from a page to the one before it. Android Back takes
+ * this step too, and closes the sheet only when the header has no back.
+ */
 export interface SheetHeaderBack {
   onPress: () => void;
   label?: string;
@@ -747,10 +751,17 @@ export function AdaptiveModalSheet({
     }
   }, [visible]);
 
+  const headerBack = header?.back?.onPress;
+  const handleBack = useCallback(() => {
+    if (!headerBack) return false;
+    headerBack();
+    return true;
+  }, [headerBack]);
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible,
     isEnabled: isSheet,
     onClose: requestClose,
+    onBack: handleBack,
     canClose,
   });
   const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);

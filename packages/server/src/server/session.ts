@@ -1432,6 +1432,8 @@ export class Session {
       listProviderSubagentActivity: async () => this.agentManager.listProviderSubagentActivity(),
       listTerminalActivityContributions: () => this.listTerminalActivityContributions(),
       isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
+      resolveWorkspaceName: (workspace, nameOptions) =>
+        this.resolveWorkspaceDescriptorName(workspace, nameOptions),
       buildWorkspaceDescriptor: (input) => this.buildWorkspaceDescriptor(input),
     });
 
@@ -6435,7 +6437,7 @@ export class Session {
       worktreeSlug,
       projectKind: (resolvedProjectRecord?.kind ?? "directory") === "git" ? "git" : "non_git",
       workspaceKind: workspace.kind,
-      name: resolveWorkspaceDisplayName(workspace),
+      name: this.resolveWorkspaceDescriptorName(workspace, { includeGitData: false }),
       title: workspace.title,
       pinnedAt: workspace.pinnedAt,
       ...(workspace.labels && workspace.labels.length > 0 ? { labels: workspace.labels } : {}),
@@ -6495,12 +6497,9 @@ export class Session {
       return base;
     }
 
-    const checkout = checkoutLiteFromGitSnapshot(workspace.cwd, snapshot.git);
-    const displayName = deriveWorkspaceDisplayName({ cwd: workspace.cwd, checkout });
-
     return {
       ...base,
-      name: resolveWorkspaceName({ title: workspace.title, derivedDisplayName: displayName }),
+      name: this.resolveWorkspaceDescriptorName(workspace, { includeGitData: true, snapshot }),
       diffStat: snapshot.git.diffStat ?? null,
       gitRuntime: this.buildWorkspaceGitRuntimePayload(snapshot) ?? undefined,
       githubRuntime: this.buildWorkspaceGitHubRuntimePayload(snapshot),
@@ -6561,6 +6560,27 @@ export class Session {
       },
       githubRuntime: null,
     };
+  }
+
+  private resolveWorkspaceDescriptorName(
+    workspace: PersistedWorkspaceRecord,
+    options: { includeGitData: boolean; snapshot?: WorkspaceGitRuntimeSnapshot | null },
+  ): string {
+    if (workspace.title != null) {
+      return workspace.title;
+    }
+    if (options.includeGitData && workspace.kind !== "directory") {
+      const snapshot =
+        options.snapshot !== undefined
+          ? options.snapshot
+          : this.workspaceRuntimeStore.get(workspace.cwd);
+      if (snapshot) {
+        const checkout = checkoutLiteFromGitSnapshot(workspace.cwd, snapshot.git);
+        const displayName = deriveWorkspaceDisplayName({ cwd: workspace.cwd, checkout });
+        return resolveWorkspaceName({ title: workspace.title, derivedDisplayName: displayName });
+      }
+    }
+    return resolveWorkspaceDisplayName(workspace);
   }
 
   private async buildWorkspaceDescriptor(input: {
@@ -9008,51 +9028,58 @@ export class Session {
         this.supportsTimelineItem(entry.item, source),
       );
 
-      this.emitForSource(
-        {
-          type: "fetch_agent_timeline_response",
-          payload: {
-            requestId: msg.requestId,
-            agentId: msg.agentId,
-            agent: agentPayload,
-            direction,
-            projection,
-            epoch: selectedTimeline.timeline.epoch,
-            reset: fetchedControlTimeline.reset,
-            staleCursor: fetchedControlTimeline.staleCursor,
-            gap: fetchedControlTimeline.gap,
-            window: selectedTimeline.timeline.window,
-            startCursor,
-            endCursor,
-            hasOlder: selectedTimeline.hasOlder,
-            hasNewer: selectedTimeline.hasNewer,
-            ...(msg.mergeWindow === true ? { mergeWindow: true } : {}),
-            entries: entries.map((entry) => {
-              const payloadEntry = {
-                provider: snapshot.provider,
-                item: entry.item,
-                timestamp: entry.timestamp,
-                seqStart: entry.seqStart,
-                seqEnd: entry.seqEnd,
-                sourceSeqRanges: entry.sourceSeqRanges,
-                turnMetrics: entry.turnMetrics,
-                turnId: undefined as string | undefined,
-                collapsed: (
-                  source
-                    ? this.supportsForSource(CLIENT_CAPS.reasoningMergeEnum, source)
-                    : this.supports(CLIENT_CAPS.reasoningMergeEnum)
-                )
-                  ? entry.collapsed
-                  : entry.collapsed.filter((value) => value !== "reasoning_merge"),
-              };
-              payloadEntry.turnId = entry.turnId;
-              return payloadEntry;
-            }),
-            error: null,
-          },
+      const response: SessionOutboundMessage = {
+        type: "fetch_agent_timeline_response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          agent: agentPayload,
+          direction,
+          projection,
+          epoch: selectedTimeline.timeline.epoch,
+          reset: fetchedControlTimeline.reset,
+          staleCursor: fetchedControlTimeline.staleCursor,
+          gap: fetchedControlTimeline.gap,
+          window: selectedTimeline.timeline.window,
+          startCursor,
+          endCursor,
+          hasOlder: selectedTimeline.hasOlder,
+          hasNewer: selectedTimeline.hasNewer,
+          ...(msg.mergeWindow === true ? { mergeWindow: true } : {}),
+          entries: entries.map((entry) => {
+            const payloadEntry = {
+              provider: snapshot.provider,
+              item: entry.item,
+              timestamp: entry.timestamp,
+              seqStart: entry.seqStart,
+              seqEnd: entry.seqEnd,
+              sourceSeqRanges: entry.sourceSeqRanges,
+              turnMetrics: entry.turnMetrics,
+              turnId: undefined as string | undefined,
+              collapsed: (
+                source
+                  ? this.supportsForSource(CLIENT_CAPS.reasoningMergeEnum, source)
+                  : this.supports(CLIENT_CAPS.reasoningMergeEnum)
+              )
+                ? entry.collapsed
+                : entry.collapsed.filter((value) => value !== "reasoning_merge"),
+            };
+            payloadEntry.turnId = entry.turnId;
+            return payloadEntry;
+          }),
+          error: null,
         },
-        source,
-      );
+      };
+      if (source && this.onMessageToSource) {
+        try {
+          await this.onMessageToSource(source, this.delivery.authorizeReply(response, source));
+        } catch (error) {
+          if (error instanceof Error && error.message === "Logical message too large") throw error;
+          return;
+        }
+      } else {
+        this.emit(response);
+      }
     } catch (error) {
       this.sessionLogger.error(
         { err: error, agentId: msg.agentId },
@@ -9513,7 +9540,7 @@ export class Session {
     try {
       const agentId = resolved.agentId;
 
-      const prompt = await resolveAgentPrompt({
+      const { prompt, uploadedImages } = await resolveAgentPrompt({
         paseoHome: this.paseoHome,
         text: msg.text,
         images: msg.images,
@@ -9543,6 +9570,7 @@ export class Session {
             recipientId: agentId,
             messageId: msg.messageId,
             prompt,
+            ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
             ...(msg.sourceAgentId
               ? {
                   source: {
@@ -9571,6 +9599,7 @@ export class Session {
           agentStorage: this.agentStorage,
           agentId,
           prompt,
+          ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           messageId: msg.messageId,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
           sessionMode: msg.sessionMode,
@@ -9593,6 +9622,7 @@ export class Session {
             messageId: msg.messageId,
             request: {
               prompt,
+              ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
               sourceAgentId: msg.sourceAgentId,
               sourceAgentServerId: msg.sourceAgentServerId,
               sessionMode: msg.sessionMode,

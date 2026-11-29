@@ -1,11 +1,13 @@
 package sh.paseo.terminal
 
+import android.os.Build
 import android.text.InputType
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -77,6 +79,15 @@ class TerminalInputConnectionTest {
     }
   }
 
+  /** Gboard commits each letter in its own batch edit when the editor disables suggestions. */
+  private fun TerminalInputConnection.typeLikeGboard(text: String) {
+    for (ch in text) {
+      beginBatchEdit()
+      commitText(ch.toString(), 1)
+      endBatchEdit()
+    }
+  }
+
   @Test
   fun editorInfoDisablesSuggestionsFullscreenAndPersonalizedLearning() {
     instrumentation.runOnMainSync {
@@ -100,13 +111,8 @@ class TerminalInputConnectionTest {
   @Test
   fun batchedCommitTextAndSetComposingTextDoNotDoubleCharacters() {
     withInputHarness { _, ic, _, terminal ->
-      for (ch in listOf("a", "b", "c", "d")) {
-        ic.beginBatchEdit()
-        ic.commitText(ch, 1)
-        ic.endBatchEdit()
-      }
+      ic.typeLikeGboard("abcd")
       assertEquals("abcd", terminal.rawStream)
-      assertEquals("", ic.editable.toString())
 
       // Coalesced setComposingText + finishComposingText inside one batch emits once.
       ic.beginBatchEdit()
@@ -114,8 +120,76 @@ class TerminalInputConnectionTest {
       ic.finishComposingText()
       ic.endBatchEdit()
       assertEquals("abcdef", terminal.rawStream)
-      assertEquals("", ic.editable.toString())
     }
+  }
+
+  @Test
+  fun editorKeepsTheTypedLineUntilTerminalKeyBoundary() {
+    withInputHarness { _, ic, _, terminal ->
+      // IMEs address edits by offsets into the text they committed, so the editor must keep it.
+      ic.typeLikeGboard("ab")
+      assertEquals("ab", ic.getTextBeforeCursor(10, 0).toString())
+
+      // Enter leaves the shell line, so the editor starts the next line empty.
+      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+      assertEquals("", ic.getTextBeforeCursor(10, 0).toString())
+
+      ic.typeLikeGboard("helo")
+      ic.beginBatchEdit()
+      ic.setComposingRegion(0, 4)
+      ic.commitText("hello ", 1)
+      ic.endBatchEdit()
+      assertEquals("ab\rhello ", terminal.applyToLine())
+    }
+  }
+
+  @Test
+  fun gboardArrowKeyStartsTheEditorOnAnEmptyLine() {
+    withInputHarness { _, ic, _, terminal ->
+      ic.typeLikeGboard("echo helo")
+      // Gboard's editing panel sends arrows as key events. The shell cursor moves, so the
+      // editor's copy of the line no longer matches where the next edit lands.
+      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT))
+      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT))
+      assertEquals("", ic.getTextBeforeCursor(10, 0).toString())
+      assertEquals(listOf("ArrowLeft"), terminal.keys.map { it.key })
+      assertEquals("echo helo", terminal.rawStream)
+    }
+  }
+
+  @Test
+  fun suggestionPickedThroughComposingRegionReplacesCommittedWord() {
+    withInputHarness { _, ic, _, terminal ->
+      // Gboard before Android 14 selects the committed word, then commits the suggestion.
+      ic.typeLikeGboard("helo")
+      ic.beginBatchEdit()
+      ic.setComposingRegion(3, 4)
+      ic.commitText("lo ", 1)
+      ic.endBatchEdit()
+      assertEquals("hello ", terminal.applyToLine())
+    }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+  fun gboardReplaceTextRewritesCommittedText() {
+    // Gboard on Android 14+ picks suggestions and applies double-space period with replaceText,
+    // addressing text it committed earlier. Offsets and texts below are the calls Gboard made live.
+    fun assertReplacement(typed: String, start: Int, end: Int, replacement: String, line: String) {
+      withInputHarness { _, ic, _, terminal ->
+        ic.typeLikeGboard(typed)
+        ic.beginBatchEdit()
+        ic.replaceText(start, end, replacement, 1, null)
+        ic.endBatchEdit()
+        assertEquals("$typed -> $replacement", line, terminal.applyToLine())
+      }
+    }
+
+    assertReplacement("helo", 3, 4, "lo ", line = "hello ")
+    assertReplacement("helo", 3, 4, "p ", line = "help ")
+    assertReplacement("echo hello", 5, 10, "jello ", line = "echo jello ")
+    assertReplacement("ab ", 2, 3, ". ", line = "ab. ")
   }
 
   @Test
@@ -124,18 +198,18 @@ class TerminalInputConnectionTest {
       ic.commitText("abcd", 1)
       assertEquals("abcd", terminal.applyToLine())
 
-      // Path 1: deleteSurroundingText (empty editable after commit)
+      // Path 1: deleteSurroundingText
       ic.deleteSurroundingText(0, 0)
       assertEquals("abcd", terminal.applyToLine())
       ic.deleteSurroundingText(1, 0)
       assertEquals("abc", terminal.applyToLine())
 
-      // Path 2: deleteSurroundingTextInCodePoints (empty editable)
+      // Path 2: deleteSurroundingTextInCodePoints
       ic.deleteSurroundingTextInCodePoints(1, 0)
       assertEquals("ab", terminal.applyToLine())
 
-      // Path 2b: deleteSurroundingTextInCodePoints on surrogate-pair emoji in composing buffer
-      ic.setComposingText("😀", 1)
+      // Path 2b: deleteSurroundingTextInCodePoints removes a surrogate-pair emoji as one code point
+      ic.commitText("😀", 1)
       assertEquals("ab😀", terminal.applyToLine())
       ic.deleteSurroundingTextInCodePoints(1, 0)
       assertEquals("ab", terminal.applyToLine())
@@ -145,10 +219,16 @@ class TerminalInputConnectionTest {
       ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
       assertEquals("a", terminal.applyToLine())
 
-      // Multi-char deleteSurroundingText on empty buffer
+      // Multi-char deleteSurroundingText
       ic.commitText("xyz", 1)
       ic.deleteSurroundingText(2, 0)
       assertEquals("ax", terminal.applyToLine())
+
+      // After Enter the editor is empty, so Backspace still reaches text the shell already holds
+      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+      ic.deleteSurroundingText(1, 0)
+      ic.deleteSurroundingTextInCodePoints(1, 0)
+      assertEquals("\r\u007f\u007f", terminal.rawStream.takeLast(3))
     }
   }
 
@@ -242,7 +322,7 @@ class TerminalInputConnectionTest {
       ic.commitText("the", 1)
       assertEquals("hellothe", terminal.applyToLine())
 
-      // Repeated clipboard paste of identical text works because editable clears after commit
+      // Repeated clipboard paste of identical text appends both copies
       ic.commitText("echo ok", 1)
       ic.commitText("echo ok", 1)
       assertEquals("hellotheecho okecho ok", terminal.applyToLine())

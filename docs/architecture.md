@@ -329,7 +329,7 @@ messages or transfers.
 ### Compatibility rules
 
 - WebSocket schemas are append-only. Add fields, do not remove fields, and never make optional fields required.
-- New wire enum values must be gated at serialization with `session.supports(CLIENT_CAPS.someCapability)`.
+- New wire enum values must be gated at serialization with `session.supports(CLIENT_CAPS.someCapability)`. An older reader skips an unknown value inside a list; gate it anyway when the old client must see something.
 - Capabilities belong to the physical source socket. `session.supports(...)` reads the requesting or observing source at the domain projection boundary; one socket must not borrow a sibling's capabilities.
 
 Example: adding a new enum value
@@ -337,7 +337,7 @@ Example: adding a new enum value
 ```ts
 // 1. Add CLIENT_CAPS.newThing = "new_thing"
 // 2. Let new clients advertise it in WS hello
-// 3. Keep the shared producer schema strict
+// 3. Add the value to the shared schema; no catch-all branch
 // 4. Gate the new emitted value: session.supports(CLIENT_CAPS.newThing) ? "new_value" : "old_value"
 ```
 

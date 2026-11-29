@@ -65,13 +65,13 @@ function validateOutbound(input: unknown): OutboundValidationResult {
     ) {
       return { success: false, error: { message: "Invalid pong timestamp" } };
     }
-    return { success: true, data: input as unknown as WSOutboundMessage };
+    return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
   }
   if (input.type === "hello.rejected") {
     if (typeof input.reason !== "string" || !HELLO_REJECTED_REASON_SET.has(input.reason)) {
       return { success: false, error: { message: "Invalid hello.rejected reason" } };
     }
-    return { success: true, data: input as unknown as WSOutboundMessage };
+    return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
   }
   if (input.type === "session") {
     if (!isRecord(input.message) || typeof input.message.type !== "string") {
@@ -80,7 +80,7 @@ function validateOutbound(input: unknown): OutboundValidationResult {
     const normalizedMessage = applySessionOutboundDefaults(input.message);
     const data =
       normalizedMessage === input.message ? input : { ...input, message: normalizedMessage };
-    return { success: true, data: data as unknown as WSOutboundMessage };
+    return { success: true, data: data as unknown as WSOutboundMessage, skipped: [] };
   }
   return { success: false, error: { message: `Unknown envelope type: ${input.type}` } };
 }

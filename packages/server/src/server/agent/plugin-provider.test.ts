@@ -1,7 +1,15 @@
-import { mkdtemp, readFile as readFsFile, rm, writeFile as writeFsFile } from "node:fs/promises";
+import {
+  mkdir as makeDir,
+  mkdtemp,
+  readFile as readFsFile,
+  realpath,
+  rm,
+  writeFile as writeFsFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentStorage } from "./agent-storage.js";
+import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import { relative } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -4094,4 +4102,186 @@ describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () =>
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("plugin provider receives only { type, data, mimeType } for uploaded images while timeline retains uploadedImage metadata", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-uploaded-img-")));
+  const logger = createTestLogger();
+  const uploadDir = join(dir, "uploads", "upload_img_1");
+  await makeDir(uploadDir, { recursive: true });
+  const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const imagePath = join(uploadDir, "screenshot.png");
+  await writeFsFile(imagePath, rawBytes);
+
+  const receivedPromptInputs: ProviderInput[] = [];
+  let completeTurnOne!: () => void;
+  const turnOneDone = new Promise<void>((resolve) => {
+    completeTurnOne = resolve;
+  });
+  const harness = createProviderHarness({
+    capabilities: [...CAPABILITIES, "prompt.image", "prompt.steer"],
+    completeTurn: false,
+    async handleInput(input, emit) {
+      if (input.type !== "session.prompt") return false;
+      receivedPromptInputs.push(input);
+      if (input.prompt.delivery === "steer") {
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "steer", turnId: "turn-img-1" },
+        });
+        completeTurnOne();
+        return true;
+      }
+      emit({
+        type: "session.prompt_result",
+        sessionId: input.sessionId,
+        clientMessageId: input.prompt.clientMessageId,
+        result: { type: "turn", turnId: "turn-img-1" },
+      });
+      emit({
+        type: "session.turn",
+        sessionId: input.sessionId,
+        turnId: "turn-img-1",
+        state: "started",
+      });
+      void turnOneDone.then(() => {
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "assistant_message", id: "img-answer", text: "Saw screenshot" },
+        });
+        emit({
+          type: "session.turn",
+          sessionId: input.sessionId,
+          turnId: "turn-img-1",
+          state: "completed",
+        });
+        return undefined;
+      });
+      return true;
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    {
+      ...harness.registration,
+      id: "image-plugin",
+      label: "Image Plugin",
+    },
+  ]);
+  const manager = new AgentManager({
+    logger,
+    clients: plugins.clients(),
+    providerDefinitions: plugins.definitions(),
+  });
+
+  try {
+    const agent = await manager.createAgent({ provider: "image-plugin", cwd: dir }, undefined, {
+      workspaceId: undefined,
+    });
+
+    const firstResolved = await resolveAgentPrompt({
+      paseoHome: dir,
+      text: "Inspect this screenshot",
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_img_1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+    const steerResolved = await resolveAgentPrompt({
+      paseoHome: dir,
+      text: "Check the top corner too",
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_img_1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+
+    const runPromise = manager.runAgent(agent.id, firstResolved.prompt, {
+      clientMessageId: "client-img-1",
+      uploadedImages: firstResolved.uploadedImages,
+    });
+
+    await expect.poll(() => receivedPromptInputs.length, { timeout: 2_000 }).toBe(1);
+
+    const steerResult = await manager.steerAgentRun(agent.id, steerResolved.prompt, {
+      clientMessageId: "client-img-steer",
+      uploadedImages: steerResolved.uploadedImages,
+    });
+    expect(steerResult.status).toBe("accepted");
+
+    await runPromise;
+
+    expect(receivedPromptInputs).toHaveLength(2);
+    for (const promptInput of receivedPromptInputs) {
+      expect(promptInput.type).toBe("session.prompt");
+      if (promptInput.type !== "session.prompt") continue;
+      expect(promptInput.prompt.input.type).toBe("message");
+      if (promptInput.prompt.input.type !== "message") continue;
+      const imageBlock = promptInput.prompt.input.content.find((block) => block.type === "image");
+      expect(imageBlock).toEqual({
+        type: "image",
+        data: rawBytes.toString("base64"),
+        mimeType: "image/png",
+      });
+      expect(Object.keys(imageBlock!)).toEqual(["type", "data", "mimeType"]);
+      expect(JSON.stringify(promptInput)).not.toContain(imagePath);
+      expect(JSON.stringify(promptInput)).not.toContain("uploadedImage");
+    }
+
+    const timeline = manager.getTimeline(agent.id);
+    const firstUser = timeline.find(
+      (item) => item.type === "user_message" && item.clientMessageId === "client-img-1",
+    );
+    const steeredUser = timeline.find(
+      (item) => item.type === "user_message" && item.clientMessageId === "client-img-steer",
+    );
+    expect(firstUser).toMatchObject({
+      type: "user_message",
+      text: "Inspect this screenshot",
+      images: [
+        {
+          id: "upload_img_1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+        },
+      ],
+    });
+    expect(steeredUser).toMatchObject({
+      type: "user_message",
+      text: "Check the top corner too",
+      images: [
+        {
+          id: "upload_img_1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+        },
+      ],
+    });
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

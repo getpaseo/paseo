@@ -38,7 +38,7 @@ import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
 import {
   ProviderCatalogRefreshModeSchema,
-  ProviderEventSchema,
+  parseProviderEvent,
   type ProviderConnection,
   type ProviderRegistration,
   ProviderStatusSchema,
@@ -509,11 +509,10 @@ export function createPluginWorker(options: {
     let unsubscribe = () => {};
     unsubscribe = connection.onEvent((event) => {
       try {
-        send({
-          type: "provider.event",
-          connectionId: message.connectionId,
-          event: ProviderEventSchema.parse(jsonTransportValue(event)),
-        });
+        // An event kind this daemon does not know is dropped; a malformed event closes the connection.
+        const parsed = parseProviderEvent(jsonTransportValue(event));
+        if (!parsed) return;
+        send({ type: "provider.event", connectionId: message.connectionId, event: parsed });
       } catch (error) {
         providerConnections.delete(message.connectionId);
         unsubscribe();

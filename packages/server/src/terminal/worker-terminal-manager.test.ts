@@ -2672,11 +2672,19 @@ it.each([false, true])(
         process.stdout.write(Array.from({ length: count }, nextRow).join(""));
       }
       process.stdout.write("READY\\r\\n");
+      // A PTY can split one input write across reads (ConPTY does on Windows),
+      // so match commands against everything read so far, not one chunk.
+      let input = "";
       process.stdin.on("data", data => {
-        if(data.toString().includes("BURST")) {
+        input += data.toString();
+        if (input.includes("BURST")) {
+          input = "";
           for (let i = 0; i < 4000; i++) process.stdout.write(nextRow());
           process.stdout.write("BURST-DONE\\r\\n");
-        } else process.stdout.write("ECHO:" + data.toString() + "\\r\\n");
+        } else if (input.includes("AFTER-CATCH-UP")) {
+          input = "";
+          process.stdout.write("ECHO:AFTER-CATCH-UP\\r\\n");
+        }
       });
       setInterval(()=>{},1000);
     `),

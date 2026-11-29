@@ -1910,7 +1910,6 @@ export const ja: TranslationResources = {
     searchPlaceholder: "モデルを検索...",
     openProviderSettings: "{{provider}}の設定を開く",
     searchModelsAndProfilesPlaceholder: "モデルとプロファイルを検索...",
-    shownOfTotal: "{{total}} 件中 {{shown}} 件を表示",
     olderModels: "以前のモデル ({{count}})",
     allModels: "すべてのモデル ({{count}})",
     olderTag: "以前",
