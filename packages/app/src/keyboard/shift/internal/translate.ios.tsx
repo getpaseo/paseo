@@ -1,9 +1,12 @@
-import { useMemo, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useMemo, useEffect, useRef, type ReactNode } from "react";
 import { Animated, useAnimatedValue, type View, type ViewProps } from "react-native";
 import { useKeyboardAnimation } from "react-native-keyboard-controller";
+import { useAnimatedReaction } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { KeyboardTranslationContext } from "./context";
+import { scheduleOnRN } from "react-native-worklets";
+import { KeyboardTranslationContext, useKeyboardShift } from "./context";
 import { useKeyboardTranslationScope } from "./measure";
+import { resolveKeyboardLift } from "./policy";
 
 interface KeyboardTranslateViewProps extends ViewProps {
   children: ReactNode;
@@ -72,6 +75,25 @@ export function KeyboardTranslateView({
     [bottomClearance, enabled, keyboardGap],
   );
   const scope = useKeyboardTranslationScope(frameRef, translation);
+
+  // The native driver moves the view without telling the shadow tree, and Pressability
+  // measures its press region there. With a stale region, a touch that drifts a few
+  // points leaves it and the press is dropped. Commit the lift once the keyboard settles.
+  const { layoutShift, isMoving } = useKeyboardShift();
+  const commitRestingLift = useCallback(
+    (shift: number) => {
+      const lift = resolveKeyboardLift({ shift, ...translation });
+      frameRef.current?.setNativeProps({ transform: [{ translateY: -lift }] });
+    },
+    [translation],
+  );
+  useAnimatedReaction(
+    () => (isMoving.value ? null : layoutShift.value),
+    (restingShift) => {
+      if (restingShift !== null) scheduleOnRN(commitRestingLift, restingShift);
+    },
+    [commitRestingLift],
+  );
 
   return (
     <Animated.View ref={frameRef} style={[style, keyboardStyle]} {...props}>
