@@ -278,6 +278,8 @@ export const zhCN: TranslationResources = {
       failedToLoad: "加载 Agent 失败",
       reconnecting: "正在重新连接",
       updating: "正在更新消息",
+      loadingAgent: "正在加载代理",
+      loadingHistory: "正在加载代理历史记录",
       timelineSyncFailed: "无法刷新代理历史记录。",
       timelineSyncRetrying: "正在重试…",
       archivingTitle: "正在归档 Agent...",

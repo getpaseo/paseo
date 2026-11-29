@@ -538,7 +538,10 @@ export class DirectorySync {
 
   private loadCachedDirectory(): Promise<void> {
     const checkpoints = this.checkpoints;
-    if (!checkpoints) return Promise.resolve();
+    if (!checkpoints) {
+      useSessionStore.getState().markCachedDirectoryRestored(this.serverId);
+      return Promise.resolve();
+    }
     this.cacheLoad ??= (async () => {
       const revision = this.revision;
       const cached = await checkpoints.readDirectory(this.serverId);
@@ -549,7 +552,7 @@ export class DirectorySync {
       this.workspaces.commitCached(cached);
       if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
       this.cacheAccepted = true;
-    })();
+    })().finally(() => useSessionStore.getState().markCachedDirectoryRestored(this.serverId));
     return this.cacheLoad;
   }
 

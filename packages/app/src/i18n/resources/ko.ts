@@ -278,6 +278,8 @@ export const ko: TranslationResources = {
       failedToLoad: "에이전트를 불러오지 못했습니다",
       reconnecting: "다시 연결하는 중",
       updating: "메시지 업데이트 중",
+      loadingAgent: "에이전트 불러오는 중",
+      loadingHistory: "에이전트 기록 불러오는 중",
       timelineSyncFailed: "에이전트 기록을 새로고침할 수 없습니다.",
       timelineSyncRetrying: "재시도 중…",
       archivingTitle: "에이전트 보관 중...",
