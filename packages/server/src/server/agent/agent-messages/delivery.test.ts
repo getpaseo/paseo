@@ -2645,6 +2645,53 @@ describe("durable inbox recovery boundaries", () => {
     expect(restarted.dispatch).not.toHaveBeenCalled();
   });
 
+  test("riders return to the queue when the provider explicitly rejects turn start after admit", async () => {
+    let running = true;
+    const original = boot({ isRunning: () => running });
+    const receipt = original.delivery.enqueue(message);
+    let rejectStart!: (error: Error) => void;
+    const started = new Promise<void>((_resolve, reject) => {
+      rejectStart = reject;
+    });
+    await original.delivery.sendDirect({ recipientId: "parent", prompt: "go" }, async (joined) => {
+      expect(joined.admit?.()).toBe(true);
+      return { disposition: "turn_started" as const, started };
+    });
+    expect(original.store.load()[0]?.status).toBe("dispatching");
+
+    rejectStart(new Error("Provider is overloaded"));
+    await settle();
+    expect(original.store.load()).toHaveLength(1);
+    expect(original.store.load()[0]?.status).toBeUndefined();
+
+    running = false;
+    original.clock.advance(2000);
+    await settle();
+    expect(original.dispatch).toHaveBeenCalledTimes(1);
+    await expect(receipt.dispatched).resolves.toBe("steered");
+  });
+
+  test("riders return to the queue when direct steer fails with AgentTurnChangedError after admit", async () => {
+    let running = true;
+    const original = boot({ isRunning: () => running });
+    const receipt = original.delivery.enqueue(message);
+    const turnChanged = new AgentTurnChangedError("Active turn changed before steering");
+    await expect(
+      original.delivery.sendDirect({ recipientId: "parent", prompt: "go" }, async (joined) => {
+        expect(joined.admit?.()).toBe(true);
+        throw turnChanged;
+      }),
+    ).rejects.toBe(turnChanged);
+    expect(original.store.load()).toHaveLength(1);
+    expect(original.store.load()[0]?.status).toBeUndefined();
+
+    running = false;
+    original.clock.advance(2000);
+    await settle();
+    expect(original.dispatch).toHaveBeenCalledTimes(1);
+    await expect(receipt.dispatched).resolves.toBe("steered");
+  });
+
   test("a restored message that can never be handed over frees its request key", async () => {
     const seed = boot({ startPaused: true });
     seed.delivery.enqueue({ ...message, receiptKey: "missing" });

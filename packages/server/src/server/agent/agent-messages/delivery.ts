@@ -868,11 +868,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   /**
    * The direct prompt that carried these messages failed. If they were never marked as handed
-   * over, they go again, in their place. A provider may have marked ones, whatever the failure
-   * says, so they fail and are not sent again. Shutting down, their mark stays on disk.
+   * over, or the failure proves the provider never took them (AgentTurnChangedError), they go
+   * again, in their place. Otherwise a provider may have marked ones, so they fail and are not
+   * sent again. Shutting down, their mark stays on disk.
    */
   function releaseRiders(riders: Admitted[], error: unknown): void {
-    if (!riders.some((message) => message.dispatching)) {
+    if (
+      !riders.some((message) => message.dispatching) ||
+      (error instanceof AgentTurnChangedError && !(store && closed))
+    ) {
       handBack(riders);
       return;
     }
@@ -884,15 +888,30 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   /**
    * Messages that rode a direct prompt are delivered when the provider admits that prompt.
-   * Until it answers, nothing later may pass them.
+   * Until it answers, nothing later may pass them. An explicit turn-start refusal (`result.started`
+   * rejecting) proves no provider turn exists, so riders return to the queue; a wait timeout or
+   * abort while `result.started` is still pending is ambiguous and never replays marked riders.
    */
   async function ride(riders: Admitted[], result: PromptDispatchResult): Promise<void> {
     if (!riders.length) return;
     const { recipientId } = riders[0]!;
     if (result.disposition === "turn_started") {
+      let startRejected = false;
+      const observedStart = result.started.then(
+        () => undefined,
+        (err) => {
+          startRejected = true;
+          throw err;
+        },
+      );
+      observedStart.catch(() => undefined);
       try {
-        await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);
+        await (dependencies.awaitStart?.(recipientId, observedStart) ?? observedStart);
       } catch (error) {
+        if (startRejected) {
+          handBack(riders);
+          return;
+        }
         releaseRiders(riders, error);
         return;
       }
