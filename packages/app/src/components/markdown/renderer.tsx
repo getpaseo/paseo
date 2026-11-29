@@ -1,6 +1,7 @@
 import { memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
+import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import {
   useAssistantFileLinkActions,
@@ -42,14 +43,8 @@ const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
 const MD4C_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
 const JOINED_SOFT_BREAKS_MD4C_FLAGS = { ...MD4C_FLAGS, hardSoftBreaks: false };
 
-const markdownStyle =
-  ({ compact, muted, blockGap }: { compact: boolean; muted: boolean; blockGap: number }) =>
-  (theme: Theme) =>
-    createMarkdownStyles(theme, {
-      compact,
-      muted,
-      blockGap,
-    });
+const markdownStyle = (options: Parameters<typeof createMarkdownStyles>[1]) => (theme: Theme) =>
+  createMarkdownStyles(theme, options);
 const regularCompactLayoutStyle = markdownStyle({
   compact: false,
   muted: false,
@@ -100,6 +95,7 @@ function pickMarkdownStyle({
 export interface MarkdownRendererProps extends MarkdownImageContext {
   text: string;
   compact?: boolean;
+  horizontalInset?: number;
   /** Muted text colour. Compact surfaces only. */
   muted?: boolean;
   selectable?: boolean;
@@ -220,6 +216,7 @@ const MarkdownPart = memo(function MarkdownPart({
   muted = false,
   selectable = true,
   streaming = false,
+  horizontalInset = 0,
   preStabilized = false,
   agentCommands: _agentCommands,
   destinations = "host",
@@ -302,6 +299,22 @@ const MarkdownPart = memo(function MarkdownPart({
   });
   const closeImage = useStableEvent(() => setImage(null));
   const isCompactLayout = useIsCompactFormFactor();
+  const uniProps = useMemo(
+    () =>
+      horizontalInset > 0
+        ? markdownStyle({
+            compact,
+            muted,
+            horizontalInset,
+            blockGap: isCompactLayout ? MARKDOWN_BLOCK_GAP.compact : MARKDOWN_BLOCK_GAP.wide,
+          })
+        : pickMarkdownStyle({ compact, muted, isCompactLayout }),
+    [compact, muted, horizontalInset, isCompactLayout],
+  );
+  const diagramInset = useMemo(
+    () => (horizontalInset > 0 ? { marginHorizontal: horizontalInset } : undefined),
+    [horizontalInset],
+  );
   const segments = useMemo(
     () =>
       isWeb ? [{ kind: "markdown", id: "0", source: markdown }] : splitMermaidFences(markdown),
@@ -311,14 +324,21 @@ const MarkdownPart = memo(function MarkdownPart({
     <MarkdownStreamingContext.Provider value={streaming}>
       <LinkMenu describeLink={describeLink}>
         <MarkdownBlockStack imageSources={imageSources}>
-          {segments.map((segment) =>
-            segment.kind === "mermaid" ? (
-              <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
-            ) : (
+          {segments.map((segment) => {
+            const key = `${segment.kind}:${segment.id}`;
+            if (segment.kind === "mermaid") {
+              if (!diagramInset) return <MermaidFence key={key} code={segment.source} />;
+              return (
+                <View key={key} style={diagramInset}>
+                  <MermaidFence code={segment.source} />
+                </View>
+              );
+            }
+            return (
               <MarkdownText
-                key={`${segment.kind}:${segment.id}`}
+                key={key}
                 markdown={segment.source}
-                uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
+                uniProps={uniProps}
                 flavor="github"
                 selectable={selectable}
                 md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
@@ -332,8 +352,8 @@ const MarkdownPart = memo(function MarkdownPart({
                 onImagePress={pressImage}
                 renderers={isWeb ? WEB_RENDERERS : undefined}
               />
-            ),
-          )}
+            );
+          })}
         </MarkdownBlockStack>
       </LinkMenu>
       {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}

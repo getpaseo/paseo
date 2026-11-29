@@ -83,6 +83,9 @@ class TableContainerView(
 
   val rowCount: Int get() = rows.size
 
+  internal val horizontalOverhang: Int
+    get() = if (parent is BlockquoteContainerView) 0 else ceil(tableStyle.horizontalOverflow.toDouble()).toInt().coerceAtLeast(0)
+
   fun animateNewRows(
     previousRowCount: Int,
     durationMs: Long,
@@ -363,7 +366,7 @@ class TableContainerView(
     bottom: Int,
   ) {
     val viewWidth = right - left
-    val overhang = max(ceil(tableStyle.horizontalOverflow.toDouble()).toInt(), 0)
+    val overhang = horizontalOverhang
     val contentWidth = viewWidth - overhang * 2
     val tableOverflows = totalTableWidth > contentWidth
 

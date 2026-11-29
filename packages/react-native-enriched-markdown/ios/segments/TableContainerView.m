@@ -1,4 +1,5 @@
 #import "TableContainerView.h"
+#import "ENRMBlockquoteContainerView.h"
 #import "AttributedRenderer.h"
 #import "ENRMAccessibilityLabels.h"
 #import "ENRMHorizontalScrollView.h"
@@ -789,9 +790,11 @@ static void ENRMTableComputeLayout(NSArray<NSArray<TableCellData *> *> *rows, NS
   [super layoutSubviews];
   _scrollView.frame = self.bounds;
 #if !TARGET_OS_OSX
-  CGFloat overhang = MAX(self.config.tableHorizontalOverflow, 0);
+  CGFloat overhang = [self.superview isKindOfClass:[ENRMBlockquoteContainerView class]]
+      ? 0
+      : MAX(self.config.tableHorizontalOverflow, 0);
   CGFloat containerWidth = self.bounds.size.width;
-  BOOL tableOverflows = (overhang > 0 && _totalTableWidth > containerWidth);
+  BOOL tableOverflows = (overhang > 0 && _totalTableWidth > containerWidth - overhang * 2);
 
   if (tableOverflows) {
     UIEdgeInsets inset = UIEdgeInsetsMake(0, overhang, 0, overhang);

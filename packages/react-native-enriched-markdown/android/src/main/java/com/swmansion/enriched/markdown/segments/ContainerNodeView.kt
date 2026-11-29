@@ -3,8 +3,6 @@ package com.swmansion.enriched.markdown.segments
 import android.content.Context
 import android.view.View
 import android.widget.FrameLayout
-import kotlin.math.ceil
-import kotlin.math.max
 
 /**
  * Reusable view for an AST branch node that holds a vertical stack of block
@@ -89,11 +87,12 @@ open class ContainerNodeView(
     val needsOverhang =
       segmentViews.any { view ->
         view is TableContainerView &&
-          ceil(view.tableStyle.horizontalOverflow.toDouble()).toInt() > 0
+          view.horizontalOverhang > 0
       }
     if (clipChildren == needsOverhang) {
       clipChildren = !needsOverhang
     }
+    if (this !is BlockquoteContainerView) clipToPadding = !needsOverhang
 
     var currentY = paddingTop
     val lastIndex = segmentViews.lastIndex
@@ -108,7 +107,7 @@ open class ContainerNodeView(
 
       val overhang =
         if (view is TableContainerView) {
-          max(ceil(view.tableStyle.horizontalOverflow.toDouble()).toInt(), 0)
+          view.horizontalOverhang
         } else {
           0
         }

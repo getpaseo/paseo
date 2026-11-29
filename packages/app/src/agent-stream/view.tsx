@@ -117,14 +117,17 @@ import {
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
-import { isWeb } from "@/constants/platform";
-import type { Theme } from "@/styles/theme";
+import { isNative, isWeb } from "@/constants/platform";
+import { SPACING, type Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
 import { useInstalledPlugins } from "@/plugins/registry";
+
+const compactChatInset = SPACING[3];
+const chatRowContentInset = SPACING[2];
 
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
@@ -176,10 +179,17 @@ function renderPendingPermissionsNode(input: {
  */
 type TurnIndent = "none" | "openedHost" | "nested" | "lastNested";
 
+interface StreamContentLayout {
+  layoutItem: StreamLayoutItem;
+  markdownHorizontalInset: number;
+}
+
 function renderStreamItemWithTurnFooter(input: {
   content: ReactNode;
   layoutItem: StreamLayoutItem;
   turnIndent: TurnIndent;
+  markdownHorizontalInset: number;
+  insetRows: boolean;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
@@ -189,7 +199,7 @@ function renderStreamItemWithTurnFooter(input: {
   }
 
   const footerHost = input.layoutItem.completedFooter;
-  const footer = footerHost ? (
+  const footerRow = footerHost ? (
     <CompletedTurnFooterRow
       strategy={input.strategy}
       items={footerHost.items}
@@ -200,11 +210,28 @@ function renderStreamItemWithTurnFooter(input: {
       onForkAssistantTurn={input.onForkAssistantTurn}
     />
   ) : null;
-  const content = (
-    <StreamItemWrapper gapBelow={input.layoutItem.gapBelow} turnIndent={input.turnIndent}>
+  const footer =
+    footerRow && input.insetRows ? (
+      <View style={stylesheet.nativeChatContentInset}>{footerRow}</View>
+    ) : (
+      footerRow
+    );
+  const fullWidth = input.markdownHorizontalInset > 0;
+  const row = (
+    <StreamItemWrapper
+      gapBelow={input.layoutItem.gapBelow}
+      turnIndent={input.turnIndent}
+      fullWidth={fullWidth}
+    >
       {input.content}
     </StreamItemWrapper>
   );
+  const content =
+    input.insetRows && !fullWidth ? (
+      <View style={stylesheet.nativeChatContentInset}>{row}</View>
+    ) : (
+      row
+    );
 
   if (input.layoutItem.frameOrder === "footer-then-content") {
     return (
@@ -384,6 +411,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [pendingMessageSubmissions],
     );
     const isMobile = useIsCompactFormFactor();
+    const insetRows = isNative && isMobile;
     const streamRenderStrategy = useMemo(
       () =>
         resolveStreamRenderStrategy({
@@ -767,7 +795,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
 
     const renderAssistantMessageItem = useCallback(
-      (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "assistant_message" }>) => {
+      (
+        item: Extract<StreamItem, { kind: "assistant_message" }>,
+        { layoutItem, markdownHorizontalInset }: StreamContentLayout,
+      ) => {
         return (
           <AssistantFileLinkResolverProvider
             client={client}
@@ -789,6 +820,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                   client={client}
                   spacing={layoutItem.assistantSpacing}
                   phase={layoutItem.phase}
+                  markdownHorizontalInset={markdownHorizontalInset}
                 />
               )}
             </ChatFindExpansion>
@@ -946,13 +978,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
 
     const renderStreamItemContent = useCallback(
-      (item: StreamItem, layoutItem: StreamLayoutItem) => {
+      (item: StreamItem, layout: StreamContentLayout) => {
+        const { layoutItem } = layout;
         switch (item.kind) {
           case "user_message":
             return renderUserMessageItem(layoutItem, item);
 
           case "assistant_message":
-            return renderAssistantMessageItem(layoutItem, item);
+            return renderAssistantMessageItem(item, layout);
 
           case "thought":
             return renderToolCallItem(layoutItem, item);
@@ -1013,11 +1046,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const renderStreamItem = useCallback<RenderStreamItem>(
       (item, layoutItem) => {
-        const content = renderStreamItemContent(item, layoutItem);
+        const turnIndent = getTurnIndent(layoutItem);
+        const markdownHorizontalInset =
+          insetRows && item.kind === "assistant_message" && turnIndent === "none"
+            ? compactChatInset + chatRowContentInset
+            : 0;
+        const content = renderStreamItemContent(item, { layoutItem, markdownHorizontalInset });
         return renderStreamItemWithTurnFooter({
           content,
           layoutItem,
-          turnIndent: getTurnIndent(layoutItem),
+          turnIndent,
+          insetRows,
+          markdownHorizontalInset,
           strategy: streamRenderStrategy,
           supportsTimelineCursor: supportsAgentForkContextCursor,
           onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
@@ -1026,6 +1066,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [
         getTurnIndent,
         handleForkAssistantTurn,
+        insetRows,
         readOnly,
         renderStreamItemContent,
         streamRenderStrategy,
@@ -1083,15 +1124,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const emptyStateStyle = useMemo(() => [stylesheet.emptyState, stylesheet.contentWrapper], []);
     const scrollToBottomOffset = resolveBottomOverlayControlOffset(bottomOverlayControlClearance);
-    const listEmptyComponent = useMemo(
-      () =>
-        renderListEmptyComponent({
-          renderModel,
-          emptyStateStyle,
-          emptyText: t("agentStream.empty"),
-        }),
-      [renderModel, emptyStateStyle, t],
-    );
+    const listEmptyComponent = useMemo(() => {
+      const content = renderListEmptyComponent({
+        renderModel,
+        emptyStateStyle,
+        emptyText: t("agentStream.empty"),
+      });
+      return content && insetRows ? (
+        <View style={stylesheet.nativeChatContentInset}>{content}</View>
+      ) : (
+        content
+      );
+    }, [renderModel, emptyStateStyle, insetRows, t]);
 
     const { boundary, auxiliary } = renderModel;
 
@@ -1154,13 +1198,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const hasChatFooterItems = useInstalledPlugins().some(
       (plugin) => plugin.serverId === resolvedServerId && plugin.chatFooterItems.length > 0,
     );
-    const pluginFooters = useMemo(
-      () =>
-        !readOnly && !insideChatFooter && hasChatFooterItems ? (
-          <PluginChatFooterItems agentId={agentId} serverId={resolvedServerId} />
-        ) : null,
-      [readOnly, insideChatFooter, hasChatFooterItems, agentId, resolvedServerId],
-    );
+    const pluginFooters = useMemo(() => {
+      if (readOnly || insideChatFooter || !hasChatFooterItems) return null;
+      const items = <PluginChatFooterItems agentId={agentId} serverId={resolvedServerId} />;
+      return insetRows ? <View style={stylesheet.nativeChatContentInset}>{items}</View> : items;
+    }, [readOnly, insideChatFooter, hasChatFooterItems, agentId, resolvedServerId, insetRows]);
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
       const existingTailSpacing =
         auxiliary.turnFooter && !auxiliary.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0;
@@ -1168,12 +1210,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         requiredTailClearance: bottomOverlayTailClearance,
         existingTailSpacing,
       });
-      return renderLiveAuxiliaryNode({
+      const content = renderLiveAuxiliaryNode({
         pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
         bottomOverlayInset,
       });
-    }, [auxiliary.pendingPermissions, auxiliary.turnFooter, bottomOverlayTailClearance]);
+      return content && insetRows ? (
+        <View style={stylesheet.nativeChatContentInset}>{content}</View>
+      ) : (
+        content
+      );
+    }, [auxiliary.pendingPermissions, auxiliary.turnFooter, bottomOverlayTailClearance, insetRows]);
 
     const renderers = useMemo<StreamSegmentRenderers>(
       () => ({
@@ -1792,8 +1839,9 @@ const stylesheet = StyleSheet.create((theme) => ({
   listContentContainerCompact: {
     paddingVertical: 0,
     flexGrow: 1,
-    paddingHorizontal: theme.spacing[3],
+    paddingHorizontal: isNative ? 0 : compactChatInset,
   },
+  nativeChatContentInset: { paddingHorizontal: compactChatInset },
   listContentContainerWide: {
     paddingVertical: 0,
     flexGrow: 1,
@@ -1810,7 +1858,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     width: "100%",
     maxWidth: theme.contentMaxWidth,
     alignSelf: "center",
-    paddingHorizontal: theme.spacing[2],
+    paddingHorizontal: chatRowContentInset,
+  },
+  fullWidthStreamItemWrapper: {
+    paddingHorizontal: 0,
+    maxWidth:
+      typeof theme.contentMaxWidth === "number"
+        ? theme.contentMaxWidth + compactChatInset * 2
+        : theme.contentMaxWidth,
   },
   emptyState: {
     flex: 1,
@@ -1935,16 +1990,18 @@ const permissionStyles = StyleSheet.create((theme) => ({
 interface StreamItemWrapperProps {
   gapBelow: number;
   turnIndent: TurnIndent;
+  fullWidth: boolean;
   children: ReactNode;
 }
 
-function StreamItemWrapper({ gapBelow, turnIndent, children }: StreamItemWrapperProps) {
+function StreamItemWrapper({ gapBelow, turnIndent, fullWidth, children }: StreamItemWrapperProps) {
   const wrapperStyle = useMemo(
     () => [
       stylesheet.streamItemWrapper,
+      fullWidth && stylesheet.fullWidthStreamItemWrapper,
       { marginBottom: turnIndent === "nested" || turnIndent === "openedHost" ? 0 : gapBelow },
     ],
-    [gapBelow, turnIndent],
+    [gapBelow, turnIndent, fullWidth],
   );
   const gapStyle = useMemo(() => ({ paddingBottom: gapBelow }), [gapBelow]);
   switch (turnIndent) {

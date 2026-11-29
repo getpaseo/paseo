@@ -1,3 +1,4 @@
+import type { ViewStyle } from "react-native";
 import type { MarkdownStyle } from "react-native-enriched-markdown";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
@@ -11,8 +12,13 @@ export function createMarkdownStyles(
     compact = false,
     muted = false,
     blockGap,
-  }: { compact?: boolean; muted?: boolean; blockGap: number },
-): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
+    horizontalInset = 0,
+  }: { compact?: boolean; muted?: boolean; blockGap: number; horizontalInset?: number },
+): {
+  markdownStyle: MarkdownStyle;
+  selectionColor: string;
+  containerStyle?: ViewStyle | typeof WEB_CONTAINER;
+} {
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };
@@ -29,8 +35,9 @@ export function createMarkdownStyles(
     lineHeight: Math.round(fontSize * scale * 1.3),
     fontWeight: "bold",
   });
+  const nativeContainer = horizontalInset > 0 ? { paddingHorizontal: horizontalInset } : undefined;
   return {
-    containerStyle: isWeb ? WEB_CONTAINER : undefined,
+    containerStyle: isWeb ? WEB_CONTAINER : nativeContainer,
     selectionColor: theme.colors.terminal.selectionBackground,
     markdownStyle: {
       paragraph,
@@ -88,6 +95,7 @@ export function createMarkdownStyles(
       },
       table: {
         ...paragraph,
+        horizontalOverflow: horizontalInset,
         borderColor: theme.colors.border,
         headerBackgroundColor: theme.colors.surface2,
         headerTextColor: theme.colors.foreground,

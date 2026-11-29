@@ -1,6 +1,8 @@
 package com.swmansion.enriched.markdown
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.os.SystemClock
 import android.text.Selection
@@ -18,10 +20,12 @@ import android.widget.TextView
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
 import com.facebook.react.uimanager.DisplayMetricsHolder
+import com.facebook.react.uimanager.PixelUtil
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode.NodeType
 import com.swmansion.enriched.markdown.renderer.BlockStyle
 import com.swmansion.enriched.markdown.renderer.SpanStyleCache
+import com.swmansion.enriched.markdown.segments.ContainerNodeView
 import com.swmansion.enriched.markdown.segments.TableContainerView
 import com.swmansion.enriched.markdown.spans.LinkSpan
 import com.swmansion.enriched.markdown.styles.StyleConfig
@@ -74,7 +78,7 @@ class LongPressSelectionInterceptTest {
     }
   }
 
-  private fun createStyleConfig(): StyleConfig {
+  private fun createStyleConfig(horizontalOverflow: Double = 0.0): StyleConfig {
     DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(context)
     val element =
       JavaOnlyMap.of(
@@ -118,7 +122,7 @@ class LongPressSelectionInterceptTest {
         "rowOddBackgroundColor", Color.WHITE.toDouble(),
         "cellPaddingHorizontal", 8.0,
         "cellPaddingVertical", 4.0,
-        "horizontalOverflow", 0.0,
+        "horizontalOverflow", horizontalOverflow,
         "align", "left",
       )
     val styles = JavaOnlyMap()
@@ -257,6 +261,65 @@ class LongPressSelectionInterceptTest {
     assertTrue("Intact table scroll view must scroll horizontally", horizontalScrollView.scrollX > 0)
 
     table.dispatchTouchEvent(motionEvent(downTime, MotionEvent.ACTION_UP, startX - slop * 6f, startY))
+  }
+
+  @Test
+  fun wideTableDrawsIntoChatInsetsBeforeAndAfterScrolling() {
+    val container = layoutTableWithChatInsets(6)
+    val scrollView = findFirstViewOfType(container, HorizontalScrollView::class.java)
+
+    assertEquals(0, drawnAlphaAt(container, 2))
+    assertEquals(255, drawnAlphaAt(container, container.width - 2))
+
+    scrollView.scrollTo(container.width / 2, 0)
+
+    assertEquals(255, drawnAlphaAt(container, 2))
+    assertEquals(255, drawnAlphaAt(container, container.width - 2))
+
+    scrollView.scrollTo(scrollView.getChildAt(0).width, 0)
+
+    assertEquals(255, drawnAlphaAt(container, container.width - container.paddingRight - 2))
+    assertEquals(0, drawnAlphaAt(container, container.width - 2))
+  }
+
+  @Test
+  fun narrowTableKeepsItsIntrinsicWidthInsideChatInsets() {
+    val container = layoutTableWithChatInsets(1)
+    val scrollView = findFirstViewOfType(container, HorizontalScrollView::class.java)
+
+    assertFalse(scrollView.canScrollHorizontally(1))
+    assertEquals(0, drawnAlphaAt(container, 2))
+    assertEquals(255, drawnAlphaAt(container, container.paddingLeft + 2))
+    assertEquals(0, drawnAlphaAt(container, container.width - 2))
+  }
+
+  private fun layoutTableWithChatInsets(columns: Int): ContainerNodeView {
+    val insetDp = 16.0
+    val table = TableContainerView(context, createStyleConfig(insetDp))
+    val cells = List(columns) { MarkdownASTNode(NodeType.TableCell, children = listOf(text("Column content"))) }
+    val row = MarkdownASTNode(NodeType.TableRow, children = cells)
+    val body = MarkdownASTNode(NodeType.TableBody, children = listOf(row))
+    table.applyTableNode(MarkdownASTNode(NodeType.Table, children = listOf(body)))
+    val container = object : ContainerNodeView(context) {
+      init {
+        val inset = kotlin.math.ceil(PixelUtil.toPixelFromDIP(insetDp).toDouble()).toInt()
+        setPadding(inset, 0, inset, 0)
+        segmentViews.add(table)
+        addView(table)
+      }
+
+      override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        layoutSegments()
+      }
+    }
+    layoutInParent(container, width = 240)
+    return container
+  }
+
+  private fun drawnAlphaAt(view: View, x: Int): Int {
+    val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+    view.draw(Canvas(bitmap))
+    return Color.alpha(bitmap.getPixel(x, bitmap.height / 2))
   }
 
   @Test

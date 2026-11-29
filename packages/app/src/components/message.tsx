@@ -834,6 +834,7 @@ interface AssistantMessageProps {
   client?: DaemonClient | null;
   spacing?: "default" | "compactTop" | "compactBottom" | "compactBoth";
   phase: MarkdownPhase;
+  markdownHorizontalInset?: number;
 }
 
 export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
@@ -1100,6 +1101,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   client,
   spacing = "default",
   phase,
+  markdownHorizontalInset = 0,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
   const renderedMessage = useMemo(
@@ -1123,6 +1125,10 @@ export const AssistantMessage = memo(function AssistantMessage({
         assistantMessageStylesheet.containerCompactBottom,
     ],
     [spacing],
+  );
+  const noticeInset = useMemo(
+    () => ({ marginHorizontal: markdownHorizontalInset }),
+    [markdownHorizontalInset],
   );
   const revealDataSet = useMemo(
     () =>
@@ -1149,6 +1155,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       <MarkdownRenderer
         text={revealedMessage}
         agentCommands
+        horizontalInset={markdownHorizontalInset}
         streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
         client={client}
         workspaceRoot={workspaceRoot}
@@ -1159,7 +1166,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       {fullMessageByteLength !== null ? (
         <Text
           testID="assistant-message-capped-notice"
-          style={assistantMessageStylesheet.cappedNotice}
+          style={[assistantMessageStylesheet.cappedNotice, noticeInset]}
         >
           {t("agentStream.messageCapped", { bytes: fullMessageByteLength })}
         </Text>
