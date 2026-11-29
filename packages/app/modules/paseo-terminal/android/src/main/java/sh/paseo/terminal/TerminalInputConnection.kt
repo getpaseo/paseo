@@ -30,6 +30,8 @@ internal data class TerminalKeyPayload(
  *
  * A terminal key (Enter, Tab, Escape, arrows, control and hardware characters) changes the shell
  * line outside the IME, so it empties the editable and restarts the IME on the empty line.
+ * Keys sent to the terminal without passing through this connection do not empty it: the
+ * accessory bar, and the hardware arrows that `PaseoHardwareKeyboardModule` claims at window level.
  */
 internal class TerminalInputConnection(
   private val targetView: View,
@@ -201,6 +203,7 @@ internal class TerminalInputConnection(
       KeyEvent.KEYCODE_DPAD_LEFT,
       KeyEvent.KEYCODE_DPAD_RIGHT -> {
         deadAccent = 0
+        flushAndClear()
         val name = when (keyCode) {
           KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
           KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"

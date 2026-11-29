@@ -145,6 +145,20 @@ class TerminalInputConnectionTest {
   }
 
   @Test
+  fun gboardArrowKeyStartsTheEditorOnAnEmptyLine() {
+    withInputHarness { _, ic, _, terminal ->
+      ic.typeLikeGboard("echo helo")
+      // Gboard's editing panel sends arrows as key events. The shell cursor moves, so the
+      // editor's copy of the line no longer matches where the next edit lands.
+      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT))
+      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT))
+      assertEquals("", ic.getTextBeforeCursor(10, 0).toString())
+      assertEquals(listOf("ArrowLeft"), terminal.keys.map { it.key })
+      assertEquals("echo helo", terminal.rawStream)
+    }
+  }
+
+  @Test
   fun suggestionPickedThroughComposingRegionReplacesCommittedWord() {
     withInputHarness { _, ic, _, terminal ->
       // Gboard before Android 14 selects the committed word, then commits the suggestion.
