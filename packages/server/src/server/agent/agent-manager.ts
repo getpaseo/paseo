@@ -1590,6 +1590,12 @@ export class AgentManager {
     return Boolean(this.agents.get(agentId)?.session?.steerActiveTurn);
   }
 
+  canSteerDeferredTurn(agentId: string): boolean {
+    const agent = this.agents.get(agentId);
+    const turnId = agent?.activeForegroundTurnId ?? agent?.activeTurnId;
+    return Boolean(turnId && agent?.session?.canSteerDeferredTurn?.(turnId));
+  }
+
   private reserveProviderSwitch(
     agentId: string,
     onRelease?: () => void,
@@ -5093,6 +5099,7 @@ export class AgentManager {
     agentId: string,
     prompt: AgentPromptInput,
     options?: AgentPromptSteerOptions,
+    deferred?: { admit?: () => boolean },
   ): Promise<SteerResult> {
     const agent = this.requireSessionAgent(agentId);
     const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
@@ -5100,9 +5107,16 @@ export class AgentManager {
       return { status: "unavailable" };
     }
     const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
+      if (deferred) {
+        if (!agent.session.canSteerDeferredTurn?.(expectedTurnId)) {
+          return { status: "unavailable" as const };
+        }
+        if (deferred.admit?.() === false) throw new Error("Queued agent message was withdrawn");
+      }
       const admission = await agent.session.steerActiveTurn!(prompt, {
         ...toProviderSteerOptions(options),
         expectedTurnId,
+        ...(deferred ? { deferredOnly: true } : {}),
       });
       if (admission.status === "accepted") {
         await this.recordAcceptedSteer(

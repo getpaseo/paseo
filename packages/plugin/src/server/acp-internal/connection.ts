@@ -130,7 +130,7 @@ export async function createAcpProviderConnection(
     supportedCapabilities.push("session.persistence");
   }
   if (options.acpOptions?.deferTurnOnRunningTools) {
-    supportedCapabilities.push("prompt.steer");
+    supportedCapabilities.push("prompt.steer", "prompt.steer_if_deferred");
   }
   const capabilities = negotiateProviderCapabilities(request.capabilities, supportedCapabilities);
   const listeners = new Set<(event: ProviderEvent) => void>();
@@ -612,6 +612,7 @@ interface AcpToolCallState extends AcpToolCallPresentation {
 }
 
 class AcpRuntime {
+  private reportsDeferredPromptReadiness = false;
   readonly connection: ClientSideConnection;
   agentCapabilities: AgentCapabilities = {};
   nativeSessionId = "";
@@ -870,6 +871,7 @@ class AcpRuntime {
         this.configOptions.length > 0 ||
         this.transformers.some((transformer) => transformer.configure !== undefined),
     );
+    this.reportsDeferredPromptReadiness = sessionCapabilities.includes("prompt.steer_if_deferred");
     this.emit({
       type: "session.opened",
       requestId: input.requestId,
@@ -953,7 +955,7 @@ class AcpRuntime {
     if (this.closing || this.processFailed || this.activeRetirement) {
       throw new Error("ACP session is closed");
     }
-    if (input.prompt.delivery === "steer") {
+    if (input.prompt.delivery !== "auto") {
       this.steerDeferredPrompt(input);
       return;
     }
@@ -2165,7 +2167,14 @@ class AcpRuntime {
   private steerDeferredPrompt(input: Extract<ProviderInput, { type: "session.prompt" }>): void {
     const active = this.activePrompt;
     const deferred = active?.deferred;
-    if (!active || !deferred || active.cancelling || this.closing || this.processFailed) {
+    if (
+      !active ||
+      !deferred ||
+      active.cancelling ||
+      this.closing ||
+      this.processFailed ||
+      (input.prompt.delivery === "steer_if_deferred" && active.wirePromptsInFlight !== 0)
+    ) {
       this.emit({
         type: "session.prompt_result",
         sessionId: this.options.boundarySessionId,
@@ -2184,6 +2193,7 @@ class AcpRuntime {
     }
     const prompt = toAcpPrompt(input.prompt);
     active.wirePromptsInFlight += 1;
+    if (active.wirePromptsInFlight === 1) this.emitDeferredPromptReadiness(active, false);
     this.scheduleDeferredSettle();
     this.replayWindow = null;
     this.fallbackChunkIds.clear();
@@ -2239,20 +2249,26 @@ class AcpRuntime {
           this.emitSteerFailure(input.prompt.clientMessageId, describeError(error));
         }
       } finally {
-        if (active.lastPromptResponseWireSeq === null) {
-          active.lastPromptResponseWireSeq = this.incomingWireSeq;
-        }
-        active.wirePromptsInFlight -= 1;
-        this.scheduleDeferredSettle();
+        this.finishDeferredSteer(active);
       }
     };
     active.wirePromptLane = active.wirePromptLane.then(runSteer);
+  }
+
+  private finishDeferredSteer(active: ActivePrompt): void {
+    active.lastPromptResponseWireSeq ??= this.incomingWireSeq;
+    active.wirePromptsInFlight -= 1;
+    if (active.deferred && !active.cancelling && active.wirePromptsInFlight === 0) {
+      this.emitDeferredPromptReadiness(active, true);
+    }
+    this.scheduleDeferredSettle();
   }
 
   private async settleDeferredPrompt(active: ActivePrompt): Promise<void> {
     this.fallbackChunkIds.clear();
     const outcome = await new Promise<DeferredTurnOutcome>((resolve) => {
       active.deferred = { timer: null, resolve };
+      this.emitDeferredPromptReadiness(active, true);
       this.scheduleDeferredSettle();
     });
     if (this.closing || this.activeRetirement) return;
@@ -2300,11 +2316,22 @@ class AcpRuntime {
     return this.hasQualifyingOpenTools() || active.crossedEndTurn;
   }
 
+  private emitDeferredPromptReadiness(active: ActivePrompt, ready: boolean): void {
+    if (!this.reportsDeferredPromptReadiness) return;
+    this.emit({
+      type: "session.deferred_prompt",
+      sessionId: this.options.boundarySessionId,
+      turnId: active.turnId,
+      ready,
+    });
+  }
+
   private finishDeferredTurn(active: ActivePrompt, outcome: DeferredTurnOutcome): void {
     const deferred = active.deferred;
     if (!deferred) return;
     if (deferred.timer) clearTimeout(deferred.timer);
     active.deferred = null;
+    if (active.wirePromptsInFlight === 0) this.emitDeferredPromptReadiness(active, false);
     deferred.resolve(outcome);
   }
 

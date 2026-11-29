@@ -711,7 +711,10 @@ describe("installation", () => {
   });
 });
 
-it("completes the turn when a recurring schedule stays in progress after end_turn", async () => {
+it.each([
+  { CronExpression: "*/15 * * * *", Prompt: "ping" },
+  { DurationSeconds: 300, TimerCondition: "any", Prompt: "wake me up" },
+])("completes the turn when schedule %j stays in progress after end_turn", async (args) => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
     const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
@@ -729,10 +732,10 @@ it("completes the turn when a recurring schedule stays in progress after end_tur
           update({ sessionUpdate: "available_commands_update", availableCommands: [] });
           break;
         case "session/prompt": {
-          const args = { CronExpression: "*/15 * * * *", Prompt: "ping" };
+          const args = ${JSON.stringify(args)};
           update({ sessionUpdate: "usage_update", used: 12725, size: 1048576 });
           update({
-            sessionUpdate: "tool_call", toolCallId: "cron", name: "schedule",
+            sessionUpdate: "tool_call", toolCallId: "schedule-tool", name: "schedule",
             args, status: "in_progress", kind: "other", title: "Run schedule", rawInput: args,
           });
           update({ sessionUpdate: "usage_update", used: 12915, size: 1048576 });
@@ -769,7 +772,7 @@ it("completes the turn when a recurring schedule stays in progress after end_tur
       prompt: {
         clientMessageId: "schedule-turn",
         delivery: "auto",
-        input: { type: "message", content: [{ type: "text", text: "Schedule a recurring ping" }] },
+        input: { type: "message", content: [{ type: "text", text: "Schedule a ping" }] },
       },
     });
     await expect
@@ -777,7 +780,11 @@ it("completes the turn when a recurring schedule stays in progress after end_tur
       .toContainEqual(
         expect.objectContaining({
           type: "timeline.item",
-          item: expect.objectContaining({ type: "tool_call", id: "cron", status: "running" }),
+          item: expect.objectContaining({
+            type: "tool_call",
+            id: "schedule-tool",
+            status: "running",
+          }),
         }),
       );
     await expect

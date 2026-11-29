@@ -10,6 +10,7 @@ export const PROVIDER_CAPABILITIES = [
   "prompt.image",
   "prompt.output_schema",
   "prompt.steer",
+  "prompt.steer_if_deferred",
   "session.can_stop_runtime",
   "session.archive",
   "session.configure",
@@ -262,7 +263,8 @@ export interface ProviderConfigChanges {
 
 export interface ProviderPrompt {
   clientMessageId: string;
-  delivery: "auto" | "steer";
+  /** A deferred-only steer is admitted only while the model is waiting on background work. */
+  delivery: "auto" | "steer" | "steer_if_deferred";
   input:
     | { type: "message"; content: ProviderContent[] }
     | { type: "command"; name: string; arguments: string };
@@ -776,6 +778,13 @@ export type ProviderEvent =
         | { type: "failed"; error: ProviderError };
     }
   | {
+      /** Published only when prompt.steer_if_deferred was negotiated. */
+      type: "session.deferred_prompt";
+      sessionId: string;
+      turnId: string;
+      ready: boolean;
+    }
+  | {
       type: "session.turn";
       sessionId: string;
       turnId: string;
@@ -822,6 +831,7 @@ export function isProviderCapability(capability: string): capability is Provider
 function requiredPromptCapabilities(prompt: ProviderPrompt): readonly ProviderCapability[] {
   const capabilities: ProviderCapability[] = [];
   if (prompt.delivery === "steer") capabilities.push("prompt.steer");
+  if (prompt.delivery === "steer_if_deferred") capabilities.push("prompt.steer_if_deferred");
   if (prompt.input.type === "command") capabilities.push("prompt.command");
   else {
     capabilities.push("prompt.message");
@@ -1076,7 +1086,7 @@ const providerContentSchema: z.ZodType<ProviderContent> = z.union([
 const promptSchema = z
   .object({
     clientMessageId: idSchema,
-    delivery: z.enum(["auto", "steer"]),
+    delivery: z.enum(["auto", "steer", "steer_if_deferred"]),
     input: z.discriminatedUnion("type", [
       z.object({ type: z.literal("message"), content: z.array(providerContentSchema) }).strip(),
       z.object({ type: z.literal("command"), name: idSchema, arguments: z.string() }).strip(),
@@ -1621,6 +1631,14 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
         z.object({ type: z.literal("completed") }).strip(),
         z.object({ type: z.literal("failed"), error: providerErrorSchema }).strip(),
       ]),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.deferred_prompt"),
+      sessionId: idSchema,
+      turnId: idSchema,
+      ready: z.boolean(),
     })
     .strip(),
   z

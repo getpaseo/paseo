@@ -442,6 +442,41 @@ test("a turn starting during dispatch preparation keeps receipts queued and join
   await delivery.close();
 });
 
+test("a deferred turn that resumes before admission leaves its message queued", async () => {
+  const clock = createClock();
+  let passive = true;
+  let attempts = 0;
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    isRunning: () => true,
+    canSteerDeferredTurn: () => passive,
+    dispatch: async (request) => {
+      expect(request.idleOnly).toBe(true);
+      expect(request.admit()).toBe(true);
+      if (++attempts === 1) {
+        passive = false;
+        throw new AgentTurnBusyError("model resumed before admission");
+      }
+      return "steered";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const receipt = delivery.enqueue({ recipientId: "parent", prompt: "wake up" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  clock.advance(2000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(attempts).toBe(1);
+  expect(delivery.hasPending("parent")).toBe(true);
+
+  passive = true;
+  clock.advance(2000);
+  await expect(receipt.dispatched).resolves.toBe("steered");
+  expect(attempts).toBe(2);
+  await delivery.close();
+});
+
 test("an interrupt takes the messages queued before it along in one replacing dispatch", async () => {
   const clock = createClock();
   const sent: Array<{ ids: readonly string[]; behavior: string; idleOnly: boolean }> = [];
