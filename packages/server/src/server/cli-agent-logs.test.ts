@@ -285,7 +285,7 @@ test("logs --since filters history and live output through the CLI and daemon", 
   }
 }, 120_000);
 
-test("one-shot logs preserve history order across pages", async () => {
+test("one-shot logs preserve history order across pages and exit when a page times out", async () => {
   const ctx = await createDaemonTestContext();
   try {
     const proxy = new WebSocketServer({ port: 0, host: "127.0.0.1" });
@@ -299,6 +299,7 @@ test("one-shot logs preserve history order across pages", async () => {
         limit?: number;
         cursor?: { epoch: string; seq: number };
       }> = [];
+      let dropTimelineRequests = false;
       proxy.on("connection", (downstream) => {
         const upstream = new WebSocket(`ws://127.0.0.1:${ctx.daemon.port}/ws`);
         upstreams.push(upstream);
@@ -321,6 +322,7 @@ test("one-shot logs preserve history order across pages", async () => {
                 limit: frame.message.limit,
                 cursor: frame.message.cursor,
               });
+              if (dropTimelineRequests) return;
             }
             upstream.send(data, { binary });
           } catch {
@@ -409,25 +411,23 @@ test("one-shot logs preserve history order across pages", async () => {
           json: false,
         },
       ];
+      const runLogs = (flags: string[], timeout = 30_000) =>
+        promisify(execFile)(process.execPath, [...prefix, ...flags], {
+          cwd: ctx.daemon.paseoHome,
+          env: {
+            ...Object.fromEntries(
+              Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
+            ),
+            HOME: ctx.daemon.paseoHome,
+            USERPROFILE: ctx.daemon.paseoHome,
+          },
+          maxBuffer: 8 * 1024 * 1024,
+          timeout,
+        });
       const observed: Array<typeof requests> = [];
       for (const entry of cases) {
         requests.length = 0;
-        const { stdout, stderr } = await promisify(execFile)(
-          process.execPath,
-          [...prefix, ...entry.flags],
-          {
-            cwd: ctx.daemon.paseoHome,
-            env: {
-              ...Object.fromEntries(
-                Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-              ),
-              HOME: ctx.daemon.paseoHome,
-              USERPROFILE: ctx.daemon.paseoHome,
-            },
-            maxBuffer: 8 * 1024 * 1024,
-            timeout: 30_000,
-          },
-        );
+        const { stdout, stderr } = await runLogs(entry.flags);
         const parsed = entry.json
           ? (JSON.parse(stdout) as { agentId: string; items: Array<{ text: string }> })
           : undefined;
@@ -477,6 +477,20 @@ test("one-shot logs preserve history order across pages", async () => {
       assert.deepStrictEqual(observed[6], []);
       assert.deepStrictEqual(observed[9], []);
       assert.deepStrictEqual(observed[10], []);
+
+      // Leave the connection open and withhold only the timeline reply.
+      requests.length = 0;
+      dropTimelineRequests = true;
+      const timedOut = await runLogs(["--tail", "5"], 75_000).then(
+        () => assert.fail("The CLI should exit with an error when the daemon does not reply"),
+        (error: { code: number | null; signal: string | null; stdout: string; stderr: string }) =>
+          error,
+      );
+      assert.strictEqual(requests.length, 1);
+      assert.strictEqual(timedOut.stdout, "");
+      assert.match(timedOut.stderr, /No response to fetch_agent_timeline_request after 60000ms/);
+      assert.strictEqual(timedOut.signal, null, "CLI remained running after printing the timeout");
+      assert.strictEqual(timedOut.code, 1);
     } finally {
       for (const downstream of proxy.clients) downstream.terminate();
       for (const upstream of upstreams) upstream.terminate();
