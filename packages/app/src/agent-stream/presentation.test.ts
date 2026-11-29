@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import { buildAgentStreamRenderModel } from "./model";
 import { createStreamPresentation } from "./presentation";
 import { createReadingAnchor } from "./reading-anchor";
+import { continuesTurn } from "./turn-membership";
 
 const runtime = {
   paseo: {},
@@ -34,6 +35,7 @@ const runtime = {
 function installProbe(
   itemType: "user_message" | "assistant_message" | "tool_call" | "reasoning",
   condition = "true",
+  cards = 1,
 ): InstalledPlugin {
   const clientBundle = `(function() {
     return { default: function(client) {
@@ -43,7 +45,7 @@ function installProbe(
         transform: function({ item, phase }) {
           if (!(${condition})) return undefined;
           return {
-            items: [{
+            items: Array.from({ length: ${cards} }, () => ({
               type: "plugin",
               kind: "probe",
               version: 1,
@@ -51,7 +53,7 @@ function installProbe(
                 ? { callId: item.callId, name: item.name, status: item.status,
                     detail: item.detail, ...(item.metadata ? { metadata: item.metadata } : {}), error: item.error, phase: phase }
                 : { text: item.text, phase: phase }
-            }]
+            }))
           };
         }
       });
@@ -598,6 +600,96 @@ describe("timeline presentation", () => {
     expect(projectTimelineItems([source], () => [])).toEqual([]);
   });
 });
+
+it.each([
+  { ids: "absent", trigger: "user_message", cards: 1 },
+  { ids: "distinct", trigger: "user_message", cards: 1 },
+  { ids: "absent", trigger: "tool_call", cards: 1 },
+  { ids: "distinct", trigger: "tool_call", cards: 1 },
+  { ids: "absent", trigger: "user_message", cards: 2 },
+  { ids: "distinct", trigger: "user_message", cards: 2 },
+  { ids: "shared", trigger: "user_message", cards: 2 },
+] as const)(
+  "keeps replies visible and folds work with a replaced $trigger prompt (turn IDs: $ids, cards: $cards)",
+  ({ ids, trigger, cards }) => {
+    const firstTurn = [
+      userMessage("first-prompt", 1),
+      toolCall("first-work", "Bash"),
+      assistantMessage("first-reply", 3),
+    ];
+    const message = {
+      ...toolCall("second-prompt", "agent_message"),
+      timestamp: createTimestamp(4),
+    };
+    if (message.payload.source !== "agent") throw new Error("Expected agent tool");
+    message.payload.data.agentMessage = {
+      event: "message",
+      sender: { id: "sender" },
+      text: "second-prompt",
+    };
+    const secondPrompt = trigger === "tool_call" ? message : userMessage("second-prompt", 4);
+    const secondTurn = [
+      secondPrompt,
+      toolCall("second-work", "Bash"),
+      assistantMessage("second-reply", 6),
+    ];
+    const tail =
+      ids !== "absent"
+        ? [
+            ...firstTurn.map((item) => ({ ...item, turnId: "first" })),
+            ...secondTurn.map((item) => ({
+              ...item,
+              turnId: ids === "shared" ? "first" : "second",
+            })),
+          ]
+        : [...firstTurn, ...secondTurn];
+    const present = createStreamPresentation();
+    const input = {
+      ...presentationOptions,
+      tail,
+      head: [],
+      display: "collapseTurns" as const,
+      isTurnActive: false,
+    };
+    const original = present({ ...input, transform: undefined });
+    expect(original.tail.map((item) => item.id)).toEqual([
+      "first-prompt",
+      "turn-summary:first-prompt",
+      "first-reply",
+      secondPrompt.id,
+      `turn-summary:${secondPrompt.id}`,
+      "second-reply",
+    ]);
+
+    const transformed = present({
+      ...input,
+      transform: installedTransform(
+        installProbe(
+          trigger,
+          trigger === "tool_call"
+            ? 'item.name === "agent_message"'
+            : 'item.text === "second-prompt"',
+          cards,
+        ),
+      ),
+    });
+    const promptCards = Array.from({ length: cards }, (_, index) =>
+      JSON.stringify(["probe-plugin", secondPrompt.id, `${secondPrompt.id}/${index}`]),
+    );
+    expect(transformed.tail.map((item) => item.id)).toEqual([
+      "first-prompt",
+      "turn-summary:first-prompt",
+      "first-reply",
+      ...promptCards,
+      `turn-summary:${promptCards.at(-1)}`,
+      "second-reply",
+    ]);
+    if (cards === 2) {
+      const [first, second] = transformed.tail.filter((item) => item.kind === "plugin");
+      expect(continuesTurn(first!, second!)).toBe(true);
+    }
+  },
+);
 
 it("folds work before a plugin-rendered reply and leaves the reply visible", () => {
   const timestamp = new Date("2026-01-01T00:00:00.000Z");

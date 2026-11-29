@@ -10,7 +10,11 @@ export function continuesRuntimeTurn(
   next: StreamItem | null,
 ): boolean {
   if (!previous || !next) return false;
-  return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
+  return continuesTimelineTurn(
+    previous.turnId,
+    next.turnId,
+    isTurnTrigger(next) && !continuesProjectedTrigger(previous, next),
+  );
 }
 
 /**
@@ -20,7 +24,7 @@ export function continuesRuntimeTurn(
  */
 export function continuesTurn(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
-  if (next.kind === "user_message") return false;
+  if (turnSource(next).kind === "user_message") return continuesProjectedTrigger(previous, next);
   return continuesRuntimeTurn(previous, next);
 }
 
@@ -49,11 +53,25 @@ export function belongsToTurn(item: StreamItem, turnId: string | null): boolean 
   return turnId !== null && item.turnId === turnId;
 }
 
-/** Inputs that start a turn when older history has no canonical turn IDs. */
+function turnSource(item: StreamItem): StreamItem {
+  return item.kind === "plugin" ? (item.source ?? item) : item;
+}
+
 export function isTurnTrigger(item: StreamItem): boolean {
+  const source = turnSource(item);
   return isTimelineTurnTrigger(
-    item.kind === "tool_call" && item.payload.source === "agent"
-      ? { type: item.kind, ...item.payload.data }
-      : { type: item.kind },
+    source.kind === "tool_call" && source.payload.source === "agent"
+      ? { type: source.kind, name: source.payload.data.name }
+      : { type: source.kind },
+  );
+}
+
+/** Consecutive replacement rows for one prompt represent a single trigger. */
+export function continuesProjectedTrigger(previous: StreamItem, next: StreamItem): boolean {
+  return (
+    previous.kind === "plugin" &&
+    next.kind === "plugin" &&
+    previous.source === next.source &&
+    isTurnTrigger(next)
   );
 }
