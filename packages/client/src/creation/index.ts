@@ -71,6 +71,7 @@ export class CreationClient {
       const workspace = await this.deps.legacyWorkspace(workspaceInput);
       if (workspace.error || !workspace.workspace) {
         let creation = workspace.creation;
+        // COMPAT(creationLifecycle): added in v0.18.2, remove after 2027-06-01.
         if (
           !creation &&
           workspace.error &&

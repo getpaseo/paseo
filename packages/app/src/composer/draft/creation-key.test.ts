@@ -1762,3 +1762,89 @@ it.each([
     expect(retirements).toBe(1);
   },
 );
+
+it("retains an earlier uncertain legacy admission when its replay recovers a workspace but sends no agent", async () => {
+  const initialRequest = {
+    ...handedOffRequest,
+    source: { kind: "directory" as const, path: "/repo" },
+  };
+  const durable = storage();
+  let loseWorkspaceCheckpoint = true;
+  const disk = {
+    getItem: durable.getItem,
+    setItem: async (key: string, value: string) => {
+      if (loseWorkspaceCheckpoint && JSON.parse(value).workspace)
+        throw new Error("Workspace checkpoint failed");
+      await durable.setItem(key, value);
+    },
+  };
+  let agentStarts = 0;
+  let rejectReplay = false;
+  const makeSdk = () =>
+    new CreationClient({
+      supports: () => false,
+      requestId: () => "legacy-replay",
+      request: async () => {
+        throw new Error("Modern creation must not run");
+      },
+      observe: () => () => {},
+      legacyWorkspace: async () => ({
+        requestId: "legacy",
+        workspace: handedOffWorkspace,
+        error: null,
+        setupTerminalId: null,
+      }),
+      legacyAgent: async () => {
+        if (rejectReplay) throw new NotSentError("Replay was not sent");
+        agentStarts++;
+        throw new Error("Original response lost");
+      },
+    });
+  const submit = (controller: ReturnType<typeof creationsFor>, sdk: CreationClient) =>
+    controller.submit({
+      ...scope,
+      kind: "workspace",
+      request: initialRequest,
+      send: (options) => sdk.createWorkspace({ ...initialRequest, ...options }),
+    });
+  await expect(submit(creationsFor(disk), makeSdk())).rejects.toThrow("Original response lost");
+  loseWorkspaceCheckpoint = false;
+  rejectReplay = true;
+  await expect(submit(creationsFor(disk), makeSdk())).rejects.toThrow("Replay was not sent");
+  const restored = creationsFor(disk);
+  const edited = { ...destinationRequest, initialPrompt: "An edited task" };
+  expect(
+    await restored.workspaceRetry({
+      ...scope,
+      request: {
+        ...initialRequest,
+        agent: edited,
+      },
+    }),
+  ).toEqual({ kind: "reuse", workspace: handedOffWorkspace });
+  let observations = 0;
+  await expect(
+    restored.reconcileWorkspace({
+      ...scope,
+      workspaceId: handedOffWorkspace.id,
+      request: edited,
+      observe: async () => {
+        observations++;
+        return null;
+      },
+    }),
+  ).rejects.toThrow(DraftCreationOutcomeUnknownError);
+  expect(observations).toBe(1);
+  await expect(
+    restored.submit({
+      ...scope,
+      kind: "agent",
+      request: edited,
+      send: async () => {
+        agentStarts++;
+        return undefined;
+      },
+    }),
+  ).rejects.toThrow(DraftCreationOutcomeUnknownError);
+  expect(agentStarts).toBe(1);
+});

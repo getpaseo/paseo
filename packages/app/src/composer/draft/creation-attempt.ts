@@ -520,11 +520,13 @@ export function createDraftCreations(deps: Dependencies) {
         if (deps.isNotSent(error)) {
           // COMPAT(creationLifecycle): added in v0.18.2, remove after 2027-06-01.
           // Legacy workspace creation sends the agent separately. Its local rejection cannot
-          // undo a confirmed workspace, and the next retry must skip provisioning entirely.
+          // undo a confirmed workspace or prove an earlier admission was never sent.
           const stagedWorkspace = scope.record.workspace && !admitted.previous.workspace;
           await restore(
             scope,
-            stagedWorkspace ? { ...scope.record, attempt: null } : admitted.previous,
+            stagedWorkspace
+              ? { ...scope.record, attempt: admitted.previous.attempt }
+              : admitted.previous,
           );
         }
         throw error;
