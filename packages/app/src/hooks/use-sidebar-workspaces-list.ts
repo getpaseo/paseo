@@ -96,7 +96,7 @@ export interface SidebarWorkspacesListResult {
   refreshAll: () => void;
 }
 
-export function useSidebarWorkspaceScope(hostFilterOverride?: readonly string[]) {
+function useSidebarWorkspaceScope(hostFilterOverride?: readonly string[]) {
   const allHosts = useHosts();
   const hostRegistryLoaded = useHostRegistryLoaded();
   const allServerIds = useMemo(() => allHosts.map((h) => h.serverId), [allHosts]);
@@ -116,16 +116,17 @@ export function useSidebarWorkspaceScope(hostFilterOverride?: readonly string[])
     }
     return matched;
   }, [allServerIds, hostFilters, hostRegistryLoaded]);
-  const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
-  const sortSupport = useHostFeatureMap(directoryServerIds, "workspaceSortTimes");
-  const workspaceSortSupported = [...sortSupport.values()].every(Boolean);
-  return {
-    allServerIds,
-    hostRegistryLoaded,
-    serverIds,
-    directoryServerIds,
-    workspaceSortSupported,
-  };
+  return { allServerIds, hostRegistryLoaded, serverIds };
+}
+
+function useWorkspaceSortSupported(serverIds: readonly string[]) {
+  const sortSupport = useHostFeatureMap(serverIds, "workspaceSortTimes");
+  return [...sortSupport.values()].every(Boolean);
+}
+
+export function useSidebarSettingsWorkspaceSortSupported() {
+  const { serverIds } = useSidebarWorkspaceScope();
+  return useWorkspaceSortSupported(serverIds);
 }
 
 export function useSidebarWorkspacesList(options?: {
@@ -133,13 +134,11 @@ export function useSidebarWorkspacesList(options?: {
   enabled?: boolean;
 }): SidebarWorkspacesListResult {
   const runtime = getHostRuntimeStore();
-  const {
-    allServerIds,
-    hostRegistryLoaded,
-    serverIds,
-    directoryServerIds,
-    workspaceSortSupported,
-  } = useSidebarWorkspaceScope(options?.hostFilters);
+  const { allServerIds, hostRegistryLoaded, serverIds } = useSidebarWorkspaceScope(
+    options?.hostFilters,
+  );
+  const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
+  const workspaceSortSupported = useWorkspaceSortSupported(directoryServerIds);
   const reconcileHostFilters = useSidebarViewStore((state) => state.reconcileHostFilters);
   const isActive = options?.enabled !== false;
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsSection, SettingsSelect } from "@/components/settings";
-import { useSidebarWorkspaceScope } from "@/hooks/use-sidebar-workspaces-list";
+import { useSidebarSettingsWorkspaceSortSupported } from "@/hooks/use-sidebar-workspaces-list";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 
 const groupingModes = ["project", "status"] as const;
@@ -12,7 +12,7 @@ export function SidebarWorkspacesSection() {
   const setGrouping = useSidebarViewStore((state) => state.setGroupMode);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const setWorkspaceSort = useSidebarViewStore((state) => state.setWorkspaceSort);
-  const { workspaceSortSupported } = useSidebarWorkspaceScope();
+  const workspaceSortSupported = useSidebarSettingsWorkspaceSortSupported();
   const groupedByProject = grouping === "project";
 
   const sortHint = groupedByProject
