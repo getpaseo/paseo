@@ -1,14 +1,6 @@
-import {
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import { useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { FlatList, Platform, Text, View } from "react-native";
+import { FlatList, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AlertTriangle, ChevronDown, Layers, Pencil } from "lucide-react-native";
 import type { AgentProfilePickerRow } from "@/agent-profiles";
@@ -49,7 +41,7 @@ import {
   FlatList as SheetFlatList,
   ScrollView as SheetScrollView,
 } from "@/components/ui/scroll-view";
-import { resolveInitialScrollIndex } from "@/components/ui/scroll-reveal";
+import { useInitialFlatListScroll } from "@/components/ui/scroll-reveal";
 import { SearchField } from "@/components/ui/search-field";
 import { isNative, isWeb } from "@/constants/platform";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
@@ -757,6 +749,10 @@ function getModelItemLayout(
   };
 }
 
+function modelItemOffset(index: number): number {
+  return index * MODEL_PICKER_ROW_HEIGHT;
+}
+
 /** Opens with the selected model already in view via `getItemLayout` + `initialScrollIndex`. */
 function SectionItemList({
   items,
@@ -774,33 +770,13 @@ function SectionItemList({
   testID?: string;
 }) {
   const listRef = useRef<FlatList<ModelPickerListItem<AgentProfilePickerRow>>>(null);
-  const initialMount = useRef<{
-    index: number | undefined;
-    offset: number;
-    iosContentOffset: { x: number; y: number } | undefined;
-  } | null>(null);
-  if (initialMount.current === null) {
-    const visibleCount = Math.max(1, Math.floor(viewportHeight / MODEL_PICKER_ROW_HEIGHT));
-    const index = resolveInitialScrollIndex({
-      selectedIndex,
-      itemCount: items.length,
-      visibleCount,
-    });
-    const offset = index !== undefined ? index * MODEL_PICKER_ROW_HEIGHT : 0;
-    initialMount.current = {
-      index,
-      offset,
-      iosContentOffset: Platform.OS === "ios" && offset > 0 ? { x: 0, y: offset } : undefined,
-    };
-  }
-  const initialScrollIndex = initialMount.current.index;
-  const initialScrollOffset = initialMount.current.offset;
-
-  useLayoutEffect(() => {
-    if (isWeb && initialScrollOffset > 0) {
-      listRef.current?.scrollToOffset({ offset: initialScrollOffset, animated: false });
-    }
-  }, [initialScrollOffset]);
+  const { initialScrollIndex, contentOffset } = useInitialFlatListScroll({
+    listRef,
+    selectedIndex,
+    itemCount: items.length,
+    visibleCount: Math.max(1, Math.floor(viewportHeight / MODEL_PICKER_ROW_HEIGHT)),
+    offsetForIndex: modelItemOffset,
+  });
 
   const boxStyle = useMemo(() => {
     if (fill) return SHEET_LIST_CARD_LIST;
@@ -816,7 +792,7 @@ function SectionItemList({
       keyExtractor={getItemKey}
       getItemLayout={getModelItemLayout}
       initialScrollIndex={initialScrollIndex}
-      contentOffset={initialMount.current.iosContentOffset}
+      contentOffset={contentOffset}
       style={boxStyle}
       contentContainerStyle={LIST_CONTENT}
       keyboardShouldPersistTaps="handled"

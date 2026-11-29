@@ -8,6 +8,7 @@ import type {
   View,
   ViewToken,
 } from "react-native";
+import { isNative, isWeb } from "@/constants/platform";
 
 export function getScrollOffsetToRevealItem(args: {
   currentOffset: number;
@@ -151,6 +152,60 @@ export function resolveInitialScrollIndex(args: {
   const centered = selectedIndex - Math.floor(visibleCount / 2);
   const index = Math.min(Math.max(0, centered), maxStart);
   return index > 0 ? index : undefined;
+}
+
+/**
+ * Opens a virtualized `FlatList` directly at `selectedIndex` without flashing index 0 first.
+ * Captures the mount offset once, supplies `initialScrollIndex` (and iOS `contentOffset`), and
+ * sets the web scroll position synchronously before first paint.
+ */
+export function useInitialFlatListScroll<T>(options: {
+  listRef: RefObject<FlatList<T> | null>;
+  selectedIndex: number | null;
+  itemCount: number;
+  visibleCount: number;
+  offsetForIndex: (index: number) => number;
+}): {
+  initialScrollIndex: number | undefined;
+  contentOffset: { x: number; y: number } | undefined;
+  initialVisibleRange: VisibleRange;
+} {
+  const { listRef, selectedIndex, itemCount, visibleCount, offsetForIndex } = options;
+  const initialMount = useRef<{
+    initialScrollIndex: number | undefined;
+    offset: number;
+    contentOffset: { x: number; y: number } | undefined;
+    initialVisibleRange: VisibleRange;
+  } | null>(null);
+  if (initialMount.current === null) {
+    const initialScrollIndex = resolveInitialScrollIndex({
+      selectedIndex,
+      itemCount,
+      visibleCount,
+    });
+    const start = initialScrollIndex ?? 0;
+    const offset = initialScrollIndex !== undefined ? offsetForIndex(initialScrollIndex) : 0;
+    initialMount.current = {
+      initialScrollIndex,
+      offset,
+      // Both iOS and Android ScrollViews apply contentOffset during native layout before first paint.
+      contentOffset: isNative && offset > 0 ? { x: 0, y: offset } : undefined,
+      initialVisibleRange: { first: start, last: start + Math.max(visibleCount, 1) - 1 },
+    };
+  }
+  const initialOffset = initialMount.current.offset;
+
+  useLayoutEffect(() => {
+    if (isWeb && initialOffset > 0) {
+      listRef.current?.scrollToOffset({ offset: initialOffset, animated: false });
+    }
+  }, [initialOffset, listRef]);
+
+  return {
+    initialScrollIndex: initialMount.current.initialScrollIndex,
+    contentOffset: initialMount.current.contentOffset,
+    initialVisibleRange: initialMount.current.initialVisibleRange,
+  };
 }
 
 function nextVisibleRangeAfterReveal(

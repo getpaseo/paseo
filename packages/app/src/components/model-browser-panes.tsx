@@ -1,16 +1,16 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { FlatList, Platform, ScrollView, Text, View } from "react-native";
+import { FlatList, ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   AlertTriangle,
@@ -64,12 +64,11 @@ import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
-  resolveInitialScrollIndex,
+  useInitialFlatListScroll,
   useRevealActiveFlatListRow,
   useRevealActiveItem,
 } from "@/components/ui/scroll-reveal";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
-import { isWeb } from "@/constants/platform";
 import type { KeyboardInputEvent } from "@/keyboard";
 import { useCurrentOverlayLayer } from "@/lib/overlay-root";
 import type { ModelFoldKind } from "@/provider-selection/model-curation";
@@ -485,6 +484,15 @@ type ListEntry =
     }
   | { kind: "item"; key: string; item: ModelPickerListItem<AgentProfilePickerRow> };
 
+function paneHasInlineProfiles(pane: ModelPickerPane<AgentProfilePickerRow>): boolean {
+  return (
+    (pane.kind === "provider" ||
+      pane.kind === "providerLoading" ||
+      pane.kind === "providerError") &&
+    pane.profiles.length > 0
+  );
+}
+
 /** Search results and single-pane profiles+models carry section headings; every other pane is flat. */
 function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry[] {
   const { t } = useTranslation();
@@ -494,7 +502,14 @@ function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry
       key: item.key,
       item,
     });
-    if (pane.kind === "provider" && pane.profiles.length > 0) {
+    if (paneHasInlineProfiles(pane)) {
+      if (
+        pane.kind !== "provider" &&
+        pane.kind !== "providerLoading" &&
+        pane.kind !== "providerError"
+      ) {
+        return [];
+      }
       return [
         {
           kind: "heading",
@@ -513,7 +528,7 @@ function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry
             providerLabel: pane.label,
           },
         },
-        ...pane.models.map(toEntry),
+        ...(pane.kind === "provider" ? pane.models.map(toEntry) : []),
       ];
     }
     if (pane.kind !== "search") return pane.items.map(toEntry);
@@ -564,7 +579,7 @@ function getListEntryKey(entry: ListEntry): string {
 
 function paneShowsHeader(pane: ModelPickerPane<AgentProfilePickerRow>): boolean {
   if (pane.kind === "search" || pane.kind === "noMatches") return false;
-  if (pane.kind === "provider" && pane.profiles.length > 0) return false;
+  if (paneHasInlineProfiles(pane)) return false;
   return true;
 }
 
@@ -669,10 +684,14 @@ function ListPane({
     ],
   );
 
+  const inlineStateFooter = useMemo(
+    () => (entries.length > 0 ? <PaneState pane={pane} actions={actions} /> : null),
+    [actions, entries.length, pane],
+  );
+
   return (
     <View style={styles.listPane} testID="model-picker-list">
       <ListPaneHeader pane={pane} serverId={serverId} onEditProfiles={actions.onEditProfiles} />
-      <PaneState pane={pane} actions={actions} />
       {entries.length > 0 ? (
         <PaneFlatList
           key={paneListKey}
@@ -681,8 +700,11 @@ function ListPane({
           listKey={inSearch ? query : paneListKey}
           visibleCount={visibleCount}
           renderEntry={renderEntry}
+          listFooter={inlineStateFooter}
         />
-      ) : null}
+      ) : (
+        <PaneState pane={pane} actions={actions} />
+      )}
     </View>
   );
 }
@@ -693,12 +715,14 @@ function PaneFlatList({
   listKey,
   visibleCount,
   renderEntry,
+  listFooter,
 }: {
   entries: ListEntry[];
   activeKey: string | null;
   listKey: string;
   visibleCount: number;
   renderEntry: ({ item }: { item: ListEntry }) => React.ReactElement;
+  listFooter?: ReactElement | null;
 }) {
   const listRef = useRef<FlatList<ListEntry>>(null);
   const entryLayout = useMemo(() => computeEntryLayout(entries), [entries]);
@@ -710,44 +734,24 @@ function PaneFlatList({
     }),
     [entryLayout],
   );
+  const offsetForIndex = useCallback(
+    (index: number) => entryLayout.offsets[index] ?? index * MODEL_PICKER_ROW_HEIGHT,
+    [entryLayout],
+  );
   const revealTarget = resolveRevealTarget(entries, activeKey);
-  // Capture the mount position once so initialScrollIndex never changes across renders.
-  const initialMount = useRef<{
-    index: number | undefined;
-    offset: number;
-    iosContentOffset: { x: number; y: number } | undefined;
-    visibleRange: { first: number; last: number };
-  } | null>(null);
-  if (initialMount.current === null) {
-    const selectedIndex = typeof revealTarget === "number" ? revealTarget : null;
-    const index = resolveInitialScrollIndex({
-      selectedIndex,
-      itemCount: entries.length,
-      visibleCount,
-    });
-    const start = index ?? 0;
-    const offset = index !== undefined ? (entryLayout.offsets[index] ?? 0) : 0;
-    initialMount.current = {
-      index,
-      offset,
-      iosContentOffset: Platform.OS === "ios" && offset > 0 ? { x: 0, y: offset } : undefined,
-      visibleRange: { first: start, last: start + visibleCount - 1 },
-    };
-  }
-  const initialScrollIndex = initialMount.current.index;
-  const initialScrollOffset = initialMount.current.offset;
-
-  useLayoutEffect(() => {
-    if (isWeb && initialScrollOffset > 0) {
-      listRef.current?.scrollToOffset({ offset: initialScrollOffset, animated: false });
-    }
-  }, [initialScrollOffset]);
+  const { initialScrollIndex, contentOffset, initialVisibleRange } = useInitialFlatListScroll({
+    listRef,
+    selectedIndex: typeof revealTarget === "number" ? revealTarget : null,
+    itemCount: entries.length,
+    visibleCount,
+    offsetForIndex,
+  });
 
   const reveal = useRevealActiveFlatListRow({
     listRef,
     itemCount: entries.length,
     activeIndex: revealTarget,
-    initialVisibleRange: initialMount.current.visibleRange,
+    initialVisibleRange,
     listKey,
   });
 
@@ -760,7 +764,8 @@ function PaneFlatList({
       keyExtractor={getListEntryKey}
       getItemLayout={getItemLayout}
       initialScrollIndex={initialScrollIndex}
-      contentOffset={initialMount.current.iosContentOffset}
+      contentOffset={contentOffset}
+      ListFooterComponent={listFooter}
       onScrollToIndexFailed={reveal.onScrollToIndexFailed}
       onViewableItemsChanged={reveal.onViewableItemsChanged}
       viewabilityConfig={reveal.viewabilityConfig}

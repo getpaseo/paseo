@@ -183,6 +183,34 @@ describe("model picker layout", () => {
     expect(projection.activeKey).toBe("model:claude:opus-5.5");
   });
 
+  it("keeps profiles usable in single-pane mode while the lone provider is loading or errored", () => {
+    const loading = open(
+      input({
+        providers: [opencode],
+        profiles: [profiles[0]],
+        selectedProvider: "opencode",
+        selectedModel: "",
+      }),
+    ).projection;
+    expect(loading.layout).toBe("singlePane");
+    expect(loading.pane).toMatchObject({ kind: "providerLoading", providerId: "opencode" });
+    expect(keys(loading.pane.items)).toEqual(["profile:deep-review"]);
+    expect(loading.activeKey).toBe("profile:deep-review");
+
+    const errored = open(
+      input({
+        providers: [copilot],
+        profiles: [profiles[0]],
+        selectedProvider: "copilot",
+        selectedModel: "",
+      }),
+    ).projection;
+    expect(errored.layout).toBe("singlePane");
+    expect(errored.pane).toMatchObject({ kind: "providerError", providerId: "copilot" });
+    expect(keys(errored.pane.items)).toEqual(["profile:deep-review"]);
+    expect(errored.activeKey).toBe("profile:deep-review");
+  });
+
   it("includes Create profile at the end of a single-pane list when there are no profiles", () => {
     const { projection } = open(
       input({

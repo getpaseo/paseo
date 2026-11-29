@@ -106,8 +106,23 @@ export type ModelPickerPane<TProfile extends NavigableProfileRow = NavigableProf
       models: ModelPickerListItem<TProfile>[];
       items: ModelPickerListItem<TProfile>[];
     }
-  | { kind: "providerLoading"; providerId: string; label: string; items: [] }
-  | { kind: "providerError"; providerId: string; label: string; message: string; items: [] }
+  | {
+      kind: "providerLoading";
+      providerId: string;
+      label: string;
+      /** Single-pane only: profiles kept usable while the provider catalog loads. */
+      profiles: ModelPickerListItem<TProfile>[];
+      items: ModelPickerListItem<TProfile>[];
+    }
+  | {
+      kind: "providerError";
+      providerId: string;
+      label: string;
+      message: string;
+      /** Single-pane only: profiles kept usable when the provider catalog fails. */
+      profiles: ModelPickerListItem<TProfile>[];
+      items: ModelPickerListItem<TProfile>[];
+    }
   | { kind: "profiles"; items: ModelPickerListItem<TProfile>[] }
   | {
       kind: "search";
@@ -366,19 +381,31 @@ function resolveRailKey(
   return rail[0]?.key ?? MODEL_PICKER_PROFILES_RAIL_KEY;
 }
 
+/** Orders providers with working (ready/loading) ones first and errored ones last. */
+export function orderProvidersForPicker(providers: readonly ProviderSelectorProvider[]): {
+  ordered: ProviderSelectorProvider[];
+  firstErroredId: string | null;
+} {
+  const working = providers.filter((provider) => provider.modelSelection.kind !== "error");
+  const errored = providers.filter((provider) => provider.modelSelection.kind === "error");
+  return {
+    ordered: [...working, ...errored],
+    firstErroredId: working.length > 0 ? (errored[0]?.id ?? null) : null,
+  };
+}
+
 function buildRail(input: ModelPickerInput): ModelPickerRailItem[] {
-  const providerItems = input.providers.map((provider) => buildProviderRailItem(provider));
-  const working = providerItems.filter((item) => item.status !== "error");
-  const errored = providerItems.filter((item) => item.status === "error");
-  const firstErrored = errored[0];
-  if (firstErrored && working.length > 0) firstErrored.startsErrorGroup = true;
-  const ordered = [...working, ...errored];
-  if (input.profiles === null) return ordered;
-  return [{ kind: "profiles", key: MODEL_PICKER_PROFILES_RAIL_KEY }, ...ordered];
+  const { ordered, firstErroredId } = orderProvidersForPicker(input.providers);
+  const providerItems = ordered.map((provider) =>
+    buildProviderRailItem(provider, provider.id === firstErroredId),
+  );
+  if (input.profiles === null) return providerItems;
+  return [{ kind: "profiles", key: MODEL_PICKER_PROFILES_RAIL_KEY }, ...providerItems];
 }
 
 function buildProviderRailItem(
   provider: ProviderSelectorProvider,
+  startsErrorGroup: boolean,
 ): Extract<ModelPickerRailItem, { kind: "provider" }> {
   const selection = provider.modelSelection;
   const base = {
@@ -386,7 +413,7 @@ function buildProviderRailItem(
     key: provider.id,
     providerId: provider.id,
     label: provider.label,
-    startsErrorGroup: false,
+    startsErrorGroup,
   };
   if (selection.kind === "loading") return { ...base, status: "loading" };
   if (selection.kind === "error") return { ...base, status: "error" };
@@ -404,9 +431,19 @@ function buildBrowsePane<TProfile extends NavigableProfileRow>(
   }
   const provider = input.providers.find((entry) => entry.id === railKey);
   if (!provider) return { kind: "profiles", items: buildProfileItems(input) };
+  const singlePaneProfiles: ModelPickerListItem<TProfile>[] =
+    layout === "singlePane" && input.profiles !== null && input.profiles.length > 0
+      ? input.profiles.map((profile) => toProfileItem(profile))
+      : [];
   const selection = provider.modelSelection;
   if (selection.kind === "loading") {
-    return { kind: "providerLoading", providerId: provider.id, label: provider.label, items: [] };
+    return {
+      kind: "providerLoading",
+      providerId: provider.id,
+      label: provider.label,
+      profiles: singlePaneProfiles,
+      items: singlePaneProfiles,
+    };
   }
   if (selection.kind === "error") {
     return {
@@ -414,21 +451,21 @@ function buildBrowsePane<TProfile extends NavigableProfileRow>(
       providerId: provider.id,
       label: provider.label,
       message: selection.message,
-      items: [],
+      profiles: singlePaneProfiles,
+      items: singlePaneProfiles,
     };
   }
   const partition = partitionFor(input, provider);
   const providerModels = buildProviderItems<TProfile>(provider.id, partition, state);
   if (layout === "singlePane" && input.profiles !== null) {
-    if (input.profiles.length > 0) {
-      const profileItems = input.profiles.map((profile) => toProfileItem(profile));
+    if (singlePaneProfiles.length > 0) {
       return {
         kind: "provider",
         providerId: provider.id,
         label: provider.label,
-        profiles: profileItems,
+        profiles: singlePaneProfiles,
         models: providerModels,
-        items: [...profileItems, ...providerModels],
+        items: [...singlePaneProfiles, ...providerModels],
       };
     }
     if (input.canCreateProfile) {

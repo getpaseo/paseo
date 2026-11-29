@@ -1,5 +1,6 @@
 import {
   MODEL_PICKER_PROFILES_RAIL_KEY,
+  orderProvidersForPicker,
   projectModelPicker,
   type ModelPickerInput,
   type ModelPickerListItem,
@@ -185,10 +186,9 @@ function resolveInitialExpandedKey<TProfile extends NavigableProfileRow>(
 function buildSections<TProfile extends NavigableProfileRow>(
   input: MobileModelPageInput<TProfile>,
 ): MobileModelSection[] {
-  const providerSections = input.providers.map((provider) => toProviderSection(provider));
-  const working = providerSections.filter((section) => section.status !== "error");
-  const errored = providerSections.filter((section) => section.status === "error");
-  const ordered: MobileModelSection[] = [...working, ...errored];
+  const ordered: MobileModelSection[] = orderProvidersForPicker(input.providers).ordered.map(
+    (provider) => toProviderSection(provider),
+  );
   if (input.showProfilesSection !== false && input.profiles !== null) {
     ordered.unshift({
       kind: "profiles",
