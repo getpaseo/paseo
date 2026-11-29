@@ -141,6 +141,7 @@ export function SettingsRowHeader({
         hovered={hovered}
         summary={summary}
         summaryLeading={summaryLeading}
+        titleStyle={layout.title}
       />
       {external || disabled ? null : (
         <View style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
@@ -167,14 +168,17 @@ function RowTrailing({
   hovered,
   summary,
   summaryLeading,
+  titleStyle,
 }: {
   hinted: boolean;
   external: boolean;
   hovered: boolean;
   summary: string | undefined;
   summaryLeading: ReactNode;
+  titleStyle: SettingsRowLayout["title"];
 }) {
   const style = hinted ? styles.hintedTrailing : styles.labelTrailing;
+  const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
   return (
     <View style={[style, styles.passThrough]} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
@@ -183,7 +187,7 @@ function RowTrailing({
         <View style={styles.summaryLeading}>{summaryLeading}</View>
       ) : null}
       {!external && summary ? (
-        <Text style={styles.summary} numberOfLines={1}>
+        <Text style={summaryStyle} numberOfLines={1}>
           {summary}
         </Text>
       ) : null}
@@ -315,7 +319,6 @@ const styles = StyleSheet.create((theme) => ({
   summary: {
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
     marginRight: theme.spacing[2],
   },
   hovered: {

@@ -603,9 +603,12 @@ export function profilePickerRow(page: Page, name: string): Locator {
     .filter({ hasText: name });
 }
 
-/** Desktop keeps profiles behind the rail's Profiles entry, beside the providers. */
+/** Multi-provider desktop keeps profiles behind the rail; single-pane lists them inline. */
 export async function openPickerProfiles(page: Page): Promise<void> {
-  await pickerViewport(page).getByTestId("model-picker-rail-profiles").click();
+  const rail = pickerViewport(page).getByTestId("model-picker-rail-profiles");
+  if (await rail.isVisible().catch(() => false)) {
+    await rail.click();
+  }
 }
 
 export async function expectPickerProfile(
