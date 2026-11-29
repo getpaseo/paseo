@@ -309,6 +309,10 @@ test("a sheet dismissed while it is still opening closes its tab", async ({ page
       .filter({ visible: true })
       .click();
     await expect(page.getByText("Workspace tabs", { exact: true })).toBeVisible();
+    await page.screenshot({
+      path: test.info().outputPath("compact-sheet-dismissed-during-open.png"),
+      animations: "disabled",
+    });
   } finally {
     await workspace.cleanup();
   }
