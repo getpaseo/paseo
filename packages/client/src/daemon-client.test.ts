@@ -7936,17 +7936,8 @@ test("rejects and logs a correlated response that violates the protocol schema",
             seqEnd: 1,
             sourceSeqRanges: [{ startSeq: 1, endSeq: 1 }],
             collapsed: [],
-            item: {
-              type: "tool_call",
-              callId: "call_cli_invalid",
-              name: "shell",
-              status: "inProgress",
-              detail: {
-                type: "unknown",
-                input: { command: "pwd" },
-                output: null,
-              },
-            },
+            // A known item type missing its required text is a producer bug, not a newer variant.
+            item: { type: "assistant_message" },
           },
         ],
         error: null,
@@ -7959,6 +7950,87 @@ test("rejects and logs a correlated response that violates the protocol schema",
     message: expect.stringMatching(/validation/i),
   });
   expect(warnings).toEqual(["Message validation failed"]);
+});
+
+test("resolves a timeline page from a newer daemon without the entries it does not recognize", async () => {
+  const mock = createMockTransport();
+  const warnings: Array<{ fields: unknown; message: string }> = [];
+  const logger: Logger = {
+    ...noopLogger,
+    warn: (fields, message) => warnings.push({ fields, message: message ?? "" }),
+  };
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const entry = (seq: number, item: Record<string, unknown>) => ({
+    timestamp: "2026-11-29T00:00:00.000Z",
+    provider: "codex",
+    seqStart: seq,
+    seqEnd: seq,
+    sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+    collapsed: [],
+    item,
+  });
+  const response = client.fetchAgentTimeline("agent_cli", { requestId: "req-newer" });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "fetch_agent_timeline_response",
+      payload: {
+        requestId: "req-newer",
+        agentId: "agent_cli",
+        agent: null,
+        direction: "tail",
+        projection: "projected",
+        epoch: "epoch-1",
+        reset: false,
+        staleCursor: false,
+        gap: false,
+        window: { minSeq: 1, maxSeq: 3, nextSeq: 4 },
+        startCursor: { epoch: "epoch-1", seq: 1 },
+        endCursor: { epoch: "epoch-1", seq: 3 },
+        hasOlder: false,
+        hasNewer: false,
+        entries: [
+          entry(1, { type: "assistant_message", text: "Before" }),
+          entry(2, { type: "hologram", frames: 3 }),
+          entry(3, {
+            type: "tool_call",
+            callId: "call-1",
+            name: "shell",
+            status: "inProgress",
+            error: null,
+            detail: { type: "shell", command: "pwd" },
+          }),
+        ],
+        error: null,
+        cacheHint: "from a newer daemon",
+      },
+    }),
+  );
+
+  await expect(response).resolves.toMatchObject({
+    entries: [{ seqStart: 1, item: { type: "assistant_message", text: "Before" } }],
+  });
+  expect((await response).entries).toHaveLength(1);
+  expect(warnings).toEqual([
+    {
+      fields: {
+        msgType: "fetch_agent_timeline_response",
+        skipped: ["message.payload.entries.1", "message.payload.entries.2"],
+      },
+      message: "Skipped message elements this client does not recognize",
+    },
+  ]);
 });
 
 test("does not reject a request for an invalid correlated progress event", async () => {

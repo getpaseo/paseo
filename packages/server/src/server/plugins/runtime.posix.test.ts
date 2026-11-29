@@ -825,6 +825,92 @@ export default function contribute(server: any) { server.registerProvider(provid
     await runtime.stopAll();
   });
 
+  it("drops events of a kind this daemon does not know and keeps the connection", async () => {
+    const directory = await createPlugin(
+      "newer-provider",
+      `import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const provider: ProviderRegistration = {
+  id: "newer",
+  label: "Newer",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: unknown) => {
+      for (const listener of listeners) listener(event as ProviderEvent);
+    };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: ["prompt.message"],
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({ type: "session.opened", requestId: input.requestId, sessionId: input.sessionId, capabilities: ["prompt.message"], restoration: "core", cwd: input.config.cwd });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type !== "session.prompt") return;
+        emit({ type: "session.hologram", sessionId: input.sessionId, frames: 3 });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "hologram", id: "item-1", frames: 3 },
+        });
+        emit({
+          type: "session.commands",
+          sessionId: input.sessionId,
+          commands: [
+            { name: "review", description: "Review", kind: "skill" },
+            { name: "deploy", description: "Deploy", kind: "workflow" },
+          ],
+        });
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {},
+    };
+  },
+};
+export default function contribute(server: any) { server.registerProvider(provider); return () => undefined; }`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("newer-provider", directory);
+    const connection = await runtime.connectProvider("newer-provider", "newer", {
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "session-1",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "message-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hello" }] },
+      },
+    });
+
+    // Events arrive in order, so the unknown ones before this would already be here.
+    await expect.poll(() => events.at(-1)?.type).toBe("session.commands");
+    expect(events.map((event) => event.type)).toEqual([
+      "session.opened",
+      "session.ready",
+      "session.commands",
+    ]);
+    expect(events.at(-1)).toEqual({
+      type: "session.commands",
+      sessionId: "session-1",
+      commands: [{ name: "review", description: "Review", kind: "skill" }],
+    });
+    await connection.close();
+    await runtime.stopAll();
+  });
+
   it("emits runtime failure for live sessions when a real plugin process dies", async () => {
     const directory = await createPlugin(
       "dying-provider",

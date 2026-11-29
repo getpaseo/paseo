@@ -639,6 +639,12 @@ effective configuration and execution environment, or
 `undefined` for target-specific caching. Ignore `force` when choosing identity. Existing providers
 need no change. See [catalogue ownership](providers.md#provider-snapshot-refresh-contract).
 
+Both sides of the provider protocol ignore fields they do not know. A list element of an unknown
+kind, such as a prompt content block, a command kind, or a timeline item, is dropped and the rest of
+the input or event is kept. The daemon drops an event of a kind it does not know and keeps the
+connection open. Paseo supplies the SDK at runtime, so both sides read with the daemon's parser. An
+input the provider must act on still needs a connection capability, as `session.launch_wrap` does.
+
 `send()` resolves after acceptance. Publish operation completion, prompt disposition, turn state,
 configuration, permissions, persistence, and complete timeline snapshots through `onEvent()`.
 Route messages, structured commands, steering, and command side effects through `session.prompt`.
