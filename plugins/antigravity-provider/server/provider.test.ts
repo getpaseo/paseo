@@ -712,12 +712,16 @@ describe("installation", () => {
 });
 
 it.each([
-  { CronExpression: "*/15 * * * *", Prompt: "ping" },
-  { DurationSeconds: 300, TimerCondition: "any", Prompt: "wake me up" },
-])("completes the turn when schedule %j stays in progress after end_turn", async (args) => {
+  { args: { CronExpression: "*/15 * * * *", Prompt: "ping" }, atTurnEnd: "completed" },
+  {
+    args: { DurationSeconds: 300, TimerCondition: "any", Prompt: "wake me up" },
+    atTurnEnd: "running",
+  },
+])("completes the turn when a schedule stays in progress: %j", async ({ args, atTurnEnd }) => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
     const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let turn = 0;
     createInterface({ input: process.stdin }).on("line", (line) => {
       const { id, method } = JSON.parse(line);
       const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
@@ -733,6 +737,15 @@ it.each([
           break;
         case "session/prompt": {
           const args = ${JSON.stringify(args)};
+          turn += 1;
+          if (turn > 1) {
+            // The third prompt stands in for the timer firing.
+            if (turn === 3) update({
+              sessionUpdate: "tool_call_update", toolCallId: "schedule-tool", status: "failed",
+            });
+            send({ id, result: { stopReason: "end_turn" } });
+            break;
+          }
           update({ sessionUpdate: "usage_update", used: 12725, size: 1048576 });
           update({
             sessionUpdate: "tool_call", toolCallId: "schedule-tool", name: "schedule",
@@ -787,14 +800,43 @@ it.each([
           }),
         }),
       );
-    await expect
-      .poll(() => events)
-      .toContainEqual({
-        type: "session.turn",
+    const turnCompleted = (turnId: string) =>
+      expect
+        .poll(() => events)
+        .toContainEqual({
+          type: "session.turn",
+          sessionId: "test",
+          turnId,
+          state: "completed",
+        });
+    const latestStatus = () =>
+      events
+        .flatMap((event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.id === "schedule-tool"
+            ? [event.item.status]
+            : [],
+        )
+        .at(-1);
+    await turnCompleted("acp:schedule-turn");
+    expect(latestStatus()).toBe(atTurnEnd);
+    if (atTurnEnd !== "running") return;
+
+    for (const clientMessageId of ["later-turn", "timer-turn"]) {
+      await connection.send({
+        type: "session.prompt",
         sessionId: "test",
-        turnId: "acp:schedule-turn",
-        state: "completed",
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "continue" }] },
+        },
       });
+      await turnCompleted(`acp:${clientMessageId}`);
+      // A failed end proves the status is the agent's own, not a turn's cleanup.
+      expect(latestStatus()).toBe(clientMessageId === "later-turn" ? "running" : "failed");
+    }
   } finally {
     await connection.close();
   }
@@ -948,6 +990,112 @@ it("keeps a turn open for backgrounded run_command calls but not IsDaemon comman
         item: expect.objectContaining({ type: "assistant_message", text: "Build finished." }),
       }),
     );
+  } finally {
+    await connection.close();
+  }
+});
+
+it("keeps a turn open for invoke_subagent and accepts a deferred-only steer", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let turn = 0;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt":
+          turn += 1;
+          if (turn === 1) {
+            update({
+              sessionUpdate: "tool_call", toolCallId: "subagent", name: "invoke_subagent",
+              status: "in_progress", kind: "other", title: "Invoke subagent", rawInput: { Prompt: "dig" },
+            });
+            send({ id, result: { stopReason: "end_turn" } });
+            break;
+          }
+          send({ id, result: { stopReason: "end_turn" } });
+          update({ sessionUpdate: "tool_call_update", toolCallId: "subagent", status: "completed" });
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+          update({ sessionUpdate: "usage_update", used: 50, size: 1000 });
+          break;
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "prompt.steer", "prompt.steer_if_deferred"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  const completed = () =>
+    events.some(
+      (event) =>
+        event.type === "session.turn" &&
+        event.turnId === "acp:subagent-turn" &&
+        event.state === "completed",
+    );
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "test" }));
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "subagent-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "delegate" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.deferred_prompt",
+        sessionId: "test",
+        turnId: "acp:subagent-turn",
+        ready: true,
+      });
+    expect(completed()).toBe(false);
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "follow-up",
+        delivery: "steer_if_deferred",
+        input: { type: "message", content: [{ type: "text", text: "status?" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.prompt_result",
+        sessionId: "test",
+        clientMessageId: "follow-up",
+        result: { type: "steer", turnId: "acp:subagent-turn" },
+      });
+    await expect.poll(completed, { timeout: 3_000 }).toBe(true);
   } finally {
     await connection.close();
   }

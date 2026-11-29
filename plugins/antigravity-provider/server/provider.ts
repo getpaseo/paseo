@@ -212,6 +212,14 @@ export function createAntigravityProvider(): ProviderRegistration {
           if (typeof input !== "object" || input === null || Array.isArray(input)) return true;
           return input.IsDaemon !== true;
         },
+        // A one-shot timer reports its own end when it fires. A recurring schedule never does.
+        remainsPendingAfterTurn(toolCall) {
+          if (toolCall.name !== "schedule") return false;
+          const input = toolCall.input;
+          if (typeof input !== "object" || input === null || Array.isArray(input)) return true;
+          const cron = input.CronExpression;
+          return typeof cron !== "string" || cron.trim().length === 0;
+        },
       },
       autoAcceptMode: {
         mode: {

@@ -88,6 +88,11 @@ export interface AcpOptions {
     quietLimitMs?: number;
     /** Predicate deciding whether an open tool call keeps the turn open. Defaults to all running tools. */
     keepsTurnOpen?: (toolCall: AcpToolCallSnapshot) => boolean;
+    /**
+     * Predicate for an open tool call the agent ends itself after the turn, such as a timer. A
+     * completed turn leaves it running; a failed or canceled turn still closes it. Defaults to none.
+     */
+    remainsPendingAfterTurn?: (toolCall: AcpToolCallSnapshot) => boolean;
   };
   /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
   autoAcceptMode?: {

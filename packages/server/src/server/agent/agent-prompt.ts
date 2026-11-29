@@ -537,7 +537,7 @@ export async function sendPreparedPromptToAgent(
   }
 
   const isRunning = () => params.agentManager.hasInFlightRun(params.agentId);
-  if (params.idleOnly && isRunning() && !params.agentManager.canSteerDeferredTurn(params.agentId)) {
+  if (params.idleOnly && isRunning() && !canEnterDeferredTurn(params)) {
     throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
   }
   if (params.sessionMode) {
@@ -561,11 +561,21 @@ export async function sendPreparedPromptToAgent(
   });
 }
 
+/**
+ * A mode change waits for idle: a provider can refuse it while any prompt is active, and the queue
+ * treats that refusal as final.
+ */
+function canEnterDeferredTurn(
+  params: Omit<SendPromptToAgentParams, "source" | "messageId">,
+): boolean {
+  return !params.sessionMode && params.agentManager.canSteerDeferredTurn(params.agentId);
+}
+
 async function steerDeferredTurn(
   params: Omit<SendPromptToAgentParams, "source" | "messageId">,
 ): Promise<PromptDispatchResult> {
   const { agentManager, agentId, prompt } = params;
-  if (agentManager.canSteerDeferredTurn(agentId)) {
+  if (canEnterDeferredTurn(params)) {
     const result = await agentManager.steerAgentRun(
       agentId,
       prompt,

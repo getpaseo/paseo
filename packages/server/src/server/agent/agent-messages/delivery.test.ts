@@ -477,6 +477,53 @@ test("a deferred turn that resumes before admission leaves its message queued", 
   await delivery.close();
 });
 
+test("Stop during a passive wait keeps a preparing message from either turn", async () => {
+  const clock = createClock();
+  let running = true;
+  let stop = (_recipientId: string) => {};
+  const preparing = Promise.withResolvers<void>();
+  const admitted: boolean[] = [];
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    isRunning: () => running,
+    canSteerDeferredTurn: () => running,
+    onStop: (listener) => {
+      stop = listener;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      await preparing.promise;
+      admitted.push(request.admit());
+      if (!admitted.at(-1)) throw new Error("Queued agent message was withdrawn");
+      return "steered";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  let outcome = "pending";
+  void delivery.enqueue({ recipientId: "parent", prompt: "wake up" }).dispatched.then(
+    (disposition) => (outcome = disposition),
+    () => (outcome = "rejected"),
+  );
+  await settle();
+  clock.advance(2000);
+  await settle();
+
+  // The Stop lands while the dispatch is in flight, then the stopped turn settles.
+  stop("parent");
+  running = false;
+  preparing.resolve();
+  await settle();
+  clock.advance(60_000);
+  await settle();
+  expect(admitted).toEqual([false]);
+  expect(outcome).toBe("pending");
+  expect(delivery.hasPending("parent")).toBe(false);
+  await delivery.close();
+});
+
 test("an interrupt takes the messages queued before it along in one replacing dispatch", async () => {
   const clock = createClock();
   const sent: Array<{ ids: readonly string[]; behavior: string; idleOnly: boolean }> = [];
