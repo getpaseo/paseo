@@ -12,6 +12,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
+  Keyboard,
   type LayoutChangeEvent,
   ListRenderItemInfo,
   Pressable,
@@ -629,6 +630,8 @@ export function FileExplorerPane({
       if (!hasWorkspaceScope) {
         return;
       }
+      // The preview opens over this pane, so the filter must give up the keyboard.
+      Keyboard.dismiss();
       onOpenFile?.(entry.path);
     },
     [hasWorkspaceScope, onOpenFile],
