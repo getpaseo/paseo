@@ -7,7 +7,10 @@ import {
 } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
-import { createPluginWorkspaceSnapshot } from "@/plugins/client-state/snapshots";
+import {
+  createPluginAgentSnapshot,
+  createPluginWorkspaceSnapshot,
+} from "@/plugins/client-state/snapshots";
 import { ReplicaCache } from ".";
 import type { DirectoryCheckpoint } from "@/runtime/replica-cache";
 import type { ReplicaHostRows, ReplicaRow, ReplicaRowChanges, ReplicaRowStore } from "./row-store";
@@ -158,6 +161,7 @@ function agent(id = "agent-1"): Agent {
         persistence: null,
         title: "Cached agent",
         labels: {},
+        metadata: {},
       },
       SERVER_ID,
     ),
@@ -1432,4 +1436,41 @@ it("retains workspace metadata across replica-cache reload and invalidates pre-m
     agents: checkpoint.agents,
     projects: checkpoint.projects,
   });
+});
+
+it("restores agent metadata for plugins when the directory cache reopens", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const metadata = { "plugin.waiting": { kind: "plan", at: "2026-07-18T08:02:00.000Z" } };
+  baseline.agents.set("agent-1", { ...agent(), metadata });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(
+    createPluginAgentSnapshot(restored.agents.get("agent-1")!, "workspace-1").metadata,
+  ).toEqual(metadata);
+  expect(restored.checkpoint).toEqual(baseline.checkpoint);
+});
+
+it("discards the agent cursor when a pre-metadata agent row is restored", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory({
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+  });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const key = `${SERVER_ID}:agent:agent-1`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as { snapshot: Record<string, unknown> };
+  delete legacyPayload.snapshot.metadata;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
+  expect(restored.agents.size).toBe(0);
 });
