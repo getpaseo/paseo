@@ -1923,7 +1923,6 @@ export const ptBR: TranslationResources = {
     searchPlaceholder: "Buscar modelos...",
     openProviderSettings: "Abrir configurações de {{provider}}",
     searchModelsAndProfilesPlaceholder: "Buscar modelos e perfis...",
-    shownOfTotal: "{{shown}} de {{total}} exibidos",
     olderModels: "Modelos anteriores ({{count}})",
     allModels: "Todos os modelos ({{count}})",
     olderTag: "Anterior",

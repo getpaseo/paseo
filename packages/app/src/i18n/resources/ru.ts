@@ -1923,7 +1923,6 @@ export const ru: TranslationResources = {
     searchPlaceholder: "Поиск моделей...",
     openProviderSettings: "Открыть настройки {{provider}}",
     searchModelsAndProfilesPlaceholder: "Поиск моделей и профилей...",
-    shownOfTotal: "Показано {{shown}} из {{total}}",
     olderModels: "Старые модели ({{count}})",
     allModels: "Все модели ({{count}})",
     olderTag: "Старая",

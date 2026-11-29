@@ -85,13 +85,10 @@ test.describe("Agent profiles in the model picker", () => {
         await expectComposerMode(page, "Load test");
       });
 
-      await test.step("the picker opens on the agent's provider with Profiles beside it", async () => {
+      await test.step("the single-provider picker lists Profiles above the agent's models without a rail", async () => {
         await openModelPicker(page);
         await expect(page.getByTestId("model-search-input").first()).toBeFocused();
-        await expect(page.getByTestId("model-provider-mock")).toHaveAttribute(
-          "data-active",
-          "true",
-        );
+        await expect(page.getByTestId("model-picker-rail")).toHaveCount(0);
         await expectModelRowSelected(page, { provider: "mock", modelId: "ten-second-stream" });
         await expectPickerProfile(page, {
           name: PROFILE.name,

@@ -648,6 +648,7 @@ export class HostInstructionsRuntime {
               agentStorage,
               agentId: target.agentId,
               prompt: joined.prompt,
+              uploadedImages: joined.uploadedImages,
               sessionMode: joined.sessionMode,
               runOptions: { clientMessageId: claim.messageId },
               idleOnly: true,

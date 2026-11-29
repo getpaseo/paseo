@@ -12,6 +12,8 @@ import {
 import { ModelProviderGlyph } from "@/components/model-browser";
 import type { ModelPickerActions } from "@/components/model-browser-panes";
 import {
+  CollapsibleProfilesCard,
+  getSheetSearchFooterStyle,
   MobileModelPageView,
   SheetSearchDock,
   useMobileModelPage,
@@ -86,6 +88,7 @@ export function AgentSettingsDrawer({
 }: AgentSettingsDrawerProps) {
   const { t } = useTranslation();
   const [page, setPage] = useState<AgentSheetPage>(AGENT_SHEET_HOME);
+  const [profilesExpanded, setProfilesExpanded] = useState(false);
   // Select pages search with this; the Model page keeps its own.
   const [pageQuery, setPageQuery] = useState("");
   const [pageSearchKey, setPageSearchKey] = useState(0);
@@ -93,9 +96,15 @@ export function AgentSettingsDrawer({
     providers,
     profiles: profiles?.rows ?? null,
     canCreateProfile: Boolean(onEditProfiles),
+    // Profiles lives directly on Agent settings Home above Model; unified search still covers it.
+    showProfilesSection: false,
     selectedProvider,
     selectedModel,
   });
+
+  const toggleProfiles = useCallback(() => {
+    setProfilesExpanded((expanded) => !expanded);
+  }, []);
 
   const goTo = useCallback((next: AgentSheetPage) => {
     Keyboard.dismiss();
@@ -116,6 +125,7 @@ export function AgentSettingsDrawer({
   const close = useCallback(() => {
     Keyboard.dismiss();
     setPage(AGENT_SHEET_HOME);
+    setProfilesExpanded(false);
     setPageQuery("");
     modelPage.reset();
     onClose();
@@ -262,15 +272,39 @@ export function AgentSettingsDrawer({
 
   const topCard = useMemo(
     () => (
-      <AgentSheetTopCard
-        selectedProvider={selectedProvider}
-        serverId={serverId}
-        selectedModelLabel={selectedModelLabel}
-        disabled={disabled}
-        onOpenModel={openModel}
-      />
+      <View style={styles.topStack}>
+        {profiles !== null ? (
+          <CollapsibleProfilesCard
+            profiles={profiles.rows}
+            expanded={profilesExpanded}
+            onToggle={toggleProfiles}
+            serverId={serverId}
+            onApplyProfile={handleApplyProfile}
+            onEditProfiles={onEditProfiles ? handleEditProfiles : undefined}
+          />
+        ) : null}
+        <AgentSheetTopCard
+          selectedProvider={selectedProvider}
+          serverId={serverId}
+          selectedModelLabel={selectedModelLabel}
+          disabled={disabled}
+          onOpenModel={openModel}
+        />
+      </View>
     ),
-    [disabled, openModel, selectedModelLabel, selectedProvider, serverId],
+    [
+      disabled,
+      handleApplyProfile,
+      handleEditProfiles,
+      onEditProfiles,
+      openModel,
+      profiles,
+      profilesExpanded,
+      selectedModelLabel,
+      selectedProvider,
+      serverId,
+      toggleProfiles,
+    ],
   );
 
   let body: ReactNode;
@@ -319,6 +353,7 @@ export function AgentSettingsDrawer({
       snapPoints={SNAP_POINTS}
       scrollable={false}
       footer={footer}
+      footerContainerStyle={getSheetSearchFooterStyle()}
       keyboard={keyboard}
       contentStyle={styles.sheetBody}
       contextBridge={contextBridge}
@@ -410,12 +445,15 @@ function SelectSearchDock({
   );
 }
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
   sheetBody: {
     paddingHorizontal: 0,
     paddingTop: 0,
     paddingBottom: 0,
     gap: 0,
+  },
+  topStack: {
+    gap: theme.spacing[3],
   },
   page: {
     flex: 1,

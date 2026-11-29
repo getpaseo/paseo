@@ -9,15 +9,14 @@ import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-type
 
 const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
 
-export interface ResolvedPromptImage {
-  data: string;
-  mimeType: string;
-  uploadedImage?: UploadedImage;
+export interface ResolvedAgentPrompt {
+  prompt: AgentPromptInput;
+  uploadedImages: UploadedImage[];
 }
 
 export function buildAgentPrompt(
   text: string,
-  images?: Array<ResolvedPromptImage>,
+  images?: Array<{ data: string; mimeType: string }>,
   attachments?: AgentAttachment[],
 ): AgentPromptInput {
   const normalized = text.trim();
@@ -46,7 +45,6 @@ export function buildAgentPrompt(
       type: "image",
       data: image.data,
       mimeType: image.mimeType,
-      ...(image.uploadedImage ? { uploadedImage: image.uploadedImage } : {}),
     });
   }
   blocks.push(...otherAttachments);
@@ -64,8 +62,9 @@ export async function resolveAgentPrompt(input: {
   text: string;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
-}): Promise<AgentPromptInput> {
-  const resolvedImages: ResolvedPromptImage[] = [...(input.images ?? [])];
+}): Promise<ResolvedAgentPrompt> {
+  const resolvedImages: Array<{ data: string; mimeType: string }> = [...(input.images ?? [])];
+  const uploadedImages: UploadedImage[] = [];
   const uploadedImageAttachments: Array<UploadedFileAttachment & { role: "image" }> = [];
   const remainingAttachments: AgentAttachment[] = [];
   for (const attachment of input.attachments ?? []) {
@@ -95,15 +94,18 @@ export async function resolveAgentPrompt(input: {
       resolvedImages.push({
         data: file.bytes.toString("base64"),
         mimeType: attachment.mimeType,
-        uploadedImage: {
-          ...uploadedImage,
-          size: file.size,
-          path: file.resolvedPath,
-        },
+      });
+      uploadedImages.push({
+        ...uploadedImage,
+        size: file.size,
+        path: file.resolvedPath,
       });
     }
   }
-  return buildAgentPrompt(input.text, resolvedImages, remainingAttachments);
+  return {
+    prompt: buildAgentPrompt(input.text, resolvedImages, remainingAttachments),
+    uploadedImages,
+  };
 }
 
 export function renderPromptAttachmentAsText(attachment: AgentAttachment): string {

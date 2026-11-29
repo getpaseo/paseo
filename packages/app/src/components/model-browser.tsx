@@ -12,7 +12,6 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
-  Platform,
   Pressable,
   ScrollView,
   Text,
@@ -27,6 +26,10 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import {
+  IndependentScrollBoundary,
+  useIndependentScrollGesture,
+} from "@/components/ui/independent-scroll-boundary";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -100,6 +103,10 @@ const DESKTOP_PROVIDER_VIEW_MIN_HEIGHT = 220;
 const DESKTOP_PROVIDER_VIEW_MAX_HEIGHT = 400;
 const DESKTOP_PROVIDER_VIEW_BASE_HEIGHT = 80;
 const DESKTOP_MODEL_ROW_HEIGHT = 40;
+
+/** Fixed picker row heights so virtualized lists can mount directly at the selected row via `getItemLayout`. */
+export const MODEL_PICKER_ROW_HEIGHT = isWeb ? 36 : 44;
+export const MODEL_PICKER_HEADING_HEIGHT = 32;
 
 const ThemedAlertTriangle = withUnistyles(AlertTriangle);
 const ThemedCheck = withUnistyles(Check);
@@ -204,10 +211,6 @@ function AgentProfilesEditAction({ onPress }: { onPress: () => void }) {
     </IconActionButton>
   );
 }
-
-const IndependentScrollGestureContext = createContext<ReturnType<typeof Gesture.Native> | null>(
-  null,
-);
 
 interface ModelBrowserNavContextValue {
   activeKey: string | null;
@@ -612,7 +615,7 @@ function ModelBrowserPressable({
   onLayout,
   testID,
 }: ModelBrowserPressableProps) {
-  const independentScrollGesture = useContext(IndependentScrollGestureContext);
+  const independentScrollGesture = useIndependentScrollGesture();
   const [pressed, setPressed] = useState(false);
   // Android's scroll handler must keep the pointer stream until release so a
   // fling survives leaving the short viewport. A simultaneous Tap keeps rows
@@ -1377,29 +1380,6 @@ function GroupedProviderRows({
   );
 }
 
-export function IndependentScrollBoundary({ children }: { children: React.ReactElement }) {
-  // Prevent the parent sheet from cancelling Android's native scroll when the
-  // finger crosses this viewport; receiving ACTION_UP is what preserves fling.
-  const nativeScrollGesture = useMemo(
-    () =>
-      Gesture.Native()
-        .shouldActivateOnStart(true)
-        .shouldCancelWhenOutside(false)
-        .disallowInterruption(true),
-    [],
-  );
-
-  if (Platform.OS !== "android") {
-    return children;
-  }
-
-  return (
-    <IndependentScrollGestureContext.Provider value={nativeScrollGesture}>
-      <GestureDetector gesture={nativeScrollGesture}>{children}</GestureDetector>
-    </IndependentScrollGestureContext.Provider>
-  );
-}
-
 function resolveModelListRevealTarget({
   shouldRevealActive,
   hasActiveHeaderItem,
@@ -2036,29 +2016,28 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.border,
   },
   sectionHeading: {
-    position: "relative",
+    height: MODEL_PICKER_HEADING_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingHorizontal: isWeb ? theme.spacing[3] : theme.spacing[6],
-    paddingTop: theme.spacing[2],
-    paddingBottom: theme.spacing[1],
+    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
   },
   sectionHeadingAction: {
-    position: "absolute",
-    top: theme.spacing[1],
-    right: isWeb ? theme.spacing[3] : theme.spacing[6],
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
   },
   sectionHeadingText: {
     flex: 1,
+    minWidth: 0,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundMuted,
   },
   browserRow: {
     flexDirection: "row",
-    paddingVertical: theme.spacing[2],
-    minHeight: 36,
+    alignItems: "center",
+    height: MODEL_PICKER_ROW_HEIGHT,
   },
   modelRowHoverBoundary: {
     position: "relative",
@@ -2067,10 +2046,10 @@ const styles = StyleSheet.create((theme) => ({
     position: "absolute",
     top: 0,
     bottom: 0,
-    right: isWeb ? theme.spacing[3] : theme.spacing[6],
+    right: { xs: theme.spacing[4], md: theme.spacing[3] },
     justifyContent: "center",
   },
-  browserModelRow: isWeb ? {} : { marginBottom: theme.spacing[1] },
+  browserModelRow: {},
   browserRowHovered: {
     backgroundColor: theme.colors.surface1,
   },
@@ -2088,7 +2067,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingHorizontal: isWeb ? theme.spacing[3] : theme.spacing[6],
+    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
   },
   browserRowLeading: {
     width: 16,

@@ -222,6 +222,26 @@ test("a dispatched prompt reports its canceled turn even after the agent goes id
   }
 });
 
+test("a prompt with out-of-band dispatch disabled starts a normal turn", async () => {
+  const scenario = await createRunStartScenario(0);
+  const outOfBand = vi.spyOn(scenario.agentManager, "tryRunOutOfBand").mockResolvedValue(true);
+  try {
+    const result = await startAgentRun(
+      scenario.agentManager,
+      scenario.agentId,
+      "Run the host instruction",
+      createTestLogger(),
+      { idleOnly: true, allowOutOfBand: false },
+    );
+    if (result.disposition !== "turn_started") throw new Error("Expected a normal turn");
+    await expect(result.finished).resolves.toBe("completed");
+    expect(outOfBand).not.toHaveBeenCalled();
+  } finally {
+    outOfBand.mockRestore();
+    await scenario.cleanup();
+  }
+});
+
 test("waiting for a run start outlasts the slowest provider startup budget", async () => {
   // A provider is still allowed to be starting here, so the outer wait must not abort it.
   const scenario = await createRunStartScenario(SLOWEST_PROVIDER_STARTUP_BUDGET_MS + 5_000);
