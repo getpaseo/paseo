@@ -32,6 +32,11 @@ export interface FinishSubscription {
    * subscription then follows the child silently until it settles or the follow limit passes.
    */
   followingSince?: string;
+  /**
+   * The queued prompt this subscription waits on. It reports nothing until that prompt is
+   * dispatched. Absent once accepted.
+   */
+  dispatchMessageId?: string;
 }
 /**
  * Work that will start the child's next turn without a new prompt from the caller.
@@ -203,9 +208,21 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (result.status === "permission") return "needs permission";
     return result.reason ?? "finished";
   }
-  async function deliver(
-    record: FinishSubscription,
+  /** The identity of one thing a subscription reports, stable across a restart. */
+  function noticeKeys(
+    records: readonly FinishSubscription[],
     notice: Notice,
+    done: boolean,
+    requestId: string | undefined,
+  ): string[] {
+    let event: string[] = [done ? "terminal" : "following"];
+    if (notice.reason === "needs permission") event = ["permission", requestId ?? ""];
+    return records.map((record) => JSON.stringify(["finish", record.id, ...event]));
+  }
+  async function deliver(
+    records: readonly FinishSubscription[],
+    record: FinishSubscription,
+    { notice, done }: { notice: Notice; done: boolean },
     permissions: Set<string>,
     signal: AbortSignal,
   ): Promise<void> {
@@ -220,6 +237,8 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       const title = result?.final?.title ?? record.childAgentId;
       const receipt = deps.messages().enqueue({
         recipientId: record.callerAgentId,
+        // A restart that observes the same event again finds the notice still queued.
+        dedupeKeys: noticeKeys(records, notice, done, request?.id),
         prompt: formatFinishNotificationBody({
           childAgentId: record.childAgentId,
           serverId: record.serverId ?? deps.serverId,
@@ -370,7 +389,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       }
       const { notice, done } = decision;
       if (notice && !current.sent) {
-        await deliver(record, notice, permissions, signal);
+        await deliver(watch.records, record, { notice, done }, permissions, signal);
         signal.throwIfAborted();
         current.sent = true;
       }
@@ -404,6 +423,65 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     }
   }
 
+  /** The dispatch gate of a pending watch: accepting it supersedes `predecessors`. */
+  function registrationFor(
+    watch: Watch,
+    predecessors: readonly Watch[],
+    group: Set<Watch>,
+  ): FinishRegistration {
+    return {
+      accept() {
+        if (!watch.pending || closed) return;
+        watch.pending = false;
+        const gated = watch.records.filter((record) => record.dispatchMessageId !== undefined);
+        // Later writes of these records carry no gate either.
+        for (const record of gated) delete record.dispatchMessageId;
+        for (const prior of predecessors) stop(prior, group);
+        watch.decide(true);
+        void serialize(async () => {
+          for (const record of gated) await deps.store.put({ ...record });
+          for (const prior of predecessors) await remove(prior);
+        }).catch((error) =>
+          deps.logger.error({ err: error }, "Failed to commit an accepted finish subscription"),
+        );
+      },
+      reject: () =>
+        serialize(async () => {
+          await remove(watch);
+          stop(watch, group);
+        }),
+    };
+  }
+  /**
+   * Restore one pair's watches. A record whose prompt is still queued stays pending until that
+   * prompt is dispatched. One whose prompt left the queue is accepted.
+   */
+  function restore(records: FinishSubscription[]): void {
+    const queued = records.flatMap((record) => {
+      if (!record.dispatchMessageId) return [];
+      const prompt = deps.messages().findPending(record.childAgentId, record.dispatchMessageId);
+      return prompt ? [{ record, prompt }] : [];
+    });
+    const accepted = records.filter((record) => !queued.some((entry) => entry.record === record));
+    for (const record of accepted) delete record.dispatchMessageId;
+    const predecessors = accepted.length ? [attach(accepted, false)] : [];
+    for (const { record, prompt } of queued) {
+      const watch = attach([record], true);
+      const group = watches.get(key(record))!;
+      const registration = registrationFor(watch, [...predecessors], group);
+      predecessors.push(watch);
+      void prompt.dispatched.then(
+        () => registration.accept(),
+        () =>
+          registration
+            .reject()
+            .catch((error) =>
+              deps.logger.error({ err: error }, "Failed to remove rejected finish subscription"),
+            ),
+      );
+    }
+  }
+
   return {
     hasPendingForCaller(agentId) {
       return recovering || delegates(agentId);
@@ -416,7 +494,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           records.push(record);
           groups.set(key(record), records);
         }
-        for (const records of groups.values()) attach(records, false);
+        for (const records of groups.values()) restore(records);
         recovering = false;
       }),
     register: (input, pendingDispatch = false) => {
@@ -433,24 +511,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         const predecessors = [...group];
         const watch = attach([record], true);
         const actualGroup = watches.get(key(record))!;
-        const registration: FinishRegistration = {
-          accept() {
-            if (!watch.pending || closed) return;
-            watch.pending = false;
-            for (const prior of predecessors) stop(prior, actualGroup);
-            watch.decide(true);
-            void serialize(async () => {
-              for (const prior of predecessors) await remove(prior);
-            }).catch((error) =>
-              deps.logger.error({ err: error }, "Failed to remove superseded finish subscriptions"),
-            );
-          },
-          reject: () =>
-            serialize(async () => {
-              await remove(watch);
-              stop(watch, actualGroup);
-            }),
-        };
+        const registration = registrationFor(watch, predecessors, actualGroup);
         if (!pendingDispatch) registration.accept();
         return registration;
       }).finally(() => {

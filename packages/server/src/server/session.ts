@@ -537,7 +537,7 @@ export interface SessionOptions {
   worktreesRoot?: string;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
-  messageReceipts: Pick<MessageReceipts, "send">;
+  messageReceipts: Pick<MessageReceipts, "send" | "keyFor">;
   agentMessages: AgentMessageDelivery;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
@@ -942,7 +942,7 @@ export class Session {
   private readonly getSourceLocalEndpoint?: (source: object) => string | undefined;
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly workspaceScripts: WorkspaceScriptsService;
-  private readonly messageReceipts: Pick<MessageReceipts, "send">;
+  private readonly messageReceipts: Pick<MessageReceipts, "send" | "keyFor">;
   private readonly agentMessages: AgentMessageDelivery;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
@@ -9562,13 +9562,19 @@ export class Session {
       const requested = msg.activeTurnBehavior;
       let deliveryStatus: "queued" | undefined;
       let queuedReceipt: { activeTurnBehavior: AgentMessageBehavior; guidance: string } | undefined;
-      const send = async (beforeDispatch: () => Promise<void>) => {
+      const send = async (
+        beforeDispatch: () => Promise<void>,
+        discardReceipt: () => Promise<void>,
+      ) => {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         if (msg.sourceAgentId || requested === "queue") {
           await beforeDispatch();
-          const receipt = this.agentMessages.enqueue({
+          const input: Parameters<AgentMessageDelivery["enqueue"]>[0] = {
             recipientId: agentId,
             messageId: msg.messageId,
+            ...(msg.messageId
+              ? { receiptKey: this.messageReceipts.keyFor(agentId, msg.messageId) }
+              : {}),
             prompt,
             ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
             ...(msg.sourceAgentId
@@ -9586,7 +9592,17 @@ export class Session {
             activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
             sessionMode: msg.sessionMode,
             clearPendingPermissions: false,
-          });
+          };
+          let receipt: ReturnType<AgentMessageDelivery["enqueue"]>;
+          try {
+            receipt = this.agentMessages.enqueue(input);
+          } catch (error) {
+            // A refused admission stored nothing, so the same key can be sent again.
+            await discardReceipt().catch((cause) =>
+              this.sessionLogger.warn({ err: cause, agentId }, "Could not remove request receipt"),
+            );
+            throw error;
+          }
           deliveryStatus = "queued";
           queuedReceipt = receipt;
           queued();
@@ -9631,7 +9647,10 @@ export class Session {
             },
             send,
           })
-        : send(async () => {});
+        : send(
+            async () => {},
+            async () => {},
+          );
       void sent.catch((error) => {
         if (deliveryStatus === "queued") {
           this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");

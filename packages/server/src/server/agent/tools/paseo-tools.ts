@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
@@ -2085,6 +2086,8 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
       const notifying = Boolean(callerAgentId && notifyOnFinish);
+      // The subscription names the queued prompt, so a restart keeps waiting for its dispatch.
+      const promptMessageId = randomUUID();
       const notification =
         notifying && callerAgentId
           ? await (() => {
@@ -2092,7 +2095,10 @@ function createToolCatalog(
                 throw new Error("Finish subscriptions are not configured");
               return options
                 .finishSubscriptions()
-                .register({ childAgentId: agentId, callerAgentId }, true);
+                .register(
+                  { childAgentId: agentId, callerAgentId, dispatchMessageId: promptMessageId },
+                  true,
+                );
             })()
           : undefined;
       function confirmDispatch(_disposition: PromptDispatchDisposition): void {
@@ -2114,6 +2120,7 @@ function createToolCatalog(
           try {
             return agentMessages().enqueue({
               recipientId: agentId,
+              messageId: promptMessageId,
               prompt,
               source: {
                 kind: "agent-message",

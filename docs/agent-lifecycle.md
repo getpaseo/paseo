@@ -170,18 +170,32 @@ A command the provider accepts out of band is the one exception to admission ord
 
 One provider prompt has one session mode. A batch released by a steer, an interrupt, or a person's prompt uses the latest explicit choice in it, the person's own first. Queued messages with conflicting choices keep separate ordered dispatches.
 
-The pending message window is in memory. Clean shutdown flushes it, held messages included, before
-closing agents; an abrupt crash can lose queued prompts. A durable send receipt remains pending until actual dispatch
-acknowledgment, so a lost window never becomes a completed receipt. Completion waits cover queued
-admission within their original timeout and cancellation scope, and return at permission
-checkpoints and when a Stop holds the queue.
+The queue is written to disk before a message is acknowledged
+([files](data-model.md#pending-agent-messages)). A message that does not fit the size limits, or
+cannot be written, is refused, and the sender can retry it. Clean shutdown sends queued messages to
+idle recipients and keeps the rest. The next daemon replays them after bootstrap; held messages keep
+waiting for the next prompt, and messages for archived or missing agents are dropped.
+
+Delivery is at most once from the moment a prompt is handed to the provider. The daemon records that
+handoff before making it. If it stops before learning the outcome, the next daemon moves the message
+to the quarantine file and does not send it again, because the provider may already have run it. A
+replayed message that fails before handoff is retried with exponential backoff, then quarantined.
+
+A Stop is written to disk too. If that write fails, the daemon retries it, and a daemon that exits
+first sets the whole snapshot aside so that no stopped message starts a turn after restart.
+
+A durable send receipt remains pending until actual dispatch acknowledgment, so a message that was
+never confirmed never becomes a completed receipt. A replayed message settles the receipt of its
+original send. Completion waits cover queued admission within their original timeout and
+cancellation scope, and return at permission checkpoints and when a Stop holds the queue.
 
 Finish notification intent has a separate daemon-owned lifetime. The finish-subscriptions module
 persists caller, child, host, and ownership policy through an injectable store; its JSON adapter uses
 `$PASEO_HOME/finish-subscriptions.json`. Registration must commit before creation or queued-prompt
 acknowledgment promises a notification. A pending replacement retains its predecessor until dispatch
-accepts; rejected dispatch removes only the candidate. Recovery coalesces registrations for the same
-caller, child, and host into one watch.
+accepts; rejected dispatch removes only the candidate. A watch on a prompt that is still queued after
+a restart stays pending until that prompt is dispatched. Recovery coalesces registrations for the
+same caller, child, and host into one watch.
 
 Bootstrap restores these watches after repairing stale running records to `closed` and before opening
 ingress. Reading a closed child's result does not load its provider. A finish notification reports that
@@ -194,9 +208,9 @@ reporting after detachment.
 Intent remains stored until the parent's notification dispatch is acknowledged. Dispatch failure
 retries the captured notification; it does not change the child's reported outcome. Remote host loss
 follows the [connected-host observation policy](connected-hosts.md#delegating-agents). Shutdown stops observation before flushing message delivery, retaining
-outstanding intent. A crash after successful dispatch but before removal commits can repeat the
-notification. Clean shutdown can also flush an already queued callback while retaining its intent,
-so that callback can repeat after restart. This is an at-least-once wakeup, without turn attribution or exactly-once delivery.
+outstanding intent. A restart does not queue a notice that is already pending. A notification that was
+delivered before its removal committed can repeat after restart. This is a wakeup without turn
+attribution or exactly-once delivery.
 
 A turn end is not always a settled child. A child can end its turn with work that will start its next
 turn by itself: a running turn, queued messages, a pending provider wake-up

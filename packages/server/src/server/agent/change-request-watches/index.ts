@@ -16,6 +16,8 @@ import type {
 import { writeJsonFileAtomic } from "../../atomic-file.js";
 
 const DIGEST_WINDOW_MS = 30_000;
+/** Hand-offs tried before a digest the queue keeps refusing is logged and dropped. */
+const DIGEST_ATTEMPTS = 5;
 const LEGACY_DEFAULT_FORGE = "github";
 const LEGACY_INFERENCE_FORGES = ["github", "gitlab"] as const;
 const persistedWatchGroupSchema = z.object({
@@ -32,6 +34,12 @@ interface DigestWindow {
   dueAt: number;
   timer: NodeJS.Timeout;
   recipients: Map<string, string[]>;
+  /** Hand-offs the queue has refused, per recipient. */
+  attempts: Map<string, number>;
+}
+interface DigestEntry {
+  events: string[];
+  attempts: number;
 }
 
 interface Observation {
@@ -116,14 +124,55 @@ export function createChangeRequestWatches(deps: Dependencies) {
     if (windows.get(url) !== window) return;
     windows.delete(url);
     clearTimeout(window.timer);
+    // The baseline is committed, so a digest that is not queued here is never observed again.
+    const refused = new Map<string, DigestEntry>();
     for (const [recipientId, events] of window.recipients) {
-      deps.messages().enqueue({
-        recipientId,
-        source: { kind: "change-request-update", url },
-        prompt: [`Paseo change request update for ${url}`, ...events].join("\n"),
-        unarchive: false,
-      });
+      try {
+        deps.messages().enqueue({
+          recipientId,
+          source: { kind: "change-request-update", url },
+          prompt: [`Paseo change request update for ${url}`, ...events].join("\n"),
+          unarchive: false,
+        });
+      } catch (err) {
+        const attempts = (window.attempts.get(recipientId) ?? 0) + 1;
+        if (closed || attempts >= DIGEST_ATTEMPTS) {
+          deps.logger.error(
+            { err, url, agentId: recipientId, events },
+            "Dropping change request updates that could not be queued",
+          );
+          continue;
+        }
+        deps.logger.warn(
+          { err, url, agentId: recipientId, attempts },
+          "Could not queue change request updates; will retry",
+        );
+        refused.set(recipientId, { events, attempts });
+      }
     }
+    if (!refused.size) return;
+    const retry = openWindow(url, Date.now() + DIGEST_WINDOW_MS);
+    for (const [recipientId, { events, attempts }] of refused) {
+      retry.recipients.set(recipientId, events);
+      retry.attempts.set(recipientId, attempts);
+    }
+  }
+
+  function openWindow(url: string, dueAt: number): DigestWindow {
+    const timer = setTimeout(
+      () => {
+        void serialize(async () => {
+          handOff(url, pending);
+        }).catch((err) =>
+          deps.logger.warn({ err, url }, "Could not enqueue change request updates"),
+        );
+      },
+      Math.max(0, dueAt - Date.now()),
+    );
+    timer.unref();
+    const pending: DigestWindow = { dueAt, recipients: new Map(), attempts: new Map(), timer };
+    windows.set(url, pending);
+    return pending;
   }
 
   function recordChanges(
@@ -137,24 +186,8 @@ export function createChangeRequestWatches(deps: Dependencies) {
       handOff(url, window);
       window = undefined;
     }
-    if (!window) {
-      const dueAt = observedAt + DIGEST_WINDOW_MS;
-      const recipients = new Map<string, string[]>();
-      const timer = setTimeout(
-        () => {
-          void serialize(async () => {
-            handOff(url, pending);
-          }).catch((err) =>
-            deps.logger.warn({ err, url }, "Could not enqueue change request updates"),
-          );
-        },
-        Math.max(0, dueAt - Date.now()),
-      );
-      timer.unref();
-      const pending: DigestWindow = { dueAt, recipients, timer };
-      windows.set(url, pending);
-      window = pending;
-    }
+    // A hand-off that was refused has already opened the next window.
+    window ??= windows.get(url) ?? openWindow(url, observedAt + DIGEST_WINDOW_MS);
     for (const { agentId } of watchers) {
       const events = window.recipients.get(agentId);
       if (events) events.push(...changes);

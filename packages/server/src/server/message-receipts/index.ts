@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { writeJsonFileAtomic } from "../atomic-file.js";
@@ -17,7 +17,11 @@ interface SendMessageInput {
    * Delivers the message. It awaits `beforeDispatch` immediately before the provider can receive
    * the message; a failure before that call proves nothing was submitted and leaves no receipt.
    */
-  send: (beforeDispatch: () => Promise<void>) => Promise<void>;
+  send: (
+    beforeDispatch: () => Promise<void>,
+    /** Call when the message was refused after `beforeDispatch` and nothing can submit it. */
+    discard: () => Promise<void>,
+  ) => Promise<void>;
 }
 
 /** Owns message delivery receipts; creation is owned by CreationService. */
@@ -25,13 +29,41 @@ export class MessageReceipts {
   private readonly pending = new Map<string, Promise<void>>();
   constructor(private readonly directory: string) {}
 
-  send(input: SendMessageInput): Promise<void> {
+  /** The identity of a send's receipt, for whoever finishes it after a restart. */
+  keyFor(agentId: string, messageId: string): string {
     // Preserve the existing on-disk identity and shape across daemon upgrades.
-    const key = digest(["send", input.agentId, input.messageId]);
+    return digest(["send", agentId, messageId]);
+  }
+
+  send(input: SendMessageInput): Promise<void> {
+    const key = this.keyFor(input.agentId, input.messageId);
+    return this.inOrder(key, () => this.sendOnce(key, input));
+  }
+
+  /** Complete a pending receipt whose message was delivered outside its original `send`. */
+  complete(key: string): Promise<void> {
+    return this.inOrder(key, async () => {
+      const existing = await readReceipt(this.fileFor(key));
+      if (existing?.state !== "pending") return;
+      await writeJsonFileAtomic(this.fileFor(key), { ...existing, state: "completed" });
+    });
+  }
+
+  /** Remove a pending receipt whose message will never be submitted, so a retry sends it. */
+  discard(key: string): Promise<void> {
+    return this.inOrder(key, async () => {
+      const existing = await readReceipt(this.fileFor(key));
+      if (existing?.state === "pending") await rm(this.fileFor(key), { force: true });
+    });
+  }
+
+  private fileFor(key: string): string {
+    return path.join(this.directory, `${key}.json`);
+  }
+
+  private inOrder(key: string, operation: () => Promise<void>): Promise<void> {
     const previous = this.pending.get(key);
-    const result = (previous ? previous.catch(() => undefined) : Promise.resolve()).then(() =>
-      this.sendOnce(key, input),
-    );
+    const result = (previous ? previous.catch(() => undefined) : Promise.resolve()).then(operation);
     this.pending.set(key, result);
     void result
       .finally(() => {
@@ -42,7 +74,7 @@ export class MessageReceipts {
   }
 
   private async sendOnce(key: string, input: SendMessageInput): Promise<void> {
-    const file = path.join(this.directory, `${key}.json`);
+    const file = this.fileFor(key);
     const fingerprint = digest(input.request);
     const existing = await readReceipt(file);
     if (existing) {
@@ -53,10 +85,16 @@ export class MessageReceipts {
     }
     const receipt = { fingerprint, agentId: input.agentId };
     let pending: Promise<void> | null = null;
-    await input.send(() => {
-      pending ??= writeJsonFileAtomic(file, { ...receipt, state: "pending" });
-      return pending;
-    });
+    await input.send(
+      () => {
+        pending ??= writeJsonFileAtomic(file, { ...receipt, state: "pending" });
+        return pending;
+      },
+      async () => {
+        await pending;
+        await rm(file, { force: true });
+      },
+    );
     await writeJsonFileAtomic(file, { ...receipt, state: "completed" });
   }
 }

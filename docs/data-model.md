@@ -59,6 +59,8 @@ $PASEO_HOME/
 │       └── {agentId}.json               # One file per agent
 ├── schedules/
 │   └── {scheduleId}.json                # One file per schedule
+├── agent-messages/
+│   └── pending-inboxes*.json            # Undelivered agent messages and set-aside snapshots
 ├── projects/
 │   ├── projects.json                    # Project registry
 │   ├── workspaces.json                  # Workspace registry
@@ -550,13 +552,34 @@ Simple set of Expo push notification tokens. Loaded with permissive parsing (fil
 
 These small files are not validated as full Zod schemas but are persisted under `$PASEO_HOME` for daemon identity and runtime coordination.
 
-| Path                  | Format                                                         | Notes                                                                             |
-| --------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `server-id`           | Plain text, e.g. `srv_<base64url>`                             | Stable per-`$PASEO_HOME` daemon ID. Overridable via `PASEO_SERVER_ID` env.        |
+| Path | Format | Notes |
+| ---
+
+## Pending agent messages
+
+`$PASEO_HOME/agent-messages/` holds the queue described in
+[agent lifecycle](agent-lifecycle.md). The files contain prompt text and attachments, so the
+directory is mode `0700` and each file `0600`. The schema and the size limits
+(`PENDING_INBOX_LIMITS`) are in
+`packages/server/src/server/agent/agent-messages/pending-inbox-store.ts`. The file size is checked
+before the file is read.
+
+| File                              | Contents                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------ |
+| `pending-inboxes.json`            | Queued and held messages. `status: "dispatching"` marks a handoff with no outcome.   |
+| `pending-inboxes.quarantine.json` | Messages that will not be sent again: unknown outcome, or replay attempts used up.   |
+| `pending-inboxes.rejected.json`   | A snapshot that was corrupt or over the file size limit at startup.                  |
+| `pending-inboxes.stale.json`      | A snapshot set aside because a Stop could not be written. Nothing in it is replayed. |
+
+The daemon does not read `rejected` or `stale` back. Inspect them and resend by hand. A later
+set-aside replaces the earlier file.
+
+--------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `server-id` | Plain text, e.g. `srv_<base64url>` | Stable per-`$PASEO_HOME` daemon ID. Overridable via `PASEO_SERVER_ID` env. |
 | `daemon-keypair.json` | `{ v: 2, publicKeyB64, secretKeyB64 }` (libsodium box keypair) | E2EE relay identity. Written with mode `0600`. Regenerated if file is unreadable. |
-| `paseo.pid`           | JSON `{ pid, startedAt, ... }`                                 | PID lock; prevents two daemons sharing one `$PASEO_HOME`.                         |
-| `local-credential`    | 32 random bytes encoded as base64url text                      | Rotated before each listen and deleted on shutdown; mode `0600`.                  |
-| `daemon.log`          | Pino log output                                                | Default location; path/rotation configurable via `log.file` in `config.json`.     |
+| `paseo.pid` | JSON `{ pid, startedAt, ... }` | PID lock; prevents two daemons sharing one `$PASEO_HOME`. |
+| `local-credential` | 32 random bytes encoded as base64url text | Rotated before each listen and deleted on shutdown; mode `0600`. |
+| `daemon.log` | Pino log output | Default location; path/rotation configurable via `log.file` in `config.json`. |
 
 ---
 

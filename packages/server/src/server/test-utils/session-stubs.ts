@@ -306,7 +306,12 @@ export function createProviderSnapshotManagerStub(): {
 
 export function createMessageReceiptsStub(): SessionOptions["messageReceipts"] {
   return {
-    send: (input) => input.send(async () => {}),
+    send: (input) =>
+      input.send(
+        async () => {},
+        async () => {},
+      ),
+    keyFor: (agentId, messageId) => `${agentId}:${messageId}`,
   };
 }
 

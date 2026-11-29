@@ -426,6 +426,8 @@ export async function sendPromptToAgent(
         uploadedImages: joined.uploadedImages,
         sessionMode: joined.sessionMode,
         unarchive: joined.unarchive,
+        // Queued messages that joined the prompt are marked as handed over at provider admission.
+        admit: joined.admit ? () => send.admit?.() !== false && joined.admit!() : send.admit,
         runOptions: joined.messageId
           ? { ...send.runOptions, clientMessageId: joined.messageId }
           : send.runOptions,
