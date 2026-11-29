@@ -89,9 +89,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     top: 0,
     bottom: 0,
     width: INDENT_GUIDE_WIDTH,
-    // Translucent ink, not `border`: a solid line that colour disappears into a hovered row's fill.
-    backgroundColor: theme.colors.foregroundExtraMuted,
-    opacity: theme.opacity[50],
+    backgroundColor: theme.colors.treeGuide,
   },
   chevron: {
     width: WORKSPACE_TREE_ICON_SIZE,
