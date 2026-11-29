@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, test } from "../support/fixtures";
+import { expect, test, type Page } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
@@ -283,6 +283,41 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
   }
 });
 
+async function openFileAndDismissDuringAnimation(page: Page) {
+  const fileLink = page.getByText(FILE_LINK, { exact: true });
+  await expect(fileLink).toBeVisible({ timeout: 15_000 });
+
+  // Check and press in the same browser frame so automation cannot outlast the opening animation.
+  await fileLink.evaluate((link) => {
+    if (!(link instanceof HTMLElement)) throw new Error("Expected an HTML file link");
+    return new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        cancelAnimationFrame(frame);
+        reject(new Error("The file sheet did not pass through the opening position"));
+      }, 5_000);
+      const dismissDuringOpening = () => {
+        const header = document.querySelector('[data-testid="sheet-tab-header"]');
+        const top = header?.getBoundingClientRect().top ?? window.innerHeight;
+        const pressTarget = document.elementFromPoint(10, 10);
+        if (
+          top > window.innerHeight / 2 &&
+          top < window.innerHeight &&
+          pressTarget instanceof HTMLElement &&
+          pressTarget.getAttribute("aria-label") === "Bottom sheet backdrop"
+        ) {
+          window.clearTimeout(timeout);
+          pressTarget.click();
+          resolve();
+          return;
+        }
+        frame = requestAnimationFrame(dismissDuringOpening);
+      };
+      let frame = requestAnimationFrame(dismissDuringOpening);
+      link.click();
+    });
+  });
+}
+
 test("a sheet dismissed while it is still opening closes its tab", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const workspace = await seedMockAgentWorkspace({
@@ -293,14 +328,8 @@ test("a sheet dismissed while it is still opening closes its tab", async ({ page
   try {
     await writeFile(path.join(workspace.cwd, "linked.ts"), "one\ntwo\nthree\n", "utf8");
     await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
-    const fileLink = page.getByText(FILE_LINK, { exact: true });
-    await expect(fileLink).toBeVisible({ timeout: 15_000 });
 
-    // The backdrop is mounted from the first frame, so this closes the sheet inside its mount
-    // animation. A close that ends at the index the sheet's bookkeeping already held used to be
-    // dropped, leaving the closed sheet on the stack with its backdrop still covering the app.
-    await fileLink.click();
-    await tapSheetBackdrop(page);
+    await openFileAndDismissDuringAnimation(page);
 
     await expectNoSheetOpen(page);
     await expectOpenTabCount(page, 1);
@@ -309,10 +338,6 @@ test("a sheet dismissed while it is still opening closes its tab", async ({ page
       .filter({ visible: true })
       .click();
     await expect(page.getByText("Workspace tabs", { exact: true })).toBeVisible();
-    await page.screenshot({
-      path: test.info().outputPath("compact-sheet-dismissed-during-open.png"),
-      animations: "disabled",
-    });
   } finally {
     await workspace.cleanup();
   }
