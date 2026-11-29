@@ -89,17 +89,29 @@ function publishedTexts(setStatus: Mock): string[] {
 }
 
 describe("OMP background work extension file", () => {
-  test("writes a private module that exports the extension function", async () => {
+  test("writes a module that exports the extension function", async () => {
     const file = await createOmpBackgroundWorkExtensionFile();
     try {
       // The generated module lives at a runtime temp path, so it can only be loaded dynamically.
       const module = (await import(pathToFileURL(file.path).href)) as ExtensionModule;
       expect(typeof module.default).toBe("function");
-      expect(statSync(file.path).mode & 0o777).toBe(0o600);
     } finally {
       await file.cleanup();
     }
   });
+
+  // Windows does not keep separate owner/group/other permission bits.
+  test.skipIf(process.platform === "win32")(
+    "writes the module readable by its owner only",
+    async () => {
+      const file = await createOmpBackgroundWorkExtensionFile();
+      try {
+        expect(statSync(file.path).mode & 0o777).toBe(0o600);
+      } finally {
+        await file.cleanup();
+      }
+    },
+  );
 
   test("cleanup removes the private directory", async () => {
     const file = await createOmpBackgroundWorkExtensionFile();
