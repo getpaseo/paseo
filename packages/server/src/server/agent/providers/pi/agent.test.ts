@@ -1210,6 +1210,83 @@ describe("PiRpcAgentSession", () => {
     ]);
   });
 
+  test("preserves active tool calls and denial steering when startTurn queues a follow-up during an autonomous run", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    // Autonomous Pi run starts and launches a bash tool call.
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({
+      type: "tool_execution_start",
+      toolCallId: "tool-auto-1",
+      toolName: "bash",
+      args: { command: "rm -rf /tmp/auto" },
+    });
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-auto-1",
+      method: "confirm",
+      title: "Allow bash?",
+    });
+
+    // A follow-up startTurn arrives while the autonomous run and tool call are still live.
+    await session.startTurn("follow-up prompt", { clientMessageId: "client-followup-1" });
+
+    await session.respondToPermission("ui-auto-1", {
+      behavior: "deny",
+      message: "keep /tmp/auto intact",
+    });
+
+    expect(fakeSession.steerCalls).toHaveLength(1);
+    expect(fakeSession.steerCalls[0]?.message).toContain("keep /tmp/auto intact");
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "ui-auto-1", response: { cancelled: true } },
+    ]);
+
+    // Echoing the denial steer must NOT hijack the queued follow-up prompt's clientMessageId.
+    const denialText = fakeSession.steerCalls[0]?.message ?? "";
+    fakeSession.finishSubmittedUserMessage({
+      id: "entry-auto-denial",
+      parentId: null,
+      text: denialText,
+    });
+    expect(events.events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: {
+          type: "user_message",
+          text: denialText,
+          messageId: "entry-auto-denial",
+        },
+      }),
+    );
+
+    // Completing the in-flight tool call preserves its original args/detail.
+    fakeSession.emit({
+      type: "tool_execution_end",
+      toolCallId: "tool-auto-1",
+      toolName: "bash",
+      result: { content: [{ type: "text", text: "cancelled" }] },
+      isError: true,
+    });
+    expect(events.events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          type: "tool_call",
+          callId: "tool-auto-1",
+          status: "failed",
+          detail: expect.objectContaining({
+            type: "shell",
+            command: "rm -rf /tmp/auto",
+          }),
+        }),
+      }),
+    );
+
+    await session.close();
+  });
+
   test("bounds denial-reason steer with a 5 s timeout, keeps the denial row visible after timeout, and splices out on definitive rejection", async () => {
     const pi = new FakePi();
     const logger = pino({ level: "silent" });

@@ -1366,6 +1366,7 @@ export class PiRpcAgentSession implements AgentSession {
     }
 
     const turnId = randomUUID();
+    const piRunLive = this.activeTurnStarted || this.autonomousTurnId !== null;
     this.activeTurnId = turnId;
     this.turnMeter.begin(Date.now());
     this.usagePoller.startTurn();
@@ -1377,8 +1378,10 @@ export class PiRpcAgentSession implements AgentSession {
     this.autonomousTurnId = null;
     this.pendingSettledMessages = null;
     this.activePromptRequestId = null;
-    this.activeToolCalls.clear();
-    this.pendingSteerSubmissions.length = 0;
+    if (!piRunLive) {
+      this.activeToolCalls.clear();
+      this.pendingSteerSubmissions.length = 0;
+    }
     this.clearNoTurnBuffers();
     // tryHandleOutOfBand decides synchronously, so learn the extension commands before a
     // slash command can arrive mid-turn.
@@ -1621,7 +1624,7 @@ export class PiRpcAgentSession implements AgentSession {
       !this.closed &&
       this.runtimeExit === null
     ) {
-      const expectedTurnId = this.activeTurnId;
+      const expectedTurnId = this.currentTurnIdForEvent();
       const submission: PiPendingSteerSubmission = { text: steerText, clientMessageId: null };
       const removeSubmission = () => {
         const index = this.pendingSteerSubmissions.indexOf(submission);
@@ -1648,7 +1651,11 @@ export class PiRpcAgentSession implements AgentSession {
           );
         }
       }
-      if (this.closed || !this.hasLiveAgentLoop() || this.activeTurnId !== expectedTurnId) {
+      if (
+        this.closed ||
+        !this.hasLiveAgentLoop() ||
+        this.currentTurnIdForEvent() !== expectedTurnId
+      ) {
         removeSubmission();
       }
     }
