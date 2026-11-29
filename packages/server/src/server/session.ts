@@ -1432,6 +1432,8 @@ export class Session {
       listProviderSubagentActivity: async () => this.agentManager.listProviderSubagentActivity(),
       listTerminalActivityContributions: () => this.listTerminalActivityContributions(),
       isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
+      resolveWorkspaceName: (workspace, nameOptions) =>
+        this.resolveWorkspaceDescriptorName(workspace, nameOptions),
       buildWorkspaceDescriptor: (input) => this.buildWorkspaceDescriptor(input),
     });
 
@@ -6435,7 +6437,7 @@ export class Session {
       worktreeSlug,
       projectKind: (resolvedProjectRecord?.kind ?? "directory") === "git" ? "git" : "non_git",
       workspaceKind: workspace.kind,
-      name: resolveWorkspaceDisplayName(workspace),
+      name: this.resolveWorkspaceDescriptorName(workspace, { includeGitData: false }),
       title: workspace.title,
       pinnedAt: workspace.pinnedAt,
       ...(workspace.labels && workspace.labels.length > 0 ? { labels: workspace.labels } : {}),
@@ -6495,12 +6497,9 @@ export class Session {
       return base;
     }
 
-    const checkout = checkoutLiteFromGitSnapshot(workspace.cwd, snapshot.git);
-    const displayName = deriveWorkspaceDisplayName({ cwd: workspace.cwd, checkout });
-
     return {
       ...base,
-      name: resolveWorkspaceName({ title: workspace.title, derivedDisplayName: displayName }),
+      name: this.resolveWorkspaceDescriptorName(workspace, { includeGitData: true, snapshot }),
       diffStat: snapshot.git.diffStat ?? null,
       gitRuntime: this.buildWorkspaceGitRuntimePayload(snapshot) ?? undefined,
       githubRuntime: this.buildWorkspaceGitHubRuntimePayload(snapshot),
@@ -6561,6 +6560,27 @@ export class Session {
       },
       githubRuntime: null,
     };
+  }
+
+  private resolveWorkspaceDescriptorName(
+    workspace: PersistedWorkspaceRecord,
+    options: { includeGitData: boolean; snapshot?: WorkspaceGitRuntimeSnapshot | null },
+  ): string {
+    if (workspace.title != null) {
+      return workspace.title;
+    }
+    if (options.includeGitData && workspace.kind !== "directory") {
+      const snapshot =
+        options.snapshot !== undefined
+          ? options.snapshot
+          : this.workspaceRuntimeStore.get(workspace.cwd);
+      if (snapshot) {
+        const checkout = checkoutLiteFromGitSnapshot(workspace.cwd, snapshot.git);
+        const displayName = deriveWorkspaceDisplayName({ cwd: workspace.cwd, checkout });
+        return resolveWorkspaceName({ title: workspace.title, derivedDisplayName: displayName });
+      }
+    }
+    return resolveWorkspaceDisplayName(workspace);
   }
 
   private async buildWorkspaceDescriptor(input: {

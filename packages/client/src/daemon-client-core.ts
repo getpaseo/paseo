@@ -3101,7 +3101,9 @@ export class DaemonClientCore {
     workspaceId: string,
     options?: { requestId?: string },
   ): Promise<FetchWorkspacesEntry | null> {
-    const filter = this.supportsBackgroundWorkspaces() ? { includeBackground: true } : {};
+    const filter = this.supportsBackgroundWorkspaces()
+      ? { query: workspaceId, includeBackground: true }
+      : { query: workspaceId };
     let cursor: string | undefined;
     let requestId = options?.requestId;
     do {
