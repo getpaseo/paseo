@@ -233,7 +233,7 @@ export function ProviderModels({
               />
             ) : null}
             {/* A provider can report hundreds of models; the rest of the page stays in reach. */}
-            <IndependentScrollBoundary>
+            <IndependentScrollBoundary activateOnStart={false}>
               <ScrollView
                 // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
                 nestedScrollEnabled

@@ -223,6 +223,7 @@ const ModelBrowserNavContext = createContext<ModelBrowserNavContextValue>({
   activeKey: null,
   onActivateKey: () => {},
 });
+
 const foregroundMutedMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
@@ -1392,6 +1393,7 @@ function resolveModelListRevealTarget({
   if (hasActiveHeaderItem) return "top";
   return activeModelIndex >= 0 ? activeModelIndex : null;
 }
+
 function IndependentModelList({
   rows,
   renderItem,

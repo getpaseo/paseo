@@ -12,21 +12,24 @@ export function useIndependentScrollGesture(): ReturnType<typeof Gesture.Native>
 }
 
 /**
- * Keeps a scroll view's touches on it instead of a parent pan: activating on the first move and
- * refusing interruption stops that pan from cancelling Android's native scroll, and keeps ACTION_UP
- * for the fling.
- *
- * A pressable inside has to join that gesture through `useIndependentScrollGesture`, or it never
- * receives a tap on Android.
+ * Keeps a parent pan from interrupting an Android scroll and lets the list receive ACTION_UP
+ * for the fling. With activation on start, child taps must join the native scroll gesture.
+ * When activation waits for the scroll view to intercept a drag, ordinary pressables receive taps.
  */
-export function IndependentScrollBoundary({ children }: { children: ReactElement }) {
+export function IndependentScrollBoundary({
+  children,
+  activateOnStart = true,
+}: {
+  children: ReactElement;
+  activateOnStart?: boolean;
+}) {
   const nativeScrollGesture = useMemo(
     () =>
       Gesture.Native()
-        .shouldActivateOnStart(true)
+        .shouldActivateOnStart(activateOnStart)
         .shouldCancelWhenOutside(false)
         .disallowInterruption(true),
-    [],
+    [activateOnStart],
   );
 
   if (Platform.OS !== "android") {
