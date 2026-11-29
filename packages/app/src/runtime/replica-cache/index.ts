@@ -345,8 +345,8 @@ const StoredWorkspaceSchema = z.strictObject({
   githubRuntime: WorkspaceGitHubRuntimePayloadSchema,
   forge: z.string().optional(),
   forgeWeb: ForgeWebSchema.optional(),
-  // Optional so caches written before project placement was available can still be restored.
-  // Current rows retain checkout facts because directory cursors do not resend unchanged workspaces.
+  // Legacy rows can still paint while the expired checkpoint forces a refresh of checkout facts.
+  // The daemon may also omit project placement from a current workspace descriptor.
   project: ProjectPlacementPayloadSchema.optional(),
 });
 
@@ -407,11 +407,9 @@ const DirectoryCheckpointSchema = z.strictObject({
   agents: DirectoryCursorSchema.optional(),
 });
 
-// A checkpoint is trusted only when this version wrote it. Earlier writers could store one for a
-// directory the cache no longer held: unversioned ones after an overlapping refresh, version 1
-// after an eviction, version 2 after another tab evicted the host. Rejecting them revalidates
-// directory contents once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 3;
+// Reject earlier checkpoints to revalidate the directory once while cached rows still paint.
+// Version 3 could resume a workspace directory whose checkout facts were never persisted.
+const DIRECTORY_CHECKPOINT_VERSION = 4;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
