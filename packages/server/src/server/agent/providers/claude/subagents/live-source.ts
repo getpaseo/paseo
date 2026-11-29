@@ -319,6 +319,13 @@ export class ClaudeTaskProtocolSource {
     return observations;
   }
 
+  hasRunningTasks(): boolean {
+    for (const id of this.declaredIds) {
+      if (this.lastStatusById.get(id) === "running") return true;
+    }
+    return false;
+  }
+
   /** A lost Claude process terminates every task it owned, including backgrounded workflows. */
   failRunningTasks(): SubagentObservation[] {
     const observations: SubagentObservation[] = [];

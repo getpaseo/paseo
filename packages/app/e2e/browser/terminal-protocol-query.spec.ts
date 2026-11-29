@@ -392,6 +392,8 @@ test.describe("Terminal protocol queries", () => {
       await terminalSurface(page).click();
       await terminalSurface(page).pressSequentially("Q", { delay: 0 });
       await expectTerminalOutput(lightTerminalId, "WATCH2031_DONE");
+      // One report per switch: a second responder would deliver each switch twice.
+      expect(watch2031Events(await terminalOutput(lightTerminalId))).toEqual(["1", "2"]);
 
       await selectAppThemeInApp(page, "Dark");
       await runPaletteChecks(lightTerminalId, TERMINAL_PALETTE_SCENARIOS.dark, {
@@ -426,6 +428,10 @@ test.describe("Terminal protocol queries", () => {
   async function terminalOutput(terminalId: string): Promise<string> {
     const capture = await harness.client.captureTerminal(terminalId);
     return capture.lines.join("").replace(/\s/g, "");
+  }
+
+  function watch2031Events(output: string): string[] {
+    return [...output.matchAll(/WATCH2031_EVENT:([12])/g)].map(([, scheme]) => scheme);
   }
 
   async function expectTerminalOutput(terminalId: string, text: string): Promise<void> {

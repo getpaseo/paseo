@@ -317,6 +317,80 @@ async function runBoundedPreview() {
   await runCase("preview", "files", fileCase);
 }
 
+// A finger drifts a few points during a tap, so tap the composer's controls with a
+// short drag while the keyboard is open. The model picker must open, and on a wide
+// layout its popover must end above the keyboard.
+function dragTap(rect) {
+  ad(
+    "gesture",
+    "pan",
+    String(Math.round(rect.x + rect.width / 2)),
+    String(Math.round(rect.y + rect.height / 2)),
+    "0",
+    "3",
+    "120",
+  );
+}
+
+// Waits until the keyboard is shown and the node with `id` stops moving.
+async function settledWithKeyboard(name, id) {
+  let previousTop;
+  return waitFor(name, (snap) => {
+    const node = nodeById(snap, id);
+    if (!node || !keyboardShown(snap)) return false;
+    const stable = node.rect.y === previousTop;
+    previousTop = node.rect.y;
+    return stable;
+  });
+}
+
+const keyboardTop = (snap) =>
+  snap.data.nodes.find((node) => node.type === "Keyboard" && node.rect).rect.y;
+
+async function runControlTaps() {
+  await clearInput("controls");
+  const attach = nodeById(
+    await settledWithKeyboard("controls-attach-before", "message-input-root"),
+    "message-input-attach-button",
+  );
+  dragTap(attach.rect);
+  // Wide layouts show the attachment menu as a popover and phones as a sheet; both list the items.
+  await waitFor("controls-attach-menu", (snap) =>
+    Boolean(nodeById(snap, "message-input-attachment-menu-item-file")),
+  );
+  process.stdout.write("PASS drag tap on attach opened the attachment menu\n");
+  // The open menu hides the composer from accessibility. Its backdrop covers the top-left corner.
+  ad("press", "20", "120");
+  await waitFor("controls-attach-closed", (snap) => Boolean(nodeById(snap, "message-input-root")));
+  await clearInput("controls-model");
+
+  const trigger = nodeById(
+    await settledWithKeyboard("controls-model-before", "message-input-root"),
+    "combined-model-selector",
+  );
+  dragTap(trigger.rect);
+  const sheetOpen = (snap) =>
+    snap.data.nodes.some((node) => node.type === "Button" && node.label === "Close");
+  const opened = await waitFor(
+    "controls-model-picker",
+    (snap) => Boolean(nodeById(snap, "combobox-desktop-container")) || sheetOpen(snap),
+  );
+  process.stdout.write("PASS drag tap on the model selector opened the picker\n");
+  if (!nodeById(opened, "combobox-desktop-container")) return;
+  const settled = await settledWithKeyboard("controls-model-popover", "combobox-desktop-container");
+  const frame = nodeById(settled, "combobox-desktop-container").rect;
+  const bottom = frame.y + frame.height;
+  const covered = frame.y < trigger.rect.y + trigger.rect.height && bottom > trigger.rect.y;
+  if (covered || bottom > keyboardTop(settled) + 1) {
+    throw new Error(
+      `Model popover spans ${Math.round(frame.y)}-${Math.round(bottom)}; it must clear the trigger at ${Math.round(trigger.rect.y)} and the keyboard at ${Math.round(keyboardTop(settled))}`,
+    );
+  }
+  process.stdout.write(
+    `PASS model popover ${Math.round(frame.y)}-${Math.round(bottom)} clears the trigger and the keyboard\n`,
+  );
+}
+
 if (scenario !== "all") {
   ad(
     "open",
@@ -328,6 +402,7 @@ if (scenario !== "all") {
   await waitFor("draft", (snap) => Boolean(nodeById(snap, "message-input-root")), 60_000);
   if (scenario === "growth") await runLiveGrowth();
   else if (scenario === "previews") await runBoundedPreview();
+  else if (scenario === "controls") await runControlTaps();
   else throw new Error(`Unknown scenario: ${scenario}`);
   process.stdout.write(`Composer ${scenario} regression passed. Artifacts: ${artifactsDir}\n`);
   process.exit(0);

@@ -603,14 +603,15 @@ describe("layoutStream", () => {
         splitIntoCards,
       );
 
-      const layout = layoutFor({
-        platform,
-        tail,
-        timingIds: ["genui/a1/card", "genui/a2/card"],
-      });
+      const footerCardIds = tail
+        .filter((item) => item.kind === "plugin" && item.itemKind === "genui-card")
+        .map((item) => item.id);
+      expect(footerCardIds).toHaveLength(2);
 
-      expect(footerOwners(layout)).toEqual(["genui/a1/card", "genui/a2/card"]);
-      expect(findLayoutItem(layout, "genui/a1/card").completedFooter?.turnMetrics).toBe(
+      const layout = layoutFor({ platform, tail, timingIds: footerCardIds });
+
+      expect(footerOwners(layout)).toEqual(footerCardIds);
+      expect(findLayoutItem(layout, footerCardIds[0]).completedFooter?.turnMetrics).toBe(
         first.turnMetrics,
       );
       expect(layout.auxiliaryTurnFooter?.turnMetrics).toBe(metrics);

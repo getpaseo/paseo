@@ -24,7 +24,7 @@ import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { Agent } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
-import { uploadImageAttachments } from "@/attachments/service";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { shouldAutoFocusWorkspaceDraftComposer } from "@/screens/workspace/workspace-draft-pane-focus";
 import {
   resolveDraftWorkingDirectory,
@@ -204,7 +204,7 @@ async function submitDraftCreateRequest(input: {
     proposedId: input.draftId,
   });
   const attachmentsArray = Array.isArray(attachments) ? attachments : [];
-  const uploadedImageAttachments = await uploadImageAttachments({
+  const imagePayload = await prepareImageAttachmentsForSend({
     client,
     images,
     reuseUpload: (image, upload) =>
@@ -215,13 +215,14 @@ async function submitDraftCreateRequest(input: {
         upload,
       }),
   });
-  const mergedAttachments = [...attachmentsArray, ...(uploadedImageAttachments ?? [])];
+  const mergedAttachments = [...attachmentsArray, ...(imagePayload.attachments ?? [])];
   const request = {
     config,
     workspaceId,
     initialPrompt: text,
     clientMessageId: attempt.clientMessageId,
     ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+    ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   };
   const result = await submitAgentWithWorkspaceReceipt({

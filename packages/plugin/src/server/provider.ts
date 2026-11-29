@@ -1,5 +1,6 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
+import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 
 export const PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -889,7 +890,7 @@ const mcpServerSchema = z.discriminatedUnion("type", [
       env: z.record(z.string(), z.string()).optional(),
       alwaysLoad: z.boolean().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("http"),
@@ -897,7 +898,7 @@ const mcpServerSchema = z.discriminatedUnion("type", [
       headers: z.record(z.string(), z.string()).optional(),
       alwaysLoad: z.boolean().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("sse"),
@@ -905,15 +906,15 @@ const mcpServerSchema = z.discriminatedUnion("type", [
       headers: z.record(z.string(), z.string()).optional(),
       alwaysLoad: z.boolean().optional(),
     })
-    .strict(),
+    .strip(),
 ]);
 const toolPolicySchema = z
   .object({
     preapproved: z.array(
-      z.object({ kind: z.literal("mcp"), server: idSchema, tool: idSchema }).strict(),
+      z.object({ kind: z.literal("mcp"), server: idSchema, tool: idSchema }).strip(),
     ),
   })
-  .strict();
+  .strip();
 const providerPermissionResponseSchema: z.ZodType<ProviderPermissionResponse> =
   z.discriminatedUnion("behavior", [
     z
@@ -949,7 +950,7 @@ const sessionConfigSchema = z
     persist: z.boolean(),
     wrap: z.tuple([z.string().min(1)], z.string()).optional(),
   })
-  .strict();
+  .strip();
 const externalResourceSchema = z
   .object({
     provider: z.string(),
@@ -970,8 +971,8 @@ const reviewContextLineSchema = z
   })
   .strip();
 const providerContentSchema: z.ZodType<ProviderContent> = z.union([
-  z.object({ type: z.literal("text"), text: z.string() }).strict(),
-  z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() }).strict(),
+  z.object({ type: z.literal("text"), text: z.string() }).strip(),
+  z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() }).strip(),
   z
     .object({
       type: z.literal("forge_change_request"),
@@ -1071,14 +1072,14 @@ const promptSchema = z
   .object({
     clientMessageId: idSchema,
     delivery: z.enum(["auto", "steer"]),
-    input: z.union([
-      z.object({ type: z.literal("message"), content: z.array(providerContentSchema) }).strict(),
-      z.object({ type: z.literal("command"), name: idSchema, arguments: z.string() }).strict(),
+    input: z.discriminatedUnion("type", [
+      z.object({ type: z.literal("message"), content: z.array(providerContentSchema) }).strip(),
+      z.object({ type: z.literal("command"), name: idSchema, arguments: z.string() }).strip(),
     ]),
     outputSchema: z.json().optional(),
     clearPendingPermissions: z.boolean().optional(),
   })
-  .strict();
+  .strip();
 const configChangesSchema = z
   .object({
     model: z.string().nullable().optional(),
@@ -1087,12 +1088,10 @@ const configChangesSchema = z
     providerOptions: jsonObjectSchema.optional(),
     settings: jsonObjectSchema.optional(),
   })
-  .strict();
+  .strip();
 
 export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnion("type", [
-  z
-    .object({ type: z.literal("catalog"), requestId: idSchema, cwd: z.string().optional() })
-    .strict(),
+  z.object({ type: z.literal("catalog"), requestId: idSchema, cwd: z.string().optional() }).strip(),
   z
     .object({
       type: z.literal("sessions"),
@@ -1101,7 +1100,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       cwd: z.string().optional(),
       limit: z.number().int().positive().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.open"),
@@ -1111,13 +1110,13 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       persistence: persistenceSchema.optional(),
       history: z.enum(["replay", "skip"]),
     })
-    .strict(),
+    .strip(),
   z
     .object({ type: z.literal("session.prompt"), sessionId: idSchema, prompt: promptSchema })
-    .strict(),
+    .strip(),
   z
     .object({ type: z.literal("session.interrupt"), requestId: idSchema, sessionId: idSchema })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.permission"),
@@ -1125,7 +1124,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       permissionId: idSchema,
       response: providerPermissionResponseSchema,
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.configure"),
@@ -1133,7 +1132,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       sessionId: idSchema,
       changes: configChangesSchema,
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.revert"),
@@ -1142,30 +1141,30 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       token: z.json(),
       scope: z.enum(["conversation", "files", "both"]),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.archive"),
       requestId: idSchema,
       persistence: persistenceSchema,
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.unarchive"),
       requestId: idSchema,
       persistence: persistenceSchema,
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.can_stop_runtime"),
       requestId: idSchema,
       sessionId: idSchema,
     })
-    .strict(),
-  z.object({ type: z.literal("session.close"), requestId: idSchema, sessionId: idSchema }).strict(),
-  z.object({ type: z.literal("request.cancel"), requestId: idSchema }).strict(),
+    .strip(),
+  z.object({ type: z.literal("session.close"), requestId: idSchema, sessionId: idSchema }).strip(),
+  z.object({ type: z.literal("request.cancel"), requestId: idSchema }).strip(),
 ]);
 
 const modeSchema = z
@@ -1611,7 +1610,7 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       type: z.literal("session.prompt_result"),
       sessionId: idSchema,
       clientMessageId: idSchema,
-      result: z.union([
+      result: z.discriminatedUnion("type", [
         z.object({ type: z.literal("turn"), turnId: idSchema }).strip(),
         z.object({ type: z.literal("steer"), turnId: idSchema }).strip(),
         z.object({ type: z.literal("completed") }).strip(),
@@ -1680,3 +1679,25 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
     })
     .strip(),
 ]);
+
+// The daemon and a plugin are built against different versions of this package, so both readers
+// ignore keys they do not know and skip list elements of a kind they do not know. New behavior a
+// reader must not ignore is negotiated through provider capabilities.
+
+/** Reads input from Paseo. Throws when it is not valid input this plugin understands. */
+export function parseProviderInput(input: unknown): ProviderInput {
+  const result = safeParseSkippingUnknownVariants(ProviderInputSchema, input);
+  if (!result.success) throw result.error;
+  return result.data;
+}
+
+/**
+ * Reads an event from a provider. Returns `null` for an event of a kind this Paseo does not know,
+ * which the caller drops; throws when the event is malformed.
+ */
+export function parseProviderEvent(event: unknown): ProviderEvent | null {
+  const result = safeParseSkippingUnknownVariants(ProviderEventSchema, event);
+  if (result.success) return result.data;
+  if (result.unknownVariant) return null;
+  throw result.error;
+}

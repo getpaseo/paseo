@@ -15,6 +15,7 @@ import { SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { CheckboxRow } from "@/components/ui/checkbox";
 import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
+import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-boundary";
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -232,14 +233,16 @@ export function ProviderModels({
               />
             ) : null}
             {/* A provider can report hundreds of models; the rest of the page stays in reach. */}
-            <ScrollView
-              // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
-              nestedScrollEnabled
-              style={[styles.discoveredList, curating && settingsStyles.rowBorder]}
-              testID="provider-discovered-models"
-            >
-              {discoveredBody}
-            </ScrollView>
+            <IndependentScrollBoundary activateOnStart={false}>
+              <ScrollView
+                // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
+                nestedScrollEnabled
+                style={[styles.discoveredList, curating && settingsStyles.rowBorder]}
+                testID="provider-discovered-models"
+              >
+                {discoveredBody}
+              </ScrollView>
+            </IndependentScrollBoundary>
           </View>
         </SettingsSection>
       ) : null}
