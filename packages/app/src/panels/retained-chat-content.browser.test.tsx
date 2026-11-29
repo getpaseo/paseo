@@ -12,7 +12,14 @@ import { useSessionStore } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { PortalProvider } from "@gorhom/portal";
 import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
+import {
+  FloatingPanelPortalHost,
+  FloatingPanelPortalHostNameProvider,
+} from "@/components/ui/floating-panel-portal";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { RetainedChatContent as NativeChat } from "./retained-chat-content.native";
 import { RetainedChatContent as WebChat } from "./retained-chat-content.web";
 import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
@@ -310,3 +317,157 @@ for (const [runtime, Chat] of [
     }
   });
 }
+
+it("web removes an open hover card portal before passive effects flush and across live host changes", async () => {
+  act(() =>
+    root.render(
+      <HoverCard>
+        <HoverCardTrigger focusable accessibilityLabel="Context window">
+          <span>trigger</span>
+        </HoverCardTrigger>
+        <HoverCardContent placement="top" role="dialog" accessibilityLabel="Context window">
+          <span>25% used</span>
+        </HoverCardContent>
+      </HoverCard>,
+    ),
+  );
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+  let deactivate!: () => void;
+  let switchHost!: (next: string) => void;
+  let onActiveTabCommitted: (() => void) | null = null;
+
+  function ActiveTabProbe() {
+    useLayoutEffect(() => {
+      const notify = onActiveTabCommitted;
+      onActiveTabCommitted = null;
+      if (notify) queueMicrotask(notify);
+    }, []);
+    return <span data-testid="active-tab-probe">active tab</span>;
+  }
+
+  function Harness() {
+    const [active, setActive] = useState(true);
+    const [hostName, setHostName] = useState("host-a");
+    deactivate = () => setActive(false);
+    switchHost = setHostName;
+    return (
+      <PortalProvider shouldAddRootHost={false}>
+        <FloatingPanelPortalHostNameProvider hostName={hostName}>
+          <RetainedPanelActivity active={active}>
+            <WebChat>
+              <HoverCard>
+                <HoverCardTrigger focusable accessibilityLabel="Context window">
+                  <span>trigger</span>
+                </HoverCardTrigger>
+                <HoverCardContent placement="top" role="dialog" accessibilityLabel="Context window">
+                  <span>25% used</span>
+                </HoverCardContent>
+              </HoverCard>
+            </WebChat>
+          </RetainedPanelActivity>
+          {!active ? <ActiveTabProbe /> : null}
+        </FloatingPanelPortalHostNameProvider>
+        <div data-testid="host-a">
+          <FloatingPanelPortalHost name="host-a" />
+        </div>
+        <div data-testid="host-b">
+          <FloatingPanelPortalHost name="host-b" />
+        </div>
+      </PortalProvider>
+    );
+  }
+
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+    .IS_REACT_ACT_ENVIRONMENT;
+  act(() => root.render(<Harness />));
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    await page.getByRole("button", { name: "Context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+    expect(container.querySelector('[data-testid="host-a"] [role="dialog"]')).not.toBeNull();
+
+    // Switch portal host while the card is open so key={portalHostName} remounts into host-b.
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    act(() => switchHost("host-b"));
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    expect(container.querySelector('[data-testid="host-a"] [role="dialog"]')).toBeNull();
+    expect(container.querySelector('[data-testid="host-b"] [role="dialog"]')).not.toBeNull();
+
+    // Sample at the microtask checkpoint right after the non-discrete deactivation commit finishes
+    // (after commitRoot + sync PortalHost flush, before React's queued MessageChannel passive flush).
+    const snapshot = await new Promise<{ activeTabMounted: boolean; dialogCount: number }>(
+      (resolve) => {
+        onActiveTabCommitted = () => {
+          resolve({
+            activeTabMounted: container.querySelector('[data-testid="active-tab-probe"]') !== null,
+            dialogCount: container.querySelectorAll('[role="dialog"]').length,
+          });
+        };
+        setTimeout(() => deactivate(), 0);
+      },
+    );
+
+    expect(snapshot).toEqual({ activeTabMounted: true, dialogCount: 0 });
+  } finally {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+  }
+});
+
+it("web keeps a pointer-hovered card open across external focus shifts after re-enabling", async () => {
+  let setActiveState!: (next: boolean) => void;
+  function FocusHarness() {
+    const [active, setActive] = useState(true);
+    setActiveState = setActive;
+    return (
+      <PortalProvider shouldAddRootHost={false}>
+        <button type="button">Outside A</button>
+        <button type="button">Outside B</button>
+        <RetainedPanelActivity active={active}>
+          <WebChat>
+            <HoverCard>
+              <HoverCardTrigger focusable accessibilityLabel="Context window">
+                <span>trigger</span>
+              </HoverCardTrigger>
+              <HoverCardContent placement="top" role="dialog" accessibilityLabel="Context window">
+                <span>25% used</span>
+              </HoverCardContent>
+            </HoverCard>
+          </WebChat>
+        </RetainedPanelActivity>
+        <FloatingPanelPortalHost />
+      </PortalProvider>
+    );
+  }
+
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+    .IS_REACT_ACT_ENVIRONMENT;
+  act(() => root.render(<FocusHarness />));
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    // Establish trusted keyboard (:focus-visible) modality while the panel is active.
+    await userEvent.keyboard("{Tab}");
+    const buttons = container.querySelectorAll("button");
+    expect(buttons[0]?.matches(":focus-visible")).toBe(true);
+
+    // Deactivate while keyboardFocusedRef was set, then click Outside B via pointer while hidden.
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    act(() => setActiveState(false));
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    await page.getByRole("button", { name: "Outside B" }).click();
+    expect(buttons[1]?.matches(":focus-visible")).toBe(false);
+
+    // Re-enable, hover the card open with the pointer, then blur Outside B without entering a new element.
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    act(() => setActiveState(true));
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    await page.getByRole("button", { name: "Context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+
+    buttons[1]!.blur();
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+  } finally {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+  }
+});

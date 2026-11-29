@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -13,10 +14,11 @@ import {
   type RefObject,
 } from "react";
 import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "react-native";
-import { FadeIn, FadeOut } from "react-native-reanimated";
+import { FadeIn } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import { Portal } from "@gorhom/portal";
+import { Portal, usePortal } from "@gorhom/portal";
 import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-portal";
 import { isWeb } from "@/constants/platform";
@@ -73,9 +75,13 @@ function WebHoverCard({
   children: ReactNode;
 }): ReactElement {
   const layer = useOverlayLayer("floating");
+  const panelActive = useRetainedPanelActive();
+  const enabled = !disabled && panelActive;
   const triggerRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
   const [open, setOpen] = useState(false);
+  // Closed in the inactive commit, so the portal leaves before a retained chat freezes.
+  const isOpen = enabled && open;
   const graceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Read when focus arrives: by focusout the element losing focus no longer matches :focus-visible.
   const keyboardFocusedRef = useRef(false);
@@ -116,28 +122,32 @@ function WebHoverCard({
     setOpen(false);
   }, [clearGraceTimer]);
 
+  const releaseLayer = useCallback(() => {
+    if (openCardCloseByLayer.get(layer) === closeNow) {
+      openCardCloseByLayer.delete(layer);
+    }
+  }, [closeNow, layer]);
+
   const openNow = useCallback(() => {
     clearGraceTimer();
-    if (disabled) return;
+    if (!enabled) return;
     const openSibling = openCardCloseByLayer.get(layer);
     if (openSibling && openSibling !== closeNow) openSibling();
     openCardCloseByLayer.set(layer, closeNow);
     setOpen(true);
-  }, [clearGraceTimer, closeNow, disabled, layer]);
+  }, [clearGraceTimer, closeNow, enabled, layer]);
 
   useEffect(() => {
-    if (!open) return;
-    return () => {
-      if (openCardCloseByLayer.get(layer) === closeNow) openCardCloseByLayer.delete(layer);
-    };
-  }, [closeNow, layer, open]);
+    if (!isOpen) return;
+    return releaseLayer;
+  }, [isOpen, releaseLayer]);
 
   const keyPressed = useCallback(
     (event: KeyboardInputEvent): boolean => {
       if (!isWeb) return false;
       const trigger = triggerRef.current as unknown as HTMLElement | null;
       if (!trigger) return false;
-      if (event.key === "Escape" && open) {
+      if (event.key === "Escape" && isOpen) {
         event.preventDefault();
         if (focusInside()) trigger.focus();
         clearGraceTimer();
@@ -161,12 +171,12 @@ function WebHoverCard({
       }
       return false;
     },
-    [clearGraceTimer, focusInside, open, openNow],
+    [clearGraceTimer, focusInside, isOpen, openNow],
   );
 
   const setOverlayScope = useOverlayRegistration({
     keys: ["Escape"],
-    active: !disabled && open,
+    active: isOpen,
     layer,
     onKeyDown: keyPressed,
     manageFocus: false,
@@ -180,7 +190,7 @@ function WebHoverCard({
   );
 
   useEffect(() => {
-    if (!isWeb) return;
+    if (!isWeb || !enabled) return;
     const trigger = triggerRef.current as unknown as HTMLElement | null;
     if (!trigger) return;
     const close = () => {
@@ -199,18 +209,18 @@ function WebHoverCard({
     // Only keyboard focus keeps the card open, so only losing keyboard focus closes it. A button
     // that disables itself on press drops pointer focus while the pointer is still on the card.
     const focusLeft = (event: FocusEvent) => {
+      const target = event.target as Node | null;
       const next = event.relatedTarget as Node | null;
-      if (
-        keyboardFocusedRef.current &&
-        !trigger.contains(next) &&
-        !(contentRef.current as unknown as HTMLElement | null)?.contains(next)
-      ) {
+      const content = contentRef.current as unknown as HTMLElement | null;
+      const leftCard = trigger.contains(target) || Boolean(content?.contains(target));
+      const stayedInside = trigger.contains(next) || Boolean(content?.contains(next));
+      if (keyboardFocusedRef.current && leftCard && !stayedInside) {
         scheduleClose();
       }
     };
     const activateClosedTrigger = (event: KeyboardEvent) => {
       if (
-        !open &&
+        !isOpen &&
         !event.defaultPrevented &&
         !event.isComposing &&
         ["ArrowDown", "Enter", " "].includes(event.key)
@@ -233,31 +243,50 @@ function WebHoverCard({
       document.removeEventListener("scroll", scrolled, true);
       window.removeEventListener("resize", close);
     };
-  }, [clearGraceTimer, keyPressed, open, openNow, scheduleClose]);
+  }, [clearGraceTimer, enabled, isOpen, keyPressed, openNow, scheduleClose]);
 
   // While open, the safe zone covers trigger + content + the bridge between
   // them. Close only fires when the pointer leaves the safe zone; re-entering
   // it (including the bridge) cancels the pending close.
   useHoverSafeZone({
-    enabled: open,
+    enabled: isOpen,
     triggerRef,
     contentRef,
     onEnterSafeZone: clearGraceTimer,
     onLeaveSafeZone: scheduleClose,
   });
 
+  // Reset open and stale keyboard-focus tracking while listeners are detached so revealing the
+  // panel later neither reopens the card nor lets external focusout events dismiss a new hover.
   useEffect(() => {
-    if (disabled) {
-      clearGraceTimer();
-      setOpen(false);
+    if (!enabled) {
+      keyboardFocusedRef.current = false;
+      closeNow();
+      releaseLayer();
     }
-  }, [clearGraceTimer, disabled]);
+  }, [closeNow, enabled, releaseLayer]);
 
-  useEffect(() => clearGraceTimer, [clearGraceTimer]);
+  const releaseLayerRef = useRef(releaseLayer);
+  releaseLayerRef.current = releaseLayer;
+  useEffect(
+    () => () => {
+      clearGraceTimer();
+      releaseLayerRef.current();
+    },
+    [clearGraceTimer],
+  );
 
   const value = useMemo<HoverCardContextValue>(
-    () => ({ open, layer, setTriggerRef, triggerRef, contentRef, openNow, scheduleClose }),
-    [open, layer, setTriggerRef, openNow, scheduleClose],
+    () => ({
+      open: isOpen,
+      layer,
+      setTriggerRef,
+      triggerRef,
+      contentRef,
+      openNow,
+      scheduleClose,
+    }),
+    [isOpen, layer, setTriggerRef, openNow, scheduleClose],
   );
 
   return (
@@ -316,13 +345,34 @@ export function HoverCardContent(props: HoverCardContentProps): ReactElement | n
   const portalHostName = useFloatingPanelPortalHostName();
   if (!ctx?.open) return null;
   return (
-    <Portal hostName={portalHostName}>
+    <HoverCardPortal key={portalHostName} hostName={portalHostName}>
       <HoverCardSurface
         {...props}
         layer={ctx.layer}
         triggerRef={ctx.triggerRef}
         contentRef={ctx.contentRef}
       />
+    </HoverCardPortal>
+  );
+}
+
+function HoverCardPortal({
+  hostName,
+  children,
+}: {
+  hostName: string;
+  children: ReactNode;
+}): ReactElement {
+  const portalName = useId();
+  const { removePortal } = usePortal(hostName);
+
+  // When a non-discrete commit (such as an RPC-driven tab change) crosses a frame boundary, the
+  // browser paints before @gorhom/portal's queued passive unmount effect runs.
+  useLayoutEffect(() => () => removePortal(portalName), [portalName, removePortal]);
+
+  return (
+    <Portal name={portalName} hostName={hostName}>
+      {children}
     </Portal>
   );
 }
@@ -404,10 +454,11 @@ function HoverCardSurface({
       pointerEvents="box-none"
       style={[styles.portalOverlay, { zIndex: layer }]}
     >
+      {/* Web-only: omit Reanimated's exiting animation, which clones the unmounted node onto the
+          portal host and paints stale cards across tab switches and sibling replacements. */}
       <FloatingSurface
         ref={contentRef}
         entering={FadeIn.duration(80)}
-        exiting={FadeOut.duration(80)}
         collapsable={false}
         onLayout={place}
         role={role}
