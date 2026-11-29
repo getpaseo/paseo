@@ -922,4 +922,7 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-export const sheetSearchFooterStyle = styles.searchFooter;
+/** Read at render time rather than module scope (docs/unistyles.md). */
+export function getSheetSearchFooterStyle() {
+  return styles.searchFooter;
+}

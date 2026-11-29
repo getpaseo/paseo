@@ -14,9 +14,9 @@ import {
 import { ModelProviderGlyph, useSelectedModelLabels } from "@/components/model-browser";
 import { DesktopModelPicker, type ModelPickerActions } from "@/components/model-browser-panes";
 import {
+  getSheetSearchFooterStyle,
   MobileModelPageView,
   SheetSearchDock,
-  sheetSearchFooterStyle,
   useMobileModelPage,
 } from "@/components/mobile-model-page";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -314,7 +314,7 @@ function CompactCombinedModelSelector({
         snapPoints={SHEET_SNAP_POINTS}
         scrollable={false}
         footer={footer}
-        footerContainerStyle={sheetSearchFooterStyle}
+        footerContainerStyle={getSheetSearchFooterStyle()}
         keyboard={keyboard}
         contentStyle={styles.sheetBody}
         testID="model-selector-sheet"
