@@ -7,7 +7,7 @@ import {
 } from "react-native";
 import { Search, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { Theme } from "@/styles/theme";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
@@ -35,6 +35,11 @@ export interface SearchFieldProps {
   fullWidth?: boolean;
   /** `sm` heads a list in tight chrome such as a sidebar pane. */
   size?: "sm" | "md";
+  /**
+   * `card` matches a compact `SettingsCard` row's height, corner radius, horizontal inset, and
+   * leading glyph rail so a docked sheet search aligns with the cards above it.
+   */
+  variant?: "default" | "card";
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
   testID?: string;
@@ -56,6 +61,7 @@ export function SearchField({
   clearAccessibilityLabel,
   fullWidth = false,
   size = "md",
+  variant = "default",
   clearOnEscape = false,
   testID,
   clearTestID,
@@ -79,17 +85,21 @@ export function SearchField({
     if (value === "" && inputRef.current?.getText()) inputRef.current.replaceText("");
   }, [value]);
   const small = size === "sm";
+  const card = variant === "card";
+  const leadingIcon = <ThemedSearch size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 
   return (
     <View
+      testID={testID ? `${testID}-container` : undefined}
       style={[
         styles.field,
         small && styles.fieldSmall,
+        card && styles.fieldCard,
         fullWidth && styles.fieldFullWidth,
         isFocused && styles.fieldFocused,
       ]}
     >
-      <ThemedSearch size={14} uniProps={mutedColorMapping} />
+      {card ? <View style={styles.leadingSlot}>{leadingIcon}</View> : leadingIcon}
       <ThemedTextInput
         testID={testID}
         ref={inputRef}
@@ -112,8 +122,9 @@ export function SearchField({
           accessibilityRole="button"
           accessibilityLabel={clearAccessibilityLabel}
           hitSlop={8}
+          style={card ? styles.clearSlot : undefined}
         >
-          <ThemedX size={14} uniProps={mutedColorMapping} />
+          <ThemedX size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
         </Pressable>
       ) : null}
     </View>
@@ -141,6 +152,25 @@ const styles = StyleSheet.create((theme) => ({
     height: CONTROL_HEIGHTS.sm,
     paddingVertical: 0,
     paddingHorizontal: theme.spacing[1.5],
+  },
+  fieldCard: {
+    // Matches a collapsed SettingsCard row: 44pt inner row height + 1px top/bottom border = 46pt.
+    height: 46,
+    paddingVertical: 0,
+    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
+    borderRadius: theme.borderRadius.lg,
+  },
+  leadingSlot: {
+    width: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  clearSlot: {
+    width: ICON_SIZE.sm,
+    height: ICON_SIZE.sm,
+    marginRight: -theme.spacing[1],
+    alignItems: "center",
+    justifyContent: "center",
   },
   fieldFullWidth: {
     maxWidth: "100%",

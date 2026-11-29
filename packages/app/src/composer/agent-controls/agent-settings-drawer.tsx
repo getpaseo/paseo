@@ -13,6 +13,7 @@ import { ModelProviderGlyph } from "@/components/model-browser";
 import type { ModelPickerActions } from "@/components/model-browser-panes";
 import {
   CollapsibleProfilesCard,
+  getSheetSearchFooterStyle,
   MobileModelPageView,
   SheetSearchDock,
   useMobileModelPage,
@@ -352,6 +353,7 @@ export function AgentSettingsDrawer({
       snapPoints={SNAP_POINTS}
       scrollable={false}
       footer={footer}
+      footerContainerStyle={getSheetSearchFooterStyle()}
       keyboard={keyboard}
       contentStyle={styles.sheetBody}
       contextBridge={contextBridge}

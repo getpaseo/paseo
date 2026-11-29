@@ -627,7 +627,8 @@ export async function expectProfilesEditLink(page: Page): Promise<void> {
     exact: true,
   });
   await expect(edit).toBeVisible();
-  await expect(edit).toHaveText("Edit");
+  await expect(edit).toHaveText("");
+  await expect(edit.locator("svg")).toBeVisible();
 }
 
 /** With no profiles, the Profiles entry offers to create one instead of listing any. */
