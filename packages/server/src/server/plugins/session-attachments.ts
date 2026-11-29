@@ -13,7 +13,10 @@ export interface SessionOpenPlugin {
   id: string;
   instanceId: string;
   /** Runs this plugin's `agent.open.before` callback and returns its validated result. */
-  open(input: SessionOpenWireRequest): Promise<SessionOpenWireRequest>;
+  open(
+    input: SessionOpenWireRequest,
+    report?: (required: boolean) => void,
+  ): Promise<SessionOpenWireRequest>;
   /** Drops the agent's tool definitions inside this plugin's process. */
   detach(agentId: string): void;
 }
@@ -79,11 +82,16 @@ export class SessionAttachments {
       }
       const base: SessionOpenWireRequest = { ...request, tools: [], mcpServers: {} };
       const contributions: Contribution[] = [];
+      const participants = new Map<string, string>();
+      const requiresPlugins: string[] = [];
       let current = base;
       for (const plugin of this.plugins.sessionOpenPlugins()) {
         const input: SessionOpenWireRequest = { ...current, tools: [], mcpServers: {} };
         try {
-          const output = await plugin.open(input);
+          const output = await plugin.open(input, (required) => {
+            participants.set(plugin.id, plugin.instanceId);
+            if (required) requiresPlugins.push(plugin.id);
+          });
           const tools = stampTools(plugin, output.tools);
           assertNoToolCollision(contributions, plugin.id, tools);
           contributions.push({
@@ -106,6 +114,8 @@ export class SessionAttachments {
       let launch: PluginSessionOpenResult;
       try {
         launch = composeLaunch(base, contributions);
+        if (requiresPlugins.length) launch.requiresPlugins = requiresPlugins;
+        launch.participants = participants;
       } catch (error) {
         this.plugins.detachEverywhere(request.agentId);
         throw error;

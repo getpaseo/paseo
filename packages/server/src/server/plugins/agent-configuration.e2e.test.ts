@@ -1,10 +1,15 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { BuiltinPluginLoader } from "./builtin/index.js";
+import { ensureAgentLoaded } from "../agent/agent-loading.js";
+import { ScheduleService } from "../schedule/service.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import type { AgentClient, AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import { ClaudeAgentClient } from "../agent/providers/claude/agent.js";
@@ -316,5 +321,256 @@ export default function contribute(server) {
     await client.close();
     await daemon.close();
     await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
+
+async function writeRequiringPlugin(directory: string): Promise<void> {
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id: "required-sandbox", requirements: { paseo: ">=0.14.0-beta.1" } }),
+  );
+  await writeFile(
+    path.join(directory, "index.server.ts"),
+    `
+export default function contribute(server) {
+  server.addHook("agent.create.before", async ({ request }) =>
+    request.requirePlugin === undefined ? request : { ...request, requirePlugin: true },
+  );
+  server.addHook("agent.open.before", async ({ request }) => request);
+  return () => {};
+}
+`,
+  );
+}
+
+test("restart recovery and history require the saved plugin before resuming by ID", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-required-restart-"));
+  const directory = path.join(root, "plugin");
+  await mkdir(directory);
+  await writeRequiringPlugin(directory);
+  const recoveryErrors: unknown[] = [];
+  const options = {
+    daemonVersion: "0.14.0-beta.1",
+    paseoHomeRoot: path.join(root, "home"),
+    staticDir: path.join(root, "static"),
+    cleanup: false,
+    pluginsEnabled: true,
+    resumeOnStartup: true,
+    mcpEnabled: false,
+    logger: pino(
+      { level: "error" },
+      {
+        write(line) {
+          const event = JSON.parse(line);
+          if (event.msg === "Agent restart recovery failed") recoveryErrors.push(event);
+        },
+      },
+    ),
+  };
+  const installed = { source: "directory" as const, path: directory };
+  const codex = createTestAgentClient("codex");
+  const resume = vi.spyOn(codex, "resumeSession");
+  const boot = (enabled: boolean) =>
+    createTestPaseoDaemon({
+      ...options,
+      plugins: { "sandbox-runtime": { ...installed, enabled } },
+      agentClients: { codex },
+    });
+  let daemon = await boot(true);
+  try {
+    const saved = await daemon.daemon.agentManager.createAgent(
+      { provider: "codex", cwd: root },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await daemon.daemon.agentManager.closeAgent(saved.id);
+    const storage = daemon.daemon.agentStorage;
+    const record = (await storage.get(saved.id))!;
+    expect(record.requiresPlugins).toEqual(["sandbox-runtime"]);
+    await storage.upsert({ ...record, resumeOnStartup: true });
+    await daemon.close();
+    daemon = await boot(false);
+    const manager = daemon.daemon.agentManager;
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: options.daemonVersion,
+    });
+    try {
+      await client.connect();
+      await client.fetchAgents({ subscribe: {} });
+      await expect
+        .poll(() => recoveryErrors)
+        .toContainEqual(
+          expect.objectContaining({
+            agentId: saved.id,
+            err: expect.objectContaining({ code: "required_plugin_inactive" }),
+          }),
+        );
+      await expect(client.refreshAgent(saved.id)).rejects.toThrow("sandbox-runtime");
+      const deps = {
+        agentManager: manager,
+        agentStorage: daemon.daemon.agentStorage,
+        logger: pino({ level: "silent" }),
+      };
+      await manager.archiveSnapshot(saved.id, new Date().toISOString());
+      await expect(ensureAgentLoaded(saved.id, { ...deps, purpose: "history" })).rejects.toThrow(
+        "sandbox-runtime",
+      );
+      expect(resume).not.toHaveBeenCalled();
+      expect(manager.getAgent(saved.id)).toBeNull();
+      await client.enablePlugin("sandbox-runtime");
+      await ensureAgentLoaded(saved.id, { ...deps, purpose: "history" });
+      expect(resume.mock.calls.map((call) => call[3]?.purpose)).toEqual(["history"]);
+      await manager.closeAgent(saved.id);
+      await client.refreshAgent(saved.id);
+      expect(resume.mock.calls.map((call) => call[3]?.purpose)).toEqual(["history", "interactive"]);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("scheduled runs wait for plugins to load at daemon start", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-required-plugin-schedule-"));
+  const pluginDirectory = path.join(root, "plugin");
+  const workspace = path.join(root, "workspace");
+  await mkdir(pluginDirectory, { recursive: true });
+  await mkdir(workspace, { recursive: true });
+  await writeRequiringPlugin(pluginDirectory);
+  const options = {
+    daemonVersion: "0.14.0-beta.1",
+    paseoHomeRoot: path.join(root, "daemon"),
+    staticDir: path.join(root, "static"),
+    cleanup: false,
+    mcpEnabled: false,
+    pluginsEnabled: true,
+    plugins: {
+      "required-sandbox": { source: "directory" as const, path: pluginDirectory, enabled: true },
+    },
+  };
+  try {
+    const first = await createTestPaseoDaemon({
+      ...options,
+      agentClients: { codex: createTestAgentClient("codex") },
+    });
+    const firstClient = new DaemonClient({
+      url: `ws://127.0.0.1:${first.port}/ws`,
+      appVersion: "0.14.0-beta.1",
+    });
+    let scheduleId: string;
+    let manualId: string;
+    try {
+      await firstClient.connect();
+      await firstClient.fetchAgents({ subscribe: {} });
+      const agent = await firstClient.createAgent({ provider: "codex", cwd: workspace });
+      const created = await firstClient.scheduleCreate({
+        prompt: "check in",
+        cadence: { type: "cron", expression: "0 0 1 1 *" },
+        target: { type: "agent", agentId: agent.id },
+      });
+      scheduleId = created.schedule!.id;
+      const manual = await firstClient.scheduleCreate({
+        prompt: "manual check",
+        cadence: { type: "cron", expression: "0 0 1 1 *" },
+        target: { type: "new-agent", config: { provider: "codex", cwd: workspace } },
+      });
+      manualId = manual.schedule!.id;
+    } finally {
+      await firstClient.close();
+      await first.close();
+    }
+
+    const scheduleFile = path.join(
+      options.paseoHomeRoot,
+      ".paseo",
+      "schedules",
+      `${scheduleId}.json`,
+    );
+    const readSchedule = async () => JSON.parse(await readFile(scheduleFile, "utf8"));
+    const due = "2030-01-02T00:00:02.000Z";
+    await writeFile(scheduleFile, JSON.stringify({ ...(await readSchedule()), nextRunAt: due }));
+
+    const loading = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const loader = new BuiltinPluginLoader(undefined, []);
+    vi.spyOn(loader, "load").mockImplementation(async () => {
+      loading.resolve();
+      await ready.promise;
+    });
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2030-01-02T00:00:00.000Z"));
+    const ticks = vi.spyOn(ScheduleService.prototype, "tick");
+    const requested = Promise.withResolvers<void>();
+    const runOnce = ScheduleService.prototype.runOnce;
+    const observed = vi
+      .spyOn(ScheduleService.prototype, "runOnce")
+      .mockImplementation(function (this: ScheduleService, id) {
+        const result = runOnce.call(this, id);
+        requested.resolve();
+        return result;
+      });
+    const mcp = new McpClient({ name: "schedule-test", version: "1" });
+    const restarting = createTestPaseoDaemon({
+      ...options,
+      listenPort: first.port,
+      mcpEnabled: true,
+      builtinPlugins: loader,
+      agentClients: { codex: createTestAgentClient("codex") },
+    });
+    try {
+      await Promise.race([
+        loading.promise,
+        restarting.then(() => {
+          throw new Error("Plugin loader did not run");
+        }),
+      ]);
+      await mcp.connect(
+        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${first.port}/mcp/agents`)),
+      );
+      const manual = mcp.callTool({ name: "run_schedule_once", arguments: { id: manualId } });
+      await Promise.race([
+        requested.promise,
+        manual.then(() => {
+          throw new Error("Manual request did not reach the scheduler");
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(ticks).not.toHaveBeenCalled();
+      expect(await readSchedule()).toMatchObject({ nextRunAt: due, runs: [] });
+      ready.resolve();
+      const second = await restarting;
+      const result = await manual;
+      expect(result.isError).not.toBe(true);
+      const manualSchedule = JSON.parse(
+        await readFile(path.join(second.paseoHome, "schedules", `${manualId}.json`), "utf8"),
+      );
+      expect(manualSchedule.runs).toEqual([
+        expect.objectContaining({ status: "succeeded", agentId: expect.any(String) }),
+      ]);
+      expect(
+        (await second.daemon.agentStorage.get(manualSchedule.runs[0].agentId))?.requiresPlugins,
+      ).toEqual(["required-sandbox"]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ticks).toHaveBeenCalledTimes(1);
+      await ticks.mock.results[0]!.value;
+      expect((await readSchedule()).runs).toEqual([
+        expect.objectContaining({ scheduledFor: due, status: "succeeded" }),
+      ]);
+    } finally {
+      ready.resolve();
+      try {
+        await mcp.close();
+        await (await restarting).close();
+      } finally {
+        observed.mockRestore();
+        ticks.mockRestore();
+        vi.useRealTimers();
+      }
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 }, 60_000);

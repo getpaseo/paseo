@@ -5591,7 +5591,6 @@ export class Session {
     let snapshot: ManagedAgent;
     const existing = this.agentManager.getAgent(agentId);
     if (existing) {
-      await this.interruptAgentIfRunning(agentId);
       snapshot = await this.agentManager.reloadAgentSession(agentId, undefined, {
         rehydrateFromDisk: true,
       });

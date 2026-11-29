@@ -217,6 +217,154 @@ test("session hooks attach tools only to matching agents over MCP, with validate
   }
 }, 60_000);
 
+test("live input keeps its wrap and an idle prompt must reopen after plugin loss", async () => {
+  const held = Promise.withResolvers<void>();
+  const h = await setup(false, wrapPluginSource("first", true), undefined, {
+    beforeTurnComplete: () => held.promise,
+    onInterrupt: () => held.resolve(),
+  });
+  try {
+    const agent = await h.create();
+    const manager = h.daemon.daemon.agentManager;
+    await h.client.sendMessage(agent.id, "hold");
+    await expect.poll(() => manager.getAgent(agent.id)?.activeTurnId).toBeTruthy();
+    await h.client.disablePlugin("tools-test");
+    await h.client.sendMessage(agent.id, "keep working", { activeTurnBehavior: "steer" });
+    expect(h.steers).toHaveLength(1);
+    await expect(h.client.refreshAgent(agent.id)).rejects.toThrow("tools-test");
+    expect(h.events.interrupts).toBe(0);
+    expect(manager.hasInFlightRun(agent.id)).toBe(true);
+    held.resolve();
+    await expect.poll(() => manager.hasInFlightRun(agent.id)).toBe(false);
+    await expect(h.client.sendMessage(agent.id, "requires a reopen")).rejects.toThrow("tools-test");
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(h.launches).toHaveLength(1);
+    expect(h.turns).toHaveLength(1);
+    await h.client.enablePlugin("tools-test");
+    await h.client.refreshAgent(agent.id);
+    expect(h.launches.map(({ context }) => context?.wrap)).toEqual([
+      [process.execPath, "--sandbox-profile", "first"],
+      [process.execPath, "--sandbox-profile", "first"],
+    ]);
+  } finally {
+    held.resolve();
+    await h.close();
+  }
+}, 60_000);
+
+test("archived import reopens by ID and new sessions can open while the plugin is disabled", async () => {
+  const h = await setup(false, wrapPluginSource("first", true));
+  const storage = h.daemon.daemon.agentStorage;
+  const manager = h.daemon.daemon.agentManager;
+  try {
+    const original = await h.client.importAgent({
+      provider: "codex",
+      sessionId: "selected-import",
+      cwd: h.directory,
+    });
+    const handle = manager.getAgent(original.id)!.persistence!;
+    await h.client.archiveAgent(original.id);
+    await h.client.disablePlugin("tools-test");
+    const reimport = () =>
+      h.client.importAgent({ provider: "codex", sessionId: handle.sessionId, cwd: h.directory });
+    await expect(reimport()).rejects.toThrow("tools-test");
+    expect((await storage.get(original.id))?.archivedAt).toBeTruthy();
+    expect(h.launches).toHaveLength(1);
+    await h.client.enablePlugin("tools-test");
+    expect((await reimport()).id).toBe(original.id);
+    expect(h.launches.at(-1)?.context?.wrap).toEqual([
+      process.execPath,
+      "--sandbox-profile",
+      "first",
+    ]);
+    await h.client.disablePlugin("tools-test");
+    const resumed = await h.client.resumeAgent(handle, { cwd: h.directory });
+    const imported = await h.client.importAgent({
+      provider: "codex",
+      sessionId: "fresh-thread",
+      cwd: h.directory,
+    });
+    await manager.flush();
+    expect(new Set([original.id, resumed.id, imported.id]).size).toBe(3);
+    for (const agent of [resumed, imported]) {
+      const record = await storage.get(agent.id);
+      expect(record?.id).toBe(agent.id);
+      expect(record).not.toHaveProperty("requiresPlugins");
+    }
+    expect((await storage.get(original.id))?.requiresPlugins).toEqual(["tools-test"]);
+  } finally {
+    await h.close();
+  }
+}, 60_000);
+
+test.each(["import catalog", "refresh close"] as const)(
+  "refuses a changed required instance during %s",
+  async (window) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const wait = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const source = `
+    export default function contribute(server) {
+      server.addHook("agent.create.before", ({request}) => ({...request, requirePlugin: true}));
+      server.addHook("agent.open.before", ({request}) => {
+        if (request.reason === "import") return {...request, requirePlugin: true};
+      });
+      return () => {};
+    }`;
+    const h = await setup(true, source, undefined, {
+      closeSession: window === "refresh close" ? wait : undefined,
+    });
+    const admin = new DaemonClient({
+      url: `ws://127.0.0.1:${h.daemon.port}/ws`,
+      appVersion: "0.14.0-beta.1",
+    });
+    try {
+      await admin.connect();
+      const manager = h.daemon.daemon.agentManager;
+      const agent = await h.create();
+      const original = h.launches[0]!.context!.paseoTools!;
+      manager.setPaseoToolCatalogFactory(async () => {
+        if (window === "import catalog") await wait();
+        return original;
+      });
+      const pending =
+        window === "import catalog"
+          ? manager.importProviderSession({
+              provider: "codex",
+              providerHandleId: "untracked-import-thread",
+              cwd: h.directory,
+              workspaceId: "workspace",
+            })
+          : h.client.refreshAgent(agent.id);
+      await Promise.all([
+        expect(pending).rejects.toThrow("tools-test"),
+        (async () => {
+          await entered.promise;
+          try {
+            if (window === "import catalog") await admin.reloadPlugin("tools-test");
+            else await admin.disablePlugin("tools-test");
+          } finally {
+            release.resolve();
+          }
+        })(),
+      ]);
+      if (window === "refresh close") {
+        expect(manager.getAgent(agent.id)).toBeNull();
+        expect((await h.daemon.daemon.agentStorage.get(agent.id))?.archivedAt).toBeFalsy();
+      }
+      expect(h.launches).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await admin.close();
+      await h.close();
+    }
+  },
+  60_000,
+);
+
 test("native providers get the same attached schema and execution", async () => {
   const h = await setup(true);
   try {
@@ -588,11 +736,13 @@ test("an idle agent reopens once before its next prompt after a session-hook plu
   }
 }, 60_000);
 
-function wrapPluginSource(profile: string) {
+function wrapPluginSource(profile: string, required = false) {
   return `
 export default function contribute(server) {
+  ${required ? 'server.addHook("agent.create.before", ({ request }) => ({ ...request, requirePlugin: true }));' : ""}
   server.addHook("agent.open.before", async ({ request }) => ({
     ...request,
+    ${required ? '...(request.reason === "import" ? { requirePlugin: true } : {}),' : ""}
     wrap: [${JSON.stringify(process.execPath)}, "--sandbox-profile", ${JSON.stringify(profile)}],
   }));
   return () => {};
@@ -731,9 +881,9 @@ test("a busy agent's MCP lists and calls a restarted plugin's tools without reop
   }
 }, 60_000);
 
-function subagentStatuses(h: Awaited<ReturnType<typeof setup>>, agentId: string) {
-  return h.daemon.daemon.agentManager
-    .listProviderSubagentActivity()
+async function subagentStatuses(h: Awaited<ReturnType<typeof setup>>, agentId: string) {
+  const subagents = await h.daemon.daemon.agentManager.listProviderSubagentActivity();
+  return subagents
     .filter((subagent) => subagent.parentAgentId === agentId)
     .map((subagent) => subagent.status);
 }
@@ -743,11 +893,11 @@ test("reloading a plugin keeps an agent it does not target on its provider sessi
   try {
     const b = await h.create();
     await sendAndFinish(h, b.id, "Emit a provider child");
-    expect(subagentStatuses(h, b.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, b.id)).toEqual(["running"]);
     await h.client.reloadPlugin("tools-test");
     await sendAndFinish(h, b.id, "after reload");
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, b.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, b.id)).toEqual(["running"]);
   } finally {
     await h.close();
   }
@@ -761,7 +911,7 @@ test("a restarted plugin that attaches the same tools keeps the agent's session,
     await h.client.reloadPlugin("tools-test");
     await sendAndFinish(h, a.id, "after reload");
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, a.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
     // The restarted instance counts the one replayed open.
     const mcp = await h.mcp(a.id);
     expect(await mcp.callTool({ name: "other_opens", arguments: {} })).toMatchObject({
@@ -792,7 +942,7 @@ test("reverting a plugin's tool edit lets the agent keep its session, with its s
     expect(await description()).toBe("How often this plugin saw the session open");
     await sendAndFinish(h, a.id, "after revert");
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, a.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
   } finally {
     await h.close();
   }
@@ -1101,7 +1251,7 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
     await reloading;
     await prompting;
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, a.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
     expect(
       await (await h.mcp(a.id)).callTool({ name: "other_opens", arguments: {} }),
     ).toMatchObject({ content: [{ type: "text", text: "1" }] });

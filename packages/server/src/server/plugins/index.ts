@@ -47,6 +47,7 @@ const BUILTIN_PROVIDER_ID_SET: ReadonlySet<string> = new Set(BUILTIN_PROVIDER_ID
 
 interface PluginRuntimePort {
   sessionAttachments?: PluginRuntime["sessionAttachments"];
+  isPluginActive?: PluginRuntime["isPluginActive"];
   isToolPluginAvailable?: PluginRuntime["isToolPluginAvailable"];
   callTool?: PluginRuntime["callTool"];
   emit?: PluginLifecycle["emit"];
@@ -215,6 +216,10 @@ export class PluginService {
       return { isError: true, text: `Plugin is not available: ${pluginId}` };
     return this.runtime.callTool(pluginId, pluginInstanceId, agent, name, input, signal);
   };
+
+  isPluginActive(pluginId: string, instanceId: string): boolean {
+    return this.runtime.isPluginActive?.(pluginId, instanceId) ?? false;
+  }
 
   readonly wait: PluginLifecycle["wait"] = async (name, payload) => {
     await this.runtime.wait?.(name, payload);

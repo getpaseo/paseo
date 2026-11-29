@@ -2363,11 +2363,15 @@ export default function contribute() {
   }
 });
 
-describe("open-hook launch wrap across plugins", () => {
+describe("agent open hooks", () => {
   type OpenInput = Record<string, unknown> & { wrap?: string[] };
 
-  function createHookChild(name: string, hooks: string[], onHook: (input: OpenInput) => unknown) {
-    const child = createReloadChild(name, []);
+  function createHookChild(
+    pluginId: string,
+    hooks: string[],
+    onHook: (input: OpenInput, name: string) => unknown,
+  ) {
+    const child = createReloadChild(pluginId, []);
     const send = child.send.bind(child);
     child.send = (message, callback) => {
       if (message.type === "initialize") {
@@ -2379,10 +2383,15 @@ describe("open-hook launch wrap across plugins", () => {
       }
       if (message.type === "hook") {
         callback?.(null);
-        const { requestId, input } = message as unknown as { requestId: string; input: OpenInput };
-        queueMicrotask(() =>
-          child.emitMessage({ type: "result", requestId, output: onHook(input) }),
-        );
+        const { requestId, name, input } = message as unknown as {
+          requestId: string;
+          name: string;
+          input: OpenInput;
+        };
+        const result = onHook(input, name);
+        const output =
+          name === "agent.open.before" ? { ...(result as object), handlerRan: true } : result;
+        queueMicrotask(() => child.emitMessage({ type: "result", requestId, output }));
         return true;
       }
       return send(message, callback);
@@ -2427,7 +2436,7 @@ describe("open-hook launch wrap across plugins", () => {
       await createPlugin("paseo-safehouse", "export default {}"),
     );
     try {
-      return await runtime.before("agent.open.before", request);
+      return await runtime.sessionAttachments.open(request);
     } finally {
       expect(calls).toEqual(["paseo-safehouse", "zerosub"]);
       await runtime.stopAll();
@@ -2454,5 +2463,175 @@ describe("open-hook launch wrap across plugins", () => {
     await expect(
       openWith((input) => ({ ...input, wrap: ["/usr/bin/other-sandbox"] })),
     ).rejects.toThrow(/Plugin zerosub agent.open.before failed: .*cannot change a wrap/u);
+  });
+
+  type HookInput = Record<string, unknown>;
+  interface HookPlugin {
+    id: string;
+    hooks: string[];
+    onHook?: (name: string, input: HookInput) => unknown;
+  }
+
+  async function startPlugins(plugins: HookPlugin[]) {
+    const children = new Map(
+      plugins.map(
+        (plugin) =>
+          [
+            plugin.id,
+            createHookChild(plugin.id, plugin.hooks, (input, name) =>
+              plugin.onHook ? plugin.onHook(name, input) : input,
+            ),
+          ] as const,
+      ),
+    );
+    const pending = [...children.values()];
+    const runtime = createTestRuntime({ spawnChild: () => pending.shift()! as never });
+    onTestFinished(() => runtime.stopAll());
+    for (const plugin of plugins) {
+      // The manifest ID differs from the runtime ID, as with an install under `--id`.
+      await runtime.startPlugin(plugin.id, await createPlugin("manifest-id", "export default {}"));
+    }
+    return { runtime, children };
+  }
+
+  const createRequest = { config: { provider: "codex", cwd: "/project" }, env: {}, metadata: {} };
+  const both = ["agent.create.before", "agent.open.before"];
+
+  it("records the runtime ID of each plugin that opts in, and asks each plugin afresh", async () => {
+    const received: Array<[string, unknown]> = [];
+    const optIn = (id: string) => (_name: string, input: HookInput) => {
+      received.push([id, input.requirePlugin]);
+      return { ...input, requirePlugin: true };
+    };
+    const { runtime } = await startPlugins([
+      { id: "audit", hooks: both, onHook: optIn("audit") },
+      { id: "other-id", hooks: both, onHook: optIn("other-id") },
+      {
+        id: "quiet",
+        hooks: both,
+        onHook: (_name, input) => {
+          received.push(["quiet", input.requirePlugin]);
+          return input;
+        },
+      },
+    ]);
+
+    const result = await runtime.before("agent.create.before", createRequest);
+    expect(result.requiresPlugins).toEqual(["audit", "other-id"]);
+    expect(result).not.toHaveProperty("requirePlugin");
+    expect(received).toEqual([
+      ["audit", false],
+      ["other-id", false],
+      ["quiet", false],
+    ]);
+  });
+
+  it("leaves the requirement absent when no plugin opts in", async () => {
+    const { runtime } = await startPlugins([{ id: "quiet", hooks: both }]);
+    const result = await runtime.before("agent.create.before", createRequest);
+    expect(result).not.toHaveProperty("requiresPlugins");
+    expect(result).not.toHaveProperty("requirePlugin");
+  });
+
+  it("fails the create when a plugin without an open hook requires itself", async () => {
+    const { runtime } = await startPlugins([
+      {
+        id: "notes",
+        hooks: ["agent.create.before"],
+        onHook: (_name, input) => ({ ...input, requirePlugin: true }),
+      },
+    ]);
+    await expect(runtime.before("agent.create.before", createRequest)).rejects.toThrow(
+      "Plugin notes agent.create.before failed: requirePlugin needs an agent.open.before hook",
+    );
+  });
+
+  it("lists the plugins whose open hook ran and asks for the requirement only on import", async () => {
+    const received: unknown[] = [];
+    let force = false;
+    const { runtime, children } = await startPlugins([
+      { id: "dropped", hooks: ["agent.open.before"] },
+      {
+        id: "sandbox",
+        hooks: ["agent.open.before"],
+        onHook: (_name, input) => {
+          received.push(input.requirePlugin);
+          return "requirePlugin" in input || force ? { ...input, requirePlugin: true } : input;
+        },
+      },
+    ]);
+    children.get("dropped")!.emitMessage({ type: "hooks.changed", hooks: [] });
+
+    const resumed = await runtime.sessionAttachments.open(request);
+    expect(resumed.participants?.has("sandbox")).toBe(true);
+    expect(resumed.participants?.has("dropped")).toBe(false);
+    expect(resumed).not.toHaveProperty("requiresPlugins");
+
+    const imported = await runtime.sessionAttachments.open({
+      ...request,
+      reason: "import",
+    });
+    expect(imported.participants?.has("sandbox")).toBe(true);
+    expect(imported.participants?.has("dropped")).toBe(false);
+    expect(imported.requiresPlugins).toEqual(["sandbox"]);
+    expect(imported).not.toHaveProperty("requirePlugin");
+    expect(received).toEqual([undefined, false]);
+
+    force = true;
+    await expect(runtime.sessionAttachments.open(request)).rejects.toThrow(
+      "agent.open.before hooks can set requirePlugin only on import opens",
+    );
+  });
+
+  it("counts a void open handler but not an empty child dispatch with a stale parent catalog", async () => {
+    const directory = await createPlugin(
+      "once",
+      `
+      export default function contribute(server) {
+        const remove = server.addHook("agent.open.before", () => { remove(); });
+        return remove;
+      }`,
+    );
+    const runtime = createTestRuntime({
+      spawnChild: () => {
+        const child = spawnObservedPluginProcess(() => {});
+        const emit = child.emit.bind(child);
+        child.emit = (event, ...args) => {
+          if (event === "message" && args[0]?.type === "hooks.changed") return true;
+          return emit(event, ...args);
+        };
+        return child;
+      },
+    });
+    onTestFinished(() => runtime.stopAll());
+    await runtime.startPlugin("once", directory);
+    expect((await runtime.sessionAttachments.open(request)).participants?.has("once")).toBe(true);
+    expect(runtime.isPluginActive("once")).toBe(true);
+    expect((await runtime.sessionAttachments.open(request)).participants?.has("once")).toBe(false);
+  });
+
+  it("counts a plugin active only while it is published, running and has an open hook", async () => {
+    const { runtime, children } = await startPlugins([
+      { id: "crashes", hooks: ["agent.open.before"] },
+      { id: "drops-hook", hooks: ["agent.open.before"] },
+      { id: "notes", hooks: ["agent.create.before"] },
+      { id: "sandbox", hooks: ["agent.open.before"] },
+    ]);
+    expect(runtime.isPluginActive("sandbox")).toBe(true);
+    expect(runtime.isPluginActive("notes")).toBe(false);
+    expect(runtime.isPluginActive("absent")).toBe(false);
+
+    children.get("drops-hook")!.emitMessage({ type: "hooks.changed", hooks: [] });
+    expect(runtime.isPluginActive("drops-hook")).toBe(false);
+
+    expect(runtime.isPluginActive("crashes")).toBe(true);
+    // Disconnected but not yet unpublished: the child no longer runs, so the plugin is inactive.
+    children.get("crashes")!.disconnect();
+    expect(runtime.isPluginActive("crashes")).toBe(false);
+    children.get("crashes")!.kill();
+    await vi.waitFor(() => expect(runtime.isPluginActive("crashes")).toBe(false));
+
+    await runtime.stopPluginById("sandbox");
+    expect(runtime.isPluginActive("sandbox")).toBe(false);
   });
 });

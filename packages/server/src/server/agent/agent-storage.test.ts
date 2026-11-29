@@ -384,6 +384,54 @@ describe("AgentStorage", () => {
     expect(await cleared.get("agent-metrics")).not.toHaveProperty("sessionMetrics");
   });
 
+  test("upsert omits an empty requiresPlugins list from the stored record", async () => {
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    const id = "plain-agent";
+    await storage.upsert({
+      id,
+      provider: "codex",
+      cwd: tmpDir,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      labels: {},
+      metadata: {},
+      lastStatus: "closed",
+      requiresPlugins: [],
+    });
+
+    const file = JSON.parse(await fs.readFile(findRecordFile(storagePath, id), "utf8"));
+    expect(file).not.toHaveProperty("requiresPlugins");
+    expect(await storage.get(id)).not.toHaveProperty("requiresPlugins");
+  });
+
+  test("required plugins round-trip, are never written empty, and survive a snapshot without them", async () => {
+    await storage.applySnapshot({
+      ...createManagedAgent({ id: "guarded-agent", cwd: "/tmp/project" }),
+      requiresPlugins: ["sandbox", "audit"],
+    });
+    await storage.applySnapshot(createManagedAgent({ id: "plain-agent", cwd: "/tmp/project" }));
+    await storage.applySnapshot({
+      ...createManagedAgent({ id: "empty-agent", cwd: "/tmp/project" }),
+      requiresPlugins: [],
+    });
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    expect((await reloaded.get("guarded-agent"))?.requiresPlugins).toEqual(["sandbox", "audit"]);
+    for (const id of ["plain-agent", "empty-agent"]) {
+      expect(await reloaded.get(id)).not.toHaveProperty("requiresPlugins");
+      const file = JSON.parse(await fs.readFile(findRecordFile(storagePath, id), "utf8"));
+      expect(file).not.toHaveProperty("requiresPlugins");
+    }
+
+    // An open path that forgets the list cannot erase it.
+    await reloaded.applySnapshot(createManagedAgent({ id: "guarded-agent", cwd: "/tmp/project" }));
+    expect((await reloaded.get("guarded-agent"))?.requiresPlugins).toEqual(["sandbox", "audit"]);
+    const stale = { ...(await reloaded.get("guarded-agent"))!, requiresPlugins: [] };
+    await reloaded.upsert(stale);
+    const again = new AgentStorage(storagePath, createTestLogger());
+    expect((await again.get("guarded-agent"))?.requiresPlugins).toEqual(["sandbox", "audit"]);
+  });
+
   test("a record stored with featureValues loads them in providerOptions", async () => {
     await storage.applySnapshot(createManagedAgent({ id: "agent-legacy" }));
     const file = findRecordFile(storagePath, "agent-legacy");

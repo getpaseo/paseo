@@ -28,6 +28,9 @@ export type SessionOpenWireRequest = Omit<PluginSessionOpenRequest, "tools"> & {
 };
 
 export type PluginSessionOpenResult = SessionOpenWireRequest & {
+  requiresPlugins?: string[];
+  /** Installed IDs and instances whose child actually ran an open handler. */
+  participants?: ReadonlyMap<string, string>;
   tools: AttachedAgentTool[];
   mcpServerOwners: Record<string, string>;
 };

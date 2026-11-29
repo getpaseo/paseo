@@ -55,6 +55,21 @@ test("an idle follow-up is submitted as a prompt so OMP can start a turn", async
   ]);
 });
 
+test("changing approval mode restarts OMP with the session's original wrap", async () => {
+  const runtime = new FakeOmp();
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+  const session = await client.createSession(
+    { provider: "omp", cwd: process.cwd(), modeId: "full" },
+    { wrap: ["/sandbox", "--profile", "project"] },
+  );
+  onTestFinished(() => session.close());
+  await session.setMode("ask");
+  expect(runtime.recordedLaunches.map((launch) => launch.wrap)).toEqual([
+    ["/sandbox", "--profile", "project"],
+    ["/sandbox", "--profile", "project"],
+  ]);
+});
+
 test("OMP ready timeout defaults to 20 seconds and RPC timeout overrides both", () => {
   expect(resolveOmpProviderOptions({}).runtimeOptions).toMatchObject({
     readyTimeoutMs: 20_000,
