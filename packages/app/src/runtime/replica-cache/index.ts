@@ -257,6 +257,8 @@ const StoredAgentSnapshotSchema = z.strictObject({
   lastError: z.string().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()),
+  // Require metadata so older rows invalidate the agent cursor and refetch from the daemon.
+  metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
   // Optional: clients without background_agents never received a background agent to cache.
   background: z.boolean().optional(),
   requiresAttention: z.boolean().optional(),
@@ -705,6 +707,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     title: agent.title,
     labels: agent.labels,
+    metadata: agent.metadata ?? {},
     ...(agent.background ? { background: true } : {}),
     requiresAttention: agent.requiresAttention ?? false,
     backgroundWork: agent.backgroundWork,
