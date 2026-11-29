@@ -391,6 +391,84 @@ async function runControlTaps() {
   );
 }
 
+// Fullscreen is a layout mode of the same mounted editor: the toggle keeps its focus and
+// the keyboard, and each mode lands at its resting place. A focus loss used to close
+// the keyboard on every toggle, and a stale keyboard lift left the fullscreen composer
+// 310pt above the screen with only Send visible. Sample for a while after each
+// toggle, because the stale lift could land late.
+const fullscreenDraft = Array.from(
+  { length: 8 },
+  (_, line) => `Line ${line + 1} of the fullscreen draft`,
+).join("\n");
+
+async function assertFullscreenToggleHolds(name, place) {
+  const deadline = Date.now() + 2_500;
+  let samples = 0;
+  while (Date.now() < deadline || samples < 3) {
+    const snap = snapshot(`${name}-${samples}`);
+    samples += 1;
+    // A dismissed keyboard stays in the tree for a while, parked below the screen.
+    const screen = snap.data.nodes.find((node) => node.type === "Application").rect;
+    if (!keyboardShown(snap) || keyboardTop(snap) >= screen.y + screen.height)
+      throw new Error(`${name}: the toggle closed the keyboard`);
+    const problem = place(snap, keyboardTop(snap));
+    if (problem) throw new Error(`${name}: ${problem}`);
+  }
+  process.stdout.write(`PASS ${name}: keyboard open and placement held over ${samples} samples\n`);
+}
+
+const enteredFullscreen = (snap, keyboard) => {
+  const frame = nodeById(snap, "composer-fullscreen")?.rect;
+  const send = snap.data.nodes.find((node) => node.label === "Send message" && node.rect)?.rect;
+  if (!frame || !send) return "fullscreen composer or Send is missing";
+  // The frame fills the screen below the safe area, behind the keyboard.
+  if (frame.y < 0 || frame.y + frame.height < keyboard)
+    return `fullscreen composer spans ${Math.round(frame.y)}-${Math.round(frame.y + frame.height)}, not the screen behind the keyboard at ${Math.round(keyboard)}`;
+  if (send.y + send.height > keyboard + 1)
+    return `Send ends at ${Math.round(send.y + send.height)}, below the keyboard at ${Math.round(keyboard)}`;
+  return null;
+};
+
+// Leaving fullscreen returns the composer to where it rested on the keyboard before.
+const exitedFullscreen = (resting) => (snap) => {
+  if (nodeById(snap, "composer-fullscreen")) return "still fullscreen";
+  const composer = nodeById(snap, "message-input-root")?.rect;
+  if (!composer) return "composer is missing";
+  const bottom = composer.y + composer.height;
+  if (Math.abs(bottom - resting) > 1)
+    return `composer ends at ${Math.round(bottom)}, not at its resting ${Math.round(resting)}`;
+  return null;
+};
+
+async function runFullscreenToggles() {
+  await clearInput("fullscreen");
+  ad("type", fullscreenDraft);
+  const typed = nodeById(
+    await settledWithKeyboard("fullscreen-typed", "message-input-root"),
+    "message-input-root",
+  ).rect;
+  const resting = typed.y + typed.height;
+  // The enter glyph sits in the input's own padding, so selectors report it covered.
+  const pressButton = (name, label) => {
+    const button = snapshot(name).data.nodes.find(
+      (node) => node.type === "Button" && node.label === label && node.rect,
+    )?.rect;
+    if (!button) throw new Error(`${name}: missing ${label}`);
+    ad(
+      "press",
+      String(Math.round(button.x + button.width / 2)),
+      String(Math.round(button.y + button.height / 2)),
+    );
+  };
+  for (let round = 1; round <= 4; round += 1) {
+    pressButton(`fullscreen enter ${round} button`, "Fullscreen");
+    await assertFullscreenToggleHolds(`fullscreen enter ${round}`, enteredFullscreen);
+    pressButton(`fullscreen exit ${round} button`, "Exit fullscreen");
+    await assertFullscreenToggleHolds(`fullscreen exit ${round}`, exitedFullscreen(resting));
+  }
+  await clearInput("fullscreen-done");
+}
+
 if (scenario !== "all") {
   ad(
     "open",
@@ -403,6 +481,7 @@ if (scenario !== "all") {
   if (scenario === "growth") await runLiveGrowth();
   else if (scenario === "previews") await runBoundedPreview();
   else if (scenario === "controls") await runControlTaps();
+  else if (scenario === "fullscreen") await runFullscreenToggles();
   else throw new Error(`Unknown scenario: ${scenario}`);
   process.stdout.write(`Composer ${scenario} regression passed. Artifacts: ${artifactsDir}\n`);
   process.exit(0);

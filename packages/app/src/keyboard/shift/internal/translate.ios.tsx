@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { Animated, useAnimatedValue, type View, type ViewProps } from "react-native";
 import { useKeyboardAnimation } from "react-native-keyboard-controller";
 import { useAnimatedReaction } from "react-native-reanimated";
@@ -50,12 +50,13 @@ export function KeyboardTranslateView({
   // Fullscreen resizes this view while disabling translation. iOS Fabric can
   // reapply its previous transform during that layout commit. Keep the graph
   // attached and apply the mode on the native animation frame; a static zero or
-  // setValue during the React commit gets overwritten by the resize. A rebuilt
-  // graph (a new bottomClearance after rotation) starts from JS-side keyboard
-  // values, so run it on the native frame too or it stays stale until the
-  // keyboard next moves.
+  // setValue during the React commit gets overwritten by the resize. Start it in a
+  // layout effect so it lands on the frame that paints the new layout; a passive
+  // effect left one frame of the old lift. A rebuilt graph (a new bottomClearance
+  // after rotation) starts from JS-side keyboard values, so run it on the native
+  // frame too or it stays stale until the keyboard next moves.
   const enabledValue = useAnimatedValue(enabled ? 1 : 0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const animation = Animated.timing(enabledValue, {
       toValue: enabled ? 1 : 0,
       duration: 0,
@@ -79,14 +80,20 @@ export function KeyboardTranslateView({
   // The native driver moves the view without telling the shadow tree, and Pressability
   // measures its press region there. With a stale region, a touch that drifts a few
   // points leaves it and the press is dropped. Commit the lift once the keyboard settles.
+  // Fabric keeps a setNativeProps transform and carries it into every later commit of
+  // this view, so a mode change (fullscreen turning translation off or back on) commits
+  // the new resting lift right after the commit that changes the mode. Waiting for the
+  // keyboard to settle left the old lift on the resized view until the keyboard moved.
   const { layoutShift, isMoving } = useKeyboardShift();
-  const commitRestingLift = useCallback(
-    (shift: number) => {
-      const lift = resolveKeyboardLift({ shift, ...translation });
-      frameRef.current?.setNativeProps({ transform: [{ translateY: -lift }] });
-    },
-    [translation],
-  );
+  const translationRef = useRef(translation);
+  const commitRestingLift = useCallback((shift: number) => {
+    const lift = resolveKeyboardLift({ shift, ...translationRef.current });
+    frameRef.current?.setNativeProps({ transform: [{ translateY: -lift }] });
+  }, []);
+  useLayoutEffect(() => {
+    translationRef.current = translation;
+    commitRestingLift(layoutShift.value);
+  }, [commitRestingLift, layoutShift, translation]);
   useAnimatedReaction(
     () => (isMoving.value ? null : layoutShift.value),
     (restingShift) => {

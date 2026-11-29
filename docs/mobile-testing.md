@@ -130,7 +130,10 @@ under an eight-line draft, selection with the keyboard shown and hidden, and
 file mentions. Set `_SCENARIO=controls` to tap the attach button and the model
 selector with a 3pt drag while the keyboard is open, then check that a wide
 layout's model popover clears both the trigger and the keyboard. Run it on an
-iPhone and on the iPhone Duo unfolded. These scenarios only need `_SERVER_ID` and `_WORKSPACE_ID`;
+iPhone and on the iPhone Duo unfolded. Set `_SCENARIO=fullscreen` to toggle an
+eight-line draft in and out of fullscreen with the keyboard open. Every toggle
+must keep the keyboard, fullscreen must cover the screen behind the keyboard
+with Send above it, and exit must return the composer to its resting place. These scenarios only need `_SERVER_ID` and `_WORKSPACE_ID`;
 `_UDID` selects an exact simulator and `_ARTIFACTS_DIR` overrides the output path.
 
 The Android sidebar scroll-retention flow requires a connected host with enough
