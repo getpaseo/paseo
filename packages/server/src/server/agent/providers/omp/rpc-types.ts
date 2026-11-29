@@ -391,6 +391,8 @@ export const OmpAgentSessionEventSchema = z.discriminatedUnion("type", [
       // OMP marks an end that still has a queued continuation or async delivery
       // as non-terminal. The final end is the one that owns the idle wait.
       isTerminal: z.boolean().optional(),
+      // Set on a non-terminal end whose run only async work (background jobs, subagents) can resume.
+      awaitingAsyncWork: z.boolean().optional(),
     })
     .passthrough(),
 ]);

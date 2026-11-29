@@ -558,6 +558,17 @@ export class OmpHarness {
     return this.omp.allSessions();
   }
 
+  // Starts a turn whose model loop stops while these jobs run, so the turn waits on them.
+  async startTurnWaitingOnJobs(input: string, jobs: FakeOmpBackgroundJob[]): Promise<void> {
+    await this.requireStartTurn(input);
+    const runtime = this.omp.latestSession();
+    runtime.beginTurn();
+    runtime.acceptPrompt(input, "user-1");
+    runtime.streamAssistantText("Started the background job.");
+    runtime.pauseForBackgroundJobs(jobs);
+    await waitForImmediate();
+  }
+
   publishBackgroundJobs(jobs: FakeOmpBackgroundJob[]): void {
     this.omp.latestSession().publishBackgroundJobs(jobs);
   }

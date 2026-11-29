@@ -99,7 +99,7 @@ function parseStatusJson(text: string): unknown {
   }
 }
 
-function toBackgroundWork(job: OmpBackgroundJob): AgentBackgroundWorkInput {
+function toBackgroundWork(job: OmpBackgroundJob, canStop: boolean): AgentBackgroundWorkInput {
   const description = job.intent ?? job.label;
   if (job.type === "bash") {
     return {
@@ -107,7 +107,7 @@ function toBackgroundWork(job: OmpBackgroundJob): AgentBackgroundWorkInput {
       kind: "shell",
       description,
       command: job.command ?? job.label,
-      canStop: true,
+      canStop,
     };
   }
   return {
@@ -115,18 +115,21 @@ function toBackgroundWork(job: OmpBackgroundJob): AgentBackgroundWorkInput {
     kind: job.type,
     description,
     ...(job.command === undefined ? {} : { command: job.command }),
-    canStop: true,
+    canStop,
   };
 }
 
-export function parseOmpBackgroundWorkStatus(text: unknown): AgentBackgroundWorkInput[] | null {
+export function parseOmpBackgroundWorkStatus(
+  text: unknown,
+  { canStop }: { canStop: boolean },
+): AgentBackgroundWorkInput[] | null {
   if (typeof text !== "string") return null;
   const result = statusSchema.safeParse(parseStatusJson(text));
   if (!result.success) return null;
   const supportedJobs = result.data.jobs.filter(
     (job) => job.type !== "task" && SAFE_JOB_ID_PATTERN.test(job.id),
   );
-  return supportedJobs.map(toBackgroundWork);
+  return supportedJobs.map((job) => toBackgroundWork(job, canStop));
 }
 
 export function ompBackgroundJobKillCommand(id: string): string {

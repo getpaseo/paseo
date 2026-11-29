@@ -141,6 +141,10 @@ export class FakeOmp implements OmpRuntime {
   }
 }
 
+function asyncWorkState(runningJobs: number) {
+  return { hasPendingAsyncWork: runningJobs > 0, isSettled: runningJobs === 0 };
+}
+
 export class FakeOmpSession implements OmpRuntimeSession {
   readonly environment: Record<string, string>;
   fastModeResult = { enabled: false, active: false };
@@ -185,6 +189,9 @@ export class FakeOmpSession implements OmpRuntimeSession {
   backgroundJobs: FakeOmpBackgroundJob[] = [];
   // OMP's background-work extension drops a killed job from its next status frame; set false to hold it.
   dropKilledJobFromStatus = true;
+  // OMP 18.21.0 ends a waiting run itself once its last job is killed; older releases send nothing.
+  endsRunAfterLastKill = false;
+  private pausedForJobs = false;
   private nextStatusRequestId = 0;
   private nextKillRequestId = 0;
   subagents: FakeOmpSubagentSnapshot[] = [];
@@ -494,6 +501,14 @@ export class FakeOmpSession implements OmpRuntimeSession {
     });
   }
 
+  // A model loop that stops while jobs run: the end is non-terminal and only the jobs can resume it.
+  pauseForBackgroundJobs(jobs: FakeOmpBackgroundJob[]): void {
+    this.publishBackgroundJobs(jobs);
+    this.pausedForJobs = true;
+    this.state = { ...this.state, isStreaming: false, ...asyncWorkState(jobs.length) };
+    this.finishTurn(undefined, { isTerminal: false, awaitingAsyncWork: true });
+  }
+
   // Like OMP: the command's output arrives before the ack, the prompt_result after it.
   private killBackgroundJob(id: string): OmpPromptAck {
     const known = this.backgroundJobs.some((job) => job.id === id);
@@ -503,6 +518,14 @@ export class FakeOmpSession implements OmpRuntimeSession {
         ? `Cancelled background job ${id}.`
         : `No running background job with id "${id}".`,
     });
+    if (known && this.pausedForJobs) {
+      const remaining = this.backgroundJobs.filter((job) => job.id !== id).length;
+      this.state = { ...this.state, ...asyncWorkState(remaining) };
+      if (remaining === 0 && this.endsRunAfterLastKill) {
+        this.pausedForJobs = false;
+        this.finishTurn(undefined, { isTerminal: true });
+      }
+    }
     const requestId = `prompt-kill-${++this.nextKillRequestId}`;
     setImmediate(() => {
       this.emit({ type: "prompt_result", id: requestId, agentInvoked: false });
@@ -542,14 +565,10 @@ export class FakeOmpSession implements OmpRuntimeSession {
 
   finishTurn(
     message: OmpAgentMessage = { role: "assistant", content: [] },
-    options: { isTerminal?: boolean } = {},
+    flags: { isTerminal?: boolean; awaitingAsyncWork?: boolean } = {},
   ): void {
     this.messages = [...this.messages, message];
-    this.emit({
-      type: "agent_end",
-      messages: this.messages,
-      ...(options.isTerminal === undefined ? {} : { isTerminal: options.isTerminal }),
-    });
+    this.emit({ type: "agent_end", messages: this.messages, ...flags });
   }
 
   finishTurnWithEmptyAgentEnd(message: OmpAgentMessage = { role: "assistant", content: [] }): void {

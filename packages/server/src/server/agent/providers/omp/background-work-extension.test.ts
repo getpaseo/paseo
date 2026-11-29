@@ -210,7 +210,7 @@ describe("OMP background work extension polling", () => {
 
     const [latestText] = publishedTexts(setStatus).slice(-1);
 
-    expect(parseOmpBackgroundWorkStatus(latestText)).toEqual([
+    expect(parseOmpBackgroundWorkStatus(latestText, { canStop: true })).toEqual([
       {
         id: "bg_1",
         kind: "shell",
@@ -232,7 +232,7 @@ describe("parseOmpBackgroundWorkStatus", () => {
       ],
     });
 
-    expect(parseOmpBackgroundWorkStatus(text)).toEqual([
+    expect(parseOmpBackgroundWorkStatus(text, { canStop: true })).toEqual([
       { id: "bg_1", kind: "shell", description: "sleep 45", command: "sleep 45", canStop: true },
       {
         id: "bg_2",
@@ -250,7 +250,7 @@ describe("parseOmpBackgroundWorkStatus", () => {
       jobs: [{ id: "bg_3", type: "eval", label: "print(1)" }],
     });
 
-    expect(parseOmpBackgroundWorkStatus(text)).toEqual([
+    expect(parseOmpBackgroundWorkStatus(text, { canStop: true })).toEqual([
       { id: "bg_3", kind: "eval", description: "print(1)", canStop: true },
     ]);
   });
@@ -261,7 +261,7 @@ describe("parseOmpBackgroundWorkStatus", () => {
       jobs: [{ id: "bg_1", type: "bash", label: "sleep 45", intent: "Wait for fixtures" }],
     });
 
-    expect(parseOmpBackgroundWorkStatus(text)).toEqual([
+    expect(parseOmpBackgroundWorkStatus(text, { canStop: true })).toEqual([
       {
         id: "bg_1",
         kind: "shell",
@@ -278,7 +278,7 @@ describe("parseOmpBackgroundWorkStatus", () => {
       jobs: [{ id: "bg_4", type: "task", label: "review" }],
     });
 
-    expect(parseOmpBackgroundWorkStatus(text)).toEqual([]);
+    expect(parseOmpBackgroundWorkStatus(text, { canStop: true })).toEqual([]);
   });
 
   test("drops job ids that are unsafe to interpolate into a slash command", () => {
@@ -290,7 +290,7 @@ describe("parseOmpBackgroundWorkStatus", () => {
       ],
     });
 
-    expect(parseOmpBackgroundWorkStatus(text)).toEqual([
+    expect(parseOmpBackgroundWorkStatus(text, { canStop: true })).toEqual([
       { id: "bg_2", kind: "shell", description: "sleep 45", command: "sleep 45", canStop: true },
     ]);
   });
@@ -303,6 +303,6 @@ describe("parseOmpBackgroundWorkStatus", () => {
     ["a missing jobs list", '{"v":1}'],
     ["a job without a label", '{"v":1,"jobs":[{"id":"bg_1","type":"bash"}]}'],
   ])("returns null for %s", (_description, text) => {
-    expect(parseOmpBackgroundWorkStatus(text)).toBeNull();
+    expect(parseOmpBackgroundWorkStatus(text, { canStop: true })).toBeNull();
   });
 });

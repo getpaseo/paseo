@@ -223,9 +223,11 @@ interface OmpAgentSessionOptions {
   ) => Promise<{
     runtimeSession: OmpRuntimeSession;
     hostTools?: OmpHostToolRouter;
+    canStopBackgroundJobs: boolean;
   }>;
   config: AgentSessionConfig;
   initialState: OmpSessionState;
+  canStopBackgroundJobs: boolean;
   currentModeId?: string | null;
   logger: Logger;
   providerIdleScheduler?: OmpProviderIdleScheduler;
@@ -238,6 +240,33 @@ interface OmpAgentSessionOptions {
    * timeline items.
    */
   live?: boolean;
+}
+
+// True when OMP has nothing running, queued, or able to resume the session.
+function isOmpSessionSettled(state: OmpSessionState): boolean {
+  return (
+    state.isSettled === true &&
+    state.hasPendingAsyncWork === false &&
+    !state.isStreaming &&
+    !state.isCompacting &&
+    state.queuedMessageCount === 0
+  );
+}
+
+// `/jobs kill` arrived in OMP 18.8.8. Older releases list background jobs but cannot stop one.
+async function supportsOmpBackgroundJobKill(
+  runtime: OmpRuntimeSession,
+  logger: Logger,
+): Promise<boolean> {
+  try {
+    const commands = await runtime.getCommands();
+    const jobs = commands.find((command) => command.name === "jobs");
+    return jobs?.subcommands?.some((subcommand) => subcommand.name === "kill") ?? false;
+  } catch (error) {
+    // Background work must never break launching OMP.
+    logger.warn({ err: error }, "OMP command list unavailable; background jobs cannot be stopped");
+    return false;
+  }
 }
 
 function createOmpProviderIdleScheduler(): OmpProviderIdleScheduler {
@@ -699,6 +728,8 @@ export class OmpAgentSession implements AgentSession {
   private activeAssistantMessageId: string | null = null;
   private readonly activeAssistantContent = new MessageContentStream();
   private activeTurnTerminalAssistantMessage: OmpAgentMessage | null = null;
+  // Set while the run has ended to wait on async work; holds what completes the turn.
+  private messagesAwaitingAsyncWork: OmpAgentMessage[] | null = null;
   private activeTurnStarted = false;
   private outOfBandTurnStartAnnounced = false;
   private activeTurnHasUserMessage = false;
@@ -718,6 +749,7 @@ export class OmpAgentSession implements AgentSession {
   private state: OmpSessionState;
   private currentModeId: string | null;
   private runtimeDead = false;
+  private canStopBackgroundJobs: boolean;
   private replacingRuntime: Promise<void> | null = null;
   private unsubscribeRuntime: (() => void) | null = null;
   private readonly providerIdleScheduler: OmpProviderIdleScheduler;
@@ -756,6 +788,7 @@ export class OmpAgentSession implements AgentSession {
   constructor(options: OmpAgentSessionOptions) {
     this.runtimeSession = options.runtimeSession;
     this.hostTools = options.hostTools;
+    this.canStopBackgroundJobs = options.canStopBackgroundJobs;
     this.restartRuntime = options.restartRuntime;
     this.config = options.config;
     this.state = options.initialState;
@@ -916,6 +949,7 @@ export class OmpAgentSession implements AgentSession {
     this.activeAssistantMessageId = null;
     this.activeAssistantContent.reset();
     this.activeTurnTerminalAssistantMessage = null;
+    this.messagesAwaitingAsyncWork = null;
     this.activeTurnStarted = false;
     this.outOfBandTurnStartAnnounced = false;
     this.activeTurnHasUserMessage = false;
@@ -1133,6 +1167,7 @@ export class OmpAgentSession implements AgentSession {
         this.backgroundJobKillRequestIds.clear();
         this.runtimeSession = next;
         this.hostTools = restarted.hostTools;
+        this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;
         this.installState(state);
         this.currentModeId = modeId;
         this.config.modeId = modeId;
@@ -1209,17 +1244,12 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async stopBackgroundWork(id: string): Promise<void> {
-    if (
-      this.closed ||
-      this.runtimeDead ||
-      !this.backgroundWorkItems?.some((item) => item.id === id)
-    ) {
+    const item = this.backgroundWorkItems?.find((candidate) => candidate.id === id);
+    if (this.closed || this.runtimeDead || !item) {
       throw new Error("Background work is no longer available");
     }
-    const jobsCommand = (await this.runtimeSession.getCommands()).find(
-      (command) => command.name === "jobs",
-    );
-    if (!jobsCommand?.subcommands?.some((subcommand) => subcommand.name === "kill")) {
+    // Without `/jobs kill`, OMP would send the command to the model as a prompt.
+    if (!item.canStop) {
       throw new Error(
         `Stopping OMP background jobs requires OMP ${OMP_BACKGROUND_JOB_KILL_MIN_VERSION} or newer`,
       );
@@ -1239,10 +1269,31 @@ export class OmpAgentSession implements AgentSession {
       }
       this.backgroundJobKillsInFlight -= 1;
     }
+    await this.completeTurnLeftWaiting();
+  }
+
+  // Before 18.21.0, OMP sends no further event when cancelling work leaves a waiting run with
+  // nothing to resume it.
+  private async completeTurnLeftWaiting(): Promise<void> {
+    const turnId = this.activeTurnId;
+    const messages = this.messagesAwaitingAsyncWork;
+    if (!turnId || !messages) return;
+    try {
+      const state = await this.runtimeSession.getState();
+      // The run resumed, ended, or was interrupted while the state check was in flight.
+      if (this.activeTurnId !== turnId || this.messagesAwaitingAsyncWork !== messages) return;
+      this.installState(state);
+      if (isOmpSessionSettled(state)) this.completeTurn(turnId, messages);
+    } catch (error) {
+      // The job is stopped either way, so this must not surface as a failed Stop.
+      this.logger.warn({ err: error }, "OMP state unavailable after stopping a background job");
+    }
   }
 
   private handleBackgroundWorkStatus(statusText: unknown): void {
-    const items = parseOmpBackgroundWorkStatus(statusText);
+    const items = parseOmpBackgroundWorkStatus(statusText, {
+      canStop: this.canStopBackgroundJobs,
+    });
     if (!items || JSON.stringify(items) === JSON.stringify(this.backgroundWorkItems)) return;
     this.backgroundWorkItems = items;
     this.emit({ type: "background_work", provider: this.provider, items });
@@ -1322,14 +1373,7 @@ export class OmpAgentSession implements AgentSession {
       this.pendingNoTurnCompletionAbort
     )
       return false;
-    const state = await this.runtimeSession.getState();
-    return (
-      state.isSettled === true &&
-      state.hasPendingAsyncWork === false &&
-      !state.isStreaming &&
-      !state.isCompacting &&
-      state.queuedMessageCount === 0
-    );
+    return isOmpSessionSettled(await this.runtimeSession.getState());
   }
 
   async close(): Promise<void> {
@@ -1383,6 +1427,7 @@ export class OmpAgentSession implements AgentSession {
     this.activeTurnId = null;
     this.activeAssistantMessageId = null;
     this.activeTurnTerminalAssistantMessage = null;
+    this.messagesAwaitingAsyncWork = null;
     this.activeTurnStarted = false;
     this.outOfBandTurnStartAnnounced = false;
     this.activeTurnHasUserMessage = false;
@@ -2066,11 +2111,43 @@ export class OmpAgentSession implements AgentSession {
     });
   }
 
+  private handleAgentEnd(
+    event: Extract<OmpAgentSessionEvent, { type: "agent_end" }>,
+    turnId: string | undefined,
+  ): void {
+    const messages = event.messages ?? [];
+    let terminalMessages: OmpAgentMessage[] | null = null;
+    if (messages.some((message) => message.role === "assistant")) {
+      terminalMessages = messages;
+    } else if (this.activeTurnTerminalAssistantMessage) {
+      terminalMessages = [this.activeTurnTerminalAssistantMessage];
+    }
+    const awaitsAsyncWork = event.isTerminal === false && event.awaitingAsyncWork === true;
+    this.messagesAwaitingAsyncWork = awaitsAsyncWork ? terminalMessages : null;
+    // OMP reports a turn that has a queued continuation or async delivery
+    // as non-terminal. The final end owns the idle wait; starting the
+    // failure clock here would fail a turn that is still running.
+    if (event.isTerminal === false) {
+      return;
+    }
+    // OMP can end an internal extension-notice cycle before it starts the
+    // model turn for the same prompt. Ignore only cycles where neither the
+    // terminal payload nor the live stream contained an assistant message.
+    if (!terminalMessages) {
+      return;
+    }
+    this.flushActiveAssistantContent(turnId);
+    // A state request is processed after OMP's RPC loop becomes promptable,
+    // so do not advertise Paseo idle until it reports that transition.
+    void this.completeTurnAfterProviderIdle(turnId, terminalMessages);
+  }
+
   private handleSessionEvent(event: OmpAgentSessionEvent): void {
     const turnId = this.currentTurnIdForEvent();
 
     switch (event.type) {
       case "agent_start":
+        this.messagesAwaitingAsyncWork = null;
         this.activeTurnStarted = true;
         this.clearNoTurnBuffers();
         this.emit({
@@ -2080,6 +2157,7 @@ export class OmpAgentSession implements AgentSession {
         });
         return;
       case "turn_start":
+        this.messagesAwaitingAsyncWork = null;
         this.activeTurnStarted = true;
         this.clearNoTurnBuffers();
         if (this.outOfBandTurnStartAnnounced) {
@@ -2089,6 +2167,7 @@ export class OmpAgentSession implements AgentSession {
         }
         return;
       case "message_start":
+        this.messagesAwaitingAsyncWork = null;
         this.handleMessageStart(event, turnId);
         return;
       case "message_end":
@@ -2128,32 +2207,9 @@ export class OmpAgentSession implements AgentSession {
       case "compaction_end":
         this.handleCompactionEvent(event, turnId);
         return;
-      case "agent_end": {
-        // OMP reports a turn that has a queued continuation or async delivery
-        // as non-terminal. The final end owns the idle wait; starting the
-        // failure clock here would fail a turn that is still running.
-        if (event.isTerminal === false) {
-          return;
-        }
-        const messages = event.messages ?? [];
-        let terminalMessages: OmpAgentMessage[] | null = null;
-        if (messages.some((message) => message.role === "assistant")) {
-          terminalMessages = messages;
-        } else if (this.activeTurnTerminalAssistantMessage) {
-          terminalMessages = [this.activeTurnTerminalAssistantMessage];
-        }
-        // OMP can end an internal extension-notice cycle before it starts the
-        // model turn for the same prompt. Ignore only cycles where neither the
-        // terminal payload nor the live stream contained an assistant message.
-        if (!terminalMessages) {
-          return;
-        }
-        this.flushActiveAssistantContent(turnId);
-        // A state request is processed after OMP's RPC loop becomes promptable,
-        // so do not advertise Paseo idle until it reports that transition.
-        void this.completeTurnAfterProviderIdle(turnId, terminalMessages);
+      case "agent_end":
+        this.handleAgentEnd(event, turnId);
         return;
-      }
       default:
         return;
     }
@@ -2664,6 +2720,7 @@ export class OmpAgentClient implements AgentClient {
         restartRuntime: this.buildRestartRuntime(startInput, config, launchContext),
         config,
         initialState,
+        canStopBackgroundJobs: await supportsOmpBackgroundJobKill(runtimeSession, this.logger),
         currentModeId: launchMode.modeId,
         logger: this.logger,
         providerIdleScheduler: this.providerIdleScheduler,
@@ -2735,6 +2792,7 @@ export class OmpAgentClient implements AgentClient {
         restartRuntime: this.buildRestartRuntime(startInput, config, launchContext),
         config,
         initialState,
+        canStopBackgroundJobs: await supportsOmpBackgroundJobKill(runtimeSession, this.logger),
         currentModeId: launchMode.modeId,
         logger: this.logger,
         providerIdleScheduler: this.providerIdleScheduler,
@@ -2804,7 +2862,8 @@ export class OmpAgentClient implements AgentClient {
         );
         const state = await next.getState();
         await this.restoreFastMode(next, config, state);
-        return { runtimeSession: next, hostTools };
+        const canStopBackgroundJobs = await supportsOmpBackgroundJobKill(next, this.logger);
+        return { runtimeSession: next, hostTools, canStopBackgroundJobs };
       } catch (error) {
         await hostTools?.close();
         await next.close().catch(() => undefined);

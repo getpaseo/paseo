@@ -441,6 +441,70 @@ describe("OMP agent client and session", () => {
     expect(omp.completedTurnCount()).toBe(1);
   });
 
+  const SLEEP_JOB = { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" };
+  const WATCH_JOB = { id: "bg_2", type: "bash", label: "npm run watch" };
+
+  test("completes the turn waiting on a background job when Stop leaves nothing pending", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    await omp.startTurnWaitingOnJobs("run it in the background", [SLEEP_JOB]);
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started"]);
+
+    await omp.stopBackgroundWork("bg_1");
+
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_completed"]);
+    await omp.requireStartTurn("follow up");
+  });
+
+  test("keeps the turn waiting until Stop reaches the last of two background jobs", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    await omp.startTurnWaitingOnJobs("run both", [SLEEP_JOB, WATCH_JOB]);
+
+    await omp.stopBackgroundWork("bg_1");
+    expect(omp.backgroundWorkUpdates().at(-1)).toEqual([expect.objectContaining({ id: "bg_2" })]);
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started"]);
+
+    await omp.stopBackgroundWork("bg_2");
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_completed"]);
+  });
+
+  test("completes the waiting turn once when OMP ends it itself after Stop", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    await omp.startTurnWaitingOnJobs("run it in the background", [SLEEP_JOB]);
+    omp.runtime().endsRunAfterLastKill = true;
+
+    await omp.stopBackgroundWork("bg_1");
+    await waitForImmediate();
+
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_completed"]);
+  });
+
+  test("leaves a turn OMP has not run yet alone when an earlier job is stopped", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([SLEEP_JOB]);
+    omp.runtime().state = { ...omp.runtime().state, isSettled: true, hasPendingAsyncWork: false };
+    await omp.requireStartTurn("next question");
+
+    await omp.stopBackgroundWork("bg_1");
+
+    expect(omp.eventTypes().filter(isTurnLifecycle)).not.toContain("turn_completed");
+  });
+
+  test("lists background jobs without Stop on OMP without /jobs kill", async () => {
+    const omp = new OmpHarness();
+    omp.queueCommands([{ name: "jobs", subcommands: [{ name: "full" }] }]);
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+
+    omp.publishBackgroundJobs([SLEEP_JOB]);
+
+    expect(omp.backgroundWorkUpdates()).toEqual([
+      [expect.objectContaining({ id: "bg_1", canStop: false })],
+    ]);
+  });
+
   test("rejects stopping a background job that is not in the inventory without sending a prompt", async () => {
     const omp = new OmpHarness();
     await omp.start({ modeId: "ask" }, createToolCatalog());
