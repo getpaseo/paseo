@@ -1,3 +1,4 @@
+import { DraftHydrationError } from "@/composer/draft/hydration-error";
 import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import { draftCreations } from "@/composer/draft/creation-attempts";
@@ -1886,6 +1887,7 @@ export function NewWorkspaceScreen({
         formStack={formStack}
         onImportSession={importSession.open}
       >
+        <DraftHydrationError draft={chatDraft} />
         {composer}
       </NewWorkspaceLayout>
       {importSession.sheet}

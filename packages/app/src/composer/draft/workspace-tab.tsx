@@ -1,3 +1,4 @@
+import { DraftHydrationError } from "./hydration-error";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
 import { useCallback, useEffect, useMemo, useRef } from "react";
@@ -657,6 +658,7 @@ export function WorkspaceDraftComposer({
           </View>
         </View>
       ) : null}
+      <DraftHydrationError draft={draftInput} />
       <Composer
         agentId={tabId}
         serverId={serverId}

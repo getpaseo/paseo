@@ -196,6 +196,7 @@ export const ja: TranslationResources = {
       removeReview: "レビュー添付ファイルを削除",
     },
     errors: {
+      draftLoadFailed: "保存された下書きを読み込めませんでした。",
       failedToSend: "メッセージの送信に失敗しました",
       failedToCreateAgent: "エージェントの作成に失敗しました",
       creationOutcomeUnknown:

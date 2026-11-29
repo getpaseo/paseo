@@ -195,6 +195,7 @@ export const ko: TranslationResources = {
       removeReview: "리뷰 첨부 제거",
     },
     errors: {
+      draftLoadFailed: "저장된 초안을 불러올 수 없습니다.",
       failedToSend: "메시지를 보내지 못했습니다",
       failedToCreateAgent: "에이전트를 생성하지 못했습니다",
       creationOutcomeUnknown:

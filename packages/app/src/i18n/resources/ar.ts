@@ -195,6 +195,7 @@ export const ar: TranslationResources = {
       removeReview: "إزالة مرفق المراجعة",
     },
     errors: {
+      draftLoadFailed: "تعذر تحميل المسودة المحفوظة.",
       failedToSend: "فشل في إرسال الرسالة",
       failedToCreateAgent: "فشل في إنشاء الوكيل",
       creationOutcomeUnknown:

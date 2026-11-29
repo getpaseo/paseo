@@ -1249,7 +1249,7 @@ test("New workspace keeps submitted metadata and retires its handed-off identity
   }
 });
 
-test("a forked handoff restores its context and recovers the completed agent after reload", async ({
+test("a forked handoff restores its context after a retried read and recovers the completed agent after reload", async ({
   page,
   startup,
 }) => {
@@ -1274,7 +1274,23 @@ test("a forked handoff restores its context and recovers the completed agent aft
     await expect(
       page.locator('[data-testid^="workspace-tab-draft_"][aria-selected="true"]:visible'),
     ).toBeVisible();
+    await page.addInitScript(() => {
+      const runtime = globalThis as typeof globalThis & { contextStorageReady?: boolean };
+      const read = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (key) {
+        if (key === "draft-workspace-context" && !runtime.contextStorageReady)
+          throw new Error("Transient context storage read failure");
+        return read.call(this, key);
+      };
+    });
     await page.reload();
+    await expect(page.getByRole("alert")).toHaveText("Could not load the saved draft.");
+    await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
+    await page.evaluate(() => {
+      (globalThis as typeof globalThis & { contextStorageReady?: boolean }).contextStorageReady =
+        true;
+    });
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
     await expectChatHistoryAttachment(page);
     await startup.release();
     await expect.poll(async () => (await source.client.fetchAgents()).entries.length).toBe(2);

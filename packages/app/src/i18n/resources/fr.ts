@@ -197,6 +197,7 @@ export const fr: TranslationResources = {
       removeReview: "Retirer la revue jointe",
     },
     errors: {
+      draftLoadFailed: "Impossible de charger le brouillon enregistré.",
       failedToSend: "Impossible d’envoyer le message",
       failedToCreateAgent: "Impossible de créer l’agent",
       creationOutcomeUnknown:

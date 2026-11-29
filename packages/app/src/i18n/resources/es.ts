@@ -196,6 +196,7 @@ export const es: TranslationResources = {
       removeReview: "Eliminar archivo adjunto de reseña",
     },
     errors: {
+      draftLoadFailed: "No se pudo cargar el borrador guardado.",
       failedToSend: "No se pudo enviar el mensaje",
       failedToCreateAgent: "No se pudo crear el agente",
       creationOutcomeUnknown:

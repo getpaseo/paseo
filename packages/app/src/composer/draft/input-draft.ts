@@ -72,6 +72,8 @@ export interface AgentInputDraft {
   setAttachments: (updater: AttachmentUpdater) => void;
   clear: (lifecycle: "sent" | "abandoned") => void;
   isHydrated: boolean;
+  hydrationError: Error | null;
+  retryHydration: () => void;
   attachmentFocusRequestId: number;
   composerState: DraftComposerState | null;
 }
@@ -123,6 +125,13 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   );
   const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
   const isHydrated = hydratedDraftKey === draftKey;
+  const [hydrationFailure, setHydrationFailure] = useState<{
+    draftKey: string;
+    error: Error;
+  } | null>(null);
+  const hydrationError = hydrationFailure?.draftKey === draftKey ? hydrationFailure.error : null;
+  const [hydrationRetry, setHydrationRetry] = useState(0);
+  const retryHydration = useCallback(() => setHydrationRetry((revision) => revision + 1), []);
   const textReplacementRevisionRef = useRef(0);
   const [textReplacement, setTextReplacement] = useState<TextReplacement>(() => ({
     kind: "initial",
@@ -247,20 +256,41 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      await useWorkspaceAttachmentsStore.hydrate();
-      await useDraftStore.getState().hydrateDraftInput({ draftKey });
-      if (!cancelled) {
-        const hydratedText = useDraftStore.getState().getDraftInput(draftKey)?.text ?? "";
-        publishTextReplacement("hydrated", hydratedText);
-        setHydratedDraftKey(draftKey);
+    let loading = false;
+    let complete = false;
+    const hydrate = async () => {
+      if (cancelled || loading || complete) return;
+      loading = true;
+      setHydrationFailure(null);
+      try {
+        await useWorkspaceAttachmentsStore.hydrate();
+        await useDraftStore.getState().hydrateDraftInput({ draftKey });
+        if (!cancelled) {
+          const hydratedText = useDraftStore.getState().getDraftInput(draftKey)?.text ?? "";
+          publishTextReplacement("hydrated", hydratedText);
+          setHydratedDraftKey(draftKey);
+          complete = true;
+        }
+      } catch (error) {
+        if (!cancelled)
+          setHydrationFailure({
+            draftKey,
+            error: error instanceof Error ? error : new Error(String(error)),
+          });
+      } finally {
+        loading = false;
       }
-    })();
-
+    };
+    // Another composer or attachment GC may retry the shared context read successfully.
+    const unsubscribe = useWorkspaceAttachmentsStore.persist.onFinishHydration(() => {
+      void hydrate();
+    });
+    void hydrate();
     return () => {
       cancelled = true;
+      unsubscribe();
     };
-  }, [draftKey, publishTextReplacement]);
+  }, [draftKey, hydrationRetry, publishTextReplacement]);
 
   const providerSelection = useMemo<ProviderSelectionState>(
     () => ({
@@ -402,6 +432,8 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     setAttachments,
     clear,
     isHydrated,
+    hydrationError,
+    retryHydration,
     attachmentFocusRequestId,
     composerState,
   };

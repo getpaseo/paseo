@@ -196,6 +196,7 @@ export const ptBR: TranslationResources = {
       removeReview: "Remover anexo de revisão",
     },
     errors: {
+      draftLoadFailed: "Não foi possível carregar o rascunho salvo.",
       failedToSend: "Falha ao enviar mensagem",
       failedToCreateAgent: "Falha ao criar agente",
       creationOutcomeUnknown:

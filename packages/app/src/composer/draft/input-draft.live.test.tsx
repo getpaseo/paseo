@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -207,6 +208,10 @@ describe("useAgentInputDraft live contract", () => {
     });
 
     const hydratedTextReplacement = getLatest().textReplacement;
+    await act(async () => {
+      await useWorkspaceAttachmentsStore.persist.rehydrate();
+    });
+    expect(getLatest().textReplacement).toBe(hydratedTextReplacement);
     // The editor applies a retained caret to the hydrated text, so hydration announces itself.
     expect(hydratedTextReplacement.kind).toBe("hydrated");
 
@@ -638,4 +643,73 @@ describe("useAgentInputDraft live contract", () => {
       input: { text: "", attachments: [] },
     });
   });
+});
+
+it.each([
+  {
+    name: "the Retry action",
+    recover: async (draft: ReturnType<typeof useAgentInputDraft>) => {
+      draft.retryHydration();
+    },
+  },
+  {
+    name: "another context hydration",
+    recover: async (_draft: ReturnType<typeof useAgentInputDraft>) => {
+      await useWorkspaceAttachmentsStore.persist.rehydrate();
+    },
+  },
+])("recovers a mounted draft from a failed context read through $name", async ({ recover }) => {
+  document.body.innerHTML = "<div id='hydrate-root'></div>";
+  const draftKey = "draft:failed-context";
+  useDraftStore.setState({
+    drafts: {
+      [draftKey]: {
+        input: { text: "Keep the saved task", attachments: [] },
+        lifecycle: "active",
+        updatedAt: 1,
+        version: 1,
+      },
+    },
+  });
+  let allowed = false;
+  const hydrate = useWorkspaceAttachmentsStore.hydrate;
+  const hydration = vi
+    .spyOn(useWorkspaceAttachmentsStore, "hydrate")
+    .mockImplementation(async () => {
+      if (!allowed) throw new Error("Transient context read failure");
+      await hydrate();
+    });
+  let latest: ReturnType<typeof useAgentInputDraft> | null = null;
+  function Probe() {
+    latest = useAgentInputDraft({ draftKey });
+    return null;
+  }
+  function current() {
+    if (!latest) throw new Error("Draft probe is not mounted");
+    return latest;
+  }
+  const queryClient = new QueryClient();
+  const root = createTestRoot(document.getElementById("hydrate-root")!);
+  try {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <Probe />
+        </QueryClientProvider>,
+      );
+    });
+    expect(current().isHydrated).toBe(false);
+    expect(current().hydrationError?.message).toBe("Transient context read failure");
+    expect(useDraftStore.getState().getDraftInput(draftKey)?.text).toBe("Keep the saved task");
+    allowed = true;
+    await act(async () => {
+      await recover(current());
+    });
+    expect(current().isHydrated).toBe(true);
+    expect(current().hydrationError).toBeNull();
+    expect(current().textReplacement.text).toBe("Keep the saved task");
+  } finally {
+    hydration.mockRestore();
+    queryClient.clear();
+  }
 });

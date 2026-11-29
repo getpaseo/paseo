@@ -196,6 +196,7 @@ export const ru: TranslationResources = {
       removeReview: "Удалить вложение проверки",
     },
     errors: {
+      draftLoadFailed: "Не удалось загрузить сохранённый черновик.",
       failedToSend: "Не удалось отправить сообщение",
       failedToCreateAgent: "Не удалось создать агента.",
       creationOutcomeUnknown:
