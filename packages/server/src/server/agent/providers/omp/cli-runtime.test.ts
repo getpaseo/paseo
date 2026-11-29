@@ -225,6 +225,21 @@ describe("OMP CLI runtime", () => {
     await expect(access(extensionPath!)).rejects.toThrow();
   });
 
+  test("does not start OMP when the start was aborted before the extension was written", async () => {
+    const child = createOmpChild();
+    const launches: OmpRuntimeLaunch[] = [];
+    const controller = new AbortController();
+    controller.abort(new Error("daemon shutting down"));
+
+    await expect(
+      createRuntime(child, launches).startSession({
+        cwd: "/workspace/project",
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("daemon shutting down");
+    expect(launches).toEqual([]);
+  });
+
   test("sends the prompt streamingBehavior only when one is given", async () => {
     const child = createOmpChild();
     const session = await createRuntime(child, []).startSession({ cwd: "/workspace/project" });

@@ -79,6 +79,7 @@ export class OmpCliRuntime implements OmpRuntime {
     let env: Record<string, string>;
     let process: JsonlRpcProcess;
     try {
+      input.signal?.throwIfAborted();
       ({ env, process } = this.spawnOmp(input, backgroundWorkExtension.path));
     } catch (error) {
       await backgroundWorkExtension.cleanup();
