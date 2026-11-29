@@ -1,3 +1,4 @@
+import { workspaceDraftSetups } from "@/stores/workspace-draft-setup-persistence";
 import { DraftHydrationError } from "@/composer/draft/hydration-error";
 import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
@@ -86,7 +87,6 @@ import type { ComposerAttachment } from "@/attachments/types";
 import {
   useDraftWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
-  buildDraftWorkspaceAttachmentScopeKey,
 } from "@/attachments/workspace-attachments-store";
 import type { MessagePayload } from "@/composer/types";
 import type { UserComposerAttachment } from "@/attachments/types";
@@ -150,6 +150,7 @@ import {
   captureWorkspaceDraftCleanup,
   handOffDraftMetadata,
   handOffDraftContext,
+  clearCopiedDraftContext,
 } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
 
@@ -684,11 +685,10 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   }
   clearConsumedDraft();
   if (delivery.outcome === "background") {
-    useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({
-      scopeKey: buildDraftWorkspaceAttachmentScopeKey(input.draftId),
-    });
+    clearCopiedDraftContext({ draftId: input.draftId, sourceScopeKey: input.draftContextScopeKey });
   }
   await useWorkspaceAttachmentsStore.checkpoint();
+  await workspaceDraftSetups.checkpoint();
   await flushDraftPersistStorage();
   return delivery.outcome;
 }
@@ -1020,7 +1020,42 @@ function useNewWorkspaceInitialContext({
   };
 }
 
-export function NewWorkspaceScreen({
+export function NewWorkspaceScreen(props: NewWorkspaceScreenProps) {
+  const { t } = useTranslation();
+  const [ready, setReady] = useState(workspaceDraftSetups.hasHydrated);
+  const [error, setError] = useState<Error | null>(null);
+  const [revision, retry] = useState(0);
+  const retryHydration = useCallback(() => retry((value) => value + 1), []);
+  const failedDraft = useMemo(
+    () => ({ hydrationError: error, retryHydration }),
+    [error, retryHydration],
+  );
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    void workspaceDraftSetups.hydrate().then(
+      () => {
+        if (!cancelled) setReady(true);
+        return undefined;
+      },
+      (failure: unknown) => {
+        if (!cancelled) setError(failure instanceof Error ? failure : new Error(String(failure)));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [revision]);
+  if (!ready)
+    return (
+      <View style={styles.container}>
+        {error ? <DraftHydrationError draft={failedDraft} /> : <Text>{t("common.loading")}</Text>}
+      </View>
+    );
+  return <NewWorkspaceScreenReady key={props.draftId ?? "new-workspace"} {...props} />;
+}
+
+function NewWorkspaceScreenReady({
   serverId,
   sourceDirectory: sourceDirectoryProp,
   projectId,
@@ -1503,6 +1538,17 @@ export function NewWorkspaceScreen({
               metadata: { ...useDraftStore.getState().metadataByDraftKey[draftKey] },
             }
           : composerState;
+        if (draftId && submittedComposerState?.selectedProvider) {
+          useWorkspaceDraftSubmissionStore.getState().setDraftSetup({
+            draftId,
+            sourceDirectory: forkDraftSetup?.sourceDirectory ?? selectedSourceDirectory,
+            setup: buildWorkspaceDraftSetupFromComposer({
+              cwd: forkDraftSetup?.setup.cwd ?? payload.cwd,
+              provider: submittedComposerState.selectedProvider,
+              composerState: submittedComposerState,
+            }),
+          });
+        }
         const consumeCapturedDraft = captureWorkspaceDraftCleanup({
           serverId: selectedServerId,
           sourceDraftId: draftId,
@@ -1511,6 +1557,7 @@ export function NewWorkspaceScreen({
           draftContextScopeKey,
         });
         setErrorMessage(null);
+        await workspaceDraftSetups.checkpoint();
         await composerState?.persistFormPreferences();
         await updateFormPreferences({ launchTarget });
         const emptyWorkspace = isEmptyWorkspaceSubmission(payload);
@@ -1599,6 +1646,7 @@ export function NewWorkspaceScreen({
       launchTarget,
       leaveFullscreen,
       selectedServerId,
+      selectedSourceDirectory,
       supportsForgeSearch,
       t,
       toast,

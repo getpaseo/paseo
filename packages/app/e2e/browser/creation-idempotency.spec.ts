@@ -1305,3 +1305,73 @@ test("a forked handoff restores its context after a retried read and recovers th
     await source.cleanup();
   }
 });
+
+for (const scenario of ["unchanged options", "newer context"] as const) {
+  test(`a background fork preserves ${scenario} across source reload`, async ({
+    page,
+    startup,
+  }) => {
+    test.setTimeout(120_000);
+    await startup.release();
+    const source = await seedMockAgentWorkspace({
+      repoPrefix: "fork-source-options-",
+      title: "Fork options source",
+      model: "ten-second-stream",
+      featureValues: { mockAssistantResponse: "Inherited fork response" },
+      initialPrompt: "Start the source conversation.",
+    });
+    const delay = await delayBrowserWorkspaceCreatedResponse(page);
+    try {
+      await openAgentRoute(page, source);
+      await awaitAssistantMessage(page);
+      await source.client.waitForFinish(source.agentId, 45_000);
+      await forkMostRecentAssistantTurnToNewWorkspace(page);
+      await expectChatHistoryAttachment(page);
+      await selectWorkspaceIsolation(page, "local");
+      const route = new URL(page.url());
+      const sourceDraftId = route.searchParams.get("draftId")!;
+      await startup.hold();
+      await fillComposerDraft(page, "Continue the original fork task");
+      await page.getByRole("button", { name: "Create", exact: true }).click();
+      await delay.waitForCreateRequest();
+      expect(delay.agentRequests[0]?.config?.providerOptions).toMatchObject({
+        mockAssistantResponse: "Inherited fork response",
+      });
+      await page.goBack();
+      await expect(page).not.toHaveURL(/\/new\?/);
+      await page.goForward();
+      await expect(page).toHaveURL(route.toString());
+      if (scenario === "unchanged options") {
+        await page.reload();
+        await expectChatHistoryAttachment(page);
+        delay.release({ discard: true });
+        await startup.release();
+        await expect.poll(async () => (await source.client.fetchAgents()).entries.length).toBe(2);
+        await fillComposerDraft(page, "Continue the original fork task");
+        await page.getByRole("button", { name: "Create", exact: true }).click();
+        await expect(
+          page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+        ).toBeVisible();
+        expect((await source.client.fetchAgents()).entries).toHaveLength(2);
+      } else {
+        await fillComposerDraft(page, "A newer fork task");
+        delay.release();
+        await startup.release();
+        await page.waitForFunction(
+          (key) =>
+            JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] ===
+            null,
+          JSON.stringify([getServerId(), `new-workspace:draft:${sourceDraftId}`]),
+        );
+        await expectChatHistoryAttachment(page);
+        await page.reload();
+        await expectChatHistoryAttachment(page);
+        await expect(composerLocator(page)).toHaveValue("A newer fork task");
+      }
+    } finally {
+      delay.release({ discard: true });
+      await startup.release();
+      await source.cleanup();
+    }
+  });
+}

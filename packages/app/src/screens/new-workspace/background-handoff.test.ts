@@ -9,6 +9,7 @@ import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submi
 import {
   captureWorkspaceDraftCleanup,
   handOffDraftContext,
+  clearCopiedDraftContext,
   createWorkspaceAgentInBackground,
 } from "./background-handoff";
 
@@ -421,5 +422,44 @@ it.each(["unchanged", "text", "context", "setup", "same identity"] as const)(
     expect(
       useDraftStore.getState().getDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY }),
     ).toBe(destinationId);
+  },
+);
+
+it.each(["text", "context"] as const)(
+  "preserves newer fork %s context after background completion",
+  (edit) => {
+    const context = {
+      kind: "chat_history" as const,
+      id: "original",
+      source: { serverId: SERVER_ID, agentId: "source" },
+      attachment: {
+        type: "text" as const,
+        mimeType: "text/plain" as const,
+        contextKind: "chat_history" as const,
+        text: "Original history",
+      },
+    };
+    const scopeKey = buildDraftWorkspaceAttachmentScopeKey(DRAFT_ID);
+    useWorkspaceAttachmentsStore
+      .getState()
+      .setWorkspaceAttachments({ scopeKey, attachments: [context] });
+    const cleanup = captureWorkspaceDraftCleanup({
+      serverId: SERVER_ID,
+      draftId: DRAFT_ID,
+      draftKey: DRAFT_KEY,
+      draftContextScopeKey: scopeKey,
+      clearDraft: () => {
+        throw new Error("Newer draft must be preserved");
+      },
+    });
+    if (edit === "text") saveDraft("Newer fork task");
+    if (edit === "context")
+      useWorkspaceAttachmentsStore
+        .getState()
+        .setWorkspaceAttachments({ scopeKey, attachments: [{ ...context, id: "newer" }] });
+    const newer = useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey];
+    cleanup();
+    clearCopiedDraftContext({ draftId: DRAFT_ID, sourceScopeKey: scopeKey });
+    expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey]).toBe(newer);
   },
 );

@@ -43,6 +43,16 @@ export function handOffDraftContext(input: {
   });
 }
 
+/** Source context is cleared only by the captured cleanup; copied scopes have no source edits. */
+export function clearCopiedDraftContext(input: {
+  draftId: string;
+  sourceScopeKey: string | null;
+}): void {
+  const scopeKey = buildDraftWorkspaceAttachmentScopeKey(input.draftId);
+  if (scopeKey !== input.sourceScopeKey)
+    useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({ scopeKey });
+}
+
 interface WorkspaceDraftCleanupInput {
   serverId: string;
   draftId?: string;

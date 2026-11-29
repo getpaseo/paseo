@@ -63,8 +63,8 @@ function normalizeDraftId(draftId: string): string {
   return draftId.trim();
 }
 
-export const useWorkspaceDraftSubmissionStore = create<WorkspaceDraftSubmissionState>(
-  (set, get) => ({
+export function createWorkspaceDraftSubmissionStore() {
+  return create<WorkspaceDraftSubmissionState>((set, get) => ({
     pendingByDraftId: {},
     setupByDraftId: {},
     setPending: (submission) =>
@@ -108,5 +108,6 @@ export const useWorkspaceDraftSubmissionStore = create<WorkspaceDraftSubmissionS
       });
       return pending;
     },
-  }),
-);
+  }));
+}
+export const useWorkspaceDraftSubmissionStore = createWorkspaceDraftSubmissionStore();
