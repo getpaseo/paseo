@@ -70,6 +70,10 @@ const patchedPackages = [
   // Web pointer capture: capture only pointers the handler still tracks after pointer-down, so a
   // touch-only pan that fails the mouse leaves browser text selection alone. Keep until upstream
   // stops capturing pointers a handler has rejected.
+  // Android mouse buttons: backport of
+  // https://github.com/software-mansion/react-native-gesture-handler/pull/4265 (2.33.0), so a
+  // mouse click reaches Tap and LongPress. Remove the RNGestureHandlerRootView, Extensions and
+  // LongPressGestureHandler hunks at >= 2.33.0.
   {
     nodeModulesPath: "node_modules/react-native-gesture-handler",
     patchPrefix: "react-native-gesture-handler+",
@@ -117,6 +121,14 @@ const patchedPackages = [
   {
     nodeModulesPath: "packages/server/node_modules/@opencode-ai/sdk",
     patchPrefix: "@opencode-ai+sdk+",
+    cwd: "packages/server",
+  },
+  // Windows: wait 30 s instead of 5 s for the ConPTY output worker to report ready. A loaded
+  // machine delays that message past 5 s, and the program then exits with code -1 before it
+  // starts. Upstream keeps 5 s through 1.2.0-beta.18; keep while the server uses node-pty.
+  {
+    nodeModulesPath: "packages/server/node_modules/node-pty",
+    patchPrefix: "node-pty+",
     cwd: "packages/server",
   },
 ];

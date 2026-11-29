@@ -7936,17 +7936,8 @@ test("rejects and logs a correlated response that violates the protocol schema",
             seqEnd: 1,
             sourceSeqRanges: [{ startSeq: 1, endSeq: 1 }],
             collapsed: [],
-            item: {
-              type: "tool_call",
-              callId: "call_cli_invalid",
-              name: "shell",
-              status: "inProgress",
-              detail: {
-                type: "unknown",
-                input: { command: "pwd" },
-                output: null,
-              },
-            },
+            // A known item type missing its required text is a producer bug, not a newer variant.
+            item: { type: "assistant_message" },
           },
         ],
         error: null,
@@ -7959,6 +7950,87 @@ test("rejects and logs a correlated response that violates the protocol schema",
     message: expect.stringMatching(/validation/i),
   });
   expect(warnings).toEqual(["Message validation failed"]);
+});
+
+test("resolves a timeline page from a newer daemon without the entries it does not recognize", async () => {
+  const mock = createMockTransport();
+  const warnings: Array<{ fields: unknown; message: string }> = [];
+  const logger: Logger = {
+    ...noopLogger,
+    warn: (fields, message) => warnings.push({ fields, message: message ?? "" }),
+  };
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const entry = (seq: number, item: Record<string, unknown>) => ({
+    timestamp: "2026-11-29T00:00:00.000Z",
+    provider: "codex",
+    seqStart: seq,
+    seqEnd: seq,
+    sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+    collapsed: [],
+    item,
+  });
+  const response = client.fetchAgentTimeline("agent_cli", { requestId: "req-newer" });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "fetch_agent_timeline_response",
+      payload: {
+        requestId: "req-newer",
+        agentId: "agent_cli",
+        agent: null,
+        direction: "tail",
+        projection: "projected",
+        epoch: "epoch-1",
+        reset: false,
+        staleCursor: false,
+        gap: false,
+        window: { minSeq: 1, maxSeq: 3, nextSeq: 4 },
+        startCursor: { epoch: "epoch-1", seq: 1 },
+        endCursor: { epoch: "epoch-1", seq: 3 },
+        hasOlder: false,
+        hasNewer: false,
+        entries: [
+          entry(1, { type: "assistant_message", text: "Before" }),
+          entry(2, { type: "hologram", frames: 3 }),
+          entry(3, {
+            type: "tool_call",
+            callId: "call-1",
+            name: "shell",
+            status: "inProgress",
+            error: null,
+            detail: { type: "shell", command: "pwd" },
+          }),
+        ],
+        error: null,
+        cacheHint: "from a newer daemon",
+      },
+    }),
+  );
+
+  await expect(response).resolves.toMatchObject({
+    entries: [{ seqStart: 1, item: { type: "assistant_message", text: "Before" } }],
+  });
+  expect((await response).entries).toHaveLength(1);
+  expect(warnings).toEqual([
+    {
+      fields: {
+        msgType: "fetch_agent_timeline_response",
+        skipped: ["message.payload.entries.1", "message.payload.entries.2"],
+      },
+      message: "Skipped message elements this client does not recognize",
+    },
+  ]);
 });
 
 test("does not reject a request for an invalid correlated progress event", async () => {
@@ -8696,6 +8768,301 @@ test("uploadFile stops sending chunks when the connection closes between sends",
   ).toBe(false);
 });
 
+test("uploadFile outlives the 60s RPC deadline while chunks are still streaming", async () => {
+  vi.useFakeTimers();
+  try {
+    const mock = createMockTransport();
+    let releaseSecondChunk: (() => void) | null = null;
+    const baseSend = mock.transport.send;
+    let chunkCount = 0;
+    mock.transport.send = (data) => {
+      const result = baseSend(data);
+      if (typeof data !== "string") {
+        const frame = decodeFileTransferFrame(assertUint8Array(data));
+        if (frame.opcode === FileTransferOpcode.FileChunk) {
+          chunkCount += 1;
+          if (chunkCount === 1) {
+            return new Promise<void>((resolve) => {
+              releaseSecondChunk = resolve;
+            });
+          }
+        }
+      }
+      return result;
+    };
+
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "upload-slow-uplink",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      livenessHeartbeat: false,
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connection = client.connect();
+    mock.triggerOpen();
+    await connection;
+
+    const upload = client.uploadFile({
+      fileName: "large.jpg",
+      mimeType: "image/jpeg",
+      bytes: new Uint8Array(10),
+      chunkSize: 5,
+      requestId: "req-slow-uplink",
+    });
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(releaseSecondChunk).not.toBeNull();
+
+    // Exceed the 60s default session RPC timeout while the first chunk is still draining.
+    await vi.advanceTimersByTimeAsync(75_000);
+    releaseSecondChunk?.();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const file = {
+      type: "uploaded_file" as const,
+      id: "upload_req-slow-uplink",
+      fileName: "large.jpg",
+      mimeType: "image/jpeg",
+      size: 10,
+      path: "/tmp/paseo/uploads/upload_req-slow-uplink/large.jpg",
+    };
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "file.upload.response",
+        payload: { requestId: "req-slow-uplink", file, error: null },
+      }),
+    );
+
+    await expect(upload).resolves.toEqual({
+      requestId: "req-slow-uplink",
+      file,
+      error: null,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("uploadFile times out 60s after FileEnd if the daemon never responds", async () => {
+  vi.useFakeTimers();
+  try {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "upload-post-end-timeout",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      livenessHeartbeat: false,
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connection = client.connect();
+    mock.triggerOpen();
+    await connection;
+
+    const upload = client.uploadFile({
+      fileName: "hang.jpg",
+      mimeType: "image/jpeg",
+      bytes: new Uint8Array(10),
+      chunkSize: 5,
+      requestId: "req-hang",
+    });
+    const caught = upload.catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(10);
+    // FileEnd has now been sent; waiting 60s without file.upload.response must time out.
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const error = await caught;
+    expect(error).toBeInstanceOf(DaemonConnectionError);
+    expect((error as DaemonConnectionError).code).toBe("DAEMON_REQUEST_TIMEOUT");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("uploadFile flushes unpaced transports (supportsDrain=false) via session ping/pong every 1 MiB", async () => {
+  const mock = createMockTransport();
+  mock.transport.supportsDrain = false;
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "upload-unpaced-android",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    livenessHeartbeat: false,
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  mock.triggerOpen();
+  await connection;
+
+  const totalBytes = 2 * 1024 * 1024 + 256 * 1024; // 2.25 MiB -> 2 flush barriers at 1 MiB and 2 MiB
+  const upload = client.uploadFile({
+    fileName: "photo.png",
+    mimeType: "image/png",
+    bytes: new Uint8Array(totalBytes),
+    requestId: "req-unpaced",
+  });
+
+  const sentChunkBytes = () =>
+    mock.sent
+      .filter((frame) => typeof frame !== "string")
+      .map(assertUint8Array)
+      .map(decodeFileTransferFrame)
+      .filter((frame) => frame.opcode === FileTransferOpcode.FileChunk)
+      .reduce((sum, frame) => sum + frame.payload.byteLength, 0);
+
+  const findPingRequests = () =>
+    mock.sent
+      .filter((frame): frame is string => typeof frame === "string")
+      .map((raw) => JSON.parse(raw))
+      .filter((env) => env.type === "session" && env.message?.type === "ping")
+      .map((env) => env.message.requestId as string);
+
+  // First 1 MiB window must pause and emit a session ping before queuing more chunks.
+  await vi.waitFor(() => {
+    expect(findPingRequests()).toHaveLength(1);
+  });
+  expect(sentChunkBytes()).toBe(1024 * 1024);
+
+  // Answer first flush ping -> second 1 MiB window streams and pauses at 2 MiB.
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "pong",
+      payload: {
+        requestId: findPingRequests()[0],
+        serverReceivedAt: Date.now(),
+        serverSentAt: Date.now(),
+      },
+    }),
+  );
+
+  await vi.waitFor(() => {
+    expect(findPingRequests()).toHaveLength(2);
+  });
+  expect(sentChunkBytes()).toBe(2 * 1024 * 1024);
+
+  // Answer second flush ping -> final 256 KiB and FileEnd are sent.
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "pong",
+      payload: {
+        requestId: findPingRequests()[1],
+        serverReceivedAt: Date.now(),
+        serverSentAt: Date.now(),
+      },
+    }),
+  );
+
+  await vi.waitFor(() => {
+    const frames = mock.sent
+      .filter((frame) => typeof frame !== "string")
+      .map(assertUint8Array)
+      .map(decodeFileTransferFrame);
+    expect(frames.at(-1)?.opcode).toBe(FileTransferOpcode.FileEnd);
+  });
+  expect(sentChunkBytes()).toBe(totalBytes);
+
+  const file = {
+    type: "uploaded_file" as const,
+    id: "upload_req-unpaced",
+    fileName: "photo.png",
+    mimeType: "image/png",
+    size: totalBytes,
+    path: "/tmp/paseo/uploads/upload_req-unpaced/photo.png",
+  };
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "file.upload.response",
+      payload: { requestId: "req-unpaced", file, error: null },
+    }),
+  );
+  await expect(upload).resolves.toEqual({ requestId: "req-unpaced", file, error: null });
+});
+
+test("sendAgentMessage and createAgent forward uploaded image attachments with role='image' without leaking into config", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "uploaded-images-wire",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    livenessHeartbeat: false,
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  mock.triggerOpen({ features: { creationLifecycle: true } });
+  await connection;
+
+  const uploadedImageAttachment = {
+    type: "uploaded_file" as const,
+    id: "upload_1",
+    fileName: "photo.jpg",
+    mimeType: "image/jpeg",
+    size: 2048,
+    path: "/tmp/paseo/uploads/upload_1/photo.jpg",
+    role: "image" as const,
+  };
+
+  const sendPromise = client.sendAgentMessage("agent-1", "Describe", {
+    messageId: "msg-1",
+    attachments: [uploadedImageAttachment],
+  });
+  const sendMsg = parseSentFrame(mock.sent.at(-1)!);
+  expect(sendMsg).toMatchObject({
+    type: "send_agent_message_request",
+    agentId: "agent-1",
+    text: "Describe",
+    attachments: [uploadedImageAttachment],
+  });
+  expect(sendMsg.images).toBeUndefined();
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "send_agent_message_response",
+      payload: {
+        requestId: sendMsg.requestId as string,
+        agentId: "agent-1",
+        accepted: true,
+        error: null,
+      },
+    }),
+  );
+  await sendPromise;
+
+  const createPromise = client.createAgent({
+    provider: "claude",
+    cwd: "/tmp/repo",
+    workspaceId: "ws-1",
+    initialPrompt: "Inspect",
+    attachments: [uploadedImageAttachment],
+  });
+  await vi.waitFor(() => {
+    expect(parseSentFrame(mock.sent.at(-1)!).type).toBe("agent.create.request");
+  });
+  const createMsg = parseSentFrame(mock.sent.at(-1)!);
+  expect(createMsg).toMatchObject({
+    type: "agent.create.request",
+    attachments: [uploadedImageAttachment],
+  });
+  expect((createMsg.config as Record<string, unknown>).attachments).toBeUndefined();
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.create.response",
+      payload: {
+        requestId: createMsg.requestId as string,
+        agent: null,
+        error: "done",
+      },
+    }),
+  );
+  await expect(createPromise).rejects.toThrow("done");
+});
+
 test("rejects source installation on an older host before sending a request", async () => {
   const transport = createMockTransport();
   const client = new DaemonClient({
@@ -9067,11 +9434,30 @@ describe("agent sender active-turn behaviors", () => {
     expect(transport.sent).toHaveLength(sentBefore);
   });
 
-  test("queue needs an agent sender", async () => {
+  test("non-agent queue is sent to hosts advertising nonAgentMessageQueue", async () => {
+    const { client, transport } = await connect({ nonAgentMessageQueue: true });
+    const send = client.sendAgentMessage("recipient", "review", { activeTurnBehavior: "queue" });
+    const request = respond(transport, {
+      deliveryStatus: "queued",
+      activeTurnBehavior: "queue",
+      guidance: "Queued, not delivered yet.",
+    });
+    expect(request.activeTurnBehavior).toBe("queue");
+    expect("sourceAgentId" in request).toBe(false);
+    await expect(send).resolves.toEqual({
+      deliveryStatus: "queued",
+      activeTurnBehavior: "queue",
+      guidance: "Queued, not delivered yet.",
+    });
+  });
+
+  test("non-agent queue fails before sending against older hosts without nonAgentMessageQueue", async () => {
     const { client, transport } = await connect({ agentActiveTurnBehaviors: true });
     await expect(
       client.sendAgentMessage("recipient", "review", { activeTurnBehavior: "queue" }),
-    ).rejects.toThrow('activeTurnBehavior "queue" needs an agent sender');
+    ).rejects.toThrow(
+      "Update the Paseo host to queue a message behind a running turn without an agent sender.",
+    );
     expect(transport.sent).toHaveLength(0);
   });
 });
@@ -10584,4 +10970,138 @@ test("disposing a route before its deferred close does not reopen it on origin r
   await vi.advanceTimersByTimeAsync(0);
   expect(opened).not.toHaveBeenCalled();
   expect(closed).toHaveBeenCalledTimes(1);
+});
+
+describe("findWorkspace", () => {
+  function makeWorkspaceEntry(id: string, overrides?: Partial<Record<string, unknown>>) {
+    return {
+      id,
+      projectId: "prj_1",
+      projectDisplayName: "Project 1",
+      projectRootPath: "/tmp/project",
+      workspaceDirectory: `/tmp/project/${id}`,
+      projectKind: "git",
+      workspaceKind: "local_checkout",
+      name: id,
+      archivingAt: null,
+      status: "done",
+      activityAt: null,
+      diffStat: null,
+      gitRuntime: null,
+      githubRuntime: null,
+      ...overrides,
+    };
+  }
+
+  test("sends filter.query with includeBackground when supported and paginates to the exact id match", async () => {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen({
+      features: { workspaceMultiplicity: true, backgroundWorkspaces: true },
+    });
+    await connectPromise;
+
+    const targetId = "wks_target";
+    const finding = client.findWorkspace(targetId, { requestId: "req-find-1" });
+
+    const firstRequest = parseSentFrame(mock.sent[0]);
+    expect(firstRequest).toMatchObject({
+      type: "fetch_workspaces_request",
+      requestId: "req-find-1",
+      filter: { query: targetId, includeBackground: true },
+      page: { limit: 200 },
+    });
+
+    // First page returns a workspace whose name contains targetId, plus a next cursor.
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: "req-find-1",
+          entries: [makeWorkspaceEntry("wks_other", { name: `notes-${targetId}` })],
+          emptyProjects: [],
+          pageInfo: { nextCursor: "cursor-page-2", prevCursor: null, hasMore: true },
+        },
+      }),
+    );
+
+    await vi.waitFor(() => expect(mock.sent).toHaveLength(2));
+    const secondRequest = parseSentFrame(mock.sent[1]);
+    expect(secondRequest).toMatchObject({
+      type: "fetch_workspaces_request",
+      filter: { query: targetId, includeBackground: true },
+      page: { limit: 200, cursor: "cursor-page-2" },
+    });
+    expect(secondRequest.requestId).not.toBe("req-find-1");
+
+    const targetEntry = makeWorkspaceEntry(targetId, { background: true });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: secondRequest.requestId,
+          entries: [targetEntry],
+          emptyProjects: [],
+          pageInfo: { nextCursor: null, prevCursor: "cursor-page-2", hasMore: false },
+        },
+      }),
+    );
+
+    const found = await finding;
+    expect(found).toMatchObject({ id: targetId, background: true });
+  });
+
+  test("sends filter.query without includeBackground on hosts that lack backgroundWorkspaces", async () => {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen({
+      features: { workspaceMultiplicity: true },
+    });
+    await connectPromise;
+
+    const targetId = "wks_older";
+    const finding = client.findWorkspace(targetId);
+
+    const request = parseSentFrame(mock.sent[0]);
+    expect(request).toMatchObject({
+      type: "fetch_workspaces_request",
+      filter: { query: targetId },
+      page: { limit: 200 },
+    });
+    expect(request.filter).not.toHaveProperty("includeBackground");
+
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: request.requestId,
+          entries: [makeWorkspaceEntry(targetId)],
+          emptyProjects: [],
+          pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+        },
+      }),
+    );
+
+    await expect(finding).resolves.toMatchObject({ id: targetId });
+  });
 });
