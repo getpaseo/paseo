@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 import type {
   FlatList,
   LayoutChangeEvent,
@@ -125,6 +125,34 @@ interface VisibleRange {
   last: number;
 }
 
+/**
+ * Computes the `FlatList` `initialScrollIndex` that opens with `selectedIndex` in view without
+ * flashing index 0 first. Returns `undefined` when the row is already inside the first page so
+ * the list starts cleanly at the top.
+ */
+export function resolveInitialScrollIndex(args: {
+  selectedIndex: number | null;
+  itemCount: number;
+  visibleCount: number;
+}): number | undefined {
+  const { selectedIndex, itemCount, visibleCount } = args;
+  if (
+    selectedIndex === null ||
+    selectedIndex < 0 ||
+    selectedIndex >= itemCount ||
+    visibleCount <= 0
+  ) {
+    return undefined;
+  }
+  if (selectedIndex < visibleCount) {
+    return undefined;
+  }
+  const maxStart = Math.max(0, itemCount - visibleCount);
+  const centered = selectedIndex - Math.floor(visibleCount / 2);
+  const index = Math.min(Math.max(0, centered), maxStart);
+  return index > 0 ? index : undefined;
+}
+
 function nextVisibleRangeAfterReveal(
   visible: VisibleRange | null,
   row: number,
@@ -147,6 +175,7 @@ export function useRevealActiveFlatListRow<T>({
   activeIndex,
   hasHeader = false,
   waitForViewable = false,
+  initialVisibleRange = null,
   listKey,
 }: {
   listRef: RefObject<FlatList<T> | null>;
@@ -154,9 +183,12 @@ export function useRevealActiveFlatListRow<T>({
   activeIndex: number | "top" | null;
   hasHeader?: boolean;
   waitForViewable?: boolean;
+  /** Seeded visible window when the list mounted at an `initialScrollIndex`. */
+  initialVisibleRange?: VisibleRange | null;
   listKey?: unknown;
 }): RevealActiveFlatListHandlers<T> {
-  const fullyVisibleRows = useRef<VisibleRange | null>(null);
+  const fullyVisibleRows = useRef<VisibleRange | null>(initialVisibleRange);
+  const prevListKey = useRef(listKey);
   const pendingReveal = useRef<number | null>(null);
   const isPendingRowMeasured = useRef(true);
   const itemCountRef = useRef(itemCount);
@@ -222,7 +254,11 @@ export function useRevealActiveFlatListRow<T>({
     [revealPendingRow],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (prevListKey.current !== listKey) {
+      prevListKey.current = listKey;
+      fullyVisibleRows.current = null;
+    }
     if (activeIndex === "top") {
       pendingReveal.current = null;
       listRef.current?.scrollToOffset({ offset: 0, animated: false });

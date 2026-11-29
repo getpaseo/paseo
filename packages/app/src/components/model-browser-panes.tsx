@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -9,7 +10,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { FlatList, ScrollView, Text, View } from "react-native";
+import { FlatList, Platform, ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   AlertTriangle,
@@ -33,6 +34,8 @@ import {
   type SheetKeyboard,
 } from "@/components/adaptive-modal-sheet";
 import {
+  MODEL_PICKER_HEADING_HEIGHT,
+  MODEL_PICKER_ROW_HEIGHT,
   ModelBrowserLoadingState,
   ModelBrowserRow,
   ModelBrowserSectionHeading,
@@ -60,8 +63,13 @@ import { groupProfilesByProviderModel } from "@/components/model-browser-view";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useRevealActiveFlatListRow, useRevealActiveItem } from "@/components/ui/scroll-reveal";
+import {
+  resolveInitialScrollIndex,
+  useRevealActiveFlatListRow,
+  useRevealActiveItem,
+} from "@/components/ui/scroll-reveal";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { isWeb } from "@/constants/platform";
 import type { KeyboardInputEvent } from "@/keyboard";
 import { useCurrentOverlayLayer } from "@/lib/overlay-root";
 import type { ModelFoldKind } from "@/provider-selection/model-curation";
@@ -165,6 +173,7 @@ export function DesktopModelPicker({
     >
       <ModelPickerBody
         input={input}
+        pickerHeight={height}
         serverId={serverId}
         keyboardHandlerRef={keyboardHandlerRef}
         {...actions}
@@ -176,11 +185,13 @@ export function DesktopModelPicker({
 /** Mounted only while the popover is open, so every open starts from the current selection. */
 function ModelPickerBody({
   input,
+  pickerHeight,
   serverId,
   keyboardHandlerRef,
   ...actions
 }: ModelPickerActions & {
   input: ModelPickerInput<AgentProfilePickerRow>;
+  pickerHeight: number;
   serverId: string | null;
   keyboardHandlerRef: RefObject<KeyboardHandler | null>;
 }) {
@@ -308,6 +319,7 @@ function ModelPickerBody({
     body = (
       <ListPane
         projection={projection}
+        pickerHeight={pickerHeight}
         query={state.query}
         serverId={serverId}
         input={input}
@@ -322,6 +334,7 @@ function ModelPickerBody({
         <Rail projection={projection} serverId={serverId} onSelectRail={handleSelectRail} />
         <ListPane
           projection={projection}
+          pickerHeight={pickerHeight}
           query={state.query}
           serverId={serverId}
           input={input}
@@ -444,6 +457,9 @@ function RailRow({
   );
 }
 
+const INLINE_HEADER_HEIGHT = 56;
+const PANE_HEADER_HEIGHT = 36;
+
 function RailRowStatus({ item }: { item: ModelPickerRailItem }) {
   if (item.kind === "provider" && item.status === "loading") {
     return (
@@ -455,14 +471,21 @@ function RailRowStatus({ item }: { item: ModelPickerRailItem }) {
   if (item.kind === "provider" && item.status === "error") {
     return <ThemedAlertTriangle size={ICON_SIZE.xs} uniProps={foregroundMutedMapping} />;
   }
-  return <Text style={styles.count}>{item.count}</Text>;
+  return null;
 }
 
 type ListEntry =
-  | { kind: "heading"; key: string; title: string }
+  | {
+      kind: "heading";
+      key: string;
+      title: string;
+      action?:
+        | { kind: "editProfiles" }
+        | { kind: "customizeProvider"; providerId: string; providerLabel: string };
+    }
   | { kind: "item"; key: string; item: ModelPickerListItem<AgentProfilePickerRow> };
 
-/** Search results carry section headings between their groups; every other pane is a flat list. */
+/** Search results and single-pane profiles+models carry section headings; every other pane is flat. */
 function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry[] {
   const { t } = useTranslation();
   return useMemo(() => {
@@ -471,6 +494,28 @@ function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry
       key: item.key,
       item,
     });
+    if (pane.kind === "provider" && pane.profiles.length > 0) {
+      return [
+        {
+          kind: "heading",
+          key: "heading:profiles",
+          title: t("modelSelector.profiles"),
+          action: { kind: "editProfiles" },
+        },
+        ...pane.profiles.map(toEntry),
+        {
+          kind: "heading",
+          key: `heading:provider:${pane.providerId}`,
+          title: pane.label,
+          action: {
+            kind: "customizeProvider",
+            providerId: pane.providerId,
+            providerLabel: pane.label,
+          },
+        },
+        ...pane.models.map(toEntry),
+      ];
+    }
     if (pane.kind !== "search") return pane.items.map(toEntry);
     const entries: ListEntry[] = [];
     if (pane.profiles.length > 0) {
@@ -489,6 +534,22 @@ function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry
   }, [pane, t]);
 }
 
+function computeEntryLayout(entries: readonly ListEntry[]): {
+  lengths: number[];
+  offsets: number[];
+} {
+  const lengths: number[] = [];
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const length = entry.kind === "heading" ? MODEL_PICKER_HEADING_HEIGHT : MODEL_PICKER_ROW_HEIGHT;
+    lengths.push(length);
+    offsets.push(offset);
+    offset += length;
+  }
+  return { lengths, offsets };
+}
+
 /** The first row reveals as the list top, so a section heading above it stays in view. */
 function resolveRevealTarget(entries: readonly ListEntry[], activeKey: string | null) {
   if (!activeKey) return null;
@@ -501,8 +562,15 @@ function getListEntryKey(entry: ListEntry): string {
   return entry.key;
 }
 
+function paneShowsHeader(pane: ModelPickerPane<AgentProfilePickerRow>): boolean {
+  if (pane.kind === "search" || pane.kind === "noMatches") return false;
+  if (pane.kind === "provider" && pane.profiles.length > 0) return false;
+  return true;
+}
+
 function ListPane({
   projection,
+  pickerHeight,
   query,
   input,
   serverId,
@@ -511,6 +579,7 @@ function ListPane({
   actions,
 }: {
   projection: ModelPickerProjection<AgentProfilePickerRow>;
+  pickerHeight: number;
   /** Each query is a new result list, which opens at its top. */
   query: string;
   input: ModelPickerInput<AgentProfilePickerRow>;
@@ -519,25 +588,54 @@ function ListPane({
   onActivate: (key: string) => void;
   actions: ModelPickerActions;
 }) {
+  const { t } = useTranslation();
   const { pane, activeKey } = projection;
   const entries = useListEntries(pane);
-  const listRef = useRef<FlatList<ListEntry>>(null);
-  const reveal = useRevealActiveFlatListRow({
-    listRef,
-    itemCount: entries.length,
-    activeIndex: resolveRevealTarget(entries, activeKey),
-    listKey: `${pane.kind}:${projection.railKey}:${query}`,
-  });
   const profiledLookup = useMemo(
     () => groupProfilesByProviderModel(input.profiles ?? []),
     [input.profiles],
   );
   const inSearch = pane.kind === "search";
   const { selectedProvider, selectedModel } = input;
+  const hasPaneHeader = paneShowsHeader(pane);
+  const visibleCount = Math.max(
+    1,
+    Math.floor(
+      (pickerHeight - INLINE_HEADER_HEIGHT - (hasPaneHeader ? PANE_HEADER_HEIGHT : 0)) /
+        MODEL_PICKER_ROW_HEIGHT,
+    ),
+  );
+  // Keyed per browse pane so switching providers in the rail opens at the new provider's initial
+  // scroll position instead of flashing the previous provider's scroll offset for a frame.
+  const paneListKey = inSearch ? "search" : `${pane.kind}:${projection.railKey}`;
 
   const renderEntry = useCallback(
     ({ item: entry }: { item: ListEntry }) => {
-      if (entry.kind === "heading") return <ModelBrowserSectionHeading title={entry.title} />;
+      if (entry.kind === "heading") {
+        let headingAction: ReactNode = null;
+        if (entry.action?.kind === "editProfiles" && actions.onEditProfiles) {
+          headingAction = (
+            <Button
+              variant="ghost"
+              size="sm"
+              onPress={actions.onEditProfiles}
+              accessibilityLabel={t("modelSelector.editProfilesLabel")}
+              testID="model-profiles-edit"
+            >
+              {t("modelSelector.editProfiles")}
+            </Button>
+          );
+        } else if (entry.action?.kind === "customizeProvider" && serverId) {
+          headingAction = (
+            <CustomizeProviderButton
+              serverId={serverId}
+              providerId={entry.action.providerId}
+              providerLabel={entry.action.providerLabel}
+            />
+          );
+        }
+        return <ModelBrowserSectionHeading title={entry.title} action={headingAction} />;
+      }
       const { item } = entry;
       return (
         <ModelPickerItemRow
@@ -567,6 +665,7 @@ function ListPane({
       selectedModel,
       selectedProvider,
       serverId,
+      t,
     ],
   );
 
@@ -575,25 +674,104 @@ function ListPane({
       <ListPaneHeader pane={pane} serverId={serverId} onEditProfiles={actions.onEditProfiles} />
       <PaneState pane={pane} actions={actions} />
       {entries.length > 0 ? (
-        <FlatList
-          ref={listRef}
-          data={entries}
-          extraData={activeKey}
-          renderItem={renderEntry}
-          keyExtractor={getListEntryKey}
-          onScrollToIndexFailed={reveal.onScrollToIndexFailed}
-          onViewableItemsChanged={reveal.onViewableItemsChanged}
-          viewabilityConfig={reveal.viewabilityConfig}
-          onContentSizeChange={reveal.onContentSizeChange}
-          onLayout={reveal.onLayout}
-          style={styles.scroll}
-          contentContainerStyle={styles.listContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          testID="model-picker-model-list"
+        <PaneFlatList
+          key={paneListKey}
+          entries={entries}
+          activeKey={activeKey}
+          listKey={inSearch ? query : paneListKey}
+          visibleCount={visibleCount}
+          renderEntry={renderEntry}
         />
       ) : null}
     </View>
+  );
+}
+
+function PaneFlatList({
+  entries,
+  activeKey,
+  listKey,
+  visibleCount,
+  renderEntry,
+}: {
+  entries: ListEntry[];
+  activeKey: string | null;
+  listKey: string;
+  visibleCount: number;
+  renderEntry: ({ item }: { item: ListEntry }) => React.ReactElement;
+}) {
+  const listRef = useRef<FlatList<ListEntry>>(null);
+  const entryLayout = useMemo(() => computeEntryLayout(entries), [entries]);
+  const getItemLayout = useCallback(
+    (_data: ArrayLike<ListEntry> | null | undefined, index: number) => ({
+      length: entryLayout.lengths[index] ?? MODEL_PICKER_ROW_HEIGHT,
+      offset: entryLayout.offsets[index] ?? index * MODEL_PICKER_ROW_HEIGHT,
+      index,
+    }),
+    [entryLayout],
+  );
+  const revealTarget = resolveRevealTarget(entries, activeKey);
+  // Capture the mount position once so initialScrollIndex never changes across renders.
+  const initialMount = useRef<{
+    index: number | undefined;
+    offset: number;
+    iosContentOffset: { x: number; y: number } | undefined;
+    visibleRange: { first: number; last: number };
+  } | null>(null);
+  if (initialMount.current === null) {
+    const selectedIndex = typeof revealTarget === "number" ? revealTarget : null;
+    const index = resolveInitialScrollIndex({
+      selectedIndex,
+      itemCount: entries.length,
+      visibleCount,
+    });
+    const start = index ?? 0;
+    const offset = index !== undefined ? (entryLayout.offsets[index] ?? 0) : 0;
+    initialMount.current = {
+      index,
+      offset,
+      iosContentOffset: Platform.OS === "ios" && offset > 0 ? { x: 0, y: offset } : undefined,
+      visibleRange: { first: start, last: start + visibleCount - 1 },
+    };
+  }
+  const initialScrollIndex = initialMount.current.index;
+  const initialScrollOffset = initialMount.current.offset;
+
+  useLayoutEffect(() => {
+    if (isWeb && initialScrollOffset > 0) {
+      listRef.current?.scrollToOffset({ offset: initialScrollOffset, animated: false });
+    }
+  }, [initialScrollOffset]);
+
+  const reveal = useRevealActiveFlatListRow({
+    listRef,
+    itemCount: entries.length,
+    activeIndex: revealTarget,
+    initialVisibleRange: initialMount.current.visibleRange,
+    listKey,
+  });
+
+  return (
+    <FlatList
+      ref={listRef}
+      data={entries}
+      extraData={activeKey}
+      renderItem={renderEntry}
+      keyExtractor={getListEntryKey}
+      getItemLayout={getItemLayout}
+      initialScrollIndex={initialScrollIndex}
+      contentOffset={initialMount.current.iosContentOffset}
+      onScrollToIndexFailed={reveal.onScrollToIndexFailed}
+      onViewableItemsChanged={reveal.onViewableItemsChanged}
+      viewabilityConfig={reveal.viewabilityConfig}
+      onContentSizeChange={reveal.onContentSizeChange}
+      onLayout={reveal.onLayout}
+      style={styles.scroll}
+      contentContainerStyle={styles.listContent}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+      testID="model-picker-model-list"
+    />
   );
 }
 
@@ -607,7 +785,7 @@ function ListPaneHeader({
   onEditProfiles?: () => void;
 }) {
   const { t } = useTranslation();
-  if (pane.kind === "search" || pane.kind === "noMatches") return null;
+  if (!paneShowsHeader(pane)) return null;
   if (pane.kind === "profiles") {
     return (
       <View style={styles.paneHeader}>
@@ -628,15 +806,11 @@ function ListPaneHeader({
       </View>
     );
   }
-  const summary =
-    pane.kind === "provider" && pane.foldKind !== null
-      ? t("modelSelector.shownOfTotal", { shown: pane.shown, total: pane.total })
-      : null;
+  if (pane.kind === "search" || pane.kind === "noMatches") return null;
   return (
     <View style={styles.paneHeader}>
       <Text style={styles.paneTitle} numberOfLines={1}>
         {pane.label}
-        {summary ? <Text style={styles.paneSummary}>{` · ${summary}`}</Text> : null}
       </Text>
       {serverId ? (
         <CustomizeProviderButton
@@ -861,11 +1035,6 @@ const styles = StyleSheet.create((theme) => ({
   railSpinner: {
     transform: [{ scale: 0.7 }],
   },
-  count: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.foregroundMuted,
-    fontVariant: ["tabular-nums"],
-  },
   listPane: {
     flex: 1,
     minWidth: 0,
@@ -878,7 +1047,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[2],
   },
   paneHeader: {
-    height: 36,
+    height: PANE_HEADER_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -891,9 +1060,5 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
-  },
-  paneSummary: {
-    fontWeight: theme.fontWeight.normal,
-    color: theme.colors.foregroundMuted,
   },
 }));

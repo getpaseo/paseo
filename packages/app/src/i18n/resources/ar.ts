@@ -1889,7 +1889,6 @@ export const ar: TranslationResources = {
     searchPlaceholder: "نماذج البحث...",
     openProviderSettings: "افتح إعدادات{{provider}}",
     searchModelsAndProfilesPlaceholder: "البحث في النماذج والملفات الشخصية...",
-    shownOfTotal: "{{shown}} معروضة من {{total}}",
     olderModels: "نماذج أقدم ({{count}})",
     allModels: "كل النماذج ({{count}})",
     olderTag: "أقدم",

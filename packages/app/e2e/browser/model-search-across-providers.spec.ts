@@ -315,15 +315,38 @@ test.describe("Cross-provider model search", () => {
         await expectComposerFocused(page);
       });
 
-      await test.step("the compact drawer puts Profiles in the Model accordion and lets all groups collapse", async () => {
+      await test.step("the compact drawer surfaces collapsed Profiles above Model on Home and keeps provider headers stable on collapse", async () => {
         await page.setViewportSize({ width: 390, height: 800 });
         await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
-        await expect(page.getByTestId("agent-controls-profiles")).toHaveCount(0);
-        await page.getByTestId("agent-controls-model").click();
+        const profilesToggle = page.getByTestId("agent-controls-profiles");
+        const modelRowButton = page.getByTestId("agent-controls-model");
+        await expect(profilesToggle).toBeVisible();
+        await expect(page.getByTestId("agent-controls-profiles-list")).toHaveCount(0);
+        const profilesBox = await profilesToggle.boundingBox();
+        const modelBox = await modelRowButton.boundingBox();
+        expect(profilesBox && modelBox && profilesBox.y < modelBox.y).toBe(true);
+
+        // Open Model: Profiles is extracted onto Home, and provider headers keep exact geometry when collapsed.
+        await modelRowButton.click();
         await expect(page.getByTestId("compact-model-list")).toBeVisible();
-        await page.locator('[data-testid^="model-provider-section-"]').first().click();
+        await expect(page.getByTestId("model-picker-rail-profiles")).toHaveCount(0);
+        const expandedHeader = page.locator('[data-testid^="model-provider-section-"]').first();
+        const expandedBox = await expandedHeader.boundingBox();
+        const expandedProviderId = (await expandedHeader.getAttribute("data-testid"))?.replace(
+          "model-provider-section-",
+          "",
+        );
+        await expandedHeader.click();
         await expect(page.getByTestId("compact-model-list")).toHaveCount(0);
-        await page.getByTestId("model-picker-rail-profiles").click();
+        const collapsedHeader = page.getByTestId(`model-provider-${expandedProviderId}`);
+        const collapsedBox = await collapsedHeader.boundingBox();
+        expect(expandedBox && collapsedBox).toBeTruthy();
+        expect(Math.abs(expandedBox!.y - collapsedBox!.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(expandedBox!.height - collapsedBox!.height)).toBeLessThanOrEqual(1);
+
+        // Return Home, expand Profiles in place, and apply the profile.
+        await page.getByTestId("sheet-header-back").click();
+        await profilesToggle.click();
         const sheetProfileRow = page.getByTestId("model-profile-row-agent_profile_e2e_arrows");
         await expect(sheetProfileRow).toBeVisible();
         await sheetProfileRow.click();
@@ -373,7 +396,103 @@ test.describe("Cross-provider model search", () => {
       await provider.restore();
     }
   });
+
+  test("reopening a deep selected model lands at its scroll offset on the first paint on desktop and mobile", async ({
+    page,
+  }) => {
+    const provider = await seedModelProvider(LARGE_CATALOG);
+    const workspace = await seedWorkspace({ repoPrefix: "model-picker-initial-scroll-" });
+
+    try {
+      await gotoWorkspace(page, workspace.workspaceId);
+      await clickNewChat(page);
+      await expectComposerVisible(page);
+
+      // Select a model deep in the 200-item catalog.
+      await openModelPicker(page);
+      await searchAllModels(page, "bulk model 80");
+      await page
+        .getByTestId("combobox-desktop-container")
+        .getByTestId(`model-row-${LARGE_CATALOG.id}-bulk-80`)
+        .click();
+      await expect(page.getByTestId("combobox-desktop-container")).toHaveCount(0);
+
+      await test.step("desktop opens directly at the selected row without flashing scrollTop 0", async () => {
+        await startScrollSampling(page, "model-picker-model-list");
+        await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+        const samples = await readScrollSamples(page, "model-picker-model-list");
+        expect(samples[0]).toBeGreaterThan(0);
+        await expect(
+          page
+            .getByTestId("combobox-desktop-container")
+            .getByTestId(`model-row-${LARGE_CATALOG.id}-bulk-80`),
+        ).toBeInViewport();
+        await closeModelPicker(page);
+      });
+
+      await test.step("mobile opens directly at the selected row without flashing scrollTop 0", async () => {
+        await page.setViewportSize({ width: 390, height: 800 });
+        await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+        await expect(page.getByTestId("agent-controls-model")).toBeVisible();
+        await startScrollSampling(page, "compact-model-list");
+        await page.getByTestId("agent-controls-model").click();
+        const samples = await readScrollSamples(page, "compact-model-list");
+        expect(samples[0]).toBeGreaterThan(0);
+        const listBox = await page.getByTestId("compact-model-list").boundingBox();
+        const rowBox = await page
+          .getByTestId(`model-row-${LARGE_CATALOG.id}-bulk-80`)
+          .boundingBox();
+        expect(listBox && rowBox).toBeTruthy();
+        expect(rowBox!.y).toBeGreaterThanOrEqual(listBox!.y - 1);
+        expect(rowBox!.y + rowBox!.height).toBeLessThanOrEqual(listBox!.y + listBox!.height + 1);
+      });
+    } finally {
+      await workspace.cleanup();
+      await provider.restore();
+    }
+  });
 });
+
+async function startScrollSampling(page: Page, listTestId: string): Promise<void> {
+  await page.evaluate((testId) => {
+    const samples: number[] = [];
+    const win = window as unknown as {
+      __scrollSamples?: number[];
+      __scrollObserver?: MutationObserver;
+    };
+    win.__scrollObserver?.disconnect();
+    win.__scrollSamples = samples;
+    const capture = (el: Element) => {
+      samples.push(el.scrollTop);
+      let remaining = 4;
+      const tick = () => {
+        const current = document.querySelector(`[data-testid="${testId}"]`);
+        if (current) samples.push(current.scrollTop);
+        remaining -= 1;
+        if (remaining > 0) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    };
+    const observer = new MutationObserver(() => {
+      const el = document.querySelector(`[data-testid="${testId}"]`);
+      if (!el) return;
+      observer.disconnect();
+      capture(el);
+    });
+    win.__scrollObserver = observer;
+    observer.observe(document.body, { childList: true, subtree: true });
+  }, listTestId);
+}
+
+async function readScrollSamples(page: Page, listTestId: string): Promise<number[]> {
+  await expect(page.getByTestId(listTestId)).toBeVisible({ timeout: 10_000 });
+  const readSamples = () =>
+    page.evaluate(
+      () => (window as unknown as { __scrollSamples?: number[] }).__scrollSamples ?? [],
+    );
+  await expect.poll(async () => (await readSamples()).length).toBeGreaterThanOrEqual(2);
+  return readSamples();
+}
 
 async function setRuntimeCatalog(client: DaemonClient, count: number, cwd: string) {
   await client.patchDaemonConfig({

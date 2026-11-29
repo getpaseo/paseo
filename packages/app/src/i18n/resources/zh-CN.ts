@@ -1871,7 +1871,6 @@ export const zhCN: TranslationResources = {
     searchPlaceholder: "搜索模型...",
     openProviderSettings: "打开 {{provider}} 设置",
     searchModelsAndProfilesPlaceholder: "搜索模型和配置文件...",
-    shownOfTotal: "显示 {{shown}} / {{total}}",
     olderModels: "旧模型 ({{count}})",
     allModels: "所有模型 ({{count}})",
     olderTag: "旧版",
