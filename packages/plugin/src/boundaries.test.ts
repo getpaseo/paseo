@@ -624,6 +624,8 @@ describe("sidebar data SDK boundary", () => {
         function View(props: PluginSidebarViewProps) {
           props.navigation.openWorkspace(workspace);
           props.navigation.openAgent(agent);
+          if (props.navigation.openProviderSubagent) props.navigation.openProviderSubagent(agent, "task-1");
+          else props.navigation.openAgent(agent);
           props.dismiss();
           return null;
         }

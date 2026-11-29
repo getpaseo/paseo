@@ -112,6 +112,19 @@ function SidebarView({
         });
         dismiss();
       },
+      openProviderSubagent(parent, subagentId) {
+        const agent = source.getAgent(parent);
+        if (!agent) {
+          toast.error(t("sidebar.view.agentUnavailable"));
+          return;
+        }
+        navigateToWorkspace({
+          serverId: parent.hostId,
+          workspaceId: agent.workspace.id,
+          target: { kind: "provider_subagent", parentAgentId: parent.id, subagentId },
+        });
+        dismiss();
+      },
       openTerminal(ref) {
         const terminal = source.getTerminal(ref);
         if (!terminal) {

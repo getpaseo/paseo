@@ -68,8 +68,10 @@ A view that throws shows a placeholder with **Use default view**.
 
 The view renders once across connected hosts. `active.workspace` and `active.agent` are refs or
 `null`. Use `navigation.openWorkspace`, `openAgent`, `openTerminal` or `openProject` with a ref;
-`openProject` starts the new workspace flow. Navigation closes the compact sidebar. Call
-`dismiss()` after navigation you implement yourself.
+`openProject` starts the new workspace flow. `openProviderSubagent(parent, subagentId)` opens a
+provider sub-agent, such as an id from an `agent.provider_subagents.update` event, in its own tab; it is
+undefined on older hosts, so fall back to `openAgent(parent)`. Navigation closes the compact
+sidebar. Call `dismiss()` after navigation you implement yourself.
 
 ## Query refs, read each row
 

@@ -121,6 +121,11 @@ export interface PluginSidebarViewProps extends Pick<PluginHostProps, "theme" | 
   navigation: {
     openWorkspace(ref: WorkspaceRef): void;
     openAgent(ref: AgentRef): void;
+    /**
+     * Open a provider sub-agent (for example a Claude Code Task agent) of `parent` in its own tab,
+     * as the parent agent's sub-agent list does. Undefined on older hosts; fall back to `openAgent`.
+     */
+    openProviderSubagent?(parent: AgentRef, subagentId: string): void;
     openTerminal(ref: TerminalRef): void;
     openProject(ref: ProjectRef): void;
   };
