@@ -28,6 +28,7 @@ import {
 } from "../support/helpers/composer";
 import { openGlobalNewWorkspaceComposer } from "../support/helpers/new-workspace";
 import { clickNewChat, clickNewTerminal, gotoWorkspace } from "../support/helpers/launcher";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
 
 const MOCK_PROVIDER_LABEL = "Mock Load Test";
@@ -344,6 +345,18 @@ test.describe("Cross-provider model search", () => {
         expect(Math.abs(expandedBox!.y - collapsedBox!.y)).toBeLessThanOrEqual(1);
         expect(Math.abs(expandedBox!.height - collapsedBox!.height)).toBeLessThanOrEqual(1);
 
+        // Search dock matches the collapsed provider card's outer rails, height, and text rail.
+        const searchContainer = page.getByTestId("model-search-all-input-container");
+        const searchInput = page.getByTestId("model-search-all-input");
+        const searchBox = await searchContainer.boundingBox();
+        const searchInputBox = await searchInput.boundingBox();
+        const collapsedCardBox = await readCollapsedCardGeometry(collapsedHeader);
+        expect(searchBox && searchInputBox && collapsedCardBox).toBeTruthy();
+        expect(Math.abs(searchBox!.x - collapsedCardBox!.cardX)).toBeLessThanOrEqual(1);
+        expect(Math.abs(searchBox!.width - collapsedCardBox!.cardWidth)).toBeLessThanOrEqual(1);
+        expect(Math.abs(searchBox!.height - collapsedCardBox!.cardHeight)).toBeLessThanOrEqual(1);
+        expect(Math.abs(searchInputBox!.x - collapsedCardBox!.labelX)).toBeLessThanOrEqual(2);
+
         // Return Home, expand Profiles in place, and apply the profile.
         await page.getByTestId("sheet-header-back").click();
         await profilesToggle.click();
@@ -451,7 +464,96 @@ test.describe("Cross-provider model search", () => {
       await provider.restore();
     }
   });
+
+  test("compact single-provider picker keeps its header fixed and scrolls to the last model row", async ({
+    page,
+  }) => {
+    const extraModels = Array.from({ length: 24 }, (_, index) => ({
+      id: `extra-scroll-${String(index).padStart(2, "0")}`,
+      label: `Extra scroll model ${String(index).padStart(2, "0")}`,
+      description: `Extra row ${index}`,
+    }));
+    const client = await connectDaemonClient<DaemonClient>({
+      clientIdPrefix: "single-provider-scroll",
+    });
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "single-provider-scroll-",
+      title: "Single provider scroll",
+      model: "ten-second-stream",
+      modeId: "load-test",
+    });
+
+    try {
+      await client.patchDaemonConfig({
+        providers: {
+          mock: {
+            additionalModels: extraModels,
+          },
+        },
+      });
+      await page.setViewportSize({ width: 390, height: 800 });
+      await openAgentRoute(page, workspace);
+      await expectComposerVisible(page);
+      await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+      await expect(page.getByTestId("agent-controls-model")).toBeVisible();
+      await page.getByTestId("agent-controls-model").click();
+
+      const list = page.getByTestId("compact-model-list");
+      await expect(list).toBeVisible();
+      const header = page.getByTestId("model-provider-section-mock");
+      await expect(header).toBeVisible();
+      const headerBox = await header.boundingBox();
+      expect(headerBox).toBeTruthy();
+      expect(headerBox!.height).toBeGreaterThanOrEqual(16);
+
+      // Scroll to the bottom of the lone provider's list and confirm the final row is fully in view.
+      await list.evaluate((node) => {
+        node.scrollTop = node.scrollHeight;
+      });
+      const lastRow = page.getByTestId("model-row-mock-extra-scroll-23");
+      await expect(lastRow).toBeVisible();
+      const listBox = await list.boundingBox();
+      const lastRowBox = await lastRow.boundingBox();
+      expect(listBox && lastRowBox).toBeTruthy();
+      expect(lastRowBox!.y + lastRowBox!.height).toBeLessThanOrEqual(
+        listBox!.y + listBox!.height + 1,
+      );
+      await lastRow.click();
+      await expect(page.getByTestId("agent-controls-model")).toContainText("Extra scroll model 23");
+    } finally {
+      await client
+        .patchDaemonConfig({
+          providers: {
+            mock: {
+              additionalModels: [],
+            },
+          },
+        })
+        .catch(() => undefined);
+      await client.close().catch(() => undefined);
+      await workspace.cleanup();
+    }
+  });
 });
+
+async function readCollapsedCardGeometry(collapsedHeader: ReturnType<Page["getByTestId"]>) {
+  return collapsedHeader.evaluate((node) => {
+    // Walk up from the press overlay to the SettingsCard container (2px taller for borders).
+    const header = node.parentElement;
+    const card = header?.parentElement?.parentElement;
+    const rect = card?.getBoundingClientRect();
+    const label = header?.querySelector('[dir="auto"]');
+    const labelRect = label?.getBoundingClientRect();
+    return rect && labelRect
+      ? {
+          cardX: rect.x,
+          cardWidth: rect.width,
+          cardHeight: rect.height,
+          labelX: labelRect.x,
+        }
+      : null;
+  });
+}
 
 async function startScrollSampling(page: Page, listTestId: string): Promise<void> {
   await page.evaluate((testId) => {

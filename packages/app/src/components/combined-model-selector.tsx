@@ -16,6 +16,7 @@ import { DesktopModelPicker, type ModelPickerActions } from "@/components/model-
 import {
   MobileModelPageView,
   SheetSearchDock,
+  sheetSearchFooterStyle,
   useMobileModelPage,
 } from "@/components/mobile-model-page";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -313,6 +314,7 @@ function CompactCombinedModelSelector({
         snapPoints={SHEET_SNAP_POINTS}
         scrollable={false}
         footer={footer}
+        footerContainerStyle={sheetSearchFooterStyle}
         keyboard={keyboard}
         contentStyle={styles.sheetBody}
         testID="model-selector-sheet"

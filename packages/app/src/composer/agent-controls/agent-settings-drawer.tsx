@@ -15,6 +15,7 @@ import {
   CollapsibleProfilesCard,
   MobileModelPageView,
   SheetSearchDock,
+  sheetSearchFooterStyle,
   useMobileModelPage,
 } from "@/components/mobile-model-page";
 import { SettingsCard, SettingsDetailRow } from "@/components/settings";
@@ -352,6 +353,7 @@ export function AgentSettingsDrawer({
       snapPoints={SNAP_POINTS}
       scrollable={false}
       footer={footer}
+      footerContainerStyle={sheetSearchFooterStyle}
       keyboard={keyboard}
       contentStyle={styles.sheetBody}
       contextBridge={contextBridge}
