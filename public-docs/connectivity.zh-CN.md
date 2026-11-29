@@ -6,7 +6,7 @@ nav: 连接
 
 # 连接 {#connectivity}
 
-你的 Paseo 应用连接的是运行在你电脑或服务器上的 daemon。Paseo 桌面端和 CLI 可以通过 SSH 隧道连接。移动客户端可以通过 Paseo 中继连接，或者用 Tailscale 直接连接。
+你的 Paseo 应用连接的是运行在你电脑或服务器上的 daemon。Paseo 桌面端、CLI 和移动应用可以通过 SSH 隧道连接。移动客户端也可以通过 Paseo 中继连接，或者用 Tailscale 直接连接。
 
 这里说的是客户端到 daemon 的传输。如果你要找的是由 GitHub、Slack 和 Discord 事件启动 Agent 的服务，那是 [Hub](/docs/hub)。
 
@@ -16,7 +16,7 @@ nav: 连接
 
 ## SSH {#ssh}
 
-SSH 传输通过你本地的 OpenSSH 客户端连接到一个已有的 daemon。它不会在远程主机上安装、启动或配置 Paseo。
+SSH 传输连接到一个已有的 daemon。它不会在远程主机上安装、启动或配置 Paseo。Paseo 桌面端和 CLI 使用你本地的 OpenSSH 客户端；Android 和 iOS 应用自带 SSH 客户端，设置方法见[从移动应用连接](#from-the-mobile-app)。
 
 连接之前：
 
@@ -41,11 +41,49 @@ paseo --host ssh://user@host:2222 ls -a
 paseo --host 'ssh://user@host?daemonPort=7777' ls -a
 ```
 
+用 `identityFile` 只使用一个密钥登录、不使用其他密钥。它是运行 `ssh` 的机器上的路径，必须是绝对路径或以 `~/` 开头。Paseo 会传入 `-o IdentitiesOnly=yes -i <file>`，因此不会提供 SSH agent 和 SSH 配置中的密钥。这样，只能连接 daemon 端口的受限密钥（例如[从移动应用连接](#from-the-mobile-app)中的 `authorized_keys` 行）不会与你平常的登录混用：
+
+```bash
+paseo --host 'ssh://user@host?identityFile=~/.ssh/paseo_ed25519' ls -a
+```
+
+要在 daemon 上保存这类主机，该 daemon 必须支持密钥文件；较旧的 daemon 会提示你更新。
+
 请把 `--host` 放在命令之前。`paseo daemon status` 查看的是默认的本地 home；要查询远程 daemon，请使用 `paseo --host ssh://user@host daemon status`。`paseo --host ssh://user@host run --cwd /path/on/remote ...` 需要一个在远程主机上存在的工作目录。
 
-在 Paseo 桌面端中，打开 **设置 → 添加主机 → 远程 SSH**，输入同样的 `ssh://` 目标地址；如果端口与默认值不同，请带上 `:port` 或 `?daemonPort=`。
+在 Paseo 桌面端中，打开 **设置 → 添加主机 → 远程 SSH**，输入同样的 `ssh://` 目标地址；需要时带上 `:port`、`?daemonPort=` 或 `identityFile=`。
 
 如果远程 daemon 设置了密码，请在 **守护进程密码** 中输入；它会随主机一起保存，并在每次连接时发送，与直连的密码一样。SSH 登录本身仍然基于密钥，Paseo 从不提示输入 SSH 密码。
+
+### 从移动应用连接 {#from-the-mobile-app}
+
+Android 和 iOS 应用使用它们为本设备创建的密钥登录，并在第一次连接某台主机时请你核对该主机的密钥。
+
+1. 在远程主机上启动 Paseo daemon。
+2. 在 Paseo 中打开 **设置 → 添加主机 → 远程 SSH**。
+3. 复制 **此设备的密钥**，把它添加到主机上该 SSH 用户的 `~/.ssh/authorized_keys`。
+4. 输入带用户名的目标地址，例如 `ssh://user@host`。应用没有 OpenSSH 配置可以补全用户名。
+5. 应用显示主机密钥指纹时，把它与主机自己的指纹比较，例如在主机上运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 的输出，然后选择 **信任并连接**。
+
+已经能访问该主机的工具可以用二维码或链接代替这些步骤。扫描它，或在 **添加主机 → 粘贴配对链接** 中粘贴它，应用只询问一次就会连接。链接是 `https://app.paseo.sh/#ssh=` 加上以下内容经 URL 编码后的形式：
+
+```text
+ssh://user@host[:port]?daemonPort=<port>&hostKey=<host key>&password=<daemon password>&key=ssh-ed25519:<seed>
+```
+
+- `hostKey` 为必填：主机公钥，格式为 `type base64`，例如 `/etc/ssh/ssh_host_ed25519_key.pub` 的前两个字段。应用会直接信任它，不再询问。
+- `password` 是 daemon 密码，可选。
+- `key` 可选：仅用于此主机的登录密钥，即 Ed25519 私钥 32 字节种子的 base64url 编码（JWK 的 `d`）。把它的公钥添加到 `authorized_keys`，并限制为只能连接 daemon 的端口，这样该密钥不能做其他任何事：
+
+  ```text
+  restrict,port-forwarding,permitopen="127.0.0.1:6767",command="/bin/false" ssh-ed25519 AAAA… paseo-phone
+  ```
+
+- 每个值都要做 URL 编码：主机公钥中含有 `+` 和 `/`。
+
+包含密码或密钥的链接就是该 daemon 的凭据。只在屏幕上显示它，不要保存或发送。
+
+应用使用设备密钥或链接中的登录密钥登录。它不会询问 SSH 密码或一次性密码，也不支持 SSH agent 或跳板机。SSH 服务器必须允许 TCP 转发（`AllowTcpForwarding`，默认开启）。如果主机密钥发生变化，应用会拒绝连接，直到你重新添加该主机并替换受信任的密钥。
 
 ## Paseo 中继 {#paseo-relay}
 

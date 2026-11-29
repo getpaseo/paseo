@@ -12,6 +12,11 @@ export interface PaseoHostActions {
   add(input: HostAdd): Promise<HostSummary>;
   update(registrationId: string, patch: HostUpdate): Promise<HostSummary>;
   remove(registrationId: string): Promise<void>;
+  /**
+   * Whether `add` and `update` take an `ssh://` connection with an `identityFile`. Check it before
+   * work that is only useful once such a host is saved; an older daemon reports false.
+   */
+  supportsSshIdentityFile(): boolean;
   client(serverId: string): Promise<PaseoApi>;
 }
 
@@ -179,6 +184,8 @@ export function createHostActions(
       assertActive();
       return origin.removeHost(id);
     },
+    supportsSshIdentityFile: () =>
+      origin.getLastServerInfoMessage()?.features?.sshIdentityFile === true,
     async client(serverId) {
       assertActive();
       origin.requireConnectedHosts();

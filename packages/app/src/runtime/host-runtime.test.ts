@@ -28,7 +28,10 @@ import {
   readInitialDaemonConnectionHint,
   type HostRuntimeControllerDeps,
   type HostRuntimeStorage,
+  type SshConnectionLinks,
 } from "./host-runtime";
+import { buildSshConnectionLink, type SshConnectionLink } from "@getpaseo/protocol/ssh-transport";
+import type { SshConnectionLinkReview } from "@/ssh/remote-ssh-types";
 import type { ReplicaRow, ReplicaRowStore } from "./replica-cache/row-store";
 
 import { subscriptionFixture } from "./subscription-fixture";
@@ -586,10 +589,12 @@ function createPairingStore(
     serverIdForHost?: (host: HostProfile) => string;
     storage?: HostRuntimeStorage;
     probeSecurityFloor?: "legacy" | "protected";
+    sshConnectionLinks?: SshConnectionLinks;
   } = {},
 ): HostRuntimeStore {
   return new HostRuntimeStore({
     storage: input.storage ?? createMemoryHostRuntimeStorage(),
+    ...(input.sshConnectionLinks ? { sshConnectionLinks: input.sshConnectionLinks } : {}),
     deps: {
       createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
       connectToDaemon: async ({ host, connection }) => {
@@ -610,6 +615,39 @@ function createPairingStore(
     },
   });
 }
+
+/** The device's side of SSH links in memory: reviews say what was asked for, accepts are recorded. */
+function createMemorySshConnectionLinks(
+  hostKeyStatus: SshConnectionLinkReview["hostKeyStatus"] = "unknown",
+) {
+  const accepted: SshConnectionLink[] = [];
+  const links: SshConnectionLinks = {
+    review: async (link) => ({
+      destination: link.target.host,
+      hostKey: {
+        algorithm: link.hostKey.type,
+        fingerprint: "hostKeyFingerprint",
+        publicKey: `${link.hostKey.type} ${link.hostKey.base64}`,
+      },
+      hostKeyStatus,
+      includesLoginKey: link.privateKey !== undefined,
+    }),
+    accept: async (link) => {
+      accepted.push(link);
+    },
+  };
+  return { links, accepted };
+}
+
+const SSH_LINK_TARGET = { host: "deploy@build.example.com", sshPort: 2222, daemonPort: 7777 };
+const SSH_LINK_HOST_KEY = {
+  type: "ssh-ed25519",
+  base64: "AAAAC3NzaC1lZDI1NTE5AAAAIOhostkey",
+} as const;
+const SSH_LINK_LOGIN_KEY = {
+  type: "ssh-ed25519",
+  seed: "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA",
+} as const;
 
 function createMemoryHostRuntimeStorage(entries: Record<string, string> = {}): HostRuntimeStorage {
   const values = new Map(Object.entries(entries));
@@ -5256,6 +5294,83 @@ describe("HostRuntimeStore", () => {
     store.syncHosts([]);
   });
 
+  it("adds an SSH host from a connection link after one confirmation", async () => {
+    const ssh = createMemorySshConnectionLinks();
+    const connectAttempts: string[] = [];
+    const store = createPairingStore({
+      hostname: "build",
+      connectAttempts,
+      serverIdForHost: () => "srv_ssh",
+      sshConnectionLinks: ssh.links,
+    });
+    const requests = answerHostConfirmations(store, true);
+    const link = buildSshConnectionLink({
+      target: SSH_LINK_TARGET,
+      hostKey: SSH_LINK_HOST_KEY,
+      password: "daemon-secret",
+      privateKey: SSH_LINK_LOGIN_KEY,
+    });
+
+    const result = await store.beginLinkPairing().submit(link);
+
+    expect(requests).toEqual([
+      {
+        id: expect.any(Number),
+        transport: "ssh",
+        destination: "deploy@build.example.com",
+        hostKeyFingerprint: "SHA256:hostKeyFingerprint",
+        includesLoginKey: true,
+        kind: "newHost",
+      },
+    ]);
+    expect(ssh.accepted.map((accepted) => accepted.privateKey)).toEqual([SSH_LINK_LOGIN_KEY]);
+    expect(connectAttempts).toEqual(["ssh:deploy%40build.example.com:2222:7777"]);
+    expect(result).toMatchObject({ status: "connected", hostname: "build" });
+    expect(store.getHosts()[0]).toMatchObject({
+      label: "build",
+      password: "daemon-secret",
+      connections: [{ type: "remoteSsh", host: "deploy@build.example.com", sshPort: 2222 }],
+    });
+
+    store.syncHosts([]);
+  });
+
+  it("asks for a daemon password an SSH link lacks, without asking about the link again", async () => {
+    const ssh = createMemorySshConnectionLinks();
+    const store = createPairingStore({
+      password: "daemon-secret",
+      serverIdForHost: () => "srv_ssh",
+      sshConnectionLinks: ssh.links,
+    });
+    const requests = answerHostConfirmations(store, true);
+    const link = buildSshConnectionLink({ target: SSH_LINK_TARGET, hostKey: SSH_LINK_HOST_KEY });
+
+    const imported = await store.importConnectionLink(link, "hostRoot");
+    if (imported.status !== "password_required") throw new Error("Expected a password prompt");
+    const retried = await imported.pairing.submit(link, "daemon-secret");
+
+    expect(retried.status).toBe("connected");
+    expect(requests).toHaveLength(1);
+    expect(ssh.accepted).toHaveLength(1);
+
+    store.syncHosts([]);
+  });
+
+  it("keeps nothing from a declined SSH link, and calls a different host key a change", async () => {
+    const ssh = createMemorySshConnectionLinks("changed");
+    const store = createPairingStore({ sshConnectionLinks: ssh.links });
+    const requests = answerHostConfirmations(store, false);
+    const link = buildSshConnectionLink({ target: SSH_LINK_TARGET, hostKey: SSH_LINK_HOST_KEY });
+
+    await expect(store.importConnectionLink(link, "openProject")).resolves.toEqual({
+      status: "cancelled",
+    });
+
+    expect(requests).toEqual([expect.objectContaining({ kind: "changedConnection" })]);
+    expect(ssh.accepted).toEqual([]);
+    expect(store.getHosts()).toEqual([]);
+  });
+
   it("uses the advertised hostname when adding a relay host from a pairing offer", async () => {
     const store = createPairingStore({ hostname: "mbp" });
     answerHostConfirmations(store, true);
@@ -5446,6 +5561,7 @@ describe("HostRuntimeStore", () => {
     expect(requests).toEqual([
       ...Array.from({ length: 3 }, () => ({
         id: expect.any(Number),
+        transport: "relay",
         serverId: "srv_offer",
         keyFingerprint: "pkte stof fer",
         relayEndpoint: "relay.paseo.sh:443",
@@ -5453,6 +5569,7 @@ describe("HostRuntimeStore", () => {
       })),
       {
         id: expect.any(Number),
+        transport: "relay",
         serverId: "srv_relay",
         keyFingerprint: "AAAA",
         relayEndpoint: "relay.example:443",
@@ -5607,7 +5724,7 @@ describe("HostRuntimeStore", () => {
     store.answerHostConfirmation(firstRequest.id, true);
 
     const secondRequest = requirePendingConfirmation(store);
-    expect(secondRequest.serverId).toBe("srv_second");
+    expect(secondRequest).toMatchObject({ transport: "relay", serverId: "srv_second" });
     store.answerHostConfirmation(secondRequest.id, false);
     await expect(second).resolves.toEqual({ status: "cancelled" });
     expect(store.getHosts()).toEqual([]);

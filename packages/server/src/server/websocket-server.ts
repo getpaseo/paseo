@@ -2125,6 +2125,8 @@ export class VoiceAssistantWebSocketServer {
       features: {
         connectedHosts: true,
         hostMultiplexing: true,
+        // COMPAT(sshIdentityFile): added in v0.18.2, remove gate after 2027-05-28.
+        sshIdentityFile: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.
         relayProtectedSecurity: true,
         usageSetting: true,

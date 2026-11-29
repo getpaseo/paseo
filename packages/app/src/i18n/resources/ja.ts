@@ -1994,6 +1994,11 @@ export const ja: TranslationResources = {
       hostLabel: "ホスト",
       fingerprintLabel: "鍵のフィンガープリント",
       relayLabel: "リレー",
+      descriptionChangedHostKey:
+        "このリンクは、このホストで信頼している SSH ホスト鍵を置き換えます。ホストの鍵が変わったことがわかっている場合にのみ接続してください。ホストはこのアプリでコードを実行し、接続中の他のホストにアクセスできるようになります。",
+      hostKeyLabel: "SSH ホスト鍵",
+      loginKeyLabel: "ログイン鍵",
+      loginKeyIncluded: "含まれています（このホスト専用）",
       connect: "接続",
     },
     connectionMethods: {
@@ -2005,6 +2010,7 @@ export const ja: TranslationResources = {
       remoteSsh: {
         title: "リモート SSH",
         description: "デスクトップの SSH クライアント経由で接続します。",
+        deviceDescription: "このデバイス自身の鍵で SSH ログインします。",
       },
       scanQr: {
         title: "QRコードをスキャン",
@@ -2073,11 +2079,33 @@ export const ja: TranslationResources = {
         cancel: "キャンセル",
         connect: "接続",
         connecting: "接続中...",
+        trustAndConnect: "信頼して接続",
+        replaceKeyAndConnect: "鍵を置き換えて接続",
       },
       errors: {
         targetRequired: "SSH ホストは必須です",
         invalidTarget: "有効な ssh:// ホストを入力してください",
         failedToConnect: "SSH で接続できません。{{detail}}",
+        usernameRequired: "ssh://user@host のようにユーザー名を含めてください",
+        hostKeyCheckFailed: "SSH ホストに接続できません。{{detail}}",
+        identityFileUnsupported: "identityFile を外してください。このアプリは独自の鍵を使います",
+      },
+      deviceKey: {
+        label: "このデバイスの鍵",
+        hint: "ホストの ~/.ssh/authorized_keys に追加してください",
+        copy: "鍵をコピー",
+        copyLabel: "SSH 鍵",
+        copyFailed: "鍵をコピーできません",
+        loading: "読み込み中...",
+        unavailable: "このデバイスの鍵を読み込めません",
+      },
+      hostKey: {
+        unknownTitle: "ホスト鍵を確認してください",
+        unknownDescription:
+          "{{host}} への初めての接続です。この {{algorithm}} 鍵のフィンガープリントがホストのものと一致する場合にのみ接続してください。",
+        changedTitle: "ホスト鍵が変わりました",
+        changedDescription:
+          "{{host}} の {{algorithm}} 鍵が以前に信頼した鍵と異なるため、接続が傍受されている可能性があります。ホストの鍵が変わったことがわかっている場合にのみ、信頼済みの鍵を置き換えてください。",
       },
     },
     link: {

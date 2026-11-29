@@ -1,0 +1,42 @@
+# Adds an SSH host from a #ssh= link on iOS and waits until the app reaches its daemon through
+# the app's own SSH client. The link carries the host key, password and a login key; see
+# e2e/mobile/remote-ssh/make-link.mjs, and .github/workflows/ios-remote-ssh.yml for the setup.
+#
+#   maestro test -e SSH_LINK="$(cat link.txt)" packages/app/maestro/remote-ssh-link-ios.yaml
+appId: sh.paseo
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: ".+"
+    timeout: 60000
+- runFlow:
+    when:
+      visible: "Allow"
+    commands:
+      - tapOn: "Don.t Allow"
+- takeScreenshot: 01-launched
+
+- openLink: ${SSH_LINK}
+- runFlow:
+    when:
+      visible: "Open in.*Paseo.*"
+    commands:
+      - tapOn: "Open"
+
+- extendedWaitUntil:
+    visible:
+      id: "host-confirmation-ssh-destination"
+    timeout: 60000
+- assertVisible:
+    id: "host-confirmation-ssh-login-key"
+- takeScreenshot: 02-confirm-link
+- tapOn:
+    id: "host-confirmation-connect"
+
+# The app lands on the new host's start screen once its daemon answered through the tunnel.
+- extendedWaitUntil:
+    visible:
+      id: "open-project-submit"
+    timeout: 120000
+- takeScreenshot: 03-connected

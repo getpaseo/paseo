@@ -16,6 +16,7 @@ import {
 } from "@getpaseo/protocol/binary-frames/host-route";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
@@ -1445,6 +1446,16 @@ function buildFetchAgentsRequest(
   });
 }
 
+function usesSshIdentityFile(connection: string): boolean {
+  // A connection that does not parse is the managing daemon's to refuse, with its own error.
+  try {
+    const target = parseHostTarget(connection);
+    return target.kind === "ssh" && target.ssh.identityFile !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 export class DaemonClientCore {
   private readonly codec: DaemonProtocolCodec;
   private readonly providerSnapshotUpdates = new ProviderSnapshotUpdates({
@@ -1961,8 +1972,20 @@ export class DaemonClientCore {
       return snapshot;
     });
   }
+  /**
+   * An `ssh://` connection with a key file is newer than connected hosts; an older managing
+   * daemon would refuse it as an invalid connection rather than say what is missing.
+   */
+  private requireConnectionSupport(connection: string | undefined): void {
+    if (connection === undefined || !usesSshIdentityFile(connection)) return;
+    if (this.lastServerInfoMessage?.features?.sshIdentityFile !== true)
+      throw Object.assign(new Error("Update the managing daemon to use SSH key files"), {
+        code: "unsupported_capability",
+      });
+  }
   async addHost(input: HostAdd) {
     this.requireConnectedHosts();
+    this.requireConnectionSupport(input.connection);
     return (
       await this.sendCorrelatedSessionRequest({
         message: { type: "hosts.add.request", input },
@@ -1972,6 +1995,7 @@ export class DaemonClientCore {
   }
   async updateHost(registrationId: string, patch: HostUpdate) {
     this.requireConnectedHosts();
+    this.requireConnectionSupport(patch.connection);
     return (
       await this.sendCorrelatedSessionRequest({
         message: { type: "hosts.update.request", registrationId, patch },

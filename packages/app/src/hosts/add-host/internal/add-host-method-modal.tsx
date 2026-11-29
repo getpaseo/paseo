@@ -8,6 +8,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { isFdroidBuild } from "@/constants/build-profile";
 import { isNative } from "@/constants/platform";
 import { isElectronRuntime } from "@/desktop/host";
+import { isSshTunnelAvailable } from "@/ssh/remote-ssh";
 import type { Theme } from "@/styles/theme";
 
 const ThemedQrCode = withUnistyles(QrCode);
@@ -70,6 +71,10 @@ export function AddHostMethodModal({
     onScanQr();
   }, [onScanQr]);
 
+  // Desktop runs OpenSSH; elsewhere the app logs in with the device's own key.
+  const remoteSshDescriptionKey = isElectronRuntime()
+    ? "pairing.connectionMethods.remoteSsh.description"
+    : "pairing.connectionMethods.remoteSsh.deviceDescription";
   const handleRemoteSsh = useCallback(() => {
     onRemoteSsh();
   }, [onRemoteSsh]);
@@ -101,7 +106,7 @@ export function AddHostMethodModal({
         </View>
       </PressHighlight>
 
-      {isElectronRuntime() ? (
+      {isElectronRuntime() || isSshTunnelAvailable() ? (
         <PressHighlight
           style={styles.option}
           onPress={handleRemoteSsh}
@@ -112,9 +117,7 @@ export function AddHostMethodModal({
           <ThemedTerminal size={18} uniProps={foregroundIconMapping} />
           <View style={styles.optionBody}>
             <Text style={styles.optionText}>{t("pairing.connectionMethods.remoteSsh.title")}</Text>
-            <Text style={styles.optionSubtext}>
-              {t("pairing.connectionMethods.remoteSsh.description")}
-            </Text>
+            <Text style={styles.optionSubtext}>{t(remoteSshDescriptionKey)}</Text>
           </View>
         </PressHighlight>
       ) : null}

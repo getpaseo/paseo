@@ -23,6 +23,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { isFdroidBuild } from "@/constants/build-profile";
 import { isWeb, isNative } from "@/constants/platform";
 import { isElectronRuntime } from "@/desktop/host";
+import { isSshTunnelAvailable } from "@/ssh/remote-ssh";
 
 interface WelcomeAction {
   key: "scan-qr" | "direct-connection" | "remote-ssh" | "paste-pairing-link";
@@ -238,7 +239,7 @@ export function WelcomeScreen() {
           },
         ];
 
-  if (isElectronRuntime()) {
+  if (isElectronRuntime() || isSshTunnelAvailable()) {
     actions.splice(1, 0, {
       key: "remote-ssh",
       label: t("pairing.connectionMethods.remoteSsh.title"),

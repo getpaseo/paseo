@@ -277,6 +277,20 @@ describe("createRemoteSshHostConnection", () => {
     });
   });
 
+  it("adds a key file to the ID only when there is one, so older IDs stay the same", () => {
+    expect(
+      createRemoteSshHostConnection({ host: "build-box", identityFile: "~/.ssh/paseo" }),
+    ).toEqual({
+      id: "ssh:build-box:::~%2F.ssh%2Fpaseo",
+      type: "remoteSsh",
+      host: "build-box",
+      identityFile: "~/.ssh/paseo",
+    });
+    expect(() => createRemoteSshHostConnection({ host: "build-box", identityFile: "key" })).toThrow(
+      "SSH key file must be an absolute path or start with ~/",
+    );
+  });
+
   it("rejects invalid SSH destinations and ports", () => {
     expect(() => createRemoteSshHostConnection({ host: "" })).toThrow("SSH host is required");
     expect(() => createRemoteSshHostConnection({ host: "bad host" })).toThrow(

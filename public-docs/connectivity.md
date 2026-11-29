@@ -8,7 +8,7 @@ category: Getting started
 
 # Connectivity
 
-Your Paseo app connects to the daemon running on your computer or server. Paseo Desktop and the CLI can tunnel through SSH. Mobile clients can connect through the Paseo relay or directly with Tailscale.
+Your Paseo app connects to the daemon running on your computer or server. Paseo Desktop, the CLI and the mobile apps can tunnel through SSH. Mobile clients can also connect through the Paseo relay or directly with Tailscale.
 
 This is client-to-daemon transport. If you are looking for the service that starts agents from GitHub, Slack, and Discord events, that is [Hub](/docs/hub).
 
@@ -18,7 +18,7 @@ This is client-to-daemon transport. If you are looking for the service that star
 
 ## SSH
 
-SSH transport connects to an existing daemon through your local OpenSSH client. It does not install, start, or configure Paseo on the remote host.
+SSH transport connects to an existing daemon. It does not install, start, or configure Paseo on the remote host. Paseo Desktop and the CLI use your local OpenSSH client; the Android and iOS apps are their own SSH client, set up as described in [From the mobile app](#from-the-mobile-app).
 
 Before connecting:
 
@@ -43,11 +43,49 @@ Set a different remote daemon port with `daemonPort`:
 paseo --host 'ssh://user@host?daemonPort=7777' ls -a
 ```
 
+Log in with one key and no other with `identityFile`, a path on the machine that runs `ssh`, absolute or under `~/`. Paseo passes `-o IdentitiesOnly=yes -i <file>`, so keys from your agent and SSH config are not offered. That keeps a key restricted to the daemon's port, such as the `authorized_keys` line under [From the mobile app](#from-the-mobile-app), from meeting your ordinary logins:
+
+```bash
+paseo --host 'ssh://user@host?identityFile=~/.ssh/paseo_ed25519' ls -a
+```
+
+Saving such a host on a daemon needs a daemon that supports key files; an older one asks you to update it.
+
 Put `--host` before the command. `paseo daemon status` observes the default local home; use `paseo --host ssh://user@host daemon status` to query a remote daemon. `paseo --host ssh://user@host run --cwd /path/on/remote ...` requires a working directory that exists on the remote host.
 
-In Paseo Desktop, open **Settings → Add host → Remote SSH** and enter the same `ssh://` destination, including `:port` or `?daemonPort=` when those differ from the defaults.
+In Paseo Desktop, open **Settings → Add host → Remote SSH** and enter the same `ssh://` destination, including `:port`, `?daemonPort=` or `identityFile=` when you need them.
 
 If the remote daemon has a password, enter it in **Daemon password**; it is stored with the host and sent on every connection, the same as a direct connection's password. SSH login itself stays key-based — Paseo never prompts for an SSH password.
+
+### From the mobile app
+
+The Android and iOS apps log in with a key they create for the device, and ask you to check a host's key the first time it connects to it.
+
+1. Start the Paseo daemon on the remote host.
+2. In Paseo, open **Settings → Add host → Remote SSH**.
+3. Copy **This device's key** and add it to `~/.ssh/authorized_keys` for the SSH user on the host.
+4. Enter the destination with its user name, as in `ssh://user@host`. The app has no OpenSSH config to supply one.
+5. When the app shows the host key fingerprint, compare it with the host's own, such as the output of `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host, then choose **Trust and connect**.
+
+A tool that can already reach the host can replace these steps with a QR code or link. Scanning it, or pasting it under **Add host → Paste pairing link**, asks once and connects. The link is `https://app.paseo.sh/#ssh=` followed by the URL-encoded form of:
+
+```text
+ssh://user@host[:port]?daemonPort=<port>&hostKey=<host key>&password=<daemon password>&key=ssh-ed25519:<seed>
+```
+
+- `hostKey` is required: the host's public key as `type base64`, such as the first two fields of `/etc/ssh/ssh_host_ed25519_key.pub`. The app trusts it without asking.
+- `password` is the daemon password, and optional.
+- `key` is optional: a login key for this host only, an Ed25519 private key given as the base64url of its 32-byte seed (a JWK's `d`). Add its public key to `authorized_keys` limited to the daemon's port, so the key can do nothing else:
+
+  ```text
+  restrict,port-forwarding,permitopen="127.0.0.1:6767",command="/bin/false" ssh-ed25519 AAAA… paseo-phone
+  ```
+
+- URL-encode each value: host keys contain `+` and `/`.
+
+A link with a password or key is a credential for the daemon. Show it on screen; don't save or send it.
+
+The app logs in with the device key, or a link's login key. It does not ask for SSH passwords or one-time passwords, and has no SSH agent or jump hosts. The SSH server must allow TCP forwarding (`AllowTcpForwarding`, on by default). If a host's key changes, the app refuses to connect until you add the host again and replace the trusted key.
 
 ## Paseo relay
 

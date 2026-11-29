@@ -63,6 +63,7 @@ class FakeDaemonProbe {
       }
       return `paseo+desktop://${target.transportType}?path=${encodeURIComponent(target.transportPath)}`;
     },
+    createSshTunnelClientTransport: () => null,
     createClient: (config) => {
       const client = new FakeDaemonClient(this, config);
       this.createdClients.push(client);
@@ -242,6 +243,39 @@ describe("test-daemon-connection connectToDaemon", () => {
 
     expect(probe.createdConfigs()[0]).toMatchObject({
       url: "paseo+desktop://ssh?host=deploy%40example.com",
+      transportFactory,
+    });
+  });
+
+  it("uses the app's own SSH tunnel for Remote SSH on a platform that has one", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const transportFactory = vi.fn();
+    const targets: unknown[] = [];
+    const result = await connectToDaemon(
+      {
+        id: "ssh:deploy%40example.com:2222:7777",
+        type: "remoteSsh",
+        host: "deploy@example.com",
+        sshPort: 2222,
+        daemonPort: 7777,
+      },
+      undefined,
+      {
+        ...probe.deps,
+        createDesktopTransportFactory: () => vi.fn(),
+        createSshTunnelClientTransport: (target) => {
+          targets.push(target);
+          return { url: "ws://127.0.0.1:7777/ws", transportFactory };
+        },
+      },
+    );
+    await result.client.close();
+
+    expect(targets).toEqual([
+      expect.objectContaining({ host: "deploy@example.com", sshPort: 2222, daemonPort: 7777 }),
+    ]);
+    expect(probe.createdConfigs()[0]).toMatchObject({
+      url: "ws://127.0.0.1:7777/ws",
       transportFactory,
     });
   });

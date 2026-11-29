@@ -2024,6 +2024,11 @@ export const fr: TranslationResources = {
       hostLabel: "Hôte",
       fingerprintLabel: "Empreinte de la clé",
       relayLabel: "Relais",
+      descriptionChangedHostKey:
+        "Ce lien remplace la clé d’hôte SSH approuvée pour cet hôte. Ne vous connectez que si vous savez que la clé de l’hôte a changé. L’hôte pourra exécuter du code dans cette app et atteindre vos autres hôtes connectés.",
+      hostKeyLabel: "Clé d’hôte SSH",
+      loginKeyLabel: "Clé de connexion",
+      loginKeyIncluded: "Incluse, pour cet hôte uniquement",
       connect: "Se connecter",
     },
     connectionMethods: {
@@ -2035,6 +2040,7 @@ export const fr: TranslationResources = {
       remoteSsh: {
         title: "SSH distant",
         description: "Connexion via le client SSH de bureau.",
+        deviceDescription: "Connexion SSH avec la clé propre à cet appareil.",
       },
       scanQr: {
         title: "Scanner le code QR",
@@ -2104,11 +2110,33 @@ export const fr: TranslationResources = {
         cancel: "Annuler",
         connect: "Se connecter",
         connecting: "Connexion…",
+        trustAndConnect: "Faire confiance et se connecter",
+        replaceKeyAndConnect: "Remplacer la clé et se connecter",
       },
       errors: {
         targetRequired: "L’hôte SSH est requis",
         invalidTarget: "Saisissez un hôte ssh:// valide",
         failedToConnect: "Impossible de se connecter en SSH. {{detail}}",
+        usernameRequired: "Indiquez le nom d’utilisateur, comme dans ssh://utilisateur@hôte",
+        hostKeyCheckFailed: "Impossible de joindre l’hôte SSH. {{detail}}",
+        identityFileUnsupported: "Retirez identityFile : cette app utilise ses propres clés",
+      },
+      deviceKey: {
+        label: "Clé de cet appareil",
+        hint: "Ajoutez-la à ~/.ssh/authorized_keys sur l’hôte",
+        copy: "Copier la clé",
+        copyLabel: "Clé SSH",
+        copyFailed: "Impossible de copier la clé",
+        loading: "Chargement…",
+        unavailable: "Impossible de charger la clé de cet appareil",
+      },
+      hostKey: {
+        unknownTitle: "Vérifiez la clé de l’hôte",
+        unknownDescription:
+          "C’est la première connexion à {{host}}. Ne vous connectez que si cette empreinte de clé {{algorithm}} correspond à celle de l’hôte.",
+        changedTitle: "La clé de l’hôte a changé",
+        changedDescription:
+          "La clé {{algorithm}} de {{host}} n’est pas celle approuvée auparavant : quelqu’un pourrait intercepter la connexion. Ne remplacez la clé approuvée que si vous savez que la clé de l’hôte a changé.",
       },
     },
     link: {

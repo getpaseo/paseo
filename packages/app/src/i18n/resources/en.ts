@@ -2003,6 +2003,11 @@ export const en = {
       hostLabel: "Host",
       fingerprintLabel: "Key fingerprint",
       relayLabel: "Relay",
+      descriptionChangedHostKey:
+        "This link replaces the SSH host key trusted for this host. Only connect if you know the host's key changed. The host will be able to run code in this app and reach your other connected hosts.",
+      hostKeyLabel: "SSH host key",
+      loginKeyLabel: "Login key",
+      loginKeyIncluded: "Included, for this host only",
       connect: "Connect",
     },
     connectionMethods: {
@@ -2014,6 +2019,7 @@ export const en = {
       remoteSsh: {
         title: "Remote SSH",
         description: "Connect through the desktop SSH client.",
+        deviceDescription: "Log in over SSH with this device's own key.",
       },
       scanQr: {
         title: "Scan QR code",
@@ -2082,11 +2088,33 @@ export const en = {
         cancel: "Cancel",
         connect: "Connect",
         connecting: "Connecting...",
+        trustAndConnect: "Trust and connect",
+        replaceKeyAndConnect: "Replace key and connect",
       },
       errors: {
         targetRequired: "SSH host is required",
         invalidTarget: "Enter a valid ssh:// host",
         failedToConnect: "Unable to connect over SSH. {{detail}}",
+        usernameRequired: "Include the user name, as in ssh://user@host",
+        hostKeyCheckFailed: "Unable to reach the SSH host. {{detail}}",
+        identityFileUnsupported: "Remove identityFile: this app uses its own keys",
+      },
+      deviceKey: {
+        label: "This device's key",
+        hint: "Add it to ~/.ssh/authorized_keys on the host",
+        copy: "Copy key",
+        copyLabel: "SSH key",
+        copyFailed: "Unable to copy the key",
+        loading: "Loading...",
+        unavailable: "Unable to load this device's key",
+      },
+      hostKey: {
+        unknownTitle: "Check the host key",
+        unknownDescription:
+          "This is the first connection to {{host}}. Connect only if this {{algorithm}} key fingerprint matches the host's.",
+        changedTitle: "The host key changed",
+        changedDescription:
+          "The {{algorithm}} key of {{host}} is not the one trusted before, so someone could be intercepting the connection. Replace the trusted key only if you know the host's key changed.",
       },
     },
     link: {

@@ -61,6 +61,17 @@ import {
   createDesktopDaemonTransportFactory,
 } from "@/desktop/daemon/desktop-daemon-transport";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
+import {
+  acceptSshConnectionLink,
+  createSshTunnelClientTransport,
+  reviewSshConnectionLink,
+} from "@/ssh/remote-ssh";
+import type { SshConnectionLinkReview } from "@/ssh/remote-ssh-types";
+import {
+  isSshConnectionLink,
+  parseSshConnectionLink,
+  type SshConnectionLink,
+} from "@getpaseo/protocol/ssh-transport";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
   useSessionStore,
@@ -231,6 +242,19 @@ export interface HostRuntimeControllerDeps {
     connection: HostConnection;
   }) => () => void;
 }
+
+/** What an SSH connection link needs besides the saved host: its host key and login key. */
+export interface SshConnectionLinks {
+  /** What the user is asked to confirm, including whether the host key is already trusted. */
+  review(link: SshConnectionLink): Promise<SshConnectionLinkReview>;
+  /** Trusts the link's host key and keeps its login key, before the host is first reached. */
+  accept(link: SshConnectionLink): Promise<void>;
+}
+
+const deviceSshConnectionLinks: SshConnectionLinks = {
+  review: reviewSshConnectionLink,
+  accept: acceptSshConnectionLink,
+};
 
 export interface HostRuntimeStorage {
   getItem: (key: string) => Promise<string | null>;
@@ -618,6 +642,9 @@ function createDefaultDeps(
         });
       }
       if (connection.type === "remoteSsh") {
+        // Only a platform with its own TCP sockets has a tunnel; Electron never does.
+        const tunnel = createSshTunnelClientTransport(connection);
+        if (tunnel) return new DaemonClient({ ...base, ...tunnel });
         if (!desktopTransportFactory) {
           throw new Error("Remote SSH is only available in the desktop app.");
         }
@@ -629,6 +656,9 @@ function createDefaultDeps(
             host: connection.host,
             ...(connection.sshPort !== undefined ? { sshPort: connection.sshPort } : {}),
             ...(connection.daemonPort !== undefined ? { daemonPort: connection.daemonPort } : {}),
+            ...(connection.identityFile !== undefined
+              ? { identityFile: connection.identityFile }
+              : {}),
           }),
         });
       }
@@ -1926,17 +1956,20 @@ export class HostRuntimeStore {
   private storage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
   private readonly revokePushNotifications: typeof revokePushNotifications;
+  private readonly sshConnectionLinks: SshConnectionLinks;
 
   constructor(input?: {
     deps?: HostRuntimeControllerDeps;
     storage?: HostRuntimeStorage;
     replicaRowStore?: ReplicaRowStore;
     revokePushNotifications?: typeof revokePushNotifications;
+    sshConnectionLinks?: SshConnectionLinks;
   }) {
     this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
+    this.sshConnectionLinks = input?.sshConnectionLinks ?? deviceSshConnectionLinks;
   }
 
   // --- Host registry ---
@@ -2315,6 +2348,7 @@ export class HostRuntimeStore {
     host: string;
     sshPort?: number;
     daemonPort?: number;
+    identityFile?: string;
     password?: string;
     label?: string;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
@@ -2333,6 +2367,12 @@ export class HostRuntimeStore {
   private async confirmLink(offer: ConnectionOffer): Promise<boolean> {
     await this.loadRegistry();
     return this.hostConfirmations.confirmLink(offer, this.hosts);
+  }
+
+  // An SSH link is always asked about: it brings the host key the app will trust, and maybe a
+  // login key, and the daemon behind it is only known once the host is reached.
+  private async confirmSshLink(link: SshConnectionLink): Promise<boolean> {
+    return this.hostConfirmations.confirmSshLink(await this.sshConnectionLinks.review(link));
   }
 
   getPendingHostConfirmation(): HostConfirmationRequest | null {
@@ -2354,8 +2394,22 @@ export class HostRuntimeStore {
    */
   beginLinkPairing(): LinkPairing {
     let approvedOffer: ConnectionOffer | null = null;
+    let acceptedSshLink: string | null = null;
     return {
       submit: async (link, password) => {
+        if (isSshConnectionLink(link)) {
+          const sshLink = parseSshConnectionLink(link);
+          if (acceptedSshLink !== link) {
+            if (!(await this.confirmSshLink(sshLink))) return { status: "cancelled" };
+            await this.sshConnectionLinks.accept(sshLink);
+            acceptedSshLink = link;
+          }
+          const result = await this.probeAndUpsertRemoteSshConnection({
+            ...sshLink.target,
+            password: password ?? sshLink.password,
+          });
+          return { status: "connected", ...result };
+        }
         const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
         if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
           if (!(await this.confirmLink(offer))) return { status: "cancelled" };
@@ -2371,7 +2425,8 @@ export class HostRuntimeStore {
     url: string,
     target: PairingNavigationTarget,
   ): Promise<ConnectionLinkImport> {
-    if (target === "openProject") {
+    // An SSH host is only saved once it has been reached, so its link always takes the probing path.
+    if (target === "openProject" && !isSshConnectionLink(url)) {
       const { offer, password } = parseOfferConnectionUrl(url);
       if (!(await this.confirmLink(offer))) return { status: "cancelled" };
       const profile = await this.upsertConnectionFromOffer(offer, undefined, password);
@@ -3362,6 +3417,7 @@ export interface HostMutations {
     host: string;
     sshPort?: number;
     daemonPort?: number;
+    identityFile?: string;
     password?: string;
     label?: string;
   }) => Promise<{ profile: HostProfile; serverId: string; hostname: string | null }>;

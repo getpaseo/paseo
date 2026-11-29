@@ -2011,6 +2011,11 @@ export const ptBR: TranslationResources = {
       hostLabel: "Host",
       fingerprintLabel: "Impressão da chave",
       relayLabel: "Relay",
+      descriptionChangedHostKey:
+        "Este link substitui a chave de host SSH confiável para este host. Conecte-se somente se souber que a chave do host mudou. O host poderá executar código neste app e acessar seus outros hosts conectados.",
+      hostKeyLabel: "Chave de host SSH",
+      loginKeyLabel: "Chave de login",
+      loginKeyIncluded: "Incluída, apenas para este host",
       connect: "Conectar",
     },
     connectionMethods: {
@@ -2022,6 +2027,7 @@ export const ptBR: TranslationResources = {
       remoteSsh: {
         title: "SSH remoto",
         description: "Conecte-se pelo cliente SSH do desktop.",
+        deviceDescription: "Entre por SSH com a chave deste dispositivo.",
       },
       scanQr: {
         title: "Escanear QR code",
@@ -2091,11 +2097,33 @@ export const ptBR: TranslationResources = {
         cancel: "Cancelar",
         connect: "Conectar",
         connecting: "Conectando...",
+        trustAndConnect: "Confiar e conectar",
+        replaceKeyAndConnect: "Substituir chave e conectar",
       },
       errors: {
         targetRequired: "O host SSH é obrigatório",
         invalidTarget: "Insira um host ssh:// válido",
         failedToConnect: "Não foi possível conectar por SSH. {{detail}}",
+        usernameRequired: "Inclua o nome de usuário, como em ssh://usuario@host",
+        hostKeyCheckFailed: "Não foi possível acessar o host SSH. {{detail}}",
+        identityFileUnsupported: "Remova identityFile: este app usa as próprias chaves",
+      },
+      deviceKey: {
+        label: "Chave deste dispositivo",
+        hint: "Adicione-a a ~/.ssh/authorized_keys no host",
+        copy: "Copiar chave",
+        copyLabel: "Chave SSH",
+        copyFailed: "Não foi possível copiar a chave",
+        loading: "Carregando...",
+        unavailable: "Não foi possível carregar a chave deste dispositivo",
+      },
+      hostKey: {
+        unknownTitle: "Verifique a chave do host",
+        unknownDescription:
+          "Esta é a primeira conexão com {{host}}. Conecte-se somente se esta impressão digital da chave {{algorithm}} corresponder à do host.",
+        changedTitle: "A chave do host mudou",
+        changedDescription:
+          "A chave {{algorithm}} de {{host}} não é a que foi confiada antes, então alguém pode estar interceptando a conexão. Substitua a chave confiável somente se souber que a chave do host mudou.",
       },
     },
     link: {

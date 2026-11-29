@@ -12,6 +12,7 @@ import {
   DEFAULT_SSH_DAEMON_PORT,
   validatePort,
   validateSshHost,
+  validateSshIdentityFile,
 } from "@getpaseo/protocol/ssh-transport";
 import {
   type HostAppearance,
@@ -41,6 +42,8 @@ export interface RemoteSshHostConnection {
   host: string;
   sshPort?: number;
   daemonPort?: number;
+  /** The only key OpenSSH logs in with, on the desktop: the app's own SSH client does not read it. */
+  identityFile?: string;
 }
 
 export interface RelayHostConnection {
@@ -173,7 +176,8 @@ function remoteSshConnectionEquals(
   return (
     left.host === right.host &&
     left.sshPort === right.sshPort &&
-    left.daemonPort === right.daemonPort
+    left.daemonPort === right.daemonPort &&
+    left.identityFile === right.identityFile
   );
 }
 
@@ -456,20 +460,25 @@ export function createRemoteSshHostConnection(input: {
   host: string;
   sshPort?: number;
   daemonPort?: number;
+  identityFile?: string;
 }): RemoteSshHostConnection {
   const host = validateSshHost(input.host);
   const sshPort = input.sshPort === undefined ? undefined : validatePort(input.sshPort, "SSH port");
+  const identityFile =
+    input.identityFile === undefined ? undefined : validateSshIdentityFile(input.identityFile);
 
   const daemonPort =
     input.daemonPort === undefined || input.daemonPort === DEFAULT_SSH_DAEMON_PORT
       ? undefined
       : validatePort(input.daemonPort, "Daemon port");
 
+  // A key file is appended only when there is one, so saved IDs from before it stay the same.
   const id = [
     "ssh",
     encodeURIComponent(host),
     sshPort === undefined ? "" : String(sshPort),
     daemonPort === undefined ? "" : String(daemonPort),
+    ...(identityFile === undefined ? [] : [encodeURIComponent(identityFile)]),
   ].join(":");
 
   return {
@@ -478,6 +487,7 @@ export function createRemoteSshHostConnection(input: {
     host,
     ...(sshPort !== undefined ? { sshPort } : {}),
     ...(daemonPort !== undefined ? { daemonPort } : {}),
+    ...(identityFile !== undefined ? { identityFile } : {}),
   };
 }
 
@@ -506,6 +516,7 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     host: z.string(),
     sshPort: z.number().optional(),
     daemonPort: z.number().optional(),
+    identityFile: z.string().optional(),
   }),
   z.strictObject({
     id: z.string().optional(),
@@ -560,6 +571,7 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
         host: connection.host,
         ...(connection.sshPort !== undefined ? { sshPort: connection.sshPort } : {}),
         ...(connection.daemonPort !== undefined ? { daemonPort: connection.daemonPort } : {}),
+        ...(connection.identityFile !== undefined ? { identityFile: connection.identityFile } : {}),
       });
     } catch {
       return null;

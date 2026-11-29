@@ -1985,6 +1985,11 @@ export const ko: TranslationResources = {
       hostLabel: "호스트",
       fingerprintLabel: "키 지문",
       relayLabel: "릴레이",
+      descriptionChangedHostKey:
+        "이 링크는 이 호스트에 대해 신뢰하는 SSH 호스트 키를 교체합니다. 호스트 키가 변경된 것을 알고 있을 때만 연결하세요. 호스트는 이 앱에서 코드를 실행하고 연결된 다른 호스트에 접근할 수 있게 됩니다.",
+      hostKeyLabel: "SSH 호스트 키",
+      loginKeyLabel: "로그인 키",
+      loginKeyIncluded: "포함됨(이 호스트 전용)",
       connect: "연결",
     },
     connectionMethods: {
@@ -1996,6 +2001,7 @@ export const ko: TranslationResources = {
       remoteSsh: {
         title: "원격 SSH",
         description: "데스크톱 SSH 클라이언트를 통해 연결합니다.",
+        deviceDescription: "이 기기 고유의 키로 SSH 로그인합니다.",
       },
       scanQr: {
         title: "QR 코드 스캔",
@@ -2063,11 +2069,33 @@ export const ko: TranslationResources = {
         cancel: "취소",
         connect: "연결",
         connecting: "연결 중...",
+        trustAndConnect: "신뢰하고 연결",
+        replaceKeyAndConnect: "키 교체 후 연결",
       },
       errors: {
         targetRequired: "SSH 호스트가 필요합니다",
         invalidTarget: "유효한 ssh:// 호스트를 입력하세요",
         failedToConnect: "SSH로 연결할 수 없습니다. {{detail}}",
+        usernameRequired: "ssh://user@host처럼 사용자 이름을 포함하세요",
+        hostKeyCheckFailed: "SSH 호스트에 연결할 수 없습니다. {{detail}}",
+        identityFileUnsupported: "identityFile을 빼세요. 이 앱은 자체 키를 사용합니다",
+      },
+      deviceKey: {
+        label: "이 기기의 키",
+        hint: "호스트의 ~/.ssh/authorized_keys에 추가하세요",
+        copy: "키 복사",
+        copyLabel: "SSH 키",
+        copyFailed: "키를 복사할 수 없습니다",
+        loading: "불러오는 중...",
+        unavailable: "이 기기의 키를 불러올 수 없습니다",
+      },
+      hostKey: {
+        unknownTitle: "호스트 키를 확인하세요",
+        unknownDescription:
+          "{{host}}에 처음 연결합니다. 이 {{algorithm}} 키 지문이 호스트의 지문과 일치할 때만 연결하세요.",
+        changedTitle: "호스트 키가 변경되었습니다",
+        changedDescription:
+          "{{host}}의 {{algorithm}} 키가 이전에 신뢰한 키와 다르므로 누군가 연결을 가로채고 있을 수 있습니다. 호스트 키가 변경된 것을 알고 있을 때만 신뢰하는 키를 교체하세요.",
       },
     },
     link: {

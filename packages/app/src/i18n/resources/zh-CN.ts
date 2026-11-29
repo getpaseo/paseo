@@ -1954,6 +1954,11 @@ export const zhCN: TranslationResources = {
       hostLabel: "主机",
       fingerprintLabel: "密钥指纹",
       relayLabel: "中继",
+      descriptionChangedHostKey:
+        "此链接会替换该主机受信任的 SSH 主机密钥。仅在确知主机密钥已更改时连接。该主机将能够在此应用中运行代码，并访问你已连接的其他主机。",
+      hostKeyLabel: "SSH 主机密钥",
+      loginKeyLabel: "登录密钥",
+      loginKeyIncluded: "已包含，仅用于此主机",
       connect: "连接",
     },
     connectionMethods: {
@@ -1965,6 +1970,7 @@ export const zhCN: TranslationResources = {
       remoteSsh: {
         title: "远程 SSH",
         description: "通过桌面 SSH 客户端连接。",
+        deviceDescription: "使用此设备自己的密钥通过 SSH 登录。",
       },
       scanQr: {
         title: "扫描二维码",
@@ -2032,11 +2038,33 @@ export const zhCN: TranslationResources = {
         cancel: "取消",
         connect: "连接",
         connecting: "正在连接...",
+        trustAndConnect: "信任并连接",
+        replaceKeyAndConnect: "替换密钥并连接",
       },
       errors: {
         targetRequired: "SSH 主机为必填项",
         invalidTarget: "请输入有效的 ssh:// 主机",
         failedToConnect: "无法通过 SSH 连接。{{detail}}",
+        usernameRequired: "请包含用户名，例如 ssh://user@host",
+        hostKeyCheckFailed: "无法连接到 SSH 主机。{{detail}}",
+        identityFileUnsupported: "请去掉 identityFile：此应用使用自己的密钥",
+      },
+      deviceKey: {
+        label: "此设备的密钥",
+        hint: "将其添加到主机上的 ~/.ssh/authorized_keys",
+        copy: "复制密钥",
+        copyLabel: "SSH 密钥",
+        copyFailed: "无法复制密钥",
+        loading: "加载中...",
+        unavailable: "无法加载此设备的密钥",
+      },
+      hostKey: {
+        unknownTitle: "请核对主机密钥",
+        unknownDescription:
+          "这是首次连接 {{host}}。仅当此 {{algorithm}} 密钥指纹与主机的指纹一致时再连接。",
+        changedTitle: "主机密钥已更改",
+        changedDescription:
+          "{{host}} 的 {{algorithm}} 密钥与之前信任的不同，可能有人在拦截连接。仅在确知主机密钥已更改时，才替换受信任的密钥。",
       },
     },
     link: {

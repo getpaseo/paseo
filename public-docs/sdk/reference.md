@@ -235,6 +235,11 @@ A valid but unreachable connection is saved and retried. Invalid syntax fails wi
 `replaceIdentity`. Metadata replaces the whole map. Replacing a connection preserves the expected
 server ID unless `replaceIdentity: true` explicitly accepts a new destination.
 
+A connection that names an SSH key file, such as `ssh://deploy@build-box?identityFile=~/.ssh/paseo`,
+needs a daemon that supports key files; on an older one, `add` and `update` reject with an
+update-host error. `supportsSshIdentityFile()` reports support without saving anything, so check it
+before work that only pays off once such a host is saved.
+
 `observe()` returns an owned subscription. Await `ready`, subscribe for snapshots and `hosts.changed`
 updates, then call `release()`. Observations restore a current snapshot after reconnect.
 

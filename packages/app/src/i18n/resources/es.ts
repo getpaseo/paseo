@@ -2027,6 +2027,11 @@ export const es: TranslationResources = {
       hostLabel: "Host",
       fingerprintLabel: "Huella de la clave",
       relayLabel: "Relay",
+      descriptionChangedHostKey:
+        "Este enlace reemplaza la clave de host SSH de confianza para este host. Conéctate solo si sabes que la clave del host cambió. El host podrá ejecutar código en esta app y acceder a tus otros hosts conectados.",
+      hostKeyLabel: "Clave de host SSH",
+      loginKeyLabel: "Clave de acceso",
+      loginKeyIncluded: "Incluida, solo para este host",
       connect: "Conectar",
     },
     connectionMethods: {
@@ -2038,6 +2043,7 @@ export const es: TranslationResources = {
       remoteSsh: {
         title: "SSH remoto",
         description: "Conéctate mediante el cliente SSH de escritorio.",
+        deviceDescription: "Inicia sesión por SSH con la clave de este dispositivo.",
       },
       scanQr: {
         title: "Escanea el códigoQR",
@@ -2107,11 +2113,33 @@ export const es: TranslationResources = {
         cancel: "Cancelar",
         connect: "Conectar",
         connecting: "Conectando...",
+        trustAndConnect: "Confiar y conectar",
+        replaceKeyAndConnect: "Reemplazar clave y conectar",
       },
       errors: {
         targetRequired: "El host SSH es obligatorio",
         invalidTarget: "Introduce un host ssh:// válido",
         failedToConnect: "No se pudo conectar por SSH. {{detail}}",
+        usernameRequired: "Incluye el nombre de usuario, como en ssh://usuario@host",
+        hostKeyCheckFailed: "No se puede acceder al host SSH. {{detail}}",
+        identityFileUnsupported: "Quita identityFile: esta app usa sus propias claves",
+      },
+      deviceKey: {
+        label: "Clave de este dispositivo",
+        hint: "Añádela a ~/.ssh/authorized_keys en el host",
+        copy: "Copiar clave",
+        copyLabel: "Clave SSH",
+        copyFailed: "No se pudo copiar la clave",
+        loading: "Cargando...",
+        unavailable: "No se puede cargar la clave de este dispositivo",
+      },
+      hostKey: {
+        unknownTitle: "Comprueba la clave del host",
+        unknownDescription:
+          "Es la primera conexión a {{host}}. Conéctate solo si esta huella de clave {{algorithm}} coincide con la del host.",
+        changedTitle: "La clave del host ha cambiado",
+        changedDescription:
+          "La clave {{algorithm}} de {{host}} no es la que se confió antes, así que alguien podría estar interceptando la conexión. Reemplaza la clave de confianza solo si sabes que la clave del host cambió.",
       },
     },
     link: {

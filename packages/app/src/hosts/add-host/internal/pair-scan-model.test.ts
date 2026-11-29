@@ -52,6 +52,7 @@ describe("openPairScan", () => {
     ]);
 
     scan.scan("https://example.com/not-a-pairing-link");
+    scan.scan("ssh://deploy@build.example.com");
     expect(scan.getState()).toEqual({ status: "scanning" });
 
     scan.scan(LINK);
@@ -112,5 +113,15 @@ describe("openPairScan", () => {
     await Promise.resolve();
 
     expect(connected).toEqual([]);
+  });
+
+  it("starts an attempt for an SSH connection link", async () => {
+    const sshLink = "https://app.paseo.sh/#ssh=ssh%3A%2F%2Fdeploy%40build.example.com";
+    const { scan, imports } = createScanner([{ status: "connected", serverId: "srv_ssh" }]);
+
+    scan.scan(sshLink);
+    await settled(scan);
+
+    expect(imports).toEqual([sshLink]);
   });
 });
