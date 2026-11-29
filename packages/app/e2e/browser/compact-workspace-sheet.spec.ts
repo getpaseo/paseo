@@ -282,3 +282,34 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
     await workspace.cleanup();
   }
 });
+
+test("a sheet dismissed while it is still opening closes its tab", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const workspace = await seedMockAgentWorkspace({
+    repoPrefix: "compact-sheet-opening-dismiss-",
+    title: "Sheet parent",
+    initialPrompt: promptMentioning(FILE_LINK),
+  });
+  try {
+    await writeFile(path.join(workspace.cwd, "linked.ts"), "one\ntwo\nthree\n", "utf8");
+    await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
+    const fileLink = page.getByText(FILE_LINK, { exact: true });
+    await expect(fileLink).toBeVisible({ timeout: 15_000 });
+
+    // The backdrop is mounted from the first frame, so this closes the sheet inside its mount
+    // animation. A close that ends at the index the sheet's bookkeeping already held used to be
+    // dropped, leaving the closed sheet on the stack with its backdrop still covering the app.
+    await fileLink.click();
+    await tapSheetBackdrop(page);
+
+    await expectNoSheetOpen(page);
+    await expectOpenTabCount(page, 1);
+    await page
+      .getByRole("button", { name: /Switch tabs/ })
+      .filter({ visible: true })
+      .click();
+    await expect(page.getByText("Workspace tabs", { exact: true })).toBeVisible();
+  } finally {
+    await workspace.cleanup();
+  }
+});
