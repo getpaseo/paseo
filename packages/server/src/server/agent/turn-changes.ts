@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTurnChanges } from "@getpaseo/protocol/messages";
 import { parseGitRevParsePath } from "../../utils/git-rev-parse-path.js";
-import { createRunGitCommand } from "../../utils/run-git-command.js";
+import { createRunGitCommand, type RunGitCommand } from "../../utils/run-git-command.js";
 
-const git = createRunGitCommand("turn-changes");
+const runGit = createRunGitCommand("turn-changes");
+const git: RunGitCommand = (args, options) =>
+  runGit(["-c", `core.hooksPath=${devNull}`, ...args], options);
 const env = {
   GIT_AUTHOR_NAME: "Paseo",
   GIT_AUTHOR_EMAIL: "snapshots@paseo.invalid",

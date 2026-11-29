@@ -3523,13 +3523,11 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions;
     promptStart?: ForegroundPromptStart;
   }): Promise<string | null> {
-    const { agent, agentId, pendingRun, prompt, options, promptStart } = params;
-    if (promptStart?.admit?.() === false) {
-      this.runs.settleForegroundRun(agentId, pendingRun.token);
-      return null;
-    }
+    const { agent, agentId, pendingRun, prompt, options } = params;
     try {
-      return await this.dispatchForegroundTurn(params);
+      const turnId = await this.dispatchForegroundTurn(params);
+      if (turnId === null) this.runs.settleForegroundRun(agentId, pendingRun.token);
+      return turnId;
     } catch (error) {
       if (error instanceof AgentTurnStartCanceledError) {
         if (!pendingRun.settled) {
@@ -3593,9 +3591,10 @@ export class AgentManager {
     pendingRun,
     prompt,
     options,
+    promptStart,
   }: Pick<
     Parameters<AgentManager["startPendingForegroundTurn"]>[0],
-    "agent" | "pendingRun" | "prompt" | "options"
+    "agent" | "pendingRun" | "prompt" | "options" | "promptStart"
   >) {
     const shouldCapture = this.latestTurnChangesEnabled && !agent.internal && !agent.background;
     const before = shouldCapture ? await this.tryCaptureTurnBaseline(agent, pendingRun) : null;
@@ -3603,6 +3602,7 @@ export class AgentManager {
     try {
       if (pendingRun.settled) return null;
       if (pendingRun.cancelRequested) throw new AgentTurnStartCanceledError();
+      if (promptStart?.admit?.() === false) return null;
       const result = await agent.session.startTurn(prompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
         throw new Error(`Agent ${agent.id} run was canceled before its turn started`);

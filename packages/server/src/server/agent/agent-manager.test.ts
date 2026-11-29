@@ -7,7 +7,7 @@ import {
 } from "./agent-messages/index.js";
 import { expect, test, vi, onTestFinished } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -16579,6 +16579,76 @@ test("turn capture does not start a prompt canceled before baseline capture fini
   }
 });
 
+test("turn capture leaves queued watch updates withdrawable until provider handoff", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-turn-capture-withdraw-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: workdir, encoding: "utf8" });
+  git("init", "-b", "main");
+  writeFileSync(join(workdir, "file.txt"), "baseline\n");
+  const baseline = pauseTurnTreeCapture();
+  const capture = vi.spyOn(turnChanges, "captureTurnTree").mockImplementationOnce(baseline.capture);
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  const start = vi.spyOn(session, "startTurn");
+  const client = new TestAgentClient();
+  vi.spyOn(client, "createSession").mockResolvedValue(session);
+  const manager = new AgentManager({
+    latestTurnChangesEnabled: true,
+    clients: { codex: client },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  let tick = () => {};
+  const onError = vi.fn();
+  const signal = new AbortController().signal;
+  const delivery = createAgentMessageDelivery({
+    schedule: (_delay, callback) => {
+      tick = callback;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      const dispatch = await startAgentRun(manager, agent.id, request.prompt, logger, {
+        idleOnly: request.idleOnly,
+        admit: request.admit,
+      });
+      await dispatchStarted(dispatch);
+      return dispatch.disposition;
+    },
+    onError,
+  });
+  try {
+    const url = "https://github.com/owner/repo/pull/1";
+    const receipt = delivery.enqueue({
+      recipientId: agent.id,
+      prompt: "PR watch update",
+      source: { kind: "change-request-update", url },
+    });
+    tick();
+    await baseline.entered;
+    expect(
+      delivery.withdrawPending(
+        agent.id,
+        (source) => source.kind === "change-request-update" && source.url === url,
+      ),
+    ).toBe(1);
+    baseline.release();
+    await expect(receipt.dispatched).rejects.toMatchObject({ name: "AbortError" });
+    await delivery.waitForDispatch(agent.id, signal);
+    expect(start).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(manager.hasInFlightRun(agent.id)).toBe(false);
+    expect(git("for-each-ref", "refs/paseo/turn-changes/")).toBe("");
+  } finally {
+    baseline.release();
+    await delivery.close();
+    await delivery.waitForDispatch(agent.id, signal).catch(() => undefined);
+    capture.mockRestore();
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("turn capture serializes Stop behind an in-flight terminal snapshot", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-turn-capture-terminal-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: workdir, encoding: "utf8" });
@@ -16653,6 +16723,61 @@ test("turn capture serializes Stop behind an in-flight terminal snapshot", async
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test.skipIf(process.platform === "win32")(
+  "turn capture skips index and ref hooks for private snapshots",
+  async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-hooks-"));
+    const cwd = join(scratch, "repo");
+    const hooks = join(scratch, "hooks");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    const indexMarker = join(cwd, "index-hook.txt");
+    const refMarker = join(hooks, "ref-hook-ran");
+    try {
+      mkdirSync(cwd);
+      mkdirSync(hooks);
+      git("init", "-b", "main");
+      const file = join(cwd, "file.txt");
+      writeFileSync(file, "baseline\n");
+      git("add", "file.txt");
+      git("config", "core.hooksPath", hooks);
+      writeFileSync(join(hooks, "post-index-change"), "#!/bin/sh\n: > index-hook.txt\n", {
+        mode: 0o755,
+      });
+      writeFileSync(
+        join(hooks, "reference-transaction"),
+        '#!/bin/sh\n: > "$(dirname "$0")/ref-hook-ran"\n',
+        { mode: 0o755 },
+      );
+
+      const agentId = "snapshot-hooks-agent";
+      const before = await turnChanges.captureTurnTree(cwd);
+      expect(before).toEqual(expect.any(String));
+      await turnChanges.retainTurnBaseline(cwd, agentId, before!);
+      await turnChanges.releaseTurnBaseline(cwd, agentId, before!);
+      await turnChanges.retainTurnBaseline(cwd, agentId, before!);
+      writeFileSync(file, "after turn\n");
+      const after = await turnChanges.captureTurnTree(cwd);
+      expect(after).toEqual(expect.any(String));
+      await turnChanges.retainTurnComparison(cwd, agentId, {
+        turnId: "turn",
+        before: before!,
+        after: after!,
+      });
+      await turnChanges.releaseTurnComparison(cwd, agentId);
+
+      expect(git("ls-tree", "--name-only", after!)).toBe("file.txt\n");
+      expect(existsSync(indexMarker)).toBe(false);
+      expect(existsSync(refMarker)).toBe(false);
+      git("add", "file.txt");
+      git("update-ref", "refs/heads/hook-control", before!);
+      expect(existsSync(indexMarker)).toBe(true);
+      expect(existsSync(refMarker)).toBe(true);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
 
 test.skipIf(process.platform === "win32").each([" ", "\t"])(
   "turn capture preserves checkout root suffix %j",
