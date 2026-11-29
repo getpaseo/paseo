@@ -33,7 +33,13 @@ export class ChunkedTransport {
       supportsDrain?: boolean;
       /** Writes are admitted synchronously in order; promises track only their drain. */
       supportsConcurrentWrites?: boolean;
-      send: (frame: Frame, waitForDrain: boolean) => void | Promise<void>;
+      /** Routed writers call onWriteStart when their final queue admits the first write. */
+      ownsWriteStart?: boolean;
+      send: (
+        frame: Frame,
+        waitForDrain: boolean,
+        onWriteStart?: () => void,
+      ) => void | Promise<void>;
       deliver: (frame: Frame) => void;
       onActivity?: () => void;
       onFailure?: (error: unknown) => void;
@@ -69,15 +75,17 @@ export class ChunkedTransport {
       if (this.closed) throw new Error("Transport closed");
       started = true;
       this.activeBytes += byteLength;
-      options.onWriteStart?.();
+      if (!this.io.ownsWriteStart) options.onWriteStart?.();
+      const onWriteStart = this.io.ownsWriteStart ? options.onWriteStart : undefined;
       // A synchronous rejection did not admit a frame. Only accepted writes can
       // fail the connection; queued admission failures still belong to their sender.
       const result = chunk
         ? this.sendChunks(
             typeof frame === "string" ? new TextEncoder().encode(frame) : frame,
             typeof frame === "string",
+            onWriteStart,
           )
-        : this.io.send(frame, options.waitForDrain === true);
+        : this.io.send(frame, options.waitForDrain === true, onWriteStart);
       if (!result) return;
       return result.catch((error) => {
         this.fail(error);
@@ -125,7 +133,7 @@ export class ChunkedTransport {
     return completion;
   }
 
-  private sendChunks(bytes: Uint8Array, text: boolean): Promise<void> {
+  private sendChunks(bytes: Uint8Array, text: boolean, onWriteStart?: () => void): Promise<void> {
     const capacity = this.io.frameBytes - HEADER;
     const writeChunk = (offset: number) => {
       if (this.closed) throw new Error("Transport closed");
@@ -138,7 +146,7 @@ export class ChunkedTransport {
         (offset === 0 ? 1 : 0) | (end === bytes.byteLength ? 2 : 0),
       ]);
       wire.set(bytes.subarray(offset, end), HEADER);
-      return this.io.send(wire, true);
+      return this.io.send(wire, true, offset === 0 ? onWriteStart : undefined);
     };
     const first = writeChunk(0);
     return (async () => {

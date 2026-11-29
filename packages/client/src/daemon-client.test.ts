@@ -9856,6 +9856,91 @@ test.each(["agent", "workspace", "legacy agent", "legacy workspace"] as const)(
   },
 );
 
+test.each(
+  ["disconnect", "write failure"].flatMap((failure) => [
+    { kind: "agent", queued: true, failure },
+    { kind: "workspace", queued: true, failure },
+    { kind: "agent", queued: false, failure },
+    { kind: "workspace", queued: false, failure },
+  ]),
+)(
+  "tracks origin-queue write ownership for routed legacy $kind creation (queued=$queued, $failure)",
+  async ({ kind, queued, failure }) => {
+    const mock = createMockTransport();
+    const origin = new DaemonClient({
+      url: "ws://origin",
+      clientId: "origin-queue",
+      transportFactory: () => mock.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(origin);
+    const connected = origin.connect();
+    mock.triggerOpen();
+    await connected;
+    const child = new DaemonClient({
+      url: "ws://child",
+      clientId: "routed-creation",
+      transportFactory: createHostChannelTransport(origin, "child", "scope", "route"),
+      reconnect: { enabled: false },
+    });
+    clients.push(child);
+    const childConnected = child.connect();
+    await vi.waitFor(() => expect(mock.sent).toHaveLength(1));
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "hosts.route.frame",
+        payload: {
+          subscriptionId: "route",
+          binary: false,
+          data: wrapSessionMessage({
+            type: "status",
+            payload: {
+              status: "server_info",
+              serverId: "child",
+              hostname: null,
+              version: null,
+              features: { creationLifecycle: false },
+            },
+          }),
+        },
+      }),
+    );
+    await childConnected;
+    mock.sent.length = 0;
+    let rejectWrite!: (error: Error) => void;
+    const draining = new Promise<void>((_, reject) => {
+      rejectWrite = reject;
+    });
+    const send = mock.transport.send;
+    mock.transport.send = (frame) => {
+      send(frame);
+      return draining;
+    };
+    const active = queued
+      ? origin.sendHostFrame("other-route", new Uint8Array([1])).catch((error: unknown) => error)
+      : Promise.resolve(null);
+    const creation = (
+      kind === "workspace"
+        ? child.createWorkspace({
+            source: { kind: "directory", path: "/project" },
+            agent: { config: { provider: "codex", cwd: "/project" }, initialPrompt: "queued" },
+          })
+        : child.createAgent({ provider: "codex", cwd: "/project", initialPrompt: "queued" })
+    ).catch((error: unknown) => error);
+    expect(mock.sent).toHaveLength(1);
+    if (failure === "disconnect") mock.triggerClose({ code: 1006, reason: "Disconnected" });
+    rejectWrite(new Error("Origin write failed"));
+    const outcome = await creation;
+    if (queued) expect(outcome).toBeInstanceOf(CreationNotSentError);
+    else {
+      expect(outcome).toBeInstanceOf(Error);
+      expect(outcome).not.toBeInstanceOf(CreationNotSentError);
+    }
+    expect(mock.sent).toHaveLength(1);
+    if (queued) expect(await active).toBeInstanceOf(Error);
+  },
+);
+
 test("does not transmit a transport-queued creation after its deadline releases admission", async () => {
   useHeartbeatClock();
   const mock = createMockTransport();

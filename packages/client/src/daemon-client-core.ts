@@ -1730,7 +1730,8 @@ export class DaemonClientCore {
         get frameBytes() {
           return transport.maxFrameBytes ?? 32 * 1024 * 1024;
         },
-        send: (frame) => transport.send(frame),
+        ownsWriteStart: transport.ownsWriteStart,
+        send: (frame, _waitForDrain, onWriteStart) => transport.send(frame, onWriteStart),
         onFailure: () => transport.close(4003, "Transport send failed"),
         deliver: (frame) => this.handleTransportMessage(frame),
         onActivity: () => this.recordTransportActivity(),
@@ -2055,17 +2056,24 @@ export class DaemonClientCore {
   acknowledgeHostLink(routeId: string, sequence: number): Promise<void> {
     return this.sendSessionMessageStrict({ type: "hosts.link.ack.request", routeId, sequence });
   }
-  sendHostFrame(routeId: string, data: string | Uint8Array): Promise<void> {
+  sendHostFrame(
+    routeId: string,
+    data: string | Uint8Array,
+    onWriteStart?: () => void,
+  ): Promise<void> {
     if (typeof data === "string") {
-      return this.sendSessionMessageStrict({
-        type: "hosts.route.frame.request",
-        routeId,
-        data,
-        binary: false,
-      });
+      return this.sendSessionMessageStrict(
+        {
+          type: "hosts.route.frame.request",
+          routeId,
+          data,
+          binary: false,
+        },
+        onWriteStart,
+      );
     } else {
       if (!this.isConnected || !this.transport) throw this.unavailableError();
-      return this.sendTransportFrame(encodeHostRouteFrame(routeId, data));
+      return this.sendTransportFrame(encodeHostRouteFrame(routeId, data), onWriteStart);
     }
   }
   private readonly hostFrameListeners = new Set<(frame: HostRouteFrame) => void>();
@@ -2614,13 +2622,16 @@ export class DaemonClientCore {
     });
   }
 
-  private sendSessionMessageStrict(message: SessionInboundMessage): Promise<void> {
+  private sendSessionMessageStrict(
+    message: SessionInboundMessage,
+    onDispatch?: () => void,
+  ): Promise<void> {
     if (!this.transport || this.connectionState.status !== "connected") {
       throw this.unavailableError();
     }
     const payload = this.codec.parseInbound(message);
     try {
-      return this.sendSessionPayload(payload);
+      return this.sendSessionPayload(payload, onDispatch);
     } catch (error) {
       throw error instanceof Error ? error : new Error(String(error));
     }

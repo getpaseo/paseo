@@ -1254,9 +1254,11 @@ test("a forked handoff restores its context after a retried read and recovers th
   startup,
 }) => {
   test.setTimeout(120_000);
+  const delay = await delayBrowserWorkspaceCreatedResponse(page);
   await startup.release();
   const source = await seedMockAgentWorkspace({
     repoPrefix: "fork-context-recovery-",
+    repo: { files: [{ path: "nested/README.md", content: "Fork working directory" }] },
     title: "Fork source",
     model: "ten-second-stream",
     initialPrompt: "emit 1 coalesced agent stream updates for the source conversation.",
@@ -1267,10 +1269,44 @@ test("a forked handoff restores its context after a retried read and recovers th
     await source.client.waitForFinish(source.agentId, 45_000);
     await forkMostRecentAssistantTurnToNewWorkspace(page);
     await expectChatHistoryAttachment(page);
+    // Restore a fork saved by a host that retained the agent's subdirectory cwd.
+    const draftId = new URL(page.url()).searchParams.get("draftId")!;
+    const inheritedCwd = path.join(source.cwd, "nested");
+    await page.evaluate(
+      ({ draftId: restoredDraftId, cwd, sourceDirectory }) => {
+        localStorage.setItem(
+          "workspace-draft-setups",
+          JSON.stringify({
+            version: 1,
+            state: {
+              setupByDraftId: {
+                [restoredDraftId]: {
+                  sourceDirectory,
+                  setup: {
+                    provider: "mock",
+                    cwd,
+                    modeId: "load-test",
+                    model: "ten-second-stream",
+                    thinkingOptionId: null,
+                    providerOptions: {},
+                  },
+                },
+              },
+            },
+          }),
+        );
+      },
+      { draftId, cwd: inheritedCwd, sourceDirectory: source.cwd },
+    );
+    await page.reload();
+    await expectChatHistoryAttachment(page);
     await selectWorkspaceIsolation(page, "local");
     await startup.hold();
     await fillComposerDraft(page, "Continue the forked conversation");
     await page.getByRole("button", { name: "Create", exact: true }).click();
+    await delay.waitForCreateRequest();
+    expect(delay.agentRequests[0]?.config?.cwd).toBe(inheritedCwd);
+    delay.release();
     await expect(
       page.locator('[data-testid^="workspace-tab-draft_"][aria-selected="true"]:visible'),
     ).toBeVisible();

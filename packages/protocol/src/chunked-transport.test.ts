@@ -479,3 +479,40 @@ it("reports write ownership only after a logical frame leaves the queue", async 
   expect(await queued).toBeInstanceOf(Error);
   expect(started).toEqual(["active"]);
 });
+
+it("reports a routed logical write only when its first chunk reaches the origin writer", async () => {
+  const frames: (string | Uint8Array)[] = [];
+  let release!: () => void;
+  const origin = new ChunkedTransport({
+    frameBytes: 32,
+    send(frame) {
+      frames.push(frame);
+      if (frames.length === 1)
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
+    },
+    deliver: () => {},
+  });
+  const route = new ChunkedTransport({
+    frameBytes: 8,
+    ownsWriteStart: true,
+    send: (frame, _waitForDrain, onWriteStart) => origin.send(frame, { onWriteStart }),
+    deliver: () => {},
+  });
+  route.enabled = true;
+  const blocking = origin.send("blocking");
+  let writesStarted = 0;
+  const creation = route.send("a chunked creation", {
+    onWriteStart: () => {
+      writesStarted++;
+    },
+  });
+  expect(writesStarted).toBe(0);
+  expect(frames).toEqual(["blocking"]);
+  release();
+  await blocking;
+  await creation;
+  expect(writesStarted).toBe(1);
+  expect(frames).toHaveLength(6);
+});

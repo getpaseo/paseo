@@ -565,7 +565,14 @@ function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome>
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
   const { payload, composerState, ensureWorkspace, serverId } = input;
   const clearConsumedDraft = input.clearConsumedDraft;
-  const { text, attachments, cwd } = payload;
+  const { text, attachments } = payload;
+  const cwd = input.forkDraftSetup
+    ? remapDraftCwdToWorkspace({
+        cwd: input.forkDraftSetup.setup.cwd,
+        sourceDirectory: input.forkDraftSetup.sourceDirectory,
+        workspaceDirectory: payload.cwd,
+      })
+    : payload.cwd;
   if (!composerState) {
     throw new Error(input.labels.composerStateRequired);
   }
