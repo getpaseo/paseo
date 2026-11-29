@@ -299,7 +299,10 @@ export class HostInstructionInbox {
     if (!validTarget) throw new Error("Instruction target is unavailable");
     const permission = targetPermission(grant, instruction.target);
     const policy = this.effectivePolicy(grant, instruction.target);
-    if (policy === "blocked") throw new Error("Instruction target is outside the grant");
+    // A workspace policy can reopen before a delayed submission arrives.
+    if (!permission || (!cancel && policy === "blocked")) {
+      throw new Error("Instruction target is outside the grant");
+    }
 
     const remaining = instruction.expiresAt - this.now();
     if (

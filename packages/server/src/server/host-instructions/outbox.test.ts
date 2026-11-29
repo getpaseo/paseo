@@ -134,7 +134,7 @@ describe("host instruction outbox", () => {
     expect((await outbox.status(valid.id)).state).toBe("awaiting_approval");
   });
 
-  it("persists offline cancellation and rejects a late submission at the destination", async () => {
+  it("persists offline cancellation while the workspace is blocked and rejects late delivery", async () => {
     const { id } = await outbox.submit(registration, request);
     let lateSubmit: (() => Promise<unknown>) | undefined;
     const submit = transport.submit;
@@ -149,13 +149,24 @@ describe("host instruction outbox", () => {
     outbox = await HostInstructionOutbox.open(path.join(home, "source"), transport, now);
     expect((await outbox.status(id)).cancellationPending).toBe(true);
 
+    const prepare = async () => (grantId: string) => `${grantId}.${"a".repeat(43)}`;
+    await inbox.setHostPolicy(
+      "minibox",
+      "unattended",
+      [{ workspaceId: "checkout", policy: "blocked" }],
+      prepare,
+    );
     online = true;
     await outbox.flush(registration);
-    expect(await lateSubmit?.()).toEqual({ id, state: "cancelled", reply: undefined });
     expect(await outbox.status(id)).toMatchObject({
       state: "cancelled",
       cancellationPending: false,
     });
+
+    inbox = await HostInstructionInbox.open(path.join(home, "destination"), now);
+    await inbox.setHostPolicy("minibox", "unattended", [], prepare);
+    expect(await lateSubmit?.()).toEqual({ id, state: "cancelled", reply: undefined });
+    expect(await inbox.claim("minibox", id, request.target)).toBeNull();
     expect(await inbox.list()).toHaveLength(1);
   });
 
