@@ -29,7 +29,7 @@ export default function contribute(server: PluginServerContext) {
 
 所有处理函数都必须为异步函数。轮次完成包括成功、失败和取消，请查看 `outcome`。权限完成包括所有处理结果，请查看 `resolution`。
 
-创建 Agent 会发生一次，`agent.create.before` 修改已保存的配置。打开 Agent 指启动 Provider 进程，包括首次运行、daemon 重启后恢复、读取历史、导入外部会话和重新加载。`agent.open.before` 为每次启动提供临时的环境变量、指令、工具、MCP 服务器和启动包装。创建会打开 Agent；打开已有 Agent 不会创建它；关闭会结束运行中的实例。在应用中打开标签页不属于此操作。
+创建 Agent 会发生一次，`agent.create.before` 修改已保存的配置。Paseo 会在以下操作中打开 Provider 会话：首次运行、daemon 重启后恢复、读取历史、导入外部会话和重新加载。`agent.open.before` 为每次启动提供临时的环境变量、指令、工具、MCP 服务器和启动包装。Provider 可以稍后用相同的启动包装启动进程。创建会打开 Agent；打开已有 Agent 不会创建它；关闭会结束运行中的实例。在应用中打开标签页不属于此操作。
 
 `worktree.create.after` 在工作区注册前运行，随后是 `workspace.create.after`，两者都早于第一个 Agent 的 `agent.create.before` / `agent.open.before`。
 
@@ -294,7 +294,7 @@ setup 在工作区注册并发出 `workspace.create.after` 之后开始，与第
 
 ## agent.create.before {#agentcreatebefore}
 
-收到 `{ request: { config, env?, metadata, workspaceId } }`。配置和 `metadata` 的修改会保存，即使插件以后被停用或移除；`env` 只用于首次启动，不会保存。不能修改 `config.cwd` 和 `workspaceId`。抛出错误、无效返回或超时会让创建失败。
+收到 `{ request: { config, env?, metadata, workspaceId } }`。Paseo 会保存配置、元数据和启动环境变量。此钩子还可以[设置必需插件](#require-your-plugin)。不能修改 `config.cwd` 和 `workspaceId`。抛出错误、无效返回或超时会让创建失败。
 
 `workspaceId` 是创建 Agent 的工作区，没有时为 null。请用它而不是 `config.cwd` 来确定工作区：多个工作区可以共用一个目录，Agent 也可能在一个工作区中创建，而目录位于另一个工作区内。
 
@@ -340,6 +340,32 @@ server.addHook("agent.create.before", async ({ request }) => {
 
 所选的 Provider 会校验 `providerOptions`。显式的 Codex 沙盒和批准选项会覆盖它的模式预设。
 
+### 每次打开会话时要求插件参与 {#require-your-plugin}
+
+要为 Agent 设置必需插件，请在 `agent.create.before` 中返回 `requirePlugin: true`。
+首次导入时，请在 `agent.open.before` 中检查 `reason === "import"`，再返回该字段。
+支持此功能的主机会分别向每个插件发送 `requirePlugin: false`。如果策略依赖此功能，请在钩子中检查主机是否支持。
+
+```ts
+server.addHook("agent.create.before", async ({ request }) => {
+  if (request.requirePlugin === undefined)
+    throw new Error("This plugin needs support for required plugins.");
+  return { ...request, requirePlugin: true };
+});
+```
+
+Paseo 在 Agent 上保存插件的安装 ID。每次打开会话时，每个必需插件都要运行打开钩子。
+Paseo 调用 Provider 时，运行钩子的实例必须仍然连接，且钩子仍已注册。
+刷新、按 Paseo ID 恢复、为读取历史或重启恢复而打开 Provider 会话，以及重新导入已归档的 Agent，都遵循此规则。
+在同一聊天中切换 Provider 会保留 Agent ID 和必需插件。目标 Provider 使用打开钩子为本次会话选择的启动包装。
+如果检查失败，请以原安装 ID 恢复插件，再试一次。
+
+运行中的会话会保留启动包装，可以继续接收提示词。如果空闲时的下一条提示词需要重新打开会话，Paseo 会再次检查。
+创建新 Agent 或首次导入前，请先启用所需的插件。SDK 通过 Provider 句柄恢复会话时，也会创建新的 Paseo Agent。
+终端和工作树命令使用各自的包装钩子。
+
+旧版 daemon 可以在插件缺失时打开 Agent，也可能在写入记录时清除已保存的插件要求。
+
 ## agent.create.after {#agentcreateafter}
 
 常规创建完成后触发，收到 `{ agent }`；导入和恢复不会触发。
@@ -352,7 +378,7 @@ server.addHook("agent.create.after", async ({ agent }) => {
 
 ## agent.open.before {#agentopenbefore}
 
-收到 `{ request }`，只能修改 `env`、`appendSystemPrompt`、`tools`、`mcpServers` 和 `wrap`，修改只用于此次启动。其他字段只读。抛出错误、无效返回或超时会让打开操作失败。
+收到 `{ request }`，只能修改 `env`、`appendSystemPrompt`、`tools`、`mcpServers` 和 `wrap`，修改只用于此次启动。首次导入时还可以设置 [`requirePlugin`](#require-your-plugin)。其他字段只读。抛出错误、无效返回或超时会让打开操作失败。
 
 不要 await 对正在打开的 Agent 的写入，例如 `setMetadata`。该写入要等打开完成，而打开在等你的钩子，结果钩子超时，打开失败。启动写入但不要 await，它会在打开完成后立即执行：
 
@@ -444,7 +470,7 @@ server.addHook("agent.open.before", async ({ request }) => {
 });
 ```
 
-会话打开时的环境变量覆盖项会在每次打开时重新计算。`agent.create.before.env` 只作用于首次启动，不会写入 Agent 的已保存配置。
+每次打开会话时，打开钩子都可以修改本次启动使用的已保存环境变量。
 
 ### 注入 MCP 服务器 {#inject-mcp-servers}
 
@@ -579,7 +605,7 @@ Paseo 通过 Agent 工具传输提供附加的工具，按 Provider 的支持情
 
 | 变更                                                  | Agent 何时收到变更                                                                                                                                                                 |
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 启动、停止或重新加载声明了 `agent.open.before` 的插件 | 已打开的会话会标记为过期。每个会话在下一次空闲提示词前重新打开；正在运行的轮次会继续，不会被中断。重新打开后的下一条提示词复用该会话。                                             |
+| 启动、停止或重新加载声明了 `agent.open.before` 的插件 | 如果插件的变更会改变启动配置，Paseo 会在会话空闲时的下一条提示词前重新打开会话。正在运行的轮次可以继续。                                                                           |
 | 修改回调选择的 Agent                                  | 编辑此示例后运行 `paseo plugin reload agent-tools`，然后在 Agent 空闲时发送提示词。                                                                                                |
 | 立即应用                                              | 调用 `await paseo.agents.ref(id).reload({ requestId: "reload-notes" })`。`requestId` 可选。这会重新打开 Provider 会话，以 `reason: "refresh"` 再次运行钩子，并中断正在运行的轮次。 |
 | 读取当前快照                                          | 调用 `await paseo.agents.ref(id).refresh()`。这只读取状态，不会重新打开会话。                                                                                                      |

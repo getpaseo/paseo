@@ -31,7 +31,7 @@ Names follow `subject.operation.position`: the subject, the operation, then `bef
 
 All handlers must be async. Turn completion includes success, failure, and cancellation; inspect `outcome`. Permission completion includes every resolution; inspect `resolution`.
 
-Creating an agent happens once, and `agent.create.before` changes its saved configuration. Opening starts the provider process: the first run, resume after a daemon restart, reading history, importing an outside session, or reload. `agent.open.before` contributes launch-only environment, instructions, tools, MCP servers, and a launch wrap each time. Creating opens the agent; opening an existing agent does not create it; closing ends the running instance. Opening a tab in the app is a separate action.
+Creating an agent happens once, and `agent.create.before` changes its saved configuration. Paseo opens a provider session for the first run, resume after a daemon restart, reading history, importing an outside session, or reload. `agent.open.before` contributes launch-only environment, instructions, tools, MCP servers, and a launch wrap each time. A provider can start its process later with the same launch wrap. Creating opens the agent; opening an existing agent does not create it; closing ends the running instance. Opening a tab in the app is a separate action.
 
 `worktree.create.after` runs before the workspace is registered. It precedes `workspace.create.after`, and both precede the first agent's `agent.create.before` / `agent.open.before`.
 
@@ -297,7 +297,7 @@ Setup starts after the workspace is registered and `workspace.create.after` is e
 
 ## agent.create.before
 
-Receives `{ request: { config, env?, metadata, workspaceId } }`. Config and `metadata` changes are saved and remain after the plugin is disabled or removed; `env` applies to the initial launch and is not saved. You cannot change `config.cwd` or `workspaceId`. A throw, invalid result, or timeout fails creation.
+Receives `{ request: { config, env?, metadata, workspaceId } }`. Paseo saves changes to the config, metadata, and launch environment. The hook can also [require your plugin](#require-your-plugin). You cannot change `config.cwd` or `workspaceId`. A throw, invalid result, or timeout fails creation.
 
 `workspaceId` is the workspace the agent is created in, or null. Use it rather than `config.cwd` to find the workspace: several workspaces can share a directory, and an agent can be created in one workspace with a directory inside another.
 
@@ -344,6 +344,34 @@ server.addHook("agent.create.before", async ({ request }) => {
 The selected provider validates `providerOptions`. Explicit Codex sandbox and approval options
 override its mode presets.
 
+### Require your plugin for every open {#require-your-plugin}
+
+To require your plugin for an agent, return `requirePlugin: true` from `agent.create.before`.
+For a first import, return it from `agent.open.before` when `reason` is `"import"`.
+Each plugin receives its own `requirePlugin: false` on hosts that support this field.
+If your policy needs this feature, check for support in your hook.
+
+```ts
+server.addHook("agent.create.before", async ({ request }) => {
+  if (request.requirePlugin === undefined)
+    throw new Error("This plugin needs support for required plugins.");
+  return { ...request, requirePlugin: true };
+});
+```
+
+Paseo saves the installed plugin ID on the agent. Each required plugin must run an open handler.
+The same instance must still be connected and registered when Paseo calls the provider.
+This applies to Refresh, resume by Paseo ID, provider opens for history or restart recovery, and re-import of an archived agent.
+Switching providers in the same chat keeps the agent ID and its requirements. The target provider receives the wrap selected for that open.
+If an open fails this check, restore the plugin under its original ID and try again.
+
+A live session keeps its wrap and accepts prompts. An idle prompt that needs a new session must pass the open check.
+For a new agent or a first import, enable your plugin before you start.
+The SDK also creates a new Paseo agent when it resumes a conversation by provider handle.
+Terminals and worktree commands have their own wrap hooks.
+
+An older daemon can open the agent without its plugin and can erase the saved requirement.
+
 ## agent.create.after
 
 Ordinary creation finishes. Receives `{ agent }`; import and resume do not fire it.
@@ -356,7 +384,7 @@ server.addHook("agent.create.after", async ({ agent }) => {
 
 ## agent.open.before
 
-Receives `{ request }`; only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, and `wrap` may change, for this launch. All other fields are read-only. A throw, invalid result, or timeout fails the open.
+Receives `{ request }`. The hook can change `env`, `appendSystemPrompt`, `tools`, `mcpServers`, and `wrap` for this launch. Imports also accept [`requirePlugin`](#require-your-plugin). All other fields are read-only. A throw, invalid result, or timeout fails the open.
 
 Do not await a write to the agent being opened: `setMetadata`, `setLabels`, or an option, model, thinking or mode change. The write waits for the open to finish, the open waits for your hook, so the hook times out and the open fails. Start the write without awaiting it; it runs right after the open:
 
@@ -448,8 +476,7 @@ server.addHook("agent.open.before", async ({ request }) => {
 });
 ```
 
-Session-open overrides are re-derived on every open. `agent.create.before.env` applies only to the
-initial launch and is not saved in the agent's configuration.
+Each open hook receives the saved launch environment and can change it for the current launch.
 
 ### Inject MCP servers
 
