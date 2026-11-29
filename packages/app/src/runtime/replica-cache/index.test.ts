@@ -13,7 +13,14 @@ import {
 } from "@/plugins/client-state/snapshots";
 import { ReplicaCache } from ".";
 import type { DirectoryCheckpoint } from "@/runtime/replica-cache";
-import type { ReplicaHostRows, ReplicaRow, ReplicaRowChanges, ReplicaRowStore } from "./row-store";
+import { replicaPayloadBytes } from "./payload-bytes";
+import type {
+  ReplicaHostIndex,
+  ReplicaRow,
+  ReplicaRowChanges,
+  ReplicaRowSize,
+  ReplicaRowStore,
+} from "./row-store";
 
 const SERVER_ID = "cached-host";
 
@@ -41,8 +48,8 @@ class MemoryStorage implements ReplicaRowStore {
   onRead: (() => void) | null = null;
   /** Throws once a read goes past this count, so a non-terminating read loop fails the test. */
   readLimit: number | null = null;
-  /** Awaited before the store lists every row or deletes a host, so a test can interleave there. */
-  beforeReadAll: (() => Promise<void>) | null = null;
+  /** Awaited before the store indexes every row or deletes a host, so a test can interleave there. */
+  beforeReadIndex: (() => Promise<void>) | null = null;
   beforeDeleteHost: (() => Promise<void>) | null = null;
 
   private key(row: Pick<ReplicaRow, "serverId" | "kind" | "id">): string {
@@ -74,13 +81,13 @@ class MemoryStorage implements ReplicaRowStore {
     );
   }
 
-  async readAll(): Promise<ReplicaHostRows[]> {
-    await this.beforeReadAll?.();
-    const hosts = new Map<string, ReplicaRow[]>();
-    for (const row of this.rows.values()) {
-      const rows = hosts.get(row.serverId) ?? [];
-      rows.push(row);
-      hosts.set(row.serverId, rows);
+  async readIndex(): Promise<ReplicaHostIndex[]> {
+    await this.beforeReadIndex?.();
+    const hosts = new Map<string, ReplicaRowSize[]>();
+    for (const { serverId, kind, id, payload } of this.rows.values()) {
+      const rows = hosts.get(serverId) ?? [];
+      rows.push({ serverId, kind, id, bytes: replicaPayloadBytes(payload) });
+      hosts.set(serverId, rows);
     }
     return [...hosts].map(([serverId, rows]) => ({ serverId, rows }));
   }
@@ -1143,7 +1150,7 @@ describe("ReplicaCache", () => {
     ).toEqual(["agent", "checkpoint", "project", "workspace"]);
   });
 
-  it.each(["beforeReadAll", "beforeDeleteHost"] as const)(
+  it.each(["beforeReadIndex", "beforeDeleteHost"] as const)(
     "stores no checkpoint for a host evicted after its update was queued (%s)",
     async (pausePoint) => {
       const storage = new MemoryStorage();
