@@ -102,6 +102,7 @@ interface InsertSplitInternalInput {
   position: "left" | "right" | "top" | "bottom";
   createNodeId: (prefix: WorkspaceLayoutNodeIdPrefix) => string;
   replacementFocusedTabId?: string | null;
+  newPaneShare?: number;
 }
 
 interface InsertSplitInternalResult {
@@ -215,6 +216,8 @@ interface SplitPaneInLayoutInput {
   createNodeId: (prefix: WorkspaceLayoutNodeIdPrefix) => string;
   maxTreeDepth: number;
   paneFocusHistory?: PaneTabFocusHistory;
+  /** The new pane's share of the space the target pane had. Half when omitted. */
+  newPaneShare?: number;
 }
 
 interface SplitPaneInLayoutResult {
@@ -228,6 +231,8 @@ interface SplitPaneEmptyInLayoutInput {
   position: "left" | "right" | "top" | "bottom";
   createNodeId: (prefix: WorkspaceLayoutNodeIdPrefix) => string;
   maxTreeDepth: number;
+  /** The new pane's share of the space the target pane had. Half when omitted. */
+  newPaneShare?: number;
 }
 
 interface SplitWorkspaceRootRightInLayoutInput {
@@ -972,11 +977,57 @@ function updatePaneInTree(
   });
 }
 
-function insertSplitInternal(input: InsertSplitInternalInput): InsertSplitInternalResult {
+interface PlacePaneBesideTargetInput {
+  root: SplitNodeInternal;
+  targetPaneId: string;
+  paneNode: SplitNodeInternal;
+  position: "left" | "right" | "top" | "bottom";
+  createNodeId: (prefix: WorkspaceLayoutNodeIdPrefix) => string;
+  newPaneShare?: number;
+}
+
+/** Puts a pane on one side of another, taking its share out of the target's space only. */
+function placePaneBesideTarget(input: PlacePaneBesideTargetInput): SplitNodeInternal {
   const direction =
     input.position === "left" || input.position === "right" ? "horizontal" : "vertical";
   const insertAfter = input.position === "right" || input.position === "bottom";
+  const requested = Math.min(Math.max(input.newPaneShare ?? 0.5, 0), 1);
+  const [newShare = 0.5, targetShare = 0.5] = clampNormalizedSizes([requested, 1 - requested]);
 
+  const targetPath = findPanePathById(input.root, input.targetPaneId);
+  invariant(targetPath, `Target pane not found: ${input.targetPaneId}`);
+  const targetNode = getNodeAtPath(input.root, targetPath);
+  invariant(targetNode.kind === "pane", "Expected target pane");
+
+  const parentPath = targetPath.slice(0, -1);
+  const targetIndex = targetPath[targetPath.length - 1] ?? 0;
+  const parentNode = findParentGroup(input.root, targetPath);
+
+  if (parentNode?.kind === "group" && parentNode.group.direction === direction) {
+    const targetSize = parentNode.group.sizes[targetIndex] ?? 0;
+    const nextSizes = parentNode.group.sizes.slice();
+    const insertIndex = insertAfter ? targetIndex + 1 : targetIndex;
+    nextSizes.splice(insertIndex, 0, targetSize * newShare);
+    nextSizes[targetIndex + (insertAfter ? 0 : 1)] = targetSize * targetShare;
+    return replaceNodeAtPath(input.root, parentPath, () =>
+      insertChildIntoGroup(parentNode, {
+        index: insertIndex,
+        node: input.paneNode,
+        sizes: nextSizes,
+      }),
+    );
+  }
+
+  const newGroup = createGroupNode({
+    id: input.createNodeId("group"),
+    direction,
+    children: insertAfter ? [targetNode, input.paneNode] : [input.paneNode, targetNode],
+    sizes: insertAfter ? [targetShare, newShare] : [newShare, targetShare],
+  });
+  return replaceNodeAtPath(input.root, targetPath, () => newGroup);
+}
+
+function insertSplitInternal(input: InsertSplitInternalInput): InsertSplitInternalResult {
   const targetPathBeforeDetach = findPanePathById(input.root, input.targetPaneId);
   invariant(targetPathBeforeDetach, `Target pane not found: ${input.targetPaneId}`);
 
@@ -987,52 +1038,21 @@ function insertSplitInternal(input: InsertSplitInternalInput): InsertSplitIntern
   });
   invariant(detached.tab, `Tab not found: ${input.tabId}`);
 
-  const targetPath = findPanePathById(detached.root, input.targetPaneId);
-  invariant(targetPath, `Target pane not found after detach: ${input.targetPaneId}`);
-  const targetNode = getNodeAtPath(detached.root, targetPath);
-  invariant(targetNode.kind === "pane", "Expected target pane after detach");
-
   const newPaneId = input.createNodeId("pane");
-  const newPaneNode = createPaneNode({
-    id: newPaneId,
-    tabs: [detached.tab],
-    focusedTabId: detached.tab.tabId,
+  const root = placePaneBesideTarget({
+    root: detached.root,
+    targetPaneId: input.targetPaneId,
+    paneNode: createPaneNode({
+      id: newPaneId,
+      tabs: [detached.tab],
+      focusedTabId: detached.tab.tabId,
+    }),
+    position: input.position,
+    createNodeId: input.createNodeId,
+    newPaneShare: input.newPaneShare,
   });
 
-  const parentPath = targetPath.slice(0, -1);
-  const targetIndex = targetPath[targetPath.length - 1] ?? 0;
-  const parentNode = findParentGroup(detached.root, targetPath);
-
-  if (parentNode?.kind === "group" && parentNode.group.direction === direction) {
-    const targetSize = parentNode.group.sizes[targetIndex] ?? 0;
-    const nextSizes = parentNode.group.sizes.slice();
-    const insertIndex = insertAfter ? targetIndex + 1 : targetIndex;
-    nextSizes.splice(insertIndex, 0, targetSize / 2);
-    nextSizes[targetIndex + (insertAfter ? 0 : 1)] = targetSize / 2;
-
-    return {
-      root: replaceNodeAtPath(detached.root, parentPath, () =>
-        insertChildIntoGroup(parentNode, {
-          index: insertIndex,
-          node: newPaneNode,
-          sizes: nextSizes,
-        }),
-      ),
-      newPaneId,
-    };
-  }
-
-  const newGroup = createGroupNode({
-    id: input.createNodeId("group"),
-    direction,
-    children: insertAfter ? [targetNode, newPaneNode] : [newPaneNode, targetNode],
-    sizes: [0.5, 0.5],
-  });
-
-  return {
-    root: replaceNodeAtPath(detached.root, targetPath, () => newGroup),
-    newPaneId,
-  };
+  return { root, newPaneId };
 }
 
 function repairDuplicateTabIds(root: SplitNodeInternal): {
@@ -2032,6 +2052,7 @@ export function splitPaneInLayout(input: SplitPaneInLayoutInput): SplitPaneInLay
     position: input.position,
     createNodeId: input.createNodeId,
     replacementFocusedTabId,
+    newPaneShare: input.newPaneShare,
   });
   if (getTreeDepth(result.root) > input.maxTreeDepth) {
     return null;
@@ -2055,41 +2076,15 @@ export function splitPaneEmptyInLayout(
     return null;
   }
 
-  const direction =
-    input.position === "left" || input.position === "right" ? "horizontal" : "vertical";
-  const insertAfter = input.position === "right" || input.position === "bottom";
-
-  const targetPath = findPanePathById(layout.root, input.targetPaneId);
-  invariant(targetPath, `Target pane not found: ${input.targetPaneId}`);
-  const targetNode = getNodeAtPath(layout.root, targetPath);
-  invariant(targetNode.kind === "pane", "Expected target pane");
-
   const newPaneId = input.createNodeId("pane");
-  const newPaneNode = createPaneNode({ id: newPaneId, tabs: [createNewWorkspaceTab()] });
-
-  const parentPath = targetPath.slice(0, -1);
-  const targetIndex = targetPath[targetPath.length - 1] ?? 0;
-  const parentNode = findParentGroup(layout.root, targetPath);
-
-  let nextRoot: SplitNodeInternal;
-  if (parentNode?.kind === "group" && parentNode.group.direction === direction) {
-    const targetSize = parentNode.group.sizes[targetIndex] ?? 0;
-    const nextSizes = parentNode.group.sizes.slice();
-    const insertIndex = insertAfter ? targetIndex + 1 : targetIndex;
-    nextSizes.splice(insertIndex, 0, targetSize / 2);
-    nextSizes[targetIndex + (insertAfter ? 0 : 1)] = targetSize / 2;
-    nextRoot = replaceNodeAtPath(layout.root, parentPath, () =>
-      insertChildIntoGroup(parentNode, { index: insertIndex, node: newPaneNode, sizes: nextSizes }),
-    );
-  } else {
-    const newGroup = createGroupNode({
-      id: input.createNodeId("group"),
-      direction,
-      children: insertAfter ? [targetNode, newPaneNode] : [newPaneNode, targetNode],
-      sizes: [0.5, 0.5],
-    });
-    nextRoot = replaceNodeAtPath(layout.root, targetPath, () => newGroup);
-  }
+  const nextRoot = placePaneBesideTarget({
+    root: layout.root,
+    targetPaneId: input.targetPaneId,
+    paneNode: createPaneNode({ id: newPaneId, tabs: [createNewWorkspaceTab()] }),
+    position: input.position,
+    createNodeId: input.createNodeId,
+    newPaneShare: input.newPaneShare,
+  });
 
   if (getTreeDepth(nextRoot) > input.maxTreeDepth) {
     return null;
@@ -2132,7 +2127,10 @@ export function moveTabToPaneInLayout(input: MoveTabToPaneInLayoutInput): Worksp
   const layout = asInternalLayout(input.layout);
   const sourcePane = findPaneContainingTab(layout.root, input.tabId);
   const targetPane = findPaneById(layout.root, input.toPaneId);
-  if (!sourcePane || !targetPane || targetPane.hidden === true) {
+  // The Explorer takes tabs while it is off screen: on a phone its pane is never shown.
+  const targetRefusesTabs =
+    targetPane?.hidden === true && targetPane.id !== input.explorerSidebarPaneId;
+  if (!sourcePane || !targetPane || targetRefusesTabs) {
     return null;
   }
 

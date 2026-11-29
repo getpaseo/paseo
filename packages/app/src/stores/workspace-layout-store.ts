@@ -206,6 +206,7 @@ interface WorkspaceLayoutStore {
       tabId: string;
       targetPaneId: string;
       position: "left" | "right" | "top" | "bottom";
+      newPaneShare?: number;
     },
   ) => string | null;
   splitPaneEmpty: (
@@ -213,6 +214,9 @@ interface WorkspaceLayoutStore {
     input: {
       targetPaneId: string;
       position: "left" | "right" | "top" | "bottom";
+      newPaneShare?: number;
+      /** False keeps keyboard focus on the pane that has it. */
+      focus?: boolean;
     },
   ) => string | null;
   moveTabToPane: (workspaceKey: string, tabId: string, toPaneId: string) => void;
@@ -1850,6 +1854,7 @@ export function createWorkspaceLayoutStore(
             tabId: normalizedTabId,
             targetPaneId: normalizedTargetPaneId,
             position: input.position,
+            newPaneShare: input.newPaneShare,
             maxTreeDepth: MAX_TREE_DEPTH,
             createNodeId: ids.createNodeId,
             paneFocusHistory: get().paneTabFocusHistoryByWorkspace[normalizedWorkspaceKey],
@@ -1885,16 +1890,21 @@ export function createWorkspaceLayoutStore(
             layout: currentLayout,
             targetPaneId: normalizedTargetPaneId,
             position: input.position,
+            newPaneShare: input.newPaneShare,
             maxTreeDepth: MAX_TREE_DEPTH,
             createNodeId: ids.createNodeId,
           });
           if (!result) {
             return null;
           }
+          const nextLayout =
+            input.focus === false
+              ? { ...result.layout, focusedPaneId: currentLayout.focusedPaneId }
+              : result.layout;
 
           set((state) => ({
             ...withoutFocusRestoration(state, normalizedWorkspaceKey),
-            ...withUpdatedWorkspaceLayout(state, normalizedWorkspaceKey, result.layout),
+            ...withUpdatedWorkspaceLayout(state, normalizedWorkspaceKey, nextLayout),
           }));
 
           return result.paneId;
