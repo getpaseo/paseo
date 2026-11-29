@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { openCommandCenter } from "../support/helpers/command-center";
@@ -8,13 +10,21 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { runCommand } from "../support/helpers/plugin-sidebar-items";
-import { closeSheet, promptMentioning, sheet } from "../support/helpers/sheet";
+import {
+  closeSheet,
+  expectNoSheetOpen,
+  expectOneSheetOpen,
+  promptMentioning,
+  sheet,
+} from "../support/helpers/sheet";
 import {
   closeMobileExplorer,
   expectMobileExplorerHidden,
   expectMobileExplorerVisible,
   openMobileAgentSidebar,
+  selectWorkspaceInSidebar,
 } from "../support/helpers/sidebar";
+import { getServerId } from "../support/helpers/server-id";
 
 const WIDE = { width: 1600, height: 900 };
 const COMPACT = { width: 390, height: 844 };
@@ -43,19 +53,80 @@ async function withLayoutExample(
     repo: { files: REPO_FILES },
     initialPrompt,
   });
+  try {
+    await withPluginInstalled(example.directory, () => run(workspace));
+  } finally {
+    await workspace.cleanup();
+    await example.cleanup();
+  }
+}
+
+async function withPluginInstalled(directory: string, run: () => Promise<void>): Promise<void> {
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previous = await client.getDaemonConfig();
   try {
     await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(example.directory);
-    await run(workspace);
+    await client.installDirectoryPlugin(directory);
+    await run();
   } finally {
     await client.removePlugin("workspace-layout").catch(() => undefined);
     await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false });
     await client.close();
-    await workspace.cleanup();
+  }
+}
+
+/** `/open-elsewhere <id>` opens a file in that workspace, then one where the command ran. */
+const OPEN_ELSEWHERE_ENTRY = `import type { PluginClientContext } from "@getpaseo/plugin/client";
+
+export default function contribute(client: PluginClientContext) {
+  client.addSlashCommand({
+    name: "open-elsewhere",
+    description: "Open a file there, then one here",
+    argumentHint: "<workspaceId>",
+    context: "agent",
+    onSubmit({ args, workspaceLayout }) {
+      const there = client.workspaceLayout(args.trim());
+      there.open({ panelId: "paseo/file", params: { path: "README.md" } });
+      workspaceLayout.open({ panelId: "paseo/file", params: { path: "notes.md" } });
+    },
+  });
+  return () => {};
+}
+`;
+
+async function withTwoWorkspaces(
+  run: (workspaces: {
+    first: { agentId: string; workspaceId: string };
+    second: { agentId: string; workspaceId: string };
+  }) => Promise<void>,
+): Promise<void> {
+  const example = await copyPluginExample("workspace-layout");
+  await writeFile(path.join(example.directory, "index.client.tsx"), OPEN_ELSEWHERE_ENTRY);
+  const seed = (title: string) =>
+    seedMockAgentWorkspace({
+      repoPrefix: "plugin-workspace-layout-",
+      title,
+      repo: { files: REPO_FILES },
+    });
+  const first = await seed("First agent");
+  const second = await seed("Second agent");
+  try {
+    await withPluginInstalled(example.directory, () => run({ first, second }));
+  } finally {
+    await second.cleanup();
+    await first.cleanup();
     await example.cleanup();
   }
+}
+
+/** Picks a workspace in a phone's agent list. */
+async function switchToWorkspace(page: Page, workspaceId: string): Promise<void> {
+  await openMobileAgentSidebar(page);
+  await selectWorkspaceInSidebar(page, workspaceId);
+  await expect(
+    page.getByTestId(`workspace-deck-entry-${getServerId()}:${workspaceId}`),
+  ).toBeVisible();
+  await expect(composerIn(page.locator("body"))).toBeEditable({ timeout: 30_000 });
 }
 
 function mainPanes(page: Page): Locator {
@@ -221,6 +292,33 @@ test("the workspace layout example opens over a phone's chat", async ({ page }) 
       await expectOutline(page, ["README.md", "Guide", "Install"]);
       await closeSheet(page, "README.md");
       await expectOutline(page, [NO_FILE]);
+    });
+  });
+});
+
+test("a file a plugin opens in another workspace waits there on a phone", async ({ page }) => {
+  test.setTimeout(180_000);
+  await withTwoWorkspaces(async ({ first, second }) => {
+    await page.setViewportSize(COMPACT);
+    // Visiting the first workspace leaves its screen mounted behind the second.
+    await openAgentRoute(page, first);
+    await expect(composerIn(page.locator("body"))).toBeEditable({ timeout: 30_000 });
+    await switchToWorkspace(page, second.workspaceId);
+
+    await test.step("only the sheet of the workspace on screen is shown", async () => {
+      await submitMessageWithButton(page, `/open-elsewhere ${first.workspaceId}`);
+      await expect(sheet(page, "notes.md")).toBeVisible();
+      await expectOneSheetOpen(page);
+      await closeSheet(page, "notes.md");
+      await expectNoSheetOpen(page);
+    });
+
+    await test.step("the other sheet is there when the user goes to its workspace", async () => {
+      await switchToWorkspace(page, first.workspaceId);
+      await expect(sheet(page, "README.md")).toBeVisible();
+      await expectOneSheetOpen(page);
+      await closeSheet(page, "README.md");
+      await expectNoSheetOpen(page);
     });
   });
 });
