@@ -7,7 +7,11 @@ import type { StreamItem } from "@/types/stream";
  */
 export function continuesTurn(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
-  return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
+  return continuesTimelineTurn(
+    previous.turnId,
+    next.turnId,
+    isTurnTrigger(next) && !continuesProjectedTrigger(previous, next),
+  );
 }
 
 /**
@@ -37,9 +41,20 @@ export function belongsToTurn(item: StreamItem, turnId: string | null): boolean 
 
 /** Inputs that start a turn when older history has no canonical turn IDs. */
 export function isTurnTrigger(item: StreamItem): boolean {
+  const source = item.kind === "plugin" ? (item.source ?? item) : item;
   return isTimelineTurnTrigger(
-    item.kind === "tool_call" && item.payload.source === "agent"
-      ? { type: item.kind, ...item.payload.data }
-      : { type: item.kind },
+    source.kind === "tool_call" && source.payload.source === "agent"
+      ? { type: source.kind, name: source.payload.data.name }
+      : { type: source.kind },
+  );
+}
+
+/** Consecutive replacement rows for one prompt represent a single trigger. */
+export function continuesProjectedTrigger(previous: StreamItem, next: StreamItem): boolean {
+  return (
+    previous.kind === "plugin" &&
+    next.kind === "plugin" &&
+    previous.source === next.source &&
+    isTurnTrigger(next)
   );
 }
