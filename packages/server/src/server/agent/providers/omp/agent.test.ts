@@ -341,6 +341,155 @@ describe("OMP agent client and session", () => {
     });
   });
 
+  test("reports OMP background jobs from the background work extension status", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+
+    omp.emit({
+      type: "extension_ui_request",
+      id: "status-1",
+      method: "setStatus",
+      statusKey: "paseo:background-work",
+      statusText: JSON.stringify({
+        v: 1,
+        jobs: [{ id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" }],
+      }),
+    });
+
+    expect(omp.eventTypes()).toContain("background_work");
+  });
+
+  test("emits background work only when the parsed job list changes", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    const job = { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" };
+    const task = { id: "task_1", type: "task", label: "explore the repo" };
+
+    omp.publishBackgroundJobs([job, task]);
+    omp.publishBackgroundJobs([job, task]);
+    expect(omp.backgroundWorkUpdates()).toEqual([
+      [
+        {
+          id: "bg_1",
+          kind: "shell",
+          description: "sleep 45",
+          command: "sleep 45",
+          canStop: true,
+        },
+      ],
+    ]);
+
+    omp.emit({
+      type: "extension_ui_request",
+      id: "status-other",
+      method: "setStatus",
+      statusKey: "some-other-extension",
+      statusText: JSON.stringify({ v: 1, jobs: [{ id: "bg_2", type: "bash", label: "ls" }] }),
+    });
+    expect(omp.backgroundWorkUpdates()).toHaveLength(1);
+  });
+
+  test("stops an idle OMP background job with the kill command once it leaves the inventory", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+    const runtime = omp.runtime();
+    runtime.dropKilledJobFromStatus = false;
+
+    let stopped = false;
+    const stop = omp.stopBackgroundWork("bg_1").then(() => {
+      stopped = true;
+      return undefined;
+    });
+    await waitForImmediate();
+    await waitForImmediate();
+    expect(runtime.prompts).toEqual([{ message: "/jobs kill bg_1", imageCount: 0 }]);
+    expect(stopped).toBe(false);
+
+    runtime.publishBackgroundJobs([]);
+    await stop;
+    expect(omp.timeline()).toEqual([]);
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual([]);
+  });
+
+  test("stops a background job during an active turn without leaking the kill output into it", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+    await omp.requireStartTurn("watch the build");
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    runtime.acceptPrompt("watch the build", "user-1");
+    runtime.streamAssistantText("Watching the build.");
+    runtime.emit({ type: "command_output", text: "Build log: 3 warnings" });
+
+    await omp.stopBackgroundWork("bg_1");
+    const assistantTexts = omp
+      .timeline()
+      .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []));
+    expect(assistantTexts).toContain("Build log: 3 warnings");
+    expect(assistantTexts.some((text) => text.includes("Cancelled background job"))).toBe(false);
+    expect(runtime.prompts.at(-1)).toEqual({ message: "/jobs kill bg_1", imageCount: 0 });
+
+    runtime.finishTurn();
+    await waitForImmediate();
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_completed"]);
+    expect(omp.completedTurnCount()).toBe(1);
+  });
+
+  test("rejects stopping a background job that is not in the inventory without sending a prompt", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+
+    await expect(omp.stopBackgroundWork("bg_9")).rejects.toThrow(
+      "Background work is no longer available",
+    );
+    expect(omp.runtime().prompts).toEqual([]);
+  });
+
+  test("rejects stopping a background job on OMP without /jobs kill without sending a prompt", async () => {
+    const omp = new OmpHarness();
+    omp.queueCommands([{ name: "jobs", subcommands: [{ name: "full" }] }]);
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+
+    await expect(omp.stopBackgroundWork("bg_1")).rejects.toThrow(
+      "Stopping OMP background jobs requires OMP 18.8.8 or newer",
+    );
+    expect(omp.runtime().prompts).toEqual([]);
+  });
+
+  test("clears the background work inventory when the OMP process exits", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+
+    omp.processExit("OMP RPC process exited with code 1 and signal null");
+    expect(omp.backgroundWorkUpdates()).toEqual([[expect.objectContaining({ id: "bg_1" })], null]);
+  });
+
+  test("clears background work when the session closes", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+
+    await omp.close();
+    expect(omp.backgroundWorkUpdates().at(-1)).toBeNull();
+  });
+
   test("passes --thinking when a thinking option is provided", async () => {
     const omp = new OmpHarness();
     await omp.start({ modeId: "ask", thinkingOptionId: "xhigh" }, createToolCatalog());

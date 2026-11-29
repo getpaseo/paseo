@@ -195,6 +195,7 @@ export const OmpRpcSlashCommandSchema = z
     source: z.string().optional(),
     sourceInfo: z.record(z.string(), z.unknown()).optional(),
     input: z.object({ hint: z.string().optional() }).passthrough().nullable().optional(),
+    subcommands: z.array(z.object({ name: z.string() }).passthrough()).optional(),
   })
   .passthrough();
 
@@ -510,6 +511,8 @@ const OmpExtensionUiRequestSchema = z
     message: z.string().optional(),
     options: z.array(z.string()).optional(),
     optionDetails: z.unknown().optional(),
+    statusKey: z.string().optional(),
+    statusText: z.string().optional(),
     placeholder: z.string().optional(),
     url: z.string().optional(),
     launchUrl: z.string().optional(),

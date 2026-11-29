@@ -25,7 +25,7 @@ import type {
   OmpRuntimeEvent,
   OmpSessionStats,
 } from "../rpc-types.js";
-import { FakeOmp } from "./fake-omp.js";
+import { FakeOmp, type FakeOmpBackgroundJob } from "./fake-omp.js";
 
 const CWD = "/tmp/paseo-omp-agent-test";
 
@@ -556,6 +556,18 @@ export class OmpHarness {
 
   runtimeSessions() {
     return this.omp.allSessions();
+  }
+
+  publishBackgroundJobs(jobs: FakeOmpBackgroundJob[]): void {
+    this.omp.latestSession().publishBackgroundJobs(jobs);
+  }
+
+  stopBackgroundWork(id: string): Promise<void> {
+    return this.requireSession().stopBackgroundWork(id);
+  }
+
+  backgroundWorkUpdates() {
+    return this.events.flatMap((event) => (event.type === "background_work" ? [event.items] : []));
   }
 
   processExit(error: string): void {
