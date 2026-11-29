@@ -21,6 +21,7 @@ import {
 } from "@/stores/session-store";
 import {
   isUnreconciledLocalUserMessage,
+  resolveUserMessageRowId,
   type AgentToolCallData,
   type StreamItem,
 } from "@/types/stream";
@@ -575,6 +576,7 @@ function deserializeBuiltinTimelineItem(
     case "user_message":
       return {
         ...base,
+        id: resolveUserMessageRowId(item),
         kind: item.kind,
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),

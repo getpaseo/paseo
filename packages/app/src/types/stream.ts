@@ -138,6 +138,15 @@ export interface UserMessageInput {
   attachments?: AgentAttachment[];
 }
 
+export function resolveUserMessageRowId(input: {
+  id: string;
+  clientMessageId?: string;
+  messageId?: string;
+}): string {
+  // Prefer clientMessageId when a row inherited a shared provider messageId.
+  return input.clientMessageId && input.id === input.messageId ? input.clientMessageId : input.id;
+}
+
 export function createUserMessage(input: UserMessageInput): UserMessageItem {
   const id = input.id ?? input.clientMessageId ?? input.messageId;
   if (!id) {
@@ -280,11 +289,14 @@ function produceUserMessage(
   }
   const presentation = presentationPolicy === "incoming" ? incoming : existing;
   const fallback = presentationPolicy === "incoming" ? existing : incoming;
+  const clientMessageId = incoming.clientMessageId ?? existing.clientMessageId;
+  const messageId = incoming.messageId ?? existing.messageId;
   const merged = createUserMessage({
     ...presentation,
+    id: resolveUserMessageRowId({ id: presentation.id, clientMessageId, messageId }),
     images: presentation.images ?? fallback.images,
-    clientMessageId: incoming.clientMessageId ?? existing.clientMessageId,
-    messageId: incoming.messageId ?? existing.messageId,
+    clientMessageId,
+    messageId,
     timelineCursor: incoming.timelineCursor ?? existing.timelineCursor,
   });
   if (
@@ -969,7 +981,7 @@ function appendUserMessage(
 
   const chunkSeed = chunk.trim() || chunk || images?.[0]?.id || "image";
   const nextItem = createUserMessage({
-    id: messageId ?? createUniqueTimelineId(state, "user", chunkSeed, timestamp),
+    id: clientMessageId || messageId || createUniqueTimelineId(state, "user", chunkSeed, timestamp),
     clientMessageId,
     messageId,
     timelineCursor,
@@ -1967,7 +1979,9 @@ function buildCanonicalUserMessage(params: {
   const fallbackKey = normalized.chunk.trim() || images?.[0]?.id || "image";
   const canonical = createUserMessage({
     id:
-      item.messageId ?? createUniqueTimelineId([...tail, ...head], "user", fallbackKey, timestamp),
+      item.clientMessageId ||
+      item.messageId ||
+      createUniqueTimelineId([...tail, ...head], "user", fallbackKey, timestamp),
     messageId: item.messageId,
     clientMessageId: item.clientMessageId,
     turnId,
