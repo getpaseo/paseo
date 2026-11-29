@@ -5,6 +5,7 @@ import {
   type PromptDispatchResult,
 } from "../agent-prompt.js";
 import { randomUUID } from "node:crypto";
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type { AgentPromptInput, AgentPromptContentBlock } from "../agent-sdk-types.js";
 import { envelopeMessage, prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
@@ -17,8 +18,9 @@ const MAX_COLLECTING_MS = 10_000;
 interface Message {
   recipientId: string;
   messageId?: string;
-  source: AgentPromptSource;
+  source?: AgentPromptSource;
   prompt: AgentPromptInput;
+  uploadedImages?: readonly UploadedImage[];
   sessionMode?: string;
   unarchive?: boolean;
   clearPendingPermissions?: boolean;
@@ -73,6 +75,7 @@ interface DispatchRequest {
   recipientId: string;
   messageIds: readonly string[];
   prompt: AgentPromptInput;
+  uploadedImages: readonly UploadedImage[];
   activeTurnBehavior: "steer" | "interrupt";
   idleOnly: boolean;
   /**
@@ -88,6 +91,7 @@ interface DispatchRequest {
 interface DirectPrompt {
   recipientId: string;
   prompt: AgentPromptInput;
+  uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
   messageId?: string;
   sessionMode?: string;
@@ -96,6 +100,7 @@ interface DirectPrompt {
 /** The provider prompt a direct prompt became. Unchanged when nothing was queued. */
 interface JoinedPrompt {
   prompt: AgentPromptInput;
+  uploadedImages: readonly UploadedImage[];
   messageId?: string;
   sessionMode?: string;
   unarchive: boolean;
@@ -169,16 +174,33 @@ function combine(prompts: AgentPromptInput[]): AgentPromptInput {
       );
 }
 
-function envelope(message: Admitted): AgentPromptInput {
-  return prepareAgentMessage(message.prompt, message.source, message.receipt.messageId).prompt;
+function envelopeEntry(message: Admitted): AgentPromptInput {
+  return envelopeMessage(message.prompt, message.source ?? null, message.receipt.messageId).prompt;
 }
 
-/** Explicitly conflicting session modes require separate, ordered dispatches. */
+function formatBatch(messages: Admitted[]): AgentPromptInput {
+  if (messages.length === 1) {
+    const [message] = messages;
+    return prepareAgentMessage(message!.prompt, message!.source, message!.receipt.messageId).prompt;
+  }
+  return combine(messages.map(envelopeEntry));
+}
+
+/** Explicitly conflicting session modes and non-agent commands require separate, ordered dispatches. */
 function modeGroups(messages: Admitted[]): Admitted[][] {
   const groups: Admitted[][] = [];
   let group: Admitted[] = [];
   let mode: string | undefined;
   for (const message of messages) {
+    if (!message.source && isCommand(message.prompt)) {
+      if (group.length) {
+        groups.push(group);
+        group = [];
+        mode = undefined;
+      }
+      groups.push([message]);
+      continue;
+    }
     if (mode && message.sessionMode && mode !== message.sessionMode) {
       groups.push(group);
       group = [];
@@ -236,7 +258,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         return true;
       },
       messageIds: messages.map((message) => message.receipt.messageId),
-      prompt: combine(messages.map(envelope)),
+      prompt: formatBatch(messages),
+      uploadedImages: messages.flatMap((message) => message.uploadedImages ?? []),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
       activeTurnBehavior: messages.some((message) => message.urgency === "interrupt")
         ? "interrupt"
@@ -477,6 +500,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       lineUp(item.recipientId, inbox);
       return;
     }
+    if (!item.source) {
+      // A non-agent queued message skips the coalescing quiet window: it starts a turn now if the
+      // recipient is idle, or waits for the running turn to end.
+      inbox.cancelCap();
+      inbox.phase = "waiting";
+      attempt(item.recipientId);
+      return;
+    }
     inbox.cancelTimer = schedule(QUIET_MS, () => attempt(item.recipientId));
     if (inbox.phase === "collecting") return;
     // A new window. It closes after a quiet spell, and no later than the cap.
@@ -489,16 +520,21 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const own = prepareAgentMessage(direct.prompt, direct.source, direct.messageId);
       return {
         prompt: own.prompt,
+        uploadedImages: direct.uploadedImages ?? [],
         messageId: own.messageId,
         sessionMode: direct.sessionMode,
         unarchive: direct.unarchive !== false,
       };
     }
-    // Sharing a prompt with agent messages, a person's text needs its own envelope to stay
+    // Sharing a prompt with queued messages, each entry needs its own marker to stay
     // a separate row with its own identity.
     const own = envelopeMessage(direct.prompt, direct.source ?? null, direct.messageId);
     return {
-      prompt: combine([...queued.map(envelope), own.prompt]),
+      prompt: combine([...queued.map(envelopeEntry), own.prompt]),
+      uploadedImages: [
+        ...queued.flatMap((message) => message.uploadedImages ?? []),
+        ...(direct.uploadedImages ?? []),
+      ],
       messageId: own.messageId,
       sessionMode:
         direct.sessionMode ?? queued.findLast((message) => message.sessionMode)?.sessionMode,
@@ -554,7 +590,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   return {
     withdrawPending(recipientId, matches) {
       const withdrawn = (inboxes.get(recipientId)?.messages ?? []).filter(
-        (message) => isQueued(message) && matches(message.source),
+        (message) => isQueued(message) && message.source !== undefined && matches(message.source),
       );
       for (const message of withdrawn) {
         settle(message, "withdrawn");
@@ -587,6 +623,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           activeTurnBehavior,
           running: isRunning(message.recipientId),
           canSteer: Boolean(dependencies.canSteer?.(message.recipientId)),
+          immediateWhenIdle: !message.source,
         }),
         dispatched,
       };

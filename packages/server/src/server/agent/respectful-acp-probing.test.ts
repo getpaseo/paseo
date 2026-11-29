@@ -154,8 +154,12 @@ describe("respectful ACP probing", () => {
     });
     try {
       manager1.replacePluginProviders([registration]);
+      // The global read binds the probe first, as the daemon's warm-up does. When all four start
+      // together, launch resolution timing decides which read runs the probe and in which cwd.
+      const globalRead = manager1.getProvider({ provider: "fake-acp", wait: true });
+      await expect.poll(async () => acpSpawns(await readEvents(logFile))).toHaveLength(1);
       await Promise.all([
-        manager1.getProvider({ provider: "fake-acp", wait: true }),
+        globalRead,
         manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-1"), wait: true }),
         manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-2"), wait: true }),
         manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-3"), wait: true }),

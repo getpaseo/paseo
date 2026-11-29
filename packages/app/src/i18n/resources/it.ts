@@ -244,6 +244,9 @@ export const it: TranslationResources = {
       searchPlaceholder: "Cerca modalità...",
       selectWithValue: "Seleziona la modalità dell'agente ({{value}})",
     },
+    sheet: {
+      title: "Impostazioni dell'agente",
+    },
     hints: {
       thinking: "Modalità di ragionamento",
       model: "Cambia modello",
@@ -516,7 +519,20 @@ export const it: TranslationResources = {
       copyBranchName: "Copia nome del branch",
       copied: "Copiato",
     },
+    linkActions: {
+      openInPaseo: "Apri in Paseo",
+      openInDefaultBrowser: "Apri nel browser predefinito",
+      copyLink: "Copia link",
+      linkCopiedLabel: "Link",
+    },
     fileActions: {
+      revealInFiles: "Mostra in File",
+      openInDefaultApp: "Apri nell'app predefinita",
+      pathCopiedLabel: "Percorso",
+      relativePathCopiedLabel: "Percorso relativo",
+      openInDefaultAppFailed: "Impossibile aprire il file nell'app predefinita",
+      outsideWorkspace: "Questo file si trova fuori dall'ambiente di lavoro",
+      notFoundInFiles: "File non trovato nel pannello File",
       openFile: "Apri file",
       openIn: "Apri in {{target}}",
       openToSide: "Apri a lato",
@@ -549,6 +565,12 @@ export const it: TranslationResources = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "Cerca file",
+        clear: "Cancella ricerca",
+        loading: "Ricerca dei file...",
+        empty: "Nessun file corrispondente",
+      },
       sort: {
         name: "Nome",
         modified: "Data di modifica",
@@ -760,7 +782,6 @@ export const it: TranslationResources = {
         agentIdCopiedLabel: "ID dell'agente",
         terminalIdCopiedLabel: "ID del terminale",
         resumeCommandCopiedLabel: "comando di ripresa",
-        filePathCopiedLabel: "Percorso del file",
         resumeIdUnavailable: "ID di ripresa non disponibile",
         resumeCommandUnavailable: "Comando di ripresa non disponibile",
         reloadingAgent: "Ricaricamento dell'agente...",
@@ -1936,6 +1957,11 @@ export const it: TranslationResources = {
     searchAllPlaceholder: "Cerca in tutti i modelli...",
     searchPlaceholder: "Cerca modelli...",
     openProviderSettings: "Apri impostazioni di {{provider}}",
+    searchModelsAndProfilesPlaceholder: "Cerca modelli e profili...",
+    olderModels: "Modelli precedenti ({{count}})",
+    allModels: "Tutti i modelli ({{count}})",
+    olderTag: "Precedenti",
+    allModelsTag: "Tutti i modelli",
   },
   providerCatalog: {
     title: "Aggiungi provider",
@@ -3471,6 +3497,14 @@ export const it: TranslationResources = {
         retrying: "Nuovo tentativo...",
         noSearchMatches: "Nessun modello corrisponde alla ricerca",
         noneDetected: "Nessun modello rilevato",
+        shownInfo:
+          "I modelli selezionati compaiono per primi nei menu. Puoi trovare gli altri con la ricerca.",
+        shownCount: "Visibili ({{count}})",
+        allShown: "Tutti i modelli sono visibili",
+        resetShown: "Ripristina",
+        resetShownLabel: "Mostra tutti i modelli nei menu",
+        shownReset: "Ora sono visibili tutti i modelli",
+        failedToSaveShown: "Impossibile salvare la selezione dei modelli visibili",
         noCustom: "Nessun modello personalizzato",
         title: "Modelli",
         custom: "Modelli personalizzati",

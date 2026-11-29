@@ -1,4 +1,5 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
 import {
   useCallback,
@@ -149,8 +150,8 @@ export interface ComboboxProps {
   /** Where focus goes when the picker closes. Defaults to whatever had focus when it opened. */
   restoreFocusRef?: React.RefObject<unknown>;
   /**
-   * Keys custom `children` handle while the combobox is the top overlay. Escape always
-   * closes the combobox. Return true from `onKeyDown` to claim the key.
+   * Keys custom `children` handle while the combobox is the top overlay. Return true from
+   * `onKeyDown` to claim the key. Escape closes the combobox unless `onKeyDown` claims it.
    */
   keyboard?: SheetKeyboard;
   children?: ReactNode;
@@ -943,19 +944,34 @@ function maybePinDesktopOptionsToBottom(
 
 interface FloatingMiddlewareInput {
   collisionPadding: number;
+  keyboardHeight: number;
   isDesktopAboveSearch: boolean;
   setAvailableSize: FloatingSizeSetters["setAvailableSize"];
   setReferenceWidth: FloatingSizeSetters["setReferenceWidth"];
 }
 
 function buildFloatingMiddleware(input: FloatingMiddlewareInput) {
-  const { collisionPadding, isDesktopAboveSearch, setAvailableSize, setReferenceWidth } = input;
+  const {
+    collisionPadding,
+    keyboardHeight,
+    isDesktopAboveSearch,
+    setAvailableSize,
+    setReferenceWidth,
+  } = input;
+  // The native popover's boundary is the window, which the software keyboard covers. The keyboard
+  // height changes once the keyboard settles, so this also re-measures an anchor that rides it.
+  const padding = {
+    top: collisionPadding,
+    left: collisionPadding,
+    right: collisionPadding,
+    bottom: collisionPadding + keyboardHeight,
+  };
   return [
     floatingOffset(isWeb ? 5 : 4),
-    ...(isWeb ? [] : [flip({ padding: collisionPadding })]),
-    ...(isDesktopAboveSearch ? [] : [shift({ padding: collisionPadding })]),
+    ...(isWeb ? [] : [flip({ padding })]),
+    ...(isDesktopAboveSearch ? [] : [shift({ padding })]),
     floatingSize({
-      padding: collisionPadding,
+      padding,
       apply({ availableWidth, availableHeight, rects }) {
         updateAvailableSize(setAvailableSize, availableWidth, availableHeight);
         updateReferenceWidth(setReferenceWidth, rects.reference.width);
@@ -1496,16 +1512,18 @@ export function Combobox({
   useResetSearchOnOpen(isOpen, setSearchQueryWithCallback, bumpSearchResetKey);
 
   const collisionPadding = useMemo(computeCollisionPadding, []);
+  const keyboardHeight = useSettledKeyboardHeight();
 
   const middleware = useMemo(
     () =>
       buildFloatingMiddleware({
         collisionPadding,
+        keyboardHeight,
         isDesktopAboveSearch,
         setAvailableSize,
         setReferenceWidth,
       }),
-    [collisionPadding, isDesktopAboveSearch],
+    [collisionPadding, isDesktopAboveSearch, keyboardHeight],
   );
 
   const { refs, floatingStyles, update } = useFloating({
@@ -1735,12 +1753,13 @@ export function Combobox({
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
       if (keyboard) {
-        if (event.key === "Escape") {
+        // The children get first refusal on Escape, so a search can clear before the picker closes.
+        if (event.key === "Escape" && !keyboard.onKeyDown(event)) {
           event.preventDefault();
           handleClose();
           return true;
         }
-        if (!keyboard.onKeyDown(event)) return false;
+        if (event.key !== "Escape" && !keyboard.onKeyDown(event)) return false;
         event.preventDefault();
         return true;
       }
