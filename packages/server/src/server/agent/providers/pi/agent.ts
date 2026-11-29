@@ -2017,13 +2017,16 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private waitForExtensionResult(requestId: string): Promise<unknown> {
-    return new Promise((resolve, reject) => {
+    const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingExtensionResults.delete(requestId);
         reject(new Error(`Pi extension result timed out for request ${requestId}`));
       }, this.extensionTimeoutMs);
       this.pendingExtensionResults.set(requestId, { resolve, reject, timer });
     });
+    // The prompt can fail before the caller awaits the extension result.
+    void result.catch(() => undefined);
+    return result;
   }
 
   private resolveExtensionResult(requestId: string, result: unknown): void {

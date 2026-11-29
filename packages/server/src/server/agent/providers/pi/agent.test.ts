@@ -2015,6 +2015,30 @@ describe("PiRpcAgentSession", () => {
     expect(pi.latestSession().closeCalls).toBe(1);
   });
 
+  test("reports a rejected Pi capture prompt without an unhandled rejection", async () => {
+    const pi = new FakePi();
+    const session = await createClient(pi).resumeSession(
+      {
+        provider: "pi",
+        sessionId: "pi-session-1",
+        nativeHandle: "/tmp/native-pi-session",
+        metadata: { cwd: tmpdir() },
+      },
+      {},
+      undefined,
+      { purpose: "history" },
+    );
+    onTestFinished(() => session.close());
+    const runtime = pi.latestSession();
+    const error = new Error("Capture prompt rejected");
+
+    runtime.holdNextPrompt();
+    const assertion = expect(session.streamHistory().next()).rejects.toThrow(error);
+    await runtime.failHeldPrompt(error);
+    await assertion;
+    expect(runtime.closeCalls).toBe(1);
+  });
+
   test("keeps an interactive Pi runtime open after replaying history", async () => {
     const pi = new FakePi();
     const session = await createClient(pi).resumeSession({
