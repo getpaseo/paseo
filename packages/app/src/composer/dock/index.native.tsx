@@ -232,46 +232,53 @@ export function ComposerDock({
       </ComposerViewport>
     );
   }
+  // The conversation and the composer ride the keyboard as two views. Only the composer
+  // changes mode, and its view is the one fullscreen resizes on every screen, which is
+  // what lands the mode with the layout (see KeyboardTranslateView).
   return (
     <ComposerViewport
       style={dockStyles.viewport}
       keyboardGap={placement.keyboardGap}
       fullscreen={fullscreen}
     >
-      <KeyboardTranslateView
-        style={dockStyles.surface}
-        enabled={!fullscreen}
-        keyboardGap={placement.keyboardGap}
-      >
-        <View
-          testID="composer-dock-content"
-          collapsable={false}
-          style={dockStyles.content}
-          pointerEvents="box-none"
-        >
-          {/* A responder ancestor intercepts native scroll drags on Android Fabric.
-              Only unclaimed background touches may reach this sibling. */}
-          <ComposerDockBackground style={StyleSheet.absoluteFill} />
-          <View style={dockStyles.content} pointerEvents="box-none">
-            {content}
-          </View>
-        </View>
-        {conversationReservation.spacer}
-        <ComposerViewportContent
-          style={fullscreen ? dockStyles.fullscreenSlot : dockStyles.composer}
-          onLayout={conversationReservation.measureSlot}
-        >
+      <View style={dockStyles.surface}>
+        <KeyboardTranslateView style={dockStyles.surface} keyboardGap={placement.keyboardGap}>
           <View
-            style={
-              fullscreen
-                ? fullscreenSurface
-                : [dockStyles.composer, { paddingBottom: placement.restingPadding }]
-            }
+            testID="composer-dock-content"
+            collapsable={false}
+            style={dockStyles.content}
+            pointerEvents="box-none"
           >
-            {composer}
+            {/* A responder ancestor intercepts native scroll drags on Android Fabric.
+                Only unclaimed background touches may reach this sibling. */}
+            <ComposerDockBackground style={StyleSheet.absoluteFill} />
+            <View style={dockStyles.content} pointerEvents="box-none">
+              {content}
+            </View>
           </View>
-        </ComposerViewportContent>
-      </KeyboardTranslateView>
+        </KeyboardTranslateView>
+        {conversationReservation.spacer}
+        <KeyboardTranslateView
+          style={fullscreen ? StyleSheet.absoluteFill : dockStyles.composer}
+          enabled={!fullscreen}
+          keyboardGap={placement.keyboardGap}
+        >
+          <ComposerViewportContent
+            style={fullscreen ? dockStyles.fullscreenSurface : dockStyles.composer}
+            onLayout={conversationReservation.measureSlot}
+          >
+            <View
+              style={
+                fullscreen
+                  ? fullscreenSurface
+                  : [dockStyles.composer, { paddingBottom: placement.restingPadding }]
+              }
+            >
+              {composer}
+            </View>
+          </ComposerViewportContent>
+        </KeyboardTranslateView>
+      </View>
       {overlay}
     </ComposerViewport>
   );
@@ -284,9 +291,8 @@ const dockStyles = StyleSheet.create({
   surface: { flex: 1 },
   content: { flex: 1, justifyContent: "flex-end" },
   composer: { width: "100%", flexShrink: 1 },
-  // Yoga applies minHeight after maxHeight, so these fill the viewport over the
+  // Yoga applies minHeight after maxHeight, so this fills the viewport over the
   // inline cap that ComposerViewportContent keeps animating.
-  fullscreenSlot: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, minHeight: "100%" },
   fullscreenSurface: { flex: 1, minHeight: "100%" },
   centeredViewport: { flex: 1, alignItems: "center", justifyContent: "center" },
   centered: { flexShrink: 1, width: "100%" },

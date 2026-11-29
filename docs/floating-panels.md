@@ -194,9 +194,23 @@ signal because the stock iOS Reanimated value changes at move start, while
 writing a replacement Reanimated value every frame interrupts UIKit's hide
 animation. Keep this platform choice inside the keyboard module's private platform-specific translate files.
 
-`ComposerDock` always keeps the surface at full height and wraps it in
-`KeyboardTranslateView`. The panel root clips it at the header edge, so rows
-slide under the header on open and out from under it on close. Do not swap the
+On iOS the native driver and Fabric both write the view's transform, and
+nothing orders a driver update with a mount. The translate view therefore
+commits where it rests as a React prop. Fabric paints a driven view's committed
+transform when it creates or resizes the view, in the same mount as the layout,
+and the driver follows a frame later. Change `enabled` on the translate view
+that the change resizes. Without a resize the old lift stays on screen until the
+driver catches up, and a mode sent to the driver from the commit can paint over
+the old layout: either way one frame draws the new layout at the old lift.
+
+`ComposerDock` keeps the surface at full height and moves it with two
+`KeyboardTranslateView`s on the same translation: one holds the content, one
+holds the composer slot. Only the slot changes mode for fullscreen, and
+fullscreen resizes it on every screen. Do not put the mode on one view around
+both: that view resizes on New workspace, which drops its header, and not in a
+chat, so the two screens land the toggle differently. The panel root clips the
+surface at the header edge, so rows slide under the header on open and out from
+under it on close. Do not swap the
 dock to keyboard padding at rest. Changing its height creates either a blank
 band or a paused transition when the stream list updates its viewport.
 
@@ -231,7 +245,7 @@ instead of expanding on close and shrinking again on open.
 Fullscreen is a layout mode of the dock, not a second editor. `ComposerDock
 fullscreen` fills the stationary viewport with the composer slot over the
 still-mounted content, paints its own surface under the safe areas, and turns
-the surface translation off. The composer's single tree keeps the editing
+the slot's translation off. The content behind it keeps riding the keyboard. The composer's single tree keeps the editing
 surface at the same position in both modes, so the mounted editor, its native
 buffer, selection, and focus survive the toggle and Send's clear always reaches
 the live input. A viewport crossing the compact breakpoint still remounts it:
@@ -278,8 +292,8 @@ for header clearance, but reserves the composer's own capped height before
 shrinking the setup scroll view. The form must not take editing space from the
 composer.
 
-Move the stream and composer together through `ComposerDock`. Do not translate
-them independently.
+Move the stream and composer through `ComposerDock`, which gives both the same
+translation. Do not translate either from outside the dock.
 
 `KeyboardShiftProvider` owns the normalized shift used for settled insets and
 portal geometry, plus the `isMoving` worklet value. It reconciles native
@@ -302,9 +316,9 @@ translation scope is React context and does not cross it (Gotcha 7). It returns:
 
 Do not measure an anchor with `measureInWindow` and correct it by the keyboard
 shift. On iOS the translate view uses the native driver, which moves the view
-without updating the shadow tree. The translate view commits the resting lift to
-the shadow tree once the keyboard settles, so `measureInWindow` includes the lift
-at rest and misses it while the keyboard moves. Any correction double-lifts the
+without updating the shadow tree. The translate view commits the lift the
+keyboard is at or moving to, so `measureInWindow` includes the lift at rest and
+runs ahead of the view while the keyboard moves. Any correction double-lifts the
 popover or leaves it behind the keyboard. `measureAtRest` measures through
 Fabric's transform-free `measureLayout` instead. Re-measure when `isMoving`
 settles; the composer's resting position changes as the draft grows.
@@ -316,8 +330,8 @@ the anchor's rect against the layer and commits the placement with `flushSync`,
 which runs after layout and before paint. On native a Reanimated frame callback
 reads only the anchor's height on the UI thread and holds its bottom edge at
 the rest measurement. A height carries no transform. On iOS the absolute
-position does not include one while the keyboard moves: the lift runs on the
-native driver and reaches the shadow tree only at rest. The
+position does not follow the keyboard while it moves: the lift runs on the
+native driver, and the shadow tree holds only where the keyboard is going. The
 fixed-bottom model is wrong for the centered New workspace composer on tablets,
 which grows around its middle, and for width or x changes. The popover is off
 there by half the growth, or by the old width, until the next rest measurement.
