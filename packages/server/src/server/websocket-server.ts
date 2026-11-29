@@ -3,10 +3,8 @@ import {
   ChunkedTransportProtocolError,
 } from "@getpaseo/protocol/chunked-transport";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import {
-  createAgentMessageDelivery,
-  type AgentMessageDelivery,
-} from "./agent/agent-messages/index.js";
+import { createAgentMessageDelivery } from "./agent/agent-messages/index.js";
+import { PendingInboxStore } from "./agent/agent-messages/pending-inbox-store.js";
 import {
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -618,7 +616,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
   private readonly messageReceipts: MessageReceipts;
-  readonly agentMessages: AgentMessageDelivery;
+  readonly agentMessages: ReturnType<typeof createAgentMessageDelivery>;
   private readonly creationService: CreationService;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
@@ -779,6 +777,10 @@ export class VoiceAssistantWebSocketServer {
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
     this.agentMessages = createAgentMessageDelivery({
+      pendingInboxStore: new PendingInboxStore(join(paseoHome, "agent-messages"), (err, message) =>
+        this.logger.warn({ err }, message),
+      ),
+      startPaused: wsConfig.startPaused,
       tryRunOutOfBand: (request, onAccepted) =>
         agentManager.tryRunOutOfBand(
           request.recipientId,
@@ -1245,6 +1247,15 @@ export class VoiceAssistantWebSocketServer {
 
   public prepareForShutdown(): void {
     this.connectionLifecycle = "stopping";
+  }
+
+  public async restorePendingAgentMessages(): Promise<void> {
+    const activeAgents = new Set((await this.agentStorage.listActive()).map(({ id }) => id));
+    this.agentMessages.resumePending((agentId) => {
+      if (activeAgents.has(agentId)) return true;
+      this.logger.warn({ agentId }, "Dropping pending messages for unavailable agent");
+      return false;
+    });
   }
 
   public beginAcceptingConnections(): void {

@@ -26,7 +26,7 @@ const agentNotificationSourceSchema = z.object({
   event: z.enum(["finished", "errored", "permission-required", "closed"]),
 });
 /** Senders a delivery names. A schedule fire is marked by the schedule module alone. */
-const promptSourceSchema = z.discriminatedUnion("kind", [
+export const promptSourceSchema = z.discriminatedUnion("kind", [
   changeRequestSourceSchema,
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
