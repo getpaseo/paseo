@@ -991,6 +991,145 @@ it("scopes a later turn's failure and Stop away from an earlier pending one-shot
   }
 });
 
+/** Opens a session whose first turn ends with a one-shot timer and a recurring schedule. */
+async function openPendingTimerSession() {
+  const { directory, launch } = await launchAgent(`
+    const { existsSync } = require("node:fs");
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+    const start = (toolCallId, rawInput) => update({
+      sessionUpdate: "tool_call", toolCallId, name: "schedule", title: "schedule",
+      status: "in_progress", kind: "other", rawInput,
+    });
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt":
+          start("timer", { DurationSeconds: 7200 });
+          start("recurring", { CronExpression: "0 * * * *" });
+          send({ id, result: { stopReason: "end_turn" } });
+          break;
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+    // The test creates these files to act while no prompt is active.
+    const timer = setInterval(() => {
+      if (existsSync(process.env.CAPTURE + ".exit")) process.exit(1);
+      if (!existsSync(process.env.CAPTURE + ".fire")) return;
+      clearInterval(timer);
+      update({ sessionUpdate: "tool_call_update", toolCallId: "timer", status: "completed" });
+    }, 10);
+    process.stdin.on("end", () => clearInterval(timer));
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "session.can_stop_runtime"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  await connection.send({
+    type: "session.open",
+    requestId: "open",
+    sessionId: "test",
+    history: "skip",
+    config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+  });
+  await expect
+    .poll(() => events)
+    .toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "test" }));
+  await connection.send({
+    type: "session.prompt",
+    sessionId: "test",
+    prompt: {
+      clientMessageId: "timers",
+      delivery: "auto",
+      input: { type: "message", content: [{ type: "text", text: "set timers" }] },
+    },
+  });
+  await expect
+    .poll(() => events, { timeout: 3_000 })
+    .toContainEqual(expect.objectContaining({ type: "session.turn", state: "completed" }));
+  let queries = 0;
+  const canStop = async () => {
+    const requestId = `can-stop-${++queries}`;
+    await connection.send({ type: "session.can_stop_runtime", requestId, sessionId: "test" });
+    const reply = () =>
+      events.find(
+        (event) => event.type === "session.can_stop_runtime" && event.requestId === requestId,
+      );
+    await expect.poll(reply).toBeDefined();
+    return (reply() as Extract<ProviderEvent, { type: "session.can_stop_runtime" }>).canStop;
+  };
+  const signal = (name: "fire" | "exit") => writeFile(`${launch.env.CAPTURE}.${name}`, "");
+  return { connection, events, canStop, signal };
+}
+
+it("vetoes idle runtime cleanup until a pending one-shot schedule ends", async () => {
+  const { connection, canStop, signal } = await openPendingTimerSession();
+  try {
+    expect(connection.capabilities).toContain("session.can_stop_runtime");
+    expect(await canStop()).toBe(false);
+    await signal("fire");
+    await expect.poll(canStop).toBe(true);
+  } finally {
+    await connection.close();
+  }
+});
+
+it("fails a pending one-shot schedule before reporting an idle process exit", async () => {
+  const { connection, events, signal } = await openPendingTimerSession();
+  try {
+    const beforeExit = events.length;
+    await signal("exit");
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.runtime_failed" }));
+    expect(events.slice(beforeExit)).toEqual([
+      expect.objectContaining({
+        type: "timeline.item",
+        item: expect.objectContaining({ id: "timer", status: "failed" }),
+      }),
+      expect.objectContaining({ type: "session.runtime_failed" }),
+    ]);
+  } finally {
+    await connection.close();
+  }
+});
+
+it("cancels a pending one-shot schedule when an idle session closes", async () => {
+  const { connection, events } = await openPendingTimerSession();
+  try {
+    const beforeClose = events.length;
+    await connection.send({ type: "session.close", requestId: "close", sessionId: "test" });
+    await expect
+      .poll(() => events)
+      .toContainEqual({ type: "request.completed", requestId: "close" });
+    expect(events.slice(beforeClose)).toEqual([
+      expect.objectContaining({
+        type: "timeline.item",
+        item: expect.objectContaining({ id: "timer", status: "canceled" }),
+      }),
+      { type: "session.closed", sessionId: "test" },
+      { type: "request.completed", requestId: "close" },
+    ]);
+  } finally {
+    await connection.close();
+  }
+});
+
 it("keeps a turn open for backgrounded run_command calls but not IsDaemon commands", async () => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");

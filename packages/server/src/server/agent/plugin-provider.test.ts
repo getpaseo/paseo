@@ -37,6 +37,7 @@ import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
+import { projectTimelineRows } from "./timeline-projection.js";
 import { ToolPolicyUnsupportedError } from "./provider-options.js";
 import { runProviderRefreshWithDeadline } from "./provider-refresh-deadline.js";
 import {
@@ -2540,6 +2541,75 @@ describe("PluginAgentClientRegistry", () => {
     try {
       readiness("turn-1", true);
       expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+
+  test("keeps a late tool update on the turn that started the call", async () => {
+    const { harness, session, sessionId, close } = await openDeferredSession({
+      capabilities: [...CAPABILITIES],
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const turn = (turnId: string, state: "started" | "completed") =>
+      harness.emit({ type: "session.turn", sessionId, turnId, state });
+    const tool = (callId: string, status: "running" | "completed") =>
+      harness.emit({
+        type: "timeline.item",
+        sessionId,
+        item: {
+          type: "tool_call",
+          id: callId,
+          callId,
+          name: "schedule",
+          detail: { type: "unknown", input: null, output: null },
+          status,
+          error: null,
+        },
+      });
+    try {
+      turn("turn-1", "started");
+      tool("during-turn", "running");
+      tool("while-idle", "running");
+      turn("turn-1", "completed");
+      turn("turn-2", "started");
+      // An intermediate and a terminal update arrive during a later turn.
+      tool("during-turn", "running");
+      tool("during-turn", "completed");
+      turn("turn-2", "completed");
+      tool("while-idle", "completed");
+      // A trailing echo stays with its call; a new run of the same id is a new call.
+      tool("during-turn", "completed");
+      turn("turn-3", "started");
+      tool("while-idle", "running");
+
+      const rows = eventsOfType(events, "timeline").map((event, index) => ({
+        seq: index + 1,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        item: event.item,
+        turnId: event.turnId,
+      }));
+      expect(
+        rows.map((row) => [row.item.type === "tool_call" && row.item.callId, row.turnId]),
+      ).toEqual([
+        ["during-turn", "turn-1"],
+        ["while-idle", "turn-1"],
+        ["during-turn", "turn-1"],
+        ["during-turn", "turn-1"],
+        ["while-idle", "turn-1"],
+        ["during-turn", "turn-1"],
+        ["while-idle", "turn-3"],
+      ]);
+      expect(
+        projectTimelineRows({ rows: rows.slice(0, -1), mode: "projected" }).map((entry) => [
+          entry.turnId,
+          entry.item.type === "tool_call" && entry.item.status,
+        ]),
+      ).toEqual([
+        ["turn-1", "completed"],
+        ["turn-1", "completed"],
+      ]);
     } finally {
       await close();
     }

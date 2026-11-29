@@ -1512,6 +1512,9 @@ class PluginAgentSession implements AgentSession {
   /** While `applyOptions` waits on the plugin, its `session.config` answers that call. */
   private applyingOptions = false;
   private currentTurnId: string | null = null;
+  // The turn of each tool call's first report. A provider can update a call after that turn, and
+  // the timeline merges a call's rows only within one turn.
+  private readonly toolCallTurns = new Map<string, { turnId?: string; running: boolean }>();
   private closed = false;
   private replay: {
     persistence: ProviderPersistence;
@@ -1933,11 +1936,22 @@ class PluginAgentSession implements AgentSession {
             type: "timeline",
             provider: this.provider,
             item,
-            turnId: this.currentTurnId ?? undefined,
+            turnId: this.timelineTurnId(item),
             timestamp: event.timestamp,
           },
         ]
       : [];
+  }
+
+  private timelineTurnId(item: AgentTimelineItem): string | undefined {
+    const currentTurnId = this.currentTurnId ?? undefined;
+    if (item.type !== "tool_call") return currentTurnId;
+    const known = this.toolCallTurns.get(item.callId);
+    const running = item.status === "running";
+    // A running report after the call ended is a new call that reuses its id.
+    const turnId = known && (known.running || !running) ? known.turnId : currentTurnId;
+    this.toolCallTurns.set(item.callId, { turnId, running });
+    return turnId;
   }
 
   private translatePermission(
@@ -2146,6 +2160,7 @@ class PluginAgentSession implements AgentSession {
     this.subagentIdsBySession.clear();
     this.history.clear();
     this.timelineSnapshots.clear();
+    this.toolCallTurns.clear();
     this.childSnapshots.clear();
     this.childTurnOutcomes.clear();
     this.revertTokens.clear();

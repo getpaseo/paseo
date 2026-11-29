@@ -91,8 +91,9 @@ export interface AcpOptions {
     /**
      * Predicate for an open tool call the agent ends itself after the turn, such as a timer. The
      * turn that opened it leaves it running when it completes and closes it when it fails or is
-     * canceled. A later turn leaves it running unless that turn's end closes the session. Defaults
-     * to none.
+     * canceled. A later turn leaves it running unless that turn's end closes the session. While one
+     * is running, the session vetoes idle runtime cleanup, and losing or closing the session closes
+     * it. Defaults to none.
      */
     remainsPendingAfterTurn?: (toolCall: AcpToolCallSnapshot) => boolean;
   };
