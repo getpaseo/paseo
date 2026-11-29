@@ -492,6 +492,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     Boolean(dependencies.isRunning?.(recipientId));
   const isHeld = (recipientId: string): boolean => inboxes.get(recipientId)?.phase === "held";
 
+  /** The mode group that leaves next. Later groups stay queued for the turn ends that follow. */
+  const headGroup = (messages: Admitted[]): Admitted[] =>
+    modeGroups(messages.filter(isQueued))[0] ?? [];
+
+  /** Guarded steers keep the current provider and mode; switches and mode changes wait for idle. */
+  const canSteerDeferred = (recipientId: string, group: Admitted[]): boolean =>
+    group.length > 0 &&
+    !group.some((message) => message.sessionMode || message.providerSwitch) &&
+    Boolean(dependencies.canSteerDeferredTurn?.(recipientId));
+
   function report(error: unknown, recipientId: string, messageIds: readonly string[] = []): void {
     dependencies.onError(error, { recipientId, messageIds });
   }
@@ -866,9 +876,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (!waiting()) return;
     const running = (): boolean => waiting() && isRunning(recipientId);
     if (running()) await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running);
-    // Later mode groups stay queued for the turn ends that follow.
-    if (waiting() && (!isRunning(recipientId) || dependencies.canSteerDeferredTurn?.(recipientId)))
-      await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], true, stopped);
+    const group = headGroup(ahead);
+    if (waiting() && (!isRunning(recipientId) || canSteerDeferred(recipientId, group)))
+      await deliver(recipientId, group, true, stopped);
   }
 
   /**
@@ -903,7 +913,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const running = isRunning(recipientId);
     if (running) inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
     const nothingToOffer = !dependencies.tryRunOutOfBand || !inbox.messages.some(isOfferable);
-    if (running && nothingToOffer && !dependencies.canSteerDeferredTurn?.(recipientId)) return;
+    if (running && nothingToOffer && !canSteerDeferred(recipientId, headGroup(inbox.messages)))
+      return;
     nudge(recipientId, inbox);
   }
 

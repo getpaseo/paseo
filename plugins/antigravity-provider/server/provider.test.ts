@@ -842,6 +842,155 @@ it.each([
   }
 });
 
+it("scopes a later turn's failure and Stop away from an earlier pending one-shot schedule", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { existsSync } = require("node:fs");
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+    const start = (toolCallId, name, rawInput) => update({
+      sessionUpdate: "tool_call", toolCallId, name, title: name, status: "in_progress", kind: "other", rawInput,
+    });
+    let turn = 0;
+    let cancelable = null;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt":
+          turn += 1;
+          if (turn === 1) {
+            start("fires", "schedule", { DurationSeconds: 300 });
+            start("outlasts", "schedule", { DurationSeconds: 900 });
+            send({ id, result: { stopReason: "end_turn" } });
+          } else if (turn === 2) {
+            start("own", "schedule", { DurationSeconds: 60 });
+            send({ id, error: { code: -32000, message: "model failed" } });
+          } else if (turn === 3) {
+            cancelable = id;
+            start("canceled-turn-tool", "run_command", { CommandLine: "sleep 60" });
+          } else {
+            start("deferred-tool", "run_command", { CommandLine: "sleep 60" });
+            send({ id, result: { stopReason: "end_turn" } });
+          }
+          break;
+        case "session/cancel":
+          if (cancelable !== null) send({ id: cancelable, result: { stopReason: "cancelled" } });
+          cancelable = null;
+          break;
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+    // The test creates this file to fire a timer while no prompt is active.
+    const timer = setInterval(() => {
+      if (!existsSync(process.env.CAPTURE + ".fire")) return;
+      clearInterval(timer);
+      update({ sessionUpdate: "tool_call_update", toolCallId: "fires", status: "completed" });
+    }, 10);
+    process.stdin.on("end", () => clearInterval(timer));
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "prompt.steer", "prompt.steer_if_deferred"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  const latestStatus = (toolCallId: string) =>
+    events
+      .flatMap((event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.id === toolCallId
+          ? [event.item.status]
+          : [],
+      )
+      .at(-1);
+  const prompt = (clientMessageId: string) =>
+    connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId,
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "continue" }] },
+      },
+    });
+  const turnEnded = (turnId: string, state: "completed" | "failed" | "canceled") =>
+    expect
+      .poll(() => events, { timeout: 3_000 })
+      .toContainEqual(expect.objectContaining({ type: "session.turn", turnId, state }));
+  const interrupt = (requestId: string) =>
+    connection.send({ type: "session.interrupt", requestId, sessionId: "test" });
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "test" }));
+
+    await prompt("timers");
+    await turnEnded("acp:timers", "completed");
+
+    await prompt("failing");
+    await turnEnded("acp:failing", "failed");
+    expect(latestStatus("own")).toBe("failed");
+    expect(latestStatus("fires")).toBe("running");
+    expect(latestStatus("outlasts")).toBe("running");
+
+    await prompt("canceling");
+    await expect.poll(() => latestStatus("canceled-turn-tool")).toBe("running");
+    await interrupt("cancel");
+    await turnEnded("acp:canceling", "canceled");
+    expect(latestStatus("canceled-turn-tool")).toBe("canceled");
+    expect(latestStatus("fires")).toBe("running");
+    expect(latestStatus("outlasts")).toBe("running");
+
+    const beforeFire = events.length;
+    await writeFile(`${launch.env.CAPTURE}.fire`, "");
+    await expect.poll(() => latestStatus("fires")).toBe("completed");
+    expect(events.slice(beforeFire)).toEqual([
+      expect.objectContaining({
+        type: "timeline.item",
+        item: expect.objectContaining({ id: "fires", status: "completed" }),
+      }),
+    ]);
+
+    // Stop on a deferred turn closes the session, which ends every pending timer with it.
+    await prompt("deferred");
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.deferred_prompt",
+        sessionId: "test",
+        turnId: "acp:deferred",
+        ready: true,
+      });
+    await interrupt("stop");
+    await turnEnded("acp:deferred", "canceled");
+    expect(latestStatus("deferred-tool")).toBe("canceled");
+    expect(latestStatus("outlasts")).toBe("canceled");
+    expect(latestStatus("fires")).toBe("completed");
+  } finally {
+    await connection.close();
+  }
+});
+
 it("keeps a turn open for backgrounded run_command calls but not IsDaemon commands", async () => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");

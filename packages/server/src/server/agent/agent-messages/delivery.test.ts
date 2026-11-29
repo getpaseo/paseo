@@ -477,6 +477,46 @@ test("a deferred turn that resumes before admission leaves its message queued", 
   await delivery.close();
 });
 
+test("a mode change waits behind a passive deferred turn without dispatch attempts", async () => {
+  const clock = createClock();
+  let running = true;
+  const sent: Array<{ ids: readonly string[]; sessionMode?: string }> = [];
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    isRunning: () => running,
+    canSteerDeferredTurn: () => running,
+    dispatch: async (request) => {
+      sent.push({ ids: request.messageIds, sessionMode: request.sessionMode });
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const receipt = delivery.enqueue({
+    recipientId: "parent",
+    messageId: "review",
+    prompt: "review",
+    sessionMode: "plan",
+  });
+  // A later message without a mode keeps its place behind the one that asks for a mode.
+  const later = delivery.enqueue({ recipientId: "parent", messageId: "later", prompt: "later" });
+  for (let poll = 0; poll < 3; poll++) {
+    await settle();
+    clock.advance(2000);
+  }
+  await settle();
+  expect(sent).toEqual([]);
+  expect(delivery.hasPending("parent")).toBe(true);
+
+  running = false;
+  clock.advance(2000);
+  await Promise.all([receipt.dispatched, later.dispatched]);
+  expect(sent).toEqual([{ ids: ["review", "later"], sessionMode: "plan" }]);
+  await delivery.close();
+});
+
 test("Stop during a passive wait keeps a preparing message from either turn", async () => {
   const clock = createClock();
   let running = true;

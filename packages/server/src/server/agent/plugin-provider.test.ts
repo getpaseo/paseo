@@ -2460,6 +2460,150 @@ describe("PluginAgentClientRegistry", () => {
     }
   });
 
+  async function openDeferredSession(options: ProviderHarnessOptions) {
+    const harness = createProviderHarness(options);
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    const open = harness.inputs.find((input) => input.type === "session.open")!;
+    const sessionId = open.sessionId;
+    const readiness = (turnId: string, ready: boolean) =>
+      harness.emit({ type: "session.deferred_prompt", sessionId, turnId, ready });
+    return {
+      harness,
+      session,
+      sessionId,
+      readiness,
+      async close() {
+        await session.close();
+        registry.replace([]);
+      },
+    };
+  }
+
+  const DEFERRED_CAPABILITIES = [
+    ...CAPABILITIES,
+    "prompt.command",
+    "prompt.steer",
+    "prompt.steer_if_deferred",
+  ] as const;
+
+  test("tracks deferred prompt readiness for the turn the provider names", async () => {
+    const { session, readiness, close } = await openDeferredSession({
+      capabilities: [...DEFERRED_CAPABILITIES],
+    });
+    try {
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+      readiness("turn-1", true);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(true);
+      expect(session.canSteerDeferredTurn!("turn-2")).toBe(false);
+
+      // Another turn's end says nothing about the ready turn.
+      readiness("turn-2", false);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(true);
+
+      // The provider publishes false when the turn finishes or is stopped.
+      readiness("turn-1", false);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+
+      readiness("turn-2", true);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+      expect(session.canSteerDeferredTurn!("turn-2")).toBe(true);
+    } finally {
+      await close();
+    }
+    expect(session.canSteerDeferredTurn!("turn-2")).toBe(false);
+  });
+
+  test("drops deferred prompt readiness when the provider closes the session", async () => {
+    const { harness, session, sessionId, readiness, close } = await openDeferredSession({
+      capabilities: [...DEFERRED_CAPABILITIES],
+    });
+    try {
+      readiness("turn-1", true);
+      harness.emit({ type: "session.closed", sessionId });
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+      readiness("turn-1", true);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+
+  test("ignores deferred prompt readiness without prompt.steer_if_deferred", async () => {
+    const { session, readiness, close } = await openDeferredSession({
+      capabilities: [...CAPABILITIES, "prompt.steer"],
+    });
+    try {
+      readiness("turn-1", true);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+
+  test("sends a deferred-only steer as steer_if_deferred and reports a refusal", async () => {
+    let reply: Extract<ProviderEvent, { type: "session.prompt_result" }>["result"] = {
+      type: "steer",
+      turnId: "turn-1",
+    };
+    const { harness, session, close } = await openDeferredSession({
+      capabilities: [...DEFERRED_CAPABILITIES],
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.prompt") return false;
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: reply,
+        });
+        return true;
+      },
+    });
+    const steer = (clientMessageId: string, deferredOnly: boolean) =>
+      session.steerActiveTurn!("/compact now", {
+        expectedTurnId: "turn-1",
+        clientMessageId,
+        deferredOnly,
+      });
+    try {
+      const open = harness.inputs.find((input) => input.type === "session.open")!;
+      harness.emit({
+        type: "session.commands",
+        sessionId: open.sessionId,
+        commands: [{ name: "compact", description: "Compact" }],
+      });
+
+      await expect(steer("deferred", true)).resolves.toEqual({ status: "accepted" });
+      await expect(steer("plain", false)).resolves.toEqual({ status: "accepted" });
+      reply = { type: "failed", error: { message: "the model resumed" } };
+      await expect(steer("refused", true)).resolves.toEqual({ status: "unavailable" });
+
+      const prompts = harness.inputs.flatMap((input) =>
+        input.type === "session.prompt" ? [input.prompt] : [],
+      );
+      // A guarded steer maps input as a new turn does; a plain steer is always a message.
+      expect(prompts).toMatchObject([
+        {
+          clientMessageId: "deferred",
+          delivery: "steer_if_deferred",
+          input: { type: "command", name: "compact", arguments: "now" },
+        },
+        {
+          clientMessageId: "plain",
+          delivery: "steer",
+          input: { type: "message", content: [{ type: "text", text: "/compact now" }] },
+        },
+        { clientMessageId: "refused", delivery: "steer_if_deferred" },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
   test("offers no steering when the provider did not negotiate prompt.steer", async () => {
     const harness = createProviderHarness({
       capabilities: [

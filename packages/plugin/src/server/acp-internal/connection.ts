@@ -625,7 +625,8 @@ class AcpRuntime {
   private readonly messages = new Map<string, string>();
   private readonly toolCalls = new Map<string, AcpToolCallState>();
   private mcpServerNames: readonly string[] = [];
-  private readonly liveOpenToolIds = new Set<string>();
+  /** Open calls reported outside history replay, each with the turn that opened it. */
+  private readonly liveOpenTools = new Map<string, string | null>();
   private readonly canceledToolCallIds = new Set<string>();
   // Running tool rows published by transformers; the turn's terminal closes any left open.
   private readonly vendorToolCalls = new Map<string, ToolCallTimelineItem>();
@@ -1136,7 +1137,7 @@ class AcpRuntime {
     forceClose: boolean,
   ): Promise<InterruptResult> {
     active.retired = true;
-    for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
+    this.suppressStoppedToolEchoes(active.turnId);
     const killGraceMs =
       this.options.options.acpOptions?.interruptKillGraceMs ?? DEFAULT_INTERRUPT_KILL_GRACE_MS;
     const error: ProviderError | undefined = this.agentCapabilities.loadSession
@@ -1166,7 +1167,7 @@ class AcpRuntime {
     this.publishDeferredPromptReadiness(active, false);
     // Record open tools owned by Stop before writing session/cancel so any failure
     // update arriving during cancel preserves their canceled state.
-    for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
+    this.suppressStoppedToolEchoes(active.turnId);
     let cancelTimedOut = false;
     if (!this.closing) {
       try {
@@ -1197,6 +1198,14 @@ class AcpRuntime {
     }
     this.finalizeRetiredTurn(deferredTurnId, false);
     return { retired: true };
+  }
+
+  private suppressStoppedToolEchoes(turnId: string): void {
+    for (const id of this.liveOpenTools.keys()) {
+      const snapshot = this.toolCalls.get(id)?.presentation;
+      if (snapshot && this.isPendingFromEarlierTurn(snapshot, turnId)) continue;
+      this.canceledToolCallIds.add(id);
+    }
   }
 
   /** Selects the most recent sessions from a bounded scan of the provider's pages. */
@@ -1948,24 +1957,30 @@ class AcpRuntime {
   }
 
   private terminalizeTransientItems(
+    turnId: string,
     state: "completed" | "failed" | "canceled",
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
     const preserve = options?.preserveQualifyingOpenTools === true;
+    // Closing or losing the process ends every call, including one an earlier turn left pending.
+    const sessionStaysOpen =
+      !this.closing && !this.processFailed && !this.connection.signal.aborted;
     for (const [id, tool] of this.toolCalls) {
       const snapshot = tool.presentation;
       if (!tool.included) continue;
       if (snapshot.status !== "pending" && snapshot.status !== "in_progress") continue;
-      if (preserve && this.liveOpenToolIds.has(id) && this.toolKeepsTurnOpen(snapshot)) continue;
-      // The agent reports this call's end itself, after the turn that started it.
+      if (preserve && this.liveOpenTools.has(id) && this.toolKeepsTurnOpen(snapshot)) continue;
+      // The agent reports this call's end itself, after the turn that started it. A later turn's
+      // failure or Stop says nothing about it.
       if (
-        state === "completed" &&
-        this.liveOpenToolIds.has(id) &&
-        this.toolRemainsPendingAfterTurn(snapshot)
+        (state === "completed" &&
+          this.liveOpenTools.has(id) &&
+          this.toolRemainsPendingAfterTurn(snapshot)) ||
+        (sessionStaysOpen && this.isPendingFromEarlierTurn(snapshot, turnId))
       ) {
         continue;
       }
-      this.liveOpenToolIds.delete(id);
+      this.liveOpenTools.delete(id);
       if (options?.suppressTrailingToolEcho) this.canceledToolCallIds.add(id);
       const completed: AcpToolCallSnapshot = {
         ...snapshot,
@@ -2032,7 +2047,7 @@ class AcpRuntime {
     const current = tool?.presentation;
     const wasOpenQualifying =
       current !== undefined &&
-      this.liveOpenToolIds.has(current.id) &&
+      this.liveOpenTools.has(current.id) &&
       this.toolKeepsTurnOpen(current);
     const { source, presentation: snapshot } = this.presentToolCall(update);
     const included = tool?.included ?? this.includesToolCall(snapshot);
@@ -2042,8 +2057,10 @@ class AcpRuntime {
     this.recordLastAssistantMessage(undefined);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
     if (this.replayWindow === null) {
-      if (isOpen) this.liveOpenToolIds.add(snapshot.id);
-      else this.liveOpenToolIds.delete(snapshot.id);
+      if (!isOpen) this.liveOpenTools.delete(snapshot.id);
+      else if (!this.liveOpenTools.has(snapshot.id)) {
+        this.liveOpenTools.set(snapshot.id, this.activePrompt?.turnId ?? null);
+      }
     }
     this.emit({
       type: "timeline.item",
@@ -2051,7 +2068,7 @@ class AcpRuntime {
       item: toolTimelineItem(snapshot),
     });
     const isOpenQualifying =
-      this.liveOpenToolIds.has(snapshot.id) && this.toolKeepsTurnOpen(snapshot);
+      this.liveOpenTools.has(snapshot.id) && this.toolKeepsTurnOpen(snapshot);
     this.noteDeferredToolTransition(wasOpenQualifying, isOpenQualifying, isOpen, snapshot, wireSeq);
   }
 
@@ -2167,7 +2184,7 @@ class AcpRuntime {
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
     this.fallbackChunkIds.clear();
-    this.terminalizeTransientItems(state, options);
+    this.terminalizeTransientItems(turnId, state, options);
     this.finishTurnPermissions(turnId);
     if (state === "failed") {
       this.emit({
@@ -2321,8 +2338,16 @@ class AcpRuntime {
     return defer?.remainsPendingAfterTurn?.(snapshot) ?? false;
   }
 
+  private isPendingFromEarlierTurn(snapshot: AcpToolCallSnapshot, turnId: string): boolean {
+    return (
+      this.liveOpenTools.has(snapshot.id) &&
+      this.liveOpenTools.get(snapshot.id) !== turnId &&
+      this.toolRemainsPendingAfterTurn(snapshot)
+    );
+  }
+
   private hasQualifyingOpenTools(): boolean {
-    for (const id of this.liveOpenToolIds) {
+    for (const id of this.liveOpenTools.keys()) {
       const snapshot = this.toolCalls.get(id)?.presentation;
       if (snapshot && this.toolKeepsTurnOpen(snapshot)) return true;
     }
