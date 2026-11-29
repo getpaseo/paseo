@@ -48,7 +48,10 @@ export interface PluginWorkspaceLayout {
 
   /** Returns the same object until the layout changes. */
   get(): PluginWorkspaceLayoutState;
-  /** Calls `listener` after the state `get` returns changes. Returns the unsubscribe function. */
+  /**
+   * Calls `listener` after the state `get` returns changes. Returns the unsubscribe function.
+   * Paseo releases what is left when the plugin stops.
+   */
   subscribe(listener: (event: PluginWorkspaceLayoutEvent) => void): () => void;
 }
 
@@ -119,7 +122,10 @@ export type PluginTabPlacement =
   | { type: "pane"; paneId: string }
   /** The side pane, created on first use. */
   | { type: "beside" }
-  /** A new pane next to `paneId`. `size` is its share of the split, 0.1 to 0.9; default half. */
+  /**
+   * A new pane next to `paneId`. `size` is its share of that pane's space, 0.1 to 0.9. Without it,
+   * the split is sized as one made in the UI.
+   */
   | { type: "split"; paneId: string; side: "left" | "right" | "top" | "bottom"; size?: number }
   | { type: "explorer" };
 

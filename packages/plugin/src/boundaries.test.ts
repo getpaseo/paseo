@@ -307,6 +307,47 @@ describe("plugin workspace layout SDK boundary", () => {
   });
 });
 
+describe("plugin workspace layout reach SDK boundary", () => {
+  it("reaches the handle from the entry context, workspace and agent commands, and a tab", () => {
+    expect(
+      typeErrors(`
+      import {
+        type PluginClientContext,
+        type PluginWorkspaceLayout,
+        type PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      function Panel({ tab }: PluginWorkspacePanelProps) {
+        const id: string = tab.id;
+        // @ts-expect-error the host names the tab
+        tab.id = "other";
+        return null;
+      }
+      export default function contribute(client: PluginClientContext) {
+        client.addWorkspacePanel({ id: "panel", title: "Panel", icon: "File", Component: Panel });
+        const layout: PluginWorkspaceLayout = client.workspaceLayout("workspace-1");
+        client.addCommandCenterItem({ id: "workspace", title: "Workspace", icon: "File", context: "workspace",
+          onSelect({ workspaceLayout }) { workspaceLayout.open({ panelId: "panel" }); } });
+        client.addSlashCommand({ name: "aside", description: "Aside", argumentHint: "<message>", context: "agent",
+          async onSubmit({ args, agent, workspace, paseo, workspaceLayout }) {
+            const aside = await paseo.workspaces.ref(workspace.id).agents.create({
+              config: { provider: \`\${agent.provider}/\${agent.model}\` },
+              parent: agent.id,
+              prompt: args,
+            });
+            workspaceLayout.open({ panelId: "paseo/agent", params: { agentId: aside.id } }, { placement: { type: "explorer" } });
+          } });
+        client.addCommandCenterItem({ id: "global", title: "Global", icon: "File", context: "global",
+          onSelect(context) {
+            // @ts-expect-error a global command has no workspace to arrange
+            context.workspaceLayout;
+          } });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("plugin composer SDK boundary", () => {
   it("lets a composer item read and change the composer through typed commands and controls", () => {
     expect(

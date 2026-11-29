@@ -102,7 +102,6 @@ interface InsertSplitInternalInput {
   position: "left" | "right" | "top" | "bottom";
   createNodeId: (prefix: WorkspaceLayoutNodeIdPrefix) => string;
   replacementFocusedTabId?: string | null;
-  newPaneShare?: number;
 }
 
 interface InsertSplitInternalResult {
@@ -216,8 +215,6 @@ interface SplitPaneInLayoutInput {
   createNodeId: (prefix: WorkspaceLayoutNodeIdPrefix) => string;
   maxTreeDepth: number;
   paneFocusHistory?: PaneTabFocusHistory;
-  /** The new pane's share of the space the target pane had. Half when omitted. */
-  newPaneShare?: number;
 }
 
 interface SplitPaneInLayoutResult {
@@ -231,8 +228,6 @@ interface SplitPaneEmptyInLayoutInput {
   position: "left" | "right" | "top" | "bottom";
   createNodeId: (prefix: WorkspaceLayoutNodeIdPrefix) => string;
   maxTreeDepth: number;
-  /** The new pane's share of the space the target pane had. Half when omitted. */
-  newPaneShare?: number;
 }
 
 interface SplitWorkspaceRootRightInLayoutInput {
@@ -983,16 +978,114 @@ interface PlacePaneBesideTargetInput {
   paneNode: SplitNodeInternal;
   position: "left" | "right" | "top" | "bottom";
   createNodeId: (prefix: WorkspaceLayoutNodeIdPrefix) => string;
-  newPaneShare?: number;
 }
 
-/** Puts a pane on one side of another, taking its share out of the target's space only. */
+/**
+ * The tree the main canvas draws. The Explorer is docked outside it, and with it taken out a
+ * group's children share the space evenly unless the group has explicit sizes.
+ */
+export function resolveMainSplitTree(
+  node: SplitNode,
+  explorerPaneId: string | null,
+): SplitNode | null {
+  if (!explorerPaneId) {
+    return node;
+  }
+  if (node.kind === "pane") {
+    return node.pane.id === explorerPaneId ? null : node;
+  }
+
+  const children = node.group.children.flatMap((child) => {
+    const nextChild = resolveMainSplitTree(child, explorerPaneId);
+    return nextChild ? [nextChild] : [];
+  });
+  if (children.length === 0) {
+    return null;
+  }
+  if (children.length === 1) {
+    return children[0] ?? null;
+  }
+  return {
+    kind: "group",
+    group: {
+      ...node.group,
+      children,
+      sizes: children.map(() => 1 / children.length),
+    },
+  };
+}
+
+/** The sizes the canvas draws a group with: the saved ones while they have one entry per child. */
+export function resolveGroupSizes(group: SplitGroup, savedSizes: number[] | undefined): number[] {
+  return savedSizes?.length === group.children.length ? savedSizes : group.sizes;
+}
+
+function splitNodeId(node: SplitNode): string {
+  return node.kind === "pane" ? node.pane.id : node.group.id;
+}
+
+function findGroupHolding(node: SplitNode, paneId: string): SplitGroup | null {
+  if (node.kind === "pane") return null;
+  for (const child of node.group.children) {
+    if (child.kind === "pane" && child.pane.id === paneId) return node.group;
+    const nested = findGroupHolding(child, paneId);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function findGroupById(node: SplitNode, groupId: string): SplitGroup | null {
+  if (node.kind === "pane") return null;
+  if (node.group.id === groupId) return node.group;
+  for (const child of node.group.children) {
+    const nested = findGroupById(child, groupId);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+/**
+ * Explicit sizes for a split that asked for a share: the new pane takes it out of the space the
+ * target is drawn with, and its other neighbors keep theirs. `before` and `after` are main split
+ * trees; `explicitSizes` are the workspace's, by group id.
+ */
+export function resolveRequestedSplitSizes(input: {
+  before: SplitNode | null;
+  after: SplitNode | null;
+  explicitSizes: Record<string, number[]> | undefined;
+  targetPaneId: string;
+  newPaneId: string;
+  newPaneShare: number;
+}): { groupId: string; sizes: number[] } | null {
+  const group = input.after ? findGroupHolding(input.after, input.newPaneId) : null;
+  if (!group) return null;
+
+  // The group is new when the split wrapped the target, which then had all of it.
+  const previous = input.before ? findGroupById(input.before, group.id) : null;
+  const drawn = new Map<string, number>();
+  if (previous) {
+    const sizes = resolveGroupSizes(previous, input.explicitSizes?.[previous.id]);
+    previous.children.forEach((child, index) => drawn.set(splitNodeId(child), sizes[index] ?? 0));
+  }
+  const evenShare = 1 / group.children.length;
+  const targetSize = previous ? (drawn.get(input.targetPaneId) ?? evenShare) : 1;
+  const share = Math.min(Math.max(input.newPaneShare, 0), 1);
+
+  const sizes = group.children.map((child) => {
+    const id = splitNodeId(child);
+    if (id === input.newPaneId) return targetSize * share;
+    if (id === input.targetPaneId) return targetSize * (1 - share);
+    return drawn.get(id) ?? evenShare;
+  });
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  return { groupId: group.id, sizes: sizes.map((size) => size / total) };
+}
+
+/** Puts a pane on one side of another, halving the target's space. */
 function placePaneBesideTarget(input: PlacePaneBesideTargetInput): SplitNodeInternal {
   const direction =
     input.position === "left" || input.position === "right" ? "horizontal" : "vertical";
   const insertAfter = input.position === "right" || input.position === "bottom";
-  const requested = Math.min(Math.max(input.newPaneShare ?? 0.5, 0), 1);
-  const [newShare = 0.5, targetShare = 0.5] = clampNormalizedSizes([requested, 1 - requested]);
 
   const targetPath = findPanePathById(input.root, input.targetPaneId);
   invariant(targetPath, `Target pane not found: ${input.targetPaneId}`);
@@ -1007,8 +1100,8 @@ function placePaneBesideTarget(input: PlacePaneBesideTargetInput): SplitNodeInte
     const targetSize = parentNode.group.sizes[targetIndex] ?? 0;
     const nextSizes = parentNode.group.sizes.slice();
     const insertIndex = insertAfter ? targetIndex + 1 : targetIndex;
-    nextSizes.splice(insertIndex, 0, targetSize * newShare);
-    nextSizes[targetIndex + (insertAfter ? 0 : 1)] = targetSize * targetShare;
+    nextSizes.splice(insertIndex, 0, targetSize / 2);
+    nextSizes[targetIndex + (insertAfter ? 0 : 1)] = targetSize / 2;
     return replaceNodeAtPath(input.root, parentPath, () =>
       insertChildIntoGroup(parentNode, {
         index: insertIndex,
@@ -1022,7 +1115,7 @@ function placePaneBesideTarget(input: PlacePaneBesideTargetInput): SplitNodeInte
     id: input.createNodeId("group"),
     direction,
     children: insertAfter ? [targetNode, input.paneNode] : [input.paneNode, targetNode],
-    sizes: insertAfter ? [targetShare, newShare] : [newShare, targetShare],
+    sizes: [0.5, 0.5],
   });
   return replaceNodeAtPath(input.root, targetPath, () => newGroup);
 }
@@ -1049,7 +1142,6 @@ function insertSplitInternal(input: InsertSplitInternalInput): InsertSplitIntern
     }),
     position: input.position,
     createNodeId: input.createNodeId,
-    newPaneShare: input.newPaneShare,
   });
 
   return { root, newPaneId };
@@ -2052,7 +2144,6 @@ export function splitPaneInLayout(input: SplitPaneInLayoutInput): SplitPaneInLay
     position: input.position,
     createNodeId: input.createNodeId,
     replacementFocusedTabId,
-    newPaneShare: input.newPaneShare,
   });
   if (getTreeDepth(result.root) > input.maxTreeDepth) {
     return null;
@@ -2083,7 +2174,6 @@ export function splitPaneEmptyInLayout(
     paneNode: createPaneNode({ id: newPaneId, tabs: [createNewWorkspaceTab()] }),
     position: input.position,
     createNodeId: input.createNodeId,
-    newPaneShare: input.newPaneShare,
   });
 
   if (getTreeDepth(nextRoot) > input.maxTreeDepth) {

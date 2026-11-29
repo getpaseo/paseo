@@ -114,6 +114,7 @@ export type PluginClientRuntime = Pick<
   | "openSurface"
   | "composers"
   | "openPanel"
+  | "workspaceLayout"
   | "subscribe"
   | "addComposerPill"
   | "addHeaderButton"

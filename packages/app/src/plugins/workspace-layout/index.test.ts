@@ -12,10 +12,15 @@ import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/
 import {
   collectAllPanes,
   collectAllTabs,
+  resolveGroupSizes,
+  resolveMainSplitTree,
+  selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
-  type SplitNode,
 } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import { createPluginAgentActionContext, createPluginWorkspaceActionContext } from "../actions";
+import { createPluginClientStateSource } from "../client-state/source";
+import { buildPluginCommandCenterContributions } from "../command-center/contributions";
 import { pluginRegistry } from "../registry";
 import { pluginWorkspaceLayoutSource } from "./index";
 
@@ -118,10 +123,11 @@ function descriptor(id = WORKSPACE_ID): WorkspaceDescriptor {
   };
 }
 
-function seedAgent(id: string, title: string): void {
+function seedAgent(id: string, title: string, workspaceId?: string): void {
   const agent: Agent = {
     serverId: SERVER_ID,
     id,
+    workspaceId,
     provider: "codex",
     status: "idle",
     createdAt: new Date("2026-04-01T03:00:00.000Z"),
@@ -186,10 +192,15 @@ function explorerPaneId(): string {
   return paneId;
 }
 
-/** The share of its parent each child of the outermost split takes. */
-function rootSizes(): number[] {
-  const root: SplitNode = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY].root;
-  return root.kind === "group" ? root.group.sizes : [1];
+/** The share of the main canvas each child of its outermost split is drawn with. */
+function drawnSizes(): number[] {
+  const state = useWorkspaceLayoutStore.getState();
+  const root = resolveMainSplitTree(
+    state.layoutByWorkspace[WORKSPACE_KEY].root,
+    selectExplorerSidebarPaneId(state, WORKSPACE_KEY),
+  );
+  if (root?.kind !== "group") return [1];
+  return resolveGroupSizes(root.group, state.splitSizesByWorkspace[WORKSPACE_KEY]?.[root.group.id]);
 }
 
 /** Stands in for the platform's confirm dialog, which Node does not have. */
@@ -440,8 +451,33 @@ describe.each(MODES)("placing a tab in the %s layout", (mode) => {
       return;
     }
     expect(mainPaneIds(layout)).toEqual(["main", location.paneId]);
-    const sizes = rootSizes();
-    expect(sizes[1] / (sizes[0] + sizes[1])).toBeCloseTo(0.3);
+    expect(drawnSizes()).toEqual([expect.closeTo(0.7), expect.closeTo(0.3)]);
+  });
+
+  it(splits ? "moves a tab into a split at the size asked for" : "ignores a moved size", () => {
+    const layout = handle();
+    const { tabId } = layout.open({ panelId: "notes" });
+
+    layout.move(tabId, { type: "split", paneId: "main", side: "right", size: 0.3 });
+
+    expect(drawnSizes()).toEqual(splits ? [expect.closeTo(0.7), expect.closeTo(0.3)] : [1]);
+  });
+
+  it(splits ? "draws a split with no size as the UI does" : "ignores a split with no size", () => {
+    const layout = handle();
+    const split = { type: "split", paneId: "main", side: "right" } as const;
+    const third = expect.closeTo(1 / 3);
+    const evenly = (panes: number[]) => (splits ? panes : [1]);
+
+    layout.open({ panelId: "overview" }, { placement: split });
+    expect(drawnSizes()).toEqual(evenly([0.5, 0.5]));
+    layout.open({ panelId: "notes" }, { placement: split });
+    expect(drawnSizes()).toEqual(evenly([third, third, third]));
+
+    const { tabId } = layout.open(file("src/a.ts"));
+    layout.move(tabId, split);
+    const quarter = expect.closeTo(1 / 4);
+    expect(drawnSizes()).toEqual(evenly([quarter, quarter, quarter, quarter]));
   });
 
   it("refuses to split the Explorer", () => {
@@ -819,5 +855,96 @@ describe("focusing and closing", () => {
     const root = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY].root;
     expect(collectAllPanes(root).map((pane) => pane.id)).toEqual(["main"]);
     expect(layout.get().tabs.map((open) => open.panelId)).toContain("paseo/files");
+  });
+});
+
+describe("reaching the handle outside a panel", () => {
+  // Each item opens one of the plugin's panels through whatever reaches the handle there.
+  const COMMANDS = `
+    plugin.addCommandCenterItem({ id: "from-entry", title: "Entry", icon: "Square", context: "global",
+      onSelect() { plugin.workspaceLayout("${WORKSPACE_ID}").open({ panelId: "overview" }); } });
+    plugin.addCommandCenterItem({ id: "from-workspace", title: "Workspace", icon: "Square", context: "workspace",
+      onSelect({ workspaceLayout }) { workspaceLayout.open({ panelId: "notes" }); } });
+    plugin.addCommandCenterItem({ id: "from-agent", title: "Agent", icon: "Square", context: "agent",
+      onSelect({ workspaceLayout, agent }) { workspaceLayout.open({ panelId: "chat", params: { agentId: agent.id } }); } });
+  `;
+
+  function installedPlugin() {
+    const plugin = pluginRegistry.getSnapshot().find((candidate) => candidate.id === "review");
+    if (!plugin) throw new Error("The review plugin is not installed");
+    return plugin;
+  }
+
+  const navigations: string[] = [];
+  const navigation = {
+    openSettings: () => navigations.push("settings"),
+    openSurface: () => navigations.push("surface"),
+    openWorkspacePanel: () => navigations.push("workspace-panel"),
+    openAgentPanel: () => navigations.push("agent-panel"),
+  };
+
+  beforeEach(() => {
+    navigations.length = 0;
+    seedAgent("a1", "Agent", WORKSPACE_ID);
+    install(`${REVIEW_PANELS}\n${COMMANDS}`);
+  });
+
+  async function select(itemId: string): Promise<void> {
+    const errors: unknown[] = [];
+    const contributions = buildPluginCommandCenterContributions({
+      plugins: [installedPlugin()],
+      state: createPluginClientStateSource(SERVER_ID),
+      workspaceId: WORKSPACE_ID,
+      agentId: "a1",
+      navigation,
+      reportError: (error) => errors.push(error),
+    });
+    const item = contributions.find((candidate) => candidate.id === `review:${itemId}`);
+    if (item?.presentation.kind !== "action" || !("run" in item)) {
+      throw new Error(`No Command Center item ${itemId}`);
+    }
+    await item.run();
+    expect(errors).toEqual([]);
+  }
+
+  it("arranges from the entry context and from workspace and agent commands, without navigating", async () => {
+    await select("from-entry");
+    await select("from-workspace");
+    await select("from-agent");
+
+    expect(
+      handle()
+        .get()
+        .tabs.map((open) => open.panelId),
+    ).toEqual(expect.arrayContaining(["review/overview", "review/notes", "review/chat"]));
+    expect(navigations).toEqual([]);
+  });
+
+  it("gives workspace and agent command contexts the handle the hook returns", () => {
+    const input = {
+      plugin: installedPlugin(),
+      navigation,
+      state: createPluginClientStateSource(SERVER_ID),
+      workspaceId: WORKSPACE_ID,
+    };
+
+    expect(createPluginWorkspaceActionContext(input)?.workspaceLayout).toBe(handle());
+    expect(createPluginAgentActionContext({ ...input, agentId: "a1" })?.workspaceLayout).toBe(
+      handle(),
+    );
+  });
+
+  it("releases layout subscriptions when the plugin stops", () => {
+    const layout = handle();
+    const events: unknown[] = [];
+    layout.subscribe((event) => events.push(event));
+    layout.explorer.show();
+    const heard = events.length;
+    expect(heard).toBeGreaterThan(0);
+
+    pluginRegistry.removeHost(SERVER_ID);
+    layout.explorer.hide();
+
+    expect(events).toHaveLength(heard);
   });
 });

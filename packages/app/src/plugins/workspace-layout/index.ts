@@ -28,7 +28,7 @@ export function pluginWorkspaceLayoutSource(plugin: InstalledPlugin): PluginWork
   const lifetime = plugin.lifetime.signal;
   let source = sources.get(lifetime);
   if (!source) {
-    const caller = { serverId: plugin.serverId, pluginId: plugin.id };
+    const caller = { serverId: plugin.serverId, pluginId: plugin.id, lifetime };
     const handles = new Map<string, PluginWorkspaceLayout>();
     source = {
       layout(workspaceId) {
@@ -47,7 +47,7 @@ export function pluginWorkspaceLayoutSource(plugin: InstalledPlugin): PluginWork
 
 // No method reads `this`: plugins pass them around as plain functions.
 function createHandle(
-  caller: { serverId: string; pluginId: string },
+  caller: { serverId: string; pluginId: string; lifetime: AbortSignal },
   workspaceId: string,
 ): PluginWorkspaceLayout {
   const require = () => requireWorkspace(caller.serverId, workspaceId);
@@ -73,13 +73,21 @@ function createHandle(
     }),
     get,
     subscribe(listener) {
+      if (caller.lifetime.aborted) return () => {};
       let seen = get();
-      return subscribeStateSources(() => {
+      const release = subscribeStateSources(() => {
         const next = get();
         if (next === seen) return;
         seen = next;
         listener({ type: "changed" });
       });
+      // A stopped plugin hears nothing more, as with every other subscription it holds.
+      const stop = () => {
+        caller.lifetime.removeEventListener("abort", stop);
+        release();
+      };
+      caller.lifetime.addEventListener("abort", stop, { once: true });
+      return stop;
     },
   } satisfies PluginWorkspaceLayout);
 }
