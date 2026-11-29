@@ -9749,15 +9749,10 @@ test("dedicated history expands every entry of a batched agent notification", as
     {
       type: "tool_call",
       callId: "paseo-agent-message:finish",
-      agentMessage: {
-        event: "finished",
-        sender: { id: "worker", serverId: "remote-host" },
-        text: "Worker finished",
-      },
-      name: "agent_message",
+      name: "agent_finished",
       status: "completed",
       error: null,
-      detail: { type: "plain_text", text: "Worker finished", icon: "bot" },
+      detail: { type: "plain_text", text: "Worker finished", icon: "bot", label: "worker" },
     },
   ]);
   expect(manager.getAgent(agentId)).toBeNull();
