@@ -1,0 +1,21 @@
+# Open an agent chat with a Markdown link labeled "Preview fixture" to a file
+# whose first source line is "# Preview Fixture". Use 1080×2400 at density 420.
+context platform=android timeout=120000 retries=0
+env APP_ID=sh.paseo.debug
+
+open "${APP_ID}" "${AGENT_URL}"
+wait "label=\"Open menu\"" 15000
+press "label=\"Preview fixture\""
+wait "id=\"file-mode-source\"" 8000
+press "id=\"file-mode-source\""
+wait "text=\"# Preview Fixture\"" 8000
+gesture pan 370 670 580 0 1000
+press "label=\"Close\""
+wait absent "id=\"sheet-tab-body\"" 5000
+wait absent "label=\"Close sidebar\"" 3000
+
+# The same drawer gesture must work again after the file sheet closes.
+gesture pan 370 670 580 0 1000
+wait "label=\"Close sidebar\"" 5000
+press "label=\"Close sidebar\""
+close

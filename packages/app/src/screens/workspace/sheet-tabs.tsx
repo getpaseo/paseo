@@ -10,6 +10,8 @@ import {
   type IsolatedBottomSheetModalRef,
   systemBackPress,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { isNative } from "@/constants/platform";
+import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";
 import {
   SheetPane,
   useSheetPaneBridge,
@@ -109,15 +111,16 @@ function SheetTabSheet({ sheet, isTop, onClose }: SheetTabSheetProps) {
     },
     [onClose, tab.tabId],
   );
-  // Hidden workspaces stay mounted in the deck and under Settings; only the visible one owns Back.
-  const ownsBackPress = isTop && isWorkspaceFocused && isScreenFocused;
+  // Hidden workspaces stay mounted in the deck and under Settings.
+  const isActiveSheet = isTop && isWorkspaceFocused && isScreenFocused;
+  useBlockMobilePanelOpenGestures(isNative && isActiveSheet && tab.target.kind === "file");
   useEffect(() => {
-    if (!ownsBackPress) return;
+    if (!isActiveSheet) return;
     return systemBackPress.subscribe(() => {
       close();
       return true;
     });
-  }, [close, ownsBackPress]);
+  }, [close, isActiveSheet]);
 
   return (
     <IsolatedBottomSheetModal
