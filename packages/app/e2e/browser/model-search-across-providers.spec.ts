@@ -30,6 +30,7 @@ import { openGlobalNewWorkspaceComposer } from "../support/helpers/new-workspace
 import { clickNewChat, clickNewTerminal, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 
 const MOCK_PROVIDER_LABEL = "Mock Load Test";
 
@@ -323,6 +324,7 @@ test.describe("Cross-provider model search", () => {
         const modelRowButton = page.getByTestId("agent-controls-model");
         await expect(profilesToggle).toBeVisible();
         await expect(page.getByTestId("agent-controls-profiles-list")).toHaveCount(0);
+        await waitForSettledPosition(profilesToggle);
         const profilesBox = await profilesToggle.boundingBox();
         const modelBox = await modelRowButton.boundingBox();
         expect(profilesBox && modelBox && profilesBox.y < modelBox.y).toBe(true);
