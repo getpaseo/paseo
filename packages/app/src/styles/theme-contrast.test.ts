@@ -92,6 +92,9 @@ const SELECTED_TEXT_FLOOR = 2.5;
 const NEUTRAL_FILL_STEP = 1.2;
 const NEUTRAL_FILL_TEXT_FLOOR = 3;
 const TERTIARY_TEXT_FLOOR = 2.5;
+// A tree guide is one quiet line in every theme, and stays a line when its row is hovered.
+const TREE_GUIDE_STEP = { dark: 1.35, light: 1.47 };
+const TREE_GUIDE_OVER_HOVER_STEP = 1.15;
 // The bright hues are dim on a cream or white background by design; the floor only has to catch a
 // color that disappears.
 const TERMINAL_COLOR_FLOOR = 1.5;
@@ -116,6 +119,16 @@ describe.each(themes)("$name", ({ theme }) => {
     expect(
       contrastRatio(colors.surfaceSidebarHover, colors.surfaceSidebarSelected),
     ).toBeGreaterThanOrEqual(SELECTED_OVER_HOVER_STEP);
+  });
+
+  it("draws tree guides at the same strength, visible on a hovered row", () => {
+    expect(contrastRatio(colors.surfaceSidebar, colors.treeGuide)).toBeCloseTo(
+      TREE_GUIDE_STEP[theme.colorScheme],
+      1,
+    );
+    expect(contrastRatio(colors.surfaceSidebarHover, colors.treeGuide)).toBeGreaterThanOrEqual(
+      TREE_GUIDE_OVER_HOVER_STEP,
+    );
   });
 
   it("keeps the selected row's title readable", () => {

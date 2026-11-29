@@ -19,6 +19,10 @@ const SURFACE_STATE_STEPS = {
   light: { hover: 1.15, selected: 1.35 },
 } as const;
 
+// The 1px line under each open folder in a tree. It starts above the selected fill so a hovered
+// row does not swallow it. Light needs the larger step to read as the same weight.
+const TREE_GUIDE_STEPS = { dark: 1.35, light: 1.47 } as const;
+
 // Fills for chips, bubbles, tracks and secondary buttons, as `surface3` and `surface4`.
 const NEUTRAL_FILL_STEPS = {
   dark: { surface3: 1.8, surface4: 2.5 },
@@ -51,6 +55,10 @@ export function deriveSurfaceStates(
     hover: stepContrast(surface, foreground, steps.hover),
     selected: stepContrast(surface, foreground, steps.selected),
   };
+}
+
+export function deriveTreeGuide(surface: string, foreground: string, scheme: ColorScheme): string {
+  return stepContrast(surface, foreground, TREE_GUIDE_STEPS[scheme]);
 }
 
 /** The neutral fills that sit on the page background. */
