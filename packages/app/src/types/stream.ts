@@ -138,15 +138,6 @@ export interface UserMessageInput {
   attachments?: AgentAttachment[];
 }
 
-export function resolveUserMessageRowId(input: {
-  id: string;
-  clientMessageId?: string;
-  messageId?: string;
-}): string {
-  // Prefer clientMessageId when a row inherited a shared provider messageId.
-  return input.clientMessageId && input.id === input.messageId ? input.clientMessageId : input.id;
-}
-
 export function createUserMessage(input: UserMessageInput): UserMessageItem {
   const id = input.id ?? input.clientMessageId ?? input.messageId;
   if (!id) {
@@ -289,14 +280,11 @@ function produceUserMessage(
   }
   const presentation = presentationPolicy === "incoming" ? incoming : existing;
   const fallback = presentationPolicy === "incoming" ? existing : incoming;
-  const clientMessageId = incoming.clientMessageId ?? existing.clientMessageId;
-  const messageId = incoming.messageId ?? existing.messageId;
   const merged = createUserMessage({
     ...presentation,
-    id: resolveUserMessageRowId({ id: presentation.id, clientMessageId, messageId }),
     images: presentation.images ?? fallback.images,
-    clientMessageId,
-    messageId,
+    clientMessageId: incoming.clientMessageId ?? existing.clientMessageId,
+    messageId: incoming.messageId ?? existing.messageId,
     timelineCursor: incoming.timelineCursor ?? existing.timelineCursor,
   });
   if (

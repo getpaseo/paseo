@@ -1507,8 +1507,8 @@ describe("processTimelineResponse", () => {
         text: "text" in item ? item.text : undefined,
       })),
     ).toEqual([
-      { kind: "user_message", id: "client-second", text: "second submission" },
-      { kind: "user_message", id: "client-third", text: "third submission" },
+      { kind: "user_message", id: "provider-second", text: "second submission" },
+      { kind: "user_message", id: "provider-third", text: "third submission" },
       {
         kind: "assistant_message",
         id: "assistant-response",
