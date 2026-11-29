@@ -76,6 +76,41 @@ describe("pending inbox store", () => {
     expect(warn).toHaveBeenCalledOnce();
   });
 
+  test("restores each prompt block with the fields that set attachments apart", () => {
+    const prompt = [
+      { type: "text" as const, text: "typed" },
+      { type: "image" as const, data: "aGk=", mimeType: "image/png" },
+      {
+        type: "text" as const,
+        mimeType: "text/plain" as const,
+        contextKind: "chat_history",
+        title: "Earlier chat",
+        text: "attached body",
+        externalResource: {
+          provider: "tracker",
+          providerLabel: "Tracker",
+          resourceType: "ticket",
+          id: "1",
+          identifier: "T-1",
+          title: "Ticket",
+          url: "https://example.com/T-1",
+        },
+      },
+    ];
+    new PendingInboxStore(directory, vi.fn()).save([
+      {
+        recipientId: "parent",
+        messageId: "first",
+        prompt,
+        activeTurnBehavior: "queue",
+        held: false,
+        admittedAt: "2026-11-29T12:00:00.000Z",
+      },
+    ]);
+    const [restored] = new PendingInboxStore(directory, vi.fn()).load();
+    expect(restored!.prompt).toStrictEqual(prompt);
+  });
+
   test("writes a private file in a private directory", () => {
     const nested = join(directory, "agent-messages");
     new PendingInboxStore(nested, vi.fn()).save([]);

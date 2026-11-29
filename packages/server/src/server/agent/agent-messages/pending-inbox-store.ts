@@ -39,9 +39,10 @@ const promptSchema = z.union([
   z.string(),
   z.array(
     z.union([
+      // Attachments first: the plain text block would match a text attachment and strip its fields.
+      AgentAttachmentSchema,
       z.object({ type: z.literal("text"), text: z.string() }),
       z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() }),
-      AgentAttachmentSchema,
     ]),
   ),
 ]);

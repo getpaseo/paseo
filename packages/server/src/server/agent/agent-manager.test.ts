@@ -1695,6 +1695,73 @@ test("does not replace a newer foreground turn after unavailable steer fallback 
   }
 });
 
+test.each([
+  { steerResult: "accepted" as const, calls: ["admit", "steer"] },
+  { steerResult: "unavailable" as const, calls: ["admit", "steer", "admit", "start"] },
+  { steerResult: "refused" as const, calls: ["admit"] },
+])(
+  "a prompt is admitted right before the provider can receive it ($steerResult steer)",
+  async ({ steerResult, calls }) => {
+    const seen: string[] = [];
+    const session = new (class extends SteeringTestSession {
+      override async startTurn(prompt: AgentPromptInput) {
+        seen.push("start");
+        return super.startTurn(prompt);
+      }
+      override async steerActiveTurn(
+        prompt: AgentPromptInput,
+        options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
+      ) {
+        seen.push("steer");
+        return super.steerActiveTurn(prompt, options);
+      }
+    })({ provider: "codex", cwd: process.cwd() });
+    if (steerResult === "unavailable") session.steerResult = "unavailable";
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-admit-"));
+    const client = new (class extends TestAgentClient {
+      override async createSession() {
+        return session;
+      }
+    })();
+    const manager = new AgentManager({ clients: { codex: client }, logger });
+    let agentId: string | null = null;
+    try {
+      const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      agentId = agent.id;
+      const running = manager.streamAgent(agent.id, "A");
+      void (async () => {
+        for await (const _ of running) {
+        }
+      })().catch(() => undefined);
+      await manager.waitForAgentRunStart(agent.id);
+      seen.length = 0;
+
+      const send = startAgentRun(manager, agent.id, "hello", logger, {
+        replaceRunning: true,
+        activeTurnBehavior: "steer",
+        admit: () => {
+          seen.push("admit");
+          return steerResult !== "refused";
+        },
+      });
+      if (steerResult === "refused") {
+        await expect(send).rejects.toThrow("Queued agent message was withdrawn");
+        expect(session.interruptCount).toBe(0);
+      } else {
+        const result = await send;
+        if (result.disposition === "turn_started") await result.started;
+      }
+
+      expect(seen).toEqual(calls);
+    } finally {
+      if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("concurrent interrupting sends each start their own turn in order", async () => {
   const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   const { manager, agentId, workdir } = await startAndSteerThroughManager(session, "interrupt");

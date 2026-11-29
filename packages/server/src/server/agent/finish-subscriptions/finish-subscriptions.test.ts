@@ -3,6 +3,7 @@ import { HostObservationError } from "../host-operations/index.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { afterEach, describe, expect, test } from "vitest";
 import { formatAgentMessage, parseAgentMessage } from "../agent-messages/envelope.js";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
@@ -201,6 +202,55 @@ test("restart coalesces predecessor and queued candidate into one settled notifi
   restarted.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
   expect(restarted.delivery.prompts).toHaveLength(1);
+});
+
+test("a finished follow-up stays removed when another registration delays its commit", async () => {
+  const state = await scenario();
+  const slow = deferred<void>();
+  const put = state.store.put;
+  state.store.put = async (record) => {
+    if (record.childAgentId === "other") await slow.promise;
+    await put(record);
+  };
+  const removed = deferred<void>();
+  const remove = state.store.remove;
+  state.store.remove = async (id) => {
+    await remove(id);
+    removed.resolve();
+  };
+  const followUp = await state.service.register(
+    { ...intent, dispatchMessageId: "queued-prompt" },
+    true,
+  );
+  const other = state.service.register({ ...intent, childAgentId: "other" });
+  followUp.accept();
+  // The child finishes as soon as anything observes it.
+  const finished = (async () => {
+    await until(() => state.observation.waitsFor("child").length === 1);
+    state.observation.waitsFor("child")[0]!.result.resolve(outcome());
+    await until(() => state.delivery.prompts.length === 1);
+    state.delivery.acknowledgments[0]!.resolve("steered");
+  })();
+  // An observer that did not wait for the commit removes its record inside this window.
+  await Promise.race([removed.promise, pause(500)]);
+  slow.resolve();
+  await Promise.all([other, finished, removed.promise]);
+  await state.service.close();
+  expect((await state.store.list()).map((record) => record.childAgentId)).toEqual(["other"]);
+});
+
+test("a superseded registration that is accepted late is not written again", async () => {
+  const state = await scenario();
+  const queued = await state.service.register(
+    { ...intent, dispatchMessageId: "queued-prompt" },
+    true,
+  );
+  await state.service.register(intent);
+  queued.accept();
+  await state.service.close();
+  const records = await state.store.list();
+  expect(records).toHaveLength(1);
+  expect(records[0]).not.toHaveProperty("dispatchMessageId");
 });
 
 test("rejected queued follow-up preserves the predecessor and its buffered finish", async () => {

@@ -76,7 +76,8 @@ async function createWorkingRecipient(options: { olderClient?: boolean } = {}) {
     const sender = await client.createAgent({ provider: "claude", cwd: root });
     await client.sendMessage(recipient.id, "Long work");
     await client.waitForAgentUpsert(recipient.id, (agent) => agent.status === "running");
-    return { client, runtime, recipient, sender, close };
+    const { paseoHome } = daemon;
+    return { client, runtime, recipient, sender, paseoHome, close };
   } catch (error) {
     await close();
     throw error;
@@ -115,6 +116,40 @@ test("an agent's steer joins the running turn at once", async () => {
     );
     await expect.poll(() => runtime.prompts.length).toBe(2);
     expect(runtime.prompts[1]).toContain("Use the other API");
+  } finally {
+    await close();
+  }
+});
+
+test("queued messages that steer the running turn are on disk as handed over before it receives them", async () => {
+  const { client, runtime, recipient, sender, paseoHome, close } = await createWorkingRecipient();
+  try {
+    const inbox = new PendingInboxStore(path.join(paseoHome, "agent-messages"), () => {});
+    // What a crash at each handoff would leave behind.
+    const atHandoff: string[][] = [];
+    runtime.prompt = async (input) => {
+      atHandoff.push(inbox.load().map((row) => row.status ?? "queued"));
+      runtime.prompts.push(input.text);
+    };
+    const fromAgent = { sourceAgentId: sender.id };
+
+    // A queued batch released by an agent's steer.
+    await client.sendAgentMessage(recipient.id, "Waiting report", fromAgent);
+    await client.sendAgentMessage(recipient.id, "Use the other API", {
+      ...fromAgent,
+      activeTurnBehavior: "steer",
+    });
+    await expect.poll(() => runtime.prompts.length).toBe(2);
+    await expect.poll(() => inbox.load()).toEqual([]);
+
+    // A queued message riding a person's steer.
+    await client.sendAgentMessage(recipient.id, "Second report", fromAgent);
+    await client.sendAgentMessage(recipient.id, "Also add tests", { activeTurnBehavior: "steer" });
+    await expect.poll(() => runtime.prompts.length).toBe(3);
+    await expect.poll(() => inbox.load()).toEqual([]);
+
+    expect(runtime.prompts[2]).toContain("Second report");
+    expect(atHandoff).toEqual([["dispatching", "dispatching"], ["dispatching"]]);
   } finally {
     await close();
   }

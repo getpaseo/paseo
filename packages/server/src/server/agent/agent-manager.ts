@@ -3939,6 +3939,11 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
+          // Claim the prompt right before the provider can receive it, as a new turn does. The
+          // replacement fallback asks again.
+          if (promptStart?.admit?.() === false) {
+            throw new Error("Queued agent message was withdrawn");
+          }
           const admission = await agent.session.steerActiveTurn!(prompt, {
             ...toProviderSteerOptions(options),
             expectedTurnId,

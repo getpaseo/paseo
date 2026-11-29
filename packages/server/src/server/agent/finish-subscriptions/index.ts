@@ -431,15 +431,22 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   ): FinishRegistration {
     return {
       accept() {
-        if (!watch.pending || closed) return;
+        // A superseded watch's records are being removed; writing them again would revive them.
+        if (!watch.pending || watch.controller.signal.aborted || closed) return;
         watch.pending = false;
         const gated = watch.records.filter((record) => record.dispatchMessageId !== undefined);
         // Later writes of these records carry no gate either.
         for (const record of gated) delete record.dispatchMessageId;
         for (const prior of predecessors) stop(prior, group);
-        watch.decide(true);
+        // Nothing to commit: observe at once.
+        if (!gated.length) watch.decide(true);
         void serialize(async () => {
-          for (const record of gated) await deps.store.put({ ...record });
+          try {
+            for (const record of gated) await deps.store.put({ ...record });
+          } finally {
+            // The observer writes and removes these records, so it starts after this write.
+            watch.decide(true);
+          }
           for (const prior of predecessors) await remove(prior);
         }).catch((error) =>
           deps.logger.error({ err: error }, "Failed to commit an accepted finish subscription"),
