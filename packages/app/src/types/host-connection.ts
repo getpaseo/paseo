@@ -81,6 +81,7 @@ export interface HostProfile {
   lifecycle: HostLifecycle;
   connections: HostConnection[];
   preferredConnectionId: string | null;
+  manualConnectionId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -530,6 +531,12 @@ const StoredHostProfileSchema = z.strictObject({
 });
 type StoredHostConnection = z.infer<typeof StoredHostConnectionSchema>;
 
+export function getPersistedHostConnectionId(connection: HostConnection): string {
+  return connection.type === "directTcp"
+    ? `direct:${normalizeLoopbackToLocalhost(connection.endpoint)}`
+    : connection.id;
+}
+
 function normalizeStoredConnection(connection: StoredHostConnection): HostConnection | null {
   if (connection.type === "routed") return connection;
   if (connection.type === "directTcp") {
@@ -691,7 +698,8 @@ export function writeHostRegistry(
   unreadable: UnreadableHostEntries,
 ): unknown[] {
   const savedServerIds = new Set(hosts.map((host) => host.serverId));
-  const written: unknown[] = hosts.map((host) => {
+  // Connection selection is stored separately so older clients can still read the registry.
+  const written: unknown[] = hosts.map(({ manualConnectionId: _selection, ...host }) => {
     const kept = unreadable.connectionsByServerId.get(host.serverId);
     return kept ? { ...host, connections: [...host.connections, ...kept] } : host;
   });

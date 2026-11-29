@@ -4,6 +4,7 @@ import {
   expectNewWorkspaceDraft,
 } from "../support/helpers/new-workspace";
 import { readFile, mkdir, rename, rm } from "node:fs/promises";
+import { createConnection, createServer, type Socket } from "node:net";
 import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
@@ -13,6 +14,9 @@ import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { TEST_HOST_LABEL } from "../support/helpers/daemon-registry";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { getServerId } from "../support/helpers/server-id";
+import { reloadPreservingHostRegistry } from "../support/helpers/hosts";
+import { startRunningMockAgent, expectComposerVisible } from "../support/helpers/composer";
+import { observeTimelineSubscriptions } from "../support/helpers/timeline-delivery";
 import {
   expectSettingsHeader,
   expectProviderNotOnHost,
@@ -37,6 +41,7 @@ import {
   expectNoHostPasswordControls,
   removeHostFromHostPage,
   addDirectHostFromSettings,
+  clickSettingsBackToWorkspace,
   expectAddHostFieldDrawnAsInput,
   selectHostConnectionType,
   expectHostOnlineWithoutError,
@@ -353,6 +358,83 @@ test("Settings Add host opens the saved host detail", async ({ page }) => {
   await addDirectHostFromSettings(page, { host: "127.0.0.1", port: Number(getE2EDaemonPort()) });
   await expect(page.getByTestId("host-page-connections-card")).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/settings/device-hosts/${getServerId()}$`));
+});
+
+test("saved host switches direct connections and remembers Manual until Automatic is selected", async ({
+  page,
+}) => {
+  const daemonPort = Number(getE2EDaemonPort());
+  const proxySockets = new Set<Socket>();
+  const proxy = createServer((socket) => {
+    proxySockets.add(socket);
+    const daemon = createConnection({ host: "127.0.0.1", port: daemonPort });
+    socket.on("close", () => {
+      proxySockets.delete(socket);
+      daemon.destroy();
+    });
+    daemon.on("close", () => socket.destroy());
+    socket.on("error", () => daemon.destroy());
+    daemon.on("error", () => socket.destroy());
+    socket.pipe(daemon).pipe(socket);
+  });
+  await new Promise<void>((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", resolve);
+  });
+  let cleanupChat: (() => Promise<void>) | undefined;
+  try {
+    const subscriptions = observeTimelineSubscriptions(page);
+    const chat = await startRunningMockAgent(page, {
+      prefix: "host-route-",
+      model: "ten-second-stream",
+      prompt: "Check the chat remains available after switching route.",
+    });
+    cleanupChat = chat.cleanup;
+    const address = proxy.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP address");
+    const endpoint = `127.0.0.1:${address.port}`;
+    const restoredEndpoint = `localhost:${address.port}`;
+    await openSettings(page);
+    await addDirectHostFromSettings(page, { host: "127.0.0.1", port: address.port });
+    const picker = page.getByTestId("client-host-route-selection");
+    const proxyRow = page.getByTestId("client-host-route-row").filter({ hasText: endpoint });
+    const originalEndpoint = `localhost:${daemonPort}`;
+    const originalRow = page
+      .getByTestId("client-host-route-row")
+      .filter({ hasText: originalEndpoint });
+
+    await expect(picker).toHaveText("Automatic");
+    await picker.click();
+    await page.getByRole("menuitem").filter({ hasText: originalEndpoint }).click();
+    await expect(picker).toHaveText(originalEndpoint);
+    await expect(originalRow.getByText("Active", { exact: true })).toBeVisible();
+
+    subscriptions.reset();
+    await picker.click();
+    await page.getByRole("menuitem").filter({ hasText: endpoint }).click();
+    await expect(picker).toHaveText(endpoint);
+    await expect(proxyRow.getByText("Active", { exact: true })).toBeVisible();
+
+    await clickSettingsBackToWorkspace(page);
+    await expectComposerVisible(page);
+    await subscriptions.waitForSubscribedAgents([chat.agentId]);
+
+    await openSettings(page);
+    await openClientHostSettings(page, getServerId());
+    await reloadPreservingHostRegistry(page);
+    await expect(picker).toHaveText(restoredEndpoint);
+    const restoredRow = page.getByTestId("client-host-route-row").filter({
+      hasText: restoredEndpoint,
+    });
+    await expect(restoredRow.getByText("Active", { exact: true })).toBeVisible();
+    await picker.click();
+    await page.getByRole("menuitem", { name: "Automatic" }).click();
+    await expect(picker).toHaveText("Automatic");
+  } finally {
+    for (const socket of proxySockets) socket.destroy();
+    await proxy[Symbol.asyncDispose]();
+    await cleanupChat?.();
+  }
 });
 
 test("New workspace Add host preserves the prompt after connecting", async ({ page }) => {

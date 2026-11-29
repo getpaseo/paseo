@@ -2503,8 +2503,11 @@ export const ptBR: TranslationResources = {
       info: "Hosts aos quais este dispositivo se conecta. Nomes, ícones, selos e rotas aqui afetam apenas este dispositivo.",
       backToHosts: "Voltar para hosts",
       routesTitle: "Como este dispositivo se conecta",
-      routesInfo:
-        "Rotas salvas que este dispositivo usa para alcançar este host. O Paseo escolhe a mais rápida disponível.",
+      routesInfo: "Rotas salvas que este dispositivo pode usar para acessar este host.",
+      routeSelection: "Conexão",
+      automaticRoute: "Automática",
+      switchingRoute: "Trocando de conexão…",
+      switchRouteError: "Não foi possível trocar de conexão. {{error}}",
       addRoute: "Adicionar rota",
       activeRoute: "Ativa",
     },
