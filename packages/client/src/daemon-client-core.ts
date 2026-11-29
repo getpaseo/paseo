@@ -30,7 +30,8 @@ import { CreationClient } from "./creation/index.js";
 import type { CreationSnapshot } from "@getpaseo/protocol/messages";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { z } from "zod";
-import type { SessionEventSubscription } from "@getpaseo/protocol/messages";
+import type { SessionEventSubscription, WSOutboundMessage } from "@getpaseo/protocol/messages";
+import type { WirePath } from "@getpaseo/protocol/validation/unknown-variants";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
 import type { AgentAttentionNotificationPayload } from "@getpaseo/protocol/agent-attention-notification";
@@ -7749,6 +7750,17 @@ export class DaemonClientCore {
     }
   }
 
+  private logSkippedElements(message: WSOutboundMessage, skipped: readonly WirePath[]): void {
+    if (skipped.length === 0) return;
+    this.logger.warn(
+      {
+        msgType: message.type === "session" ? message.message.type : message.type,
+        skipped: skipped.map((path) => path.join(".")),
+      },
+      "Skipped message elements this client does not recognize",
+    );
+  }
+
   private handleJsonPayload(payload: string, rawBytesLength: number | undefined): void {
     const bytes = rawBytesLength ?? payload.length;
     const startMs = perfNow();
@@ -7795,6 +7807,7 @@ export class DaemonClientCore {
     }
 
     this.consecutiveLivenessFailures = 0;
+    this.logSkippedElements(parsed.data, parsed.skipped);
 
     if (parsed.data.type === "pong") {
       this.traceInstant("paseo.ws.message.inbound", {
