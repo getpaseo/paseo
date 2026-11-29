@@ -516,3 +516,44 @@ it("reports a routed logical write only when its first chunk reaches the origin 
   expect(writesStarted).toBe(1);
   expect(frames).toHaveLength(6);
 });
+
+it("keeps a routed channel usable after cancellation in the origin queue", async () => {
+  const frames: (string | Uint8Array)[] = [];
+  const failures: unknown[] = [];
+  let release!: () => void;
+  const origin = new ChunkedTransport({
+    frameBytes: 32,
+    send(frame) {
+      frames.push(frame);
+      if (frames.length === 1)
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
+    },
+    deliver: () => {},
+  });
+  const route = new ChunkedTransport({
+    frameBytes: 8,
+    ownsWriteStart: true,
+    send: (frame, _waitForDrain, onWriteStart) => origin.send(frame, { onWriteStart }),
+    onFailure(error) {
+      failures.push(error);
+      route.close();
+    },
+    deliver: () => {},
+  });
+  const blocking = origin.send("blocking");
+  const canceled = new Error("Creation deadline expired");
+  const creation = route.send("creation", {
+    onWriteStart: () => {
+      throw canceled;
+    },
+  });
+  const rejected = expect(creation).rejects.toBe(canceled);
+  release();
+  await blocking;
+  await rejected;
+  expect(failures).toEqual([]);
+  await route.send("healthy");
+  expect(frames).toEqual(["blocking", "healthy"]);
+});

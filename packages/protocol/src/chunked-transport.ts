@@ -71,12 +71,17 @@ export class ChunkedTransport {
       this.enabled && this.io.supportsDrain !== false && byteLength > this.io.frameBytes;
     if (this.closed) throw new Error("Transport closed");
     let started = false;
+    let admitted = false;
+    const beginWrite = () => {
+      options.onWriteStart?.();
+      admitted = true;
+    };
     const write = () => {
       if (this.closed) throw new Error("Transport closed");
       started = true;
       this.activeBytes += byteLength;
-      if (!this.io.ownsWriteStart) options.onWriteStart?.();
-      const onWriteStart = this.io.ownsWriteStart ? options.onWriteStart : undefined;
+      if (!this.io.ownsWriteStart) beginWrite();
+      const onWriteStart = this.io.ownsWriteStart ? beginWrite : undefined;
       // A synchronous rejection did not admit a frame. Only accepted writes can
       // fail the connection; queued admission failures still belong to their sender.
       const result = chunk
@@ -88,7 +93,7 @@ export class ChunkedTransport {
         : this.io.send(frame, options.waitForDrain === true, onWriteStart);
       if (!result) return;
       return result.catch((error) => {
-        this.fail(error);
+        if (admitted) this.fail(error);
         throw error;
       });
     };

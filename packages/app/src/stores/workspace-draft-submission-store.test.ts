@@ -1,3 +1,4 @@
+import { createNewWorkspaceSetup, setupTargetOf } from "@/screens/new-workspace/setup-model";
 import { createWorkspaceDraftSubmissionStore } from "./workspace-draft-submission-store";
 import { createWorkspaceDraftSetupPersistence } from "./workspace-draft-setup-persistence";
 import { createRequire } from "node:module";
@@ -88,6 +89,7 @@ test("checkpoints source setup and inherited options without serializing pending
     await persisted.checkpoint();
     expect(JSON.parse([...values.values()][0]!).state).toEqual({
       setupByDraftId: { "fork-source": { setup, sourceDirectory: "/repo" } },
+      placementByScope: {},
     });
     const restored = createWorkspaceDraftSubmissionStore();
     const reload = createWorkspaceDraftSetupPersistence(storage, restored);
@@ -99,7 +101,10 @@ test("checkpoints source setup and inherited options without serializing pending
       expect(restored.getState().pendingByDraftId).toEqual({});
       restored.getState().clearDraftSetup({ draftId: "fork-source" });
       await reload.checkpoint();
-      expect(JSON.parse([...values.values()][0]!).state).toEqual({ setupByDraftId: {} });
+      expect(JSON.parse([...values.values()][0]!).state).toEqual({
+        setupByDraftId: {},
+        placementByScope: {},
+      });
     } finally {
       reload.dispose();
     }
@@ -163,5 +168,91 @@ test("a transient setup read failure can retry without discarding source state",
     expect(persisted.hasHydrated()).toBe(true);
   } finally {
     persisted.dispose();
+  }
+});
+
+test("restores admitted placement and ref action by host and draft after reload", async () => {
+  const values = new Map<string, string>();
+  const disk = {
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      values.delete(key);
+    },
+  };
+  const inputs = {
+    serverId: "host-a",
+    locked: false,
+    project: { id: "project", name: "Repo" },
+    canCreateWorktree: true,
+    supportsMetadata: true,
+    supportsRefActions: true,
+    worktrees: [],
+  };
+  const effects = { persistIsolation: () => {}, syncBaseAttachment: () => {} };
+  const setup = createNewWorkspaceSetup(inputs, effects);
+  setup.chooseBase({
+    kind: "branch",
+    name: "release",
+    refName: "refs/heads/release",
+    accessibilityLabel: "release branch",
+  });
+  setup.chooseRefAction("branch", "checkout");
+  setup.chooseIsolation("worktree");
+  const identity = { serverId: "host-a", draftKey: "new-workspace" };
+  const placement = {
+    creationId: "creation-a",
+    target: setupTargetOf(inputs),
+    state: setup.getSnapshot(),
+  };
+  const store = createWorkspaceDraftSubmissionStore();
+  const saved = createWorkspaceDraftSetupPersistence(disk, store);
+  const restored = createWorkspaceDraftSubmissionStore();
+  const reload = createWorkspaceDraftSetupPersistence(disk, restored);
+  try {
+    await saved.hydrate();
+    store.getState().setPlacement({ ...identity, placement });
+    store.getState().setPlacement({
+      ...identity,
+      serverId: "host-b",
+      placement: {
+        ...placement,
+        creationId: "creation-b",
+        target: { ...placement.target, serverId: "host-b" },
+      },
+    });
+    await saved.checkpoint();
+    await reload.hydrate();
+    const recovered = restored.getState().getPlacement(identity);
+    expect(recovered).toEqual(placement);
+    const form = createNewWorkspaceSetup({ ...inputs, project: null }, effects, recovered);
+    form.syncInputs(inputs);
+    expect(form.getSnapshot()).toEqual(setup.getSnapshot());
+    expect(form.checkoutRequestFor(form.getSnapshot().pickerSelection.selectedItem)).toEqual({
+      action: "checkout",
+      refName: "release",
+    });
+    restored.getState().clearPlacement({ ...identity, creationId: "older-creation" });
+    expect(restored.getState().getPlacement(identity)).toEqual(placement);
+    restored.getState().clearPlacement({ ...identity, creationId: "creation-a" });
+    await reload.checkpoint();
+    expect(restored.getState().getPlacement(identity)).toBeUndefined();
+    expect(restored.getState().getPlacement({ ...identity, serverId: "host-b" })?.creationId).toBe(
+      "creation-b",
+    );
+    form.syncInputs({ ...inputs, project: { id: "another-project", name: "Another" } });
+    expect(form.getSnapshot().pickerSelection.selectedItem).toBeNull();
+    expect(form.getSnapshot().refActions).toEqual({});
+    const otherHost = createNewWorkspaceSetup(
+      { ...inputs, serverId: "host-b" },
+      effects,
+      recovered,
+    );
+    expect(otherHost.getSnapshot().pickerSelection.selectedItem).toBeNull();
+  } finally {
+    saved.dispose();
+    reload.dispose();
   }
 });

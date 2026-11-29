@@ -9857,12 +9857,14 @@ test.each(["agent", "workspace", "legacy agent", "legacy workspace"] as const)(
 );
 
 test.each(
-  ["disconnect", "write failure"].flatMap((failure) => [
-    { kind: "agent", queued: true, failure },
-    { kind: "workspace", queued: true, failure },
-    { kind: "agent", queued: false, failure },
-    { kind: "workspace", queued: false, failure },
-  ]),
+  ["disconnect", "write failure", "deadline"].flatMap((failure) =>
+    [
+      { kind: "agent", queued: true, failure },
+      { kind: "workspace", queued: true, failure },
+      { kind: "agent", queued: false, failure },
+      { kind: "workspace", queued: false, failure },
+    ].filter((scenario) => scenario.queued || scenario.failure !== "deadline"),
+  ),
 )(
   "tracks origin-queue write ownership for routed legacy $kind creation (queued=$queued, $failure)",
   async ({ kind, queued, failure }) => {
@@ -9907,8 +9909,11 @@ test.each(
     );
     await childConnected;
     mock.sent.length = 0;
+    if (failure === "deadline") useHeartbeatClock();
+    let releaseWrite!: () => void;
     let rejectWrite!: (error: Error) => void;
-    const draining = new Promise<void>((_, reject) => {
+    const draining = new Promise<void>((resolve, reject) => {
+      releaseWrite = resolve;
       rejectWrite = reject;
     });
     const send = mock.transport.send;
@@ -9928,6 +9933,19 @@ test.each(
         : child.createAgent({ provider: "codex", cwd: "/project", initialPrompt: "queued" })
     ).catch((error: unknown) => error);
     expect(mock.sent).toHaveLength(1);
+    if (failure === "deadline") {
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await creation).toBeInstanceOf(CreationNotSentError);
+      releaseWrite();
+      await active;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mock.sent).toHaveLength(1);
+      expect(origin.isConnected).toBe(true);
+      expect(child.isConnected).toBe(true);
+      await child.sendHostFrame("next-route", new Uint8Array([2]));
+      expect(mock.sent).toHaveLength(2);
+      return;
+    }
     if (failure === "disconnect") mock.triggerClose({ code: 1006, reason: "Disconnected" });
     rejectWrite(new Error("Origin write failed"));
     const outcome = await creation;

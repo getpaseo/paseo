@@ -76,6 +76,8 @@ export function captureWorkspaceDraftCleanup(
     const draftId = preparedDraftId?.trim() ?? "";
     const sourceDraftId = capturedSourceDraftId || draftId;
     const store = useDraftStore.getState();
+    if (mode !== "handoff")
+      useWorkspaceDraftSubmissionStore.getState().clearPlacement({ ...input, creationId: draftId });
     if (store.getDraftCreationId(input) !== draftId) return;
     // Completion releases admission even when newer input must remain for the next creation.
     if (mode !== "handoff") store.clearDraftCreationId(input);

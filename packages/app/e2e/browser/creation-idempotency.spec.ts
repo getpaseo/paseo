@@ -1,3 +1,4 @@
+import { seedWorkspace } from "../support/helpers/seed-client";
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { awaitAssistantMessage } from "../support/helpers/agent-stream";
 import {
@@ -25,6 +26,9 @@ import { expect } from "../support/fixtures";
 import { test } from "../support/creation-fixtures";
 import {
   delayBrowserWorkspaceCreatedResponse,
+  openStartingRefPicker,
+  selectBranchInPicker,
+  expectPickerSelected,
   selectWorkspaceIsolation,
   connectNewWorkspaceDaemonClient,
   loadSessionMessageReaders,
@@ -1411,3 +1415,55 @@ for (const scenario of ["unchanged options", "newer context"] as const) {
     }
   });
 }
+
+test("a background worktree failure restores its admitted base branch after reload", async ({
+  page,
+  startup,
+}) => {
+  test.setTimeout(120_000);
+  const project = await seedWorkspace({
+    repoPrefix: "creation-base-reload-",
+    repo: { branches: ["release"] },
+  });
+  const delay = await delayBrowserWorkspaceCreatedResponse(page);
+  try {
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await openNewWorkspaceComposer(page, project);
+    await selectWorkspaceIsolation(page, "worktree");
+    await openStartingRefPicker(page);
+    await selectBranchInPicker(page, "release");
+    await expectPickerSelected(page, "release");
+    await fillComposerDraft(page, "Recover the admitted release-branch task");
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await delay.waitForCreateRequest();
+    await page.goBack();
+    await expect(page).not.toHaveURL(/\/new(?:\?.*)?$/);
+    await startup.fail();
+    delay.release();
+    await expect(
+      page
+        .getByText(/Creation startup failed for test/)
+        .filter({ visible: true })
+        .first(),
+    ).toBeVisible();
+    await page.goForward();
+    await page.reload();
+    await expectPickerSelected(page, "release");
+    await fillComposerDraft(page, "Recover the admitted release-branch task");
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await expect(
+      page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+    ).toBeVisible();
+    expect((await project.client.fetchAgents()).entries).toHaveLength(1);
+    expect((await project.client.fetchWorkspaces()).entries).toHaveLength(2);
+    await expect(page.getByText(/Workspace placement has changed/)).toHaveCount(0);
+    await openNewWorkspaceComposer(page, project);
+    await selectWorkspaceIsolation(page, "worktree");
+    await expectPickerSelected(page, "main");
+  } finally {
+    delay.release();
+    await startup.release();
+    await project.cleanup();
+  }
+});

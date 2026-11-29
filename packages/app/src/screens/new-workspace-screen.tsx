@@ -1029,7 +1029,9 @@ function useNewWorkspaceInitialContext({
 
 export function NewWorkspaceScreen(props: NewWorkspaceScreenProps) {
   const { t } = useTranslation();
-  const [ready, setReady] = useState(workspaceDraftSetups.hasHydrated);
+  const [ready, setReady] = useState(
+    () => workspaceDraftSetups.hasHydrated() && useDraftStore.persist.hasHydrated(),
+  );
   const [error, setError] = useState<Error | null>(null);
   const [revision, retry] = useState(0);
   const retryHydration = useCallback(() => retry((value) => value + 1), []);
@@ -1040,7 +1042,11 @@ export function NewWorkspaceScreen(props: NewWorkspaceScreenProps) {
   useEffect(() => {
     let cancelled = false;
     setError(null);
-    void workspaceDraftSetups.hydrate().then(
+    const hydrate = async () => {
+      await workspaceDraftSetups.hydrate();
+      if (!useDraftStore.persist.hasHydrated()) await useDraftStore.persist.rehydrate();
+    };
+    void hydrate().then(
       () => {
         if (!cancelled) setReady(true);
         return undefined;
@@ -1229,6 +1235,7 @@ function NewWorkspaceScreenReady({
     enabled: supportsWorktreeList && isConnected,
   });
   const { setup, pluginProject, canCreateWorktree, isPending } = usePluginSetup({
+    draftKey,
     serverId: selectedServerId,
     project: selectedProject,
     worktrees: projectWorktrees,
@@ -1490,11 +1497,37 @@ function NewWorkspaceScreenReady({
             t,
           )
         : undefined;
+      const admittedSetup = setup.getSnapshot();
+      const admittedBase =
+        selectedItem ??
+        (checkoutStatusForCreate ? defaultBasePickerItem(checkoutStatusForCreate) : null);
       const normalizedWorkspace = await createMultiplicityWorkspace({
         idempotencyKey: creationDraftId,
         launchTarget,
-        claimIdentity: () =>
-          claimDraftCreation({ serverId: selectedServerId, draftKey, expectedId: creationDraftId }),
+        claimIdentity: async () => {
+          await claimDraftCreation({
+            serverId: selectedServerId,
+            draftKey,
+            expectedId: creationDraftId,
+          });
+          useWorkspaceDraftSubmissionStore.getState().setPlacement({
+            serverId: selectedServerId,
+            draftKey,
+            placement: {
+              creationId: creationDraftId,
+              target: {
+                serverId: selectedServerId,
+                projectId: getHostProjectId(selectedProject, selectedServerId),
+              },
+              state: {
+                ...admittedSetup,
+                manualIsolation: effectiveIsolation,
+                pickerSelection: { ...admittedSetup.pickerSelection, selectedItem: admittedBase },
+              },
+            },
+          });
+          await workspaceDraftSetups.checkpoint();
+        },
         worktreeSlug: creationIdentity.worktreeSlug,
         client: connectedClient,
         isolation: createsWorktree ? "worktree" : "local",
@@ -1955,6 +1988,7 @@ function NewWorkspaceScreenReady({
  * already run commands, and kept current on every commit.
  */
 function usePluginSetup(input: {
+  draftKey: string;
   serverId: string;
   project: Parameters<typeof getHostProjectId>[0] | null;
   worktrees: SetupInputs["worktrees"];
@@ -1998,13 +2032,21 @@ function usePluginSetup(input: {
   };
   // Both are stable for the life of the screen: preferences write through the query client, and
   // the draft is keyed per mount. A command and a pick run the same effects.
-  const [setup] = useState(() =>
-    createNewWorkspaceSetup(inputs, {
-      persistIsolation: (isolation) => void updatePreferences({ isolation }),
-      syncBaseAttachment: (item) =>
-        setAttachments((attachments) => syncPickerPrAttachment({ attachments, item })),
-    }),
-  );
+  const [setup] = useState(() => {
+    const identity = { serverId, draftKey: input.draftKey };
+    const saved = useWorkspaceDraftSubmissionStore.getState().getPlacement(identity);
+    const currentId = useDraftStore.getState().getDraftCreationId(identity);
+    const placement = saved?.creationId === currentId ? saved : undefined;
+    return createNewWorkspaceSetup(
+      inputs,
+      {
+        persistIsolation: (isolation) => void updatePreferences({ isolation }),
+        syncBaseAttachment: (item) =>
+          setAttachments((attachments) => syncPickerPrAttachment({ attachments, item })),
+      },
+      placement,
+    );
+  });
   useLayoutEffect(() => setup.syncInputs(inputs));
   return { setup, pluginProject, canCreateWorktree, isPending: locked };
 }
