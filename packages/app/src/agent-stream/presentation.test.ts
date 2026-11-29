@@ -203,7 +203,9 @@ describe("stream presentation through installed plugins", () => {
     const source = rows(harness.source());
 
     expect(source).toMatchObject([{ kind: "user_message", id: "prompt-1" }]);
-    expect(rendered).toMatchObject([{ kind: "plugin", id: "probe-plugin/prompt-1/0" }]);
+    expect(rendered).toMatchObject([
+      { kind: "plugin", source: { id: "prompt-1" }, pluginItemId: "prompt-1/0" },
+    ]);
     // The chat outline jumps to the source id; the row it lands on is the plugin's.
     expect(rendered.map(getStreamItemMessageId)).toEqual(["prompt-1"]);
   });
@@ -611,7 +613,7 @@ it("folds work before a plugin-rendered reply and leaves the reply visible", () 
   expect(result.tail.map((item) => item.id)).toEqual([
     "prompt",
     "turn-summary:prompt",
-    "probe-plugin/reply/0",
+    JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
   expect(pluginData(result.tail)).toEqual([{ text: "$$x^2$$", phase: "complete" }]);
 });
@@ -640,7 +642,7 @@ it("keeps streaming replies native, then folds work without losing manual expans
   expect(present(completed).tail.map((item) => item.id)).toEqual([
     "prompt",
     "turn-summary:prompt",
-    "probe-plugin/reply/0",
+    JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
   const expandedTurnHostIds = new Set(["prompt"]);
   const opened = present({ ...completed, expandedTurnHostIds });
@@ -648,14 +650,16 @@ it("keeps streaming replies native, then folds work without losing manual expans
     "prompt",
     "turn-summary:prompt",
     "tool-one",
-    "probe-plugin/reply/0",
+    JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
-  expect(opened.turns.nestedItemIds.has("probe-plugin/reply/0")).toBe(false);
+  expect(opened.turns.nestedItemIds.has(JSON.stringify(["probe-plugin", "reply", "reply/0"]))).toBe(
+    false,
+  );
   expect(present({ ...completed, expandedTurnHostIds }).tail).toEqual(opened.tail);
   expect(present(completed).tail.map((item) => item.id)).toEqual([
     "prompt",
     "turn-summary:prompt",
-    "probe-plugin/reply/0",
+    JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
 });
 
@@ -679,7 +683,7 @@ it.each(["full", "collapseToolCalls"] as const)(
     expect(result.tail.map((item) => item.id)).toEqual([
       "prompt",
       "tool-one",
-      "probe-plugin/reply/0",
+      JSON.stringify(["probe-plugin", "reply", "reply/0"]),
     ]);
     expect(result.turns.summaryRowsByHostId.size).toBe(0);
   },
