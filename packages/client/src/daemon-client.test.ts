@@ -10899,3 +10899,137 @@ test("disposing a route before its deferred close does not reopen it on origin r
   expect(opened).not.toHaveBeenCalled();
   expect(closed).toHaveBeenCalledTimes(1);
 });
+
+describe("findWorkspace", () => {
+  function makeWorkspaceEntry(id: string, overrides?: Partial<Record<string, unknown>>) {
+    return {
+      id,
+      projectId: "prj_1",
+      projectDisplayName: "Project 1",
+      projectRootPath: "/tmp/project",
+      workspaceDirectory: `/tmp/project/${id}`,
+      projectKind: "git",
+      workspaceKind: "local_checkout",
+      name: id,
+      archivingAt: null,
+      status: "done",
+      activityAt: null,
+      diffStat: null,
+      gitRuntime: null,
+      githubRuntime: null,
+      ...overrides,
+    };
+  }
+
+  test("sends filter.query with includeBackground when supported and paginates to the exact id match", async () => {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen({
+      features: { workspaceMultiplicity: true, backgroundWorkspaces: true },
+    });
+    await connectPromise;
+
+    const targetId = "wks_target";
+    const finding = client.findWorkspace(targetId, { requestId: "req-find-1" });
+
+    const firstRequest = parseSentFrame(mock.sent[0]);
+    expect(firstRequest).toMatchObject({
+      type: "fetch_workspaces_request",
+      requestId: "req-find-1",
+      filter: { query: targetId, includeBackground: true },
+      page: { limit: 200 },
+    });
+
+    // First page returns a workspace whose name contains targetId, plus a next cursor.
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: "req-find-1",
+          entries: [makeWorkspaceEntry("wks_other", { name: `notes-${targetId}` })],
+          emptyProjects: [],
+          pageInfo: { nextCursor: "cursor-page-2", prevCursor: null, hasMore: true },
+        },
+      }),
+    );
+
+    await vi.waitFor(() => expect(mock.sent).toHaveLength(2));
+    const secondRequest = parseSentFrame(mock.sent[1]);
+    expect(secondRequest).toMatchObject({
+      type: "fetch_workspaces_request",
+      filter: { query: targetId, includeBackground: true },
+      page: { limit: 200, cursor: "cursor-page-2" },
+    });
+    expect(secondRequest.requestId).not.toBe("req-find-1");
+
+    const targetEntry = makeWorkspaceEntry(targetId, { background: true });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: secondRequest.requestId,
+          entries: [targetEntry],
+          emptyProjects: [],
+          pageInfo: { nextCursor: null, prevCursor: "cursor-page-2", hasMore: false },
+        },
+      }),
+    );
+
+    const found = await finding;
+    expect(found).toMatchObject({ id: targetId, background: true });
+  });
+
+  test("sends filter.query without includeBackground on hosts that lack backgroundWorkspaces", async () => {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen({
+      features: { workspaceMultiplicity: true },
+    });
+    await connectPromise;
+
+    const targetId = "wks_older";
+    const finding = client.findWorkspace(targetId);
+
+    const request = parseSentFrame(mock.sent[0]);
+    expect(request).toMatchObject({
+      type: "fetch_workspaces_request",
+      filter: { query: targetId },
+      page: { limit: 200 },
+    });
+    expect(request.filter).not.toHaveProperty("includeBackground");
+
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: request.requestId,
+          entries: [makeWorkspaceEntry(targetId)],
+          emptyProjects: [],
+          pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+        },
+      }),
+    );
+
+    await expect(finding).resolves.toMatchObject({ id: targetId });
+  });
+});
