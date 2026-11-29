@@ -658,11 +658,19 @@ describe("createTerminal", () => {
     async () => {
       // node-pty reports the ConPTY output worker ready by a worker message, and failed the
       // spawn with exit code -1 when that message came after 5 s. A loaded runner delays it
-      // that long; blocking the event loop for 6 s makes the delay certain.
-      const child = pty.spawn(process.execPath, ["-e", "process.stdout.write('STARTED')"], {
-        cols: 80,
-        rows: 24,
-        cwd: realpathSync(tmpdir()),
+      // that long; blocking the event loop for 6 s makes the delay certain. Spawning and
+      // blocking inside a check-phase callback makes the next loop iteration start with the
+      // timers phase, so the old 5 s timer always runs before the worker message is delivered.
+      const child = await new Promise<pty.IPty>((resolve) => {
+        setImmediate(() => {
+          const spawned = pty.spawn(process.execPath, ["-e", "process.stdout.write('STARTED')"], {
+            cols: 80,
+            rows: 24,
+            cwd: realpathSync(tmpdir()),
+          });
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
+          resolve(spawned);
+        });
       });
       let output = "";
       child.onData((data) => {
@@ -671,7 +679,6 @@ describe("createTerminal", () => {
       const exited = new Promise<number>((resolve) => {
         child.onExit(({ exitCode }) => resolve(exitCode));
       });
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
 
       expect(await exited).toBe(0);
       expect(output).toContain("STARTED");
