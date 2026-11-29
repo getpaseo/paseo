@@ -930,6 +930,74 @@ test.describe("New workspace flow", () => {
       }
     });
 
+    test("validates an automatic origin-prefixed checkout outside the suggestion cap", async ({
+      page,
+    }) => {
+      const tempRepo = await createTempGitRepo("ref-auto-holder-", { withRemote: true });
+      try {
+        execFileSync("git", ["remote", "remove", "origin"], { cwd: tempRepo.path });
+        execFileSync(
+          "git",
+          ["remote", "add", "origin/team", path.join(tempRepo.path, "remote.git")],
+          { cwd: tempRepo.path },
+        );
+        execFileSync("git", ["fetch", "origin/team"], { cwd: tempRepo.path });
+        execFileSync("git", ["branch", "--set-upstream-to=refs/remotes/origin/team/main", "main"], {
+          cwd: tempRepo.path,
+        });
+        execFileSync(
+          "git",
+          ["symbolic-ref", "refs/remotes/origin/team/HEAD", "refs/remotes/origin/team/main"],
+          { cwd: tempRepo.path },
+        );
+        execFileSync("git", ["switch", "-c", "feature/source"], { cwd: tempRepo.path });
+        const timestamp = Number(
+          execFileSync("git", ["show", "-s", "--format=%ct", "HEAD"], {
+            cwd: tempRepo.path,
+            encoding: "utf8",
+          }).trim(),
+        );
+        execFileSync("git", ["commit", "--allow-empty", "-m", "newer suggestion tips"], {
+          cwd: tempRepo.path,
+          env: {
+            ...process.env,
+            GIT_COMMITTER_DATE: new Date((timestamp + 60) * 1000).toISOString(),
+          },
+        });
+        const newerTip = readRepoRef(tempRepo.path, "HEAD");
+        let updates = "";
+        for (let index = 0; index < 201; index += 1)
+          updates += `update refs/remotes/origin/team/new-${index} ${newerTip}\n`;
+        execFileSync("git", ["update-ref", "--stdin"], { cwd: tempRepo.path, input: updates });
+        const holder = path.join(tempRepo.path, "holder");
+        execFileSync("git", ["worktree", "add", holder, "main"], { cwd: tempRepo.path });
+        const suggestions = await client.getBranchSuggestions({
+          cwd: tempRepo.path,
+          refMode: "exact",
+          limit: 200,
+        });
+        expect(suggestions.branches).toHaveLength(200);
+        expect(suggestions.branches).not.toContain("refs/remotes/origin/team/main");
+        await openWorktreeComposerForRepo(page, tempRepo.path);
+        await openStartingRefPicker(page);
+        await page.getByTestId("new-workspace-ref-picker-checkout").click();
+        await closeBranchPicker(page);
+        const before = await client.fetchWorkspaces();
+        await submitNewWorkspaceEmpty(page);
+        await expect(page.getByTestId("composer-error")).toContainText("main");
+        await expect(page.getByTestId("composer-error")).toContainText("holder");
+        expect((await client.fetchWorkspaces()).entries.length).toBe(before.entries.length);
+        expect(
+          execFileSync("git", ["branch", "--list", "main-*"], {
+            cwd: tempRepo.path,
+            encoding: "utf8",
+          }).trim(),
+        ).toBe("");
+      } finally {
+        await tempRepo.cleanup();
+      }
+    });
+
     for (const remote of ["company", "upstream"]) {
       test(`checks out topic from ${remote} when both non-origin remotes have it`, async ({
         page,

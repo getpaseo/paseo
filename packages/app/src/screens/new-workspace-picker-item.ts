@@ -258,7 +258,13 @@ export async function resolveCheckoutPickerItem({
   client: Pick<DaemonClient, "getBranchSuggestions">;
   cwd: string;
 }): Promise<PickerItem | null> {
-  if (!item || item.kind !== "branch" || action !== "checkout" || checkoutBranchName(item) !== null)
+  if (
+    !item ||
+    item.kind !== "branch" ||
+    action !== "checkout" ||
+    item.branchName !== undefined ||
+    !item.refName.startsWith(REMOTE_TRACKING_PREFIX)
+  )
     return item;
   const suggestions = await client.getBranchSuggestions({
     cwd,

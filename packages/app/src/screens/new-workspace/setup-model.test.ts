@@ -316,18 +316,25 @@ describe("New workspace isolation and ref actions", () => {
     },
   );
 
-  it.each([false, true])(
-    "validates an automatic non-origin checkout against its holder (loaded: %s)",
-    async (loaded) => {
+  it.each([
+    { remoteName: "company", loaded: false },
+    { remoteName: "company", loaded: true },
+    { remoteName: "origin", loaded: false },
+    { remoteName: "origin", loaded: true },
+    { remoteName: "origin/team", loaded: false },
+    { remoteName: "origin/team", loaded: true },
+  ])(
+    "validates an automatic $remoteName checkout against its holder (loaded: $loaded)",
+    async ({ loaded, remoteName }) => {
       const setup = createNewWorkspaceSetup(
         { ...READY, worktrees: [worktree("/holder", "main")] },
         recordingEffects().effects,
       );
       setup.chooseRefAction("branch", "checkout");
       const detail = {
-        name: "refs/remotes/company/main",
+        name: `refs/remotes/${remoteName}/main`,
         branchName: "main",
-        remoteName: "company",
+        remoteName,
         committerDate: 1,
       };
       const item = defaultBasePickerItem(

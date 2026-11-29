@@ -21,6 +21,7 @@ type NewWorkspaceDaemonClient = Pick<
   | "killTerminal"
   | "fetchAgents"
   | "fetchWorkspaces"
+  | "getBranchSuggestions"
   | "getPaseoWorktreeList"
   | "getDaemonConfig"
   | "installDirectoryPlugin"
