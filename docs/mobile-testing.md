@@ -127,7 +127,10 @@ With a Codex draft selected, set `_SCENARIO=growth` on a 402pt-wide iPhone to
 check live wrapping, shrinking, the 12pt anchor gap, and command insertion. Set
 `_SCENARIO=previews` on an SE-sized iPhone to check long and short descriptions
 under an eight-line draft, selection with the keyboard shown and hidden, and
-file mentions. These scenarios only need `_SERVER_ID` and `_WORKSPACE_ID`;
+file mentions. Set `_SCENARIO=controls` to tap the attach button and the model
+selector with a 3pt drag while the keyboard is open, then check that a wide
+layout's model popover clears both the trigger and the keyboard. Run it on an
+iPhone and on the iPhone Duo unfolded. These scenarios only need `_SERVER_ID` and `_WORKSPACE_ID`;
 `_UDID` selects an exact simulator and `_ARTIFACTS_DIR` overrides the output path.
 
 The Android sidebar scroll-retention flow requires a connected host with enough

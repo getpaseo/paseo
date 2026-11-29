@@ -20,6 +20,18 @@ import {
   HostsRouteClosedSchema,
 } from "./hosts.js";
 import {
+  TunnelProvidersListRequestSchema,
+  TunnelProvidersListResponseSchema,
+  TunnelExposuresListRequestSchema,
+  TunnelExposuresListResponseSchema,
+  TunnelExposureChangedSchema,
+  TunnelExposureOpenRequestSchema,
+  TunnelExposureOpenResponseSchema,
+  TunnelExposureCloseRequestSchema,
+  TunnelExposureCloseResponseSchema,
+} from "./tunnels.js";
+export * from "./tunnels.js";
+import {
   PluginRegistryIdSchema,
   PluginRegistryIdentitySchema,
   PluginListingDetailSchema,
@@ -176,6 +188,10 @@ export const DAEMON_PERMISSIONS = [
 export const DaemonPermissionSchema = z.enum(DAEMON_PERMISSIONS);
 export type DaemonPermission = z.infer<typeof DaemonPermissionSchema>;
 
+export const HexColorSchema = z
+  .string()
+  .regex(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Must be a hex color");
+
 const MutableDaemonProviderModelSchema = z
   .object({
     id: z.string().min(1),
@@ -190,6 +206,7 @@ const MutableDaemonProviderConfigSchema = z
     paseoTools: ProviderPaseoToolsPolicySchema.optional(),
     enabled: z.boolean().optional(),
     additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
+    shownModels: z.array(z.string()).optional(),
   })
   .passthrough();
 
@@ -273,7 +290,7 @@ export const MutableDaemonConfigSchema = z
     appendSystemPrompt: z.string().default(""),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
-    skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
+    skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     // COMPAT(speechSettings): added in v0.12.0, optional because older daemons omit it.
@@ -438,6 +455,7 @@ const AgentModelDefinitionSchema = z.object({
   contextWindowMaxTokens: z.number().optional(),
   thinkingOptions: z.array(AgentSelectOptionSchema).optional(),
   defaultThinkingOptionId: z.string().optional(),
+  legacy: z.boolean().optional(),
 }) satisfies z.ZodType<AgentModelDefinition>;
 
 export const ProviderSnapshotEntrySchema = z.object({
@@ -455,6 +473,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   docsUrl: z.string().optional(),
   defaultModeId: z.string().nullable().optional(),
   launchWrap: z.boolean().optional(),
+  shownModels: z.array(z.string()).optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -543,19 +562,15 @@ const McpServerConfigSchema = z.discriminatedUnion("type", [
 
 const ProviderOptionsSchema = z.record(z.string(), z.unknown());
 
-const McpToolRefSchema = z
-  .object({
-    kind: z.literal("mcp"),
-    server: z.string().trim().min(1),
-    tool: z.string().trim().min(1),
-  })
-  .strict();
+const McpToolRefSchema = z.object({
+  kind: z.literal("mcp"),
+  server: z.string().trim().min(1),
+  tool: z.string().trim().min(1),
+});
 
-const ToolPolicySchema = z
-  .object({
-    preapproved: z.array(McpToolRefSchema),
-  })
-  .strict();
+const ToolPolicySchema = z.object({
+  preapproved: z.array(McpToolRefSchema),
+});
 
 const AgentSessionConfigSchema = z.object({
   provider: AgentProviderSchema,
@@ -786,6 +801,14 @@ const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown
     ToolCallCanceledPayloadSchema,
   ]);
 
+export const UploadedImageSchema = z.object({
+  id: z.string(),
+  fileName: z.string(),
+  mimeType: z.string(),
+  size: z.number().int().nonnegative(),
+  path: z.string(),
+});
+
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
 // the inner tool_call branch from the generated outer dispatch.
 export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
@@ -794,6 +817,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     text: z.string(),
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
+    images: z.array(UploadedImageSchema).optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
@@ -1338,6 +1362,7 @@ export const UploadedFileAttachmentSchema = z.object({
   mimeType: z.string(),
   size: z.number().int().nonnegative(),
   path: z.string(),
+  role: z.literal("image").optional(),
 });
 
 export const AgentAttachmentSchema = z.discriminatedUnion("type", [
@@ -1380,7 +1405,7 @@ const ImageAttachmentSchema = z.object({
 
 export const ActiveTurnBehaviorSchema = z.enum(["interrupt", "steer"]);
 export type ActiveTurnBehavior = z.infer<typeof ActiveTurnBehaviorSchema>;
-/** An agent sender may also queue: wait until the recipient's running turn ends. */
+/** Any sender may also queue: wait until the recipient's running turn ends. */
 export const AgentActiveTurnBehaviorSchema = z.enum(["interrupt", "steer", "queue"]);
 export type AgentActiveTurnBehavior = z.infer<typeof AgentActiveTurnBehaviorSchema>;
 
@@ -1560,7 +1585,7 @@ export const SendAgentMessageRequestSchema = z.object({
   sourceAgentServerId: z.string().min(1).optional(),
   sessionMode: z.string().optional(),
   messageId: z.string().optional(), // Client-provided ID for deduplication
-  /** queue needs an agent sender. */
+  /** Non-agent senders default to interrupt; agent senders default to queue. */
   activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
@@ -1787,9 +1812,9 @@ export const AgentTimelineAppendRequestSchema = z.object({
 });
 
 export const AgentSkillOperationSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("add"), name: z.string() }).strict(),
-  z.object({ kind: z.literal("update"), name: z.string() }).strict(),
-  z.object({ kind: z.literal("delete"), name: z.string() }).strict(),
+  z.object({ kind: z.literal("add"), name: z.string() }),
+  z.object({ kind: z.literal("update"), name: z.string() }),
+  z.object({ kind: z.literal("delete"), name: z.string() }),
 ]);
 export type AgentSkillOperation = z.infer<typeof AgentSkillOperationSchema>;
 
@@ -1802,7 +1827,7 @@ export const AgentSkillsStatusSchema = z.object({
 });
 export type AgentSkillsStatus = z.infer<typeof AgentSkillsStatusSchema>;
 
-export const AgentSkillsConfirmationSchema = z.object({ removals: z.array(z.string()) }).strict();
+export const AgentSkillsConfirmationSchema = z.object({ removals: z.array(z.string()) });
 export type AgentSkillsConfirmation = z.infer<typeof AgentSkillsConfirmationSchema>;
 
 export const AgentSkillsSaveResultSchema = AgentSkillsStatusSchema.extend({
@@ -1811,7 +1836,7 @@ export const AgentSkillsSaveResultSchema = AgentSkillsStatusSchema.extend({
 export type AgentSkillsSaveResult = z.infer<typeof AgentSkillsSaveResultSchema>;
 
 function agentSkillsRequest<const Type extends string>(type: Type) {
-  return z.object({ type: z.literal(type), requestId: z.string() }).strict();
+  return z.object({ type: z.literal(type), requestId: z.string() });
 }
 
 export const AgentSkillsGetStatusRequestSchema = agentSkillsRequest(
@@ -1823,21 +1848,17 @@ export const AgentSkillsReconcileRequestSchema = agentSkillsRequest(
 export const AgentSkillsUninstallRequestSchema = agentSkillsRequest(
   "agent.skills.uninstall.request",
 );
-export const AgentSkillsSaveSelectionRequestSchema = z
-  .object({
-    type: z.literal("agent.skills.save_selection.request"),
-    requestId: z.string(),
-    selection: AgentSkillSelectionSchema,
-    confirmedRemovals: z.array(z.string()).optional(),
-  })
-  .strict();
-export const AgentSkillsImportLegacySelectionRequestSchema = z
-  .object({
-    type: z.literal("agent.skills.import_legacy_selection.request"),
-    requestId: z.string(),
-    selection: AgentSkillSelectionSchema,
-  })
-  .strict();
+export const AgentSkillsSaveSelectionRequestSchema = z.object({
+  type: z.literal("agent.skills.save_selection.request"),
+  requestId: z.string(),
+  selection: AgentSkillSelectionSchema,
+  confirmedRemovals: z.array(z.string()).optional(),
+});
+export const AgentSkillsImportLegacySelectionRequestSchema = z.object({
+  type: z.literal("agent.skills.import_legacy_selection.request"),
+  requestId: z.string(),
+  selection: AgentSkillSelectionSchema,
+});
 
 export const GetDaemonConfigRequestMessageSchema = z.object({
   type: z.literal("get_daemon_config_request"),
@@ -3373,6 +3394,14 @@ export const UnsubscribeTerminalsRequestSchema = z.object({
   workspaceId: z.string().optional(),
 });
 
+export const TerminalDefaultColorsSchema = z.object({
+  foreground: HexColorSchema,
+  background: HexColorSchema,
+  cursor: HexColorSchema.optional(),
+});
+
+export type TerminalDefaultColors = z.infer<typeof TerminalDefaultColorsSchema>;
+
 export const CreateTerminalRequestSchema = z.object({
   type: z.literal("create_terminal_request"),
   cwd: z.string(),
@@ -3381,6 +3410,10 @@ export const CreateTerminalRequestSchema = z.object({
   agentId: z.string().optional(),
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
+  // Initial active palette sent by the client when this terminal is created so
+  // OSC 10/11/12 queries, DSR 996/997, and COLORFGBG match the active theme from
+  // the first byte. Omitted by CLI/MCP/older clients, which retain dark defaults.
+  defaultColors: TerminalDefaultColorsSchema.optional(),
   // Initial PTY size. Added in v0.1.107; the app no longer sends it (the estimate cache that fed
   // it was removed — the pane-focus resize claim sizes the PTY instead). Kept and honored
   // permanently: released v0.1.107 clients still send it, and programmatic callers may pass an
@@ -3465,6 +3498,11 @@ const TerminalClientMessageSchema = z.discriminatedUnion("type", [
     col: z.number(),
     button: z.number(),
     action: z.enum(["down", "up", "move"]),
+  }),
+  z.object({
+    type: z.literal("palette"),
+    defaultColors: TerminalDefaultColorsSchema,
+    intent: z.enum(["claim", "update"]).optional(),
   }),
 ]);
 
@@ -3582,6 +3620,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "status.daemon_config_changed",
   "status.plugin_catalog_changed",
   "status.plugin_settings_changed",
+  // COMPAT(usageReportUpdates): subscribe only when server_info.features.usageReportUpdates.
+  "status.usage_report_changed",
   "activity_log",
   "hub.execution.agent.update",
   "hub.execution.agent.stream",
@@ -3631,6 +3671,10 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   HostsRouteOpenRequestSchema,
   HostsRouteFrameRequestSchema,
   HostsRouteCloseRequestSchema,
+  TunnelProvidersListRequestSchema,
+  TunnelExposuresListRequestSchema,
+  TunnelExposureOpenRequestSchema,
+  TunnelExposureCloseRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
 
   BrowserHostRegisterRequestSchema,
@@ -4137,6 +4181,11 @@ export const ServerInfoStatusPayloadSchema = z
         pluginSubscriptions: z.boolean().optional(),
         // COMPAT(pluginNotifications): added in v0.18.0, remove gate after 2027-06-01.
         pluginNotifications: z.boolean().optional(),
+        // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
+        tunnelProviders: z.boolean().optional(),
+        // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
+        // Older hosts reject the `status.usage_report_changed` subscription, so subscribe only here.
+        usageReportUpdates: z.boolean().optional(),
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: z.boolean().optional(),
         // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, remove gate after 2027-04-26.
@@ -4151,6 +4200,8 @@ export const ServerInfoStatusPayloadSchema = z
         "terminal-input-mode-replay": z.boolean().optional(),
         // COMPAT(terminalSizeOwnership): added in v0.2.6, remove gate after 2027-02-02.
         "terminal-size-ownership": z.boolean().optional(),
+        // COMPAT(terminalPaletteOwnership): added in v0.18.0, remove gate after 2027-06-01.
+        "terminal-palette-ownership": z.boolean().optional(),
         // COMPAT(terminalGraphemeWidths): added in v0.15.0, remove gate after 2027-05-01.
         "terminal-grapheme-widths": z.boolean().optional(),
         // COMPAT(rewind): added in v0.1.X, drop the gate when floor >= v0.1.X.
@@ -4264,6 +4315,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentMessageBatching: z.boolean().optional(),
         // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove gate after 2027-05-22.
         agentActiveTurnBehaviors: z.boolean().optional(),
+        // COMPAT(nonAgentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
+        nonAgentMessageQueue: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.
         agentTurnIdentity: z.boolean().optional(),
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
@@ -4288,6 +4341,12 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: z.boolean().optional(),
+        // COMPAT(providerShownModels): added in v0.18.1, remove gate after 2027-05-28.
+        providerShownModels: z.boolean().optional(),
+        // COMPAT(uploadedImageAttachments): added in v0.18.2, remove gate after 2027-06-01.
+        // Older hosts strip `role: "image"` from `uploaded_file` attachments and render them
+        // as plain file-path text instead of vision blocks.
+        uploadedImageAttachments: z.boolean().optional(),
       })
       .optional(),
   })
@@ -7278,6 +7337,16 @@ export const UsageReportEntrySchema = z.object({
     )
     .optional(),
 });
+/**
+ * Sent in the `status` envelope when the daemon updates a cached report on its own, e.g. from a
+ * Claude or Codex turn's rate-limit event. Only to sources subscribed to
+ * `status.usage_report_changed`.
+ */
+export const UsageReportChangedStatusPayloadSchema = z.object({
+  status: z.literal("usage_report_changed"),
+  report: UsageReportEntrySchema,
+});
+export type UsageReportChangedStatusPayload = z.infer<typeof UsageReportChangedStatusPayloadSchema>;
 export const UsageListReportsUpdateMessageSchema = z.object({
   type: z.literal("usage.list_reports.update"),
   payload: z.object({ requestId: z.string(), report: UsageReportEntrySchema }),
@@ -7787,7 +7856,7 @@ export const PluginEnableResponseSchema = pluginActionResponse("plugin.enable.re
 export const PluginDisableResponseSchema = pluginActionResponse("plugin.disable.response");
 export const PluginRemoveResponseSchema = z.object({
   type: z.literal("plugin.remove.response"),
-  payload: z.object({ requestId: z.string() }).strict(),
+  payload: z.object({ requestId: z.string() }),
 });
 
 export const PluginRpcInvokeResponseSchema = z.object({
@@ -7862,6 +7931,11 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   HostsRouteOpenResponseSchema,
   HostsRouteFrameSchema,
   HostsRouteClosedSchema,
+  TunnelProvidersListResponseSchema,
+  TunnelExposuresListResponseSchema,
+  TunnelExposureChangedSchema,
+  TunnelExposureOpenResponseSchema,
+  TunnelExposureCloseResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
 
   BrowserHostRegisterResponseSchema,
@@ -8350,6 +8424,7 @@ export type AgentAttachment = z.infer<typeof AgentAttachmentSchema>;
 export type ForgeChangeRequestAttachment = z.infer<typeof ForgeChangeRequestAttachmentSchema>;
 export type ForgeIssueAttachment = z.infer<typeof ForgeIssueAttachmentSchema>;
 export type UploadedFileAttachment = z.infer<typeof UploadedFileAttachmentSchema>;
+export type UploadedImage = z.infer<typeof UploadedImageSchema>;
 export type FirstAgentContext = z.infer<typeof FirstAgentContextSchema>;
 export type ReviewAttachment = z.infer<typeof ReviewAttachmentSchema>;
 export type ListProviderModelsRequestMessage = z.infer<

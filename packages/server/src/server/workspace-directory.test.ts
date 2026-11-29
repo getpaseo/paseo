@@ -5,6 +5,7 @@ import type { HeapProfiler } from "node:inspector";
 import {
   FileBackedWorkspaceRegistry,
   createPersistedWorkspaceRecord,
+  resolveWorkspaceDisplayName,
 } from "./workspace-registry.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -100,6 +101,7 @@ class WorkspaceStatus {
     listProviderSubagentActivity: async () => this.providerSubagents,
     listTerminalActivityContributions: async () => this.terminals,
     isProviderVisibleToClient: () => true,
+    resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
     buildWorkspaceDescriptor: async ({ workspace }) => ({
       id: workspace.workspaceId,
       projectId: workspace.projectId,
@@ -645,6 +647,7 @@ describe("WorkspaceDirectory empty projects", () => {
       listProviderSubagentActivity: async () => [],
       listTerminalActivityContributions: async () => [],
       isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
       buildWorkspaceDescriptor: async ({ workspace }) => ({
         id: workspace.workspaceId,
         projectId: workspace.projectId,
@@ -764,6 +767,197 @@ describe("WorkspaceDirectory empty projects", () => {
     expect(shown.entries.map((entry) => entry.id)).toEqual(["ws-internal"]);
     expect(shown.emptyProjects).toEqual([]);
   });
+
+  test("pre-filters active persisted records before building descriptors on single-id, projectId, and default listings", async () => {
+    const builtWorkspaceIds: string[] = [];
+    const agentQueryWorkspaceIds: Array<string[] | undefined> = [];
+    const promptQueryWorkspaceIds: Array<string[] | undefined> = [];
+    const projects = [
+      project({ projectId: "prj_alpha" }),
+      project({ projectId: "prj_beta" }),
+      project({ projectId: "prj_empty" }),
+    ];
+    const workspaces: PersistedWorkspaceRecord[] = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_alpha_1",
+        projectId: "prj_alpha",
+        cwd: "/workspace/alpha-1",
+        kind: "local_checkout",
+        displayName: "main",
+        title: "Payments API",
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_alpha_bg",
+        projectId: "prj_alpha",
+        cwd: "/workspace/alpha-bg",
+        kind: "directory",
+        displayName: "helper-bg",
+        createdAt: NOW,
+        updatedAt: NOW,
+        background: true,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_alpha_bg_sub",
+        projectId: "prj_alpha",
+        cwd: "/workspace/alpha-bg-sub",
+        kind: "directory",
+        displayName: "helper-bg-sub",
+        createdAt: NOW,
+        updatedAt: NOW,
+        background: true,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_beta_1",
+        projectId: "prj_beta",
+        cwd: "/workspace/beta-1",
+        kind: "local_checkout",
+        displayName: "feature/search",
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+    ];
+
+    const directory = new WorkspaceDirectory({
+      getArchivingAt: () => null,
+      logger: createTestLogger(),
+      projectRegistry: { list: async () => projects },
+      workspaceRegistry: {
+        listActive: async () => workspaces.filter((w) => !w.archivedAt),
+        get: async (id) => workspaces.find((w) => w.workspaceId === id) ?? null,
+      },
+      listAgentPayloads: async (workspaceIds) => {
+        agentQueryWorkspaceIds.push(workspaceIds ? Array.from(workspaceIds) : undefined);
+        return [];
+      },
+      workspaceLastUserMessageTimes: async (workspaceIds) => {
+        promptQueryWorkspaceIds.push(workspaceIds ? Array.from(workspaceIds) : undefined);
+        return new Map();
+      },
+      listProviderSubagentActivity: async () => [],
+      listTerminalActivityContributions: async () => [],
+      isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
+      buildWorkspaceDescriptor: async ({ workspace }) => {
+        builtWorkspaceIds.push(workspace.workspaceId);
+        return {
+          id: workspace.workspaceId,
+          projectId: workspace.projectId,
+          projectDisplayName: workspace.projectId,
+          projectCustomName: null,
+          projectRootPath: `/workspace/${workspace.projectId}`,
+          workspaceDirectory: workspace.cwd,
+          projectKind: "git",
+          workspaceKind: workspace.kind,
+          background: workspace.background,
+          name: resolveWorkspaceDisplayName(workspace),
+          archivingAt: null,
+          status: "done",
+          activityAt: null,
+          diffStat: null,
+          gitRuntime: null,
+          githubRuntime: null,
+        };
+      },
+    });
+
+    // 1. Single-ID lookup (with includeBackground): builds ONLY the matching workspace.
+    builtWorkspaceIds.length = 0;
+    agentQueryWorkspaceIds.length = 0;
+    promptQueryWorkspaceIds.length = 0;
+    const single = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-single",
+      filter: { query: "wks_beta_1", includeBackground: true },
+    });
+    expect(single.entries.map((e) => e.id)).toEqual(["wks_beta_1"]);
+    expect(builtWorkspaceIds).toEqual(["wks_beta_1"]);
+    expect(agentQueryWorkspaceIds).toEqual([["wks_beta_1"]]);
+    expect(promptQueryWorkspaceIds).toEqual([["wks_beta_1"]]);
+
+    // 2. Exact background workspace ID lookup without includeBackground:
+    // builds ONLY that exact background workspace (excludes wks_alpha_bg_sub).
+    builtWorkspaceIds.length = 0;
+    const exactBg = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-exact-bg",
+      filter: { query: "wks_alpha_bg" },
+    });
+    expect(exactBg.entries.map((e) => e.id)).toEqual(["wks_alpha_bg"]);
+    expect(builtWorkspaceIds).toEqual(["wks_alpha_bg"]);
+
+    // 3. projectId filter: builds ONLY visible workspaces in that project and scopes emptyProjects.
+    builtWorkspaceIds.length = 0;
+    const byProject = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-project",
+      filter: { projectId: "prj_alpha" },
+    });
+    expect(byProject.entries.map((e) => e.id)).toEqual(["wks_alpha_1"]);
+    expect(builtWorkspaceIds).toEqual(["wks_alpha_1"]);
+    expect(byProject.emptyProjects).toEqual([]);
+
+    // 4. Default listing (no includeBackground): skips building hidden background workspaces.
+    builtWorkspaceIds.length = 0;
+    const visibleOnly = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-default",
+    });
+    expect(visibleOnly.entries.map((e) => e.id).sort()).toEqual(["wks_alpha_1", "wks_beta_1"]);
+    expect(builtWorkspaceIds.sort()).toEqual(["wks_alpha_1", "wks_beta_1"]);
+    expect(visibleOnly.emptyProjects.map((p) => p.projectId)).toEqual(["prj_empty"]);
+
+    // 5. Substring search by title, displayName, and projectId (case-insensitive, trimmed).
+    builtWorkspaceIds.length = 0;
+    const byTitle = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-title",
+      filter: { query: "  PAYMENTS  " },
+    });
+    expect(byTitle.entries.map((e) => e.id)).toEqual(["wks_alpha_1"]);
+    expect(builtWorkspaceIds).toEqual(["wks_alpha_1"]);
+
+    builtWorkspaceIds.length = 0;
+    const byProjectIdQuery = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-prj-query",
+      filter: { query: "BETA" },
+    });
+    expect(byProjectIdQuery.entries.map((e) => e.id)).toEqual(["wks_beta_1"]);
+    expect(builtWorkspaceIds).toEqual(["wks_beta_1"]);
+
+    // 6. Unmatched query builds zero descriptors.
+    builtWorkspaceIds.length = 0;
+    const none = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-none",
+      filter: { query: "wks_does_not_exist" },
+    });
+    expect(none.entries).toEqual([]);
+    expect(builtWorkspaceIds).toEqual([]);
+
+    // 7. Pagination & sorting remain intact across pre-filtered results.
+    const page1 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-page-1",
+      sort: [{ key: "name", direction: "asc" }],
+      page: { limit: 1 },
+    });
+    expect(page1.entries.map((e) => e.id)).toEqual(["wks_beta_1"]);
+    expect(page1.pageInfo.hasMore).toBe(true);
+    expect(page1.emptyProjects.map((p) => p.projectId)).toEqual(["prj_empty"]);
+
+    const page2 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-page-2",
+      sort: [{ key: "name", direction: "asc" }],
+      page: { limit: 1, cursor: page1.pageInfo.nextCursor! },
+    });
+    expect(page2.entries.map((e) => e.id)).toEqual(["wks_alpha_1"]);
+    expect(page2.pageInfo.hasMore).toBe(false);
+    expect(page2.emptyProjects).toEqual([]);
+  });
 });
 
 test("Git observation targets exclude archived records without hydrating app descriptors", async () => {
@@ -809,6 +1003,7 @@ test("Git observation targets exclude archived records without hydrating app des
     workspaceLastUserMessageTimes: unexpectedHydration,
     listProviderSubagentActivity: unexpectedHydration,
     listTerminalActivityContributions: unexpectedHydration,
+    resolveWorkspaceName: (w) => resolveWorkspaceDisplayName(w),
     buildWorkspaceDescriptor: unexpectedHydration,
     isProviderVisibleToClient: () => true,
   });
@@ -990,6 +1185,7 @@ test("scoped descriptor builds allocate independently of archived history", asyn
       listProviderSubagentActivity: async () => [],
       listTerminalActivityContributions: async () => [],
       isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
       buildWorkspaceDescriptor: async ({ workspace }) => ({
         id: workspace.workspaceId,
         projectId: "p",

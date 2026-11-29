@@ -203,7 +203,9 @@ describe("stream presentation through installed plugins", () => {
     const source = rows(harness.source());
 
     expect(source).toMatchObject([{ kind: "user_message", id: "prompt-1" }]);
-    expect(rendered).toMatchObject([{ kind: "plugin", id: "probe-plugin/prompt-1/0" }]);
+    expect(rendered).toMatchObject([
+      { kind: "plugin", source: { id: "prompt-1" }, pluginItemId: "prompt-1/0" },
+    ]);
     // The chat outline jumps to the source id; the row it lands on is the plugin's.
     expect(rendered.map(getStreamItemMessageId)).toEqual(["prompt-1"]);
   });
@@ -611,7 +613,7 @@ it("folds work before a plugin-rendered reply and leaves the reply visible", () 
   expect(result.tail.map((item) => item.id)).toEqual([
     "prompt",
     "turn-summary:prompt",
-    "probe-plugin/reply/0",
+    JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
   expect(pluginData(result.tail)).toEqual([{ text: "$$x^2$$", phase: "complete" }]);
 });
@@ -640,7 +642,7 @@ it("keeps streaming replies native, then folds work without losing manual expans
   expect(present(completed).tail.map((item) => item.id)).toEqual([
     "prompt",
     "turn-summary:prompt",
-    "probe-plugin/reply/0",
+    JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
   const expandedTurnHostIds = new Set(["prompt"]);
   const opened = present({ ...completed, expandedTurnHostIds });
@@ -648,14 +650,16 @@ it("keeps streaming replies native, then folds work without losing manual expans
     "prompt",
     "turn-summary:prompt",
     "tool-one",
-    "probe-plugin/reply/0",
+    JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
-  expect(opened.turns.nestedItemIds.has("probe-plugin/reply/0")).toBe(false);
+  expect(opened.turns.nestedItemIds.has(JSON.stringify(["probe-plugin", "reply", "reply/0"]))).toBe(
+    false,
+  );
   expect(present({ ...completed, expandedTurnHostIds }).tail).toEqual(opened.tail);
   expect(present(completed).tail.map((item) => item.id)).toEqual([
     "prompt",
     "turn-summary:prompt",
-    "probe-plugin/reply/0",
+    JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
 });
 
@@ -679,7 +683,7 @@ it.each(["full", "collapseToolCalls"] as const)(
     expect(result.tail.map((item) => item.id)).toEqual([
       "prompt",
       "tool-one",
-      "probe-plugin/reply/0",
+      JSON.stringify(["probe-plugin", "reply", "reply/0"]),
     ]);
     expect(result.turns.summaryRowsByHostId.size).toBe(0);
   },
@@ -780,6 +784,56 @@ it("presents received agent messages as attributed bubbles with the original tur
     turnId: "turn",
     text: "Ready",
     sender: { id: "sender", title: "Reviewer" },
+  });
+});
+
+it("presents a finished notification as a compact tool call, not a received message", () => {
+  const call = toolCall("notice", "agent_finished");
+  if (call.payload.source !== "agent") throw new Error("Expected agent tool");
+  call.payload.data.detail = {
+    type: "plain_text",
+    label: "Child",
+    text: "Agent child (Child) finished.",
+    icon: "bot",
+  };
+  const result = createStreamPresentation()({
+    ...presentationOptions,
+    transform: undefined,
+    tail: [call],
+    head: [],
+  });
+  expect(result.tail).toEqual([call]);
+});
+
+// COMPAT(agentNotificationMetadata): rows from daemons that sent notification metadata.
+it("presents a legacy notification as the plain tool call current daemons send", () => {
+  const call = toolCall("legacy", "agent_message");
+  if (call.payload.source !== "agent") throw new Error("Expected agent tool");
+  call.turnId = "turn";
+  call.payload.data.detail = { type: "plain_text", text: "Done", icon: "bot" };
+  call.payload.data.agentMessage = {
+    event: "finished",
+    sender: { id: "child", title: "Child" },
+    text: "Done",
+  };
+  const result = createStreamPresentation()({
+    ...presentationOptions,
+    transform: undefined,
+    tail: [call],
+    head: [],
+  });
+  expect(result.tail).toHaveLength(1);
+  const [presented] = result.tail;
+  if (presented?.kind !== "tool_call" || presented.payload.source !== "agent")
+    throw new Error("Expected agent tool");
+  expect(presented).toMatchObject({ id: call.id, turnId: "turn" });
+  expect(presented.payload.data).toEqual({
+    provider: "codex",
+    callId: "legacy",
+    name: "agent_finished",
+    status: "completed",
+    error: null,
+    detail: { type: "plain_text", label: "Child", text: "Done", icon: "bot" },
   });
 });
 

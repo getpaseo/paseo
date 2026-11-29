@@ -7,9 +7,20 @@ import {
 } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import {
+  createPluginAgentSnapshot,
+  createPluginWorkspaceSnapshot,
+} from "@/plugins/client-state/snapshots";
 import { ReplicaCache } from ".";
 import type { DirectoryCheckpoint } from "@/runtime/replica-cache";
-import type { ReplicaHostRows, ReplicaRow, ReplicaRowChanges, ReplicaRowStore } from "./row-store";
+import { replicaPayloadBytes } from "./payload-bytes";
+import type {
+  ReplicaHostIndex,
+  ReplicaRow,
+  ReplicaRowChanges,
+  ReplicaRowSize,
+  ReplicaRowStore,
+} from "./row-store";
 
 const SERVER_ID = "cached-host";
 
@@ -37,8 +48,8 @@ class MemoryStorage implements ReplicaRowStore {
   onRead: (() => void) | null = null;
   /** Throws once a read goes past this count, so a non-terminating read loop fails the test. */
   readLimit: number | null = null;
-  /** Awaited before the store lists every row or deletes a host, so a test can interleave there. */
-  beforeReadAll: (() => Promise<void>) | null = null;
+  /** Awaited before the store indexes every row or deletes a host, so a test can interleave there. */
+  beforeReadIndex: (() => Promise<void>) | null = null;
   beforeDeleteHost: (() => Promise<void>) | null = null;
 
   private key(row: Pick<ReplicaRow, "serverId" | "kind" | "id">): string {
@@ -70,13 +81,13 @@ class MemoryStorage implements ReplicaRowStore {
     );
   }
 
-  async readAll(): Promise<ReplicaHostRows[]> {
-    await this.beforeReadAll?.();
-    const hosts = new Map<string, ReplicaRow[]>();
-    for (const row of this.rows.values()) {
-      const rows = hosts.get(row.serverId) ?? [];
-      rows.push(row);
-      hosts.set(row.serverId, rows);
+  async readIndex(): Promise<ReplicaHostIndex[]> {
+    await this.beforeReadIndex?.();
+    const hosts = new Map<string, ReplicaRowSize[]>();
+    for (const { serverId, kind, id, payload } of this.rows.values()) {
+      const rows = hosts.get(serverId) ?? [];
+      rows.push({ serverId, kind, id, bytes: replicaPayloadBytes(payload) });
+      hosts.set(serverId, rows);
     }
     return [...hosts].map(([serverId, rows]) => ({ serverId, rows }));
   }
@@ -157,6 +168,7 @@ function agent(id = "agent-1"): Agent {
         persistence: null,
         title: "Cached agent",
         labels: {},
+        metadata: {},
       },
       SERVER_ID,
     ),
@@ -1138,7 +1150,7 @@ describe("ReplicaCache", () => {
     ).toEqual(["agent", "checkpoint", "project", "workspace"]);
   });
 
-  it.each(["beforeReadAll", "beforeDeleteHost"] as const)(
+  it.each(["beforeReadIndex", "beforeDeleteHost"] as const)(
     "stores no checkpoint for a host evicted after its update was queued (%s)",
     async (pausePoint) => {
       const storage = new MemoryStorage();
@@ -1378,4 +1390,94 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
   writer.commitTimeline(SERVER_ID, "agent-1", value);
   await writer.flush();
   expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+});
+
+it("retains workspace metadata across replica-cache reload and invalidates pre-metadata rows", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const withMetadata = normalizeWorkspaceDescriptor({
+    ...workspacePayload(),
+    metadata: {
+      issues: ["https://github.com/getpaseo/paseo/issues/42"],
+      body: "Persisted across app restart",
+    },
+  });
+  baseline.workspaces.set(withMetadata.id, withMetadata);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restoredDirectory = await createCache(storage).readDirectory(SERVER_ID);
+  const restoredWorkspace = restoredDirectory.workspaces.get(withMetadata.id);
+  expect(restoredWorkspace?.metadata).toEqual({
+    issues: ["https://github.com/getpaseo/paseo/issues/42"],
+    body: "Persisted across app restart",
+  });
+  expect(createPluginWorkspaceSnapshot(restoredWorkspace!, SERVER_ID).metadata).toEqual({
+    issues: ["https://github.com/getpaseo/paseo/issues/42"],
+    body: "Persisted across app restart",
+  });
+
+  const restoredSingle = await createCache(storage).readWorkspace(SERVER_ID, withMetadata.id);
+  expect(restoredSingle?.workspace.metadata).toEqual({
+    issues: ["https://github.com/getpaseo/paseo/issues/42"],
+    body: "Persisted across app restart",
+  });
+
+  // Simulate a cached workspace row written before metadata was stored: it must invalidate
+  // the workspace cursor so the daemon resends workspaces with their metadata on reconnect.
+  const key = `${SERVER_ID}:workspace:${withMetadata.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  delete legacyPayload.metadata;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.workspaces.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    agents: checkpoint.agents,
+    projects: checkpoint.projects,
+  });
+});
+
+it("restores agent metadata for plugins when the directory cache reopens", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const metadata = { "plugin.waiting": { kind: "plan", at: "2026-07-18T08:02:00.000Z" } };
+  baseline.agents.set("agent-1", { ...agent(), metadata });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(
+    createPluginAgentSnapshot(restored.agents.get("agent-1")!, "workspace-1").metadata,
+  ).toEqual(metadata);
+  expect(restored.checkpoint).toEqual(baseline.checkpoint);
+});
+
+it("discards the agent cursor when a pre-metadata agent row is restored", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory({
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+  });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const key = `${SERVER_ID}:agent:agent-1`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as { snapshot: Record<string, unknown> };
+  delete legacyPayload.snapshot.metadata;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
+  expect(restored.agents.size).toBe(0);
 });
