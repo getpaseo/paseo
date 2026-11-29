@@ -330,24 +330,33 @@ test("dispatch failure retains intent and retries the ordinary finish notificati
 });
 
 const providerError = "Claude Code process exited with code 1";
-test.each([null, `[System Error] ${providerError}\n\ncode: 1\n\nLauncher failed`])(
-  "reports the child error once with last message %s",
-  async (lastMessage) => {
-    const state = await scenario();
-    await state.service.register(intent);
-    await until(() => state.observation.waits.length === 1);
-    state.observation.waits[0]!.result.resolve({
-      ...outcome("error"),
-      error: providerError,
-      lastMessage,
-    });
-    await until(() => state.delivery.prompts.length === 1);
-    expect(state.delivery.prompts[0]).toContain("errored");
-    expect(state.delivery.prompts[0]!.split(providerError)).toHaveLength(2);
-    if (lastMessage) expect(state.delivery.prompts[0]).toContain(lastMessage);
-    expect(state.delivery.prompts[0]).toContain("get_agent_activity");
+const savedSystemError = `[System Error] ${providerError}\n\ncode: 1\n\nLauncher failed`;
+test.each([
+  {
+    name: "recorded error alone",
+    lastMessage: null,
+    expectedSection: `<agent-error>\n${providerError}\n</agent-error>`,
   },
-);
+  {
+    name: "saved system error",
+    lastMessage: savedSystemError,
+    expectedSection: `<agent-response>\n${savedSystemError}\n</agent-response>`,
+  },
+])("reports the child error once with $name", async ({ lastMessage, expectedSection }) => {
+  const state = await scenario();
+  await state.service.register(intent);
+  await until(() => state.observation.waits.length === 1);
+  state.observation.waits[0]!.result.resolve({
+    ...outcome("error"),
+    error: providerError,
+    lastMessage,
+  });
+  await until(() => state.delivery.prompts.length === 1);
+  expect(state.delivery.prompts[0]).toContain("errored");
+  expect(state.delivery.prompts[0]!.split(providerError)).toHaveLength(2);
+  expect(state.delivery.prompts[0]).toContain(expectedSection);
+  expect(state.delivery.prompts[0]).toContain("get_agent_activity");
+});
 test("a missing child is reported as unavailable", async () => {
   const state = await scenario();
   await state.service.register({ ...intent, childAgentId: "missing-child" });

@@ -44,7 +44,13 @@ interface FinishNotificationBodyInput {
   followLimit?: true;
 }
 
-function containsSavedSystemError(message: string | undefined, error: string): boolean {
+function containsSavedSystemError({
+  message,
+  error,
+}: {
+  message: string | undefined;
+  error: string;
+}): boolean {
   const heading = `[System Error] ${error}`;
   return message === heading || Boolean(message?.startsWith(heading + "\n"));
 }
@@ -63,7 +69,7 @@ export function formatFinishNotificationBody(params: FinishNotificationBodyInput
   let lastAssistantMessage = params.lastAssistantMessage?.trim();
   if (params.reason === "errored") {
     const error = params.error?.trim();
-    if (error && !containsSavedSystemError(lastAssistantMessage, error)) {
+    if (error && !containsSavedSystemError({ message: lastAssistantMessage, error })) {
       const excerpt =
         error.length > FINISH_NOTIFICATION_MESSAGE_LIMIT
           ? error.slice(0, FINISH_NOTIFICATION_MESSAGE_LIMIT) + "…"
