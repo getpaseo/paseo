@@ -688,6 +688,32 @@ it("keeps workspace-relative hover titles on explicit absolute file links", () =
   );
 });
 
+it.each([
+  [
+    "an angle-bracket destination",
+    "[Open](</repo/src/file.ts>)",
+    '[Open](</repo/src/file.ts> "src/file.ts")',
+  ],
+  ["an escaped slash", "[Open](\\/repo/src/file.ts)", '[Open](\\/repo/src/file.ts "src/file.ts")'],
+  [
+    "an escaped separator",
+    "[Open](/repo\\/src/file.ts)",
+    '[Open](/repo\\/src/file.ts "src/file.ts")',
+  ],
+  [
+    "a character reference",
+    "[Open](&#x2F;repo/src/file.ts)",
+    '[Open](&#x2F;repo/src/file.ts "src/file.ts")',
+  ],
+])("keeps the workspace hover title on a link written with %s", (_form, source, rendered) => {
+  expect(prepareMarkdownSource(source, "/repo").render()).toBe(rendered);
+});
+
+it("leaves links outside the workspace as written", () => {
+  const source = "[Docs](https://example.com/repo/x) and [Other](/repository/x) near /repo/x";
+  expect(prepareMarkdownSource(source, "/repo").render()).toBe(source);
+});
+
 it.each(['""', "''", "()"])("preserves an authored empty link title: %s", (title) => {
   const source = `[Open](/repo/file.ts ${title})`;
   expect(prepareMarkdownSource(source, "/repo").render()).toBe(source);
