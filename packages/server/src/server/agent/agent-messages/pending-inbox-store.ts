@@ -1,6 +1,6 @@
 // The synchronous factory reads the inbox once, before it can acknowledge admissions.
 // oxlint-disable-next-line paseo/no-sync-io
-import { readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { AgentAttachmentSchema, UploadedImageSchema } from "@getpaseo/protocol/messages";
 import { z } from "zod";
@@ -87,29 +87,27 @@ export function pendingMessageBytes(message: PendingAgentMessageInput): number {
 
 export class PendingInboxStore {
   private readonly filePath: string;
-  private readonly rejectedPath: string;
-  private readonly stalePath: string;
   private readonly quarantinePath: string;
   private readError: Error | undefined;
-  private setAside = false;
+  /** The snapshot this instance set aside and has not yet superseded. */
+  private ownStalePath: string | undefined;
   readonly limits: PendingInboxLimits;
 
   constructor(
-    directory: string,
+    private readonly directory: string,
     private readonly warn: (error: unknown, message: string) => void,
     limits: Partial<PendingInboxLimits> = {},
   ) {
     this.filePath = join(directory, "pending-inboxes.json");
-    this.rejectedPath = join(directory, "pending-inboxes.rejected.json");
-    this.stalePath = join(directory, "pending-inboxes.stale.json");
     this.quarantinePath = join(directory, "pending-inboxes.quarantine.json");
     this.limits = { ...PENDING_INBOX_LIMITS, ...limits };
   }
 
   load(): PendingAgentMessage[] {
-    if (this.fileSize(this.stalePath) !== undefined) {
+    const stale = this.staleSnapshots();
+    if (stale.length) {
       this.warn(
-        new Error(`Messages were not replayed; inspect ${this.stalePath}`),
+        new Error(`Messages were not replayed; inspect ${stale.join(", ")}`),
         "A pending agent message snapshot was set aside after a failed Stop write",
       );
     }
@@ -189,10 +187,11 @@ export class PendingInboxStore {
     if (this.readError) throw this.readError;
     const parsed = z.array(pendingMessageSchema).parse(messages);
     writePrivateFileAtomicSync(this.filePath, JSON.stringify(parsed));
-    if (this.setAside) {
-      // The new snapshot supersedes the one a failed write set aside.
-      this.setAside = false;
-      rmSync(this.stalePath, { force: true });
+    if (this.ownStalePath) {
+      // The new snapshot supersedes the one a failed write set aside. Earlier runs' files stay.
+      const superseded = this.ownStalePath;
+      this.ownStalePath = undefined;
+      rmSync(superseded, { force: true });
     }
   }
 
@@ -202,8 +201,9 @@ export class PendingInboxStore {
    */
   setAsideSnapshot(): boolean {
     try {
-      renameSync(this.filePath, this.stalePath);
-      this.setAside = true;
+      const stalePath = this.unusedAsidePath("stale");
+      renameSync(this.filePath, stalePath);
+      this.ownStalePath = stalePath;
       return true;
     } catch (error) {
       // No snapshot on disk: nothing can replay.
@@ -233,12 +233,14 @@ export class PendingInboxStore {
     const added = new Set(messages.map((message) => message.messageId));
     rows = [...rows.filter((row) => !added.has(row.messageId)), ...messages];
     rows = rows.slice(-QUARANTINE_ROWS);
-    let content = JSON.stringify(rows);
-    while (rows.length > 1 && Buffer.byteLength(content) > this.limits.fileBytes) {
-      rows = rows.slice(1);
-      content = JSON.stringify(rows);
+    const sizes = rows.map(pendingMessageBytes);
+    // An array adds its brackets and one comma between rows.
+    let bytes = sizes.reduce((sum, size) => sum + size + 1, 1);
+    let oldest = 0;
+    while (oldest < rows.length - 1 && bytes > this.limits.fileBytes) {
+      bytes -= sizes[oldest++]! + 1;
     }
-    writePrivateFileAtomicSync(this.quarantinePath, content);
+    writePrivateFileAtomicSync(this.quarantinePath, JSON.stringify(rows.slice(oldest)));
   }
 
   reportWriteFailure(error: unknown): void {
@@ -247,6 +249,28 @@ export class PendingInboxStore {
 
   report(error: unknown, message: string): void {
     this.warn(error, message);
+  }
+
+  private staleSnapshots(): string[] {
+    let names: string[];
+    try {
+      names = readdirSync(this.directory);
+    } catch {
+      return [];
+    }
+    return names
+      .filter((name) => name.startsWith("pending-inboxes.stale.") && name.endsWith(".json"))
+      .sort()
+      .map((name) => join(this.directory, name));
+  }
+
+  /** A timestamped name that no earlier set-aside file holds, so none is overwritten. */
+  private unusedAsidePath(kind: "stale" | "rejected"): string {
+    const stamp = new Date().toISOString().replaceAll(":", "-");
+    const base = join(this.directory, `pending-inboxes.${kind}.${stamp}`);
+    let path = `${base}.json`;
+    for (let copy = 1; this.fileSize(path) !== undefined; copy++) path = `${base}-${copy}.json`;
+    return path;
   }
 
   private fileSize(path: string): number | undefined {
@@ -281,7 +305,7 @@ export class PendingInboxStore {
   private reject(error: unknown, message: string): void {
     this.warn(error, message);
     try {
-      renameSync(this.filePath, this.rejectedPath);
+      renameSync(this.filePath, this.unusedAsidePath("rejected"));
     } catch (renameError) {
       this.readError = new Error("Unusable pending agent message file could not be moved", {
         cause: renameError,

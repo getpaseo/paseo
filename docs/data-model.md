@@ -564,15 +564,16 @@ directory is mode `0700` and each file `0600`. The schema and the size limits
 `packages/server/src/server/agent/agent-messages/pending-inbox-store.ts`. The file size is checked
 before the file is read.
 
-| File                              | Contents                                                                             |
-| --------------------------------- | ------------------------------------------------------------------------------------ |
-| `pending-inboxes.json`            | Queued and held messages. `status: "dispatching"` marks a handoff with no outcome.   |
-| `pending-inboxes.quarantine.json` | Messages that will not be sent again: unknown outcome, or replay attempts used up.   |
-| `pending-inboxes.rejected.json`   | A snapshot that was corrupt or over the file size limit at startup.                  |
-| `pending-inboxes.stale.json`      | A snapshot set aside because a Stop could not be written. Nothing in it is replayed. |
+| File                                   | Contents                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------ |
+| `pending-inboxes.json`                 | Queued and held messages. `status: "dispatching"` marks a handoff with no outcome.   |
+| `pending-inboxes.quarantine.json`      | Messages that will not be sent again: unknown outcome, or replay attempts used up.   |
+| `pending-inboxes.rejected.<time>.json` | A snapshot that was corrupt or over the file size limit at startup.                  |
+| `pending-inboxes.stale.<time>.json`    | A snapshot set aside because a Stop could not be written. Nothing in it is replayed. |
 
-The daemon does not read `rejected` or `stale` back. Inspect them and resend by hand. A later
-set-aside replaces the earlier file.
+The daemon does not read `rejected` or `stale` files back. Inspect them and resend by hand. Each
+set-aside gets its own file. The daemon removes only a `stale` file that it made itself, once it
+saves a newer snapshot; delete the others when you are done with them.
 
 --------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | `server-id` | Plain text, e.g. `srv_<base64url>` | Stable per-`$PASEO_HOME` daemon ID. Overridable via `PASEO_SERVER_ID` env. |

@@ -1,4 +1,5 @@
 import { AgentTurnBusyError, AgentTurnChangedError } from "../agent-prompt.js";
+import { AgentNotFoundError } from "../agent-loading.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2495,6 +2496,8 @@ describe("durable inbox recovery boundaries", () => {
   const never = () => new Promise<never>(() => {});
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
   type Options = Parameters<typeof createAgentMessageDelivery>[0];
+  type Delivery = ReturnType<typeof createAgentMessageDelivery>;
+  type Joined = Parameters<Parameters<Delivery["sendDirect"]>[1]>[0];
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), "paseo-recovery-"));
@@ -2580,6 +2583,92 @@ describe("durable inbox recovery boundaries", () => {
     restarted.clock.advance(60_000);
     await settle();
     expect(restarted.dispatch).not.toHaveBeenCalled();
+  });
+
+  test("riders whose start times out after the handoff are never sent again", async () => {
+    let timeOut!: (error: Error) => void;
+    const start = new Promise<void>((_resolve, reject) => {
+      timeOut = reject;
+    });
+    const original = boot({ awaitStart: () => start });
+    const receipt = original.delivery.enqueue(message);
+    const send = vi.fn(async (joined: Joined) => {
+      expect(joined.admit?.()).toBe(true);
+      return { disposition: "turn_started" as const, started: never() };
+    });
+    await original.delivery.sendDirect({ recipientId: "parent", prompt: "go" }, send);
+    expect(original.store.load()[0]?.status).toBe("dispatching");
+
+    const save = vi.spyOn(original.store, "save");
+    timeOut(new Error("provider run did not start within 60 seconds"));
+    await settle();
+    original.clock.advance(60_000);
+    await settle();
+    expect(original.dispatch).not.toHaveBeenCalled();
+    expect(original.onError).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ messageIds: ["first"] }),
+    );
+    // No write returned the row to the queue.
+    expect(save.mock.calls.flatMap(([rows]) => rows)).toEqual([]);
+    expect(original.store.load()).toEqual([]);
+    await expect(receipt.dispatched).rejects.toThrow("did not start");
+
+    const restarted = boot();
+    restarted.clock.advance(60_000);
+    await settle();
+    expect(restarted.dispatch).not.toHaveBeenCalled();
+  });
+
+  test("riders of a direct send that fails after the handoff are never sent again", async () => {
+    const original = boot();
+    const receipt = original.delivery.enqueue(message);
+    const save = vi.spyOn(original.store, "save");
+    const failure = new Error("steer failed on the network");
+    await expect(
+      original.delivery.sendDirect({ recipientId: "parent", prompt: "go" }, async (joined) => {
+        expect(joined.admit?.()).toBe(true);
+        save.mockClear();
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+    original.clock.advance(60_000);
+    await settle();
+    expect(original.dispatch).not.toHaveBeenCalled();
+    expect(save.mock.calls.flatMap(([rows]) => rows)).toEqual([]);
+    expect(original.store.load()).toEqual([]);
+    await expect(receipt.dispatched).rejects.toBe(failure);
+
+    const restarted = boot();
+    restarted.clock.advance(60_000);
+    await settle();
+    expect(restarted.dispatch).not.toHaveBeenCalled();
+  });
+
+  test("a restored message that can never be handed over frees its request key", async () => {
+    const seed = boot({ startPaused: true });
+    seed.delivery.enqueue({ ...message, receiptKey: "missing" });
+    seed.delivery.enqueue({
+      ...message,
+      recipientId: "other",
+      messageId: "second",
+      receiptKey: "withdrawn",
+    });
+    const discardReceipt = vi.fn(async () => {});
+    const restarted = boot({
+      startPaused: true,
+      discardReceipt,
+      dispatch: async () => {
+        throw new AgentNotFoundError("parent");
+      },
+    });
+    expect(restarted.delivery.withdrawPending("other", () => true)).toBe(1);
+    expect(discardReceipt).toHaveBeenCalledExactlyOnceWith("withdrawn");
+
+    restarted.delivery.resumePending();
+    await settle();
+    expect(discardReceipt.mock.calls).toEqual([["withdrawn"], ["missing"]]);
+    expect(restarted.store.load()).toEqual([]);
   });
 
   test("a failed removal write after acceptance cannot execute the message again", async () => {

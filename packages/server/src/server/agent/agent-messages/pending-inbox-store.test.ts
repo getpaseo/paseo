@@ -25,6 +25,11 @@ describe("pending inbox store", () => {
   afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
   });
+  const asideFiles = (kind: "stale" | "rejected") =>
+    readdirSync(directory)
+      .filter((name) => name.startsWith(`pending-inboxes.${kind}.`))
+      .sort()
+      .map((name) => join(directory, name));
 
   test.each([undefined, "{invalid JSON"])(
     "starts with an empty inbox when the file contains %s",
@@ -95,9 +100,13 @@ describe("pending inbox store", () => {
       expect.objectContaining({ name: "PendingInboxBudgetError" }),
       "Ignoring oversized pending message file",
     );
-    const rejected = join(directory, "pending-inboxes.rejected.json");
     expect(existsSync(file)).toBe(false);
-    expect(statSync(rejected).size).toBe(65);
+    const [rejected] = asideFiles("rejected");
+    expect(statSync(rejected!).size).toBe(65);
+
+    writeFileSync(file, "y".repeat(66));
+    expect(store.load()).toEqual([]);
+    expect(asideFiles("rejected").map((path) => statSync(path).size)).toEqual([65, 66]);
     store.save([]);
     expect(readFileSync(file, "utf8")).toBe("[]");
   });
@@ -117,19 +126,68 @@ describe("pending inbox store", () => {
   });
 
   test("replaces its own set-aside snapshot but keeps one left by an earlier run", () => {
-    const stale = join(directory, "pending-inboxes.stale.json");
     const running = new PendingInboxStore(directory, vi.fn());
     running.save([]);
     expect(running.setAsideSnapshot()).toBe(true);
     running.save([]);
-    expect(existsSync(stale)).toBe(false);
+    expect(asideFiles("stale")).toEqual([]);
 
     expect(running.setAsideSnapshot()).toBe(true);
     const warn = vi.fn();
     const restarted = new PendingInboxStore(directory, warn);
     expect(restarted.load()).toEqual([]);
     restarted.save([]);
-    expect(existsSync(stale)).toBe(true);
+    expect(asideFiles("stale")).toHaveLength(1);
     expect(warn).toHaveBeenCalledOnce();
+  });
+
+  test("a later run's failed write and recovery leave an earlier run's stale file alone", () => {
+    // The same millisecond for both set-asides: the names must still differ.
+    vi.useFakeTimers({ now: new Date("2026-11-29T12:00:00.000Z") });
+    try {
+      const row = (messageId: string) => ({
+        recipientId: "parent",
+        messageId,
+        prompt: "x",
+        activeTurnBehavior: "queue" as const,
+        held: false,
+        admittedAt: "2026-11-29T12:00:00.000Z",
+      });
+      const first = new PendingInboxStore(directory, vi.fn());
+      first.save([row("first-run")]);
+      first.setAsideSnapshot();
+      const [earlier] = asideFiles("stale");
+      const kept = readFileSync(earlier!, "utf8");
+
+      const second = new PendingInboxStore(directory, vi.fn());
+      second.save([row("second-run")]);
+      expect(second.setAsideSnapshot()).toBe(true);
+      expect(asideFiles("stale")).toHaveLength(2);
+      expect(readFileSync(earlier!, "utf8")).toBe(kept);
+
+      second.save([]);
+      expect(asideFiles("stale")).toEqual([earlier]);
+      expect(readFileSync(earlier!, "utf8")).toBe(kept);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("drops the oldest quarantined rows until the file fits", () => {
+    const row = (messageId: string) => ({
+      recipientId: "parent",
+      messageId,
+      prompt: "é".repeat(50),
+      activeTurnBehavior: "queue" as const,
+      held: false,
+      admittedAt: "2026-11-29T12:00:00.000Z",
+    });
+    const rows = [row("1"), row("2"), row("3")];
+    const fileBytes = Buffer.byteLength(JSON.stringify(rows.slice(1)));
+    const path = join(directory, "pending-inboxes.quarantine.json");
+    new PendingInboxStore(directory, vi.fn(), { fileBytes }).quarantine(rows);
+    expect(readFileSync(path, "utf8")).toBe(JSON.stringify(rows.slice(1)));
+    new PendingInboxStore(directory, vi.fn(), { fileBytes: fileBytes - 1 }).quarantine(rows);
+    expect(readFileSync(path, "utf8")).toBe(JSON.stringify(rows.slice(2)));
   });
 });

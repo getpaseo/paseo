@@ -180,6 +180,8 @@ Delivery is at most once from the moment a prompt is handed to the provider. The
 handoff before making it. If it stops before learning the outcome, the next daemon moves the message
 to the quarantine file and does not send it again, because the provider may already have run it. A
 replayed message that fails before handoff is retried with exponential backoff, then quarantined.
+Queued messages that ride a person's prompt follow the same rule: once the handoff is recorded, a
+failed or timed-out start fails them instead of returning them to the queue.
 
 A Stop is written to disk too. If that write fails, the daemon retries it, and a daemon that exits
 first sets the whole snapshot aside so that no stopped message starts a turn after restart.

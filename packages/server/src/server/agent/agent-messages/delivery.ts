@@ -532,11 +532,20 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     message.reject(error);
   }
 
+  /** A restored message no provider was handed will never be sent: its request may be retried. */
+  function discardUnsentReceipt(message: Admitted): void {
+    if (message.restored && !message.dispatching && message.receiptKey)
+      writeReceipt(dependencies.discardReceipt?.(message.receiptKey));
+  }
+
   /** Drop messages whose dispatch failed for good. */
   function abandon(messages: Admitted[], error: unknown): void {
     if (!messages.length) return;
     persistAfterTransition(messages);
-    for (const message of messages) fail(message, error);
+    for (const message of messages) {
+      discardUnsentReceipt(message);
+      fail(message, error);
+    }
   }
 
   /** Try restored messages again later, and give up on them after enough attempts. */
@@ -554,8 +563,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         ),
         "Dropping restored agent messages",
       );
-      for (const message of exhausted)
-        if (message.receiptKey) writeReceipt(dependencies.discardReceipt?.(message.receiptKey));
       abandon(exhausted, error);
     }
     const inbox = inboxes.get(recipientId);
@@ -860,6 +867,22 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /**
+   * The direct prompt that carried these messages failed. If they were never marked as handed
+   * over, they go again, in their place. A provider may have marked ones, whatever the failure
+   * says, so they fail and are not sent again. Shutting down, their mark stays on disk.
+   */
+  function releaseRiders(riders: Admitted[], error: unknown): void {
+    if (!riders.some((message) => message.dispatching)) {
+      handBack(riders);
+      return;
+    }
+    if (store && closed) return;
+    const request = requestFor(riders[0]!.recipientId, riders, false, () => false);
+    abandon(riders, error);
+    dependencies.onError(error, request);
+  }
+
+  /**
    * Messages that rode a direct prompt are delivered when the provider admits that prompt.
    * Until it answers, nothing later may pass them.
    */
@@ -869,10 +892,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (result.disposition === "turn_started") {
       try {
         await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);
-      } catch {
-        // The provider rejected the prompt that carried them. They go again, in their place.
-        // Shutting down, a start that failed proves nothing, so the mark stays.
-        if (!(store && closed)) handBack(riders);
+      } catch (error) {
+        releaseRiders(riders, error);
         return;
       }
     }
@@ -982,8 +1003,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const present = dropped.filter((item) =>
         inboxes.get(item.recipientId)?.messages.includes(item),
       );
-      for (const item of present)
-        if (item.receiptKey) writeReceipt(dependencies.discardReceipt?.(item.receiptKey));
       abandon(present, new Error("Pending agent message recipient is unavailable"));
     }
     for (const [recipientId, inbox] of inboxes) {
@@ -1034,6 +1053,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       );
       if (withdrawn.length) persist(withdrawn, recipientId);
       for (const message of withdrawn) {
+        discardUnsentReceipt(message);
         settle(message, "withdrawn");
         message.reject(new DOMException("Agent message withdrawn", "AbortError"));
       }
@@ -1092,9 +1112,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             for (const message of riders) message.beforeDispatch?.();
             result = await send(joined);
           } catch (error) {
-            // Shutting down after the handoff, the provider may have the prompt: keep the mark.
-            if (!(store && closed && riders.some((message) => message.dispatching)))
-              handBack(riders);
+            releaseRiders(riders, error);
             reject(blocked ?? error);
             return;
           }
