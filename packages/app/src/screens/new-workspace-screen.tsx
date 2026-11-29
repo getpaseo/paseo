@@ -82,7 +82,11 @@ import {
 } from "@/projects/host-projects";
 import { useProjectIcons } from "@/projects/icons";
 import type { ComposerAttachment } from "@/attachments/types";
-import { useDraftWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
+import {
+  useDraftWorkspaceAttachmentScopeKey,
+  useWorkspaceAttachmentsStore,
+  buildDraftWorkspaceAttachmentScopeKey,
+} from "@/attachments/workspace-attachments-store";
 import type { MessagePayload } from "@/composer/types";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { AgentAttachment, ForgeSearchItem } from "@getpaseo/protocol/messages";
@@ -567,6 +571,13 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   if (!provider) {
     throw new Error(input.labels.selectModel);
   }
+  await useWorkspaceAttachmentsStore.hydrate();
+  handOffDraftContext({
+    draftId: input.draftId,
+    sourceScopeKey: input.draftContextScopeKey,
+    attachments,
+  });
+  await useWorkspaceAttachmentsStore.checkpoint();
   const attachmentSubmitFormat = resolveComposerAttachmentSubmitFormat({
     supportsForgeAttachments: input.supportsForgeSearch,
   });
@@ -671,6 +682,12 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     throw error;
   }
   clearConsumedDraft();
+  if (delivery.outcome === "background") {
+    useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({
+      scopeKey: buildDraftWorkspaceAttachmentScopeKey(input.draftId),
+    });
+  }
+  await useWorkspaceAttachmentsStore.checkpoint();
   await flushDraftPersistStorage();
   return delivery.outcome;
 }
@@ -795,7 +812,6 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     agentCreation: input.agentCreation,
   });
   handOffDraftMetadata({ serverId, draftId, metadata: composerState.metadata });
-  handOffDraftContext({ draftId, sourceScopeKey: input.draftContextScopeKey, attachments });
   input.clearConsumedDraft("handoff");
   navigateToWorkspace({
     serverId,
@@ -1839,7 +1855,7 @@ export function NewWorkspaceScreen({
       submitButtonAccessibilityLabel={t("newWorkspace.create")}
       submitButtonTestID="workspace-create-submit"
       submitIcon="return"
-      isSubmitLoading={isPending}
+      isSubmitLoading={isPending || !chatDraft.isHydrated}
       waitForForgeAutoAttachOnSubmit
       submitBehavior="preserve-and-lock"
       blurOnSubmit={true}

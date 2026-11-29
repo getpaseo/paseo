@@ -1,3 +1,9 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { persist, type StateStorage } from "zustand/middleware";
+import { z } from "zod";
+import { WorkspaceContextSchema } from "./context-storage";
+import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import { createDraftPersistStorage } from "@/stores/draft-store/persistence";
 import { useMemo } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/shallow";
@@ -113,56 +119,127 @@ export function appendWorkspaceAttachment(
   return [...next, attachment];
 }
 
-export const useWorkspaceAttachmentsStore = create<WorkspaceAttachmentsStore>()((set) => ({
-  attachmentsByScope: {},
-  setWorkspaceAttachments: ({ scopeKey, attachments }) => {
-    set((state) => {
-      const current = state.attachmentsByScope[scopeKey] ?? EMPTY_WORKSPACE_ATTACHMENTS;
-      if (areWorkspaceAttachmentsEqual(current, attachments)) {
-        return state;
-      }
-      if (attachments.length === 0) {
-        if (!state.attachmentsByScope[scopeKey]) {
-          return state;
-        }
-        const next = { ...state.attachmentsByScope };
-        delete next[scopeKey];
-        return { attachmentsByScope: next };
-      }
-      return {
-        attachmentsByScope: {
-          ...state.attachmentsByScope,
-          [scopeKey]: attachments,
+const CONTEXT_STORAGE_KEY = "draft-workspace-context";
+const ContextStateSchema: z.ZodType<WorkspaceAttachmentsStoreState> = z.object({
+  attachmentsByScope: z.record(z.string(), z.array(WorkspaceContextSchema)),
+});
+function persistedContext(state: WorkspaceAttachmentsStoreState): WorkspaceAttachmentsStoreState {
+  return {
+    attachmentsByScope: Object.fromEntries(
+      Object.entries(state.attachmentsByScope).filter(([key]) =>
+        key.startsWith("workspace-attachments:draft="),
+      ),
+    ),
+  };
+}
+export function createWorkspaceAttachmentsStore(storage: StateStorage = AsyncStorage) {
+  const checkpointStorage = createDraftPersistStorage(
+    createValidatedPersistStorage(storage, ContextStateSchema),
+  );
+  const touched = new Set<string>();
+  let hydration: Promise<void> | undefined;
+  let hydrationError: unknown;
+  let hydrated = false;
+  const store = create<WorkspaceAttachmentsStore>()(
+    persist<WorkspaceAttachmentsStore, [], [], WorkspaceAttachmentsStoreState>(
+      (set) => ({
+        attachmentsByScope: {},
+        setWorkspaceAttachments: ({ scopeKey, attachments }) => {
+          touched.add(scopeKey);
+          set((state) => {
+            const current = state.attachmentsByScope[scopeKey] ?? EMPTY_WORKSPACE_ATTACHMENTS;
+            if (areWorkspaceAttachmentsEqual(current, attachments)) {
+              return state;
+            }
+            if (attachments.length === 0) {
+              if (!state.attachmentsByScope[scopeKey]) {
+                return state;
+              }
+              const next = { ...state.attachmentsByScope };
+              delete next[scopeKey];
+              return { attachmentsByScope: next };
+            }
+            return {
+              attachmentsByScope: {
+                ...state.attachmentsByScope,
+                [scopeKey]: attachments,
+              },
+            };
+          });
         },
-      };
-    });
-  },
-  addWorkspaceAttachment: ({ scopeKey, attachment }) => {
-    set((state) => {
-      const current = state.attachmentsByScope[scopeKey] ?? EMPTY_WORKSPACE_ATTACHMENTS;
-      const attachments = appendWorkspaceAttachment(current, attachment);
-      if (areWorkspaceAttachmentsEqual(current, attachments)) {
-        return state;
-      }
-      return {
-        attachmentsByScope: {
-          ...state.attachmentsByScope,
-          [scopeKey]: attachments,
+        addWorkspaceAttachment: ({ scopeKey, attachment }) => {
+          touched.add(scopeKey);
+          set((state) => {
+            const current = state.attachmentsByScope[scopeKey] ?? EMPTY_WORKSPACE_ATTACHMENTS;
+            const attachments = appendWorkspaceAttachment(current, attachment);
+            if (areWorkspaceAttachmentsEqual(current, attachments)) {
+              return state;
+            }
+            return {
+              attachmentsByScope: {
+                ...state.attachmentsByScope,
+                [scopeKey]: attachments,
+              },
+            };
+          });
         },
-      };
-    });
-  },
-  clearWorkspaceAttachments: ({ scopeKey }) => {
-    set((state) => {
-      if (!state.attachmentsByScope[scopeKey]) {
-        return state;
-      }
-      const next = { ...state.attachmentsByScope };
-      delete next[scopeKey];
-      return { attachmentsByScope: next };
-    });
-  },
-}));
+        clearWorkspaceAttachments: ({ scopeKey }) => {
+          touched.add(scopeKey);
+          set((state) => {
+            if (!state.attachmentsByScope[scopeKey]) {
+              return state;
+            }
+            const next = { ...state.attachmentsByScope };
+            delete next[scopeKey];
+            return { attachmentsByScope: next };
+          });
+        },
+      }),
+      {
+        name: CONTEXT_STORAGE_KEY,
+        version: 1,
+        storage: {
+          ...checkpointStorage,
+          setItem: (name, value) => {
+            if (hydrated) return checkpointStorage.setItem(name, value);
+          },
+        },
+        partialize: persistedContext,
+        skipHydration: true,
+        merge: (saved, current) => {
+          const parsed = ContextStateSchema.safeParse(saved);
+          const restored = parsed.success ? { ...parsed.data.attachmentsByScope } : {};
+          for (const key of touched) delete restored[key];
+          return { ...current, attachmentsByScope: { ...restored, ...current.attachmentsByScope } };
+        },
+        onRehydrateStorage: () => (_state, error) => {
+          hydrationError = error;
+          hydrated = error === undefined;
+        },
+      },
+    ),
+  );
+  const hydrate = async () => {
+    if (!store.persist.hasHydrated()) {
+      hydration ??= Promise.resolve(store.persist.rehydrate()).finally(() => {
+        hydration = undefined;
+      });
+      await hydration;
+      if (hydrationError !== undefined) throw hydrationError;
+    }
+  };
+  return Object.assign(store, {
+    hydrate,
+    checkpoint: async () => {
+      await hydrate();
+      await checkpointStorage.checkpoint(CONTEXT_STORAGE_KEY, {
+        state: persistedContext(store.getState()),
+        version: 1,
+      });
+    },
+  });
+}
+export const useWorkspaceAttachmentsStore = createWorkspaceAttachmentsStore();
 
 export function useWorkspaceAttachmentScopeKey(input: WorkspaceAttachmentScope): string {
   const isDraftScope = input.kind === "draft";

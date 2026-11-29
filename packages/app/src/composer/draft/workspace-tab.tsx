@@ -513,6 +513,7 @@ export function WorkspaceDraftComposer({
       initialAttempt: initialCreateAttempt,
       allowEmptyText: allowsEmptyAutoSubmit,
       validateBeforeSubmit: ({ text, attachments }) => {
+        if (!draftInput.isHydrated) return t("common.loading");
         const allowsEmptyDraftText = shouldAllowEmptyDraftText({
           allowsEmptyAutoSubmit,
           attachments,
@@ -662,7 +663,7 @@ export function WorkspaceDraftComposer({
         workspaceId={workspaceId}
         isPaneFocused={isPaneFocused}
         onSubmitMessage={handleCreateFromInput}
-        isSubmitLoading={isSubmitting}
+        isSubmitLoading={isSubmitting || !draftInput.isHydrated}
         blurOnSubmit={true}
         textSource={draftInput.textSource}
         onChangeText={draftInput.editText}

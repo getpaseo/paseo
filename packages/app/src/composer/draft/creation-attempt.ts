@@ -411,6 +411,7 @@ export function createDraftCreations(deps: Dependencies) {
       async () => {
         await scope.writes;
         const prior = scope.record.attempt;
+        // COMPAT(creationLifecycle): added in v0.18.2, remove after 2027-06-01.
         // A retained workspace with no attempt is the legacy agent-not-sent rollback.
         const canRetire = prior
           ? (prior.kind === "workspace" && prior.agentRequested === false) ||
@@ -517,6 +518,7 @@ export function createDraftCreations(deps: Dependencies) {
         return result;
       } catch (error) {
         if (deps.isNotSent(error)) {
+          // COMPAT(creationLifecycle): added in v0.18.2, remove after 2027-06-01.
           // Legacy workspace creation sends the agent separately. Its local rejection cannot
           // undo a confirmed workspace, and the next retry must skip provisioning entirely.
           const stagedWorkspace = scope.record.workspace && !admitted.previous.workspace;

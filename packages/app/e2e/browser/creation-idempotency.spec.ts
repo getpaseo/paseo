@@ -1,3 +1,9 @@
+import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
+import { awaitAssistantMessage } from "../support/helpers/agent-stream";
+import {
+  forkMostRecentAssistantTurnToNewWorkspace,
+  expectChatHistoryAttachment,
+} from "../support/helpers/assistant-fork";
 import { draftCreationKey } from "../../src/composer/draft/creation-key";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { chooseModel, reselectModel } from "../support/helpers/model-memory";
@@ -1240,5 +1246,46 @@ test("New workspace keeps submitted metadata and retires its handed-off identity
     await creation.expectCreatedWorkspaceCount(2);
   } finally {
     await imageRead.release();
+  }
+});
+
+test("a forked handoff restores its context and recovers the completed agent after reload", async ({
+  page,
+  startup,
+}) => {
+  test.setTimeout(120_000);
+  await startup.release();
+  const source = await seedMockAgentWorkspace({
+    repoPrefix: "fork-context-recovery-",
+    title: "Fork source",
+    model: "ten-second-stream",
+    initialPrompt: "emit 1 coalesced agent stream updates for the source conversation.",
+  });
+  try {
+    await openAgentRoute(page, source);
+    await awaitAssistantMessage(page);
+    await source.client.waitForFinish(source.agentId, 45_000);
+    await forkMostRecentAssistantTurnToNewWorkspace(page);
+    await expectChatHistoryAttachment(page);
+    await selectWorkspaceIsolation(page, "local");
+    await startup.hold();
+    await fillComposerDraft(page, "Continue the forked conversation");
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await expect(
+      page.locator('[data-testid^="workspace-tab-draft_"][aria-selected="true"]:visible'),
+    ).toBeVisible();
+    await page.reload();
+    await expectChatHistoryAttachment(page);
+    await startup.release();
+    await expect.poll(async () => (await source.client.fetchAgents()).entries.length).toBe(2);
+    await fillComposerDraft(page, "Continue the forked conversation");
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    await expect(
+      page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+    ).toBeVisible();
+    expect((await source.client.fetchAgents()).entries).toHaveLength(2);
+  } finally {
+    await startup.release();
+    await source.cleanup();
   }
 });

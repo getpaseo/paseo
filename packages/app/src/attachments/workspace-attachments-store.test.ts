@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkspaceComposerAttachment } from "./types";
 import {
   appendWorkspaceAttachment,
+  createWorkspaceAttachmentsStore,
   buildDraftWorkspaceAttachmentScopeKey,
   buildWorkspaceAttachmentScopeKey,
   collectWorkspaceAttachmentsForScopes,
@@ -192,4 +193,90 @@ describe("workspace attachments store", () => {
       }),
     ).toEqual([draftContext, workspaceContext]);
   });
+});
+
+it("checkpoints submitted draft context before restoring it in a fresh store", async () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      values.delete(key);
+    },
+  };
+  const store = createWorkspaceAttachmentsStore(storage);
+  await store.hydrate();
+  const scopeKey = buildDraftWorkspaceAttachmentScopeKey("submitted-fork");
+  const history: WorkspaceComposerAttachment = {
+    kind: "chat_history",
+    id: "history",
+    source: { serverId: "host", agentId: "source" },
+    attachment: {
+      type: "text",
+      mimeType: "text/plain",
+      contextKind: "chat_history",
+      text: "Original conversation",
+    },
+  };
+  const context = [history, reviewAttachment("Review feedback")];
+  store.getState().setWorkspaceAttachments({ scopeKey, attachments: context });
+  store
+    .getState()
+    .setWorkspaceAttachments({ scopeKey: "workspace:transient", attachments: context });
+  await store.checkpoint();
+  const restored = createWorkspaceAttachmentsStore(storage);
+  await restored.hydrate();
+  expect(restored.getState().attachmentsByScope).toEqual({ [scopeKey]: context });
+  restored.getState().clearWorkspaceAttachments({ scopeKey });
+  await restored.checkpoint();
+  const completed = createWorkspaceAttachmentsStore(storage);
+  await completed.hydrate();
+  expect(completed.getState().attachmentsByScope).toEqual({});
+});
+
+it("rejects a context checkpoint whose storage write fails", async () => {
+  const store = createWorkspaceAttachmentsStore({
+    getItem: async () => null,
+    setItem: async () => {
+      throw new Error("Context storage unavailable");
+    },
+    removeItem: async () => {},
+  });
+  await expect(store.checkpoint()).rejects.toThrow("Context storage unavailable");
+});
+
+it("preserves newer context edits while persisted context is hydrating", async () => {
+  const scopeKey = buildDraftWorkspaceAttachmentScopeKey("loading");
+  let release!: (value: string) => void;
+  const read = new Promise<string>((resolve) => {
+    release = resolve;
+  });
+  let writes = 0;
+  const store = createWorkspaceAttachmentsStore({
+    getItem: () => read,
+    setItem: async () => {
+      writes++;
+    },
+    removeItem: async () => {},
+  });
+  const hydration = store.hydrate();
+  const newer = reviewAttachment("Newer review");
+  store.getState().setWorkspaceAttachments({ scopeKey, attachments: [newer] });
+  expect(writes).toBe(0);
+  release(
+    JSON.stringify({
+      version: 1,
+      state: {
+        attachmentsByScope: {
+          [scopeKey]: [reviewAttachment("Old review")],
+        },
+      },
+    }),
+  );
+  await hydration;
+  expect(store.getState().attachmentsByScope[scopeKey]).toEqual([newer]);
+  await store.checkpoint();
+  expect(writes).toBe(1);
 });

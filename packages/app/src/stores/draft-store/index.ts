@@ -218,6 +218,12 @@ const migrateLegacyImages: MigrateLegacyImages = async (images) => {
 
 async function runAttachmentGc(): Promise<void> {
   gcScheduled = false;
+  // Persisted context may retain browser-element screenshots after a reload.
+  try {
+    await useWorkspaceAttachmentsStore.hydrate();
+  } catch {
+    return;
+  }
   const nowMs = Date.now();
 
   useDraftStore.setState((state) => {

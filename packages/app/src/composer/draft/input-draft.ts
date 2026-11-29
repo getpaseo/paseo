@@ -1,3 +1,4 @@
+import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { UserComposerAttachment } from "@/attachments/types";
@@ -247,6 +248,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      await useWorkspaceAttachmentsStore.hydrate();
       await useDraftStore.getState().hydrateDraftInput({ draftKey });
       if (!cancelled) {
         const hydratedText = useDraftStore.getState().getDraftInput(draftKey)?.text ?? "";
