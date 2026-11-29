@@ -1,6 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
-import { toErrorMessage } from "@/utils/error-messages";
 
 export const schedulesQueryBaseKey = ["schedules"] as const;
 
@@ -27,10 +26,8 @@ export interface AggregatedSchedule extends ScheduleSummary {
   serverName: string;
 }
 
-export interface ScheduleHostError {
-  serverId: string;
-  serverName: string;
-  message: string;
+export interface ScheduleHostWarning extends ScheduleHostInput {
+  reason: "connecting" | "request-failed";
 }
 
 export interface FetchAggregatedSchedulesConnectingResult {
@@ -40,7 +37,7 @@ export interface FetchAggregatedSchedulesConnectingResult {
 export interface FetchAggregatedSchedulesResult {
   status: "loaded";
   data: AggregatedSchedule[];
-  hostErrors: ScheduleHostError[];
+  hostWarnings: ScheduleHostWarning[];
 }
 
 export type FetchAggregatedSchedulesState =
@@ -62,9 +59,9 @@ export interface FetchAggregatedSchedulesInput {
  * Connectivity is checked here at execution time, so explicit query refreshes
  * pick up the currently connected host set.
  *
- * Offline hosts are skipped. A connected host that fails contributes to
- * `hostErrors` (surfaced as a banner) while the rest still render; only when
- * every connected host fails do we throw so the screen shows a full error.
+ * Offline hosts are skipped. Hosts that are still connecting or fail to load
+ * schedules contribute warnings. If every request fails, the screen shows
+ * a full error instead.
  */
 export async function fetchAggregatedSchedules(
   input: FetchAggregatedSchedulesInput,
@@ -82,9 +79,9 @@ export async function fetchAggregatedSchedules(
   }
 
   const schedules: AggregatedSchedule[] = [];
-  const hostErrors: ScheduleHostError[] = [];
-  const settlingHosts: ScheduleHostInput[] = [];
+  const hostWarnings: ScheduleHostWarning[] = [];
   let connectedAttempts = 0;
+  let failedAttempts = 0;
 
   await Promise.all(
     input.hosts.map(async (host) => {
@@ -93,7 +90,7 @@ export async function fetchAggregatedSchedules(
       const client = input.runtime.getClient(host.serverId);
       if (!client || !isOnline) {
         if (isScheduleHostConnectionSettling(snapshot)) {
-          settlingHosts.push(host);
+          hostWarnings.push({ ...host, reason: "connecting" });
         }
         return;
       }
@@ -106,31 +103,18 @@ export async function fetchAggregatedSchedules(
         for (const schedule of payload.schedules) {
           schedules.push({ ...schedule, serverId: host.serverId, serverName: host.serverName });
         }
-      } catch (error) {
-        hostErrors.push({
-          serverId: host.serverId,
-          serverName: host.serverName,
-          message: toErrorMessage(error),
-        });
+      } catch {
+        failedAttempts += 1;
+        hostWarnings.push({ ...host, reason: "request-failed" });
       }
     }),
   );
 
-  if (connectedAttempts > 0 && schedules.length === 0 && hostErrors.length === connectedAttempts) {
+  if (connectedAttempts > 0 && failedAttempts === connectedAttempts) {
     throw new Error(ALL_SCHEDULE_HOSTS_FAILED_MESSAGE);
   }
 
-  // A connecting host must not hide an empty result from hosts that answered.
-  // Keep it visible as a partial-result warning until its connection settles.
-  for (const host of settlingHosts) {
-    hostErrors.push({
-      serverId: host.serverId,
-      serverName: host.serverName,
-      message: "Still connecting; schedules from this host are not shown yet",
-    });
-  }
-
-  return { status: "loaded", data: schedules, hostErrors };
+  return { status: "loaded", data: schedules, hostWarnings };
 }
 
 function isScheduleHostConnectionSettling(

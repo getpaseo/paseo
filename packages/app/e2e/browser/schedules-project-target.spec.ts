@@ -194,9 +194,7 @@ async function openSchedulesWithConnectingHost(
 
 async function expectPartialEmptySchedules(page: Page): Promise<void> {
   await expect(page.getByText("No active schedules", { exact: true })).toBeVisible();
-  await expect(
-    page.getByText("Connecting host: Could not load schedules", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("Connecting host: Still connecting", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "New schedule", exact: true })).toBeVisible();
 }
 

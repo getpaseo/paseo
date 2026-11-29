@@ -102,7 +102,7 @@ describe("fetchAggregatedSchedules load state", () => {
       }),
     });
 
-    expect(result).toEqual({ status: "loaded", data: [], hostErrors: [] });
+    expect(result).toEqual({ status: "loaded", data: [], hostWarnings: [] });
   });
 
   it("shows the empty result with a warning while another host is connecting", async () => {
@@ -125,11 +125,11 @@ describe("fetchAggregatedSchedules load state", () => {
     expect(result).toEqual({
       status: "loaded",
       data: [],
-      hostErrors: [
+      hostWarnings: [
         {
           serverId: "host-b",
           serverName: "Host B",
-          message: "Still connecting; schedules from this host are not shown yet",
+          reason: "connecting",
         },
       ],
     });
@@ -152,10 +152,10 @@ describe("fetchAggregatedSchedules load state", () => {
       expect(result).toEqual({
         status: "loaded",
         data: includedHosts.map((serverId) => ({ ...schedule, serverId, serverName: "Host B" })),
-        hostErrors: missingHosts.map((serverId) => ({
+        hostWarnings: missingHosts.map((serverId) => ({
           serverId,
           serverName: "Host B",
-          message: "Still connecting; schedules from this host are not shown yet",
+          reason: "connecting",
         })),
       });
     },
@@ -201,11 +201,11 @@ describe("fetchAggregatedSchedules load state", () => {
     expect(result).toEqual({
       status: "loaded",
       data: [{ ...schedule, serverId: "host-a", serverName: "Host A" }],
-      hostErrors: [
+      hostWarnings: [
         {
           serverId: "host-b",
           serverName: "Host B",
-          message: "Still connecting; schedules from this host are not shown yet",
+          reason: "connecting",
         },
       ],
     });
