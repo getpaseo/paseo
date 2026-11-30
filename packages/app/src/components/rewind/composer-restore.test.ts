@@ -1,29 +1,9 @@
 import { describe, expect, test } from "vitest";
-import type { AttachmentMetadata, UserComposerAttachment } from "@/attachments/types";
+import type { AttachmentMetadata } from "@/attachments/types";
 import type { UploadedFileAttachment } from "@getpaseo/protocol/messages";
 import { splitComposerAttachmentsForSubmit } from "@/composer/attachments/submit";
-import { restoreComposerAttachmentsIfEmpty, restoreComposerTextIfEmpty } from "./composer-restore";
+import { composeRewoundAttachments } from "./composer-restore";
 import { shouldRestoreComposerForRewindMode } from "./rewind-mode";
-
-describe("restoreComposerTextIfEmpty", () => {
-  test("restores the rewound message when the composer is empty", () => {
-    expect(
-      restoreComposerTextIfEmpty({
-        currentText: "",
-        rewoundText: "message before rewind",
-      }),
-    ).toBe("message before rewind");
-  });
-
-  test("preserves an existing composer draft", () => {
-    expect(
-      restoreComposerTextIfEmpty({
-        currentText: "keep this draft",
-        rewoundText: "message before rewind",
-      }),
-    ).toBe("keep this draft");
-  });
-});
 
 describe("shouldRestoreComposerForRewindMode", () => {
   test("restores only conversation-mutating rewind modes", () => {
@@ -50,11 +30,12 @@ const file: UploadedFileAttachment = {
   path: "/uploads/notes.txt",
 };
 
-describe("restoreComposerAttachmentsIfEmpty", () => {
+describe("composeRewoundAttachments", () => {
   test("restores images and uploaded files ready for resubmission", () => {
-    const restored = restoreComposerAttachmentsIfEmpty({
-      currentAttachments: [],
-      rewoundMessage: { text: "Review these", images: [image], attachments: [file] },
+    const restored = composeRewoundAttachments({
+      text: "Review these",
+      images: [image],
+      attachments: [file],
     });
     expect(restored).toEqual([
       { kind: "image", metadata: image },
@@ -66,30 +47,19 @@ describe("restoreComposerAttachmentsIfEmpty", () => {
     });
   });
 
-  test("preserves attachments added to an existing draft", () => {
-    const draft: UserComposerAttachment[] = [{ kind: "file", attachment: file }];
-    expect(
-      restoreComposerAttachmentsIfEmpty({
-        currentAttachments: draft,
-        rewoundMessage: { text: "", images: [image] },
-      }),
-    ).toBe(draft);
-  });
-
   test("restores an image-only message", () => {
     expect(
-      restoreComposerAttachmentsIfEmpty({
-        currentAttachments: [],
-        rewoundMessage: { text: "", images: [image] },
+      composeRewoundAttachments({
+        text: "",
+        images: [image],
       }),
     ).toEqual([{ kind: "image", metadata: image }]);
   });
 
   test("keeps text-only messages free of attachments", () => {
     expect(
-      restoreComposerAttachmentsIfEmpty({
-        currentAttachments: [],
-        rewoundMessage: { text: "hello" },
+      composeRewoundAttachments({
+        text: "hello",
       }),
     ).toEqual([]);
   });

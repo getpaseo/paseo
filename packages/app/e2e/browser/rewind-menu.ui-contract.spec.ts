@@ -469,6 +469,59 @@ test.describe("Rewind sheet", () => {
     }
   });
 
+  const existingDrafts = [
+    {
+      name: "typed text",
+      text: "Keep this draft.",
+      fileCount: 0,
+      prepare: (page: Page) => fillComposerDraft(page, "Keep this draft."),
+    },
+    {
+      name: "an uploaded file",
+      text: "",
+      fileCount: 1,
+      prepare: async (page: Page) => {
+        await attachFileFromMenu(page, {
+          name: "draft.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("Keep this draft file"),
+        });
+        await expectAttachmentPill(page, "composer-file-attachment-pill");
+      },
+    },
+  ];
+
+  for (const draft of existingDrafts) {
+    test(`preserves a draft containing ${draft.name} when rewinding a sent image`, async ({
+      page,
+    }) => {
+      const prompt = "Review this image before rewind.";
+      const session = await seedMockAgentWorkspace({
+        repoPrefix: "rewind-keeps-draft-e2e-",
+        title: "Rewind with an existing draft",
+      });
+      try {
+        await openAgentRoute(page, session);
+        await expectComposerVisible(page);
+        await attachComposerTestImage(page);
+        await expectAttachmentPill(page, "composer-image-attachment-pill");
+        await submitMessageWithButton(page, prompt);
+        await session.client.waitForFinish(session.agentId);
+        await draft.prepare(page);
+
+        await rewindMessageWithImage(page, prompt);
+        await expectUserMessageCount(page, 0);
+        await expectComposerDraft(page, draft.text);
+        await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+        await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(
+          draft.fileCount,
+        );
+      } finally {
+        await session.cleanup();
+      }
+    });
+  }
+
   test("surfaces rewind failures without crashing the page", async ({ page }) => {
     const firstPrompt = "emit 1 coalesced agent stream updates for failed rewind turn.";
     const rewindError = "No file checkpoint found for message rewind-failure-e2e.";
