@@ -1677,7 +1677,7 @@ describe("createWebStreamStrategy", () => {
             },
           },
           timestamp: new Date("2026-11-29T13:00:00.000Z"),
-          timelineCursor: { epoch: "epoch-1", seq: 1 },
+          timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
         },
         {
           event: {
@@ -1691,7 +1691,7 @@ describe("createWebStreamStrategy", () => {
             },
           },
           timestamp: new Date("2026-11-29T13:00:01.000Z"),
-          timelineCursor: { epoch: "epoch-1", seq: 2 },
+          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
         },
       ],
       { source: "canonical" },
