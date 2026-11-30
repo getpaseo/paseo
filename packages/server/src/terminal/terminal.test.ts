@@ -1620,9 +1620,8 @@ describe("killAndWait", () => {
     }
   }
 
-  // The worker's shutdown and "Restart and close terminals" end every terminal with
-  // killAndWait and then exit, so the program must be gone when it resolves.
-  it("ends a program that survives the soft kill before it resolves", async () => {
+  // A program that ignores SIGHUP, so only a hard kill ends it.
+  async function startStubbornProgram() {
     const dir = mkdtempSync(join(tmpdir(), "terminal-kill-and-wait-"));
     temporaryDirs.push(dir);
     const pidFile = join(dir, "program.pid");
@@ -1643,9 +1642,27 @@ describe("killAndWait", () => {
     const deadline = Date.now() + 10_000;
     while (!existsSync(pidFile) && Date.now() < deadline) await delay(50);
     const pid = Number(readFileSync(pidFile, "utf8"));
+    return { session, pid };
+  }
+
+  // The worker's shutdown and "Restart and close terminals" end every terminal with
+  // killAndWait and then exit, so the program must be gone when it resolves.
+  it("ends a program that survives the soft kill before it resolves", async () => {
+    const { session, pid } = await startStubbornProgram();
     expect(isAlive(pid)).toBe(true);
 
     await session.killAndWait({ gracefulTimeoutMs: 0 });
+
+    expect(isAlive(pid)).toBe(false);
+  });
+
+  // On Windows, node-pty reports an exit as soon as its kill closes the console, before the
+  // program ends, so the graceful wait succeeds while the program still runs.
+  it("ends the program before it resolves when the soft kill reports an exit", async () => {
+    const { session, pid } = await startStubbornProgram();
+    expect(isAlive(pid)).toBe(true);
+
+    await session.killAndWait();
 
     expect(isAlive(pid)).toBe(false);
   });
