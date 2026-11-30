@@ -280,6 +280,8 @@ export const ru: TranslationResources = {
       failedToLoad: "Не удалось загрузить агента",
       reconnecting: "Повторное подключение",
       updating: "Обновление сообщений",
+      loadingAgent: "Загрузка агента",
+      loadingHistory: "Загрузка истории агента",
       timelineSyncFailed: "Не удалось обновить историю агента.",
       timelineSyncRetrying: "Повторная попытка…",
       archivingTitle: "Агент перемещается в архив...",

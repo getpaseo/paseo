@@ -22,7 +22,6 @@ import {
   WorkspaceComposerEditingSessionsProvider,
   useComposerTabFullscreen,
 } from "@/composer/editing-session";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { SheetHostScope } from "@/components/ui/isolated-bottom-sheet-modal";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
@@ -45,8 +44,7 @@ import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { Theme } from "@/styles/theme";
+import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { ScreenHeader } from "@/components/headers/screen-header";
@@ -172,7 +170,10 @@ import {
   canSyncVisibleAgents,
   usePostRestoreWorkspaceRouteState,
 } from "@/screens/workspace/use-post-restore-handoff";
-import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
+import {
+  renderWorkspaceRouteGate,
+  WorkspaceLoading,
+} from "@/screens/workspace/workspace-route-state-views";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
 import {
@@ -274,10 +275,6 @@ function buildWorkspaceFileLocation(
   }
   return { path: fields.path, lineStart: fields.lineStart, lineEnd: fields.lineEnd };
 }
-
-const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-
-const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 interface WorkspaceScreenProps {
   serverId: string;
@@ -556,6 +553,8 @@ function parsePaneDirection(actionId: string): PaneDirection | null {
 interface RenderWorkspaceContentInput {
   isMissingWorkspaceDirectory: boolean;
   activeTabDescriptor: WorkspaceTabDescriptor | null;
+  hostName: string;
+  hasHydratedWorkspaceLayoutStore: boolean;
   hasHydratedAgents: boolean;
   hasLoadedTerminals: boolean;
   mountedFocusedPaneTabIds: string[];
@@ -574,6 +573,8 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
   const {
     isMissingWorkspaceDirectory,
     activeTabDescriptor,
+    hostName,
+    hasHydratedWorkspaceLayoutStore,
     hasHydratedAgents,
     hasLoadedTerminals,
     mountedFocusedPaneTabIds,
@@ -594,12 +595,13 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
       </View>
     );
   }
+  // The saved tabs come from local storage. Without them, the tabs wait on the host's agents
+  // and terminals.
+  if (!activeTabDescriptor && !hasHydratedWorkspaceLayoutStore) {
+    return <WorkspaceLoading waitingFor="cache" hostName={hostName} />;
+  }
   if (!activeTabDescriptor && (!hasHydratedAgents || !hasLoadedTerminals)) {
-    return (
-      <View style={styles.emptyState}>
-        <ThemedLoadingSpinner uniProps={mutedColorMapping} />
-      </View>
-    );
+    return <WorkspaceLoading waitingFor="workspace" hostName={hostName} />;
   }
   if (!activeTabDescriptor) {
     return (
@@ -726,35 +728,44 @@ function useWorkspaceRouteActions(normalizedServerId: string): {
   };
 }
 
+function useWorkspaceHostName(serverId: string): string {
+  const hosts = useHosts();
+  const host = useMemo(
+    () => hosts.find((entry) => entry.serverId === serverId) ?? null,
+    [hosts, serverId],
+  );
+  return useMemo(() => getHostDisplayName(host, serverId), [host, serverId]);
+}
+
 function useResolvedWorkspaceRouteState(input: {
   serverId: string;
+  hostName: string;
   workspace: WorkspaceDescriptor | null;
   hasHydratedWorkspaces: boolean;
   recovery: WorkspaceRecoveryModel;
 }): WorkspaceRouteState {
-  const hosts = useHosts();
-  const host = useMemo(
-    () => hosts.find((entry) => entry.serverId === input.serverId) ?? null,
-    [hosts, input.serverId],
-  );
   const hostSnapshot = useHostRuntimeSnapshot(input.serverId);
-  const hostName = useMemo(() => getHostDisplayName(host, input.serverId), [host, input.serverId]);
+  const hasRestoredCachedDirectory = useSessionStore(
+    (state) => state.sessions[input.serverId]?.hasRestoredCachedDirectory ?? false,
+  );
   return useMemo(
     () =>
       resolveWorkspaceRouteState({
-        hostName,
+        hostName: input.hostName,
         connectionStatus: hostSnapshot?.connectionStatus ?? "connecting",
         lastError: hostSnapshot?.lastError ?? null,
         workspace: input.workspace,
         hasHydratedWorkspaces: input.hasHydratedWorkspaces,
+        hasRestoredCachedDirectory,
         recovery: input.recovery,
       }),
     [
-      hostName,
+      input.hostName,
       hostSnapshot?.connectionStatus,
       hostSnapshot?.lastError,
       input.workspace,
       input.hasHydratedWorkspaces,
+      hasRestoredCachedDirectory,
       input.recovery,
     ],
   );
@@ -1262,8 +1273,10 @@ function WorkspaceScreenContent({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
   });
+  const hostName = useWorkspaceHostName(normalizedServerId);
   const workspaceRouteState = useResolvedWorkspaceRouteState({
     serverId: normalizedServerId,
+    hostName,
     workspace: workspaceDescriptor,
     hasHydratedWorkspaces,
     recovery: workspaceRecovery.state,
@@ -3144,6 +3157,8 @@ function WorkspaceScreenContent({
   const content = renderWorkspaceContent({
     isMissingWorkspaceDirectory,
     activeTabDescriptor,
+    hostName,
+    hasHydratedWorkspaceLayoutStore,
     hasHydratedAgents,
     hasLoadedTerminals: terminalsQuery.isSuccess,
     mountedFocusedPaneTabIds,

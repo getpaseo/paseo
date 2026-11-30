@@ -18,6 +18,7 @@ import { WorkspaceDirectoryReplica } from "@/runtime/directory-sync/workspace-re
 import type { CachedTimeline } from "@/runtime/replica-cache";
 import {
   normalizeWorkspaceDescriptor,
+  hasRestoredCachedTimeline,
   selectAgentTimelineState,
   selectAgentTimelineTurnPresentation,
   selectAgentTurnPresentation,
@@ -336,6 +337,67 @@ describe("viewed timeline persistence", () => {
 
     expect(reads).toBe(1);
     expect(replica.readCursor(AGENT_ID)).toEqual({ epoch: "epoch-1", endSeq: 4 });
+  });
+
+  it("records that an agent's cached history was read when the cache holds none", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    let release!: (value: CachedTimeline | undefined) => void;
+    const read = new Promise<CachedTimeline | undefined>((resolve) => {
+      release = resolve;
+    });
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: { readTimeline: () => read, commitTimeline: () => undefined },
+      prepareAgent: async () => undefined,
+    });
+    const isRestored = () =>
+      hasRestoredCachedTimeline(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID);
+
+    const preparation = replica.prepare(AGENT_ID);
+    expect(isRestored()).toBe(false);
+    release(undefined);
+    await preparation;
+
+    expect(isRestored()).toBe(true);
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
+    ).toBe("cold");
+  });
+
+  it("records that an agent's cached history was read when the read fails", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => {
+          throw new Error("storage unavailable");
+        },
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => undefined,
+    });
+
+    await expect(replica.prepare(AGENT_ID)).rejects.toThrow("storage unavailable");
+
+    expect(
+      hasRestoredCachedTimeline(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
+    ).toBe(true);
+  });
+
+  it("forgets that the cached history was read when the timeline is released", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: { readTimeline: async () => cachedTimeline(), commitTimeline: () => undefined },
+      prepareAgent: async () => undefined,
+    });
+    await replica.prepare(AGENT_ID);
+
+    useSessionStore.getState().releaseAgentTimeline(SERVER_ID, AGENT_ID);
+
+    expect(
+      hasRestoredCachedTimeline(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
+    ).toBe(false);
   });
 
   it("paints cached history without claiming authoritative synchronization", async () => {

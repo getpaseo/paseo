@@ -280,6 +280,8 @@ export const ja: TranslationResources = {
       failedToLoad: "エージェントの読み込みに失敗しました",
       reconnecting: "再接続中",
       updating: "メッセージを更新中",
+      loadingAgent: "エージェントを読み込み中",
+      loadingHistory: "エージェントの履歴を読み込み中",
       timelineSyncFailed: "エージェントの履歴を更新できませんでした。",
       timelineSyncRetrying: "再試行しています…",
       archivingTitle: "エージェントをアーカイブ中...",

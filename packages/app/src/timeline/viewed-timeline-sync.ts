@@ -149,7 +149,7 @@ class TimelineReplicaOwner implements TimelineReplica {
       storage: this.storage,
       prepareAgent: this.prepareAgent,
       isTurnSettled: () => this.settledDuringPreparation.has(agentId),
-    });
+    }).finally(() => useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId));
     if (!stored) return;
     if (stored.range) {
       this.cachedRanges.set(agentId, stored.range);

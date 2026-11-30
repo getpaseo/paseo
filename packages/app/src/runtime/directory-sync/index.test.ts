@@ -294,6 +294,75 @@ afterEach(() => {
 });
 
 describe("DirectorySync session readiness", () => {
+  function createCachedDirectory(
+    serverId: string,
+    readDirectory: DirectoryCheckpointStorage["readDirectory"] | null,
+  ): DirectorySync {
+    serverIds.add(serverId);
+    const directory = new DirectorySync(
+      serverId,
+      {
+        onAgentStoppedRunning: () => undefined,
+        markAgentLoading: () => undefined,
+        markAgentReady: () => undefined,
+        markAgentError: () => undefined,
+      },
+      readDirectory
+        ? {
+            readAgent: async () => undefined,
+            readWorkspace: async () => undefined,
+            readDirectory,
+            commitDirectoryMutations: () => undefined,
+          }
+        : undefined,
+    );
+    useSessionStore.getState().initializeSession(serverId, null, 0);
+    return directory;
+  }
+
+  const hasRestoredCachedDirectory = (serverId: string) =>
+    useSessionStore.getState().sessions[serverId]?.hasRestoredCachedDirectory;
+
+  it("records the cached directory as restored once its read settles, even when it is empty", async () => {
+    let finishRead: (
+      value: Awaited<ReturnType<DirectoryCheckpointStorage["readDirectory"]>>,
+    ) => void = () => undefined;
+    const read = new Promise<Awaited<ReturnType<DirectoryCheckpointStorage["readDirectory"]>>>(
+      (resolve) => {
+        finishRead = resolve;
+      },
+    );
+    const directory = createCachedDirectory("restoring-empty-cache", () => read);
+
+    const restored = directory.restoreCachedDirectory();
+    expect(hasRestoredCachedDirectory("restoring-empty-cache")).toBe(false);
+
+    finishRead({ agents: new Map(), workspaces: new Map(), projects: new Map() });
+    await restored;
+    expect(hasRestoredCachedDirectory("restoring-empty-cache")).toBe(true);
+    directory.dispose();
+  });
+
+  it("records the cached directory as restored when its read fails", async () => {
+    const directory = createCachedDirectory("failed-cache-read", async () => {
+      throw new Error("storage unavailable");
+    });
+
+    await directory.restoreCachedDirectory().catch(() => undefined);
+
+    expect(hasRestoredCachedDirectory("failed-cache-read")).toBe(true);
+    directory.dispose();
+  });
+
+  it("records a host without cache storage as restored", async () => {
+    const directory = createCachedDirectory("no-cache-storage", null);
+
+    await directory.restoreCachedDirectory();
+
+    expect(hasRestoredCachedDirectory("no-cache-storage")).toBe(true);
+    directory.dispose();
+  });
+
   it("restores the cached directory before network demand", async () => {
     const serverId = "offline-cached-directory";
     serverIds.add(serverId);
