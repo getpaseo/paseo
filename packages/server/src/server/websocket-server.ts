@@ -13,6 +13,7 @@ import {
   waitForAgentRunStartWithTimeout,
   waitForQueuedRunStart,
 } from "./agent/agent-prompt.js";
+import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
@@ -835,7 +836,7 @@ export class VoiceAssistantWebSocketServer {
         ),
       onStop: (notify) => agentManager.onStop(notify),
       dispatch: async (batch) => {
-        const dispatch = await sendPreparedPromptToAgent({
+        const send = {
           agentManager,
           agentStorage,
           agentId: batch.recipientId,
@@ -844,12 +845,21 @@ export class VoiceAssistantWebSocketServer {
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,
-          sessionMode: batch.sessionMode,
           clearPendingPermissions: batch.clearPendingPermissions,
           unarchive: batch.unarchive,
-          runOptions: { clientMessageId: batch.messageIds[0] },
           logger: this.logger,
-        });
+        };
+        const dispatch = batch.providerSwitch
+          ? await runQueuedProviderSwitch({
+              ...send,
+              providerSwitch: batch.providerSwitch,
+              messageId: batch.messageIds[0]!,
+            })
+          : await sendPreparedPromptToAgent({
+              ...send,
+              sessionMode: batch.sessionMode,
+              runOptions: { clientMessageId: batch.messageIds[0] },
+            });
         if (dispatch.disposition === "turn_started")
           await waitForQueuedRunStart(agentManager, batch.recipientId, dispatch.started);
         return dispatch.disposition;

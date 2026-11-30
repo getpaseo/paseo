@@ -1469,6 +1469,16 @@ export type ActiveTurnBehavior = z.infer<typeof ActiveTurnBehaviorSchema>;
 export const AgentActiveTurnBehaviorSchema = z.enum(["interrupt", "steer", "queue"]);
 export type AgentActiveTurnBehavior = z.infer<typeof AgentActiveTurnBehaviorSchema>;
 
+/** The provider a queued message moves its agent to, with the settings chosen for it. */
+export const QueuedProviderSwitchSchema = z.object({
+  provider: AgentProviderSchema,
+  model: z.string().nullable().optional(),
+  modeId: z.string().nullable().optional(),
+  thinkingOptionId: z.string().nullable().optional(),
+  providerOptions: z.record(z.string(), z.unknown()).optional(),
+});
+export type QueuedProviderSwitch = z.infer<typeof QueuedProviderSwitchSchema>;
+
 export const SendAgentMessageSchema = z.object({
   type: z.literal("send_agent_message"),
   agentId: z.string(),
@@ -2449,6 +2459,9 @@ export const AgentProviderSwitchRequestSchema = z.object({
   messageId: z.string().min(1),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
+  // Switch when the running turn ends instead of now. Hosts before `features.agentMessageQueue`
+  // ignore it and refuse a running agent, so check the feature before sending it.
+  activeTurnBehavior: z.literal("queue").optional(),
 });
 
 export const UpdateAgentResponseMessageSchema = z.object({
@@ -5622,6 +5635,8 @@ export const QueuedAgentMessagePayloadSchema = z.object({
   sender: QueuedMessageSenderSchema,
   held: z.boolean(),
   state: z.enum(["queued", "dispatching"]),
+  // The message moves the agent to this provider before it runs.
+  providerSwitch: QueuedProviderSwitchSchema.optional(),
 });
 
 export type QueuedAgentMessagePayload = z.infer<typeof QueuedAgentMessagePayloadSchema>;
@@ -5938,6 +5953,9 @@ export const AgentProviderSwitchResponseMessageSchema = z.object({
     accepted: z.boolean(),
     agent: AgentSnapshotPayloadSchema.optional(),
     error: z.string().nullable(),
+    // Present when the switch was queued: it has not happened yet.
+    deliveryStatus: z.literal("queued").optional(),
+    messageId: z.string().optional(),
   }),
 });
 

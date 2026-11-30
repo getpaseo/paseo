@@ -36,6 +36,7 @@ import type {
   AgentCreateRequest,
 } from "@getpaseo/protocol/messages";
 import { fingerprintRequest, type MessageReceipts } from "./message-receipts/index.js";
+import { startProviderSwitchTurn } from "./agent/provider-switch-turn.js";
 import { writeUploadedImage } from "./file-upload/index.js";
 import {
   isDaemonBackgroundWorkItem,
@@ -57,6 +58,7 @@ import {
   type AgentAttachment,
   type FirstAgentContext,
   type QueuedAgentMessagePayload,
+  type QueuedProviderSwitch,
   type QueuedMessageSender,
   type SessionInboundMessage,
   type SessionOutboundMessage,
@@ -104,7 +106,6 @@ import {
 } from "./agent/agent-loading.js";
 import {
   sendPromptToAgent,
-  startAgentRun,
   waitForAgentRunStartWithTimeout,
   unarchiveAgentState,
 } from "./agent/agent-prompt.js";
@@ -9924,53 +9925,71 @@ export class Session {
         images: msg.images,
         attachments: msg.attachments,
       });
-      const send = async (beforeDispatch: () => Promise<void>) => {
-        const admitted: {
-          dispatch: Awaited<ReturnType<typeof startAgentRun>> | null;
-        } = { dispatch: null };
-        const switched = await this.agentManager.switchAgentProvider(agentId, {
-          toProvider: msg.provider,
-          model: msg.model,
-          modeId: msg.modeId,
-          thinkingOptionId: msg.thinkingOptionId,
-          providerOptions: msg.providerOptions,
-          prompt,
-          messageId: msg.messageId,
-          admitFirstTurn: async (result, switchReservationToken) => {
-            try {
-              await beforeDispatch();
-              admitted.dispatch = await startAgentRun(
-                this.agentManager,
-                agentId,
-                result.handoffPrompt,
-                this.sessionLogger,
-                {
-                  idleOnly: true,
-                  skipPluginReload: true,
-                  switchReservationToken,
-                  runOptions: {
-                    clientMessageId: msg.messageId,
-                    ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
-                  },
-                },
-              );
-            } catch (startError) {
-              const liveAgent = this.agentManager.getAgent(agentId) ?? result.agent;
-              throw new AgentProviderSwitchStartError(liveAgent, startError);
-            }
+      const providerSwitch: QueuedProviderSwitch = {
+        provider: msg.provider,
+        model: msg.model,
+        modeId: msg.modeId,
+        thinkingOptionId: msg.thinkingOptionId,
+        providerOptions: msg.providerOptions,
+      };
+      const request = {
+        kind: "provider_switch",
+        provider: msg.provider,
+        model: msg.model ?? null,
+        modeId: msg.modeId ?? null,
+        thinkingOptionId: msg.thinkingOptionId ?? null,
+        providerOptions: msg.providerOptions ?? null,
+        prompt,
+        ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
+      };
+      if (msg.activeTurnBehavior === "queue") {
+        await this.queueProviderSwitch(agentId, msg, providerSwitch, request);
+        const queuedAgent = await this.getAgentPayloadById(agentId);
+        this.emitForSource(
+          {
+            type: "agent.provider.switch.response",
+            payload: {
+              requestId: msg.requestId,
+              agentId,
+              accepted: true,
+              deliveryStatus: "queued",
+              messageId: msg.messageId,
+              ...(queuedAgent ? { agent: queuedAgent } : {}),
+              error: null,
+            },
           },
-        });
+          source,
+        );
+        return;
+      }
+      const send = async (beforeDispatch: () => Promise<void>) => {
+        // The switch takes its place in the agent's message order, so a message sent while the
+        // target opens runs after it, on the target.
+        const switched = await this.agentMessages.sendDirect(
+          { recipientId: agentId, prompt, uploadedImages, messageId: msg.messageId },
+          (joined) =>
+            startProviderSwitchTurn({
+              agentManager: this.agentManager,
+              logger: this.sessionLogger,
+              agentId,
+              providerSwitch,
+              prompt: joined.prompt,
+              uploadedImages: joined.uploadedImages,
+              messageId: msg.messageId,
+              beforeDispatch,
+            }),
+        );
         const stored = await this.agentStorage.get(agentId);
         if (stored && !stored.title && !stored.lastUserMessageAt) {
           const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: msg.text });
           if (provisionalTitle) await this.agentManager.setTitle(agentId, provisionalTitle);
         }
-        if (admitted.dispatch?.disposition === "turn_started") {
+        if (switched.disposition === "turn_started") {
           try {
             await waitForAgentRunStartWithTimeout(
               this.agentManager,
               agentId,
-              admitted.dispatch.started,
+              switched.started,
               this.delivery.requestSignal,
             );
           } catch (startError) {
@@ -9980,21 +9999,7 @@ export class Session {
         }
       };
 
-      await this.messageReceipts.send({
-        agentId,
-        messageId: msg.messageId,
-        request: {
-          kind: "provider_switch",
-          provider: msg.provider,
-          model: msg.model ?? null,
-          modeId: msg.modeId ?? null,
-          thinkingOptionId: msg.thinkingOptionId ?? null,
-          providerOptions: msg.providerOptions ?? null,
-          prompt,
-          ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
-        },
-        send,
-      });
+      await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
 
       const agentPayload = await this.getAgentPayloadById(agentId);
       this.emitForSource(
@@ -10050,9 +10055,43 @@ export class Session {
     }
   }
 
+  /** Save a switch in the agent's message queue, to run once the running turn ends. */
+  private async queueProviderSwitch(
+    agentId: string,
+    msg: Extract<SessionInboundMessage, { type: "agent.provider.switch.request" }>,
+    providerSwitch: QueuedProviderSwitch,
+    request: Record<string, unknown>,
+  ): Promise<void> {
+    await this.messageReceipts.accept({
+      agentId,
+      messageId: msg.messageId,
+      request,
+      admit: async () => {
+        await this.prepareAgentMessage(agentId, msg.text);
+        const receipt = await this.agentMessages.enqueue({
+          recipientId: agentId,
+          messageId: msg.messageId,
+          fingerprint: fingerprintRequest(request),
+          text: msg.text,
+          attachments: await this.queuedAttachments(msg),
+          providerSwitch,
+          activeTurnBehavior: "queue",
+          clearPendingPermissions: false,
+        });
+        void receipt.dispatched.catch((error) => {
+          if (error instanceof Error && error.name === "AbortError") return;
+          this.handleAgentRunError(agentId, error, "Failed to dispatch queued provider switch");
+        });
+      },
+    });
+  }
+
   /** What a queued message saves: images a client sent inline become uploaded files. */
   private async queuedAttachments(
-    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+    msg: Pick<
+      Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+      "images" | "attachments"
+    >,
   ): Promise<AgentAttachment[]> {
     const images = await Promise.all(
       (msg.images ?? []).map((image) =>
@@ -10765,6 +10804,7 @@ function toQueuedAgentMessagePayload(record: PersistedQueuedMessage): QueuedAgen
     enqueuedAt: record.enqueuedAt,
     text: record.text,
     ...(record.attachments.length > 0 ? { attachments: record.attachments } : {}),
+    ...(record.providerSwitch ? { providerSwitch: record.providerSwitch } : {}),
     sender: toQueuedMessageSender(record.source),
     held: record.held,
     state: record.state,

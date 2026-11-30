@@ -538,6 +538,14 @@ export interface SwitchAgentProviderOptions {
   messageId?: string;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentProviderSwitchRequest["attachments"];
+  /** Wait in the host's message queue and switch after the running turn ends. */
+  activeTurnBehavior?: "queue";
+}
+
+export interface SwitchAgentProviderResult {
+  agent?: AgentSnapshotPayload;
+  /** Set when the host queued the switch instead of running it. */
+  deliveryStatus?: "queued";
 }
 
 export class AgentProviderSwitchError extends Error {
@@ -4548,10 +4556,12 @@ export class DaemonClientCore {
   async switchAgentProvider(
     agentId: string,
     options: SwitchAgentProviderOptions,
-  ): Promise<{ agent?: AgentSnapshotPayload }> {
+  ): Promise<SwitchAgentProviderResult> {
     if (this.lastServerInfoMessage?.features?.providerSwitching !== true) {
       throw new Error("Update the Paseo host to switch providers in an existing chat.");
     }
+    // An older host drops the field and switches right away, so require the queue.
+    if (options.activeTurnBehavior === "queue") this.assertAgentMessageQueueSupported();
     const requestId = this.createRequestId();
     const messageId = options.messageId ?? crypto.randomUUID();
     const message = this.codec.parseInbound({
@@ -4571,6 +4581,7 @@ export class DaemonClientCore {
       messageId,
       images: options.images,
       attachments: options.attachments,
+      ...(options.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
     });
     const payload: AgentProviderSwitchResponseMessage["payload"] = await this.sendRequest({
       requestId,
@@ -4592,7 +4603,10 @@ export class DaemonClientCore {
         payload.agent,
       );
     }
-    return payload.agent ? { agent: payload.agent } : {};
+    return {
+      ...(payload.agent ? { agent: payload.agent } : {}),
+      ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
+    };
   }
 
   /** The behavior to put on the wire for this host. */

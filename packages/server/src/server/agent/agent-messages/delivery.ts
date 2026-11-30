@@ -7,7 +7,7 @@ import {
 } from "../agent-prompt.js";
 import { randomUUID } from "node:crypto";
 import type { UploadedImage } from "@getpaseo/protocol/agent-types";
-import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type {
   AgentPromptContentBlock,
   AgentPromptInput,
@@ -38,6 +38,8 @@ interface Message {
   /** Uploaded images are references, read when the message is dispatched. */
   attachments?: readonly AgentAttachment[];
   sessionMode?: string;
+  /** The recipient moves to this provider before the message runs there, alone. */
+  providerSwitch?: QueuedProviderSwitch;
   unarchive?: boolean;
   clearPendingPermissions?: boolean;
   /** Absent: queue. */
@@ -115,6 +117,8 @@ interface DispatchRequest {
    */
   admit(): boolean;
   sessionMode?: string;
+  /** Set when the batch is the one message that carries it. */
+  providerSwitch?: QueuedProviderSwitch;
   clearPendingPermissions: boolean;
   unarchive: boolean;
 }
@@ -228,7 +232,10 @@ const isQueued = (message: Admitted): boolean => message.state === "queued";
 const isWithdrawn = (message: Admitted): boolean => message.state === "withdrawn";
 const isUrgent = (message: Admitted): boolean => isQueued(message) && message.urgency !== null;
 const isOfferable = (message: Admitted): boolean =>
-  isQueued(message) && !message.outOfBandDeclined && message.sessionMode === undefined;
+  isQueued(message) &&
+  !message.outOfBandDeclined &&
+  message.sessionMode === undefined &&
+  message.providerSwitch === undefined;
 const offerable = ({ message }: Ready): boolean => isOfferable(message);
 
 /**
@@ -267,13 +274,22 @@ const uploadedImagesOf = (batch: Ready[]): UploadedImage[] =>
 const messagesOf = (batch: Ready[]): Admitted[] => batch.map(({ message }) => message);
 const idsOf = (messages: Admitted[]): string[] => messages.map((message) => message.id);
 
-/** Explicitly conflicting session modes and non-agent commands require separate, ordered dispatches. */
+/** What precedes the first provider switch: the part meant for the current provider. */
+function beforeSwitch(messages: Admitted[]): Admitted[] {
+  const index = messages.findIndex((message) => message.providerSwitch);
+  return index < 0 ? messages : messages.slice(0, index);
+}
+
+/**
+ * Provider switches, explicitly conflicting session modes and non-agent commands require
+ * separate, ordered dispatches.
+ */
 function modeGroups(messages: Admitted[]): Admitted[][] {
   const groups: Admitted[][] = [];
   let group: Admitted[] = [];
   let mode: string | undefined;
   for (const message of messages) {
-    if (!message.source && isCommand(message.text)) {
+    if (message.providerSwitch || (!message.source && isCommand(message.text))) {
       if (group.length) {
         groups.push(group);
         group = [];
@@ -389,6 +405,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         : "steer",
       // An interrupt may follow a message that asked for another mode; the latest choice wins.
       sessionMode: messages.findLast((message) => message.sessionMode)?.sessionMode,
+      providerSwitch: messages[0]?.providerSwitch,
       clearPendingPermissions: messages.some((message) => message.clearPendingPermissions),
       unarchive: messages.some((message) => message.unarchive),
     };
@@ -627,6 +644,29 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /**
+   * Dispatch what the latest steer or interrupt releases: it does not jump the queue, so
+   * everything admitted before it goes first. A provider switch bounds the release, because it
+   * cannot share a prompt. False when nothing may go into the running turn.
+   */
+  async function release(
+    recipientId: string,
+    ahead: Admitted[],
+    stopped: () => boolean,
+  ): Promise<boolean> {
+    const last = ahead.findLastIndex(isUrgent);
+    if (last < 0) return false;
+    const released = ahead.slice(0, last + 1);
+    const [first] = released;
+    // Only releasing the switch itself replaces the running turn with it.
+    if (first?.providerSwitch && !isUrgent(first)) return false;
+    const now = first?.providerSwitch ? [first] : beforeSwitch(released);
+    // The rest follows when the turn these start ends.
+    for (const message of released.slice(now.length)) message.urgency = null;
+    await deliver(recipientId, now, false, stopped);
+    return true;
+  }
+
+  /**
    * Move the queue forward: a steer or an interrupt takes it now, a closed window once the turn
    * has ended.
    * `ahead` is what was admitted before this step got in line; it leaves later messages alone.
@@ -642,18 +682,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const urgent = ahead.filter(isUrgent);
     if (urgent.length) {
       // A command the provider runs beside the turn replaces nothing, so it takes nothing along.
-      await offerOutOfBand(recipientId, urgent, stopped);
-      const last = ahead.findLastIndex(isUrgent);
-      if (last >= 0) {
-        // A steer or an interrupt does not jump the queue: everything admitted before it goes first.
-        await deliver(recipientId, ahead.slice(0, last + 1), false, stopped);
-        return;
-      }
+      await offerOutOfBand(recipientId, beforeSwitch(urgent), stopped);
+      if (await release(recipientId, ahead, stopped)) return;
     }
     const waiting = (): boolean => inbox.phase === "waiting" && !inbox.restoring;
     if (!waiting()) return;
     const running = (): boolean => waiting() && isRunning(recipientId);
-    if (running()) await offerOutOfBand(recipientId, ahead, stopped, running);
+    if (running()) await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running);
     // Later mode groups stay queued for the turn ends that follow.
     if (waiting() && !isRunning(recipientId))
       await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], true, stopped);
@@ -787,6 +822,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         attachments: item.attachments,
         source: item.source,
         sessionMode: item.sessionMode,
+        providerSwitch: item.providerSwitch,
         unarchive: item.unarchive,
         clearPendingPermissions: item.clearPendingPermissions,
         fingerprint: item.fingerprint,
@@ -866,6 +902,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       message.held = true;
     }
     void write(store.markHeld(recipientId), recipientId);
+  }
+
+  /** A prompt admitted after a Stop releases what it left in the queue. */
+  function reopen(recipientId: string, messages: Admitted[]): void {
+    const inbox = inboxes.get(recipientId);
+    if (inbox?.phase !== "held") return;
+    for (const message of messages) message.held = false;
+    inbox.phase = "waiting";
   }
 
   /** Without a message admitted since the Stop, the queue is held again. */
@@ -1000,6 +1044,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           attachments,
           source,
           sessionMode: message.sessionMode,
+          providerSwitch: message.providerSwitch,
           unarchive: message.unarchive !== false,
           clearPendingPermissions: message.clearPendingPermissions === true,
           fingerprint,
@@ -1022,10 +1067,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     ): Promise<Result> {
       const { recipientId } = direct;
       // Its place in line is decided now: what is queued goes with it, what comes later follows.
-      const ahead =
-        closed || direct.resumesTurn || isCommand(direct.prompt)
-          ? []
-          : [...(inboxes.get(recipientId)?.messages ?? [])];
+      // A queued provider switch, and what follows it, waits for the turn this prompt starts.
+      const takesQueue = !closed && !direct.resumesTurn && !isCommand(direct.prompt);
+      const inbox = inboxes.get(recipientId);
+      const queued = takesQueue ? [...(inbox?.messages ?? [])] : [];
+      const ahead = beforeSwitch(queued);
+      const behind = queued.slice(ahead.length);
+      const stopped = inbox ? watchForStop(inbox) : () => false;
       return new Promise<Result>((resolve, reject) => {
         run(recipientId, async () => {
           let riders: Admitted[] = [];
@@ -1046,6 +1094,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           }
           resolve(result);
           await ride(recipientId, riders, result);
+          if (behind.length && !stopped()) reopen(recipientId, behind);
         });
       });
     },

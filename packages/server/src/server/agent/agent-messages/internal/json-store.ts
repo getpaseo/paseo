@@ -1,6 +1,6 @@
 import { readdir, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { AgentAttachmentSchema } from "@getpaseo/protocol/messages";
+import { AgentAttachmentSchema, QueuedProviderSwitchSchema } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import { writeJsonFileAtomic } from "../../../atomic-file.js";
 import { agentPromptSourceSchema } from "../envelope.js";
@@ -33,6 +33,7 @@ const PersistedQueuedMessageSchema = z.object({
   attachments: z.array(AgentAttachmentSchema),
   source: agentPromptSourceSchema.nullable(),
   sessionMode: z.string().min(1).optional(),
+  providerSwitch: QueuedProviderSwitchSchema.optional(),
   unarchive: z.boolean(),
   clearPendingPermissions: z.boolean(),
   urgency: z.enum(["steer", "interrupt"]).nullable(),

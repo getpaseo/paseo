@@ -1067,6 +1067,8 @@ interface Dispatched {
   behavior: string;
   idleOnly: boolean;
   mode?: string;
+  /** The provider a queued switch moves the recipient to. */
+  switchTo?: string;
 }
 
 /** One recipient with a running turn, observed the way the daemon wires the queue. */
@@ -1120,6 +1122,7 @@ function createRecipient(
         behavior: request.activeTurnBehavior,
         idleOnly: request.idleOnly,
         mode: request.sessionMode,
+        ...(request.providerSwitch ? { switchTo: request.providerSwitch.provider } : {}),
       });
       // An accepted dispatch leaves the recipient with a running turn.
       running = true;
@@ -1152,6 +1155,16 @@ function createRecipient(
         activeTurnBehavior,
       });
       return messageId;
+    },
+    /** A person's queued message that first moves the recipient to another provider. */
+    async queueSwitch(messageId: string, provider = "codex") {
+      await delivery.enqueue({
+        recipientId: "recipient",
+        messageId,
+        text: messageId,
+        providerSwitch: { provider },
+      });
+      await settle();
     },
     /** The manager waits, as it does for a turn that is still starting, before it admits a prompt. */
     holdAdmission() {
@@ -2309,4 +2322,106 @@ test("a message is saved before admission resolves, and shutdown leaves it queue
   await delivery.close();
   expect(sent).toEqual([]);
   expect(await store.listByRecipient("parent")).toMatchObject([{ id: "report", state: "queued" }]);
+});
+
+test("a queued provider switch travels alone, in its place", async () => {
+  const recipient = createRecipient();
+  recipient.send("queue", "before");
+  await recipient.queueSwitch("switch");
+  recipient.send("queue", "after");
+  await recipient.tick();
+
+  await recipient.endTurn();
+  await recipient.endTurn();
+  await recipient.endTurn();
+
+  expect(recipient.sent.map(({ ids, switchTo }) => ({ ids, switchTo }))).toEqual([
+    { ids: ["before"], switchTo: undefined },
+    { ids: ["switch"], switchTo: "codex" },
+    { ids: ["after"], switchTo: undefined },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("a person's prompt to the running provider leaves a queued switch for the turn's end", async () => {
+  const recipient = createRecipient();
+  recipient.send("queue", "report");
+  await recipient.queueSwitch("switch");
+  recipient.send("queue", "after");
+  await recipient.tick();
+
+  const now = await recipient.person("also this", "person-1");
+
+  expect(now.ids).toEqual(["report", "person-1"]);
+  expect(recipient.sent).toEqual([]);
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["switch"]]);
+  await recipient.delivery.close();
+});
+
+test("a prompt sent after Stop releases the queued switch it does not carry", async () => {
+  const recipient = createRecipient();
+  await recipient.queueSwitch("switch");
+  await recipient.stop();
+  await recipient.tick();
+  expect(recipient.sent).toEqual([]);
+
+  expect((await recipient.person("continue", "person-1")).prompt).toBe("continue");
+  await recipient.endTurn();
+
+  expect(recipient.sent.map(({ ids, switchTo }) => ({ ids, switchTo }))).toEqual([
+    { ids: ["switch"], switchTo: "codex" },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("releasing a queued switch replaces the running turn", async () => {
+  const recipient = createRecipient();
+  await recipient.queueSwitch("switch");
+
+  await recipient.delivery.promote("recipient", "switch", "steer");
+  await recipient.settle();
+
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["switch"],
+      behavior: "steer",
+      idleOnly: false,
+      mode: undefined,
+      switchTo: "codex",
+    },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("releasing a switch behind another message sends that one first and switches after its turn", async () => {
+  const recipient = createRecipient();
+  recipient.send("queue", "before");
+  await recipient.queueSwitch("switch");
+
+  await recipient.delivery.promote("recipient", "switch", "interrupt");
+  await recipient.settle();
+  await recipient.tick();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["before"]]);
+
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids, switchTo }) => ({ ids, switchTo }))).toEqual([
+    { ids: ["before"], switchTo: undefined },
+    { ids: ["switch"], switchTo: "codex" },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("an agent's steer behind a queued switch does not cut the running turn to switch", async () => {
+  const recipient = createRecipient();
+  await recipient.queueSwitch("switch");
+
+  recipient.send("steer", "nudge");
+  await recipient.settle();
+  await recipient.tick();
+  expect(recipient.sent).toEqual([]);
+
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["switch"]]);
+  await recipient.delivery.close();
 });

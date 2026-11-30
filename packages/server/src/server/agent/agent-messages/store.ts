@@ -1,4 +1,4 @@
-import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { AgentPromptSource } from "./envelope.js";
 
 /** Maximum number of persisted queued/dispatching messages allowed per recipient. */
@@ -16,6 +16,8 @@ export interface PersistedQueuedMessage {
   attachments: AgentAttachment[];
   source: AgentPromptSource | null;
   sessionMode?: string;
+  /** The recipient moves to this provider before the message runs there, alone. */
+  providerSwitch?: QueuedProviderSwitch;
   unarchive: boolean;
   clearPendingPermissions: boolean;
   urgency: QueuedMessageUrgency | null;

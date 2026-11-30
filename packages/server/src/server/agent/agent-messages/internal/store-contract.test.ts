@@ -45,6 +45,7 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     attachments: overrides.attachments ?? [],
     source: overrides.source === undefined ? null : overrides.source,
     ...(overrides.sessionMode !== undefined ? { sessionMode: overrides.sessionMode } : {}),
+    ...(overrides.providerSwitch ? { providerSwitch: overrides.providerSwitch } : {}),
     unarchive: overrides.unarchive ?? true,
     clearPendingPermissions: overrides.clearPendingPermissions ?? false,
     urgency: overrides.urgency === undefined ? null : overrides.urgency,
@@ -73,6 +74,23 @@ const adapters: AdapterFactory[] = [
 ];
 
 describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => {
+  test("keeps the provider switch a message carries", async () => {
+    const { store } = await adapter.create();
+    const providerSwitch = {
+      provider: "codex",
+      model: "gpt-5.4",
+      modeId: "auto",
+      thinkingOptionId: null,
+      providerOptions: { fast_mode: true },
+    };
+
+    await store.enqueue(makeInput({ id: "m1", providerSwitch }));
+    await store.markDispatching("agent-1", ["m1"], "2026-11-30T07:00:01.000Z");
+    await store.revertDispatching("agent-1", ["m1"]);
+
+    expect((await store.listAll()).map((item) => item.providerSwitch)).toEqual([providerSwitch]);
+  });
+
   test("enqueues items with monotonic per-recipient seq and lists them in order", async () => {
     const { store } = await adapter.create();
 

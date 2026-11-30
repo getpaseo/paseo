@@ -49,6 +49,9 @@ export function cloneQueuedMessage(record: PersistedQueuedMessage): PersistedQue
   if (record.sessionMode !== undefined) {
     cloned.sessionMode = record.sessionMode;
   }
+  if (record.providerSwitch !== undefined) {
+    cloned.providerSwitch = structuredClone(record.providerSwitch);
+  }
   if (record.dispatchAttemptedAt !== undefined) {
     cloned.dispatchAttemptedAt = record.dispatchAttemptedAt;
   }
@@ -145,6 +148,9 @@ export function enqueueIntoQueue(
     held: input.held,
     state: "queued",
     ...(input.sessionMode !== undefined ? { sessionMode: input.sessionMode } : {}),
+    ...(input.providerSwitch !== undefined
+      ? { providerSwitch: structuredClone(input.providerSwitch) }
+      : {}),
     ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
   };
 
