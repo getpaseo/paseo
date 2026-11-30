@@ -152,7 +152,7 @@ Users can also detach an existing subagent from the subagents track. Detach is d
 
 `notifyOnFinish` defaults to `true` for agent-scoped creation and prompt follow-ups because most delegated work needs to report back to the creating agent. Set it to `false` for explicit reporting or no completion callback.
 
-Agent-originated messages and automatic notifications share a recipient-daemon delivery module. A queued receipt acknowledges admission before provider dispatch. The module keeps one ordered queue per recipient, and the recipient reads its prompts in the order the daemon admitted them. Nothing overtakes an older queued message. A prompt takes its place when the daemon admits it, even while the provider is still starting an earlier turn, and a message stays in the queue until the turn that carries it starts. The turn has started when the agent manager acknowledges the run start; a turn that fails after that point is not delivered again.
+Agent-originated messages and automatic notifications share a recipient-daemon delivery module. The daemon saves a queued message, then acknowledges it with a receipt, before provider dispatch. The module keeps one ordered queue per recipient, and the recipient reads its prompts in the order the daemon admitted them. Nothing overtakes an older queued message. A prompt takes its place when the daemon admits it, even while the provider is still starting an earlier turn, and a message stays in the queue until the turn that carries it starts. The turn has started when the agent manager acknowledges the run start; a turn that fails after that point is not delivered again.
 
 Any sender picks `queue`, `steer`, or `interrupt` with `activeTurnBehavior`. Agent senders default to `queue`; non-agent senders (app, CLI, plugins, Hub, top-level MCP) default to `interrupt`. Each kind of prompt is released this way:
 
@@ -170,33 +170,56 @@ A command the provider accepts out of band is the one exception to admission ord
 
 One provider prompt has one session mode. A batch released by a steer, an interrupt, or a person's prompt uses the latest explicit choice in it, the person's own first. Queued messages with conflicting choices keep separate ordered dispatches.
 
-The pending message window is in memory. Clean shutdown flushes it, held messages included, before
-closing agents; an abrupt crash can lose queued prompts. A durable send receipt remains pending until actual dispatch
-acknowledgment, so a lost window never becomes a completed receipt. Completion waits cover queued
-admission within their original timeout and cancellation scope, and return at permission
-checkpoints and when a Stop holds the queue.
+The queue is saved in `$PASEO_HOME/agent-queues/` ([data model](data-model.md#directory-layout)),
+and a message is saved before its receipt is sent. Inline images are first saved as uploads, so the
+queue file holds references. An empty message is refused, and a recipient holds at most 100
+messages.
+
+A message is marked `dispatching` before the provider can receive it and removed when the provider
+admits it. A dispatch that is not admitted returns the message to its place. A refused turn start
+also holds the queue: retrying by itself would be refused again and would add the prompt to the
+history each time. A message that cannot be sent is removed so that it does not block the ones
+behind it.
+
+Shutdown does not send the queue. It waits only for dispatches already in flight, and everything
+else stays saved, held messages included. Closing an idle runtime keeps the queue. Archiving or
+deleting the agent clears it.
+
+Bootstrap restores queues before restart recovery resumes agents, and before finish subscriptions,
+change-request watches, and ingress start. A held queue stays held. Other queues are sent, after the
+resume prompt for an agent that restart recovery resumes. A crash can leave a message marked
+`dispatching`, so the daemon looks for it in the recipient's history: a message found there is
+removed, and one not found, or whose history cannot be read, is sent again.
+
+A client that retries a queued message with the same `messageId` is acknowledged again at once. The
+completed send receipt is written after dispatch, and a different request under that `messageId`
+conflicts. Completion waits cover queued admission within their original timeout and cancellation
+scope, and return at permission checkpoints and when the queue is held.
 
 Finish notification intent has a separate daemon-owned lifetime. The finish-subscriptions module
 persists caller, child, host, and ownership policy through an injectable store; its JSON adapter uses
 `$PASEO_HOME/finish-subscriptions.json`. Registration must commit before creation or queued-prompt
 acknowledgment promises a notification. A pending replacement retains its predecessor until dispatch
-accepts; rejected dispatch removes only the candidate. Recovery coalesces registrations for the same
-caller, child, and host into one watch.
+accepts; rejected dispatch removes only the candidate. The record keeps the prompt's `messageId`, so
+withdrawing that message removes the subscription, also after a restart. Recovery coalesces
+registrations for the same caller, child, and host into one watch.
 
 Bootstrap restores these watches after repairing stale running records to `closed` and before opening
 ingress. Reading a closed child's result does not load its provider. A finish notification reports that
 the child has settled (see below); the parent decides whether its task is complete. A child chosen for restart
 recovery is observed only after its resume was sent, so the parent never hears that it was closed
-in between. Archived or deleted parents suppress delivery;
+in between. A subscription whose prompt is still queued stays pending until that prompt is
+dispatched, so a held follow-up reports nothing. Archived or deleted parents suppress delivery;
 parent-owned creation watches also stop
 reporting after detachment.
 
 Intent remains stored until the parent's notification dispatch is acknowledged. Dispatch failure
 retries the captured notification; it does not change the child's reported outcome. Remote host loss
-follows the [connected-host observation policy](connected-hosts.md#delegating-agents). Shutdown stops observation before flushing message delivery, retaining
-outstanding intent. A crash after successful dispatch but before removal commits can repeat the
-notification. Clean shutdown can also flush an already queued callback while retaining its intent,
-so that callback can repeat after restart. This is an at-least-once wakeup, without turn attribution or exactly-once delivery.
+follows the [connected-host observation policy](connected-hosts.md#delegating-agents). Shutdown stops
+observation and retains outstanding intent. A final or permission notice has an id derived from its
+subscription, so observing the same outcome again while the notice is queued adds nothing. A crash
+after successful dispatch but before removal commits can repeat the notification. This is an
+at-least-once wakeup, without turn attribution or exactly-once delivery.
 
 A turn end is not always a settled child. A child can end its turn with work that will start its next
 turn by itself: a running turn, queued messages, a pending provider wake-up

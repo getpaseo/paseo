@@ -5,12 +5,15 @@ import {
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   createAgentMessageDelivery,
+  createJsonAgentMessageQueueStore,
   type AgentMessageDelivery,
 } from "./agent/agent-messages/index.js";
 import {
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
+  waitForQueuedRunStart,
 } from "./agent/agent-prompt.js";
+import { loadAgentHistory } from "./agent/agent-loading.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
@@ -776,6 +779,32 @@ export class VoiceAssistantWebSocketServer {
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
     this.agentMessages = createAgentMessageDelivery({
+      store: createJsonAgentMessageQueueStore(paseoHome),
+      paseoHome,
+      recipientStatus: async (agentId) => {
+        const record = await agentStorage.get(agentId);
+        if (!record) return "deleted";
+        return record.archivedAt ? "archived" : "active";
+      },
+      readHistory: async (agentId) => {
+        // Saved history is read without opening the provider, so it also reads when the
+        // provider cannot be opened.
+        await loadAgentHistory(agentId, {
+          agentManager,
+          agentStorage,
+          logger: this.logger,
+          purpose: "history",
+        });
+        return agentManager.getTimeline(agentId);
+      },
+      onDelivered: async ({ recipientId, id, fingerprint }) => {
+        if (fingerprint)
+          await this.messageReceipts.complete({
+            agentId: recipientId,
+            messageId: id,
+            fingerprint,
+          });
+      },
       tryRunOutOfBand: (request, onAccepted) =>
         agentManager.tryRunOutOfBand(
           request.recipientId,
@@ -816,7 +845,7 @@ export class VoiceAssistantWebSocketServer {
           logger: this.logger,
         });
         if (dispatch.disposition === "turn_started")
-          await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId, dispatch.started);
+          await waitForQueuedRunStart(agentManager, batch.recipientId, dispatch.started);
         return dispatch.disposition;
       },
       awaitStart: (agentId, started) =>
@@ -824,7 +853,7 @@ export class VoiceAssistantWebSocketServer {
       onError: (err, batch) =>
         this.logger.error(
           { err, agentId: batch.recipientId, messageIds: batch.messageIds },
-          "Agent message batch dispatch failed",
+          "Agent message delivery failed",
         ),
     });
     this.messageReceipts = new MessageReceipts(join(paseoHome, "agent-requests"));

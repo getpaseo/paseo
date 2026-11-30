@@ -6,12 +6,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { formatAgentMessage, parseAgentMessage } from "../agent-messages/envelope.js";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import { buildStoredAgentPayload } from "../agent-projections.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import {
   createFinishSubscriptions,
   createJsonFinishSubscriptionStore,
+  type FinishMessages,
   type FinishObservation,
   type FinishSubscription,
   type FinishSubscriptions,
@@ -61,18 +61,18 @@ class Observation implements FinishObservation {
     return this.permission.promise;
   }
 }
-class Delivery implements AgentMessageDelivery {
+class Delivery implements FinishMessages {
   prompts: string[] = [];
   /** Prompts as the recipient's provider receives them, inside their envelope. */
   enqueued: string[] = [];
   acknowledgments: Array<ReturnType<typeof deferred<"steered">>> = [];
-  enqueue(message: Parameters<AgentMessageDelivery["enqueue"]>[0]) {
-    this.prompts.push(String(message.prompt));
+  async enqueue(message: Parameters<FinishMessages["enqueue"]>[0]) {
+    this.prompts.push(message.text);
     this.enqueued.push(
       formatAgentMessage({
         id: "notification",
         source: message.source ?? null,
-        text: String(message.prompt),
+        text: message.text,
       }),
     );
     const acknowledgment = deferred<"steered">();
@@ -80,10 +80,17 @@ class Delivery implements AgentMessageDelivery {
     return {
       status: "queued" as const,
       messageId: "notification",
+      activeTurnBehavior: "queue" as const,
+      guidance: "",
       dispatched: acknowledgment.promise,
     };
   }
-  async close() {}
+  dispatchOf() {
+    return undefined;
+  }
+  hasPending() {
+    return false;
+  }
   async waitForDispatch() {}
 }
 const homes: string[] = [];
@@ -807,4 +814,19 @@ describe("a child that ends its turn with work pending", () => {
     state.delivery.acknowledgments[1]!.resolve("steered");
     await expect.poll(async () => (await state.store.list()).length).toBe(0);
   });
+});
+
+test("withdrawing a queued message after a restart cancels its completion notice", async () => {
+  const first = await scenario();
+  await first.service.register({ ...intent, messageId: "queued-prompt" });
+  await first.service.close();
+
+  const second = await scenario(first.home);
+  await until(() => second.observation.waits.length === 1);
+  await second.service.withdraw("queued-prompt");
+
+  expect(await second.store.list()).toEqual([]);
+  expect(second.observation.waits[0]!.signal.aborted).toBe(true);
+  expect(second.service.hasPendingForCaller("parent")).toBe(false);
+  expect(second.delivery.prompts).toEqual([]);
 });

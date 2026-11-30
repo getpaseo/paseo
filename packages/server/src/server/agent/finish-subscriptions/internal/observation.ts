@@ -1,21 +1,20 @@
 import type { Logger } from "pino";
 import type { AgentManager } from "../../agent-manager.js";
 import type { AgentStorage } from "../../agent-storage.js";
-import type { AgentMessageDelivery } from "../../agent-messages/index.js";
 import { buildStoredAgentPayload, toAgentPayload } from "../../agent-projections.js";
 import { serializeSnapshotWithMetadata } from "../../mcp-shared.js";
 import { createHostObservationResolver, type ToolHosts } from "../../host-operations/index.js";
 import { openFinishObservation } from "./observation-stream.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import type { FinishObservation, PendingWork } from "../index.js";
+import type { FinishMessages, FinishObservation, PendingWork } from "../index.js";
 
 export function createFinishObservation(input: {
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   /** A child chosen for restart recovery reports its state only after its resume was sent. */
   waitForResume(agentId: string, signal: AbortSignal): Promise<void>;
-  messages(): AgentMessageDelivery;
+  messages(): FinishMessages;
   hosts(): ToolHosts;
   serverId: string;
   logger: Logger;
@@ -105,7 +104,8 @@ export function createFinishObservation(input: {
             type: "turn_started",
             provider: current.provider,
           });
-        else
+        // An agent with messages still queued has not settled: its next turn is on the way.
+        else if (!input.messages().hasPending(agentId))
           publish(
             stored
               ? buildStoredAgentPayload(stored, [stored.provider], (provider, own) =>
