@@ -3,6 +3,7 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import {
   mergePaneTabOrder,
   partitionPaneTabsForLayout,
+  sortAgentTabsByRecency,
 } from "@/screens/workspace/workspace-agent-rail-model";
 
 function tab(tabId: string, kind: WorkspaceTabDescriptor["kind"]): WorkspaceTabDescriptor {
@@ -63,5 +64,35 @@ describe("mergePaneTabOrder", () => {
       "file-a",
       "agent-b",
     ]);
+  });
+});
+
+describe("sortAgentTabsByRecency", () => {
+  function agentTab(agentId: string): WorkspaceTabDescriptor {
+    return {
+      key: `agent:${agentId}`,
+      tabId: agentId,
+      kind: "agent",
+      target: { kind: "agent", agentId },
+    };
+  }
+
+  it("puts the most recently active agent first", () => {
+    const tabs = [agentTab("a"), agentTab("b"), agentTab("c")];
+    const result = sortAgentTabsByRecency(
+      tabs,
+      new Map([
+        ["a", 100],
+        ["b", 300],
+        ["c", 200],
+      ]),
+    );
+    expect(result.map((entry) => entry.tabId)).toEqual(["b", "c", "a"]);
+  });
+
+  it("keeps the original order for agents without activity", () => {
+    const tabs = [agentTab("a"), agentTab("b"), agentTab("c")];
+    const result = sortAgentTabsByRecency(tabs, new Map([["c", 50]]));
+    expect(result.map((entry) => entry.tabId)).toEqual(["c", "a", "b"]);
   });
 });

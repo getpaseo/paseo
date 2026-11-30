@@ -47,3 +47,19 @@ export function mergePaneTabOrder(
     return next ?? tabId;
   });
 }
+
+/**
+ * Orders agent tabs by most recent activity, newest first. Tabs whose agent has no known
+ * activity keep their relative order after the active ones, so the sort is stable.
+ */
+export function sortAgentTabsByRecency(
+  tabs: readonly WorkspaceTabDescriptor[],
+  activityByAgentId: ReadonlyMap<string, number>,
+): WorkspaceTabDescriptor[] {
+  const timeOf = (tab: WorkspaceTabDescriptor): number =>
+    tab.target.kind === "agent" ? (activityByAgentId.get(tab.target.agentId) ?? 0) : 0;
+  return tabs
+    .map((tab, index) => ({ tab, index, time: timeOf(tab) }))
+    .sort((a, b) => b.time - a.time || a.index - b.index)
+    .map((entry) => entry.tab);
+}
