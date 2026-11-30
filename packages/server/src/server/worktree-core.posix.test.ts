@@ -2296,7 +2296,7 @@ exit 1
       });
     });
 
-    test("checks out the base repository's pull request when the fork has its own pull request with that number", async () => {
+    test.each([false, true])("tracks the base PR from a fork (managed: %s)", async (managed) => {
       const { tempDir, repoDir, paseoHome } = createGitRepo();
       cleanupPaths.push(tempDir);
       // A fork clone: origin is the fork, upstream is the base repository, and both have a
@@ -2326,6 +2326,13 @@ exit 1
           "refs/pull/42/head",
           pullRequestHeads[name],
         ]);
+        git(
+          repoDir,
+          `--git-dir=${bareDir}`,
+          "update-ref",
+          "refs/heads/feature/base-pr",
+          pullRequestHeads[name],
+        );
       }
       const remotes = [
         { name: "origin", url: "https://github.com/someone/paseo.git", dir: "fork.git" },
@@ -2365,6 +2372,19 @@ exit 1
         resolveGhPath: async () => "/usr/bin/gh",
       });
 
+      const deps: Parameters<typeof createCoreWorktree>[1] = createCoreDeps({ github });
+      if (managed) {
+        deps.worktreeManagers = {
+          hasWorktreeManager: () => true,
+          createWorktree: async (request) => {
+            const managedPath = path.join(tempDir, "managed-base-pr");
+            expect(request.headSha).toBe(pullRequestHeads.base);
+            git(repoDir, "worktree", "add", "-b", "feature/base-pr", managedPath, request.headSha!);
+            return { pluginId: "test-manager", path: managedPath };
+          },
+          removeWorktree: async () => null,
+        };
+      }
       const result = await createCoreWorktree(
         {
           cwd: repoDir,
@@ -2372,11 +2392,31 @@ exit 1
           checkoutSource: { kind: "change_request", forge: "github", number: 42 },
           paseoHome,
         },
-        createCoreDeps({ github }),
+        deps,
       );
 
       expect(result.worktree.branchName).toBe("feature/base-pr");
       expect(git(result.worktree.worktreePath, "rev-parse", "HEAD")).toBe(pullRequestHeads.base);
+      expect(getBranchUpstream(result.worktree.worktreePath)).toBe("upstream/feature/base-pr");
+
+      const baseRemote = `--git-dir=${path.join(tempDir, "base.git")}`;
+      const nextHead = git(
+        repoDir,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@test.com",
+        baseRemote,
+        "commit-tree",
+        "main^{tree}",
+        "-p",
+        pullRequestHeads.base,
+        "-m",
+        "Update base pull request",
+      );
+      git(repoDir, baseRemote, "update-ref", "refs/heads/feature/base-pr", nextHead);
+      git(result.worktree.worktreePath, "pull", "--ff-only");
+      expect(git(result.worktree.worktreePath, "rev-parse", "HEAD")).toBe(nextHead);
     });
 
     test("branches off a fork pull request's head without checking it out", async () => {
