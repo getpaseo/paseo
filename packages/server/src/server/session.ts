@@ -8785,11 +8785,13 @@ export class Session {
             },
             {
               scope: { kind: "workspace", workspaceId: existing.workspaceId },
+              force: request.force,
               requestId: request.requestId,
               signal,
             },
           );
         },
+        request.force,
       );
 
       if (outcome.kind === "canceled") {
@@ -8815,6 +8817,8 @@ export class Session {
           workspaceId: request.workspaceId,
           archivedAt,
           error: null,
+          removedDirectory: outcome.result.removedDirectory,
+          directoryLeftBehind: outcome.result.directoryLeftBehind,
         },
       });
     } catch (error) {

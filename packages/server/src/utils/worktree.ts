@@ -1489,6 +1489,7 @@ export interface DeletePaseoWorktreeOptions {
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
   removeReason?: "archive" | "rollback";
+  force?: boolean;
   untrusted?: boolean;
   signal?: AbortSignal;
 }
@@ -1554,6 +1555,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   worktreeManagers,
   worktreeManagerPluginId,
   removeReason = "archive",
+  force = true,
   untrusted = false,
   signal,
 }: DeletePaseoWorktreeOptions): Promise<void> {
@@ -1603,6 +1605,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
       worktreeManagers,
       worktreeManagerPluginId,
       removeReason,
+      force,
       untrusted,
       signal,
     });
@@ -1611,6 +1614,8 @@ async function deletePaseoWorktreeAtRepositoryRoot({
       return;
     }
   }
+
+  if (!force) return removeCleanWorktree(cwd, resolvedWorktree);
 
   if (cwd) {
     try {
@@ -1628,6 +1633,27 @@ async function deletePaseoWorktreeAtRepositoryRoot({
 
   await removeDirectoryWithRetries(resolvedWorktree);
   await pruneWorktreesBestEffort(cwd);
+}
+
+async function assertCleanWorktree(worktreePath: string): Promise<void> {
+  if (!(await pathExists(join(worktreePath, ".git")))) {
+    throw new Error("Git could not check the worktree for uncommitted changes.");
+  }
+  const status = await runGitCommand(
+    ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
+  ).catch(() => {
+    throw new Error("Git could not check the worktree for uncommitted changes.");
+  });
+  if (status.stdout.length > 0) {
+    throw new Error("The worktree has uncommitted changes.");
+  }
+}
+
+async function removeCleanWorktree(cwd: string | null, worktreePath: string): Promise<void> {
+  if (!(await pathExists(worktreePath))) return;
+  if (!cwd) throw new Error("The worktree repository could not be located.");
+  await runGitCommand(["worktree", "remove", worktreePath], { cwd, timeout: 120_000 });
 }
 
 async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void> {
@@ -1684,6 +1710,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
   removeReason: "archive" | "rollback";
+  force: boolean;
   untrusted: boolean;
   signal?: AbortSignal;
 }): Promise<boolean> {
@@ -1694,6 +1721,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
     worktreeManagers,
     worktreeManagerPluginId,
     removeReason,
+    force,
     untrusted,
     signal,
   } = options;
@@ -1703,6 +1731,8 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       teardownCwd,
     });
   }
+  if (!force) await assertCleanWorktree(resolvedWorktree);
+
   const effectiveManagerPluginId =
     worktreeManagerPluginId !== undefined
       ? worktreeManagerPluginId
@@ -1729,7 +1759,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       path: resolvedWorktree,
       branch,
       reason: removeReason,
-      force: true,
+      force,
       untrusted,
     },
     { preferredPluginId: effectiveManagerPluginId, signal },
