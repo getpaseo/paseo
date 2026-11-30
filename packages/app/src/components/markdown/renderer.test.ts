@@ -1228,6 +1228,18 @@ it.each([
 });
 
 it.each([
+  ["更正此前的进度说明：A/B/C/D 主实验", ["A/B/C/D"]],
+  ["修改：src/index.ts，然后提交。", ["src/index.ts"]],
+  ["见（docs/说明.md）。", ["docs/说明.md"]],
+  ["参考「src/index.ts:12」、「README.md」", ["src/index.ts:12", "README.md"]],
+  ["“./scripts/run”…", ["./scripts/run"]],
+  ["文档在 docs/说明.md 里", ["docs/说明.md"]],
+])("ends prose paths at CJK and typographic punctuation: %s", (source, expected) => {
+  const { linkRecognition } = prepareMarkdownSource(source, "/repo");
+  expect([...source.matchAll(linkRecognition.text)].map(([text]) => text)).toEqual(expected);
+});
+
+it.each([
   "before/after",
   "and/or",
   "input/output",
