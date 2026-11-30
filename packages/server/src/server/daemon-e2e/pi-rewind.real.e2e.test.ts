@@ -401,6 +401,8 @@ test("seeded compacted Pi history survives daemon reload, native rewind and Fork
   });
   const records = [
     { type: "session", version: 3, id: nativeId, cwd, timestamp },
+    { type: "session_info", timestamp, name: "Automatic title", autoTitle: true },
+    { type: "model_change", id: "old-model", timestamp, provider: "openrouter", modelId: "test" },
     {
       type: "message",
       id: "system",

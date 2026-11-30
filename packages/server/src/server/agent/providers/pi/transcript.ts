@@ -111,22 +111,28 @@ export function readPiTranscript(contents: string): PiTranscript {
 }
 
 function activeBranch(records: z.infer<typeof record>[]): z.infer<typeof record>[] {
-  const byId = new Map<string, (typeof records)[number]>();
-  for (const entry of records) {
-    if (!entry.id || entry.parentId === undefined || byId.has(entry.id))
+  type TreeEntry = z.infer<typeof record> & { id: string; parentId: string | null };
+  const byId = new Map<string, TreeEntry>();
+  let entry: TreeEntry | undefined;
+  for (const row of records) {
+    const { id, parentId } = row;
+    if (!id || parentId === undefined) {
+      // Older Pi transcripts also store title and model metadata outside the tree.
+      if (row.type === "session_info" || row.type === "model_change") continue;
       throw new Error("Invalid Pi transcript tree entry");
-    byId.set(entry.id, entry);
+    }
+    if (byId.has(id)) throw new Error("Invalid Pi transcript tree entry");
+    entry = { ...row, id, parentId };
+    byId.set(id, entry);
   }
-  const branch: z.infer<typeof record>[] = [];
+  const branch: TreeEntry[] = [];
   const seen = new Set<string>();
-  let entry = records.at(-1);
   while (entry) {
-    const id = entry.id!;
-    if (seen.has(id)) throw new Error("Cycle in Pi transcript ancestry");
-    seen.add(id);
+    if (seen.has(entry.id)) throw new Error("Cycle in Pi transcript ancestry");
+    seen.add(entry.id);
     branch.push(entry);
     if (entry.parentId === null) break;
-    entry = byId.get(entry.parentId!);
+    entry = byId.get(entry.parentId);
     if (!entry) throw new Error("Missing Pi transcript ancestor");
   }
   branch.reverse();

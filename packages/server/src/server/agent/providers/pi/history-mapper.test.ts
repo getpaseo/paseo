@@ -346,6 +346,23 @@ test("replays both sides of compaction with native IDs and isolates rewound bran
   ).toEqual(["u1"]);
 });
 
+test.each([
+  { type: "session_info", name: "Automatic title", autoTitle: true },
+  { type: "model_change", id: "model", provider: "test", modelId: "test-model" },
+])("keeps saved messages when $type metadata has no ancestry", (metadata) => {
+  const userMessage = { role: "user", content: "hello" };
+  const rows = [
+    { type: "session", version: 3, id: "session" },
+    { ...metadata, timestamp: "2026-11-30T00:00:01.000Z" },
+    { type: "message", id: "u1", parentId: null, message: userMessage },
+    { ...metadata, timestamp: "2026-11-30T00:00:03.000Z" },
+  ];
+
+  const history = readPiTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+  expect(history.messages).toEqual([userMessage]);
+  expect(history.userEntries).toEqual([{ id: "u1", text: "hello" }]);
+});
+
 test("preserves native custom entries and legacy linear messages without inventing native IDs", async () => {
   const custom = {
     type: "custom_message",
