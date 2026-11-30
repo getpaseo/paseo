@@ -16,7 +16,7 @@ const rotation = sharedIndicatorClock.cycle(STATUS_RING_PERIOD_MS).interpolate({
   inputRange: [0, STATUS_RING_PERIOD_MS],
   outputRange: ["0deg", "360deg"],
 });
-const turningStyle = [rotatorStyles.rotator, { transform: [{ rotate: rotation }] }];
+const turning = { transform: [{ rotate: rotation }] };
 
 /** Native running indicator. The native animation driver turns the quarter; see `clock.ts`. */
 export const StatusRing = memo(function StatusRing({ backdrop }: StatusRingProps) {
@@ -25,7 +25,7 @@ export const StatusRing = memo(function StatusRing({ backdrop }: StatusRingProps
 
   return (
     <StatusRingFrame backdrop={backdrop}>
-      <Animated.View style={moving ? turningStyle : rotatorStyles.rotator}>
+      <Animated.View style={[rotatorStyles.rotator, moving && turning]}>
         <View style={styles.arc} />
       </Animated.View>
     </StatusRingFrame>
