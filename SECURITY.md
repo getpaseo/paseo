@@ -44,7 +44,11 @@ The QR code or pairing link is the trust anchor. It contains the daemon's public
 
 When a daemon password is configured, relay clients send it in the encrypted `hello` message, so the relay never sees it. The daemon rejects a relay client that sends a wrong password or none, so a leaked pairing link alone does not grant access to a password-protected daemon.
 
-The app keeps one daemon key per saved host. A pairing link that names a saved host ID with a different key shows a "Host identity changed" warning with the saved and new key fingerprints. Cancel keeps the saved host unchanged. Replacing the identity removes every relay connection to the old key and clears the saved password, so the app never sends a password saved for one daemon key to another. Reset Paseo on a host and you see this warning once; see it for a host you did not reset and someone may be impersonating that host.
+The app binds each saved host to one daemon key. If you open a pairing link for a saved host with a different key, the app shows a "Host identity changed" warning. The warning displays both the saved key fingerprint and the new one.
+
+If you cancel, the app leaves your saved host unchanged. If you replace the host identity, the app removes all relay connections to the old key and clears the saved password. The app never sends a password saved for one daemon to another.
+
+You will see this warning once after you reset Paseo on a host. If you did not reset that host, cancel the prompt. Someone could be trying to impersonate your host.
 
 ## Local daemon trust boundary
 
@@ -54,9 +58,19 @@ The daemon supports an optional shared-secret password (set via `auth.password` 
 
 The daemon writes a new `$PASEO_HOME/local-credential` on every run with mode `0600` and removes it on shutdown. The CLI and desktop main process read it only for the daemon whose PID lock `listen` matches their connection target. A same-user process can read this credential, so the password protects against network clients and other OS users, not processes running as the daemon user. Protect `$PASEO_HOME` accordingly. Relay traffic remains end-to-end encrypted independently of password admission.
 
-Connected clients are trusted operators of the daemon user. File previews follow that authority: a preview request may read any regular file the daemon process can read, while keeping path normalization and symlink checks in the daemon file service. Workspace-relative paths remain a UI convenience, not a security boundary.
+Connected clients act with the permissions of the daemon user. Through the daemon file API, a client can access any regular file the daemon user can read outside `$PASEO_HOME`. Workspace paths are a UI convenience, so they do not restrict which files a client can open.
 
-The one exception is the daemon's own state. File reads, directory listings, file watches, downloads, file edits, and directory suggestions refuse any path that resolves into `$PASEO_HOME`, for every client, after `..` and symlinks resolve. A client therefore cannot read `local-credential`, `daemon-keypair.json`, `config.json`, host links, or agent records through the file service, even by naming `$PASEO_HOME` as its cwd or by linking to it from a workspace. Five directories under `$PASEO_HOME` stay readable because they hold user content: the managed worktrees root (`worktrees/`, or `worktrees.root` when it sits inside `$PASEO_HOME`), `uploads/`, `paseo-attachments/`, `desktop-attachments/`, and `plans/`. This protects daemon state only; every other file the daemon user can read remains readable. Agents and terminals run as the daemon user and can still read `$PASEO_HOME` directly.
+To protect daemon secrets and state, the file API refuses any path inside `$PASEO_HOME` for every client. It blocks reads, writes, directory listings, watches, downloads, and path suggestions. Clients cannot use the file API to access `local-credential`, `daemon-keypair.json`, `config.json`, host links, or agent records. The daemon resolves `..` and symlinks before checking the path, so it also refuses links from a workspace into `$PASEO_HOME`.
+
+Five user-content folders inside `$PASEO_HOME` remain accessible through the file API:
+
+- The managed worktrees folder (`worktrees/`, or `worktrees.root` when it is inside `$PASEO_HOME`)
+- `uploads/`
+- `paseo-attachments/`
+- `desktop-attachments/`
+- `plans/`
+
+This restriction applies only to client file requests. Every other file the daemon user can read remains accessible. Coding agents and terminals run as the daemon user and can still read `$PASEO_HOME` directly.
 
 When Paseo checks out a change request from a different repository, it does not run that workspace's `paseo.json` setup, automatic terminals, named scripts, or teardown until you explicitly run setup for that workspace. The decision lasts for the workspace and does not re-prompt after new commits. Same-repository changes, ordinary branches, local workspaces, agent launches, terminals, explicit shell commands, and metadata-generation instructions are outside this gate.
 
