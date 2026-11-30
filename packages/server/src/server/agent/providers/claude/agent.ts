@@ -2703,7 +2703,6 @@ class ClaudeAgentSession implements AgentSession {
   private readonly resultMeter = new ClaudeResultMeter();
   private compacting = false;
   private compactionMarkerOpen = false;
-  private queryPumpPromise: Promise<void> | null = null;
   private queryRestartNeeded = false;
   /** True from the moment a query's launch options are copied until the query exists. */
   private queryStarting = false;
@@ -2936,7 +2935,6 @@ class ClaudeAgentSession implements AgentSession {
       }
       this.activeForegroundQuery = this.query;
       this.activeForegroundInput = this.input;
-      this.startQueryPump();
       this.runtimeSafety.notePromptSent();
       this.input.push(sdkMessage);
       setTimeout(() => {
@@ -4005,7 +4003,6 @@ class ClaudeAgentSession implements AgentSession {
     // old pump sees this.query !== activeQuery and skips failActiveTurns.
     this.query = null;
     this.input = null;
-    this.queryPumpPromise = null;
     this.queryRestartNeeded = false;
     // Ending the input retires the process on purpose. Detach first so its
     // exit is not reported as a crash.
@@ -4111,6 +4108,15 @@ class ClaudeAgentSession implements AgentSession {
       // so applyOptions does not treat the session as live-only forever.
       this.queryStarting = false;
     }
+    // Control requests also launch Claude. Read the query for its whole lifetime
+    // so turns initiated by Claude reach subscribers before Paseo sends a prompt.
+    void this.runQueryPump(query).catch((error) => {
+      this.logger.trace(
+        { agentId: this.agentId, provider: "claude", sessionId: this.claudeSessionId, err: error },
+        "provider.claude.query_pump.exit_unexpected",
+      );
+    });
+
     const fastMode = this.resolveFastModeSetting();
     const ultracode = this.independentUltracode ? this.resolveUltracodeSetting() : undefined;
     if (fastMode !== null || ultracode !== undefined) {
@@ -4753,51 +4759,7 @@ class ClaudeAgentSession implements AgentSession {
     ]);
   }
 
-  private startQueryPump(): void {
-    if (this.closed || this.queryPumpPromise) {
-      return;
-    }
-
-    const pump = this.runQueryPump().catch((error) => {
-      this.logger.trace(
-        {
-          agentId: this.agentId,
-          provider: "claude",
-          sessionId: this.claudeSessionId,
-          turnId: this.activeForegroundTurnId ?? this.autonomousTurn?.id ?? undefined,
-          err: error,
-        },
-        "provider.claude.query_pump.exit_unexpected",
-      );
-    });
-
-    this.queryPumpPromise = pump;
-    void pump.finally(() => {
-      if (this.queryPumpPromise === pump) {
-        this.queryPumpPromise = null;
-      }
-    });
-  }
-
-  private async runQueryPump(): Promise<void> {
-    let activeQuery: Query;
-    try {
-      activeQuery = await this.ensureQuery();
-    } catch (error) {
-      this.logger.trace(
-        {
-          agentId: this.agentId,
-          provider: "claude",
-          sessionId: this.claudeSessionId,
-          turnId: this.activeForegroundTurnId ?? this.autonomousTurn?.id ?? undefined,
-          err: error,
-        },
-        "provider.claude.query_pump.init_failed",
-      );
-      this.failActiveTurns(error instanceof Error ? error.message : "Claude stream failed");
-      return;
-    }
-
+  private async runQueryPump(activeQuery: Query): Promise<void> {
     let consecutiveInterruptAbortRecoveries = 0;
     const logRawMessage = (message: SDKMessage): void => {
       this.logger.trace(
