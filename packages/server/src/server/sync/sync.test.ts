@@ -149,6 +149,49 @@ describe("memory collection backend", () => {
     });
   });
 
+  test("a change during an unsubscribed read leaves the partition dirty so the latest state is read", async () => {
+    let items = [agent("a")];
+    let releaseRead: (() => void) | null = null;
+    let blockNextRead = false;
+    const backend = createMemoryCollectionBackend({
+      resource: TestDirectory,
+      read: async () => {
+        const snapshot = [...items];
+        if (blockNextRead) {
+          blockNextRead = false;
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+        }
+        return { items: snapshot, meta: null };
+      },
+    });
+    cleanups.push(() => backend.close());
+
+    const initial = await backend.read({});
+    expect(initial.mode).toBe("snapshot");
+
+    // Change while idle, start a read that captures [a, b] and pauses, then mutate to [a, b, c].
+    items = [agent("a"), agent("b")];
+    await backend.notifyChanged({});
+    blockNextRead = true;
+    const inFlightRead = backend.read({}, { epoch: initial.epoch, afterSeq: initial.headSeq });
+    await expect.poll(() => releaseRead !== null).toBe(true);
+
+    items = [agent("a"), agent("b"), agent("c")];
+    await backend.notifyChanged({});
+    releaseRead!();
+
+    const first = await inFlightRead;
+    const next = await backend.read({}, { epoch: first.epoch, afterSeq: first.headSeq });
+    const idsFrom = (result: typeof first) =>
+      result.mode === "changes"
+        ? result.delta.upserts.map((entry) => entry.value.id)
+        : result.snapshot.items.map((entry) => entry.value.id);
+    // Whether returned on the first read or caught up on the next, "c" must not be lost.
+    expect([...idsFrom(first), ...idsFrom(next)]).toContain("c");
+  });
+
   test("a partition nobody asked for ignores changes", async () => {
     const source = createDirectorySource([agent("a")]);
     const backend = createDirectoryBackend(source);

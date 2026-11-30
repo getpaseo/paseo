@@ -164,6 +164,38 @@ test.describe("Composer queue", () => {
     }
   });
 
+  test("switching away from a retained agent tab and returning catches up on queue changes", async ({
+    page,
+  }) => {
+    const initial = "Initial queued row.";
+    const hidden = "Arrived while hidden.";
+    const agent = await seedAgentWithOpenTurn({
+      repoPrefix: "queue-hidden-",
+      title: "Queue first",
+    });
+    try {
+      await agent.client.createAgent({
+        provider: "mock",
+        cwd: agent.cwd,
+        workspaceId: agent.workspaceId,
+        title: "Queue second",
+        modeId: "load-test",
+        model: "e2e-fast-stream",
+      });
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      await queueMessage(page, initial);
+
+      await page.getByRole("button", { name: "Queue second", exact: true }).click();
+      await queueThroughHost(agent, [hidden]);
+
+      await page.getByRole("button", { name: "Queue first", exact: true }).click();
+      await expect(queuedRows(page)).toContainText([initial, hidden]);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("a long queue scrolls without pushing the composer off screen", async ({ page }) => {
     const texts = Array.from({ length: 20 }, (_, index) => `Queued update ${index + 1}.`);
     const first = "Queued update 1.";

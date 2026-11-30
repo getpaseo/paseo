@@ -168,8 +168,14 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
   };
 
   const load = async (partition: Part): Promise<void> => {
-    const state = await options.read(partition.args);
     partition.dirty = false;
+    let state: CollectionSourceState<TItem, TMeta>;
+    try {
+      state = await options.read(partition.args);
+    } catch (error) {
+      partition.dirty = true;
+      throw error;
+    }
     // Nobody holds a cursor in a new epoch, so the first load has nothing to publish.
     if (!partition.loaded) {
       partition.loaded = true;
@@ -261,7 +267,7 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
     async read(args, cursor) {
       const partition = obtain(args);
       return enqueue(partition, async () => {
-        if (!partition.loaded || partition.dirty) await load(partition);
+        while (!partition.loaded || partition.dirty) await load(partition);
         return readPartition(partition, cursor);
       });
     },
