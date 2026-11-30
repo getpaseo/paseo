@@ -1431,6 +1431,9 @@ describe("stream reducer canonical tool calls", () => {
       { type: "started", task: "Ship fix" },
       { type: "completed", task: "Ship fix" },
     ]);
+    expect(
+      state.flatMap((item) => (item.kind === "todo_list" ? [item.activityIndex] : [])),
+    ).toEqual([0, 0, 0, 1, 0]);
   });
 
   it("reports new work after completed tasks without reopening anything", () => {
