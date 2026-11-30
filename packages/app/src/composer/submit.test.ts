@@ -59,6 +59,48 @@ describe("submitAgentInput", () => {
     expect(clearDraft).toHaveBeenCalledWith("sent");
   });
 
+  it.each(["failed", "submitted"] as const)(
+    "preserves edits made while a send is pending (%s)",
+    async (outcome) => {
+      let revision = 0;
+      let text = "first message";
+      let attachments = ["first.txt"];
+      const setUserInput = (next: string) => {
+        text = next;
+        revision++;
+      };
+      const setAttachments = (next: string[]) => {
+        attachments = next;
+        revision++;
+      };
+      const deferred = createDeferredPromise<void>();
+      const result = submitAgentInput({
+        message: text,
+        attachments,
+        isAgentRunning: false,
+        canSubmit: true,
+        queueMessage: vi.fn(),
+        submitMessage: () => deferred.promise,
+        clearDraft: () => {
+          setUserInput("");
+          setAttachments([]);
+        },
+        setUserInput,
+        setAttachments,
+        getDraftRevision: () => revision,
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      });
+      setUserInput("follow-up");
+      setAttachments(["second.txt"]);
+      if (outcome === "failed") deferred.reject(new Error("offline"));
+      else deferred.resolve();
+      expect(await result).toBe(outcome);
+      expect(text).toBe("follow-up");
+      expect(attachments).toEqual(["second.txt"]);
+    },
+  );
+
   it("preserves the composer before an in-flight submit resolves when requested", async () => {
     const deferred = createDeferredPromise<void>();
     const attachments = [{ id: "img-1" }];

@@ -1445,7 +1445,14 @@ function ComposerContentImpl({
   const { finePointer: hasFinePointer } = usePointerCapabilities();
   const isDesktopLayout = resolveIsDesktopWebBreakpoint(isCompactLayout);
   const messagePlaceholder = resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
-  const setUserInput = onChangeText;
+  const draftRevision = useRef(0);
+  const setUserInput = useCallback(
+    (text: string) => {
+      draftRevision.current++;
+      onChangeText(text);
+    },
+    [onChangeText],
+  );
   const workspaceAttachments = useWorkspaceAttachmentsForScopes(attachmentScopeKeys);
   const {
     selectedAttachments,
@@ -1461,7 +1468,13 @@ function ComposerContentImpl({
     workspaceAttachments,
     onOpenWorkspaceAttachment,
   });
-  const setSelectedAttachments = onChangeAttachments;
+  const setSelectedAttachments = useCallback(
+    (update: AttachmentListUpdater) => {
+      draftRevision.current++;
+      onChangeAttachments(update);
+    },
+    [onChangeAttachments],
+  );
   const checkoutStatusQuery = useCheckoutStatusQuery({ serverId, cwd });
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
@@ -1540,22 +1553,22 @@ function ComposerContentImpl({
         messageInputRef.current.replaceText(text, selection);
         return;
       }
-      onChangeText(text);
+      setUserInput(text);
     },
-    [onChangeText],
+    [setUserInput],
   );
 
   const insertUserInput = useCallback(
     (text: string) => {
       const input = messageInputRef.current;
       if (!input) {
-        onChangeText(textSource.getSnapshot() + text);
+        setUserInput(textSource.getSnapshot() + text);
         return;
       }
       const inserted = insertAtSelection(input.getInputSnapshot(), text);
       input.replaceText(inserted.text, inserted.selection);
     },
-    [onChangeText, textSource],
+    [setUserInput, textSource],
   );
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
@@ -1943,6 +1956,7 @@ function ComposerContentImpl({
           await submitMessage(submitText, submitAttachments);
         },
         clearDraft,
+        getDraftRevision: () => draftRevision.current,
         setUserInput: replaceUserInput,
         setAttachments: (nextAttachments) => {
           setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
