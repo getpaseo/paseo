@@ -1,3 +1,4 @@
+import type { Dirent } from "fs";
 import { readdir, readFile, stat } from "fs/promises";
 import { extname, join } from "path";
 
@@ -291,27 +292,46 @@ async function isExistingDirectory(fullPath: string): Promise<boolean> {
   }
 }
 
-async function findIconInDir(dir: string, patterns: string[]): Promise<string | null> {
-  let entries: string[];
+async function isExistingFileEntry(dir: string, entry: Dirent): Promise<boolean> {
+  if (entry.isFile()) return true;
+  if (entry.isSymbolicLink()) return isExistingFile(join(dir, entry.name));
+  return false;
+}
+
+async function isExistingDirectoryEntry(dir: string, entry: Dirent): Promise<boolean> {
+  if (entry.isDirectory()) return true;
+  if (entry.isSymbolicLink()) return isExistingDirectory(join(dir, entry.name));
+  return false;
+}
+
+async function readDirEntries(dir: string): Promise<Dirent[] | null> {
   try {
-    entries = await readdir(dir);
+    return await readdir(dir, { withFileTypes: true });
   } catch {
     return null;
   }
+}
 
-  // Collect candidate paths in priority order (pattern, then entry)
-  const candidatePaths: string[] = [];
+async function findIconInDir(dir: string, patterns: string[]): Promise<string | null> {
+  const entries = await readDirEntries(dir);
+  if (!entries) return null;
+
+  // Collect candidate entries in priority order (pattern, then entry)
+  const candidates: Dirent[] = [];
   for (const pattern of patterns) {
     for (const entry of entries) {
-      if (matchesPattern(entry, pattern)) {
-        candidatePaths.push(join(dir, entry));
+      if (matchesPattern(entry.name, pattern)) {
+        candidates.push(entry);
       }
     }
   }
 
-  const existsResults = await Promise.all(candidatePaths.map((p) => isExistingFile(p)));
+  const existsResults = await Promise.all(
+    candidates.map((entry) => isExistingFileEntry(dir, entry)),
+  );
   const foundIndex = existsResults.findIndex((exists) => exists);
-  return foundIndex === -1 ? null : (candidatePaths[foundIndex] ?? null);
+  const matched = foundIndex === -1 ? undefined : candidates[foundIndex];
+  return matched ? join(dir, matched.name) : null;
 }
 
 async function searchPriorityDirs(
@@ -351,23 +371,23 @@ async function searchDirRecursively(
   }
 
   // Then recurse into subdirectories
-  let entries: string[];
-  try {
-    entries = await readdir(dir);
-  } catch {
-    return null;
-  }
+  const entries = await readDirEntries(dir);
+  if (!entries) return null;
 
-  const candidatePaths = entries
-    .filter((entry) => !ignoredDirs.has(entry))
-    .map((entry) => join(dir, entry));
+  const candidateEntries = entries.filter((entry) => !ignoredDirs.has(entry.name));
   const isDirResults = await Promise.all(
-    candidatePaths.map((fullPath) => isExistingDirectory(fullPath)),
+    candidateEntries.map((entry) => isExistingDirectoryEntry(dir, entry)),
   );
   const recursionResults = await Promise.all(
-    candidatePaths.map((fullPath, index) =>
+    candidateEntries.map((entry, index) =>
       isDirResults[index]
-        ? searchDirRecursively(fullPath, patterns, ignoredDirs, maxDepth, currentDepth + 1)
+        ? searchDirRecursively(
+            join(dir, entry.name),
+            patterns,
+            ignoredDirs,
+            maxDepth,
+            currentDepth + 1,
+          )
         : Promise.resolve(null),
     ),
   );
@@ -396,26 +416,18 @@ export async function findProjectIcon(
 
   // Then search monorepo package directories (packages/*, apps/*)
   const monoPaths = MONOREPO_PACKAGE_DIRS.map((monoDir) => join(projectDir, monoDir));
-  const monoEntries = await Promise.all(
-    monoPaths.map(async (monoPath): Promise<string[] | null> => {
-      try {
-        return await readdir(monoPath);
-      } catch {
-        return null;
-      }
-    }),
-  );
+  const monoEntries = await Promise.all(monoPaths.map((monoPath) => readDirEntries(monoPath)));
   const monoResults = await Promise.all(
     monoPaths.map(async (monoPath, monoIdx): Promise<string | null> => {
       const packageEntries = monoEntries[monoIdx];
       if (!packageEntries) return null;
-      const packagePaths = packageEntries.map((packageName) => join(monoPath, packageName));
       const isDirResults = await Promise.all(
-        packagePaths.map((packagePath) => isExistingDirectory(packagePath)),
+        packageEntries.map((entry) => isExistingDirectoryEntry(monoPath, entry)),
       );
       const packageResults = await Promise.all(
-        packagePaths.map(async (packagePath, idx): Promise<string | null> => {
+        packageEntries.map(async (entry, idx): Promise<string | null> => {
           if (!isDirResults[idx]) return null;
+          const packagePath = join(monoPath, entry.name);
           const packagePriorityResult = await searchPriorityDirs(
             packagePath,
             ignoredDirsSet,
@@ -465,23 +477,19 @@ async function findDirRecursively(
     return null;
   }
 
-  let entries: string[];
-  try {
-    entries = await readdir(dir);
-  } catch {
-    return null;
-  }
+  const entries = await readDirEntries(dir);
+  if (!entries) return null;
 
-  const candidatePaths = entries
-    .filter((entry) => !ignoredDirsSet.has(entry) && !priorityDirsSet.has(entry))
-    .map((entry) => join(dir, entry));
+  const candidateEntries = entries.filter(
+    (entry) => !ignoredDirsSet.has(entry.name) && !priorityDirsSet.has(entry.name),
+  );
   const isDirResults = await Promise.all(
-    candidatePaths.map((fullPath) => isExistingDirectory(fullPath)),
+    candidateEntries.map((entry) => isExistingDirectoryEntry(dir, entry)),
   );
   const recursionResults = await Promise.all(
-    candidatePaths.map((fullPath, index) =>
+    candidateEntries.map((entry, index) =>
       isDirResults[index]
-        ? findDirRecursively(fullPath, maxDepth, currentDepth + 1)
+        ? findDirRecursively(join(dir, entry.name), maxDepth, currentDepth + 1)
         : Promise.resolve(null),
     ),
   );

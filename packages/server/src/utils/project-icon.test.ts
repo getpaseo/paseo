@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import {
@@ -494,4 +494,35 @@ describe("getProjectIcon", () => {
     const result = await getProjectIcon(tempDir);
     expect(result).toBeNull();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "discovers icons inside symlinked priority directories and symlinked icon files",
+    async () => {
+      const externalAssets = createTempDir();
+      try {
+        const iconFile = join(externalAssets, "brand.png");
+        writeFileSync(iconFile, squarePng);
+        mkdirSync(join(tempDir, "public"));
+        symlinkSync(iconFile, join(tempDir, "public", "favicon.png"));
+
+        const result = await getProjectIcon(tempDir);
+        expect(result).toEqual({
+          mimeType: "image/png",
+          data: squarePng.toString("base64"),
+        });
+
+        rmSync(join(tempDir, "public"), { recursive: true, force: true });
+        const linkedDir = join(externalAssets, "static-target");
+        mkdirSync(linkedDir);
+        writeFileSync(join(linkedDir, "favicon.svg"), "<svg/>");
+        symlinkSync(linkedDir, join(tempDir, "static"));
+
+        await expect(findProjectIcon(tempDir)).resolves.toBe(
+          join(tempDir, "static", "favicon.svg"),
+        );
+      } finally {
+        rmSync(externalAssets, { recursive: true, force: true });
+      }
+    },
+  );
 });

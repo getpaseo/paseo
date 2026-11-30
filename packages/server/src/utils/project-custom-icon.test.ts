@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectIconSource } from "@getpaseo/protocol/messages";
 import {
@@ -173,5 +173,44 @@ describe("project custom icon", () => {
     expect(first.customIconRevision).toEqual(expect.any(String));
     expect(second.customIconRevision).toBeNull();
     await expect(target.read()).resolves.toBeNull();
+  });
+
+  it("caches automatic icon snapshots within TTL, coalesces concurrent reads, and refreshes on invalidate", async () => {
+    const target = await project();
+    let nowMs = 1_000;
+    const readSnapshot = vi.fn(async () => ({
+      icon: null,
+      revision: "automatic:none:v1",
+    }));
+    const reader = new ProjectIconReader(target.paseoHome, {
+      ttlMs: 30_000,
+      now: () => nowMs,
+      readSnapshot,
+    });
+    const record = createPersistedProjectRecord({
+      projectId: "project-cached",
+      rootPath: target.rootPath,
+      kind: "git",
+      displayName: "repo",
+      createdAt: "2026-07-22T12:00:00.000Z",
+      updatedAt: "2026-07-22T12:00:00.000Z",
+    });
+
+    const [a, b] = await Promise.all([reader.snapshot(record), reader.snapshot(record)]);
+    expect(a).toEqual({ icon: null, revision: "automatic:none:v1" });
+    expect(b).toEqual(a);
+    expect(readSnapshot).toHaveBeenCalledTimes(1);
+
+    nowMs += 10_000;
+    await reader.snapshot(record);
+    expect(readSnapshot).toHaveBeenCalledTimes(1);
+
+    reader.invalidate(record.projectId);
+    await reader.snapshot(record);
+    expect(readSnapshot).toHaveBeenCalledTimes(2);
+
+    nowMs += 30_001;
+    await reader.snapshot(record);
+    expect(readSnapshot).toHaveBeenCalledTimes(3);
   });
 });

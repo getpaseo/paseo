@@ -1,6 +1,8 @@
 import os from "node:os";
 import { realpathSync } from "node:fs";
+import { realpath as realpathAsync } from "node:fs/promises";
 import nodePath from "node:path";
+import pLimit from "p-limit";
 
 /**
  * Expand tilde in path to home directory
@@ -56,6 +58,108 @@ export function createRealpathAwarePathMatcher(target: string): (candidate: stri
     const candidateVariants = collectPathVariants(candidate);
     return candidateVariants.some((variant) => targetMatchers.some((matches) => matches(variant)));
   };
+}
+
+export interface AsyncPathVariantResolver {
+  variants(value: string): Promise<string[]>;
+  matches(left: string, right: string): Promise<boolean>;
+  isInsideRoot(root: string, candidate: string): Promise<boolean>;
+  normalizeIdentity(value: string): Promise<string>;
+}
+
+/**
+ * Resolves realpath variants asynchronously with per-path deduplication and bounded concurrency
+ * so multi-workspace scans never block the event loop with synchronous realpath calls.
+ */
+export function createAsyncPathVariantResolver(options?: {
+  concurrency?: number;
+  resolveRealpath?: (value: string) => Promise<string>;
+}): AsyncPathVariantResolver {
+  const limit = pLimit(options?.concurrency ?? 8);
+  const resolvePath =
+    options?.resolveRealpath ??
+    (async (value: string) => {
+      try {
+        return await realpathAsync(value);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (code && code !== "ENOENT" && code !== "ENOTDIR") {
+          return realpathSync(value);
+        }
+        throw error;
+      }
+    });
+  const canonicalCache = new Map<string, Promise<string | null>>();
+  const variantsCache = new Map<string, Promise<string[]>>();
+
+  const resolveCanonical = (value: string): Promise<string | null> => {
+    let pending = canonicalCache.get(value);
+    if (!pending) {
+      pending = limit(async () => {
+        try {
+          return await resolvePath(value);
+        } catch {
+          return null;
+        }
+      });
+      canonicalCache.set(value, pending);
+    }
+    return pending;
+  };
+
+  const variants = (value: string): Promise<string[]> => {
+    let pending = variantsCache.get(value);
+    if (!pending) {
+      pending = resolveCanonical(value).then((canonical) =>
+        canonical && canonical !== value ? [value, canonical] : [value],
+      );
+      variantsCache.set(value, pending);
+    }
+    return pending;
+  };
+
+  const matches = async (left: string, right: string): Promise<boolean> => {
+    if (areEquivalentPaths(left, right)) return true;
+    const [leftVariants, rightVariants] = await Promise.all([variants(left), variants(right)]);
+    return leftVariants.some((leftVariant) =>
+      rightVariants.some((rightVariant) => areEquivalentPaths(leftVariant, rightVariant)),
+    );
+  };
+
+  const isInsideRoot = async (root: string, candidate: string): Promise<boolean> => {
+    if (isPathInsideRoot(root, candidate)) return true;
+    const [rootVariants, candidateVariants] = await Promise.all([
+      variants(root),
+      variants(candidate),
+    ]);
+    return rootVariants.some((rootVariant) =>
+      candidateVariants.some((candidateVariant) => isPathInsideRoot(rootVariant, candidateVariant)),
+    );
+  };
+
+  const normalizeIdentity = async (value: string): Promise<string> => {
+    if (process.platform !== "win32" && looksLikeDefiniteWindowsPath(value)) {
+      return normalizePathForComparison(value, true);
+    }
+    const tail: string[] = [];
+    let current = value;
+    while (true) {
+      const resolved = await resolveCanonical(current);
+      if (resolved) {
+        const canonical =
+          tail.length === 0 ? resolved : nodePath.join(resolved, ...tail.toReversed());
+        return normalizePathForComparison(canonical, looksLikeDefiniteWindowsPath(canonical));
+      }
+      const parent = nodePath.dirname(current);
+      if (parent === current) {
+        return normalizePathForComparison(value, looksLikeDefiniteWindowsPath(value));
+      }
+      tail.push(nodePath.basename(current));
+      current = parent;
+    }
+  };
+
+  return { variants, matches, isInsideRoot, normalizeIdentity };
 }
 
 let pathContainmentChecks: number | null = null;

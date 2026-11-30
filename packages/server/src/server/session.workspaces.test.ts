@@ -11175,3 +11175,188 @@ test("fetch_workspaces_request pre-filters without building unrelated descriptor
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("workspace.create.request resolves checkout gate across many archived workspaces without calling realpathSync per record", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-checkout-gate-")));
+  const nestedRoot = path.join(root, "repo", "nested");
+  const targetDir = path.join(nestedRoot, "packages", "app");
+  mkdirSync(targetDir, { recursive: true });
+
+  const project = createPersistedProjectRecord({
+    projectId: "proj-gate",
+    rootPath: nestedRoot,
+    kind: "non_git",
+    displayName: "gate",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const parentArchived = createPersistedWorkspaceRecord({
+    workspaceId: "wks_archived_parent",
+    projectId: project.projectId,
+    cwd: path.join(root, "repo"),
+    worktreeRoot: path.join(root, "repo"),
+    kind: "local_checkout",
+    displayName: "parent",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+    archivedAt: "2026-03-02T00:00:00.000Z",
+  });
+  const nestedArchived = createPersistedWorkspaceRecord({
+    workspaceId: "wks_archived_nested",
+    projectId: project.projectId,
+    cwd: nestedRoot,
+    worktreeRoot: nestedRoot,
+    kind: "local_checkout",
+    displayName: "nested",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+    archivedAt: "2026-03-02T00:00:00.000Z",
+  });
+  const unrelatedArchived = Array.from({ length: 200 }, (_, i) =>
+    createPersistedWorkspaceRecord({
+      workspaceId: `wks_archived_${i}`,
+      projectId: project.projectId,
+      cwd: path.join(root, `unrelated-${i % 20}`, `wt-${i}`),
+      worktreeRoot: path.join(root, `unrelated-${i % 20}`),
+      kind: "local_checkout",
+      displayName: `unrelated-${i}`,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    }),
+  );
+
+  const workspaces = new Map(
+    [...unrelatedArchived, parentArchived, nestedArchived].map((w) => [w.workspaceId, w] as const),
+  );
+  const emitted: SessionOutboundMessage[] = [];
+  const withCheckoutCalls: string[] = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+      projectRegistry: {
+        initialize: async () => {},
+        existsOnDisk: async () => true,
+        list: async () => [project],
+        get: async (id) => (id === project.projectId ? project : null),
+        getOrCreateActiveByRoot: async () => project,
+        upsert: async () => {},
+        archive: async () => {},
+        remove: async () => {},
+      },
+      workspaceRegistry: {
+        initialize: async () => {},
+        existsOnDisk: async () => true,
+        listAll: async () => Array.from(workspaces.values()),
+        listActive: async () => Array.from(workspaces.values()).filter((w) => !w.archivedAt),
+        get: async (id) => workspaces.get(id) ?? null,
+        upsert: async (w) => {
+          workspaces.set(w.workspaceId, w);
+        },
+        archive: async () => false,
+        remove: async () => {},
+      },
+    }),
+  );
+  session.listAgentPayloads = async () => [];
+  const origWithCheckout = session.workspaceArchiveOperations.withCheckout.bind(
+    session.workspaceArchiveOperations,
+  );
+  session.workspaceArchiveOperations.withCheckout = (checkoutPath, run) => {
+    withCheckoutCalls.push(checkoutPath);
+    return origWithCheckout(checkoutPath, run);
+  };
+
+  try {
+    await session.handleMessage({
+      type: "workspace.create.request",
+      requestId: "req-deepest-checkout-gate",
+      source: { kind: "directory", path: targetDir, projectId: project.projectId },
+    });
+
+    const response = findByType(emitted, "workspace.create.response");
+    expect(response?.payload.error).toBeNull();
+    expect(withCheckoutCalls).toEqual([nestedRoot]);
+  } finally {
+    await session.cleanup();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("project.list.request caches automatic project icons across repeated listings and invalidates on set", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-project-list-cache-")));
+  const paseoHome = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-home-icon-cache-")));
+  const projectDir = path.join(root, "repo-a");
+  mkdirSync(path.join(projectDir, "public"), { recursive: true });
+  const png = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+  ]);
+  writeFileSync(path.join(projectDir, "public", "favicon.png"), png);
+
+  let project = createPersistedProjectRecord({
+    projectId: "proj-cached-icon",
+    rootPath: projectDir,
+    kind: "git",
+    displayName: "repo-a",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const emitted: SessionOutboundMessage[] = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      paseoHome,
+      onMessage: (message) => emitted.push(message),
+      projectRegistry: {
+        initialize: async () => {},
+        existsOnDisk: async () => true,
+        list: async () => [project],
+        get: async (id) => (id === project.projectId ? project : null),
+        getOrCreateActiveByRoot: async () => project,
+        upsert: async (next) => {
+          project = next;
+        },
+        update: async (id, updater) => {
+          if (id !== project.projectId) return null;
+          project = updater(project);
+          return project;
+        },
+        archive: async () => {},
+        remove: async () => {},
+      },
+    }),
+  );
+
+  try {
+    await session.handleMessage({ type: "project.list.request", requestId: "list-1" });
+    const first = findByType(emitted, "project.list.response")?.payload.projects[0];
+    expect(first?.projectIconRevision).toMatch(/^automatic:[a-f0-9]{64}$/);
+
+    // Removing the automatic icon file on disk is shielded by the short TTL cache on repeated lists.
+    rmSync(path.join(projectDir, "public", "favicon.png"));
+    emitted.length = 0;
+    await session.handleMessage({ type: "project.list.request", requestId: "list-2" });
+    const second = findByType(emitted, "project.list.response")?.payload.projects[0];
+    expect(second?.projectIconRevision).toBe(first?.projectIconRevision);
+
+    // Updating the project icon invalidates the cache immediately.
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "project.icon.set.request",
+      requestId: "set-custom",
+      projectId: project.projectId,
+      source: { type: "upload", data: png.toString("base64") },
+    });
+    const setRes = findByType(emitted, "project.icon.set.response")?.payload;
+    expect(setRes?.accepted).toBe(true);
+
+    emitted.length = 0;
+    await session.handleMessage({ type: "project.list.request", requestId: "list-3" });
+    const third = findByType(emitted, "project.list.response")?.payload.projects[0];
+    expect(third?.projectIconRevision).toMatch(/^custom:[a-f0-9]{64}$/);
+  } finally {
+    await session.cleanup();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
