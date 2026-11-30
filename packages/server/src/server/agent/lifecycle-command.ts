@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 import {
   AgentRunCancellationError,
@@ -164,6 +165,22 @@ export interface UpdateAgentResult {
   error: string | null;
 }
 
+// The parent address is set when an agent is created, from the real caller, and cleared only by
+// detach. Letting an update write it would let any agent claim another agent as its parent.
+const RESERVED_UPDATE_LABELS = new Set([PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL]);
+
+class ReservedAgentLabelError extends Error {
+  constructor(readonly label: string) {
+    super(`Label "${label}" is reserved and cannot be set by an update`);
+    this.name = "ReservedAgentLabelError";
+  }
+}
+
+export function assertNoReservedAgentLabels(labels: Record<string, string> | undefined): void {
+  const reserved = Object.keys(labels ?? {}).find((label) => RESERVED_UPDATE_LABELS.has(label));
+  if (reserved !== undefined) throw new ReservedAgentLabelError(reserved);
+}
+
 export async function updateAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
   input: {
@@ -172,6 +189,7 @@ export async function updateAgentCommand(
     labels?: Record<string, string>;
   },
 ): Promise<UpdateAgentResult> {
+  assertNoReservedAgentLabels(input.labels);
   const title = input.name?.trim();
   const labels = input.labels && Object.keys(input.labels).length > 0 ? input.labels : undefined;
 

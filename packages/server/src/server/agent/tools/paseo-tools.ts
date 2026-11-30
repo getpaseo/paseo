@@ -102,6 +102,7 @@ import {
 import { respondToAgentPermission } from "../permission-response.js";
 import {
   archiveAgentCommand,
+  assertNoReservedAgentLabels,
   cancelAgentRunCommand,
   closeAgentCommand,
   setAgentModeCommand,
@@ -2444,6 +2445,8 @@ function createToolCatalog(
       },
     },
     async ({ agentId, name, labels, settings }) => {
+      // Reject before settings apply, so a refused label leaves the agent unchanged.
+      assertNoReservedAgentLabels(labels);
       if (settings?.modeId !== undefined) {
         await agentManager.setAgentMode(agentId, settings.modeId);
       }
