@@ -325,24 +325,35 @@ describe("listCheckoutCommits", () => {
 
   it("preserves literal rename arrows in commit file paths", async () => {
     const { repoDir } = initRepoOnMain();
-    const paths = ["one => two.txt", "reports/{old => new}.txt"];
-    // Import the commit without checking these names out on Windows.
-    const blob = execFileSync("git", ["rev-parse", "HEAD:README.md"], {
-      cwd: repoDir,
-      encoding: "utf8",
-    }).trim();
-    execFileSync("git", ["fast-import", "--quiet"], {
-      cwd: repoDir,
-      input: [
-        "commit refs/heads/main",
-        "committer Test User <test@test.com> 1700000000 +0000",
-        "data 11",
-        "Add reports",
-        "from refs/heads/main^0",
-        ...paths.map((path) => `M 100644 ${blob} ${path}`),
+    const file = "one => two.txt";
+    const nestedFile = "{old => new}.txt";
+    const paths = [file, `reports/${nestedFile}`];
+    const gitOutput = (args: string[], input?: string): string =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", input }).trim();
+
+    // Write tree objects directly because Windows cannot check out these names.
+    const blob = gitOutput(["rev-parse", "HEAD:README.md"]);
+    const reportsTree = gitOutput(["mktree"], `100644 blob ${blob}\t${nestedFile}\n`);
+    const tree = gitOutput(
+      ["mktree"],
+      [
+        `100644 blob ${blob}\tREADME.md`,
+        `100644 blob ${blob}\t${file}`,
+        `040000 tree ${reportsTree}\treports`,
         "",
       ].join("\n"),
-    });
+    );
+    const sha = gitOutput([
+      "-c",
+      "commit.gpgsign=false",
+      "commit-tree",
+      tree,
+      "-p",
+      "HEAD",
+      "-m",
+      "Add reports",
+    ]);
+    git(["update-ref", "HEAD", sha], repoDir);
 
     const { commits } = await listCheckoutCommits({ cwd: repoDir });
     expect(commits[0]?.files).toEqual(
