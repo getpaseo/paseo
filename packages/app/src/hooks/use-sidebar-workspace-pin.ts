@@ -8,9 +8,7 @@ import type {
   SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
-import { mergeWithRemainder } from "@/utils/sidebar-reorder";
 
 // Everything the pin toggle actually needs. Kept narrower than SidebarWorkspaceEntry so the
 // global keyboard handler can build one from the active route selection without a sidebar row.
@@ -71,42 +69,23 @@ export function usePinnedWorkspaceReorder(pins: PinnedSidebarGroups) {
   const toast = useToast();
 
   return useCallback(
-    (reordered: SidebarWorkspacePlacement[]) => {
+    (reordered: SidebarWorkspacePlacement[], movedKey: string) => {
       const { getPinnedWorkspaceOrder, setPinnedWorkspaceOrder } = useSidebarOrderStore.getState();
-      for (const [serverId, workspaces] of planPinnedSidebarReorder(pins, reordered)) {
-        const localOrder = getPinnedWorkspaceOrder();
-        if (serverId === null) {
-          setPinnedWorkspaceOrder(
-            mergeWithRemainder({
-              currentOrder: localOrder,
-              reorderedVisibleKeys: workspaces.map((workspace) => workspace.workspaceKey),
-            }),
-          );
-          continue;
-        }
-
+      const plan = planPinnedSidebarReorder({
+        current: pins,
+        reordered,
+        localOrder: getPinnedWorkspaceOrder(),
+        movedKey,
+        now: new Date().toISOString(),
+      });
+      if (plan.localOrder) setPinnedWorkspaceOrder(plan.localOrder);
+      for (const [serverId, keysByWorkspaceId] of plan.keysByHost) {
         const client = getHostRuntimeStore().getClient(serverId);
         if (!client) {
           toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
           continue;
         }
-
-        const workspaceIds = workspaces.map((workspace) => workspace.workspaceId);
-        const knownWorkspaces = useSessionStore.getState().sessions[serverId]?.workspaces;
-        const knownPins = [...(knownWorkspaces?.values() ?? [])].filter(
-          (workspace) => workspace.pinnedAt,
-        );
-        let legacyWorkspaceIds: string[] | undefined;
-        if (!knownPins.some((workspace) => workspace.pinnedOrder !== undefined)) {
-          const idByKey = new Map(knownPins.map(({ id }) => [serverId + ":" + id, id]));
-          const legacyIds = localOrder.flatMap((key) => {
-            const id = idByKey.get(key);
-            return id === undefined ? [] : [id];
-          });
-          if (legacyIds.length > 0) legacyWorkspaceIds = legacyIds;
-        }
-
-        void client.setWorkspacePinnedOrder(workspaceIds, legacyWorkspaceIds).catch((error) => {
+        void client.setWorkspacePinnedSortKeys(keysByWorkspaceId).catch((error) => {
           toast.error(
             error instanceof Error ? error.message : t("sidebar.workspace.toasts.hostDisconnected"),
           );

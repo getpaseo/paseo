@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { hideDeveloperToasts } from "../support/developer-ui.mjs";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { addConnectedHostAndReload } from "../support/helpers/hosts";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { getServerId } from "../support/helpers/server-id";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -135,31 +138,43 @@ test("projects and pinned chats reorder while ordinary workspaces stay newest fi
   }
 });
 
-test("a pinned drag updates another browser session on the same host", async ({
+test("a drag across hosts updates a second browser and survives reload", async ({
   page,
   browser,
 }, testInfo) => {
-  const seed = await seedWorkspace({ repoPrefix: "sidebar-pins-sync-" });
+  test.setTimeout(120_000);
+  const secondary = await startIsolatedHostDaemon(`srv_pin_${randomUUID().replaceAll("-", "")}`);
+  let first: Awaited<ReturnType<typeof seedWorkspace>> | undefined;
+  let second: Awaited<ReturnType<typeof seedWorkspace>> | undefined;
   let otherContext: BrowserContext | undefined;
   try {
-    const second = await seed.client.createWorkspace({
-      source: { kind: "directory", path: seed.repoPath, projectId: seed.projectId },
-      title: "Second pinned workspace",
+    first = await seedWorkspace({
+      repoPrefix: "sidebar-pins-primary-",
+      title: "Primary pinned workspace",
     });
-    if (!second.workspace) throw new Error(second.error ?? "Failed to seed another workspace");
-    await seed.client.setWorkspacePinned(seed.workspaceId, true);
-    await seed.client.setWorkspacePinned(second.workspace.id, true);
+    second = await seedWorkspace({
+      port: secondary.port,
+      repoPrefix: "sidebar-pins-secondary-",
+      title: "Secondary pinned workspace",
+    });
+    await first.client.setWorkspacePinned(first.workspaceId, true);
+    await second.client.setWorkspacePinned(second.workspaceId, true);
 
-    const serverId = getServerId();
-    const firstRow = `sidebar-workspace-row-${serverId}:${seed.workspaceId}`;
-    const secondRow = `sidebar-workspace-row-${serverId}:${second.workspace.id}`;
+    const firstRow = `sidebar-workspace-row-${getServerId()}:${first.workspaceId}`;
+    const secondRow = `sidebar-workspace-row-${secondary.serverId}:${second.workspaceId}`;
+    const pinned = (clientPage: Page) => clientPage.getByTestId("sidebar-pinned-section");
     const rows = (clientPage: Page) =>
-      clientPage.locator(`[data-testid="${firstRow}"], [data-testid="${secondRow}"]`);
+      pinned(clientPage).locator(`[data-testid="${firstRow}"], [data-testid="${secondRow}"]`);
 
     await gotoAppShell(page);
+    await addConnectedHostAndReload(page, {
+      serverId: secondary.serverId,
+      port: secondary.port,
+      label: "Secondary host",
+    });
     await waitForSidebarHydration(page);
     const storageState = await page.context().storageState();
-    // Copy the isolated host registration and onboarding state into a fresh browser profile.
+    // Give the observer the same hosts and onboarding state, without saved sidebar order.
     for (const origin of storageState.origins) {
       origin.localStorage = origin.localStorage.filter(({ name }) =>
         ["@paseo:daemon-registry", "@paseo:e2e", "@paseo:onboarding"].includes(name),
@@ -175,16 +190,18 @@ test("a pinned drag updates another browser session on the same host", async ({
 
     await expect.poll(() => rowTestIds(rows(page))).toEqual([secondRow, firstRow]);
     await expect.poll(() => rowTestIds(rows(other))).toEqual([secondRow, firstRow]);
-    await other.screenshot({ path: testInfo.outputPath("pin-sync-before.png") });
+    await pinned(other).screenshot({ path: testInfo.outputPath("pin-sync-before.png") });
     await quickDragFirstRowAfterSecond(rows(page), pressWorkspaceRow);
     await expect.poll(() => rowTestIds(rows(other))).toEqual([firstRow, secondRow]);
-    await other.screenshot({ path: testInfo.outputPath("pin-sync-after.png") });
+    await pinned(other).screenshot({ path: testInfo.outputPath("pin-sync-after.png") });
 
     await reconnectSidebar(other);
     await expect.poll(() => rowTestIds(rows(other))).toEqual([firstRow, secondRow]);
   } finally {
     await otherContext?.close();
-    await seed.cleanup();
+    await first?.cleanup();
+    await second?.cleanup();
+    await secondary.close();
   }
 });
 

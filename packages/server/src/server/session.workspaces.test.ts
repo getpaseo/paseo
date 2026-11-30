@@ -8602,7 +8602,7 @@ test("workspace.pin.set.request stores the pin timestamp and emits an updated de
   });
 });
 
-test("a reorder publishes pin ranks to a second session and re-pinning clears the rank", async () => {
+test("a sort key update reaches a second session and re-pinning clears the key", async () => {
   const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-pin-order-"));
   const logger = createTestLogger();
   const projectRegistry = new FileBackedProjectRegistry(
@@ -8660,11 +8660,11 @@ test("a reorder publishes pin ranks to a second session and re-pinning clears th
     });
     events.length = 0;
     await writer.handleMessage({
-      type: "workspace.pin.order.set.request",
+      type: "workspace.pin.sort_keys.set.request",
       requestId: "drag",
-      workspaceIds: ["ws-second", "ws-first"],
+      keysByWorkspaceId: { "ws-second": `${pinnedAt}P`, "ws-first": `${pinnedAt}G` },
     });
-    expect(findByType(writerEvents, "workspace.pin.order.set.response")?.payload).toEqual({
+    expect(findByType(writerEvents, "workspace.pin.sort_keys.set.response")?.payload).toEqual({
       requestId: "drag",
       accepted: true,
       error: null,
@@ -8674,13 +8674,13 @@ test("a reorder publishes pin ranks to a second session and re-pinning clears th
         expect.objectContaining({
           type: "workspace_update",
           payload: expect.objectContaining({
-            workspace: expect.objectContaining({ id: "ws-second", pinnedOrder: 0 }),
+            workspace: expect.objectContaining({ id: "ws-second", pinnedSortKey: `${pinnedAt}P` }),
           }),
         }),
         expect.objectContaining({
           type: "workspace_update",
           payload: expect.objectContaining({
-            workspace: expect.objectContaining({ id: "ws-first", pinnedOrder: 1 }),
+            workspace: expect.objectContaining({ id: "ws-first", pinnedSortKey: `${pinnedAt}G` }),
           }),
         }),
       ]),
@@ -8696,9 +8696,12 @@ test("a reorder publishes pin ranks to a second session and re-pinning clears th
     }
     expect(await workspaceRegistry.get("ws-first")).toMatchObject({
       pinnedAt: expect.any(String),
-      pinnedOrder: undefined,
+      pinnedSortKey: undefined,
     });
-    expect(await workspaceRegistry.get("ws-second")).toMatchObject({ pinnedAt, pinnedOrder: 0 });
+    expect(await workspaceRegistry.get("ws-second")).toMatchObject({
+      pinnedAt,
+      pinnedSortKey: `${pinnedAt}P`,
+    });
   } finally {
     await writer.cleanup();
     await observer.cleanup();
