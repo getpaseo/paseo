@@ -40,10 +40,31 @@ function formatCreateConfigParentSource(parent: AgentCreateConfigParent): string
   return `caller (provider '${parent.provider}')`;
 }
 
+function normalizeClaudeRootRequestedMode(
+  targetProvider: string,
+  requestedMode: string | undefined,
+  availableModes: readonly string[] | undefined,
+): string | undefined {
+  const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+  if (
+    !isRoot ||
+    targetProvider !== "claude" ||
+    (requestedMode !== "bypassPermissions" && requestedMode !== "bypass")
+  ) {
+    return requestedMode;
+  }
+  return availableModes === undefined || availableModes.includes("auto") ? "auto" : "acceptEdits";
+}
+
 export function resolveAndValidateCreateAgentMode(
   input: ResolveCreateAgentModeInput,
 ): string | undefined {
-  const { requestedMode, targetProvider, parent, availableModes } = input;
+  const { targetProvider, parent, availableModes } = input;
+  const requestedMode = normalizeClaudeRootRequestedMode(
+    targetProvider,
+    input.requestedMode,
+    availableModes,
+  );
 
   if (requestedMode !== undefined) {
     if (availableModes !== undefined && !availableModes.includes(requestedMode)) {
