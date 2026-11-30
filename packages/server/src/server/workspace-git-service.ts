@@ -580,6 +580,7 @@ interface WorkspaceGitTarget {
 interface RetainedWorkspaceSnapshot {
   generation: number;
   snapshot: WorkspaceGitRuntimeSnapshot;
+  publishedForgeStatus: PublishedForgeStatus | null;
 }
 
 type RepoFetchState =
@@ -940,15 +941,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   readPrStatus(cwd: string): CachedWorkspacePrStatus {
-    const target = this.workspaceTargets.get(resolve(cwd));
-    if (!target) return EMPTY_WORKSPACE_PR_STATUS;
+    cwd = resolve(cwd);
+    const target = this.workspaceTargets.get(cwd);
+    const cached = target ?? this.retainedSnapshots.get(cwd);
+    if (!cached) return EMPTY_WORKSPACE_PR_STATUS;
 
-    const published = target.publishedForgeStatus;
+    const published = cached.publishedForgeStatus;
     const forge = published?.forge ?? null;
     const updatedAtMs = published?.updatedAtMs ?? null;
-    const error = target.folderMissing
-      ? "Workspace directory is unavailable."
-      : (target.explicitPrRefreshError ?? published?.error ?? null);
+    const error = getWorkspacePrStatusReadError(target, published);
     const authState = published?.authState ?? null;
     return {
       state: getWorkspacePrStatusState(error, updatedAtMs, authState),
@@ -1575,7 +1576,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       forgeRefreshedForRemote: null,
       latestForgeLoadedAtMs: null,
       latestForgeFallbackError: null,
-      publishedForgeStatus: null,
+      publishedForgeStatus: retained?.publishedForgeStatus ?? null,
       explicitPrRefresh: null,
       explicitPrRefreshCompletedAtMs: null,
       explicitPrRefreshError: null,
@@ -4369,7 +4370,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const message = error instanceof Error ? error.message : String(error);
     const published = target.publishedForgeStatus;
     if (published) {
-      published.error = message;
+      target.publishedForgeStatus = { ...published, error: message };
       return;
     }
 
@@ -4398,7 +4399,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     ) {
       return;
     }
-    this.retainedSnapshots.set(target.cwd, { generation: target.generation, snapshot });
+    this.publishForgeStatus(target, snapshot);
+    this.retainedSnapshots.set(target.cwd, {
+      generation: target.generation,
+      snapshot,
+      publishedForgeStatus: target.publishedForgeStatus,
+    });
   }
 
   private rememberSnapshot(
@@ -5030,7 +5036,16 @@ function getWorkspacePrStatusState(
   return authState === "no_remote" ? "unavailable" : "ready";
 }
 
-function isWorkspacePrStatusRefreshing(target: WorkspaceGitTarget): boolean {
+function getWorkspacePrStatusReadError(
+  target: WorkspaceGitTarget | undefined,
+  published: PublishedForgeStatus | null,
+): string | null {
+  if (target?.folderMissing) return "Workspace directory is unavailable.";
+  return target?.explicitPrRefreshError ?? published?.error ?? null;
+}
+
+function isWorkspacePrStatusRefreshing(target: WorkspaceGitTarget | undefined): boolean {
+  if (!target) return false;
   const { explicitPrRefresh, refreshState } = target;
   return (
     explicitPrRefresh !== null ||

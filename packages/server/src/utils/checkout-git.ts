@@ -4779,7 +4779,13 @@ function buildPullRequestStatusResult(
   status: PullRequestStatus | null,
   authState: ForgeAuthState,
 ): PullRequestStatusResult {
-  return { status, authState, githubFeaturesEnabled: authState === "authenticated" };
+  const authenticated = authState === "authenticated";
+  return {
+    status,
+    authState,
+    githubFeaturesEnabled: authenticated,
+    ...(authenticated ? { checkedAtMs: Date.now() } : {}),
+  };
 }
 
 /** True for the CLI-missing / authentication errors of any supported forge. */
@@ -4871,10 +4877,11 @@ export async function getPullRequestStatus(
   }
 
   const lookup = getPullRequestStatusUncached(cwd, forgeService, head, options, context, headSha)
-    .then((result) => {
-      const status = { ...result, checkedAtMs: Date.now() };
+    .then((status) => {
       pullRequestStatusCache.set(cacheKey, status);
-      rememberPullRequestStatus(cacheKey, status);
+      if (status.authState === "authenticated") {
+        rememberPullRequestStatus(cacheKey, status);
+      }
       return status;
     })
     .catch((error) => {

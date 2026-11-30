@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { execFileSync, execSync, spawnSync } from "child_process";
 import {
   cpSync,
@@ -4344,42 +4344,39 @@ const x = 1;
     }
   });
 
-  it("maps missing Gitea CLI PR status lookups to cli_missing auth state", async () => {
+  it.each([
+    ["cli_missing", new TeaCliMissingError()],
+    ["unauthenticated", new TeaAuthenticationError({ stderr: "401 unauthorized" })],
+  ] as const)("does not cache %s as a successful PR lookup", async (authState, authError) => {
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     execFileSync("git", ["remote", "add", "origin", "https://gitea.example.com/acme/repo.git"], {
       cwd: repoDir,
     });
 
-    const service = createGitHubServiceForStatus(null);
-    service.getCurrentPullRequestStatus = async () => {
-      throw new TeaCliMissingError();
-    };
+    __setPullRequestStatusCacheTtlForTests(50);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    try {
+      const service = createGitHubServiceForStatus(null);
+      const commandError = new TeaCommandError({
+        args: ["pr", "list"],
+        cwd: repoDir,
+        exitCode: 1,
+        stderr: "request timed out",
+      });
+      service.getCurrentPullRequestStatus = vi
+        .fn()
+        .mockRejectedValueOnce(authError)
+        .mockRejectedValueOnce(commandError);
 
-    await expect(getPullRequestStatus(repoDir, service)).resolves.toEqual({
-      status: null,
-      authState: "cli_missing",
-      githubFeaturesEnabled: false,
-      checkedAtMs: expect.any(Number),
-    });
-  });
+      const failure = await getPullRequestStatus(repoDir, service);
+      clock.mockReturnValue(1_100);
 
-  it("maps Gitea authentication PR status failures to unauthenticated auth state", async () => {
-    execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
-    execFileSync("git", ["remote", "add", "origin", "https://gitea.example.com/acme/repo.git"], {
-      cwd: repoDir,
-    });
-
-    const service = createGitHubServiceForStatus(null);
-    service.getCurrentPullRequestStatus = async () => {
-      throw new TeaAuthenticationError({ stderr: "401 unauthorized" });
-    };
-
-    await expect(getPullRequestStatus(repoDir, service)).resolves.toEqual({
-      status: null,
-      authState: "unauthenticated",
-      githubFeaturesEnabled: false,
-      checkedAtMs: expect.any(Number),
-    });
+      await expect(getPullRequestStatus(repoDir, service)).rejects.toBe(commandError);
+      expect(failure).toEqual({ status: null, authState, githubFeaturesEnabled: false });
+    } finally {
+      __resetPullRequestStatusCacheForTests();
+      clock.mockRestore();
+    }
   });
 
   it("dedupes concurrent PR status lookups for the same cwd", async () => {

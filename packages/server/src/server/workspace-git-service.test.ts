@@ -917,6 +917,47 @@ describe("WorkspaceGitServiceImpl", () => {
     }
   });
 
+  test.each(["on-demand refresh", "workspace observation"])(
+    "keeps successful PR metadata after releasing a target created by %s",
+    async (source) => {
+      const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+      const service = createService({ getPullRequestStatus, now: () => new Date() });
+      try {
+        if (source === "on-demand refresh") {
+          await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
+            outcome: "completed",
+            error: null,
+          });
+        } else {
+          const observation = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+          await service.getSnapshot(REPO_CWD);
+          await waitForObservationToSettle(service, 1);
+          observation.unsubscribe();
+        }
+        const original = service.readPrStatus(REPO_CWD);
+        expect(original).toMatchObject({
+          state: "ready",
+          status: { state: "open" },
+          forge: "github",
+          authState: "authenticated",
+          updatedAt: new Date().toISOString(),
+          stale: false,
+        });
+
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        const lookups = getPullRequestStatus.mock.calls.length;
+        expect(service.readPrStatus(REPO_CWD)).toEqual(original);
+        await vi.advanceTimersByTimeAsync(150_000);
+        expect(service.readPrStatus(REPO_CWD)).toEqual({ ...original, stale: true });
+        expect(getPullRequestStatus).toHaveBeenCalledTimes(lookups);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
+
   test("a failed PR refresh preserves the previous status and authentication is explicit", async () => {
     const getPullRequestStatus = vi
       .fn(async () => createPullRequestStatusResult())
@@ -930,8 +971,12 @@ describe("WorkspaceGitServiceImpl", () => {
       );
     const service = createService({ getPullRequestStatus, now: () => new Date() });
     try {
-      await service.getSnapshot(REPO_CWD);
+      await expect(service.refreshPrStatus(REPO_CWD)).resolves.toMatchObject({
+        outcome: "completed",
+      });
       const original = service.readPrStatus(REPO_CWD);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
       await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
         outcome: "failed",
         error: "Forge lookup failed",
@@ -949,6 +994,7 @@ describe("WorkspaceGitServiceImpl", () => {
         state: "error",
         authState: "unauthenticated",
         status: original.status,
+        updatedAt: original.updatedAt,
         stale: true,
       });
     } finally {
