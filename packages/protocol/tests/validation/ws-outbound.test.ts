@@ -486,7 +486,24 @@ it("validates agent.queue outbound responses and update events via zod-aot", () 
   for (const message of [
     {
       type: "agent.queue.list.response",
-      payload: { requestId: "req-1", agentId: "agent-1", held: false, items: [item], error: null },
+      payload: {
+        requestId: "req-1",
+        subscriptionId: "sub-1",
+        agentId: "agent-1",
+        sync: { mode: "snapshot", generation: "gen-1", seq: 1 },
+        data: { held: false, items: [item] },
+        error: null,
+      },
+    },
+    {
+      type: "agent.queue.list.response",
+      payload: {
+        requestId: "req-1b",
+        subscriptionId: "sub-1",
+        agentId: "agent-1",
+        sync: { mode: "unchanged", generation: "gen-1", seq: 1 },
+        error: null,
+      },
     },
     {
       type: "agent.queue.withdraw.response",
@@ -513,7 +530,13 @@ it("validates agent.queue outbound responses and update events via zod-aot", () 
     },
     {
       type: "agent.queue.update",
-      payload: { subscriptionId: "sub-1", agentId: "agent-1", held: true, items: [item] },
+      payload: {
+        subscriptionId: "sub-1",
+        agentId: "agent-1",
+        generation: "gen-1",
+        seq: 2,
+        data: { held: true, items: [item] },
+      },
     },
     {
       type: "send_agent_message_response",

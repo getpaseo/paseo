@@ -39,7 +39,38 @@ import type {
   WorkspaceDescriptorPayload,
   WorkspaceCreateRequest,
 } from "@getpaseo/protocol/messages";
-import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
+import {
+  AgentQueueResource,
+  DaemonClient,
+  type CreateAgentRequestOptions,
+  type AgentQueueState,
+  type SyncedResourceCursor,
+  type SyncedResourceDefinition,
+  type SyncedResourceObserveOptions,
+  type SyncedResourceRequestOptions,
+  type SyncedResourceScope,
+  type SyncedResourceScopeShape,
+  type SyncedResourceSnapshot,
+  type SyncedResourceStatus,
+  type SyncedResourceSubscription,
+  type SyncedResourceSyncMeta,
+  type SyncedResourceValue,
+} from "./daemon-client.js";
+export {
+  AgentQueueResource,
+  type AgentQueueState,
+  type SyncedResourceCursor,
+  type SyncedResourceDefinition,
+  type SyncedResourceObserveOptions,
+  type SyncedResourceRequestOptions,
+  type SyncedResourceScope,
+  type SyncedResourceScopeShape,
+  type SyncedResourceSnapshot,
+  type SyncedResourceStatus,
+  type SyncedResourceSubscription,
+  type SyncedResourceSyncMeta,
+  type SyncedResourceValue,
+};
 import {
   createTerminalActions,
   type PaseoTerminalActions,
@@ -746,7 +777,7 @@ export function createPaseoApi(
     listenAgents,
     (agentId, handler) => own(() => daemonClient.subscribeAgentTimeline(agentId, handler)),
     () => own(() => daemonClient.observeAgentBackgroundWork()),
-    () => own(() => daemonClient.observeAgentQueue()),
+    (agentId) => own(() => daemonClient.observeAgentQueue(agentId)),
   );
   const createAgent = async (
     options: PaseoAgentCreateOptions,
@@ -1090,7 +1121,7 @@ function createAgentHandleFactory(
   listen: (handler: PaseoAgentUpdateHandler) => () => void,
   subscribeTimeline: DaemonClient["subscribeAgentTimeline"],
   observeBackgroundWork: () => ReturnType<DaemonClient["observeAgentBackgroundWork"]>,
-  observeAgentQueue: () => ReturnType<DaemonClient["observeAgentQueue"]>,
+  observeAgentQueue: (agentId: string) => ReturnType<DaemonClient["observeAgentQueue"]>,
 ): AgentHandleFactory {
   return (agent) => {
     const id = typeof agent === "string" ? agent : agent.id;
@@ -1168,17 +1199,42 @@ function createAgentHandleFactory(
           daemonClient.withdrawAgentQueueItem(id, messageId, options),
         promote: (messageId, activeTurnBehavior, options) =>
           daemonClient.promoteAgentQueueItem(id, messageId, activeTurnBehavior, options),
-        subscribe: (listener, options) =>
-          subscribeAgentObservation(
-            observeAgentQueue,
-            () => daemonClient.listAgentQueue(id),
-            (message) =>
-              message.type === "agent.queue.update" && message.payload.agentId === id
-                ? { held: message.payload.held, items: message.payload.items }
-                : null,
-            listener,
-            { onError: options?.onError, label: "Agent queue" },
-          ),
+        subscribe: (listener, options) => {
+          const observation = observeAgentQueue(id);
+          let released = false;
+          let lastDeliveredData: AgentQueueListResult | null = null;
+          let lastReportedError: Error | null = null;
+          const deliver = () => {
+            if (released) return;
+            const snapshot = observation.getSnapshot();
+            if (snapshot.status === "error") {
+              if (snapshot.error && snapshot.error !== lastReportedError) {
+                lastReportedError = snapshot.error;
+                if (options?.onError) options.onError(snapshot.error);
+                else console.error("Agent queue subscription failed", snapshot.error);
+              }
+              return;
+            }
+            lastReportedError = null;
+            if (
+              snapshot.status === "ready" &&
+              snapshot.data &&
+              snapshot.data !== lastDeliveredData
+            ) {
+              lastDeliveredData = snapshot.data;
+              listener(snapshot.data);
+            }
+          };
+          const unsubListener = observation.subscribe(deliver);
+          deliver();
+          return () => {
+            released = true;
+            unsubListener();
+            void observation
+              .release()
+              .catch((error) => console.error("Agent queue subscription cleanup failed", error));
+          };
+        },
       },
       get workspaceId() {
         return current?.workspaceId ?? null;

@@ -1,6 +1,7 @@
-import type { PaseoAgentQueueItem, PaseoAgentQueueWithdrawResult } from "@getpaseo/client";
-import { describe, expect, it } from "vitest";
-import { createAgentQueueModel, type AgentQueuePort } from "@/agent-queue/model";
+import type { PaseoAgentQueueItem } from "@getpaseo/client";
+import { afterEach, describe, expect, it } from "vitest";
+import { createAgentQueueModel } from "@/agent-queue/model";
+import { startAgentQueueDaemon, type AgentQueueDaemon } from "@/test/agent-queue-daemon";
 import { cancelQueuedMessage, editQueuedMessage, sendQueuedMessageNow } from "./actions";
 
 const upload = {
@@ -24,33 +25,35 @@ const queued: PaseoAgentQueueItem = {
   state: "queued",
 };
 
+const daemons: AgentQueueDaemon[] = [];
+
+afterEach(async () => {
+  await Promise.all(daemons.splice(0).map((daemon) => daemon.close()));
+});
+
 /** A real queue model over a host that already holds one message. */
-async function queueHolding(withdraw: PaseoAgentQueueWithdrawResult) {
-  const promoted: string[] = [];
-  const port: AgentQueuePort = {
-    list: async () => ({ held: false, items: [queued] }),
-    withdraw: async () => withdraw,
-    promote: async (messageId, behavior) => {
-      promoted.push(`${messageId}:${behavior}`);
-      return { promoted: true };
-    },
-    observe: ({ update }) => {
-      update({ held: false, items: [queued] });
-      return () => {};
-    },
-  };
-  const model = createAgentQueueModel(port);
+async function queueHolding(
+  message: PaseoAgentQueueItem,
+  options: { refuse?: "already_dispatching" } = {},
+) {
+  const daemon = await startAgentQueueDaemon();
+  daemons.push(daemon);
+  daemon.publish("agent", { held: false, items: [message] });
+  if (options.refuse) daemon.refuseWithdrawals(options.refuse);
+  const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
   model.subscribe(() => {});
+  await daemon.settle();
 
   const restored: Array<{ text: string; attachments: unknown[] }> = [];
   let alreadySending = 0;
   return {
     model,
-    promoted,
+    promoted: () =>
+      daemon.commands().map((command) => `${command.messageId}:${command.activeTurnBehavior}`),
     restored,
     alreadySendingCount: () => alreadySending,
     composer: {
-      restore: (message: { text: string; attachments: unknown[] }) => restored.push(message),
+      restore: (value: { text: string; attachments: unknown[] }) => restored.push(value),
       alreadySending: () => {
         alreadySending += 1;
       },
@@ -58,16 +61,9 @@ async function queueHolding(withdraw: PaseoAgentQueueWithdrawResult) {
   };
 }
 
-const withdrawn: PaseoAgentQueueWithdrawResult = { withdrawn: true, item: queued };
-
-const dispatching: PaseoAgentQueueWithdrawResult = {
-  withdrawn: false,
-  reason: "already_dispatching",
-};
-
 describe("editQueuedMessage", () => {
   it("puts the withdrawn text and attachments back in the composer", async () => {
-    const queue = await queueHolding(withdrawn);
+    const queue = await queueHolding(queued);
 
     await editQueuedMessage({ model: queue.model, messageId: "a", ...queue.composer });
 
@@ -84,8 +80,8 @@ describe("editQueuedMessage", () => {
 
   it("gives back the provider switch the message was queued with", async () => {
     const queue = await queueHolding({
-      withdrawn: true,
-      item: { ...queued, providerSwitch: { provider: "codex", model: "gpt-5.4" } },
+      ...queued,
+      providerSwitch: { provider: "codex", model: "gpt-5.4" },
     });
 
     await editQueuedMessage({ model: queue.model, messageId: "a", ...queue.composer });
@@ -104,7 +100,7 @@ describe("editQueuedMessage", () => {
   });
 
   it("leaves the composer alone when the message already started sending", async () => {
-    const queue = await queueHolding(dispatching);
+    const queue = await queueHolding(queued, { refuse: "already_dispatching" });
 
     await editQueuedMessage({ model: queue.model, messageId: "a", ...queue.composer });
 
@@ -115,7 +111,7 @@ describe("editQueuedMessage", () => {
 
 describe("cancelQueuedMessage", () => {
   it("withdraws the message without touching the composer", async () => {
-    const queue = await queueHolding(withdrawn);
+    const queue = await queueHolding(queued);
 
     await cancelQueuedMessage({ model: queue.model, messageId: "a", ...queue.composer });
 
@@ -125,7 +121,7 @@ describe("cancelQueuedMessage", () => {
   });
 
   it("says so when the message already started sending", async () => {
-    const queue = await queueHolding(dispatching);
+    const queue = await queueHolding(queued, { refuse: "already_dispatching" });
 
     await cancelQueuedMessage({ model: queue.model, messageId: "a", ...queue.composer });
 
@@ -139,10 +135,10 @@ describe("sendQueuedMessageNow", () => {
     ["interrupt", "a:interrupt"],
     ["queue", "a:interrupt"],
   ] as const)("with the %s send behavior promotes as %s", async (sendBehavior, expected) => {
-    const queue = await queueHolding(withdrawn);
+    const queue = await queueHolding(queued);
 
     await sendQueuedMessageNow({ model: queue.model, messageId: "a", sendBehavior });
 
-    expect(queue.promoted).toEqual([expected]);
+    expect(queue.promoted()).toEqual([expected]);
   });
 });

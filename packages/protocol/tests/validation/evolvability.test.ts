@@ -222,8 +222,12 @@ describe("unknown list variants degrade to one skipped element", () => {
       type: "agent.queue.update",
       payload: {
         agentId: "agent-1",
-        held: false,
-        items: [knownItem, futureItem],
+        generation: "gen-1",
+        seq: 1,
+        data: {
+          held: false,
+          items: [knownItem, futureItem],
+        },
       },
     });
 
@@ -232,7 +236,16 @@ describe("unknown list variants degrade to one skipped element", () => {
 
     expect(generated).toMatchObject({
       success: true,
-      data: { message: { payload: { agentId: "agent-1", held: false, items: [knownItem] } } },
+      data: {
+        message: {
+          payload: {
+            agentId: "agent-1",
+            generation: "gen-1",
+            seq: 1,
+            data: { held: false, items: [knownItem] },
+          },
+        },
+      },
     });
     expect(zod.success).toBe(true);
     expect(zod.success && zod.data).toEqual(generated.success && generated.data);

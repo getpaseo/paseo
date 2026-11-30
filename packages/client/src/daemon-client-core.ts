@@ -27,7 +27,45 @@ import {
   type TimelineSubscription,
 } from "./connection/index.js";
 import { CreationClient } from "./creation/index.js";
-import type { CreationSnapshot } from "@getpaseo/protocol/messages";
+import { AgentQueueResource } from "@getpaseo/protocol/messages";
+import type {
+  AgentQueueState,
+  CreationSnapshot,
+  QueuedAgentMessagePayload,
+} from "@getpaseo/protocol/messages";
+import type {
+  SyncedResourceCursor,
+  SyncedResourceDefinition,
+  SyncedResourceScope,
+  SyncedResourceScopeShape,
+  SyncedResourceSyncMeta,
+  SyncedResourceValue,
+} from "@getpaseo/protocol/synced-resource";
+import {
+  SyncedResourceRegistry,
+  SyncedResourceRpcError,
+  type SyncedResourceObserveOptions,
+  type SyncedResourceRequestOptions,
+  type SyncedResourceResponsePayload,
+  type SyncedResourceSnapshot,
+  type SyncedResourceStatus,
+  type SyncedResourceSubscription,
+} from "./synced-resource.js";
+export {
+  AgentQueueResource,
+  type AgentQueueState,
+  type SyncedResourceCursor,
+  type SyncedResourceDefinition,
+  type SyncedResourceObserveOptions,
+  type SyncedResourceRequestOptions,
+  type SyncedResourceScope,
+  type SyncedResourceScopeShape,
+  type SyncedResourceSnapshot,
+  type SyncedResourceStatus,
+  type SyncedResourceSubscription,
+  type SyncedResourceSyncMeta,
+  type SyncedResourceValue,
+};
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { z } from "zod";
 import type { SessionEventSubscription, WSOutboundMessage } from "@getpaseo/protocol/messages";
@@ -1150,11 +1188,8 @@ export type AgentBackgroundWorkListPayload =
   CorrelatedResponsePayload<"agent.background_work.list.response">;
 export type AgentBackgroundWorkItem = AgentBackgroundWorkListPayload["items"][number];
 export type AgentQueueListPayload = CorrelatedResponsePayload<"agent.queue.list.response">;
-export type AgentQueueItem = AgentQueueListPayload["items"][number];
-export interface AgentQueueListResult {
-  held: boolean;
-  items: AgentQueueItem[];
-}
+export type AgentQueueItem = QueuedAgentMessagePayload;
+export type AgentQueueListResult = AgentQueueState;
 export type AgentQueueWithdrawPayload = CorrelatedResponsePayload<"agent.queue.withdraw.response">;
 export type AgentQueueWithdrawResult =
   | { withdrawn: true; item: AgentQueueItem }
@@ -1540,6 +1575,39 @@ export class DaemonClientCore {
       }
     },
     failed: (error) => this.logger.error({ err: error }, "Subscription failed"),
+  });
+  private readonly syncedResources = new SyncedResourceRegistry({
+    request: (message, responseType, options) =>
+      this.sendCorrelatedSessionRequest({
+        requestId: options?.requestId,
+        timeout: options?.timeout,
+        message,
+        responseType: responseType as CorrelatedResponseType,
+      }) as unknown as Promise<SyncedResourceResponsePayload<unknown>>,
+    observe: (request, signal) => {
+      let resetSource = false;
+      return this.owned.observe(
+        async (accept) => {
+          resetSource = false;
+          try {
+            return await request(accept);
+          } catch (error) {
+            resetSource =
+              !(error instanceof DaemonRpcError) &&
+              !(error instanceof SyncedResourceRpcError) &&
+              this.isConnected;
+            throw error;
+          }
+        },
+        signal,
+        () => {
+          if (resetSource) {
+            this.disposeTransport(1001, "Subscription request failed");
+            this.scheduleReconnect({ reason: "Subscription request failed" });
+          }
+        },
+      );
+    },
   });
   private transport: DaemonTransport | null = null;
   private chunkedTransport: ChunkedTransport | null = null;
@@ -1932,6 +2000,7 @@ export class DaemonClientCore {
     this.providerSnapshotUpdates.clear();
     this.clearWaiters(new Error("Daemon client closed"));
     await this.diffStreams.close();
+    this.syncedResources.clear();
     await this.owned.close();
     this.creations.close();
     this.rejectPendingSendQueue(new Error("Daemon client closed"));
@@ -4314,18 +4383,36 @@ export class DaemonClientCore {
     }
   }
 
+  readSyncedResource<
+    TPrefix extends string,
+    TScope extends SyncedResourceScopeShape,
+    TValue extends z.ZodTypeAny,
+  >(
+    resource: SyncedResourceDefinition<TPrefix, TScope, TValue>,
+    scope: SyncedResourceScope<TScope>,
+    options?: SyncedResourceRequestOptions,
+  ): Promise<SyncedResourceValue<TValue>> {
+    return this.syncedResources.read(resource, scope, options);
+  }
+
+  observeSyncedResource<
+    TPrefix extends string,
+    TScope extends SyncedResourceScopeShape,
+    TValue extends z.ZodTypeAny,
+  >(
+    resource: SyncedResourceDefinition<TPrefix, TScope, TValue>,
+    scope: SyncedResourceScope<TScope>,
+    options?: SyncedResourceObserveOptions,
+  ): SyncedResourceSubscription<SyncedResourceValue<TValue>> {
+    return this.syncedResources.observe(resource, scope, options);
+  }
+
   async listAgentQueue(
     agentId: string,
-    options: { requestId?: string; timeout?: number } = {},
+    options: SyncedResourceRequestOptions = {},
   ): Promise<AgentQueueListResult> {
     this.assertAgentMessageQueueSupported();
-    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.queue.list.response">({
-      requestId: options.requestId,
-      timeout: options.timeout,
-      message: { type: "agent.queue.list.request", agentId },
-    });
-    if (payload.error) throw new Error(payload.error);
-    return { held: payload.held, items: payload.items };
+    return this.readSyncedResource(AgentQueueResource, { agentId }, options);
   }
 
   async withdrawAgentQueueItem(
@@ -4374,10 +4461,11 @@ export class DaemonClientCore {
   }
 
   observeAgentQueue(
-    options: { signal?: AbortSignal } = {},
-  ): OwnedSubscription<CorrelatedResponsePayload<"session.events.set_subscription.response">> {
+    agentId: string,
+    options: SyncedResourceObserveOptions = {},
+  ): SyncedResourceSubscription<AgentQueueListResult> {
     this.assertAgentMessageQueueSupported();
-    return this.observeEvents(["agent.queue.update"], options);
+    return this.observeSyncedResource(AgentQueueResource, { agentId }, options);
   }
 
   private assertAgentMessageQueueSupported(): void {
@@ -7964,6 +8052,7 @@ export class DaemonClientCore {
     this.chunkedTransport?.close();
     this.chunkedTransport = null;
     this.owned.disconnected();
+    this.syncedResources.disconnected();
     this.diffStreams.disconnected();
     this.providerSnapshotUpdates.clear();
     this.stopLivenessHeartbeat();
@@ -8387,6 +8476,7 @@ export class DaemonClientCore {
     }
 
     this.owned.disconnected();
+    this.syncedResources.disconnected();
     this.diffStreams.disconnected();
     this.providerSnapshotUpdates.clear();
 

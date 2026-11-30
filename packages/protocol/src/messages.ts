@@ -69,6 +69,8 @@ export {
   type NotificationPreferencesInput,
 } from "./notification-preferences.js";
 import { z } from "zod";
+import { defineSyncedResource } from "./synced-resource.js";
+export * from "./synced-resource.js";
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
@@ -2267,11 +2269,60 @@ export const AgentBackgroundWorkStopRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
-export const AgentQueueListRequestMessageSchema = z.object({
-  type: z.literal("agent.queue.list.request"),
-  agentId: z.string(),
-  requestId: z.string(),
+export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("user") }),
+  z.object({
+    kind: z.literal("agent_message"),
+    agentId: z.string(),
+    serverId: z.string().optional(),
+    title: z.string().optional(),
+  }),
+  z.object({
+    kind: z.literal("agent_notification"),
+    agentId: z.string(),
+    serverId: z.string().optional(),
+    title: z.string().optional(),
+    event: z.enum(["finished", "errored", "permission-required", "closed"]),
+  }),
+  z.object({
+    kind: z.literal("change_request_update"),
+    url: z.string(),
+  }),
+]);
+
+export type QueuedMessageSender = z.infer<typeof QueuedMessageSenderSchema>;
+
+export const QueuedAgentMessagePayloadSchema = z.object({
+  id: z.string(),
+  seq: z.number().int().positive(),
+  enqueuedAt: z.string(),
+  text: z.string(),
+  attachments: z.array(AgentAttachmentSchema).optional(),
+  sender: QueuedMessageSenderSchema,
+  held: z.boolean(),
+  state: z.enum(["queued", "dispatching"]),
+  // The message moves the agent to this provider before it runs.
+  providerSwitch: QueuedProviderSwitchSchema.optional(),
 });
+
+export type QueuedAgentMessagePayload = z.infer<typeof QueuedAgentMessagePayloadSchema>;
+
+export const AgentQueueStateSchema = z.object({
+  held: z.boolean(),
+  items: z.array(QueuedAgentMessagePayloadSchema),
+});
+
+export type AgentQueueState = z.infer<typeof AgentQueueStateSchema>;
+
+export const AgentQueueResource = defineSyncedResource({
+  prefix: "agent.queue",
+  scope: { agentId: z.string() },
+  value: AgentQueueStateSchema,
+});
+
+export const AgentQueueListRequestMessageSchema = AgentQueueResource.requestSchema;
+export const AgentQueueListResponseMessageSchema = AgentQueueResource.responseSchema;
+export const AgentQueueUpdateMessageSchema = AgentQueueResource.updateSchema;
 
 export const AgentQueueWithdrawRequestMessageSchema = z.object({
   type: z.literal("agent.queue.withdraw.request"),
@@ -3731,7 +3782,6 @@ export const SessionEventSubscriptionSchema = z.enum([
   "workspace_setup_progress",
   "agent.provider_subagents.update",
   "agent.background_work.update",
-  "agent.queue.update",
   "terminal_attention_required",
   "plugin.notification",
   "status.server_info",
@@ -5603,57 +5653,8 @@ export const AgentBackgroundWorkUpdateMessageSchema = z.object({
   }),
 });
 
-export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("user") }),
-  z.object({
-    kind: z.literal("agent_message"),
-    agentId: z.string(),
-    serverId: z.string().optional(),
-    title: z.string().optional(),
-  }),
-  z.object({
-    kind: z.literal("agent_notification"),
-    agentId: z.string(),
-    serverId: z.string().optional(),
-    title: z.string().optional(),
-    event: z.enum(["finished", "errored", "permission-required", "closed"]),
-  }),
-  z.object({
-    kind: z.literal("change_request_update"),
-    url: z.string(),
-  }),
-]);
-
-export type QueuedMessageSender = z.infer<typeof QueuedMessageSenderSchema>;
-
-export const QueuedAgentMessagePayloadSchema = z.object({
-  id: z.string(),
-  seq: z.number().int().positive(),
-  enqueuedAt: z.string(),
-  text: z.string(),
-  attachments: z.array(AgentAttachmentSchema).optional(),
-  sender: QueuedMessageSenderSchema,
-  held: z.boolean(),
-  state: z.enum(["queued", "dispatching"]),
-  // The message moves the agent to this provider before it runs.
-  providerSwitch: QueuedProviderSwitchSchema.optional(),
-});
-
-export type QueuedAgentMessagePayload = z.infer<typeof QueuedAgentMessagePayloadSchema>;
-
 export const AgentQueueMissReasonSchema = z.enum(["not_found", "already_dispatching"]);
 export type AgentQueueMissReason = z.infer<typeof AgentQueueMissReasonSchema>;
-
-export const AgentQueueListResponseMessageSchema = z.object({
-  type: z.literal("agent.queue.list.response"),
-  payload: z.object({
-    requestId: z.string(),
-    agentId: z.string(),
-    held: z.boolean(),
-    items: z.array(QueuedAgentMessagePayloadSchema),
-    error: z.string().nullable(),
-  }),
-});
 
 export const AgentQueueWithdrawResponseMessageSchema = z.object({
   type: z.literal("agent.queue.withdraw.response"),
@@ -5677,18 +5678,6 @@ export const AgentQueuePromoteResponseMessageSchema = z.object({
     promoted: z.boolean(),
     reason: AgentQueueMissReasonSchema.nullable().optional(),
     error: z.string().nullable(),
-  }),
-});
-
-// Event push delivered through session.events.set_subscription; it has no .request/.response pair.
-// Each update replaces the agent's whole queue list.
-export const AgentQueueUpdateMessageSchema = z.object({
-  type: z.literal("agent.queue.update"),
-  payload: z.object({
-    subscriptionId: z.string().optional(),
-    agentId: z.string(),
-    held: z.boolean(),
-    items: z.array(QueuedAgentMessagePayloadSchema),
   }),
 });
 

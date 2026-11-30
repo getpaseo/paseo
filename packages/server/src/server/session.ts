@@ -1,10 +1,6 @@
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import type {
-  AgentMessageBehavior,
-  AgentMessageDelivery,
-  PersistedQueuedMessage,
-} from "./agent/agent-messages/index.js";
+import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import { AgentDirectory, type BackgroundVisibility } from "./agent/directory.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import {
@@ -45,6 +41,12 @@ import {
 import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
+import {
+  createAgentQueueSource,
+  toQueuedAgentMessagePayload,
+  type AgentQueueSource,
+} from "./session/agent-queue-source.js";
+import { handleSyncedResourceListRequest } from "./session/synced-resource/index.js";
 import { legacyWireEpoch, readLegacyWireCursor } from "./session/legacy-rewind-epoch/index.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
@@ -53,13 +55,12 @@ import { homedir } from "node:os";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
 import { formatPluginSourceReference } from "@getpaseo/protocol/plugin-source-reference";
 import {
+  AgentQueueResource,
   serializeAgentStreamEvent,
   type AgentSnapshotPayload,
   type AgentAttachment,
   type FirstAgentContext,
-  type QueuedAgentMessagePayload,
   type QueuedProviderSwitch,
-  type QueuedMessageSender,
   type SessionInboundMessage,
   type SessionOutboundMessage,
   type ScriptStatusUpdateMessage,
@@ -569,6 +570,7 @@ export interface SessionOptions {
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   agentMessages: AgentMessageDelivery;
+  agentQueueSource?: AgentQueueSource;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
@@ -916,8 +918,6 @@ export class Session {
   }
   private readonly orchestrationSkills: SessionOptions["orchestrationSkills"];
   private unsubscribeAgentEvents: (() => void) | null = null;
-  private unsubscribeAgentQueueChanges: (() => void) | null = null;
-  private readonly agentQueueUpdateSeq = new Map<string, number>();
   private unsubscribeProjectMutations: (() => void) | null = null;
   private unsubscribePluginChanges: (() => void) | null = null;
   private unsubscribeUsageReports: (() => void) | null = null;
@@ -984,6 +984,8 @@ export class Session {
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   private readonly agentMessages: AgentMessageDelivery;
+  private readonly agentQueueSource: AgentQueueSource;
+  private readonly ownsAgentQueueSource: boolean;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
 
@@ -1074,6 +1076,8 @@ export class Session {
     this.paseoHome = paseoHome;
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
+    this.ownsAgentQueueSource = !options.agentQueueSource;
+    this.agentQueueSource = this.resolveAgentQueueSource(options);
     this.creationService = options.creationService;
     this.projectIcons = new ProjectIconReader(paseoHome);
     this.worktreesRoot = worktreesRoot;
@@ -2053,16 +2057,6 @@ export class Session {
       this.unsubscribeAgentEvents?.();
       this.unsubscribeAgentEvents = null;
     }
-    if (this.wantsEvent("agent.queue.update")) {
-      this.unsubscribeAgentQueueChanges ??= this.agentMessages.onChange((agentId) => {
-        void this.forwardAgentQueue(agentId).catch((error) =>
-          this.sessionLogger.error({ err: error, agentId }, "Failed to emit agent queue update"),
-        );
-      });
-    } else {
-      this.unsubscribeAgentQueueChanges?.();
-      this.unsubscribeAgentQueueChanges = null;
-    }
     this.refreshWorkspaceProducers(workspaces);
     this.refreshCatalogProducers(legacy);
   }
@@ -2509,34 +2503,6 @@ export class Session {
     });
     if (agent) await this.agentUpdates.forwardLiveAgent(agent);
     else if (record) await this.agentUpdates.forwardStoredAgent(record);
-  }
-
-  private async forwardAgentQueue(agentId: string): Promise<void> {
-    if (!this.wantsEvent("agent.queue.update")) return;
-    const seq = (this.agentQueueUpdateSeq.get(agentId) ?? 0) + 1;
-    this.agentQueueUpdateSeq.set(agentId, seq);
-    try {
-      const [record, agent] = await Promise.all([
-        this.agentStorage.get(agentId),
-        Promise.resolve(this.agentManager.getAgent(agentId)),
-      ]);
-      if (this.isCleanedUp || this.agentQueueUpdateSeq.get(agentId) !== seq) return;
-      if (agent?.internal || record?.internal) return;
-      const { held, items } = await this.agentMessages.list(agentId);
-      if (this.isCleanedUp || this.agentQueueUpdateSeq.get(agentId) !== seq) return;
-      this.emit({
-        type: "agent.queue.update",
-        payload: {
-          agentId,
-          held,
-          items: items.map(toQueuedAgentMessagePayload),
-        },
-      });
-    } finally {
-      if (this.agentQueueUpdateSeq.get(agentId) === seq) {
-        this.agentQueueUpdateSeq.delete(agentId);
-      }
-    }
   }
 
   private projectBackgroundWorkItems(items: AgentBackgroundWorkItem[]): AgentBackgroundWorkItem[] {
@@ -3446,7 +3412,7 @@ export class Session {
       case "agent.background_work.stop.request":
         return this.handleAgentBackgroundWorkStopRequest(msg);
       case "agent.queue.list.request":
-        return this.handleAgentQueueListRequest(msg);
+        return this.handleAgentQueueListRequest(msg, source);
       case "agent.queue.withdraw.request":
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
@@ -9571,35 +9537,33 @@ export class Session {
     }
   }
 
-  private async handleAgentQueueListRequest(
+  private resolveAgentQueueSource(options: SessionOptions): AgentQueueSource {
+    if (options.agentQueueSource) return options.agentQueueSource;
+    return createAgentQueueSource({
+      agentMessages: this.agentMessages,
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      onError: (error, { agentId }) =>
+        this.sessionLogger.error({ err: error, agentId }, "Failed to emit agent queue update"),
+    });
+  }
+
+  private handleAgentQueueListRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.queue.list.request" }>,
+    source?: object,
   ): Promise<void> {
-    try {
-      const target = await this.resolveVisibleAgent(msg.agentId);
-      if ("error" in target) throw new Error(target.error);
-      const { held, items } = await this.agentMessages.list(msg.agentId);
-      this.emit({
-        type: "agent.queue.list.response",
-        payload: {
-          requestId: msg.requestId,
-          agentId: msg.agentId,
-          held,
-          items: items.map(toQueuedAgentMessagePayload),
-          error: null,
-        },
-      });
-    } catch (error) {
-      this.emit({
-        type: "agent.queue.list.response",
-        payload: {
-          requestId: msg.requestId,
-          agentId: msg.agentId,
-          held: false,
-          items: [],
-          error: error instanceof Error ? error.message : String(error),
-        },
-      });
-    }
+    return handleSyncedResourceListRequest({
+      resource: AgentQueueResource,
+      source: this.agentQueueSource,
+      delivery: this.delivery,
+      emitForSource: (message, target) => this.emitForSource(message, target),
+      request: msg,
+      sourceSocket: source,
+      authorize: async ({ agentId }) => {
+        const target = await this.resolveVisibleAgent(agentId);
+        if ("error" in target) throw new Error(target.error);
+      },
+    });
   }
 
   private async handleAgentQueueWithdrawRequest(
@@ -10595,8 +10559,9 @@ export class Session {
       this.unsubscribeAgentEvents();
       this.unsubscribeAgentEvents = null;
     }
-    this.unsubscribeAgentQueueChanges?.();
-    this.unsubscribeAgentQueueChanges = null;
+    if (this.ownsAgentQueueSource) {
+      this.agentQueueSource.close();
+    }
     this.unsubscribeProjectMutations?.();
     this.unsubscribeProjectMutations = null;
     this.unsubscribePluginChanges?.();
@@ -10705,7 +10670,6 @@ function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubs
     case "workspace_setup_progress":
     case "agent.provider_subagents.update":
     case "agent.background_work.update":
-    case "agent.queue.update":
     case "terminal_attention_required":
     case "plugin.notification":
     case "activity_log":
@@ -10736,7 +10700,6 @@ function legacyWantsEvent(
       return capabilities.has(CLIENT_CAPS.providerSubagents);
     // Old apps parse outbound messages strictly and do not know this type.
     case "agent.background_work.update":
-    case "agent.queue.update":
     case "plugin.notification":
     // Older apps poll usage instead; this event only reaches sources that ask for it.
     case "status.usage_report_changed":
@@ -10769,46 +10732,6 @@ function createTunnelSession(options: SessionOptions, session: Session): TunnelS
 
 function hostSource(options: SessionOptions): string {
   return options.sourceId ?? "owner";
-}
-
-function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): QueuedMessageSender {
-  if (!source) return { kind: "user" };
-  switch (source.kind) {
-    case "agent-message":
-      return {
-        kind: "agent_message",
-        agentId: source.agentId,
-        ...(source.serverId ? { serverId: source.serverId } : {}),
-        ...(source.title ? { title: source.title } : {}),
-      };
-    case "agent-notification":
-      return {
-        kind: "agent_notification",
-        agentId: source.agentId,
-        ...(source.serverId ? { serverId: source.serverId } : {}),
-        ...(source.title ? { title: source.title } : {}),
-        event: source.event,
-      };
-    case "change-request-update":
-      return {
-        kind: "change_request_update",
-        url: source.url,
-      };
-  }
-}
-
-function toQueuedAgentMessagePayload(record: PersistedQueuedMessage): QueuedAgentMessagePayload {
-  return {
-    id: record.id,
-    seq: record.seq,
-    enqueuedAt: record.enqueuedAt,
-    text: record.text,
-    ...(record.attachments.length > 0 ? { attachments: record.attachments } : {}),
-    ...(record.providerSwitch ? { providerSwitch: record.providerSwitch } : {}),
-    sender: toQueuedMessageSender(record.source),
-    held: record.held,
-    state: record.state,
-  };
 }
 
 function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[]): T[] {

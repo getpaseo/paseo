@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  AgentQueueResource,
   QueuedAgentMessagePayloadSchema,
   QueuedMessageSenderSchema,
   SendAgentMessageResponseMessageSchema,
@@ -67,21 +68,52 @@ describe("agent message queue protocol", () => {
         type: "agent.queue.list.request",
         agentId: "agent-1",
         requestId: "req-list",
+        subscribe: {},
+        sync: { generation: "gen-1", afterSeq: 2 },
       }),
-    ).toMatchObject({ agentId: "agent-1", requestId: "req-list" });
+    ).toMatchObject({
+      agentId: "agent-1",
+      requestId: "req-list",
+      subscribe: {},
+      sync: { generation: "gen-1", afterSeq: 2 },
+    });
 
     expect(
       SessionOutboundMessageSchema.parse({
         type: "agent.queue.list.response",
         payload: {
           requestId: "req-list",
+          subscriptionId: "sub-1",
           agentId: "agent-1",
-          held: false,
-          items: [USER_ITEM, AGENT_ITEM],
+          sync: { mode: "snapshot", generation: "gen-1", seq: 3 },
+          data: { held: false, items: [USER_ITEM, AGENT_ITEM] },
           error: null,
         },
       }),
-    ).toMatchObject({ payload: { held: false, items: [USER_ITEM, AGENT_ITEM] } });
+    ).toMatchObject({
+      payload: {
+        sync: { mode: "snapshot", generation: "gen-1", seq: 3 },
+        data: { held: false, items: [USER_ITEM, AGENT_ITEM] },
+      },
+    });
+
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "agent.queue.list.response",
+        payload: {
+          requestId: "req-unchanged",
+          subscriptionId: "sub-1",
+          agentId: "agent-1",
+          sync: { mode: "unchanged", generation: "gen-1", seq: 3 },
+          error: null,
+        },
+      }),
+    ).toMatchObject({
+      payload: {
+        sync: { mode: "unchanged", generation: "gen-1", seq: 3 },
+        error: null,
+      },
+    });
 
     expect(
       SessionInboundMessageSchema.parse({
@@ -159,17 +191,24 @@ describe("agent message queue protocol", () => {
     ).toMatchObject({ payload: { promoted: true } });
   });
 
-  test("accepts queue updates with or without subscriptionId and registers subscription", () => {
+  test("accepts synced queue updates and excludes agent.queue.update from session events", () => {
+    expect(AgentQueueResource.prefix).toBe("agent.queue");
     for (const payload of [
-      { agentId: "agent-1", held: false, items: [] },
-      { subscriptionId: "sub-1", agentId: "agent-1", held: true, items: [USER_ITEM] },
+      { agentId: "agent-1", generation: "gen-1", seq: 1, data: { held: false, items: [] } },
+      {
+        subscriptionId: "sub-1",
+        agentId: "agent-1",
+        generation: "gen-1",
+        seq: 2,
+        data: { held: true, items: [USER_ITEM] },
+      },
     ]) {
       expect(
         SessionOutboundMessageSchema.parse({ type: "agent.queue.update", payload }),
       ).toMatchObject({ payload });
     }
 
-    expect(SessionEventSubscriptionSchema.parse("agent.queue.update")).toBe("agent.queue.update");
+    expect(SessionEventSubscriptionSchema.safeParse("agent.queue.update").success).toBe(false);
   });
 
   test("keeps send_agent_message_response.messageId and server_info.features.agentMessageQueue optional", () => {

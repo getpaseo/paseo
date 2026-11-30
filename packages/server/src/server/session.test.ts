@@ -36,6 +36,7 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { Session } from "./session.js";
+import { createAgentQueueSource, type AgentQueueSource } from "./session/agent-queue-source.js";
 import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
@@ -360,6 +361,7 @@ interface SessionForTestOptions {
   orchestrationSkills?: SessionOptions["orchestrationSkills"];
   workspaceLabelService?: WorkspaceLabelService;
   agentMessages?: SessionOptions["agentMessages"];
+  agentQueueSource?: AgentQueueSource;
   messageReceipts?: SessionOptions["messageReceipts"];
 }
 
@@ -399,6 +401,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
     messageReceipts: options.messageReceipts ?? createMessageReceiptsStub(),
     agentMessages: options.agentMessages ?? createAgentMessageDeliveryStub(),
+    agentQueueSource: options.agentQueueSource,
     creationService: createTestCreationService(),
     clientId: options.clientId ?? "test-client",
     onMessage: (message) => messages.push(message),
@@ -7061,58 +7064,61 @@ describe("agent.queue RPCs and live updates in Session", () => {
       expect(listResponse?.payload).toMatchObject({
         requestId: "req-list",
         agentId: "agent-1",
-        held: false,
+        sync: { mode: "snapshot", generation: expect.any(String), seq: expect.any(Number) },
         error: null,
-        items: [
-          {
-            id: "m-user",
-            seq: 1,
-            text: "Human follow-up",
-            attachments: [attachment],
-            sender: { kind: "user" },
-            held: false,
-            state: "queued",
-          },
-          {
-            id: "m-agent",
-            seq: 2,
-            text: "Worker reply",
-            sender: {
-              kind: "agent_message",
-              agentId: "worker-1",
-              serverId: "srv-2",
-              title: "Worker",
+        data: {
+          held: false,
+          items: [
+            {
+              id: "m-user",
+              seq: 1,
+              text: "Human follow-up",
+              attachments: [attachment],
+              sender: { kind: "user" },
+              held: false,
+              state: "queued",
             },
-            held: false,
-            state: "queued",
-          },
-          {
-            id: "m-notify",
-            seq: 3,
-            text: "Finished",
-            sender: {
-              kind: "agent_notification",
-              agentId: "worker-2",
-              title: "Helper",
-              event: "finished",
+            {
+              id: "m-agent",
+              seq: 2,
+              text: "Worker reply",
+              sender: {
+                kind: "agent_message",
+                agentId: "worker-1",
+                serverId: "srv-2",
+                title: "Worker",
+              },
+              held: false,
+              state: "queued",
             },
-            held: false,
-            state: "queued",
-          },
-          {
-            id: "m-cr",
-            seq: 4,
-            text: "CI failed",
-            sender: {
-              kind: "change_request_update",
-              url: "https://github.com/org/repo/pull/7",
+            {
+              id: "m-notify",
+              seq: 3,
+              text: "Finished",
+              sender: {
+                kind: "agent_notification",
+                agentId: "worker-2",
+                title: "Helper",
+                event: "finished",
+              },
+              held: false,
+              state: "queued",
             },
-            held: false,
-            state: "queued",
-          },
-        ],
+            {
+              id: "m-cr",
+              seq: 4,
+              text: "CI failed",
+              sender: {
+                kind: "change_request_update",
+                url: "https://github.com/org/repo/pull/7",
+              },
+              held: false,
+              state: "queued",
+            },
+          ],
+        },
       });
-      expect("attachments" in listResponse!.payload.items[1]!).toBe(false);
+      expect("attachments" in listResponse!.payload.data!.items[1]!).toBe(false);
 
       for (const [index, badId] of ["missing-1", "internal-1", "archived-1"].entries()) {
         messages.length = 0;
@@ -7121,11 +7127,9 @@ describe("agent.queue RPCs and live updates in Session", () => {
           requestId: `bad-${index}`,
           agentId: badId,
         });
-        expect(findByType(messages, "agent.queue.list.response")?.payload).toMatchObject({
+        expect(findByType(messages, "agent.queue.list.response")?.payload).toEqual({
           requestId: `bad-${index}`,
           agentId: badId,
-          held: false,
-          items: [],
           error: expect.any(String),
         });
       }
@@ -7362,7 +7366,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
     }
   });
 
-  test("pushes agent.queue.update only to subscribed sessions, suppresses legacy and internal updates, and pushes empty on clearRecipient", async () => {
+  test("pushes agent.queue.update only to owned subscribers, suppresses legacy and internal updates, supports cursor reconnects, and pushes empty on clearRecipient", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-push-"));
     const agentMessages = createAgentMessageDelivery({
       store: createMemoryAgentMessageQueueStore(),
@@ -7373,41 +7377,54 @@ describe("agent.queue RPCs and live updates in Session", () => {
         throw error;
       },
     });
+    const agentManager = {
+      getAgent: (id: string) =>
+        id === "internal-1" ? ({ id: "internal-1", internal: true } as never) : undefined,
+    };
+    const agentStorage = {
+      get: async (id: string) =>
+        id === "internal-1"
+          ? createStoredAgentRecord({ id: "internal-1", cwd: "/tmp/repo", internal: true })
+          : createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/repo" }),
+    };
+    const agentQueueSource = createAgentQueueSource({
+      agentMessages,
+      agentManager: agentManager as never,
+      agentStorage: agentStorage as never,
+    });
+
     const legacyMessages: SessionOutboundMessage[] = [];
     const legacyTargeted: Array<{ source: object; message: SessionOutboundMessage }> = [];
     const legacySession = createSessionForTest({
       messages: legacyMessages,
       targetedMessages: legacyTargeted,
       agentMessages,
-      agentStorage: {
-        get: async () => createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/repo" }),
-      },
+      agentQueueSource,
+      agentStorage,
     });
     legacySession.updateClientCapabilities({ provider_subagents: true }, {});
 
     const subscribedMessages: SessionOutboundMessage[] = [];
+    const subscribedSource = {};
     const subscribedSession = createSessionForTest({
       messages: subscribedMessages,
       agentMessages,
-      agentManager: {
-        getAgent: (id: string) =>
-          id === "internal-1" ? ({ id: "internal-1", internal: true } as never) : undefined,
-      },
-      agentStorage: {
-        get: async (id: string) =>
-          id === "internal-1"
-            ? createStoredAgentRecord({ id: "internal-1", cwd: "/tmp/repo", internal: true })
-            : createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/repo" }),
-      },
+      agentQueueSource,
+      agentManager,
+      agentStorage,
     });
+    subscribedSession.updateClientCapabilities({ owned_subscriptions: true }, subscribedSource);
 
     try {
-      // Subscribe first to an unrelated event: no queue updates yet.
-      await subscribedSession.handleMessage({
-        type: "session.events.set_subscription.request",
-        requestId: "sub-other",
-        events: ["agent.background_work.update"],
-      });
+      // Unrelated event subscription receives no queue updates.
+      await subscribedSession.handleMessage(
+        {
+          type: "session.events.set_subscription.request",
+          requestId: "sub-other",
+          events: ["agent.background_work.update"],
+        },
+        subscribedSource,
+      );
       await agentMessages.enqueue({
         recipientId: "agent-1",
         messageId: "m-before-sub",
@@ -7417,12 +7434,27 @@ describe("agent.queue RPCs and live updates in Session", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(subscribedMessages.some((m) => m.type === "agent.queue.update")).toBe(false);
 
-      // Now subscribe to agent.queue.update.
-      await subscribedSession.handleMessage({
-        type: "session.events.set_subscription.request",
+      // Subscribe to agent.queue for agent-1.
+      subscribedMessages.length = 0;
+      await subscribedSession.handleMessage(
+        {
+          type: "agent.queue.list.request",
+          requestId: "sub-queue",
+          agentId: "agent-1",
+          subscribe: {},
+        },
+        subscribedSource,
+      );
+      const initialResponse = findByType(subscribedMessages, "agent.queue.list.response");
+      expect(initialResponse?.payload).toMatchObject({
         requestId: "sub-queue",
-        events: ["agent.queue.update"],
+        subscriptionId: expect.any(String),
+        agentId: "agent-1",
+        sync: { mode: "snapshot", generation: agentQueueSource.generation, seq: 1 },
+        data: { held: false, items: [expect.objectContaining({ id: "m-before-sub" })] },
+        error: null,
       });
+      const subId = initialResponse!.payload.subscriptionId!;
       subscribedMessages.length = 0;
 
       // Internal agent queue changes never emit.
@@ -7445,16 +7477,58 @@ describe("agent.queue RPCs and live updates in Session", () => {
         text: "Visible",
         activeTurnBehavior: "queue",
       });
-      await expect.poll(() => latestQueueUpdate()?.payload.items.length).toBe(2);
+      await expect.poll(() => latestQueueUpdate()?.payload.data.items.length).toBe(2);
+      expect(latestQueueUpdate()?.payload).toMatchObject({
+        subscriptionId: subId,
+        agentId: "agent-1",
+        generation: agentQueueSource.generation,
+        seq: 2,
+      });
       const legacyAll = [...legacyMessages, ...legacyTargeted.map((e) => e.message)];
       expect(legacyAll.some((m) => m.type === "agent.queue.update")).toBe(false);
 
       // Clearing the queue (archive/delete) pushes an empty agent.queue.update.
       await agentMessages.clearRecipient("agent-1");
-      await expect.poll(() => latestQueueUpdate()?.payload.items).toEqual([]);
+      await expect.poll(() => latestQueueUpdate()?.payload.data.items).toEqual([]);
+      const clearedSeq = latestQueueUpdate()!.payload.seq;
+
+      // Reconnecting across sessions with matching cursor returns unchanged without data.
+      const reconnectedMessages: SessionOutboundMessage[] = [];
+      const reconnectedSource = {};
+      const reconnectedSession = createSessionForTest({
+        messages: reconnectedMessages,
+        agentMessages,
+        agentQueueSource,
+        agentManager,
+        agentStorage,
+      });
+      reconnectedSession.updateClientCapabilities({ owned_subscriptions: true }, reconnectedSource);
+      try {
+        await reconnectedSession.handleMessage(
+          {
+            type: "agent.queue.list.request",
+            requestId: "reconnect-1",
+            agentId: "agent-1",
+            subscribe: {},
+            sync: { generation: agentQueueSource.generation, afterSeq: clearedSeq },
+          },
+          reconnectedSource,
+        );
+        const reconnectRes = findByType(reconnectedMessages, "agent.queue.list.response");
+        expect(reconnectRes?.payload).toEqual({
+          requestId: "reconnect-1",
+          subscriptionId: expect.any(String),
+          agentId: "agent-1",
+          sync: { mode: "unchanged", generation: agentQueueSource.generation, seq: clearedSeq },
+          error: null,
+        });
+      } finally {
+        await reconnectedSession.cleanup();
+      }
     } finally {
       await legacySession.cleanup();
       await subscribedSession.cleanup();
+      agentQueueSource.close();
       await agentMessages.close();
       rmSync(receiptDir, { recursive: true, force: true });
     }
