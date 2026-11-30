@@ -199,6 +199,9 @@ function isACPInvalidParams(error: unknown): boolean {
 }
 
 function extractACPErrorDataMessage(data: unknown): string | null {
+  if (typeof data === "string") {
+    return data.trim() || null;
+  }
   if (!isRecord(data)) {
     return null;
   }
