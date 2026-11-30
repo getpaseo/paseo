@@ -2421,8 +2421,10 @@ it.each(["replacement", "socket-overflow"] as const)(
         session.send({ type: "input", data: "BURST\r" });
         // Stall only the daemon event loop. The detached worker and PTY keep running,
         // filling the bounded worker socket and forcing its disconnect/re-adoption path.
+        // ConPTY takes 2-6 s to accept the burst on a loaded Windows runner, so give it
+        // far more than that before calling the write stuck.
         const stall = new Int32Array(new SharedArrayBuffer(4));
-        const deadline = Date.now() + 10000;
+        const deadline = Date.now() + 30000;
         while (!existsSync(drained) && Date.now() < deadline) Atomics.wait(stall, 0, 0, 25);
         expect(existsSync(drained), "terminal finished writing the overflow burst").toBe(true);
       }
@@ -2457,7 +2459,7 @@ it.each(["replacement", "socket-overflow"] as const)(
       await viewers.delivery.close();
     }
   },
-  40000,
+  60000,
 );
 
 it.each([true, false])(
