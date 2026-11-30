@@ -1653,7 +1653,24 @@ async function assertCleanWorktree(worktreePath: string): Promise<void> {
 async function removeCleanWorktree(cwd: string | null, worktreePath: string): Promise<void> {
   if (!(await pathExists(worktreePath))) return;
   if (!cwd) throw new Error("The worktree repository could not be located.");
-  await runGitCommand(["worktree", "remove", worktreePath], { cwd, timeout: 120_000 });
+  const options = { cwd, timeout: 120_000, envOverlay: { LC_ALL: "C" } };
+  try {
+    await runGitCommand(["worktree", "remove", worktreePath], options);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !error.message.endsWith(
+        "\nfatal: working trees containing submodules cannot be moved or removed",
+      )
+    ) {
+      throw error;
+    }
+    // Git refuses even a clean initialized submodule. Recheck the contents
+    // before using Git's submodule removal path, without a recursive fallback.
+    await assertNoNestedLinkedWorktrees(worktreePath);
+    await assertCleanWorktree(worktreePath);
+    await runGitCommand(["worktree", "remove", "--force", worktreePath], options);
+  }
 }
 
 async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void> {
