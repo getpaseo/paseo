@@ -196,6 +196,140 @@ describe("claude usage source", () => {
     expect(claude.details).toContainEqual(
       expect.objectContaining({ id: "extra_usage", value: "Enabled" }),
     );
+    if (hasWindows) {
+      expect(claude.windows.map((window) => window.id)).not.toContain("extra_usage_monthly");
+    } else {
+      expect(claude.windows).toEqual([
+        expect.objectContaining({
+          id: "extra_usage_monthly",
+          label: "Extra usage",
+          shortLabel: "mo",
+          summary: true,
+          usedPct: 25,
+          remainingPct: 75,
+          resetsAt: null,
+          tone: "ok",
+        }),
+      ]);
+    }
+  });
+
+  it("summarizes Enterprise extra usage with a clean plan badge and without empty-window warnings", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeClaudeCredentials(
+        claudeHome,
+        "at_valid",
+        "rt_test",
+        "enterprise",
+        "default_claude_zero",
+      );
+      fetchApi = mockFetch(
+        new Map([
+          [
+            "https://api.anthropic.com/api/oauth/usage",
+            () =>
+              jsonResponse({
+                five_hour: null,
+                seven_day: null,
+                extra_usage: {
+                  is_enabled: true,
+                  monthly_limit: 500_000,
+                  used_credits: 150_000,
+                  currency: "USD",
+                },
+              }),
+          ],
+        ]),
+      );
+
+      const claude = findProvider(await service().listUsage(), "claude");
+
+      expect(claude).toMatchObject({
+        status: "available",
+        planLabel: "Enterprise",
+        windows: [
+          expect.objectContaining({
+            id: "extra_usage_monthly",
+            label: "Extra usage",
+            shortLabel: "mo",
+            summary: true,
+            usedPct: 30,
+            remainingPct: 70,
+            resetsAt: null,
+            tone: "ok",
+          }),
+        ],
+        balances: [
+          expect.objectContaining({
+            id: "extra_usage_monthly",
+            used: 1500,
+            remaining: 3500,
+            limit: 5000,
+            unit: "usd",
+          }),
+        ],
+      });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("emits the extra usage summary window for non-USD enterprise accounts without a USD balance", async () => {
+    writeClaudeCredentials(claudeHome, "at_valid", "rt_test", "enterprise", "default_claude_zero");
+    fetchApi = mockFetch(
+      new Map([
+        [
+          "https://api.anthropic.com/api/oauth/usage",
+          () =>
+            jsonResponse({
+              extra_usage: {
+                is_enabled: true,
+                monthly_limit: 5000,
+                used_credits: 5500,
+                currency: "EUR",
+              },
+            }),
+        ],
+      ]),
+    );
+
+    const claude = findProvider(await service().listUsage(), "claude");
+
+    expect(claude.windows).toEqual([
+      expect.objectContaining({
+        id: "extra_usage_monthly",
+        summary: true,
+        usedPct: expect.closeTo(110, 5),
+        remainingPct: 0,
+        tone: "danger",
+      }),
+    ]);
+    expect(claude.balances).toEqual([]);
+  });
+
+  it.each([
+    { is_enabled: false, monthly_limit: 5000, used_credits: 1250, currency: "USD" },
+    { is_enabled: true, monthly_limit: 0, used_credits: 1250, currency: "USD" },
+    { is_enabled: true, monthly_limit: 5000, used_credits: null, currency: "USD" },
+    { is_enabled: true, monthly_limit: null, used_credits: 1250, currency: "USD" },
+  ])("omits the extra usage summary window for %j", async (extra_usage) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeClaudeCredentials(claudeHome, "at_valid");
+      fetchApi = mockFetch(
+        new Map([
+          ["https://api.anthropic.com/api/oauth/usage", () => jsonResponse({ extra_usage })],
+        ]),
+      );
+
+      const claude = findProvider(await service().listUsage(), "claude");
+
+      expect(claude.windows).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each(["EUR", null, undefined])(

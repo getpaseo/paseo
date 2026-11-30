@@ -16,6 +16,7 @@ import {
   hashAccountKey,
   toneFromUsedPct,
   unavailable,
+  usedPctOf,
   type UsageAccount,
   type UsageScope,
   windowFromUsedPct,
@@ -610,6 +611,23 @@ function toCredentialRecord(credentials: ClaudeCredentials): ClaudeCredentialRec
     : null;
 }
 
+function extraUsageSummaryWindow(
+  extraUsage: ClaudeUsageResponse["extra_usage"],
+): UsageWindow | null {
+  if (!extraUsage || extraUsage.is_enabled === false) return null;
+  const usedPct = usedPctOf(extraUsage.used_credits, extraUsage.monthly_limit);
+  if (usedPct === null) return null;
+  return windowFromUsedPct({
+    id: "extra_usage_monthly",
+    label: "Extra usage",
+    shortLabel: "mo",
+    summary: true,
+    utilizationPct: usedPct,
+    resetsAt: null,
+    tone: toneFromUsedPct(usedPct),
+  });
+}
+
 function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
   if (extraUsage?.currency?.toUpperCase() !== "USD") return [];
   const used = extraUsage.used_credits == null ? undefined : extraUsage.used_credits / 100;
@@ -723,6 +741,10 @@ export async function fetchUsage(
     scopedLimitsFromResponse(resp.limits),
   );
   const windows = [...unscopedWindows(resp), ...scopedWindows(scoped)];
+  if (windows.length === 0) {
+    const summaryWindow = extraUsageSummaryWindow(resp.extra_usage);
+    if (summaryWindow) windows.push(summaryWindow);
+  }
 
   if (windows.length === 0) {
     // The response parsed but described nothing. That silence is how the previous
