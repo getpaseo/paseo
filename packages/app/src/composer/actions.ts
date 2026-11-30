@@ -4,6 +4,8 @@ import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type {
   ActiveTurnBehavior,
+  AgentActiveTurnBehavior,
+  AgentAttachment,
   AgentSnapshotPayload,
   ForgeSearchItem,
   UploadedFileAttachment,
@@ -15,10 +17,8 @@ import type {
   ComposerAttachment,
   UserComposerAttachment,
 } from "@/attachments/types";
-import {
-  isWorkspaceAttachment,
-  userAttachmentsOnly,
-} from "@/attachments/workspace-attachment-utils";
+import { isWorkspaceAttachment } from "@/attachments/workspace-attachment-utils";
+import { forgeItemKey } from "@/composer/attachments/forge-item-key";
 import {
   splitComposerAttachmentsForSubmit,
   type ComposerAttachmentSubmitFormat,
@@ -27,18 +27,13 @@ import {
   createPendingProviderSwitchItem,
   createUserMessage,
   generateMessageId,
+  toDaemonUploadedImageAttachments,
   type ProviderSwitchItem,
   type UserMessageItem,
 } from "@/types/stream";
 import type { MessageSubmissionRejectionOutcome } from "@/composer/submission/model";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
 import { i18n } from "@/i18n/i18next";
-
-export interface QueuedComposerMessage {
-  id: string;
-  text: string;
-  attachments: ComposerAttachment[];
-}
 
 export interface AttachmentPersister {
   persistFromBlob: (input: {
@@ -65,7 +60,7 @@ export interface ComposerSendClient {
     text: string,
     options: {
       messageId: string;
-      activeTurnBehavior?: ActiveTurnBehavior;
+      activeTurnBehavior?: AgentActiveTurnBehavior;
       images?: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
     },
@@ -104,13 +99,6 @@ export interface MessageSubmissionWriter {
   ) => void;
   accept: (agentId: string, clientMessageId: string) => void;
   reject: (agentId: string, clientMessageId: string) => MessageSubmissionRejectionOutcome;
-}
-
-export interface QueueWriter {
-  read: (agentId: string) => QueuedComposerMessage[];
-  write: (
-    updater: (prev: Map<string, QueuedComposerMessage[]>) => Map<string, QueuedComposerMessage[]>,
-  ) => void;
 }
 
 export async function pickAndPersistImages(input: {
@@ -258,12 +246,13 @@ export async function dispatchComposerAgentMessage(
   });
   const clientMessageId = generateMessageId();
   const timestamp = new Date();
+  const sent = separateUploadedImages(wirePayload.attachments);
   const userMessage = createUserMessage({
     clientMessageId,
     text: input.text,
     timestamp,
-    images: wirePayload.images,
-    attachments: wirePayload.attachments,
+    images: [...wirePayload.images, ...sent.images],
+    attachments: sent.attachments,
     ...(input.activeTurnBehavior === "steer" && input.activeTurnId && !input.stagedProviderSwitch
       ? { turnId: input.activeTurnId }
       : {}),
@@ -275,12 +264,7 @@ export async function dispatchComposerAgentMessage(
     pendingProviderSwitch ? { providerSwitch: pendingProviderSwitch } : undefined,
   );
   try {
-    const imagePayload = input.uploadImages
-      ? { attachments: await input.uploadImages(wirePayload.images) }
-      : await prepareImageAttachmentsForSend({
-          client: input.client,
-          images: wirePayload.images,
-        });
+    const imagePayload = await prepareImagePayload(input, wirePayload.images);
     if (input.stagedProviderSwitch && input.client.switchAgentProvider) {
       const result = await input.client.switchAgentProvider(input.agentId, {
         provider: input.stagedProviderSwitch.provider,
@@ -313,108 +297,59 @@ export async function dispatchComposerAgentMessage(
   }
 }
 
-export interface QueueComposerMessageInput {
-  agentId: string;
-  text: string;
-  attachments: ComposerAttachment[];
-  queue: QueueWriter;
+async function prepareImagePayload(
+  input: Pick<DispatchComposerAgentMessageInput, "client" | "uploadImages">,
+  images: AttachmentMetadata[],
+) {
+  if (input.uploadImages) return { attachments: await input.uploadImages(images) };
+  return await prepareImageAttachmentsForSend({ client: input.client, images });
 }
 
-export interface QueueComposerMessageResult {
-  queued: QueuedComposerMessage | null;
-}
-
-export function queueComposerMessage(input: QueueComposerMessageInput): QueueComposerMessageResult {
-  const trimmed = input.text.trim();
-  if (!trimmed && input.attachments.length === 0) {
-    return { queued: null };
+/** Images the host already holds render as images, the way its timeline echo does. */
+function separateUploadedImages(attachments: AgentAttachment[]) {
+  const uploads: UploadedFileAttachment[] = [];
+  const rest: AgentAttachment[] = [];
+  for (const attachment of attachments) {
+    if (attachment.type === "uploaded_file" && attachment.role === "image") {
+      uploads.push(attachment);
+    } else {
+      rest.push(attachment);
+    }
   }
-  const item: QueuedComposerMessage = {
-    id: generateMessageId(),
-    text: trimmed,
-    attachments: input.attachments,
-  };
-  input.queue.write((prev) => {
-    const next = new Map(prev);
-    next.set(input.agentId, [...(prev.get(input.agentId) ?? []), item]);
-    return next;
+  const images = toDaemonUploadedImageAttachments(
+    uploads.map(({ id, fileName, mimeType, size, path }) => ({
+      id,
+      fileName,
+      mimeType,
+      size,
+      path,
+    })),
+  );
+  return { images: images ?? [], attachments: rest };
+}
+
+/**
+ * Hands a message to the host's queue. The timeline gets no row until the host dispatches it;
+ * until then the queue track shows it.
+ */
+export async function enqueueComposerAgentMessage(
+  input: Omit<
+    DispatchComposerAgentMessageInput,
+    "submission" | "activeTurnBehavior" | "activeTurnId"
+  >,
+): Promise<void> {
+  const text = input.text.trim();
+  if (!text && input.attachments.length === 0) return;
+  const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
+    format: input.attachmentSubmitFormat,
   });
-  return { queued: item };
-}
-
-export interface EditQueuedComposerMessageInput {
-  agentId: string;
-  messageId: string;
-  queue: QueueWriter;
-}
-
-export interface EditQueuedComposerMessageResult {
-  text: string;
-  attachments: UserComposerAttachment[];
-}
-
-export function editQueuedComposerMessage(
-  input: EditQueuedComposerMessageInput,
-): EditQueuedComposerMessageResult | null {
-  const item = input.queue.read(input.agentId).find((q) => q.id === input.messageId);
-  if (!item) return null;
-  input.queue.write((prev) => {
-    const next = new Map(prev);
-    next.set(
-      input.agentId,
-      (prev.get(input.agentId) ?? []).filter((q) => q.id !== input.messageId),
-    );
-    return next;
+  const imagePayload = await prepareImagePayload(input, wirePayload.images);
+  await input.client.sendAgentMessage(input.agentId, text, {
+    messageId: generateMessageId(),
+    activeTurnBehavior: "queue",
+    ...(imagePayload.images ? { images: imagePayload.images } : {}),
+    attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
   });
-  return {
-    text: item.text,
-    attachments: userAttachmentsOnly(item.attachments),
-  };
-}
-
-export interface SendQueuedComposerMessageNowInput {
-  agentId: string;
-  messageId: string;
-  queue: QueueWriter;
-  submitMessage: (input: { text: string; attachments: ComposerAttachment[] }) => Promise<void>;
-  failedToSendMessage?: string;
-}
-
-export type SendQueuedComposerMessageNowResult =
-  | { status: "missing" }
-  | { status: "submitted" }
-  | { status: "failed"; errorMessage: string };
-
-export async function sendQueuedComposerMessageNow(
-  input: SendQueuedComposerMessageNowInput,
-): Promise<SendQueuedComposerMessageNowResult> {
-  const item = input.queue.read(input.agentId).find((q) => q.id === input.messageId);
-  if (!item) return { status: "missing" };
-  input.queue.write((prev) => {
-    const next = new Map(prev);
-    next.set(
-      input.agentId,
-      (prev.get(input.agentId) ?? []).filter((q) => q.id !== input.messageId),
-    );
-    return next;
-  });
-  try {
-    await input.submitMessage({ text: item.text, attachments: item.attachments });
-    return { status: "submitted" };
-  } catch (error) {
-    input.queue.write((prev) => {
-      const next = new Map(prev);
-      next.set(input.agentId, [item, ...(prev.get(input.agentId) ?? [])]);
-      return next;
-    });
-    return {
-      status: "failed",
-      errorMessage:
-        error instanceof Error
-          ? error.message
-          : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
-    };
-  }
 }
 
 export interface OpenComposerAttachmentInput {
@@ -432,6 +367,13 @@ export function openComposerAttachment(input: OpenComposerAttachmentInput): void
   if (input.attachment.kind === "file" || input.attachment.kind === "workspace_file") {
     return;
   }
+  if (input.attachment.kind === "agent_attachment") {
+    // An uploaded image opens through its pill, which holds the downloaded copy.
+    if ("url" in input.attachment.attachment) {
+      input.openExternalUrl(input.attachment.attachment.url);
+    }
+    return;
+  }
   if (isWorkspaceAttachment(input.attachment)) {
     input.openWorkspaceAttachment({ attachment: input.attachment });
     return;
@@ -445,31 +387,11 @@ export function buildForgeAttachment(item: ForgeSearchItem): UserComposerAttachm
     : { kind: "forge_issue", item };
 }
 
-function isForgeAttachment(
-  attachment: UserComposerAttachment,
-): attachment is Extract<
-  UserComposerAttachment,
-  { kind: "forge_issue" | "forge_change_request" | "github_issue" | "github_pr" }
-> {
-  return (
-    attachment.kind === "forge_issue" ||
-    attachment.kind === "forge_change_request" ||
-    // COMPAT(githubAttachmentKinds): accept legacy persisted attachment kinds
-    // until 2027-01-17, when supported floors are >= v0.2.0 and old drafts no
-    // longer require them.
-    attachment.kind === "github_issue" ||
-    attachment.kind === "github_pr"
-  );
-}
-
 export function toggleForgeAttachment(
   current: UserComposerAttachment[],
   item: ForgeSearchItem,
 ): UserComposerAttachment[] {
-  const matches = (attachment: UserComposerAttachment) =>
-    isForgeAttachment(attachment) &&
-    attachment.item.kind === item.kind &&
-    attachment.item.number === item.number;
+  const matches = (attachment: UserComposerAttachment) => isSameForgeItem(attachment, item);
   if (current.some(matches)) {
     return current.filter((attachment) => !matches(attachment));
   }
@@ -487,12 +409,7 @@ export function toggleForgeAttachmentFromPicker({
   item,
   markForgeAttachmentRemoved,
 }: ToggleForgeAttachmentFromPickerInput): UserComposerAttachment[] {
-  const existingAttachment = current.find(
-    (attachment) =>
-      isForgeAttachment(attachment) &&
-      attachment.item.kind === item.kind &&
-      attachment.item.number === item.number,
-  );
+  const existingAttachment = current.find((attachment) => isSameForgeItem(attachment, item));
   if (existingAttachment) {
     markForgeAttachmentRemoved(existingAttachment);
   }
@@ -510,10 +427,9 @@ export function isAttachmentSelectedForForgeItem(
   current: readonly ComposerAttachment[],
   item: ForgeSearchItem,
 ): boolean {
-  return userAttachmentsOnly(current).some(
-    (attachment) =>
-      isForgeAttachment(attachment) &&
-      attachment.item.kind === item.kind &&
-      attachment.item.number === item.number,
-  );
+  return current.some((attachment) => isSameForgeItem(attachment, item));
+}
+
+function isSameForgeItem(attachment: ComposerAttachment, item: ForgeSearchItem): boolean {
+  return forgeItemKey(attachment) === `${item.kind}:${item.number}`;
 }

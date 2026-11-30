@@ -148,6 +148,30 @@ describe("draft-store normalization", () => {
     ).toEqual({ text: "Review this", attachments: [attachment] });
   });
 
+  it("preserves attachments restored from a queued message when hydrating a draft", () => {
+    const attachment = {
+      kind: "agent_attachment" as const,
+      attachment: {
+        type: "uploaded_file" as const,
+        id: "upload-1",
+        fileName: "photo.png",
+        mimeType: "image/png",
+        size: 42,
+        path: "/tmp/photo.png",
+        role: "image" as const,
+      },
+    };
+
+    expect(
+      toDraftInputIfReady({
+        input: { text: "Look at this", attachments: [attachment] },
+        lifecycle: "active",
+        updatedAt: 1,
+        version: 1,
+      }),
+    ).toEqual({ text: "Look at this", attachments: [attachment] });
+  });
+
   it("preserves workspace file selections when hydrating a draft", () => {
     const attachment = {
       kind: "workspace_file" as const,

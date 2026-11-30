@@ -196,9 +196,15 @@ describe("dictation transcript behavior", () => {
 
 describe("composer send behavior", () => {
   it("sends immediately when queue mode cannot advance past a permission", () => {
-    expect(resolveActiveSendBehavior("queue", true)).toBe("interrupt");
-    expect(resolveActiveSendBehavior("queue", false)).toBe("queue");
-    expect(resolveActiveSendBehavior("steer", true)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, true)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("queue", false, true)).toBe("queue");
+    expect(resolveActiveSendBehavior("steer", true, true)).toBe("steer");
+  });
+
+  it("interrupts instead of queueing on a host without a message queue", () => {
+    expect(resolveActiveSendBehavior("queue", false, false)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("steer", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("interrupt", false, false)).toBe("interrupt");
   });
 
   function actions() {

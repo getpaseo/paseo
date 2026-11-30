@@ -9,8 +9,12 @@ export type SendBehavior = ActiveTurnBehavior | "queue";
 export function resolveActiveSendBehavior(
   sendBehavior: SendBehavior,
   hasPendingPermission: boolean,
+  hostHasMessageQueue: boolean,
 ): SendBehavior {
-  return sendBehavior === "queue" && hasPendingPermission ? "interrupt" : sendBehavior;
+  if (sendBehavior !== "queue") return sendBehavior;
+  // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
+  if (!hostHasMessageQueue) return "interrupt";
+  return hasPendingPermission ? "interrupt" : sendBehavior;
 }
 
 interface ComposerSurfaceState {

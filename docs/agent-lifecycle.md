@@ -420,6 +420,35 @@ that leaves the lifecycle at `error`, and replaces unread `finished` attention; 
 agent would show the green dot or none. Subagents track marks are the exception: they follow the
 child's lifecycle, because the track is where a failed child stays visible.
 
+## The queue track
+
+The queue track is the list above the composer of the messages the host holds for the open agent
+(`packages/app/src/composer/queue/`). One list covers every sender, in the order the host sends
+them: your queued prompts, agent messages, finish notifications, and change-request updates.
+
+The host owns the [queue](#relationships) and the app keeps no copy of it. `packages/app/src/agent-queue/`
+reads the list on mount and after each reconnect, and replaces it on each `agent.queue.update`. A
+queued message therefore survives a reload, is sent with every client closed, and shows on every
+client that views the agent. Files upload to the host before the message is queued, so any device
+can open a row's attachments.
+
+Rows take these commands:
+
+- **Send now** promotes the row with your send behavior setting: `steer`, otherwise `interrupt`.
+- **Edit** is offered on your own messages only. It withdraws the row, then replaces the composer
+  draft with its text and attachments. If the host already started sending the row, the draft stays
+  as it is.
+- **Cancel** withdraws the row.
+
+A message you send directly (`steer` or `interrupt`) takes the queued rows with it, ahead of your
+text.
+
+A row the host is `dispatching` takes no command. A held queue shows a paused notice. The notice
+does not name Stop, because a refused turn start holds the queue too.
+
+A host without `server_info.features.agentMessageQueue` has no queue track. The composer offers no
+Queue action there, and a `queue` send behavior sends as `interrupt`.
+
 ## The subagents track
 
 The track is a pill at the foot of an agent's pane (`packages/app/src/subagents/track.tsx`): a count you can read at a glance, and a panel behind it — a popover on wide screens, a sheet on compact ones — holding the rows. It floats over the transcript rather than sitting in a band above the composer, so the timeline scrolls underneath it; `packages/app/src/panels/agent-tracks.tsx` owns that placement, and the pill frame is shared with the task list in `packages/app/src/composer/tracks.tsx`.
