@@ -56,10 +56,7 @@ export class WorkspaceScriptRuntimeStore {
       this.removeScriptFromWorkspaceIndex(previous.workspaceId, previous.scriptName);
     }
 
-    this.entries.set(entryKey, {
-      ...entry,
-      port: entry.port ?? null,
-    });
+    this.entries.set(entryKey, { ...entry });
     this.addScriptToWorkspaceIndex(workspaceKey, entry.scriptName);
     this.changed();
   }
