@@ -58,7 +58,11 @@ function installProbe(
       return function() {};
     } };
   })`;
-  const evaluated = runPluginClientBundle("probe-plugin", clientBundle, runtime);
+  const evaluated = runPluginClientBundle(
+    { serverId: "test-host", pluginId: "probe-plugin" },
+    clientBundle,
+    runtime,
+  );
   return {
     ...evaluated,
     serverId: "host-1",
