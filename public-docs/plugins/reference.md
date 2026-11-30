@@ -101,7 +101,7 @@ these fields during installation.
 
 ### Requirements
 
-`requirements` is an optional object. Its currently supported key, `paseo`, accepts an npm semver
+`requirements` is an optional object. Its supported keys, `paseo` and `app`, accept an npm semver
 range. An omitted `requirements.paseo` means `<0.8.0`: the plugin predates the first breaking
 plugin release. Paseo 0.8 and later reject it with a link to the [migration guide](migration).
 Empty strings, invalid ranges, and unknown manifest requirement keys are rejected.
@@ -125,6 +125,21 @@ and checks again on startup, enable, and reload. A rejected update keeps the ins
 Each connected app checks its own version before evaluating client code and shows incompatibility
 in Settings → Plugins. A compatible daemon does not make an older app compatible. A plugin with no
 client entry does not require the connected app to match.
+
+By default `requirements.paseo` applies to both the daemon and the app. Add `requirements.app` to
+split them: `paseo` then constrains only the daemon, and `app` constrains only the app's client
+bundle. Use it when the backend needs a newer release than the client code does, since mobile apps
+lag the daemon.
+
+```json
+{ "requirements": { "paseo": ">=0.18.2", "app": ">=0.12.0" } }
+```
+
+`requirements.app` needs a daemon from the release that introduces it. Older daemons validate
+manifests strictly and reject the unknown key at install and load, before any range check runs, so
+they never show a version message. Always set `requirements.paseo` to that release or later when you
+use `app`; `paseo` remains the daemon minimum and the fallback for apps that predate `app`, which
+ignore it and keep applying `paseo`.
 
 For example: `Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` Use a compatible plugin
 revision or update the named runtime. Releases before 0.8 do not understand this manifest field
