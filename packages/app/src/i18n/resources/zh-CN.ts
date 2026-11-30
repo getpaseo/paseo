@@ -3127,9 +3127,8 @@ export const zhCN: TranslationResources = {
         },
         worktreesRoot: {
           title: "Worktree 根目录",
-          hint: "新建 worktree 的基础目录，重启 daemon 后生效",
+          hint: "新建 worktree 的基础目录，重启 daemon 后生效。当前：{{path}}",
           clear: "清除",
-          restartNeeded: "重启 daemon 以应用更改",
         },
       },
       terminalProfiles: {

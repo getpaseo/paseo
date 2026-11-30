@@ -3173,9 +3173,8 @@ export const ko: TranslationResources = {
         },
         worktreesRoot: {
           title: "Worktree 루트",
-          hint: "새 worktree의 기본 폴더. Daemon을 재시작한 후 적용됩니다",
+          hint: "새 worktree의 기본 폴더. Daemon을 재시작한 후 적용됩니다. 사용 중: {{path}}",
           clear: "지우기",
-          restartNeeded: "적용하려면 Daemon을 재시작하세요",
         },
       },
       terminalProfiles: {

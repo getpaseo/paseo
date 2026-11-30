@@ -3216,9 +3216,8 @@ export const ru: TranslationResources = {
         },
         worktreesRoot: {
           title: "Корень worktree",
-          hint: "Базовая папка для новых worktree. Применяется после перезапуска daemon",
+          hint: "Базовая папка для новых worktree. Применяется после перезапуска daemon. Сейчас: {{path}}",
           clear: "Очистить",
-          restartNeeded: "Перезапустите daemon, чтобы применить",
         },
       },
       terminalProfiles: {

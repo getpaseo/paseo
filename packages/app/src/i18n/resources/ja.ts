@@ -3189,9 +3189,8 @@ export const ja: TranslationResources = {
         },
         worktreesRoot: {
           title: "Worktree ルート",
-          hint: "新しい worktree のベースフォルダー。Daemon の再起動後に適用されます",
+          hint: "新しい worktree のベースフォルダー。Daemon の再起動後に適用されます。使用中: {{path}}",
           clear: "クリア",
-          restartNeeded: "適用するには Daemon を再起動してください",
         },
       },
       terminalProfiles: {

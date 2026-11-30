@@ -3229,9 +3229,8 @@ export const fr: TranslationResources = {
         },
         worktreesRoot: {
           title: "Racine des worktrees",
-          hint: "Dossier de base pour les nouveaux worktrees. S’applique après le redémarrage du daemon",
+          hint: "Dossier de base pour les nouveaux worktrees. S’applique après le redémarrage du daemon. Actuel : {{path}}",
           clear: "Effacer",
-          restartNeeded: "Redémarrez le daemon pour appliquer",
         },
       },
       terminalProfiles: {

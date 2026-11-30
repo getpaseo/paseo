@@ -3294,9 +3294,8 @@ export const en = {
         },
         worktreesRoot: {
           title: "Worktree root",
-          hint: "Base folder for new worktrees. Applies after the daemon restarts",
+          hint: "Base folder for new worktrees. Applies after the daemon restarts. In use: {{path}}",
           clear: "Clear",
-          restartNeeded: "Restart the daemon to apply",
         },
       },
       terminalProfiles: {

@@ -3208,9 +3208,8 @@ export const ptBR: TranslationResources = {
         },
         worktreesRoot: {
           title: "Raiz de worktrees",
-          hint: "Pasta base para novos worktrees. Aplica após reiniciar o daemon",
+          hint: "Pasta base para novos worktrees. Aplica após reiniciar o daemon. Em uso: {{path}}",
           clear: "Limpar",
-          restartNeeded: "Reinicie o daemon para aplicar",
         },
       },
       terminalProfiles: {

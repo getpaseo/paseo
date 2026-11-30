@@ -3194,9 +3194,8 @@ export const ar: TranslationResources = {
         },
         worktreesRoot: {
           title: "جذر Worktree",
-          hint: "المجلد الأساسي لـ worktrees الجديدة. يُطبّق بعد إعادة تشغيل daemon",
+          hint: "المجلد الأساسي لـ worktrees الجديدة. يُطبّق بعد إعادة تشغيل daemon. قيد الاستخدام: {{path}}",
           clear: "مسح",
-          restartNeeded: "أعد تشغيل daemon للتطبيق",
         },
       },
       terminalProfiles: {

@@ -644,9 +644,7 @@ async function assemblePaseoDaemon({
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
   const initialMutableConfig: MutableDaemonConfig = {
     ...createInitialMutableDaemonConfig(config),
-    ...(config.configReload?.startupPersisted.worktrees?.root !== undefined
-      ? { worktreesRoot: config.configReload.startupPersisted.worktrees.root }
-      : {}),
+    // Includes launch overrides. The store reads the saved root from config.json.
     activeWorktreesRoot: resolvePaseoWorktreesBaseRoot({
       paseoHome: config.paseoHome,
       worktreesRoot: config.worktreesRoot,
