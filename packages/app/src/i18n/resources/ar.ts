@@ -3187,6 +3187,17 @@ export const ar: TranslationResources = {
       },
       workspaces: {
         unavailable: "Connect to this host to manage workspaces",
+        defaultProjectLocation: {
+          title: "موقع المشروع الافتراضي",
+          hint: "المجلد الأب المحدد مسبقًا عند استنساخ مشروع أو إنشائه",
+          clear: "مسح",
+        },
+        worktreesRoot: {
+          title: "جذر Worktree",
+          hint: "المجلد الأساسي لـ worktrees الجديدة. يُطبّق بعد إعادة تشغيل daemon",
+          clear: "مسح",
+          restartNeeded: "أعد تشغيل daemon للتطبيق",
+        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",

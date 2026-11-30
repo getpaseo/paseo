@@ -3287,6 +3287,17 @@ export const en = {
       },
       workspaces: {
         unavailable: "Connect to this host to manage workspaces",
+        defaultProjectLocation: {
+          title: "Default project location",
+          hint: "Pre-selected parent folder when cloning or creating a project",
+          clear: "Clear",
+        },
+        worktreesRoot: {
+          title: "Worktree root",
+          hint: "Base folder for new worktrees. Applies after the daemon restarts",
+          clear: "Clear",
+          restartNeeded: "Restart the daemon to apply",
+        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",

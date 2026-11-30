@@ -212,6 +212,34 @@ describe("Add Project options", () => {
     expect(defaultProjectLocation({ remembered: "~/work", projectPaths: ["/code/app"] })).toBe(
       "~/work",
     );
+    expect(
+      defaultProjectLocation({
+        remembered: undefined,
+        configured: "/srv/projects",
+        projectPaths: ["/code/app"],
+      }),
+    ).toBe("/srv/projects");
+    expect(
+      defaultProjectLocation({
+        remembered: "~/work",
+        configured: "/srv/projects",
+        projectPaths: ["/code/app"],
+      }),
+    ).toBe("~/work");
+    expect(
+      defaultProjectLocation({
+        remembered: undefined,
+        configured: "",
+        projectPaths: ["/code/app"],
+      }),
+    ).toBe("/code");
+    expect(
+      defaultProjectLocation({
+        remembered: "",
+        configured: "   ",
+        projectPaths: [],
+      }),
+    ).toBe("~");
   });
 
   it("keeps a drive or filesystem root when deriving and joining a location", () => {

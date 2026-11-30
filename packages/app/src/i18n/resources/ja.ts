@@ -3182,6 +3182,17 @@ export const ja: TranslationResources = {
       },
       workspaces: {
         unavailable: "ワークスペースを管理するにはこのホストに接続してください",
+        defaultProjectLocation: {
+          title: "デフォルトのプロジェクト場所",
+          hint: "プロジェクトのクローンまたは作成時に事前選択される親フォルダー",
+          clear: "クリア",
+        },
+        worktreesRoot: {
+          title: "Worktree ルート",
+          hint: "新しい worktree のベースフォルダー。Daemon の再起動後に適用されます",
+          clear: "クリア",
+          restartNeeded: "適用するには Daemon を再起動してください",
+        },
       },
       terminalProfiles: {
         unavailable: "ターミナルプロファイルを管理するにはこのホストに接続してください",

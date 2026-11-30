@@ -3222,6 +3222,17 @@ export const fr: TranslationResources = {
       },
       workspaces: {
         unavailable: "Connectez-vous à cet hôte pour gérer les espaces de travail",
+        defaultProjectLocation: {
+          title: "Emplacement par défaut des projets",
+          hint: "Dossier parent présélectionné lors du clonage ou de la création d’un projet",
+          clear: "Effacer",
+        },
+        worktreesRoot: {
+          title: "Racine des worktrees",
+          hint: "Dossier de base pour les nouveaux worktrees. S’applique après le redémarrage du daemon",
+          clear: "Effacer",
+          restartNeeded: "Redémarrez le daemon pour appliquer",
+        },
       },
       terminalProfiles: {
         unavailable: "Connectez-vous à cet hôte pour gérer les profils de terminal",

@@ -3201,6 +3201,17 @@ export const ptBR: TranslationResources = {
       },
       workspaces: {
         unavailable: "Conecte-se a este host para gerenciar workspaces",
+        defaultProjectLocation: {
+          title: "Local padrão de projetos",
+          hint: "Pasta pai pré-selecionada ao clonar ou criar um projeto",
+          clear: "Limpar",
+        },
+        worktreesRoot: {
+          title: "Raiz de worktrees",
+          hint: "Pasta base para novos worktrees. Aplica após reiniciar o daemon",
+          clear: "Limpar",
+          restartNeeded: "Reinicie o daemon para aplicar",
+        },
       },
       terminalProfiles: {
         unavailable: "Conecte-se a este host para gerenciar perfis de terminal",

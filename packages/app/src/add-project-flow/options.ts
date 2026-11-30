@@ -79,19 +79,28 @@ export function buildSuggestedParentDirectories(projectPaths: string[]): string[
   return [...new Set(values)];
 }
 
+function nonEmptyLocation(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 /**
  * Where a new folder or clone goes when the user has not picked a location on this host: the last
- * one used, else the parent of a recent project, else home. Only folders known to exist qualify;
- * guesses like `~/dev` stay suggestions in the Location picker.
+ * one used, else the host's configured default project location, else the parent of a recent
+ * project, else home. Only folders known to exist qualify; guesses like `~/dev` stay suggestions
+ * in the Location picker.
  */
 export function defaultProjectLocation(input: {
   remembered: string | undefined;
+  configured?: string | undefined;
   projectPaths: string[];
 }): string {
+  const remembered = nonEmptyLocation(input.remembered);
+  const configured = nonEmptyLocation(input.configured);
   const projectParent = input.projectPaths
     .map(parentDirectory)
     .find((parent): parent is string => parent !== null);
-  return input.remembered ?? projectParent ?? "~";
+  return remembered ?? configured ?? projectParent ?? "~";
 }
 
 /** The folder a clone of `nameWithOwner` checks out into; the host drops a trailing `.git`. */

@@ -9,6 +9,7 @@ import { GitHubIcon } from "@/components/icons/github-icon";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useAddHost } from "@/hosts/add-host";
 import { useHardwareKeyboardPresent, type KeyboardInputEvent } from "@/keyboard";
 import { Shortcut } from "@/components/ui/shortcut";
@@ -129,8 +130,10 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const rememberedLocation = useAddProjectFlowStore((store) =>
     state.hostId ? store.lastLocationByHost[state.hostId] : undefined,
   );
+  const { config } = useDaemonConfig(state.hostId);
   const defaultLocation = defaultProjectLocation({
     remembered: rememberedLocation,
+    configured: config?.defaultProjectLocation,
     projectPaths: recommendedPaths,
   });
   const actions = useAddProjectActions({ hostId: state.hostId, setState, onClose });
