@@ -232,6 +232,8 @@ export async function startTestDaemon(options?: {
   paseoHome?: string;
   workDir?: string;
   timeout?: number;
+  /** Environment to inherit before applying test defaults and explicit overrides. */
+  baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
 }): Promise<TestDaemonContext> {
   // Let the listening process allocate its port, without a reserve/release race.
@@ -250,7 +252,9 @@ export async function startTestDaemon(options?: {
   const daemonProcess = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, "daemon", "run"], {
     env: {
       ...Object.fromEntries(
-        Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
+        Object.entries(options?.baseEnv ?? process.env).filter(
+          ([key]) => !key.startsWith("PASEO_"),
+        ),
       ),
       ...TEST_DAEMON_ENV_DEFAULTS,
       PASEO_HOME: paseoHome,
@@ -423,6 +427,7 @@ export async function runPaseoCli(
  */
 export async function createE2ETestContext(options?: {
   timeout?: number;
+  baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
 }): Promise<
   TestDaemonContext & {
@@ -437,7 +442,7 @@ export async function createE2ETestContext(options?: {
     }>;
   }
 > {
-  const ctx = await startTestDaemon({ timeout: options?.timeout, env: options?.env });
+  const ctx = await startTestDaemon(options);
 
   const paseo = (
     args: string[],
