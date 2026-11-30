@@ -43,6 +43,8 @@ const ThemedX = withUnistyles(X);
 
 /** A few rows and the top of the next, so a longer queue reads as scrollable. */
 const QUEUE_MAX_HEIGHT = 240;
+/** Keep ~2 rows readable on phones without crowding the conversation or composer. */
+const QUEUE_MAX_HEIGHT_COMPACT = 140;
 
 interface ComposerQueueTrackProps {
   serverId: string;
@@ -66,6 +68,7 @@ export function ComposerQueueTrack({
   onError,
 }: ComposerQueueTrackProps): ReactElement | null {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const { model, queue } = useAgentQueue(serverId, agentId);
   const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
   const view = useMemo(
@@ -124,7 +127,7 @@ export function ComposerQueueTrack({
         </View>
       ) : null}
       {/* The frame sizes the list: a style on this ScrollView is dropped on web. */}
-      <View style={styles.rowsFrame}>
+      <View style={[styles.rowsFrame, isCompact && styles.rowsFrameCompact]}>
         <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
           <View style={styles.rows} role="list" aria-label={t("composer.queue.title")}>
             {view.rows.map((row) => (
@@ -282,6 +285,9 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minHeight: 0,
     maxHeight: QUEUE_MAX_HEIGHT,
+  },
+  rowsFrameCompact: {
+    maxHeight: QUEUE_MAX_HEIGHT_COMPACT,
   },
   rows: {
     gap: theme.spacing[2],

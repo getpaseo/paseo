@@ -241,4 +241,48 @@ test.describe("Composer queue", () => {
       await agent.cleanup();
     }
   });
+
+  test("editing a queued image prompt on a short phone viewport keeps remaining queued rows visible", async ({
+    page,
+  }) => {
+    const withImage = "Describe this screenshot.";
+    const remaining = Array.from({ length: 4 }, (_, index) => `Remaining update ${index + 1}.`);
+    const agent = await seedAgentWithOpenTurn({
+      repoPrefix: "queue-compact-edit-",
+      title: "Queue compact edit",
+    });
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+
+      await attachComposerTestImage(page);
+      await expectAttachmentPill(page, "composer-image-attachment-pill");
+      await queueMessage(page, withImage);
+      await queueThroughHost(agent, remaining);
+      await expect(queuedRows(page)).toHaveCount(5);
+
+      await page.setViewportSize({ width: 390, height: 500 });
+      await editQueuedMessage(page, withImage);
+      await expectComposerDraft(page, withImage);
+      await expectAttachmentPill(page, "composer-image-attachment-pill");
+      await expect(composerLocator(page)).toBeInViewport({ ratio: 1 });
+      await expect(
+        page.getByRole("button", { name: "Send and steer", exact: true }),
+      ).toBeInViewport({
+        ratio: 1,
+      });
+
+      // The queue scroll viewport must keep a readable slice (>= 90px) above the restored image pill,
+      // not collapse to a sliver inside a 0.6*viewport slot clamp.
+      const scrollFrameHeight = await page
+        .getByRole("list", { name: "Queued messages" })
+        .evaluate((list) => {
+          const scrollView = list.parentElement?.parentElement;
+          return scrollView ? scrollView.getBoundingClientRect().height : 0;
+        });
+      expect(scrollFrameHeight).toBeGreaterThanOrEqual(90);
+    } finally {
+      await agent.cleanup();
+    }
+  });
 });
