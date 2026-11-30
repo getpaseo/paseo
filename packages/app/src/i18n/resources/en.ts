@@ -203,6 +203,10 @@ export const en = {
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
+    providerSwitch: {
+      switchingNextMessage: "Switching to {{provider}} on next message",
+      switchingAfterTurn: "Will switch to {{provider}} after this turn",
+    },
     clientCommands: {
       archiveAgent: "Archive the current agent",
       freshDraft: "Archive this agent and start a fresh draft",
@@ -242,6 +246,9 @@ export const en = {
       searchPlaceholder: "Search modes...",
       selectWithValue: "Select agent mode ({{value}})",
     },
+    sheet: {
+      title: "Agent settings",
+    },
     hints: {
       thinking: "Thinking mode",
       model: "Change model",
@@ -273,6 +280,8 @@ export const en = {
       failedToLoad: "Failed to load agent",
       reconnecting: "Reconnecting",
       updating: "Updating messages",
+      loadingAgent: "Loading agent",
+      loadingHistory: "Loading agent history",
       timelineSyncFailed: "Couldn't refresh agent history.",
       timelineSyncRetrying: "Retrying…",
       archivingTitle: "Archiving agent...",
@@ -435,6 +444,13 @@ export const en = {
     },
     turnFooter: {
       workedFor: "Worked for {{duration}}",
+    },
+    providerSwitch: {
+      switched: "Switched from {{from}} to {{to}}",
+      contextSummary: "{{count}} items transferred ({{chars}} / {{budget}} chars)",
+      trimmed: "Trimmed: {{reasons}}",
+      reasonTailWindow: "older history beyond window",
+      reasonCharBudget: "character budget",
     },
     compaction: {
       loading: "Compacting...",
@@ -777,6 +793,8 @@ export const en = {
         resumeCommandUnavailable: "Resume command not available",
         reloadingAgent: "Reloading agent...",
         reloadedAgent: "Reloaded agent",
+        reloadedAgentHistoryDiverged:
+          "Reloaded agent, but the provider's history doesn't match this chat, so it wasn't synced",
         failedToReloadAgent: "Failed to reload agent",
         failedToCloseAgent: "Failed to close agent",
       },
@@ -1914,6 +1932,11 @@ export const en = {
     searchAllPlaceholder: "Search all models...",
     searchPlaceholder: "Search models...",
     openProviderSettings: "Open {{provider}} settings",
+    searchModelsAndProfilesPlaceholder: "Search models and profiles...",
+    olderModels: "Older models ({{count}})",
+    allModels: "All models ({{count}})",
+    olderTag: "Older",
+    allModelsTag: "All models",
   },
   providerCatalog: {
     title: "Add provider",
@@ -2017,7 +2040,6 @@ export const en = {
     },
     direct: {
       title: "Direct connection",
-      helper: "Enter the address of a Paseo server.",
       fields: {
         host: "Host",
         port: "Port",
@@ -2026,10 +2048,10 @@ export const en = {
         useSsl: "Use SSL",
         connectionUri: "Connection URI",
       },
-      advanced: {
-        label: "Advanced",
-        show: "Show advanced",
-        hide: "Hide advanced",
+      modes: {
+        form: "Form",
+        uri: "URI",
+        uriOnlyLink: "Pairing links only work as a URI",
       },
       passwordVisibility: {
         show: "Show password",
@@ -3493,6 +3515,13 @@ export const en = {
         retrying: "Retrying...",
         noSearchMatches: "No models match your search",
         noneDetected: "No models detected",
+        shownInfo: "Checked models show first in pickers. Search still finds the rest.",
+        shownCount: "Shown ({{count}})",
+        allShown: "All models shown",
+        resetShown: "Reset",
+        resetShownLabel: "Show all models in pickers",
+        shownReset: "Showing all models",
+        failedToSaveShown: "Couldn't save shown models",
         noCustom: "No custom models",
         title: "Models",
         custom: "Custom models",

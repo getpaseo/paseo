@@ -47,6 +47,7 @@ describe("network tunnel protocol messages", () => {
     expect(validateWSOutboundMessage(response)).toEqual({
       success: true,
       data: response,
+      skipped: [],
     });
   });
 

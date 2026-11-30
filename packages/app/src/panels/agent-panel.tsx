@@ -1,6 +1,8 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { useNativeSplashHold } from "@/native-splash";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { LoadingState } from "@/components/ui/loading-state";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
 import { SquarePen } from "lucide-react-native";
@@ -97,6 +99,7 @@ import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
 import {
+  selectAgentLoadingWait,
   selectAgentTimelineState,
   selectAgentTimelineTurnPresentation,
   type Agent,
@@ -242,6 +245,7 @@ function AgentLoadErrorView({ message, onRetry }: { message: string; onRetry: ()
 
 /** A draft has no agent to wait for; an agent shows its loading and error states until ready. */
 function renderConversationNonReadyView(args: {
+  serverId: string;
   draft: DraftConversation | null;
   agentId: string | undefined;
   cwd: string | null;
@@ -253,23 +257,25 @@ function renderConversationNonReadyView(args: {
   if (args.draft) {
     return null;
   }
-  const nonReadyView = renderChatAgentNonReadyView(args);
+  invariant(args.agentId, "agent id is defined when the conversation is not a draft");
+  const nonReadyView = renderChatAgentNonReadyView({ ...args, agentId: args.agentId });
   if (nonReadyView) {
     return nonReadyView;
   }
-  invariant(args.agentId, "agent id is defined when agent content is ready");
   invariant(args.effectiveAgent, "effectiveAgent is defined when the non-ready view is absent");
   invariant(args.cwd, "agent cwd is defined when agent content is ready");
   return null;
 }
 
 function renderChatAgentNonReadyView(args: {
+  serverId: string;
+  agentId: string;
   viewState: AgentScreenViewState;
   effectiveAgent: AgentScreenAgent | null;
   t: TFunction;
   onRetryLoad: () => void;
 }): React.ReactElement | null {
-  const { viewState, effectiveAgent, t, onRetryLoad } = args;
+  const { serverId, agentId, viewState, effectiveAgent, t, onRetryLoad } = args;
   if (viewState.tag === "not_found") {
     return (
       <View style={styles.container} testID="agent-not-found">
@@ -283,13 +289,7 @@ function renderChatAgentNonReadyView(args: {
     return <AgentLoadErrorView message={viewState.message} onRetry={onRetryLoad} />;
   }
   if (viewState.tag === "boot" || !effectiveAgent) {
-    return (
-      <View style={styles.container} testID="agent-loading">
-        <View style={styles.errorContainer}>
-          <ThemedLoadingSpinner size="large" uniProps={foregroundMutedColorMapping} />
-        </View>
-      </View>
-    );
+    return <AgentLoadingView serverId={serverId} agentId={agentId} />;
   }
   return null;
 }
@@ -647,13 +647,7 @@ function AgentPanelBody({
       : null;
 
   if (target.kind === "agent" && !agent) {
-    return (
-      <View style={styles.container} testID="agent-loading">
-        <View style={styles.errorContainer}>
-          <ThemedLoadingSpinner size="large" uniProps={foregroundMutedColorMapping} />
-        </View>
-      </View>
-    );
+    return <AgentLoadingView serverId={serverId} agentId={target.agentId} />;
   }
 
   return (
@@ -666,6 +660,46 @@ function AgentPanelBody({
       isConnected={isConnected}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
     />
+  );
+}
+
+/**
+ * The pane's loading state, for its agent or the agent's history. A visible pane keeps the launch
+ * splash up while the cache can still answer; after that it says what the host has yet to send.
+ */
+function AgentLoadingState({
+  serverId,
+  agentId,
+  testID,
+}: {
+  serverId: string;
+  agentId: string;
+  testID: string;
+}) {
+  const { t } = useTranslation();
+  const isPaneVisible = useRetainedPanelActive();
+  const wait = useSessionStore(
+    useShallow((state) => selectAgentLoadingWait(state.sessions[serverId], agentId)),
+  );
+  useNativeSplashHold(isPaneVisible && wait.source === "cache");
+  if (wait.source === "cache") return <LoadingState testID={testID} />;
+  return (
+    <LoadingState
+      testID={testID}
+      title={
+        wait.waitingFor === "agent"
+          ? t("agentPanel.states.loadingAgent")
+          : t("agentPanel.states.loadingHistory")
+      }
+    />
+  );
+}
+
+function AgentLoadingView(props: { serverId: string; agentId: string }) {
+  return (
+    <View style={styles.container}>
+      <AgentLoadingState {...props} testID="agent-loading" />
+    </View>
   );
 }
 
@@ -1003,6 +1037,7 @@ function ChatAgentContent({
     [tabId, target, workspaceId],
   );
   const nonReadyView = renderConversationNonReadyView({
+    serverId,
     draft,
     agentId,
     cwd: agentState.cwd,
@@ -1277,8 +1312,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const dockOverlay = (
     <>
       {showHistorySyncOverlay ? (
-        <View style={styles.historySyncOverlay} testID="agent-history-overlay">
-          <ThemedLoadingSpinner size="large" uniProps={foregroundMutedColorMapping} />
+        <View style={styles.historySyncOverlay}>
+          <AgentLoadingState serverId={serverId} agentId={agentId} testID="agent-history-overlay" />
         </View>
       ) : null}
 

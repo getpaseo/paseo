@@ -23,9 +23,11 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
   AgentUsageSession,
+  ConversationRewindCut,
   SteerActiveTurnOptions,
   SteerResult,
 } from "../../../agent-sdk-types.js";
+import { RewindNotAppliedError } from "../../../agent-sdk-types.js";
 import { createProviderEnv } from "../../../provider-launch-config.js";
 
 import { toDiagnosticErrorMessage } from "../../diagnostic-utils.js";
@@ -482,13 +484,15 @@ export class OpenCodeV2Session implements AgentSession {
     await this.reconnectIfExited();
     const model = this.info.model;
     if (!model) throw new Error("Select an OpenCode model before changing its variant");
-    await this.client.session.switchModel({
-      sessionID: this.id,
-      model: { id: model.id, providerID: model.providerID, ...(variant ? { variant } : {}) },
-    });
-    this.config.thinkingOptionId = variant ?? undefined;
+    const nextModel = modelRef(`${model.providerID}/${model.id}`, variant);
+    await this.client.session.switchModel({ sessionID: this.id, model: nextModel });
+    this.config.thinkingOptionId = nextModel.variant;
     this.info = await this.client.session.get({ sessionID: this.id });
-    this.emit({ type: "thinking_option_changed", provider: "opencode", thinkingOptionId: variant });
+    this.emit({
+      type: "thinking_option_changed",
+      provider: "opencode",
+      thinkingOptionId: nextModel.variant ?? null,
+    });
   }
   /** The agent manager sends one apply at a time, so a failed one restores exactly what it changed. */
   async applyOptions(options: ProviderOptions): Promise<void> {
@@ -555,15 +559,21 @@ export class OpenCodeV2Session implements AgentSession {
   interrupt() {
     return this.turns.interrupt();
   }
-  async revertBoth(input: { messageId: string }) {
-    await this.interrupt();
-    await this.reconnectIfExited();
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    try {
+      await this.interrupt();
+      await this.reconnectIfExited();
+    } catch (error) {
+      throw RewindNotAppliedError.from(error);
+    }
+    // A rejected stage or commit may still have changed the session, so its error is left unknown.
     await this.client.session.revert.stage({
       sessionID: this.id,
       messageID: input.messageId,
       files: true,
     });
     await this.client.session.revert.commit({ sessionID: this.id });
+    return { kind: "at_target" };
   }
   getPendingPermissions() {
     return [...this.permissions.list()];

@@ -207,6 +207,10 @@ export const es: TranslationResources = {
       pasteImageFailed: "No se pudo pegar la imagen",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
+    providerSwitch: {
+      switchingNextMessage: "Cambiando a {{provider}} en el próximo mensaje",
+      switchingAfterTurn: "Se cambiará a {{provider}} después de este turno",
+    },
     clientCommands: {
       archiveAgent: "Archivar el agente actual",
       freshDraft: "Archive este agente y comience un nuevo borrador",
@@ -246,6 +250,9 @@ export const es: TranslationResources = {
       searchPlaceholder: "Modos de búsqueda...",
       selectWithValue: "Seleccione el modo de agente ({{value}})",
     },
+    sheet: {
+      title: "Ajustes del agente",
+    },
     hints: {
       thinking: "Modo de pensamiento",
       model: "Cambiar modelo",
@@ -277,6 +284,8 @@ export const es: TranslationResources = {
       failedToLoad: "No se pudo cargar el agente",
       reconnecting: "Reconectando",
       updating: "Actualizando mensajes",
+      loadingAgent: "Cargando agente",
+      loadingHistory: "Cargando historial del agente",
       timelineSyncFailed: "No se pudo actualizar el historial del agente.",
       timelineSyncRetrying: "Reintentando…",
       archivingTitle: "Agente de archivo...",
@@ -441,6 +450,13 @@ export const es: TranslationResources = {
     },
     turnFooter: {
       workedFor: "Trabajó durante {{duration}}",
+    },
+    providerSwitch: {
+      switched: "Cambiado de {{from}} a {{to}}",
+      contextSummary: "{{count}} elementos transferidos ({{chars}} / {{budget}} caracteres)",
+      trimmed: "Recortado: {{reasons}}",
+      reasonTailWindow: "historial anterior fuera de la ventana",
+      reasonCharBudget: "límite de caracteres",
     },
     compaction: {
       loading: "Compactando...",
@@ -785,6 +801,8 @@ export const es: TranslationResources = {
         resumeCommandUnavailable: "Comando de reanudación no disponible",
         reloadingAgent: "Agente de recarga...",
         reloadedAgent: "Agente recargado",
+        reloadedAgentHistoryDiverged:
+          "Agente recargado, pero el historial del proveedor no coincide con este chat, así que no se sincronizó",
         failedToReloadAgent: "No se pudo recargar el agente",
         failedToCloseAgent: "No se pudo cerrar el agente",
       },
@@ -1935,6 +1953,11 @@ export const es: TranslationResources = {
     searchAllPlaceholder: "Buscar en todos los modelos...",
     searchPlaceholder: "Buscar modelos...",
     openProviderSettings: "Abrir configuración de{{provider}}",
+    searchModelsAndProfilesPlaceholder: "Buscar modelos y perfiles...",
+    olderModels: "Modelos anteriores ({{count}})",
+    allModels: "Todos los modelos ({{count}})",
+    olderTag: "Anterior",
+    allModelsTag: "Todos los modelos",
   },
   providerCatalog: {
     title: "Agregar proveedor",
@@ -2041,7 +2064,6 @@ export const es: TranslationResources = {
     },
     direct: {
       title: "Conexión directa",
-      helper: "Ingrese la dirección de un servidorPaseo.",
       fields: {
         host: "Host",
         port: "Puerto",
@@ -2050,10 +2072,10 @@ export const es: TranslationResources = {
         useSsl: "Usar SSL",
         connectionUri: "URI de conexión",
       },
-      advanced: {
-        label: "Avanzado",
-        show: "Mostrar avanzado",
-        hide: "Ocultar avanzado",
+      modes: {
+        form: "Formulario",
+        uri: "URI",
+        uriOnlyLink: "Los enlaces de emparejamiento solo funcionan como URI",
       },
       passwordVisibility: {
         show: "Mostrar contraseña",
@@ -3429,6 +3451,14 @@ export const es: TranslationResources = {
         retrying: "Reintentando...",
         noSearchMatches: "Ningún modelo coincide con tu búsqueda",
         noneDetected: "No se detectaron modelos",
+        shownInfo:
+          "Los modelos marcados aparecen primero en los selectores. La búsqueda sigue encontrando el resto.",
+        shownCount: "Visibles ({{count}})",
+        allShown: "Todos los modelos visibles",
+        resetShown: "Restablecer",
+        resetShownLabel: "Mostrar todos los modelos en los selectores",
+        shownReset: "Mostrando todos los modelos",
+        failedToSaveShown: "No se pudieron guardar los modelos visibles",
         noCustom: "No hay modelos personalizados",
         title: "Modelos",
         custom: "Modelos personalizados",

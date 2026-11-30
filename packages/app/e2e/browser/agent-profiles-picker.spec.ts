@@ -6,16 +6,15 @@ import {
   expectComposerDoesNotName,
   expectAgentProfilesEmptyPrompt,
   expectHostAgentProfiles,
-  expectProfileEditTooltip,
   expectComposerMode,
   expectCreateProfileFromModelRow,
   expectComposerModel,
   expectModelRowProfileActionBesideRow,
   expectModelRowSelected,
-  expectProfileEditIsPencilOnly,
   expectProfileReachableByScrolling,
   expectProfileSearchResult,
-  expectProfileVisibleForProvider,
+  expectPickerProfile,
+  expectProfilesEditLink,
   fillAgentProfileName,
   openEditProfileFromModelRow,
   openModelPicker,
@@ -45,6 +44,26 @@ const PROFILE = {
 
 const PROFILE_SUMMARY = "Mock Load Test · One minute stream · Approval test";
 
+// Isolate this suite to the sole mock provider so it tests single-provider picker
+// behavior deterministically regardless of which CLIs are installed on the host.
+test.use({
+  e2eDaemonConfig: {
+    version: 1,
+    agents: {
+      providers: {
+        claude: { enabled: false },
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+        pi: { enabled: false },
+        omp: { enabled: false },
+        antigravity: { enabled: false },
+        hoplite: { enabled: false },
+      },
+    },
+  },
+});
+
 test.describe("Agent profiles in the model picker", () => {
   test("an empty host still exposes agent profile settings from the picker", async ({ page }) => {
     const seed = await seedAgentProfiles([]);
@@ -69,8 +88,8 @@ test.describe("Agent profiles in the model picker", () => {
     page,
   }) => {
     const seed = await seedAgentProfiles([PROFILE]);
-    // A live agent is one provider's process, so the profile has to name that
-    // same provider or the picker will not offer it at all.
+    // With only the mock provider enabled on this host, the picker opens
+    // directly into its models and shows its pinned profile.
     const workspace = await seedMockAgentWorkspace({
       repoPrefix: "agent-profiles-picker-",
       title: "Agent profiles picker",
@@ -86,17 +105,16 @@ test.describe("Agent profiles in the model picker", () => {
         await expectComposerMode(page, "Load test");
       });
 
-      await test.step("the sole provider opens directly", async () => {
+      await test.step("the single-provider picker lists Profiles above the agent's models without a rail", async () => {
         await openModelPicker(page);
-        await expect(page.getByTestId("model-search-input").first()).toBeVisible();
-        await expect(page.getByTestId("sheet-header-back")).toHaveCount(0);
-        await expect(page.locator('[data-testid^="model-provider-"]')).toHaveCount(0);
-        await expectProfileVisibleForProvider(page, {
+        await expect(page.getByTestId("model-search-input").first()).toBeFocused();
+        await expect(page.getByTestId("model-picker-rail")).toHaveCount(0);
+        await expectModelRowSelected(page, { provider: "mock", modelId: "ten-second-stream" });
+        await expectPickerProfile(page, {
           name: PROFILE.name,
           summary: PROFILE_SUMMARY,
         });
-        await expectProfileEditIsPencilOnly(page);
-        await expectProfileEditTooltip(page);
+        await expectProfilesEditLink(page);
       });
 
       await test.step("applying it writes its model and mode into the composer", async () => {
@@ -115,16 +133,54 @@ test.describe("Agent profiles in the model picker", () => {
         await expectComposerDoesNotName(page, PROFILE.name);
       });
 
-      await test.step("reopening returns directly to the provider models", async () => {
+      await test.step("reopening returns to the provider models with the new model checked", async () => {
         await openModelPicker(page);
-        await expect(page.getByTestId("model-search-input").first()).toBeVisible();
-        await expectProfileVisibleForProvider(page, {
+        await expectModelRowSelected(page, { provider: "mock", modelId: "one-minute-stream" });
+        await expectPickerProfile(page, {
           name: PROFILE.name,
           summary: PROFILE_SUMMARY,
         });
-        await expectModelRowSelected(page, { provider: "mock", modelId: "one-minute-stream" });
         await closeModelPicker(page);
       });
+    } finally {
+      await workspace.cleanup();
+      await seed.restore();
+    }
+  });
+
+  test("the compact drawer keeps a running agent's Profiles collapsed and its rows one height", async ({
+    page,
+  }, testInfo) => {
+    const seed = await seedAgentProfiles([PROFILE]);
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "agent-profiles-compact-running-",
+      title: "Agent profiles compact running",
+      model: "ten-second-stream",
+      modeId: "load-test",
+    });
+
+    try {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await openAgentRoute(page, workspace);
+      await expectComposerVisible(page);
+      await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+      await expect(page.getByTestId("agent-controls-profiles")).toBeVisible();
+      await expect(page.getByTestId("agent-controls-profiles-list")).toHaveCount(0);
+
+      // Settings rows (Model, switches) sit in the same list as the Profiles header and mode rows.
+      const sheet = page.getByTestId("agent-controls-settings-list");
+      const rows = [
+        sheet.getByTestId("agent-controls-profiles"),
+        sheet.getByTestId("agent-controls-model"),
+        sheet.locator('[data-testid^="mode-option-"]').first(),
+      ];
+      const heights = [];
+      for (const row of rows) {
+        await expect(row).toBeVisible();
+        heights.push(Math.round((await row.boundingBox())!.height));
+      }
+      await page.screenshot({ path: testInfo.outputPath("compact-agent-settings.png") });
+      expect(new Set(heights).size, `row heights ${heights.join(", ")}`).toBe(1);
     } finally {
       await workspace.cleanup();
       await seed.restore();

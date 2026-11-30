@@ -39,8 +39,8 @@ An unarchived agent may be `closed` without being deleted or archived. Closing r
 processes and subscriptions while retaining its Paseo identity, persistence handle, timeline,
 workspace, labels, title, usage, attention, timestamps, and parent relationship. Opening or prompting
 the agent runs through `ensureAgentLoaded()`, which resumes the durable provider session under the
-same Paseo agent ID. Provider history is not appended again when the canonical timeline is already
-primed.
+same Paseo agent ID. Resume does not read provider history when the agent already has a timeline;
+see [owned history](timeline-sync.md#owned-history).
 
 Reload releases the old runtime before resuming its durable session: an idle provider process can
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
@@ -198,17 +198,24 @@ outstanding intent. A crash after successful dispatch but before removal commits
 notification. Clean shutdown can also flush an already queued callback while retaining its intent,
 so that callback can repeat after restart. This is an at-least-once wakeup, without turn attribution or exactly-once delivery.
 
-A turn end is not always a settled child. When the child ends its turn with work that will start its
-next turn by itself, the caller gets one `message` notice ("ended its turn but is still working") and
-the subscription keeps following the child. That work is a running turn, queued messages, a pending
-provider wake-up (`AgentSession.hasPendingWakeup`: Claude background tasks, task notifications, and
-one-shot wake-ups), or the child's own outstanding finish subscriptions as a caller. Heartbeats,
-recurring crons, change-request watches, and other daemon background items never count: they are
-external triggers, not work the caller is waiting for. While following, turn ends and work changes stay
-silent until nothing is pending, which sends `finished` and removes the subscription. `followingSince`
-is stored before the notice is sent, so restarts resume following without repeating it, and following
-ends after 24 hours with an "is still working" notice. Remote children and providers without the probe
-report their first turn end as `finished`.
+A turn end is not always a settled child. A child can end its turn with work that will start its next
+turn by itself: a running turn, queued messages, a pending provider wake-up
+(`AgentSession.hasPendingWakeup`: Claude background tasks, task notifications, and one-shot
+wake-ups), or the child's own outstanding finish subscriptions as a caller. Heartbeats, recurring
+crons, change-request watches, and other daemon background items never count: they are external
+triggers, not work the caller is waiting for.
+
+Every turn end reports `finished` at once. When work is still pending, the notice names it and the
+subscription follows the child: each later turn end reports `finished` again, and the child settling
+with nothing pending sends a final `finished` and removes the subscription, even when the work
+drains without another turn. Reporting at once keeps a long-lived task, such as a dev server, from
+leaving the caller without the child's reply. Following is what lets the caller hear the reply a
+background task wakes up later ([#6346](https://github.com/getpaseo/paseo/issues/6346)). A work change
+that leaves work pending sends nothing. Errors, permission requests, and closes report as they
+happen. `followingSince` is stored when following starts, so a restart keeps following instead of
+waiting for another turn end. After 24 hours of following, the caller gets a final `finished` with
+the child's last reply and the subscription ends. Remote children and providers without the probe
+report their first turn end as a settled `finished`.
 
 Permission requests are notification checkpoints, not the end of that subscription. The caller is notified again after a permission response when the child finishes, errors, or requests another permission.
 The permission notification includes the normalized request plus the child and request IDs, so the caller can inspect it and respond without fetching agent status.
@@ -270,7 +277,8 @@ lifecycle is separate from public workspace visibility and is not a public creat
 Archive is a **soft delete**: the agent record stays on disk with `archivedAt` set, the runtime is closed, and the agent disappears from active lists. Archive is **global** — it lives on the server and propagates to every connected client.
 
 Archive sets `archivedAt`, invokes the provider's native archive hook, and cascades to managed
-children.
+children. The timeline and the provider children stay, so an archived chat reads them without its
+provider; deleting the agent removes them.
 
 `create_agent_request` can opt an agent into `autoArchive`. In that mode the daemon archives the agent after the first terminal turn event (`turn_completed`, `turn_failed`, or `turn_canceled`). When the agent owns an isolated workspace, auto-archive archives that workspace too; the managed worktree is removed when its final workspace reference is gone.
 
@@ -365,6 +373,8 @@ Agent lifecycle status stays literal: a parent agent is `idle` when its own turn
 Workspace status is an aggregate activity signal computed **per `workspaceId`**. Ownership is never derived from `cwd` — many workspaces may share one directory, and same-`cwd` siblings do not clump under one status. Root agents and cross-workspace subagents contribute their normal state bucket to their own workspace. Same-workspace descendants contribute `running` to the nearest ancestor in that workspace; their non-running attention, permission, and error states stay in the parent's subagents track. This makes a cross-workspace subagent behave like a detached agent for workspace visibility and status without removing its parent relationship.
 
 Running provider-native subagents contribute `running` to the workspace owned by their parent agent. Their completed, failed, and canceled states stay in the parent's subagents track.
+
+Only the parent's current runtime makes a provider child running. A child's stored status is the last report about it, and that report can come from provider history or from a runtime an earlier daemon ran, so a stored `running` child does not make the workspace running or keep the parent's runtime alive. It counts again once the live session reports it running. Closing a runtime cancels the children that runtime reported running; children it never reported keep their stored status.
 
 A finished or failed workspace can be marked unread after it has been reviewed. The daemon restores
 attention on its newest eligible workspace-root agent, `error` for an agent whose lifecycle is

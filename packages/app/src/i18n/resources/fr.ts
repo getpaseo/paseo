@@ -208,6 +208,10 @@ export const fr: TranslationResources = {
       pasteImageFailed: "Impossible de coller l’image",
       fileTooLarge: "{{fileName}} est trop volumineux (maximum {{size}})",
     },
+    providerSwitch: {
+      switchingNextMessage: "Passage à {{provider}} au prochain message",
+      switchingAfterTurn: "Passage à {{provider}} après ce tour",
+    },
     clientCommands: {
       archiveAgent: "Archiver l’agent actuel",
       freshDraft: "Archiver cet agent et démarrer un nouveau brouillon",
@@ -247,6 +251,9 @@ export const fr: TranslationResources = {
       searchPlaceholder: "Rechercher un mode…",
       selectWithValue: "Choisir le mode de l’agent ({{value}})",
     },
+    sheet: {
+      title: "Réglages de l'agent",
+    },
     hints: {
       thinking: "Mode de réflexion",
       model: "Changer de modèle",
@@ -278,6 +285,8 @@ export const fr: TranslationResources = {
       failedToLoad: "Impossible de charger l’agent",
       reconnecting: "Reconnexion…",
       updating: "Mise à jour des messages…",
+      loadingAgent: "Chargement de l’agent",
+      loadingHistory: "Chargement de l’historique de l’agent",
       timelineSyncFailed: "Impossible d’actualiser l’historique de l’agent.",
       timelineSyncRetrying: "Nouvelle tentative…",
       archivingTitle: "Archivage de l’agent…",
@@ -441,6 +450,13 @@ export const fr: TranslationResources = {
     },
     turnFooter: {
       workedFor: "A travaillé pendant {{duration}}",
+    },
+    providerSwitch: {
+      switched: "Passé de {{from}} à {{to}}",
+      contextSummary: "{{count}} éléments transférés ({{chars}} / {{budget}} caractères)",
+      trimmed: "Tronqué : {{reasons}}",
+      reasonTailWindow: "historique antérieur hors fenêtre",
+      reasonCharBudget: "limite de caractères",
     },
     compaction: {
       loading: "Compaction…",
@@ -785,6 +801,8 @@ export const fr: TranslationResources = {
         resumeCommandUnavailable: "Commande de reprise indisponible",
         reloadingAgent: "Rechargement de l’agent…",
         reloadedAgent: "Agent rechargé",
+        reloadedAgentHistoryDiverged:
+          "Agent rechargé, mais l’historique du fournisseur ne correspond pas à cette conversation, il n’a donc pas été synchronisé",
         failedToReloadAgent: "Impossible de recharger l’agent",
         failedToCloseAgent: "Impossible de fermer l’agent",
       },
@@ -1933,6 +1951,11 @@ export const fr: TranslationResources = {
     searchAllPlaceholder: "Rechercher dans tous les modèles…",
     searchPlaceholder: "Rechercher des modèles…",
     openProviderSettings: "Ouvrir les paramètres de {{provider}}",
+    searchModelsAndProfilesPlaceholder: "Rechercher des modèles et des profils…",
+    olderModels: "Modèles plus anciens ({{count}})",
+    allModels: "Tous les modèles ({{count}})",
+    olderTag: "Ancien",
+    allModelsTag: "Tous les modèles",
   },
   providerCatalog: {
     title: "Ajouter un fournisseur",
@@ -2038,7 +2061,6 @@ export const fr: TranslationResources = {
     },
     direct: {
       title: "Connexion directe",
-      helper: "Saisissez l’adresse d’un serveur Paseo.",
       fields: {
         host: "Hôte",
         port: "Port",
@@ -2047,10 +2069,10 @@ export const fr: TranslationResources = {
         useSsl: "Utiliser SSL",
         connectionUri: "URI de connexion",
       },
-      advanced: {
-        label: "Options avancées",
-        show: "Afficher les options avancées",
-        hide: "Masquer les options avancées",
+      modes: {
+        form: "Formulaire",
+        uri: "URI",
+        uriOnlyLink: "Les liens d’association ne fonctionnent qu’en URI",
       },
       passwordVisibility: {
         show: "Afficher le mot de passe",
@@ -3436,6 +3458,14 @@ export const fr: TranslationResources = {
         retrying: "Nouvelle tentative…",
         noSearchMatches: "Aucun modèle ne correspond à votre recherche",
         noneDetected: "Aucun modèle détecté",
+        shownInfo:
+          "Les modèles cochés apparaissent en premier dans les sélecteurs. La recherche trouve toujours les autres.",
+        shownCount: "Affichés ({{count}})",
+        allShown: "Tous les modèles affichés",
+        resetShown: "Réinitialiser",
+        resetShownLabel: "Afficher tous les modèles dans les sélecteurs",
+        shownReset: "Tous les modèles sont affichés",
+        failedToSaveShown: "Impossible d'enregistrer les modèles affichés",
         noCustom: "Aucun modèle personnalisé",
         title: "Modèles",
         custom: "Modèles personnalisés",

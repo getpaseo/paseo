@@ -15,6 +15,7 @@ import { createPickImages } from "./pick-images";
 import { pickImageAttachments } from "@/hooks/use-image-attachment-picker";
 import { readPickedImageBase64 } from "@/hooks/read-picked-image";
 import type { InstalledPlugin } from "./types";
+import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 
 export function createPluginClientRuntime(
   installation: InstalledPlugin,
@@ -41,6 +42,7 @@ export function createPluginClientRuntime(
     addHeaderButton(contribution) {
       return pluginButtonStore.addHeaderButton(installation, contribution);
     },
+    workspaceLayout: (workspaceId) => pluginWorkspaceLayoutSource(installation).layout(workspaceId),
     openPanel(panelId, options) {
       openClientPanel({ installation, state, panelId, options });
     },

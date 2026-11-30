@@ -6,6 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
+import { AgentTimeline } from "../../../timeline/index.js";
 import type { V2RuntimeAcquireOptions } from "./runtime.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
 import { OpenCodeV2Session } from "./session.js";
@@ -595,6 +596,65 @@ describe("OpenCode v2 session lifecycle", () => {
     }
   });
 
+  test("creates a session with Default without sending a variant", async () => {
+    const harness = new V2Harness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({
+      provider: "opencode",
+      cwd: "/tmp/project",
+      model: "test/model",
+      thinkingOptionId: "default",
+    });
+    try {
+      expect(harness.creates[0]?.model).toEqual({ providerID: "test", id: "model" });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("Default clears a selected variant from the wire, runtime, and persistence", async () => {
+    const harness = new V2Harness();
+    harness.info.model = { providerID: "test", id: "model", variant: "medium" };
+    const switches: Parameters<V2Api["session"]["switchModel"]>[0][] = [];
+    harness.api.session.switchModel = async (input) => {
+      switches.push(input);
+      harness.info.model = input.model;
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({
+      provider: "opencode",
+      cwd: "/tmp/project",
+      model: "test/model",
+      thinkingOptionId: "medium",
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      await session.setThinkingOption!("default");
+      expect(switches).toEqual([
+        { sessionID: "session", model: { providerID: "test", id: "model" } },
+      ]);
+      expect((await session.getRuntimeInfo()).thinkingOptionId).toBeNull();
+      expect(session.describePersistence().metadata?.thinkingOptionId).toBeUndefined();
+      expect(events).toContainEqual({
+        type: "thinking_option_changed",
+        provider: "opencode",
+        thinkingOptionId: null,
+      });
+      await session.startTurn("use the base model");
+      await expect.poll(() => harness.prompts).toEqual(["use the base model"]);
+      expect(harness.info.model).toEqual({ providerID: "test", id: "model" });
+    } finally {
+      await session.close();
+    }
+  });
+
   test.each([
     { variants: ["medium", "custom"], selected: "medium", expected: "medium" },
     { variants: ["custom"], selected: "custom", expected: "custom" },
@@ -828,20 +888,19 @@ describe("OpenCode v2 session lifecycle", () => {
           { provider: "opencode", cwd: "/tmp/project" },
           launchEnvironment === "with" ? { env: { PASEO_AGENT_ID: "parent" } } : undefined,
         );
-        const store = new ProviderSubagentStore();
+        const store = new ProviderSubagentStore(new AgentTimeline());
         session.subscribe((event) => {
-          if (event.type === "provider_subagent") store.apply("parent", "opencode", event.event);
+          if (event.type === "provider_subagent")
+            void store.apply("parent", "opencode", event.event);
         });
         try {
           for (const info of [child, sibling, grandchild]) sessions.set(info.id, info);
           harness.push({ id: child.id, created: 2, type: "session.created", data: child });
-          const ids = () =>
-            store
-              .list("parent")
-              .map(({ id }) => id)
-              .sort();
+          const ids = async () => (await store.list("parent")).map(({ id }) => id).sort();
           await expect.poll(ids).toEqual([child.id, grandchild.id, sibling.id]);
-          expect(store.list("parent").find(({ id }) => id === child.id)?.status).toBe("running");
+          expect((await store.list("parent")).find(({ id }) => id === child.id)?.status).toBe(
+            "running",
+          );
 
           sessions.delete(child.id);
           harness.environments.length = 0;
