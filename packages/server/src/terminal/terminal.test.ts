@@ -32,6 +32,7 @@ import { spawnSync } from "node:child_process";
 import * as pty from "node-pty";
 import xterm from "@xterm/headless";
 import { delimiter, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
@@ -1656,15 +1657,49 @@ describe("killAndWait", () => {
     expect(isAlive(pid)).toBe(false);
   });
 
-  // On Windows, node-pty reports an exit as soon as its kill closes the console, before the
-  // program ends, so the graceful wait succeeds while the program still runs.
-  it("ends the program before it resolves when the soft kill reports an exit", async () => {
-    const { session, pid } = await startStubbornProgram();
-    expect(isAlive(pid)).toBe(true);
-
-    await session.killAndWait();
-
-    expect(isAlive(pid)).toBe(false);
+  // The terminal worker's shutdown calls killAndWait and exits at once. On Windows, node-pty's
+  // kill reports an exit when it closes the console, and kills the program only later, from a
+  // helper process whose report the exited worker never receives.
+  it("ends the program before the process that called it exits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "terminal-kill-and-exit-"));
+    temporaryDirs.push(dir);
+    const pidFile = join(dir, "program.pid");
+    const script = join(dir, "kill-and-exit.mts");
+    const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
+    const program = `process.on("SIGHUP", () => {});
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      setInterval(() => {}, 1e9);`;
+    writeFileSync(
+      script,
+      `import { existsSync } from "node:fs";
+       import { setTimeout as delay } from "node:timers/promises";
+       const { createTerminal } = await import(${JSON.stringify(terminalModule)});
+       const session = await createTerminal({
+         workspaceId: "ws-test",
+         cwd: ${JSON.stringify(dir)},
+         name: "Stubborn",
+         command: process.execPath,
+         args: ["-e", ${JSON.stringify(program)}],
+       });
+       const deadline = Date.now() + 10_000;
+       while (!existsSync(${JSON.stringify(pidFile)}) && Date.now() < deadline) await delay(50);
+       await session.killAndWait();
+       process.exit(0);`,
+    );
+    const caller = spawnSync(process.execPath, ["--import", "tsx", script], {
+      cwd: join(import.meta.dirname, "../.."),
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(caller.status, caller.stderr).toBe(0);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    try {
+      const deadline = Date.now() + 5_000;
+      while (isAlive(pid) && Date.now() < deadline) await delay(100);
+      expect(isAlive(pid)).toBe(false);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    }
   });
 });
 
