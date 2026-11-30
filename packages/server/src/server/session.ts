@@ -308,13 +308,7 @@ import {
   matchesAgentUpdatesFilter,
   type AgentUpdatesService,
 } from "./session/agent-updates/agent-updates-service.js";
-import {
-  createRealpathAwarePathMatcher,
-  expandTilde,
-  isPathInsideRoot,
-  isRealpathInsideRoot,
-  normalizePathForIdentity,
-} from "../utils/path.js";
+import { createAsyncPathVariantResolver, expandTilde, isPathInsideRoot } from "../utils/path.js";
 import {
   searchDirectoryEntries,
   WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
@@ -1275,13 +1269,15 @@ export class Session {
         worktreeManagerPluginId,
         excludeWorkspaceId,
       }) => {
-        const matchesCheckout = createRealpathAwarePathMatcher(worktreeRoot);
+        const resolver = createAsyncPathVariantResolver();
         const workspaces = await this.workspaceRegistry.listAll();
         const timestamp = new Date().toISOString();
         for (const candidate of workspaces) {
           if (candidate.workspaceId === excludeWorkspaceId) continue;
-          if (!matchesCheckout(candidate.worktreeRoot ?? candidate.cwd)) continue;
           if ((candidate.worktreeManagerPluginId ?? null) === worktreeManagerPluginId) continue;
+          if (!(await resolver.matches(worktreeRoot, candidate.worktreeRoot ?? candidate.cwd))) {
+            continue;
+          }
           const { worktreeManagerPluginId: _previous, ...withoutManager } = candidate;
           const updated: PersistedWorkspaceRecord = worktreeManagerPluginId
             ? { ...withoutManager, worktreeManagerPluginId, updatedAt: timestamp }
@@ -7832,26 +7828,48 @@ export class Session {
     return this.workspaceArchiveOperations.withCheckout(checkoutPath, () => run(checkoutPath));
   }
 
-  private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
-    const normalizedCwd = resolve(cwd);
-    const matchesCwd = createRealpathAwarePathMatcher(normalizedCwd);
-    const workspaces = await this.workspaceRegistry.listAll();
-    let matchingWorkspace = workspaces.find((workspace) => matchesCwd(workspace.cwd));
-    if (!matchingWorkspace) {
-      let bestDepth = -1;
-      for (const workspace of workspaces) {
-        if (
-          workspace.worktreeRoot !== null &&
-          isRealpathInsideRoot(workspace.worktreeRoot, normalizedCwd)
-        ) {
-          const depth = normalizePathForIdentity(workspace.worktreeRoot).length;
-          if (depth > bestDepth) {
-            bestDepth = depth;
-            matchingWorkspace = workspace;
-          }
-        }
+  private async findCheckoutMatchingWorkspace(
+    workspaces: readonly PersistedWorkspaceRecord[],
+    normalizedCwd: string,
+  ): Promise<PersistedWorkspaceRecord | undefined> {
+    const resolver = createAsyncPathVariantResolver();
+    // Keep the first record for each path, including aliases in registry order.
+    const byCwd = new Map<string, PersistedWorkspaceRecord>();
+    const byRoot = new Map<string, PersistedWorkspaceRecord>();
+    for (const workspace of workspaces) {
+      if (!byCwd.has(workspace.cwd)) byCwd.set(workspace.cwd, workspace);
+      if (workspace.worktreeRoot !== null && !byRoot.has(workspace.worktreeRoot)) {
+        byRoot.set(workspace.worktreeRoot, workspace);
       }
     }
+
+    const cwds = [...byCwd.keys()];
+    const matches = await Promise.all(cwds.map((cwd) => resolver.matches(normalizedCwd, cwd)));
+    const exact = matches.findIndex(Boolean);
+    if (exact !== -1) return byCwd.get(cwds[exact]);
+
+    const roots = [...byRoot.keys()];
+    const depths = await Promise.all(
+      roots.map(async (root) => {
+        if (!(await resolver.isInsideRoot(root, normalizedCwd))) return -1;
+        return (await resolver.normalizeIdentity(root)).length;
+      }),
+    );
+    let bestDepth = -1;
+    let bestWorkspace: PersistedWorkspaceRecord | undefined;
+    for (const [index, depth] of depths.entries()) {
+      if (depth > bestDepth) {
+        bestDepth = depth;
+        bestWorkspace = byRoot.get(roots[index]);
+      }
+    }
+    return bestWorkspace;
+  }
+
+  private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
+    const normalizedCwd = resolve(cwd);
+    const workspaces = await this.workspaceRegistry.listAll();
+    const matchingWorkspace = await this.findCheckoutMatchingWorkspace(workspaces, normalizedCwd);
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {
       checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {

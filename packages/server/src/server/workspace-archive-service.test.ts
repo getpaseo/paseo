@@ -1689,6 +1689,29 @@ describe("archiveByScope cancellation", () => {
 });
 
 describe("resolveWorkspaceIdAtPath", () => {
+  test("lets other requests run while scanning saved checkout paths", async () => {
+    const workspaces: ActiveWorkspaceRef[] = Array.from({ length: 100 }, (_, i) => ({
+      workspaceId: String(i),
+      cwd: path.join(tmpdir(), `missing-checkout-${i}`),
+      kind: "worktree",
+    }));
+    let yielded = false;
+    setImmediate(() => {
+      yielded = true;
+    });
+
+    const result = await resolveWorkspaceIdAtPath(
+      {
+        listActiveWorkspaces: async () => workspaces,
+        findWorkspaceIdForCwd: async () => null,
+      },
+      path.join(tmpdir(), "another-checkout"),
+    );
+
+    expect(result).toBeNull();
+    expect(yielded).toBe(true);
+  });
+
   test("prefers the worktree-kind record on an exact cwd tie", async () => {
     const targetPath = "/worktrees/repo/feature";
 

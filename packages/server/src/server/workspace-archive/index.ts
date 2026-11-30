@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
-import { createRealpathAwarePathMatcher } from "../../utils/path.js";
+import { createAsyncPathVariantResolver } from "../../utils/path.js";
 import { runWithGitCommandPriority } from "../../utils/run-git-command.js";
 import {
   archiveWorkspaceContents,
@@ -576,13 +576,13 @@ async function listActiveWorkspacesOnBacking(
   activeWorkspaces: readonly ActiveWorkspaceRef[],
   backingPath: string,
   dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
+  resolver = createAsyncPathVariantResolver(),
 ): Promise<ActiveWorkspaceRef[]> {
-  const matchesBackingDirectory = createRealpathAwarePathMatcher(backingPath);
   return (
     await Promise.all(
       activeWorkspaces.map(async (workspace) => {
         const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
-        return matchesBackingDirectory(descriptor.path) ? workspace : null;
+        return (await resolver.matches(backingPath, descriptor.path)) ? workspace : null;
       }),
     )
   ).filter((workspace): workspace is ActiveWorkspaceRef => workspace !== null);
@@ -658,17 +658,18 @@ async function resolveArchiveTarget(
   }
 
   const descriptor = await resolveBackingDescriptorByPath(scope.targetPath, dependencies);
-  const matchesBackingDirectory = createRealpathAwarePathMatcher(descriptor.path);
+  const resolver = createAsyncPathVariantResolver();
   const targetWorkspaces = await listActiveWorkspacesOnBacking(
     activeWorkspaces,
     descriptor.path,
     dependencies,
+    resolver,
   );
   const recordedId = await dependencies.findWorkspaceIdForCwd(descriptor.path);
   const recorded = recordedId ? await dependencies.getWorkspace?.(recordedId) : null;
   const record =
     targetWorkspaces.find((workspace) => workspace.kind === "worktree") ??
-    (recorded && matchesBackingDirectory(recorded.worktreeRoot ?? recorded.cwd)
+    (recorded && (await resolver.matches(descriptor.path, recorded.worktreeRoot ?? recorded.cwd))
       ? recorded
       : null) ??
     targetWorkspaces[0];
