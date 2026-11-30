@@ -451,6 +451,8 @@ export const es: TranslationResources = {
       manual: "Contexto compactado manualmente",
       withTokens: "Contexto compactado (tokens{{tokens}}K)",
       completed: "Contexto compactado",
+      failed: "La compactación falló",
+      canceled: "Compactación cancelada",
     },
   },
   importSession: {
