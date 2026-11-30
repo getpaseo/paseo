@@ -1,5 +1,7 @@
 import { useMemo } from "react";
+import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { StyleSheet } from "react-native-unistyles";
 import { isElectronRuntime } from "@/desktop/host";
 import { withPreviewCsp } from "./html-preview-csp";
 
@@ -27,11 +29,19 @@ const iframeStyle = {
   backgroundColor: "white",
 } as const;
 
-const statusStyle = {
-  flex: 1,
-  display: "grid",
-  placeItems: "center",
-} as const;
+const styles = StyleSheet.create((theme) => ({
+  status: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: theme.spacing[4],
+  },
+  statusText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    textAlign: "center",
+  },
+}));
 
 export function FileHtmlPreview({ html, testID }: { html: string; testID?: string }) {
   const { t } = useTranslation();
@@ -43,9 +53,9 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
   );
   if (source.length > MAX_DESKTOP_PREVIEW_URL_LENGTH && isElectronRuntime()) {
     return (
-      <div role="status" style={statusStyle}>
-        {t("panels.file.tooLargeToDisplay")}
-      </div>
+      <View role="status" style={styles.status}>
+        <Text style={styles.statusText}>{t("panels.file.tooLargeToDisplay")}</Text>
+      </View>
     );
   }
   return (

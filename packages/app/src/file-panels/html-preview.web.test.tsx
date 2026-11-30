@@ -24,7 +24,9 @@ describe("FileHtmlPreview on web", () => {
       const view = render(<FileHtmlPreview html={html} testID="preview" />);
 
       const preview = within(view.container);
-      expect(preview.getByRole("status").textContent).toBe("panels.file.tooLargeToDisplay");
+      const status = preview.getByRole("status");
+      const message = within(status).getByText("panels.file.tooLargeToDisplay");
+      expect(getComputedStyle(message).color).toBe("rgb(102, 102, 102)");
       expect(preview.queryByTestId("preview")).toBeNull();
 
       view.rerender(<FileHtmlPreview html="<h1>Slides</h1>" testID="preview" />);
