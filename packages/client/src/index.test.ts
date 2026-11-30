@@ -2196,3 +2196,190 @@ test("background stop rejects when the host does not advertise the operation", a
   ).rejects.toThrow("Update the host");
   await client.close();
 });
+
+const AGENT_QUEUE_FEATURES = { ownedSubscriptions: true, agentMessageQueue: true };
+const QUEUED_ITEM = {
+  id: "msg-1",
+  seq: 1,
+  enqueuedAt: "2026-11-30T08:00:00.000Z",
+  text: "Check logs",
+  sender: { kind: "user" as const },
+  held: false,
+  state: "queued" as const,
+};
+
+function answerQueueList(ws: FakeWebSocket, held: boolean, items: unknown[]): void {
+  const request = parseSentSessionMessage(ws.sent.at(-1));
+  expect(request).toMatchObject({ type: "agent.queue.list.request", agentId: "agent-a" });
+  ws.message(
+    sessionMessage({
+      type: "agent.queue.list.response",
+      payload: { requestId: request.requestId, agentId: "agent-a", held, items, error: null },
+    }),
+  );
+}
+
+test("agent handles list, withdraw, and promote queue items", async () => {
+  const { client, ws } = await connectClient(AGENT_QUEUE_FEATURES);
+  const queue = client.agents.ref("agent-a").queue;
+
+  const listed = queue.list();
+  answerQueueList(ws, true, [QUEUED_ITEM]);
+  await expect(listed).resolves.toEqual({ held: true, items: [QUEUED_ITEM] });
+
+  const withdrawn = queue.withdraw("msg-1");
+  const withdrawReq = parseSentSessionMessage(ws.sent.at(-1));
+  expect(withdrawReq).toMatchObject({
+    type: "agent.queue.withdraw.request",
+    agentId: "agent-a",
+    messageId: "msg-1",
+  });
+  ws.message(
+    sessionMessage({
+      type: "agent.queue.withdraw.response",
+      payload: {
+        requestId: withdrawReq.requestId,
+        agentId: "agent-a",
+        messageId: "msg-1",
+        withdrawn: true,
+        item: QUEUED_ITEM,
+        reason: null,
+        error: null,
+      },
+    }),
+  );
+  await expect(withdrawn).resolves.toEqual({ withdrawn: true, item: QUEUED_ITEM });
+
+  const promoted = queue.promote("msg-1", "steer");
+  const promoteReq = parseSentSessionMessage(ws.sent.at(-1));
+  expect(promoteReq).toMatchObject({
+    type: "agent.queue.promote.request",
+    agentId: "agent-a",
+    messageId: "msg-1",
+    activeTurnBehavior: "steer",
+  });
+  ws.message(
+    sessionMessage({
+      type: "agent.queue.promote.response",
+      payload: {
+        requestId: promoteReq.requestId,
+        agentId: "agent-a",
+        messageId: "msg-1",
+        promoted: false,
+        reason: "already_dispatching",
+        error: null,
+      },
+    }),
+  );
+  await expect(promoted).resolves.toEqual({ promoted: false, reason: "already_dispatching" });
+  await client.close();
+});
+
+test("agent queue subscriptions filter by agentId, re-list on reconnect, and keep overtaking updates", async () => {
+  const { client, ws } = await connectClient(AGENT_QUEUE_FEATURES);
+  const received: unknown[] = [];
+
+  const unsubscribe = client.agents.ref("agent-a").queue.subscribe((state) => received.push(state));
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "session.events.set_subscription.request",
+    events: ["agent.queue.update"],
+  });
+  acknowledgeObservation(ws, "queue-sdk");
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+      type: "agent.queue.list.request",
+      agentId: "agent-a",
+    }),
+  );
+  const listReq = parseSentSessionMessage(ws.sent.at(-1));
+  // An update overtakes the initial list response: the stale list is ignored.
+  ws.message(
+    sessionMessage({
+      type: "agent.queue.update",
+      payload: { subscriptionId: "queue-sdk", agentId: "agent-a", held: true, items: [] },
+    }),
+  );
+  ws.message(
+    sessionMessage({
+      type: "agent.queue.list.response",
+      payload: {
+        requestId: listReq.requestId,
+        agentId: "agent-a",
+        held: false,
+        items: [QUEUED_ITEM],
+        error: null,
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(received).toEqual([{ held: true, items: [] }]));
+
+  // Other agent updates are ignored.
+  ws.message(
+    sessionMessage({
+      type: "agent.queue.update",
+      payload: {
+        subscriptionId: "queue-sdk",
+        agentId: "agent-b",
+        held: false,
+        items: [QUEUED_ITEM],
+      },
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(received).toEqual([{ held: true, items: [] }]);
+
+  // Reconnect re-subscribes and re-lists.
+  ws.readyState = 3;
+  ws.onclose?.({ code: 1006, reason: "Connection lost" });
+  const reconnecting = client.connect();
+  const next = FakeWebSocket.instances[1];
+  next.open();
+  next.message(
+    sessionMessage({
+      type: "status",
+      payload: {
+        status: "server_info",
+        serverId: "srv_sdk_test",
+        hostname: null,
+        version: null,
+        features: AGENT_QUEUE_FEATURES,
+      },
+    }),
+  );
+  await reconnecting;
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(next.sent.at(-1))).toMatchObject({
+      type: "session.events.set_subscription.request",
+    }),
+  );
+  acknowledgeObservation(next, "queue-sdk-2");
+  answerQueueList(next, false, [QUEUED_ITEM]);
+
+  await vi.waitFor(() =>
+    expect(received).toEqual([
+      { held: true, items: [] },
+      { held: false, items: [QUEUED_ITEM] },
+    ]),
+  );
+
+  unsubscribe();
+  next.message(
+    sessionMessage({
+      type: "agent.queue.update",
+      payload: { subscriptionId: "queue-sdk-2", agentId: "agent-a", held: false, items: [] },
+    }),
+  );
+  expect(received).toHaveLength(2);
+  await client.close();
+});
+
+test("agent queue asks for a host update when the daemon lacks agentMessageQueue", async () => {
+  const { client } = await connectClient({ ownedSubscriptions: true });
+  const handle = client.agents.ref("agent-a");
+
+  await expect(handle.queue.list()).rejects.toThrow("Update the host");
+  await expect(handle.queue.withdraw("msg-1")).rejects.toThrow("Update the host");
+  await expect(handle.queue.promote("msg-1", "steer")).rejects.toThrow("Update the host");
+  expect(() => handle.queue.subscribe(() => {})).toThrow("Update the host");
+  await client.close();
+});

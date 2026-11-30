@@ -6914,6 +6914,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
           accepted: true,
           deliveryStatus: "queued",
           activeTurnBehavior: "queue",
+          messageId: "msg-d4",
           error: null,
         },
       });
@@ -6957,6 +6958,503 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
       });
       expect(dispatched).toHaveLength(1);
     } finally {
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("agent.queue RPCs and live updates in Session", () => {
+  test("lists queued items with mapped senders and attachments, and rejects unknown or archived agents", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-list-"));
+    const listeners = new Set<(id: string) => void>();
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => true,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      dispatch: async () => "turn_started",
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      messageReceipts: new MessageReceipts(receiptDir),
+      paseoHome: receiptDir,
+      agentManager: {
+        getAgent: (id: string) => {
+          if (id === "agent-1") {
+            return { id: "agent-1", status: "running", config: { title: "Recipient" } } as never;
+          }
+          if (id === "internal-1") {
+            return { id: "internal-1", internal: true, status: "running", config: {} } as never;
+          }
+          return undefined;
+        },
+      },
+      agentStorage: {
+        get: async (id: string) => {
+          if (id === "agent-1") return { id: "agent-1", title: "Recipient" } as never;
+          if (id === "archived-1") {
+            return { id: "archived-1", archivedAt: "2026-11-30T00:00:00.000Z" } as never;
+          }
+          if (id === "internal-1") return { id: "internal-1", internal: true } as never;
+          return null;
+        },
+      },
+    });
+
+    try {
+      const attachment = {
+        type: "text" as const,
+        fileName: "notes.txt",
+        mimeType: "text/plain",
+        content: "hello",
+      };
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-user",
+        text: "Human follow-up",
+        attachments: [attachment],
+        activeTurnBehavior: "queue",
+      });
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-agent",
+        text: "Worker reply",
+        source: { kind: "agent-message", agentId: "worker-1", serverId: "srv-2", title: "Worker" },
+        activeTurnBehavior: "queue",
+      });
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-notify",
+        text: "Finished",
+        source: {
+          kind: "agent-notification",
+          agentId: "worker-2",
+          title: "Helper",
+          event: "finished",
+        },
+        activeTurnBehavior: "queue",
+      });
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-cr",
+        text: "CI failed",
+        source: { kind: "change-request-update", url: "https://github.com/org/repo/pull/7" },
+        activeTurnBehavior: "queue",
+      });
+
+      await session.handleMessage({
+        type: "agent.queue.list.request",
+        requestId: "req-list",
+        agentId: "agent-1",
+      });
+
+      const listResponse = findByType(messages, "agent.queue.list.response");
+      expect(listResponse?.payload).toMatchObject({
+        requestId: "req-list",
+        agentId: "agent-1",
+        held: false,
+        error: null,
+        items: [
+          {
+            id: "m-user",
+            seq: 1,
+            text: "Human follow-up",
+            attachments: [attachment],
+            sender: { kind: "user" },
+            held: false,
+            state: "queued",
+          },
+          {
+            id: "m-agent",
+            seq: 2,
+            text: "Worker reply",
+            sender: {
+              kind: "agent_message",
+              agentId: "worker-1",
+              serverId: "srv-2",
+              title: "Worker",
+            },
+            held: false,
+            state: "queued",
+          },
+          {
+            id: "m-notify",
+            seq: 3,
+            text: "Finished",
+            sender: {
+              kind: "agent_notification",
+              agentId: "worker-2",
+              title: "Helper",
+              event: "finished",
+            },
+            held: false,
+            state: "queued",
+          },
+          {
+            id: "m-cr",
+            seq: 4,
+            text: "CI failed",
+            sender: {
+              kind: "change_request_update",
+              url: "https://github.com/org/repo/pull/7",
+            },
+            held: false,
+            state: "queued",
+          },
+        ],
+      });
+      expect("attachments" in listResponse!.payload.items[1]!).toBe(false);
+
+      for (const [index, badId] of ["missing-1", "internal-1", "archived-1"].entries()) {
+        messages.length = 0;
+        await session.handleMessage({
+          type: "agent.queue.list.request",
+          requestId: `bad-${index}`,
+          agentId: badId,
+        });
+        expect(findByType(messages, "agent.queue.list.response")?.payload).toMatchObject({
+          requestId: `bad-${index}`,
+          agentId: badId,
+          held: false,
+          items: [],
+          error: expect.any(String),
+        });
+      }
+    } finally {
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("withdraws queued messages cleanly, distinguishes not_found and already_dispatching, and suppresses AbortError logs", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-withdraw-"));
+    let running = true;
+    const inFlight = deferred<"turn_started">();
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => running,
+      canSteer: () => true,
+      dispatch: () => inFlight.promise,
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      messageReceipts: new MessageReceipts(receiptDir),
+      paseoHome: receiptDir,
+      agentManager: {
+        waitForAgentClose: async () => undefined,
+        setTitle: async () => {},
+        getAgent: (id: string) =>
+          id === "agent-1"
+            ? ({ id: "agent-1", status: "running", config: { title: "Agent 1" } } as never)
+            : undefined,
+      },
+      agentStorage: {
+        get: async (id: string) => (id === "agent-1" ? ({ id: "agent-1" } as never) : null),
+      },
+    });
+
+    try {
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "send-1",
+        agentId: "agent-1",
+        text: "Withdraw me",
+        activeTurnBehavior: "queue",
+      });
+      const sendResponse = findByType(messages, "send_agent_message_response");
+      const generatedId = sendResponse?.payload.messageId;
+      expect(typeof generatedId).toBe("string");
+
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.queue.withdraw.request",
+        requestId: "withdraw-1",
+        agentId: "agent-1",
+        messageId: generatedId!,
+      });
+      expect(findByType(messages, "agent.queue.withdraw.response")?.payload).toMatchObject({
+        requestId: "withdraw-1",
+        agentId: "agent-1",
+        messageId: generatedId,
+        withdrawn: true,
+        item: {
+          id: generatedId,
+          text: "Withdraw me",
+          sender: { kind: "user" },
+        },
+        reason: null,
+        error: null,
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(findByType(messages, "activity_log")).toBeUndefined();
+
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.queue.withdraw.request",
+        requestId: "withdraw-missing",
+        agentId: "agent-1",
+        messageId: generatedId!,
+      });
+      expect(findByType(messages, "agent.queue.withdraw.response")?.payload).toEqual({
+        requestId: "withdraw-missing",
+        agentId: "agent-1",
+        messageId: generatedId,
+        withdrawn: false,
+        item: null,
+        reason: "not_found",
+        error: null,
+      });
+
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-dispatching",
+        text: "Going out",
+        activeTurnBehavior: "interrupt",
+      });
+      await expect
+        .poll(async () => (await agentMessages.list("agent-1")).items[0]?.state)
+        .toBe("dispatching");
+
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.queue.withdraw.request",
+        requestId: "withdraw-busy",
+        agentId: "agent-1",
+        messageId: "m-dispatching",
+      });
+      expect(findByType(messages, "agent.queue.withdraw.response")?.payload).toEqual({
+        requestId: "withdraw-busy",
+        agentId: "agent-1",
+        messageId: "m-dispatching",
+        withdrawn: false,
+        item: null,
+        reason: "already_dispatching",
+        error: null,
+      });
+
+      inFlight.resolve("turn_started");
+      await expect.poll(async () => (await agentMessages.list("agent-1")).items.length).toBe(0);
+    } finally {
+      running = false;
+      inFlight.resolve("turn_started");
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("promotes queued messages and distinguishes not_found and already_dispatching", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-promote-"));
+    const inFlight = deferred<"turn_started">();
+    const dispatchedBehaviors: string[] = [];
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => true,
+      canSteer: () => true,
+      dispatch: async (request) => {
+        dispatchedBehaviors.push(request.activeTurnBehavior);
+        return inFlight.promise;
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      messageReceipts: new MessageReceipts(receiptDir),
+      paseoHome: receiptDir,
+      agentManager: {
+        getAgent: (id: string) =>
+          id === "agent-1"
+            ? ({ id: "agent-1", status: "running", config: {} } as never)
+            : undefined,
+      },
+      agentStorage: {
+        get: async (id: string) => (id === "agent-1" ? ({ id: "agent-1" } as never) : null),
+      },
+    });
+
+    try {
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-1",
+        text: "First queued",
+        activeTurnBehavior: "queue",
+      });
+
+      await session.handleMessage({
+        type: "agent.queue.promote.request",
+        requestId: "promote-ok",
+        agentId: "agent-1",
+        messageId: "m-1",
+        activeTurnBehavior: "steer",
+      });
+      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
+        requestId: "promote-ok",
+        agentId: "agent-1",
+        messageId: "m-1",
+        promoted: true,
+        reason: null,
+        error: null,
+      });
+      await expect.poll(() => dispatchedBehaviors).toEqual(["steer"]);
+
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.queue.promote.request",
+        requestId: "promote-busy",
+        agentId: "agent-1",
+        messageId: "m-1",
+        activeTurnBehavior: "interrupt",
+      });
+      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
+        requestId: "promote-busy",
+        agentId: "agent-1",
+        messageId: "m-1",
+        promoted: false,
+        reason: "already_dispatching",
+        error: null,
+      });
+
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.queue.promote.request",
+        requestId: "promote-missing",
+        agentId: "agent-1",
+        messageId: "missing-msg",
+        activeTurnBehavior: "interrupt",
+      });
+      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
+        requestId: "promote-missing",
+        agentId: "agent-1",
+        messageId: "missing-msg",
+        promoted: false,
+        reason: "not_found",
+        error: null,
+      });
+
+      inFlight.resolve("turn_started");
+      await expect.poll(async () => (await agentMessages.list("agent-1")).items.length).toBe(0);
+    } finally {
+      inFlight.resolve("turn_started");
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("pushes agent.queue.update only to subscribed sessions, suppresses legacy and internal updates, and pushes empty on clearRecipient", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-push-"));
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => true,
+      dispatch: async () => "turn_started",
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const legacyMessages: SessionOutboundMessage[] = [];
+    const legacyTargeted: Array<{ source: object; message: SessionOutboundMessage }> = [];
+    const legacySession = createSessionForTest({
+      messages: legacyMessages,
+      targetedMessages: legacyTargeted,
+      agentMessages,
+      agentStorage: {
+        get: async () => createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/repo" }),
+      },
+    });
+    legacySession.updateClientCapabilities({ provider_subagents: true }, {});
+
+    const subscribedMessages: SessionOutboundMessage[] = [];
+    const subscribedSession = createSessionForTest({
+      messages: subscribedMessages,
+      agentMessages,
+      agentManager: {
+        getAgent: (id: string) =>
+          id === "internal-1" ? ({ id: "internal-1", internal: true } as never) : undefined,
+      },
+      agentStorage: {
+        get: async (id: string) =>
+          id === "internal-1"
+            ? createStoredAgentRecord({ id: "internal-1", cwd: "/tmp/repo", internal: true })
+            : createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/repo" }),
+      },
+    });
+
+    try {
+      // Subscribe first to an unrelated event: no queue updates yet.
+      await subscribedSession.handleMessage({
+        type: "session.events.set_subscription.request",
+        requestId: "sub-other",
+        events: ["agent.background_work.update"],
+      });
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-before-sub",
+        text: "Early",
+        activeTurnBehavior: "queue",
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(subscribedMessages.some((m) => m.type === "agent.queue.update")).toBe(false);
+
+      // Now subscribe to agent.queue.update.
+      await subscribedSession.handleMessage({
+        type: "session.events.set_subscription.request",
+        requestId: "sub-queue",
+        events: ["agent.queue.update"],
+      });
+      subscribedMessages.length = 0;
+
+      // Internal agent queue changes never emit.
+      await agentMessages.enqueue({
+        recipientId: "internal-1",
+        messageId: "m-internal",
+        text: "Private",
+        activeTurnBehavior: "queue",
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(subscribedMessages.some((m) => m.type === "agent.queue.update")).toBe(false);
+
+      const latestQueueUpdate = () =>
+        subscribedMessages.findLast((m) => m.type === "agent.queue.update");
+
+      // Visible agent queue change pushes to subscribed session only, never to legacy session.
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-visible",
+        text: "Visible",
+        activeTurnBehavior: "queue",
+      });
+      await expect.poll(() => latestQueueUpdate()?.payload.items.length).toBe(2);
+      const legacyAll = [...legacyMessages, ...legacyTargeted.map((e) => e.message)];
+      expect(legacyAll.some((m) => m.type === "agent.queue.update")).toBe(false);
+
+      // Clearing the queue (archive/delete) pushes an empty agent.queue.update.
+      await agentMessages.clearRecipient("agent-1");
+      await expect.poll(() => latestQueueUpdate()?.payload.items).toEqual([]);
+    } finally {
+      await legacySession.cleanup();
+      await subscribedSession.cleanup();
       await agentMessages.close();
       rmSync(receiptDir, { recursive: true, force: true });
     }

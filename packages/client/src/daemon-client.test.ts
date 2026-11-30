@@ -9723,6 +9723,7 @@ describe("agent sender active-turn behaviors", () => {
       deliveryStatus: "queued",
       activeTurnBehavior: "queue",
       guidance: "Queued, not delivered yet.",
+      messageId: "msg-queued-1",
     });
     expect(request.activeTurnBehavior).toBe("queue");
     expect("sourceAgentId" in request).toBe(false);
@@ -9730,6 +9731,7 @@ describe("agent sender active-turn behaviors", () => {
       deliveryStatus: "queued",
       activeTurnBehavior: "queue",
       guidance: "Queued, not delivered yet.",
+      messageId: "msg-queued-1",
     });
   });
 
@@ -11385,5 +11387,200 @@ describe("findWorkspace", () => {
     );
 
     await expect(finding).resolves.toMatchObject({ id: targetId });
+  });
+});
+
+describe("agent queue RPCs and observation", () => {
+  const QUEUED_ITEM = {
+    id: "msg-1",
+    seq: 1,
+    enqueuedAt: "2026-11-30T08:00:00.000Z",
+    text: "Check tests",
+    sender: { kind: "user" as const },
+    held: false,
+    state: "queued" as const,
+  };
+
+  async function connectQueueClient(features: Record<string, boolean>) {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "queue-client",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    transport.triggerOpen({ features });
+    await connecting;
+    return { client, transport };
+  }
+
+  test("gates queue methods when host lacks agentMessageQueue", async () => {
+    const { client, transport } = await connectQueueClient({ ownedSubscriptions: true });
+    await expect(client.listAgentQueue("agent-a")).rejects.toThrow("Update the host");
+    await expect(client.withdrawAgentQueueItem("agent-a", "msg-1")).rejects.toThrow(
+      "Update the host",
+    );
+    await expect(client.promoteAgentQueueItem("agent-a", "msg-1", "steer")).rejects.toThrow(
+      "Update the host",
+    );
+    expect(() => client.observeAgentQueue()).toThrow("Update the host");
+    expect(transport.sent).toHaveLength(0);
+  });
+
+  test("lists, withdraws, promotes, and observes agent queue", async () => {
+    const { client, transport } = await connectQueueClient({
+      ownedSubscriptions: true,
+      agentMessageQueue: true,
+    });
+
+    const listPromise = client.listAgentQueue("agent-a");
+    const listReq = parseSentFrame(transport.sent.at(-1));
+    expect(listReq).toMatchObject({ type: "agent.queue.list.request", agentId: "agent-a" });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.list.response",
+        payload: {
+          requestId: listReq.requestId,
+          agentId: "agent-a",
+          held: true,
+          items: [QUEUED_ITEM],
+          error: null,
+        },
+      }),
+    );
+    await expect(listPromise).resolves.toEqual({ held: true, items: [QUEUED_ITEM] });
+
+    const withdrawOk = client.withdrawAgentQueueItem("agent-a", "msg-1");
+    const withdrawReq1 = parseSentFrame(transport.sent.at(-1));
+    expect(withdrawReq1).toMatchObject({
+      type: "agent.queue.withdraw.request",
+      agentId: "agent-a",
+      messageId: "msg-1",
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.withdraw.response",
+        payload: {
+          requestId: withdrawReq1.requestId,
+          agentId: "agent-a",
+          messageId: "msg-1",
+          withdrawn: true,
+          item: QUEUED_ITEM,
+          reason: null,
+          error: null,
+        },
+      }),
+    );
+    await expect(withdrawOk).resolves.toEqual({ withdrawn: true, item: QUEUED_ITEM });
+
+    const withdrawMiss = client.withdrawAgentQueueItem("agent-a", "msg-2");
+    const withdrawReq2 = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.withdraw.response",
+        payload: {
+          requestId: withdrawReq2.requestId,
+          agentId: "agent-a",
+          messageId: "msg-2",
+          withdrawn: false,
+          item: null,
+          reason: "already_dispatching",
+          error: null,
+        },
+      }),
+    );
+    await expect(withdrawMiss).resolves.toEqual({
+      withdrawn: false,
+      reason: "already_dispatching",
+    });
+
+    const promoteOk = client.promoteAgentQueueItem("agent-a", "msg-1", "interrupt");
+    const promoteReq1 = parseSentFrame(transport.sent.at(-1));
+    expect(promoteReq1).toMatchObject({
+      type: "agent.queue.promote.request",
+      agentId: "agent-a",
+      messageId: "msg-1",
+      activeTurnBehavior: "interrupt",
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.promote.response",
+        payload: {
+          requestId: promoteReq1.requestId,
+          agentId: "agent-a",
+          messageId: "msg-1",
+          promoted: true,
+          reason: null,
+          error: null,
+        },
+      }),
+    );
+    await expect(promoteOk).resolves.toEqual({ promoted: true });
+
+    const promoteMiss = client.promoteAgentQueueItem("agent-a", "msg-9", "steer");
+    const promoteReq2 = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.promote.response",
+        payload: {
+          requestId: promoteReq2.requestId,
+          agentId: "agent-a",
+          messageId: "msg-9",
+          promoted: false,
+          reason: "not_found",
+          error: null,
+        },
+      }),
+    );
+    await expect(promoteMiss).resolves.toEqual({ promoted: false, reason: "not_found" });
+
+    const updates: unknown[] = [];
+    const observation = client.observeAgentQueue();
+    observation.subscribe({
+      snapshot: () => {},
+      update: (message) => updates.push(message),
+      error: () => {},
+    });
+    const subReq = parseSentFrame(transport.sent.at(-1));
+    expect(subReq).toMatchObject({
+      type: "session.events.set_subscription.request",
+      events: ["agent.queue.update"],
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "session.events.set_subscription.response",
+        payload: { requestId: subReq.requestId, subscriptionId: "sub-q" },
+      }),
+    );
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.update",
+        payload: {
+          subscriptionId: "sub-q",
+          agentId: "agent-a",
+          held: false,
+          items: [QUEUED_ITEM],
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({
+      type: "agent.queue.update",
+      payload: { agentId: "agent-a", held: false, items: [QUEUED_ITEM] },
+    });
+    const releasing = observation.release();
+    await vi.waitFor(() =>
+      expect(parseSentFrame(transport.sent.at(-1)).type).toBe("subscription.release.request"),
+    );
+    const releaseReq = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "subscription.release.response",
+        payload: { requestId: releaseReq.requestId, subscriptionId: "sub-q" },
+      }),
+    );
+    await releasing;
   });
 });

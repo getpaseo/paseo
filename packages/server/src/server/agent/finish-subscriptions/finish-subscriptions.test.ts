@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { formatAgentMessage, parseAgentMessage } from "../agent-messages/envelope.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "../agent-messages/index.js";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import { buildStoredAgentPayload } from "../agent-projections.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -829,4 +833,59 @@ test("withdrawing a queued message after a restart cancels its completion notice
   expect(second.observation.waits[0]!.signal.aborted).toBe(true);
   expect(second.service.hasPendingForCaller("parent")).toBe(false);
   expect(second.delivery.prompts).toEqual([]);
+});
+
+test("daemon-level agentMessages.withdraw cancels a pending FinishSubscription via onWithdrawn", async () => {
+  const home = await mkdtemp(join(tmpdir(), "finish-withdraw-"));
+  homes.push(home);
+  const store = createJsonFinishSubscriptionStore(home);
+  const observation = new Observation();
+  const agentMessages = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    dispatch: async () => "turn_started",
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const finishSubscriptions = createFinishSubscriptions({
+    store,
+    messages: () => agentMessages,
+    callerIsActive: async () => true,
+    serverId: "server-1",
+    logger: createTestLogger(),
+    retryDelayMs: 1,
+    open: (record, signal) => observation.open(record, signal),
+    pendingWork: (record) => observation.pendingWork(record),
+  });
+  services.push(finishSubscriptions);
+  const unsubscribeWithdrawn = agentMessages.onWithdrawn(({ id }) =>
+    finishSubscriptions.withdraw(id),
+  );
+
+  try {
+    await finishSubscriptions.start();
+    const messageId = "queued-child-msg";
+    await finishSubscriptions.register({ ...intent, messageId }, true);
+    await agentMessages.enqueue({
+      recipientId: intent.childAgentId,
+      messageId,
+      text: "Investigate failure",
+      source: { kind: "agent-message", agentId: intent.callerAgentId, title: "Parent" },
+      activeTurnBehavior: "queue",
+    });
+
+    expect(await store.list()).toHaveLength(1);
+    expect(finishSubscriptions.hasPendingForCaller(intent.callerAgentId)).toBe(true);
+
+    const withdrawn = await agentMessages.withdraw(intent.childAgentId, messageId);
+    expect(withdrawn.status).toBe("withdrawn");
+
+    await expect.poll(async () => (await store.list()).length).toBe(0);
+    expect(finishSubscriptions.hasPendingForCaller(intent.callerAgentId)).toBe(false);
+    expect(observation.waits).toEqual([]);
+  } finally {
+    unsubscribeWithdrawn();
+    await agentMessages.close();
+  }
 });

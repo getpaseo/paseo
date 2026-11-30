@@ -11,6 +11,7 @@ export type { OwnedSubscription, SubscriptionObserver } from "./connection/index
 import type { DaemonClientConfig } from "./daemon-client.js";
 import type { AgentPermissionResponse, JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
+  ActiveTurnBehavior,
   AgentSnapshotPayload,
   CreationSnapshot,
   CreateAgentRequestMessage,
@@ -58,6 +59,10 @@ export type {
 import type { PluginTimelineItem } from "@getpaseo/protocol/agent-types";
 import type {
   AgentBackgroundWorkItem,
+  AgentQueueItem,
+  AgentQueueListResult,
+  AgentQueuePromoteResult,
+  AgentQueueWithdrawResult,
   FetchAgentsEntry,
   FetchAgentsOptions,
   FetchAgentsPageInfo,
@@ -414,6 +419,33 @@ export interface PaseoAgentBackgroundWorkSubscribeOptions {
   onError?: (error: unknown) => void;
 }
 
+export type PaseoAgentQueueItem = AgentQueueItem;
+export type PaseoAgentQueueState = AgentQueueListResult;
+export type PaseoAgentQueueWithdrawResult = AgentQueueWithdrawResult;
+export type PaseoAgentQueuePromoteResult = AgentQueuePromoteResult;
+
+export interface PaseoAgentQueueSubscribeOptions {
+  /** Receives the error when reading the agent's current queue fails. */
+  onError?: (error: unknown) => void;
+}
+
+export interface PaseoAgentQueueHandle {
+  list(options?: { requestId?: string; timeout?: number }): Promise<PaseoAgentQueueState>;
+  withdraw(
+    messageId: string,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<PaseoAgentQueueWithdrawResult>;
+  promote(
+    messageId: string,
+    activeTurnBehavior: ActiveTurnBehavior,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<PaseoAgentQueuePromoteResult>;
+  subscribe(
+    listener: (state: PaseoAgentQueueState) => void,
+    options?: PaseoAgentQueueSubscribeOptions,
+  ): () => void;
+}
+
 export interface PaseoAgentHandle {
   readonly id: string;
   readonly address: AgentAddress;
@@ -445,6 +477,7 @@ export interface PaseoAgentHandle {
   readonly archivedAt: NonNullable<PaseoAgent["archivedAt"]> | null;
   readonly timeline: PaseoAgentTimelineHandle;
   readonly backgroundWork: PaseoAgentBackgroundWorkHandle;
+  readonly queue: PaseoAgentQueueHandle;
   current(): PaseoAgent | null;
   refresh(requestId?: string): Promise<PaseoAgentRefetchResult | null>;
   /**
@@ -713,6 +746,7 @@ export function createPaseoApi(
     listenAgents,
     (agentId, handler) => own(() => daemonClient.subscribeAgentTimeline(agentId, handler)),
     () => own(() => daemonClient.observeAgentBackgroundWork()),
+    () => own(() => daemonClient.observeAgentQueue()),
   );
   const createAgent = async (
     options: PaseoAgentCreateOptions,
@@ -1009,11 +1043,54 @@ function createWorkspaceHandleFactory(
   };
 }
 
+function subscribeAgentObservation<T>(
+  createObservation: () => OwnedSubscription<unknown>,
+  fetchSnapshot: () => Promise<T>,
+  extractUpdate: (message: SessionOutboundMessage) => T | null,
+  listener: (value: T) => void,
+  options: { onError?: (error: unknown) => void; label: string },
+): () => void {
+  const observation = createObservation();
+  // Bumped by every delivery so a list answered after a newer update is dropped.
+  let sequence = 0;
+  let released = false;
+  const reportError = (error: unknown) => {
+    if (released) return;
+    if (options.onError) options.onError(error);
+    else console.error(`${options.label} subscription failed`, error);
+  };
+  observation.subscribe({
+    error: reportError,
+    snapshot: () => {
+      const listed = ++sequence;
+      void fetchSnapshot()
+        .then((value) => {
+          if (!released && listed === sequence) listener(value);
+          return undefined;
+        })
+        .catch(reportError);
+    },
+    update: (message) => {
+      const value = extractUpdate(message);
+      if (value === null) return;
+      sequence++;
+      listener(value);
+    },
+  });
+  return () => {
+    released = true;
+    void observation
+      .release()
+      .catch((error) => console.error(`${options.label} subscription cleanup failed`, error));
+  };
+}
+
 function createAgentHandleFactory(
   daemonClient: DaemonClient,
   listen: (handler: PaseoAgentUpdateHandler) => () => void,
   subscribeTimeline: DaemonClient["subscribeAgentTimeline"],
   observeBackgroundWork: () => ReturnType<DaemonClient["observeAgentBackgroundWork"]>,
+  observeAgentQueue: () => ReturnType<DaemonClient["observeAgentQueue"]>,
 ): AgentHandleFactory {
   return (agent) => {
     const id = typeof agent === "string" ? agent : agent.id;
@@ -1073,44 +1150,35 @@ function createAgentHandleFactory(
       backgroundWork: {
         stop: (item, options) => daemonClient.stopAgentBackgroundWork(id, item, options),
         list: (options) => daemonClient.listAgentBackgroundWork(id, options),
-        subscribe: (listener, options) => {
-          const observation = observeBackgroundWork();
-          // Bumped by every delivery so a list answered after a newer update is dropped.
-          let sequence = 0;
-          let released = false;
-          const reportError = (error: unknown) => {
-            if (released) return;
-            if (options?.onError) options.onError(error);
-            else console.error("Background work subscription failed", error);
-          };
-          observation.subscribe({
-            error: reportError,
-            snapshot: () => {
-              const listed = ++sequence;
-              void daemonClient
-                .listAgentBackgroundWork(id)
-                .then((items) => {
-                  if (!released && listed === sequence) listener(items);
-                  return undefined;
-                })
-                .catch(reportError);
-            },
-            update: (message) => {
-              if (message.type !== "agent.background_work.update") return;
-              if (message.payload.agentId !== id) return;
-              sequence++;
-              listener(message.payload.items);
-            },
-          });
-          return () => {
-            released = true;
-            void observation
-              .release()
-              .catch((error) =>
-                console.error("Background work subscription cleanup failed", error),
-              );
-          };
-        },
+        subscribe: (listener, options) =>
+          subscribeAgentObservation(
+            observeBackgroundWork,
+            () => daemonClient.listAgentBackgroundWork(id),
+            (message) =>
+              message.type === "agent.background_work.update" && message.payload.agentId === id
+                ? message.payload.items
+                : null,
+            listener,
+            { onError: options?.onError, label: "Background work" },
+          ),
+      },
+      queue: {
+        list: (options) => daemonClient.listAgentQueue(id, options),
+        withdraw: (messageId, options) =>
+          daemonClient.withdrawAgentQueueItem(id, messageId, options),
+        promote: (messageId, activeTurnBehavior, options) =>
+          daemonClient.promoteAgentQueueItem(id, messageId, activeTurnBehavior, options),
+        subscribe: (listener, options) =>
+          subscribeAgentObservation(
+            observeAgentQueue,
+            () => daemonClient.listAgentQueue(id),
+            (message) =>
+              message.type === "agent.queue.update" && message.payload.agentId === id
+                ? { held: message.payload.held, items: message.payload.items }
+                : null,
+            listener,
+            { onError: options?.onError, label: "Agent queue" },
+          ),
       },
       get workspaceId() {
         return current?.workspaceId ?? null;

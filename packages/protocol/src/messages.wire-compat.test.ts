@@ -857,6 +857,30 @@ describe("provider metrics", () => {
       }).success,
     ).toBe(false);
   });
+
+  test("send_agent_message_response accepts messageId while older apps ignore it", () => {
+    const withMessageId = {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-1",
+        agentId: "agent-1",
+        accepted: true,
+        deliveryStatus: "queued" as const,
+        messageId: "msg-1",
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(withMessageId)).toEqual(withMessageId);
+
+    const legacyPayload = z.object({
+      requestId: z.string(),
+      agentId: z.string(),
+      accepted: z.boolean(),
+      deliveryStatus: z.literal("queued").optional(),
+      error: z.string().nullable(),
+    });
+    expect(legacyPayload.parse(withMessageId.payload)).not.toHaveProperty("messageId");
+  });
 });
 
 describe("daemon tools config wire compatibility", () => {
