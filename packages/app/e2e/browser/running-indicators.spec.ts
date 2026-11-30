@@ -8,11 +8,13 @@ import {
 import {
   captureLoaderSteps,
   freezeAnimationsAt,
+  openIdleChatBesideRunningAgent,
   openQuietRunningTurn,
   readAnimatingTargets,
   readLoaderStep,
   readRunningAnimations,
   recordLoaderStepChanges,
+  recordRingAngles,
   runningToolCall,
   statusRings,
   workingLoader,
@@ -45,6 +47,10 @@ const PAINTED_VIEWPORTS_PER_SECOND_BUDGET = 4;
 const LOADER_PERIOD_MS = 950;
 const LOADER_STEP_MS = LOADER_PERIOD_MS / 6;
 const STATUS_RING_PERIOD_MS = 900;
+const STATUS_RING_STEPS = 27;
+// Thirty ring positions a second, plus the few frames a second the rest of the page draws. A ring
+// that turns with the display draws sixty or more.
+const RING_ONLY_FRAMES_PER_SECOND_BUDGET = 36;
 
 // React renders these once when the indicator appears. Rendering again while the turn is quiet
 // means the animation is being driven through React.
@@ -106,6 +112,45 @@ test.describe("Running indicators", () => {
       }
     } finally {
       await agent.cleanup();
+    }
+  });
+
+  test("a ring beside an idle chat redraws the window thirty times a second", async ({
+    page,
+    browser,
+  }, testInfo) => {
+    test.setTimeout(180_000);
+    const scene = await openIdleChatBesideRunningAgent(page);
+    try {
+      const animating = await readAnimatingTargets(page);
+      const activity = await measureSteadyStateActivity({
+        browser,
+        page,
+        windowMs: SAMPLE_WINDOW_MS,
+      });
+      const angles = await recordRingAngles(page, STATUS_RING_PERIOD_MS * 3);
+      await writeFile(
+        testInfo.outputPath("evidence.json"),
+        JSON.stringify({ animating, activity, angles }, null, 2),
+      );
+
+      // Nothing but rings is moving, so every frame drawn is a ring's.
+      expect.soft(new Set(animating)).toEqual(new Set(["status-ring"]));
+      expect
+        .soft(activity.compositorFramesPerSecond)
+        .toBeLessThan(RING_ONLY_FRAMES_PER_SECOND_BUDGET);
+
+      // The cadence is part of the design: the quarter is only ever at one of its even steps.
+      const stepDegrees = 360 / STATUS_RING_STEPS;
+      const offStep = angles.filter((angle) => {
+        const stepsAlong = angle / stepDegrees;
+        return Math.abs(stepsAlong - Math.round(stepsAlong)) * stepDegrees > 0.05;
+      });
+      expect.soft(offStep).toEqual([]);
+      expect.soft(angles.length).toBeGreaterThan(STATUS_RING_STEPS / 2);
+      expect.soft(angles.length).toBeLessThanOrEqual(STATUS_RING_STEPS);
+    } finally {
+      await scene.cleanup();
     }
   });
 
