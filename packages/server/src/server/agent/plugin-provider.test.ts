@@ -4380,7 +4380,7 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
       expect(JSON.stringify(promptInput)).not.toContain("uploadedImage");
     }
 
-    const timeline = manager.getTimeline(agent.id);
+    const timeline = await manager.getTimeline(agent.id);
     const firstUser = timeline.find(
       (item) => item.type === "user_message" && item.clientMessageId === "client-img-1",
     );

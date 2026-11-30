@@ -1729,12 +1729,9 @@ test("keeps one assistant message whole when a steer lands between its chunks", 
     })();
     await manager.waitForAgentRunStart(agent.id);
 
-    const conversation = () =>
-      manager
-        .fetchTimeline(agent.id, { limit: 0 })
-        .rows.filter(
-          (row) => row.item.type === "assistant_message" || row.item.type === "user_message",
-        )
+    const conversation = async () =>
+      (await manager.fetchTimeline(agent.id, { limit: 0 })).rows
+        .filter((row) => row.item.type === "assistant_message" || row.item.type === "user_message")
         .map((row) => row.item);
 
     session.pushEvent({
@@ -2155,7 +2152,7 @@ test.each([
       expect(fakeSession.controlRequests).toEqual([]);
       expect(fakeSession.steerCalls).toEqual([]);
       expect(manager.getAgent(agent.id)?.activeTurnId).toBe(turnId);
-      expect(manager.getTimeline(agent.id)).toContainEqual(
+      expect(await manager.getTimeline(agent.id)).toContainEqual(
         expect.objectContaining({
           type: "user_message",
           text: "/keepwarm on",

@@ -362,7 +362,7 @@ test("one-shot logs preserve history order across pages and exit when a page tim
             : { type: "assistant_message", text, messageId: `message-${index}` },
         );
       }
-      const epoch = manager.fetchTimeline(agent.id, { direction: "tail", limit: 1 }).epoch;
+      const epoch = (await manager.fetchTimeline(agent.id, { direction: "tail", limit: 1 })).epoch;
       const prefix = [
         "--no-warnings",
         "--conditions=source",

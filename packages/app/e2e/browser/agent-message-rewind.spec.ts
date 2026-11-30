@@ -97,10 +97,6 @@ async function expectToast(page: Page, message: string): Promise<void> {
   await expect(page.getByTestId("app-toast-message")).toHaveText(message, { timeout: 30_000 });
 }
 
-// The mock provider's resumed session holds no history, so it never matches what Paseo shows.
-const UNSYNCED_RELOAD =
-  "Reloaded agent, but the provider's history doesn't match this chat, so it wasn't synced";
-
 /** The prompts of the whole conversation, after scrolling up through its older pages. */
 async function expectConversationPrompts(page: Page, prompts: string[]): Promise<void> {
   const messages = page.getByTestId("user-message");
@@ -217,9 +213,9 @@ test.describe("Agent message rewind", () => {
       await completeSubmittedTurn(page, agent, nextPrompt);
       await expectPrompts(page, [keptPrompt, nextPrompt]);
 
-      await test.step("Reload agent keeps the chat and says the provider's history was not synced", async () => {
+      await test.step("Reload agent keeps the rewound conversation", async () => {
         await reloadAgentFromTabMenu(page, agent.agentId);
-        await expectToast(page, UNSYNCED_RELOAD);
+        await expectToast(page, "Reloaded agent");
         await expectPrompts(page, [keptPrompt, nextPrompt]);
         await expectComposerVisible(page);
       });
@@ -235,7 +231,6 @@ test.describe("Agent message rewind", () => {
 
       await test.step("unarchiving keeps the rewound conversation", async () => {
         await unarchiveAgent(page);
-        await expectToast(page, UNSYNCED_RELOAD);
         await expectComposerVisible(page);
         await expectConversationPrompts(page, [keptPrompt, nextPrompt]);
       });

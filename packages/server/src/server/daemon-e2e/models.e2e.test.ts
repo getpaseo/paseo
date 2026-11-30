@@ -630,7 +630,7 @@ async function withRestartedThinkingChat(
       await restarted.cleanup();
     }
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -642,6 +642,7 @@ test.each([
   "reopens an ACP chat with a rejected saved thinking level with $scenario",
   async ({ loadModel, savedMode }) => {
     await withRestartedThinkingChat({ loadModel, savedMode }, async (client, agentId) => {
+      await client.refreshAgent(agentId);
       const timeline = await client.fetchAgentTimeline(agentId, { limit: 40 });
       expect(timeline.entries.map(({ item }) => item)).toContainEqual(
         expect.objectContaining({
