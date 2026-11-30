@@ -193,6 +193,7 @@ export const en = {
       removeReview: "Remove review attachment",
     },
     errors: {
+      removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
       failedToSend: "Failed to send message",
       failedToCreateAgent: "Failed to create agent",
       noHostSelected: "No host selected",
