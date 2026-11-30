@@ -187,6 +187,7 @@ export const ptBR: TranslationResources = {
       agentClosed: "{{title}} foi encerrado",
       changeRequestUpdate: "Atualização de PR",
       changeRequestUpdate_mr: "Atualização de MR",
+      switchesTo: "Muda para {{provider}}",
       attachmentCount_one: "{{count}} anexo",
       attachmentCount_other: "{{count}} anexos",
       alreadySending: "A mensagem já está sendo enviada",

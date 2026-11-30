@@ -77,6 +77,7 @@ export interface ComposerSendClient {
       messageId: string;
       images?: Array<{ data: string; mimeType: string }>;
       attachments?: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
+      activeTurnBehavior?: "queue";
     },
   ) => Promise<{ agent?: AgentSnapshotPayload }>;
   uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
@@ -330,13 +331,14 @@ function separateUploadedImages(attachments: AgentAttachment[]) {
 
 /**
  * Hands a message to the host's queue. The timeline gets no row until the host dispatches it;
- * until then the queue track shows it.
+ * until then the queue track shows it. A staged provider switch goes with the message: the host
+ * switches when the message's turn comes.
  */
 export async function enqueueComposerAgentMessage(
   input: Omit<
     DispatchComposerAgentMessageInput,
-    "submission" | "activeTurnBehavior" | "activeTurnId"
-  >,
+    "submission" | "activeTurnBehavior" | "activeTurnId" | "onProviderSwitchCommitted"
+  > & { onProviderSwitchQueued?: () => void },
 ): Promise<void> {
   const text = input.text.trim();
   if (!text && input.attachments.length === 0) return;
@@ -344,12 +346,22 @@ export async function enqueueComposerAgentMessage(
     format: input.attachmentSubmitFormat,
   });
   const imagePayload = await prepareImagePayload(input, wirePayload.images);
-  await input.client.sendAgentMessage(input.agentId, text, {
+  const queued = {
     messageId: generateMessageId(),
-    activeTurnBehavior: "queue",
+    activeTurnBehavior: "queue" as const,
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
-  });
+  };
+  if (input.stagedProviderSwitch && input.client.switchAgentProvider) {
+    await input.client.switchAgentProvider(input.agentId, {
+      ...input.stagedProviderSwitch,
+      ...queued,
+      text,
+    });
+    input.onProviderSwitchQueued?.();
+    return;
+  }
+  await input.client.sendAgentMessage(input.agentId, text, queued);
 }
 
 export interface OpenComposerAttachmentInput {

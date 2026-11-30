@@ -170,6 +170,14 @@ A command the provider accepts out of band is the one exception to admission ord
 
 One provider prompt has one session mode. A batch released by a steer, an interrupt, or a person's prompt uses the latest explicit choice in it, the person's own first. Queued messages with conflicting choices keep separate ordered dispatches.
 
+A provider switch can wait in the queue too (`agent.provider.switch.request` with
+`activeTurnBehavior: "queue"`). The message carries the target provider and settings, shares a prompt
+with nothing, and divides the queue: what is ahead of it goes to the current provider, and it and
+what follows go to the target. A direct prompt therefore takes along only the queued rows ahead of
+the switch. Promoting the switch cuts the running turn once the target is known to be usable. A chat
+already on the target takes the message and its settings as a plain prompt. A switch that fails keeps
+the message and holds the queue; the reason is in the daemon log.
+
 The queue is saved in `$PASEO_HOME/agent-queues/` ([data model](data-model.md#directory-layout)),
 and a message is saved before its receipt is sent. Inline images are first saved as uploads, so the
 queue file holds references. An empty message is refused, and a recipient holds at most 100
@@ -436,12 +444,15 @@ Rows take these commands:
 
 - **Send now** promotes the row with your send behavior setting: `steer`, otherwise `interrupt`.
 - **Edit** is offered on your own messages only. It withdraws the row, then replaces the composer
-  draft with its text and attachments. If the host already started sending the row, the draft stays
-  as it is.
+  draft with its text and attachments, and stages the row's provider switch again. If the host
+  already started sending the row, the draft stays as it is.
 - **Cancel** withdraws the row.
 
 A message you send directly (`steer` or `interrupt`) takes the queued rows with it, ahead of your
 text.
+
+A message sent mid-turn with a staged provider switch is queued whatever the send behavior, and its
+row names the target.
 
 A row the host is `dispatching` takes no command. A held queue shows a paused notice. The notice
 does not name Stop, because a refused turn start holds the queue too.

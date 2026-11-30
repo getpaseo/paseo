@@ -188,6 +188,7 @@ export const fr: TranslationResources = {
       agentClosed: "{{title}} s'est fermé",
       changeRequestUpdate: "Mise à jour de PR",
       changeRequestUpdate_mr: "Mise à jour de MR",
+      switchesTo: "Passe à {{provider}}",
       attachmentCount_one: "{{count}} pièce jointe",
       attachmentCount_other: "{{count}} pièces jointes",
       alreadySending: "Le message est déjà en cours d'envoi",

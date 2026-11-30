@@ -1,10 +1,13 @@
 import type { AgentQueueModel } from "@/agent-queue";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { SendBehavior } from "@/composer/input/state";
+import { toStagedProviderSwitch, type StagedProviderSwitch } from "@/composer/provider-switch";
 
 export interface RestoredQueuedMessage {
   text: string;
   attachments: UserComposerAttachment[];
+  /** The switch the message was queued with, to stage again. */
+  providerSwitch: StagedProviderSwitch | null;
 }
 
 interface WithdrawInput {
@@ -30,6 +33,9 @@ export async function editQueuedMessage(
       kind: "agent_attachment",
       attachment,
     })),
+    providerSwitch: result.item.providerSwitch
+      ? toStagedProviderSwitch(result.item.providerSwitch)
+      : null,
   });
 }
 

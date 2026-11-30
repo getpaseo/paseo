@@ -72,10 +72,35 @@ describe("editQueuedMessage", () => {
     await editQueuedMessage({ model: queue.model, messageId: "a", ...queue.composer });
 
     expect(queue.restored).toEqual([
-      { text: "look at this", attachments: [{ kind: "agent_attachment", attachment: upload }] },
+      {
+        text: "look at this",
+        attachments: [{ kind: "agent_attachment", attachment: upload }],
+        providerSwitch: null,
+      },
     ]);
     expect(queue.alreadySendingCount()).toBe(0);
     expect(queue.model.getSnapshot().items).toEqual([]);
+  });
+
+  it("gives back the provider switch the message was queued with", async () => {
+    const queue = await queueHolding({
+      withdrawn: true,
+      item: { ...queued, providerSwitch: { provider: "codex", model: "gpt-5.4" } },
+    });
+
+    await editQueuedMessage({ model: queue.model, messageId: "a", ...queue.composer });
+
+    expect(queue.restored).toMatchObject([
+      {
+        providerSwitch: {
+          provider: "codex",
+          model: "gpt-5.4",
+          modeId: null,
+          thinkingOptionId: null,
+          providerOptions: {},
+        },
+      },
+    ]);
   });
 
   it("leaves the composer alone when the message already started sending", async () => {

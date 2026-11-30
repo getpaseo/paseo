@@ -187,6 +187,7 @@ export const ru: TranslationResources = {
       agentClosed: "{{title}}: закрыт",
       changeRequestUpdate: "Обновление PR",
       changeRequestUpdate_mr: "Обновление MR",
+      switchesTo: "Переключится на {{provider}}",
       attachmentCount_one: "Вложений: {{count}}",
       attachmentCount_other: "Вложений: {{count}}",
       alreadySending: "Сообщение уже отправляется",

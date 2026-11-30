@@ -3,7 +3,16 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
-import { ArrowUp, Bot, GitPullRequest, Paperclip, Pause, Pencil, X } from "lucide-react-native";
+import {
+  ArrowRightLeft,
+  ArrowUp,
+  Bot,
+  GitPullRequest,
+  Paperclip,
+  Pause,
+  Pencil,
+  X,
+} from "lucide-react-native";
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { useAgentQueue } from "@/agent-queue";
 import { Button } from "@/components/ui/button";
@@ -23,6 +32,7 @@ import {
 } from "./actions";
 import { presentQueue, type QueueRowView } from "./view";
 
+const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedBot = withUnistyles(Bot);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
@@ -39,6 +49,7 @@ interface ComposerQueueTrackProps {
   agentId: string;
   /** The user's send behavior setting. Send now steers or interrupts accordingly. */
   sendBehavior: SendBehavior;
+  providerLabel: (provider: string) => string;
   onRestore: (message: RestoredQueuedMessage) => void;
   onAlreadySending: () => void;
   onError: (error: unknown) => void;
@@ -49,6 +60,7 @@ export function ComposerQueueTrack({
   serverId,
   agentId,
   sendBehavior,
+  providerLabel,
   onRestore,
   onAlreadySending,
   onError,
@@ -57,8 +69,13 @@ export function ComposerQueueTrack({
   const { model, queue } = useAgentQueue(serverId, agentId);
   const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
   const view = useMemo(
-    () => presentQueue(queue, { t, agentTitle: (senderId) => titles[senderId] ?? null }),
-    [queue, t, titles],
+    () =>
+      presentQueue(queue, {
+        t,
+        agentTitle: (senderId) => titles[senderId] ?? null,
+        providerLabel,
+      }),
+    [providerLabel, queue, t, titles],
   );
 
   const handleEdit = useCallback(
@@ -191,6 +208,16 @@ function QueueRow({
               <ThemedPaperclip size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
             </LineIcon>
             <Text style={styles.metaText}>{row.attachmentLabel}</Text>
+          </View>
+        ) : null}
+        {row.switchLabel ? (
+          <View style={styles.meta}>
+            <LineIcon>
+              <ThemedArrowRightLeft size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+            </LineIcon>
+            <Text style={styles.metaText} numberOfLines={1}>
+              {row.switchLabel}
+            </Text>
           </View>
         ) : null}
       </View>

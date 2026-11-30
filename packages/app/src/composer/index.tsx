@@ -17,9 +17,11 @@ import {
   getStagedProviderSwitch,
   isStagedProviderSwitchInFlight,
   settleCommittedProviderSwitch,
+  settleStagedProviderSwitch,
   useFailedStartupSettings,
   useIsStagedProviderSwitchInFlight,
   useStagedProviderSwitch,
+  useStagedProviderSwitchStore,
 } from "@/composer/provider-switch";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -1333,6 +1335,10 @@ function ComposerContentImpl({
   const stagedProviderLabel = stagedSwitch
     ? resolveProviderLabel(stagedSwitch.provider, providerSnapshotEntries)
     : null;
+  const providerLabel = useCallback(
+    (provider: string) => resolveProviderLabel(provider, providerSnapshotEntries),
+    [providerSnapshotEntries],
+  );
 
   useEffect(() => {
     if (
@@ -1821,17 +1827,23 @@ function ComposerContentImpl({
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
+      const targetAgentId = agentIdRef.current;
       await enqueueComposerAgentMessage({
         client,
-        agentId: agentIdRef.current,
+        agentId: targetAgentId,
         text,
         attachments: queuedAttachments,
         attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
           supportsForgeAttachments: supportsForgeSearch,
         }),
+        stagedProviderSwitch: stagedSwitch,
+        // The host owns the switch now. A choice made since then stays staged.
+        onProviderSwitchQueued: () => {
+          if (stagedSwitch) settleStagedProviderSwitch(serverId, targetAgentId, stagedSwitch);
+        },
       });
     },
-    [client, supportsForgeSearch, t],
+    [client, serverId, stagedSwitch, supportsForgeSearch, t],
   );
 
   const sendMessageWithContent = useCallback(
@@ -2142,9 +2154,12 @@ function ComposerContentImpl({
     (message: RestoredQueuedMessage) => {
       replaceUserInput(message.text);
       setSelectedAttachments(message.attachments);
+      if (message.providerSwitch) {
+        useStagedProviderSwitchStore.getState().stage(serverId, agentId, message.providerSwitch);
+      }
       focusInput();
     },
-    [focusInput, replaceUserInput, setSelectedAttachments],
+    [agentId, focusInput, replaceUserInput, serverId, setSelectedAttachments],
   );
   const handleQueuedMessageAlreadySending = useCallback(() => {
     toastErrorRef.current(t("composer.queue.alreadySending"));
@@ -2689,6 +2704,7 @@ function ComposerContentImpl({
                 serverId={serverId}
                 agentId={agentId}
                 sendBehavior={appSettings.sendBehavior}
+                providerLabel={providerLabel}
                 onRestore={handleRestoreQueuedMessage}
                 onAlreadySending={handleQueuedMessageAlreadySending}
                 onError={handleQueueError}

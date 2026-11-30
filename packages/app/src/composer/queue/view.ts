@@ -9,6 +9,8 @@ export interface QueueRowView {
   label: string | null;
   preview: string;
   attachmentLabel: string | null;
+  /** Names the provider the chat moves to when this message is sent. */
+  switchLabel: string | null;
   canEdit: boolean;
   disabled: boolean;
 }
@@ -23,6 +25,7 @@ interface PresentQueueContext {
   t: TFunction;
   /** The current title of an agent this app knows about. */
   agentTitle: (agentId: string, serverId?: string) => string | null;
+  providerLabel: (provider: string) => string;
 }
 
 export function presentQueue(queue: AgentQueueSnapshot, context: PresentQueueContext): QueueView {
@@ -32,6 +35,11 @@ export function presentQueue(queue: AgentQueueSnapshot, context: PresentQueueCon
       ...presentSender(item, context),
       attachmentLabel: item.attachments?.length
         ? context.t("composer.queue.attachmentCount", { count: item.attachments.length })
+        : null,
+      switchLabel: item.providerSwitch
+        ? context.t("composer.queue.switchesTo", {
+            provider: context.providerLabel(item.providerSwitch.provider),
+          })
         : null,
       canEdit: item.sender.kind === "user",
       disabled: item.state === "dispatching" || queue.busy.has(item.id),

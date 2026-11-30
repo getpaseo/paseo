@@ -779,6 +779,57 @@ describe("enqueueComposerAgentMessage", () => {
     expect(client.calls).toEqual([]);
   });
 
+  it("queues a staged provider switch with the message so the host runs it on that provider", async () => {
+    const client = createFakeSendClient();
+    const switches: unknown[] = [];
+    let queuedSwitches = 0;
+
+    const input: Parameters<typeof enqueueComposerAgentMessage>[0] = {
+      client: {
+        ...client,
+        switchAgentProvider: async (agentId, options) => {
+          switches.push({ agentId, options });
+          return {};
+        },
+      },
+      agentId: "agent",
+      text: "do Z",
+      attachments: [],
+      stagedProviderSwitch: {
+        provider: "codex",
+        model: "gpt-5.4",
+        modeId: "auto",
+        thinkingOptionId: null,
+        providerOptions: { fast_mode: true },
+      },
+      onProviderSwitchQueued: () => {
+        queuedSwitches += 1;
+      },
+    };
+    await enqueueComposerAgentMessage(input);
+    // Nothing to send leaves the switch with the composer.
+    await enqueueComposerAgentMessage({ ...input, text: " " });
+
+    expect(queuedSwitches).toBe(1);
+    expect(client.calls).toEqual([]);
+    expect(switches).toEqual([
+      {
+        agentId: "agent",
+        options: {
+          provider: "codex",
+          model: "gpt-5.4",
+          modeId: "auto",
+          thinkingOptionId: null,
+          providerOptions: { fast_mode: true },
+          text: "do Z",
+          messageId: expect.any(String),
+          activeTurnBehavior: "queue",
+          attachments: [],
+        },
+      },
+    ]);
+  });
+
   it("rejects when the host refuses the message", async () => {
     const rejection = new Error("Agent not found");
     const client = createFakeSendClient({ rejection });

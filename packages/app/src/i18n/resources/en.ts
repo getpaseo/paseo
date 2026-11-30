@@ -184,6 +184,7 @@ export const en = {
       agentClosed: "{{title}} closed",
       changeRequestUpdate: "PR update",
       changeRequestUpdate_mr: "MR update",
+      switchesTo: "Switches to {{provider}}",
       attachmentCount_one: "{{count}} attachment",
       attachmentCount_other: "{{count}} attachments",
       alreadySending: "Message is already sending",

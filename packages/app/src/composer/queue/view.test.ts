@@ -30,6 +30,7 @@ function present(
     {
       t: i18n.t,
       agentTitle: (agentId) => options.titles?.[agentId] ?? null,
+      providerLabel: (provider) => provider.toUpperCase(),
     },
   );
 }
@@ -60,10 +61,17 @@ describe("presentQueue", () => {
         label: null,
         preview: "line one\nline two",
         attachmentLabel: "1 attachment",
+        switchLabel: null,
         canEdit: true,
         disabled: false,
       },
     ]);
+  });
+
+  it("says which provider a queued message switches the chat to", () => {
+    const [row] = present([item("a", { providerSwitch: { provider: "codex" } })]).rows;
+
+    expect(row).toMatchObject({ switchLabel: "Switches to CODEX" });
   });
 
   it("names the agent that sent a message and does not offer Edit", () => {
