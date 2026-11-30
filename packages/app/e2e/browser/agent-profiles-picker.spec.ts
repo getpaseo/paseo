@@ -128,6 +128,28 @@ test.describe("Agent profiles in the model picker", () => {
     }
   });
 
+  test("the compact drawer keeps a running agent's Profiles collapsed", async ({ page }) => {
+    const seed = await seedAgentProfiles([PROFILE]);
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "agent-profiles-compact-running-",
+      title: "Agent profiles compact running",
+      model: "ten-second-stream",
+      modeId: "load-test",
+    });
+
+    try {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await openAgentRoute(page, workspace);
+      await expectComposerVisible(page);
+      await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+      await expect(page.getByTestId("agent-controls-profiles")).toBeVisible();
+      await expect(page.getByTestId("agent-controls-profiles-list")).toHaveCount(0);
+    } finally {
+      await workspace.cleanup();
+      await seed.restore();
+    }
+  });
+
   test("a model row and its create-profile action are separate buttons", async ({ page }) => {
     const seed = await seedAgentProfiles([]);
     const workspace = await seedMockAgentWorkspace({

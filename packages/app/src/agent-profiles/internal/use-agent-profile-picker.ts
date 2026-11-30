@@ -43,6 +43,8 @@ export interface AgentProfilePickerRow {
 export interface AgentProfilePicker {
   rows: AgentProfilePickerRow[];
   applyProfile: (profileId: string) => void;
+  /** What a picked profile configures: a running agent, or the draft of a new one. */
+  target: AgentProfileApplyTarget["kind"];
 }
 
 export interface UseAgentProfilePickerInput {
@@ -166,7 +168,7 @@ export function useAgentProfilePicker(
   );
 
   return useMemo(
-    () => (isSupported && profiles !== null ? { rows, applyProfile } : null),
-    [applyProfile, isSupported, profiles, rows],
+    () => (isSupported && profiles !== null ? { rows, applyProfile, target: target.kind } : null),
+    [applyProfile, isSupported, profiles, rows, target.kind],
   );
 }
