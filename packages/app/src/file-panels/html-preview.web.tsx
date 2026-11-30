@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { isElectronRuntime } from "@/desktop/host";
 import { withPreviewCsp } from "./html-preview-csp";
 
 // `allow-scripts` alone: the file gets an opaque origin, so a plan page can run
@@ -16,11 +17,20 @@ import { withPreviewCsp } from "./html-preview-csp";
 // over with a directive browsers ignore.
 const SANDBOX = "allow-scripts";
 
+// Electron rejects iframe navigations above 2 MiB of encoded URL bytes.
+const MAX_DESKTOP_PREVIEW_URL_LENGTH = 2 * 1024 * 1024;
+
 const iframeStyle = {
   flex: 1,
   minHeight: 0,
   border: "none",
   backgroundColor: "white",
+} as const;
+
+const statusStyle = {
+  flex: 1,
+  display: "grid",
+  placeItems: "center",
 } as const;
 
 export function FileHtmlPreview({ html, testID }: { html: string; testID?: string }) {
@@ -31,6 +41,13 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
     () => `data:text/html;charset=utf-8,${encodeURIComponent(withPreviewCsp(html))}`,
     [html],
   );
+  if (source.length > MAX_DESKTOP_PREVIEW_URL_LENGTH && isElectronRuntime()) {
+    return (
+      <div role="status" style={statusStyle}>
+        {t("panels.file.tooLargeToDisplay")}
+      </div>
+    );
+  }
   return (
     // Each document loads in a new frame. The Source view keeps this preview mounted and hidden,
     // and it gets a changed document in the same render that shows it again. Chromium can leave a

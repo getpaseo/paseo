@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { render } from "@testing-library/react";
+import { render, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { FileHtmlPreview } from "./html-preview.web";
 
@@ -14,5 +14,23 @@ describe("FileHtmlPreview on web", () => {
 
     expect(changedFrame).not.toBe(firstFrame);
     expect(decodeURIComponent(changedFrame.getAttribute("src") ?? "")).toContain("Changed plan");
+  });
+
+  it("reports oversized desktop previews using the encoded URL length", () => {
+    window.paseoDesktop = { platform: "linux" };
+    try {
+      // Percent encoding puts this document over the limit even though its source is smaller.
+      const html = `<h1>Slides</h1><!--${" ".repeat(750_000)}-->`;
+      const view = render(<FileHtmlPreview html={html} testID="preview" />);
+
+      const preview = within(view.container);
+      expect(preview.getByRole("status").textContent).toBe("panels.file.tooLargeToDisplay");
+      expect(preview.queryByTestId("preview")).toBeNull();
+
+      view.rerender(<FileHtmlPreview html="<h1>Slides</h1>" testID="preview" />);
+      expect(preview.getByTestId("preview").getAttribute("sandbox")).toBe("allow-scripts");
+    } finally {
+      delete window.paseoDesktop;
+    }
   });
 });
