@@ -1,8 +1,11 @@
 import os from "node:os";
-import { realpathSync } from "node:fs";
+import { realpath as realpathCallback, realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import nodePath from "node:path";
+import { promisify } from "node:util";
 import pLimit from "p-limit";
+
+const realpathFallbackAsync = promisify(realpathCallback);
 
 /**
  * Expand tilde in path to home directory
@@ -60,8 +63,7 @@ export function createRealpathAwarePathMatcher(target: string): (candidate: stri
   };
 }
 
-export interface AsyncPathVariantResolver {
-  variants(value: string): Promise<string[]>;
+interface AsyncPathVariantResolver {
   matches(left: string, right: string): Promise<boolean>;
   isInsideRoot(root: string, candidate: string): Promise<boolean>;
   normalizeIdentity(value: string): Promise<string>;
@@ -72,10 +74,9 @@ export interface AsyncPathVariantResolver {
  * so multi-workspace scans never block the event loop with synchronous realpath calls.
  */
 export function createAsyncPathVariantResolver(options?: {
-  concurrency?: number;
   resolveRealpath?: (value: string) => Promise<string>;
 }): AsyncPathVariantResolver {
-  const limit = pLimit(options?.concurrency ?? 8);
+  const limit = pLimit(8);
   const resolvePath =
     options?.resolveRealpath ??
     (async (value: string) => {
@@ -83,14 +84,13 @@ export function createAsyncPathVariantResolver(options?: {
         return await realpath(value);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | undefined)?.code;
-        if (code && code !== "ENOENT" && code !== "ENOTDIR") {
-          return realpathSync(value);
+        if (code === "ENOSYS" || code === "EINVAL") {
+          return realpathFallbackAsync(value);
         }
         throw error;
       }
     });
   const canonicalCache = new Map<string, Promise<string | null>>();
-  const variantsCache = new Map<string, Promise<string[]>>();
 
   const resolveCanonical = (value: string): Promise<string | null> => {
     let pending = canonicalCache.get(value);
@@ -107,15 +107,9 @@ export function createAsyncPathVariantResolver(options?: {
     return pending;
   };
 
-  const variants = (value: string): Promise<string[]> => {
-    let pending = variantsCache.get(value);
-    if (!pending) {
-      pending = resolveCanonical(value).then((canonical) =>
-        canonical && canonical !== value ? [value, canonical] : [value],
-      );
-      variantsCache.set(value, pending);
-    }
-    return pending;
+  const variants = async (value: string): Promise<string[]> => {
+    const canonical = await resolveCanonical(value);
+    return canonical && canonical !== value ? [value, canonical] : [value];
   };
 
   const matches = async (left: string, right: string): Promise<boolean> => {
@@ -132,9 +126,7 @@ export function createAsyncPathVariantResolver(options?: {
       variants(root),
       variants(candidate),
     ]);
-    return rootVariants.some((rootVariant) =>
-      candidateVariants.some((candidateVariant) => isPathInsideRoot(rootVariant, candidateVariant)),
-    );
+    return matchRelativePathVariants({ rootVariants, candidateVariants }) !== null;
   };
 
   const normalizeIdentity = async (value: string): Promise<string> => {
@@ -159,7 +151,7 @@ export function createAsyncPathVariantResolver(options?: {
     }
   };
 
-  return { variants, matches, isInsideRoot, normalizeIdentity };
+  return { matches, isInsideRoot, normalizeIdentity };
 }
 
 let pathContainmentChecks: number | null = null;
