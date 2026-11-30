@@ -500,7 +500,7 @@ reuses the wrap it opened with.
   registration metadata, so it is in the snapshot before the provider first connects.
 - **One wrap per open.** A later hook, in the same plugin or a later one, may omit the wrap or return
   the same value. A different value fails the open.
-- **Fail closed.** `buildLaunchContext` admits a wrapped open before any session harness starts. It
+- **Fail closed.** The daemon validates a wrapped open before any session harness starts. It
   throws `LaunchWrapUnsupportedError` (`code: "launch_wrap_unsupported"`) when the provider does not
   declare support, or when a plugin provider's live connection lacks `session.launch_wrap`. A host
   that predates `wrap` rejects the key: the hook result schema is strict. A missing launcher fails the
@@ -521,7 +521,7 @@ fails. The guarantee does not cover:
 3. Host-side operations run unwrapped: availability and capability probes (the ACP connection's
    initialize probe included), catalog and session listing, version and update commands, usage
    queries, and Codex native archive and unarchive.
-4. Losing the plugin that chose the wrap is not covered: a later open without it runs unwrapped.
+4. Agent plugins can [require their open hook](#plugin-requirements). Terminals and worktree commands have no stored plugin requirement.
 
 Worktree placement is resolved before Git source planning, so a hook can change the branch and base
 without undoing fetched refs. Restores use the recorded destination and bypass creation hooks.
@@ -559,6 +559,20 @@ The same holds for a hook that runs inside an agent's lifecycle lane: an `agent.
 `agent.create.before` hook that awaits a write to the agent being opened (`setMetadata`, `setLabels`,
 an option, model, thinking or mode change) waits on the open, which waits on the hook. The hooks
 reference tells plugin authors to start such a write without awaiting it.
+
+### Plugin requirements
+
+The daemon saves each required plugin's installed ID on the Paseo agent. Before it calls the
+provider, the daemon checks which instance ran each required open hook. The same instance
+must still be connected and registered. Refresh checks the prepared launch before closing
+the current session and again before starting its replacement.
+
+The [hooks reference](../public-docs/plugins/hooks.md#require-your-plugin) describes how to opt in
+and which operations open a new Paseo agent.
+
+At startup, schedule recovery advances occurrences missed during downtime. Automatic and manual
+dispatch wait for plugin startup to finish. An occurrence that becomes due during plugin startup
+remains eligible for the first tick.
 
 ## Send notifications
 

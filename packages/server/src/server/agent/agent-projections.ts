@@ -30,6 +30,14 @@ import {
 } from "../persistence-hooks.js";
 export type { ManagedAgent };
 
+export function mergeRequiredPlugins(
+  stored: readonly string[] | undefined,
+  added?: readonly string[],
+): string[] | undefined {
+  const union = [...new Set([...(stored ?? []), ...(added ?? [])])];
+  return union.length > 0 ? union : undefined;
+}
+
 interface ProjectionOptions {
   title?: string | null;
   createdAt?: string;
@@ -100,6 +108,7 @@ export function toStoredAgentRecord(
     lastModeId: agent.currentModeId ?? config?.modeId ?? null,
     config: config ?? null,
     launchEnv: agent.launchEnv ? { ...agent.launchEnv } : undefined,
+    ...(agent.requiresPlugins?.length ? { requiresPlugins: [...agent.requiresPlugins] } : {}),
     runtimeInfo,
     controls: normalizeControls(agent.controls),
     persistence,

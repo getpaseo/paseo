@@ -11,7 +11,7 @@ import {
   AgentOptionControlSchema,
   AgentStatusSchema,
 } from "../messages.js";
-import { toStoredAgentRecord } from "./agent-projections.js";
+import { mergeRequiredPlugins, toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
@@ -67,6 +67,8 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   lastModeId: z.string().nullable().optional(),
   config: SERIALIZABLE_CONFIG_SCHEMA,
   launchEnv: z.record(z.string(), z.string()).optional(),
+  /** Runtime IDs of plugins that must be active for every open; absent when none opted in. */
+  requiresPlugins: z.array(z.string()).optional(),
   runtimeInfo: z
     .object({
       provider: z.string(),
@@ -388,8 +390,11 @@ export class AgentStorage {
         return undefined;
       }
 
-      const record = mutate(this.cache.get(agentId) ?? null);
-      await this.writeRecord(record);
+      // A snapshot or full-record write can have been prepared before a plugin opted in.
+      const existing = this.cache.get(agentId) ?? null;
+      const { requiresPlugins: added, ...record } = mutate(existing);
+      const requiresPlugins = mergeRequiredPlugins(existing?.requiresPlugins, added);
+      await this.writeRecord(requiresPlugins ? { ...record, requiresPlugins } : record);
       return undefined;
     });
 

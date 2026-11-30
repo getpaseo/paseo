@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import { AgentManager, AgentProviderSwitchStartError } from "../agent-manager.js";
+import {
+  AgentManager,
+  type AgentManagerOptions,
+  AgentProviderSwitchStartError,
+} from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import { ensureAgentLoaded } from "../agent-loading.js";
 import { startAgentRun } from "../agent-prompt.js";
@@ -15,6 +19,7 @@ import {
 import { openTestTimelineDatabase } from "../timeline/testing.js";
 import type {
   AgentClient,
+  AgentLaunchContext,
   AgentPersistenceHandle,
   AgentPromptInput,
   AgentProvider,
@@ -188,6 +193,7 @@ class FakeSession implements AgentSession {
 }
 
 class FakeClient implements AgentClient {
+  readonly supportsLaunchWrap = true;
   readonly capabilities = BASE_CAPABILITIES;
   readonly createdSessions: FakeSession[] = [];
   resumeCalls = 0;
@@ -209,7 +215,10 @@ class FakeClient implements AgentClient {
     return this.available;
   }
 
-  async createSession(_config: AgentSessionConfig): Promise<AgentSession> {
+  async createSession(
+    _config: AgentSessionConfig,
+    _launchContext?: AgentLaunchContext,
+  ): Promise<AgentSession> {
     if (this.failNextCreate) {
       const error = this.failNextCreate;
       this.failNextCreate = null;
@@ -245,7 +254,7 @@ class FakeClient implements AgentClient {
   }
 }
 
-function createHarness() {
+function createHarness(plugins?: Pick<AgentManagerOptions, "pluginLifecycle" | "pluginSessions">) {
   const dir = mkdtempSync(join(tmpdir(), "paseo-switch-test-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const cwd = mkdtempSync(join(tmpdir(), "paseo-switch-cwd-"));
@@ -261,6 +270,7 @@ function createHarness() {
     registry: storage,
     timeline,
     clients: { claude, codex },
+    ...plugins,
   });
   onTestFinished(async () => {
     await manager.flush().catch(() => undefined);
@@ -710,3 +720,88 @@ describe("AgentManager provider switching", () => {
 
 // Touch AgentProviderSwitchStartError to verify export
 void AgentProviderSwitchStartError;
+
+it.each(["live", "closed"] as const)(
+  "switching a %s guarded agent verifies the target open and keeps the requirement",
+  async (sourceState) => {
+    let activeInstance = "first";
+    const { cwd, storage, manager, codex, claude, timeline } = createHarness({
+      pluginLifecycle: {
+        emit() {},
+        wait: async () => {},
+        before: async (_name, request) => ({
+          ...request,
+          requiresPlugins: activeInstance === "first" ? ["sandbox"] : undefined,
+        }),
+        isPluginActive: (id, instance) => id === "sandbox" && instance === activeInstance,
+      },
+      pluginSessions: {
+        sessionLaunched() {},
+        sessionLaunchFailed() {},
+        closeSession() {},
+        sessionTools: () => [],
+        refreshSession: async () => ({ stale: false }),
+        callTool: async () => ({ isError: true, text: "No tools" }),
+        async openSession(request) {
+          return {
+            ...request,
+            tools: [],
+            mcpServerOwners: {},
+            participants: new Map([["sandbox", "first"]]),
+            wrap: ["/sandbox", request.provider],
+          };
+        },
+      },
+    });
+    claude.initialPersistenceNull = true;
+    const targetOpen = vi.spyOn(claude, "createSession");
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    if (sourceState === "closed") await manager.closeAgent(agent.id);
+    const switchProvider = () =>
+      manager.switchAgentProvider(agent.id, {
+        toProvider: "claude",
+        prompt: "continue",
+        messageId: "switch-guarded",
+      });
+
+    activeInstance = "replacement";
+    await expect(switchProvider()).rejects.toMatchObject({
+      code: "required_plugin_inactive",
+      pluginIds: ["sandbox"],
+    });
+    expect(targetOpen).not.toHaveBeenCalled();
+    expect(await timeline.readRows({ agentId: agent.id })).toEqual([]);
+    expect(codex.createdSessions[0]!.closed).toBe(sourceState === "closed");
+    expect(await storage.get(agent.id)).toMatchObject({
+      provider: "codex",
+      requiresPlugins: ["sandbox"],
+    });
+
+    activeInstance = "first";
+    const switched = await switchProvider();
+    expect(switched.agent).toMatchObject({
+      id: agent.id,
+      provider: "claude",
+      requiresPlugins: ["sandbox"],
+    });
+    expect(targetOpen.mock.calls.map(([, context]) => context?.wrap)).toEqual([
+      ["/sandbox", "claude"],
+    ]);
+    expect(await storage.get(agent.id)).toMatchObject({
+      provider: "claude",
+      requiresPlugins: ["sandbox"],
+    });
+
+    activeInstance = "replacement";
+    await expect(manager.reloadAgentSession(agent.id)).rejects.toMatchObject({
+      code: "required_plugin_inactive",
+    });
+    expect(claude.createdSessions[0]!.closed).toBe(false);
+    await manager.closeAgent(agent.id);
+    // Retrying the committed switch before its first turn recreates the handleless target.
+    await expect(switchProvider()).rejects.toMatchObject({ code: "required_plugin_inactive" });
+    expect(targetOpen).toHaveBeenCalledTimes(1);
+  },
+);

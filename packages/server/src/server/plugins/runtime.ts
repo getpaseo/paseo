@@ -1,6 +1,10 @@
 import { validateWorktreePath } from "../../utils/worktree-path.js";
 import type { PluginHookPayload } from "@getpaseo/plugin/server";
-import type { PluginLifecycleBeforeName, PluginWireBeforeRequests } from "./lifecycle/index.js";
+import type {
+  PluginBeforeResults,
+  PluginLifecycleBeforeName,
+  PluginWireBeforeRequests,
+} from "./lifecycle/index.js";
 import { SessionAttachments, type SessionOpenPlugin } from "./session-attachments.js";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import {
@@ -867,10 +871,20 @@ export class PluginRuntime {
     }
   }
 
+  isPluginActive(pluginId: string, instanceId?: string): boolean {
+    const loaded = this.plugins.get(pluginId);
+    return (
+      loaded?.child?.connected === true &&
+      loaded.hooks.includes("agent.open.before") &&
+      (instanceId === undefined || loaded.instanceId === instanceId)
+    );
+  }
+
   async before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     input: PluginWireBeforeRequests[Name],
-  ): Promise<PluginWireBeforeRequests[Name]> {
+  ): Promise<PluginBeforeResults[Name]> {
+    const requiresPlugins: string[] = [];
     let request = validateBeforeRequest(name, input);
     const plugins = [...this.plugins.values()].sort((left, right) => {
       return left.id.localeCompare(right.id);
@@ -880,6 +894,7 @@ export class PluginRuntime {
         continue;
       }
       try {
+        if (name === "agent.create.before") Object.assign(request, { requirePlugin: false });
         const output = await this.request(loaded, {
           type: "hook",
           requestId: randomUUID(),
@@ -887,6 +902,11 @@ export class PluginRuntime {
           input: request,
         });
         request = await validateBeforeResult(name, request, output);
+        if (
+          name === "agent.create.before" &&
+          takeRequirePlugin(loaded, request as { requirePlugin?: boolean })
+        )
+          requiresPlugins.push(loaded.id);
         if (name === "worktree.create.before") {
           const worktree = request as PluginWireBeforeRequests["worktree.create.before"];
           worktree.path = await validateWorktreePath({
@@ -900,7 +920,7 @@ export class PluginRuntime {
         });
       }
     }
-    return request;
+    return Object.assign(request, requiresPlugins.length ? { requiresPlugins } : {});
   }
 
   hasWorktreeManager(options?: {
@@ -1035,14 +1055,21 @@ export class PluginRuntime {
       .map((loaded) => ({
         id: loaded.id,
         instanceId: loaded.instanceId,
-        open: async (input) => {
+        open: async (input, report) => {
+          if (input.reason === "import") input = { ...input, requirePlugin: false };
           const output = await this.request(loaded, {
             type: "hook",
             requestId: randomUUID(),
             name: "agent.open.before",
             input,
           });
-          return validateBeforeResult("agent.open.before", input, output);
+          const { handlerRan, ...result } = z
+            .looseObject({ handlerRan: z.boolean() })
+            .parse(output);
+          const validated = await validateBeforeResult("agent.open.before", input, result);
+          const required = takeRequirePlugin(loaded, validated);
+          if (handlerRan) report?.(required);
+          return validated;
         },
         detach: (agentId) => {
           if (loaded.child)
@@ -1916,4 +1943,14 @@ function wireEvent<Name extends keyof PluginHookEvents>(
   event: PluginHookEvents[Name],
 ): PluginHookEvents[Name] {
   return name === "agent.turn.after" ? { ...event, timeline: [] } : event;
+}
+
+function takeRequirePlugin(loaded: LoadedPlugin, request: { requirePlugin?: boolean }): boolean {
+  const required = request.requirePlugin === true;
+  delete request.requirePlugin;
+  // An agent that requires a plugin without an open hook could never open.
+  if (required && !loaded.hooks.includes("agent.open.before")) {
+    throw new Error("requirePlugin needs an agent.open.before hook");
+  }
+  return required;
 }

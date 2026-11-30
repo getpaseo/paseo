@@ -40,6 +40,26 @@ export type PluginLifecycleBeforeName = Exclude<
   keyof PluginWireBeforeRequests,
   "agent.open.before"
 >;
+/** Create hooks return the runtime IDs that the daemon recorded during dispatch. */
+export type PluginBeforeResults = PluginWireBeforeRequests & {
+  "agent.create.before": PluginWireBeforeRequests["agent.create.before"] & {
+    requiresPlugins?: string[];
+  };
+};
+
+export class RequiredPluginInactiveError extends Error {
+  readonly code = "required_plugin_inactive" as const;
+  // A plain field: the plugin process loads this file with type stripping only.
+  readonly pluginIds: readonly string[];
+
+  constructor(pluginIds: readonly string[]) {
+    super(
+      `This agent needs plugin${pluginIds.length === 1 ? "" : "s"} ${pluginIds.join(", ")} active to open`,
+    );
+    this.name = "RequiredPluginInactiveError";
+    this.pluginIds = pluginIds;
+  }
+}
 
 const worktreeRequestFields = {
   repoRoot: z.string(),
@@ -105,8 +125,10 @@ const beforeSchemas = {
     env: true,
     metadata: true,
   })
-    // A plugin built before the field may omit it from its result; it can't change it.
-    .extend({ workspaceId: z.string().nullable().optional() })
+    .extend({
+      workspaceId: z.string().nullable().optional(),
+      requirePlugin: z.boolean().optional(),
+    })
     .strict(),
   "agent.open.before": z
     .object({
@@ -123,6 +145,7 @@ const beforeSchemas = {
       // Optional so a plugin that returns its own object keeps working; omitted means unchanged.
       metadata: z.record(z.string(), z.custom<JsonValue>()).optional(),
       appendSystemPrompt: z.array(z.string()).optional(),
+      requirePlugin: z.boolean().optional(),
       tools: z.array(agentToolMetadataSchema),
       env: z.record(z.string(), z.string()),
       mcpServers: CreateAgentRequestMessageSchema.shape.config.shape.mcpServers.unwrap(),
@@ -219,7 +242,7 @@ export interface PluginLifecycle {
   before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     request: PluginWireBeforeRequests[Name],
-  ): Promise<PluginWireBeforeRequests[Name]>;
+  ): Promise<PluginBeforeResults[Name]>;
 }
 
 export function validateBeforeRequest<Name extends keyof PluginWireBeforeRequests>(
@@ -316,6 +339,15 @@ function changesSessionOpenTarget(previous: SessionOpenRequest, next: SessionOpe
   );
 }
 
+// Omitted means unchanged, so a later handler that returns its own object keeps an earlier `true`.
+function mergeRequirePlugin(
+  previous: { requirePlugin?: boolean },
+  next: { requirePlugin?: boolean },
+): { requirePlugin?: boolean } {
+  const requirePlugin = next.requirePlugin ?? previous.requirePlugin;
+  return requirePlugin === undefined ? {} : { requirePlugin };
+}
+
 type WorktreeBeforeRequest = z.infer<(typeof beforeSchemas)["worktree.create.before"]>;
 
 function validateWorktreeBeforeResult(
@@ -352,6 +384,9 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
         "agent.open.before hooks can only change env, tools, mcpServers, appendSystemPrompt, and wrap",
       );
     }
+    if (previous.requirePlugin === undefined && next.requirePlugin !== undefined) {
+      throw new Error("agent.open.before hooks can set requirePlugin only on import opens");
+    }
     return {
       ...withWrap(result, keepSelectedWrap(name, previous.wrap, next.wrap)),
       background: previous.background,
@@ -359,6 +394,7 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
       ...(next.appendSystemPrompt === undefined && previous.appendSystemPrompt !== undefined
         ? { appendSystemPrompt: previous.appendSystemPrompt }
         : {}),
+      ...mergeRequirePlugin(previous, next),
     };
   }
   if (name === "agent.create.before") {
@@ -375,6 +411,7 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
       ...result,
       metadata: next.metadata ?? previous.metadata,
       workspaceId: previous.workspaceId ?? null,
+      ...mergeRequirePlugin(previous, next),
     };
   }
   if (name === "workspace.create.before") {
@@ -474,10 +511,9 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
   private async openSession(
     input: unknown,
     context: PluginHookContext,
-  ): Promise<SessionOpenWireRequest> {
+  ): Promise<SessionOpenWireRequest & { handlerRan: boolean }> {
     let request = validateBeforeRequest("agent.open.before", input);
-    // Attaching replaces the session's definitions for later calls; calls already running finish. The daemon detaches
-    // the session before an open that replaces the provider session.
+    let handlerRan = false;
     let tools: AgentToolDefinition[] = [];
     for (const handler of this.handlers.get("agent.open.before") ?? []) {
       context.signal.throwIfAborted();
@@ -485,6 +521,7 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
         { request: { ...structuredClone(request), tools: [...tools] } },
         context,
       );
+      handlerRan = true;
       if (result === undefined) continue;
       const local = sessionOpenLocalResultSchema.parse(result);
       const metadata = local.tools.map(serializeAgentTool);
@@ -500,7 +537,7 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
       request.mcpServers = {};
       delete request.appendSystemPrompt;
     } else this.agentTools?.attach(request.agentId, tools);
-    return request;
+    return { ...request, handlerRan };
   }
 
   cancel(id: string): void {

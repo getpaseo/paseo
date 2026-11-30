@@ -17979,3 +17979,63 @@ describe("unattended Hub execution permission auto-deny", () => {
     }
   });
 });
+
+test("recreation preserves history on refusal and applies the policy for the stored title", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-required-plugin-"));
+  onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const timeline = createStoredAgentTimeline(openTestTimelineDatabase());
+  const client = new LaunchWrapRecordingClient(true);
+  let participated = true;
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    timeline,
+    logger,
+    pluginLifecycle: {
+      emit() {},
+      wait: async () => {},
+      before: async (_name, request) => ({ ...request, requiresPlugins: ["sandbox"] }),
+      isPluginActive: () => true,
+    },
+    pluginSessions: {
+      ...launchWrapPluginSessions(() => undefined).sessions,
+      async openSession(request) {
+        return {
+          ...request,
+          tools: [],
+          mcpServerOwners: {},
+          participants: new Map(participated ? [["sandbox", "instance"]] : []),
+          wrap: request.title === "Private" ? ["/sandbox"] : undefined,
+        };
+      },
+    },
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    initialTitle: "Private",
+    workspaceId: undefined,
+  });
+  await manager.appendTimelineItem(agent.id, { type: "assistant_message", text: "keep this" });
+  await manager.closeAgent(agent.id);
+  await manager.flush();
+  const { persistence: _handle, ...record } = (await storage.get(agent.id))!;
+  await storage.upsert(record);
+  const rows = await timeline.readRows({ agentId: agent.id });
+  expect(rows).toHaveLength(1);
+
+  participated = false;
+  await expect(manager.createAgentFromRecord(agent.id)).rejects.toMatchObject({
+    code: "required_plugin_inactive",
+    pluginIds: ["sandbox"],
+  });
+  expect(client.calls.create).toBe(1);
+  expect(await timeline.readRows({ agentId: agent.id })).toEqual(rows);
+  expect(await storage.get(agent.id)).toEqual(record);
+  participated = true;
+  await manager.createAgentFromRecord(agent.id);
+  expect(client.launchContexts.map((context) => context?.wrap)).toEqual([
+    ["/sandbox"],
+    ["/sandbox"],
+  ]);
+  await manager.closeAgent(agent.id);
+});

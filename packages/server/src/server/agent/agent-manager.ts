@@ -10,7 +10,11 @@ import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "./agent-prompt.js";
 import { lastAssistantMessageText, TimelineProjection } from "./timeline-projection.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
-import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
+import {
+  describeHookAgent,
+  publishAgentStream,
+  RequiredPluginInactiveError,
+} from "../plugins/lifecycle/index.js";
 import { applyRecordPatch } from "../record-patch.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
@@ -75,7 +79,7 @@ import {
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
-import { toStoredAgentRecord } from "./agent-projections.js";
+import { mergeRequiredPlugins, toStoredAgentRecord } from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -529,8 +533,18 @@ export interface CreateAgentOptions {
   background?: boolean;
 }
 
+/** Plugin hooks plus the activity check that plugin requirements need on every open. */
+type AgentPluginLifecycle = PluginLifecycle & {
+  isPluginActive(pluginId: string, instanceId: string): boolean;
+};
+
+/** Create-path options that only a stored record supplies. */
+interface CreateAgentInternalOptions extends CreateAgentOptions {
+  requiresPlugins?: readonly string[];
+}
+
 export interface AgentManagerOptions {
-  pluginLifecycle?: PluginLifecycle;
+  pluginLifecycle?: AgentPluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
   clients?: ProviderClientMap;
   providerDefinitions?: ProviderEnabledMap;
@@ -673,6 +687,8 @@ interface ManagedAgentBase {
   config: AgentSessionConfig;
   /** Explicit launch overrides, before per-opening hooks and daemon-owned variables. */
   launchEnv?: Record<string, string>;
+  /** Runtime IDs of plugins that must be active for every open. Nothing releases them. */
+  requiresPlugins?: string[];
   runtimeInfo?: AgentRuntimeInfo;
   createdAt: Date;
   updatedAt: Date;
@@ -1144,6 +1160,7 @@ function extractSwitchSourceFromLive(
     owner: live.owner,
     background: live.background,
     launchEnv: live.launchEnv,
+    requiresPlugins: live.requiresPlugins,
     createdAt: live.createdAt,
     lastUserMessageAt: live.lastUserMessageAt,
     baseConfig: live.config as Partial<AgentSessionConfig>,
@@ -1167,6 +1184,7 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
     owner: storedRecord.owner,
     background: storedRecord.background ?? false,
     launchEnv: storedRecord.launchEnv,
+    requiresPlugins: storedRecord.requiresPlugins,
     createdAt: new Date(storedRecord.createdAt),
     lastUserMessageAt: storedRecord.lastUserMessageAt
       ? new Date(storedRecord.lastUserMessageAt)
@@ -1179,7 +1197,7 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
 }
 
 export class AgentManager {
-  private readonly pluginLifecycle: PluginLifecycle | undefined;
+  private readonly pluginLifecycle: AgentPluginLifecycle | undefined;
   private readonly retiredInternalAgents = new Map<
     string,
     RetiredInternalAgent & { expiresAt: number }
@@ -2011,9 +2029,13 @@ export class AgentManager {
   ): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(agentId ?? this.idFactory(), "createAgent");
     return this.trackAgentRegistrationOperation(
-      this.runLifecycleMutation(resolvedAgentId, () =>
-        this.createAgentInternal(config, resolvedAgentId, options),
-      ),
+      this.runLifecycleMutation(resolvedAgentId, async () => {
+        const stored = agentId ? await this.registry?.get(agentId) : undefined;
+        return this.createAgentInternal(config, resolvedAgentId, {
+          ...options,
+          requiresPlugins: stored?.requiresPlugins,
+        });
+      }),
     );
   }
 
@@ -2046,6 +2068,8 @@ export class AgentManager {
             owner: record.owner,
             background: record.background,
             env: record.launchEnv,
+            initialTitle: record.title,
+            requiresPlugins: record.requiresPlugins,
           },
           // The stored agent's history is still its own; registration keeps it.
           { history: "keep" },
@@ -2057,7 +2081,7 @@ export class AgentManager {
   private createAgentInternal(
     config: AgentSessionConfig,
     resolvedAgentId: string,
-    options: CreateAgentOptions,
+    options: CreateAgentInternalOptions,
     historyOptions: { history: "discard" | "keep" } = { history: "discard" },
   ): Promise<ManagedAgent> {
     return this.launchAgent(resolvedAgentId, () =>
@@ -2068,11 +2092,12 @@ export class AgentManager {
   private async createAgentSession(
     config: AgentSessionConfig,
     resolvedAgentId: string,
-    options: CreateAgentOptions,
+    options: CreateAgentInternalOptions,
     { history }: { history: "discard" | "keep" } = { history: "discard" },
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     config = this.withConvertedOptions(config);
+    let requiresPlugins = options.requiresPlugins;
     if (this.pluginLifecycle && !config.internal) {
       const sent = exposeFeatureValuesToHook(config);
       const request = await this.pluginLifecycle.before("agent.create.before", {
@@ -2092,9 +2117,11 @@ export class AgentManager {
         internal: config.internal,
       };
       options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
+      requiresPlugins = mergeRequiredPlugins(requiresPlugins, request.requiresPlugins);
     }
-    if (history === "keep") this.discardRuntimeState(resolvedAgentId);
-    else await this.deleteAgentState(resolvedAgentId);
+    if (this.agents.has(resolvedAgentId))
+      throw new Error(`Agent with id ${resolvedAgentId} already exists`);
+    this.discardRuntimeState(resolvedAgentId);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       config,
       resolvedAgentId,
@@ -2104,8 +2131,7 @@ export class AgentManager {
     const client = await this.requireAvailableClient({
       provider: storedConfig.provider,
     });
-    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
-    const launchContext = await this.buildLaunchContext(
+    const prepared = await this.prepareProviderOpen(
       resolvedAgentId,
       client,
       storedConfig.cwd,
@@ -2119,11 +2145,15 @@ export class AgentManager {
         background: options.background,
         labels: options.labels ?? {},
         metadata: options.metadata ?? {},
+        requiresPlugins,
       },
     );
+    const { launchContext } = prepared;
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const createOptions = this.buildCreateSessionOptions(options);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+    prepared.verify();
+    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
@@ -2135,6 +2165,8 @@ export class AgentManager {
       owner: options.owner,
       background: options.background,
       launchEnv: options.env ? { ...options.env } : undefined,
+      requiresPlugins,
+      resetTimeline: history === "discard",
     });
     if (!agent.internal) {
       this.pluginLifecycle?.emit("agent.create.after", {
@@ -2233,6 +2265,7 @@ export class AgentManager {
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
+    const requiresPlugins = record?.requiresPlugins;
     const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
     const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
 
@@ -2250,8 +2283,7 @@ export class AgentManager {
         `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
       );
     }
-    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
-    const launchContext = await this.buildLaunchContext(
+    const prepared = await this.prepareProviderOpen(
       resolvedAgentId,
       client,
       storedConfig.cwd,
@@ -2262,12 +2294,16 @@ export class AgentManager {
         purpose,
         workspaceId,
         title: record?.title ?? mergedConfig.title ?? null,
-        background: options?.background,
+        background: record?.background ?? options?.background,
         ...agentEntityData(record ?? options),
+        requiresPlugins,
       },
     );
+    const { launchContext } = prepared;
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+    prepared.verify();
+    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const session = await client.resumeSession(
       handle,
       providerLaunchConfig,
@@ -2291,6 +2327,7 @@ export class AgentManager {
         : {}),
       workspaceId,
       launchEnv,
+      requiresPlugins,
       persistence:
         purpose === "interactive" && session.persistenceUpdatedOnResume
           ? (session.describePersistence() ?? handle)
@@ -2326,7 +2363,6 @@ export class AgentManager {
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     this.requireEnabledProvider(input.provider);
-
     const client = await this.requireAvailableClient({ provider: input.provider });
     if (!client.importSession) {
       throw new Error(`Provider '${input.provider}' does not support importing sessions`);
@@ -2340,8 +2376,7 @@ export class AgentManager {
       resolvedAgentId,
       { resolveDefaultModel: false },
     );
-    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
-    const launchContext = await this.buildLaunchContext(
+    const prepared = await this.prepareProviderOpen(
       resolvedAgentId,
       client,
       storedConfig.cwd,
@@ -2354,8 +2389,11 @@ export class AgentManager {
         labels: input.labels ?? {},
       },
     );
+    const { launchContext } = prepared;
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+    prepared.verify();
+    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const imported = await client.importSession(
       {
         providerHandleId: input.providerHandleId,
@@ -2383,6 +2421,7 @@ export class AgentManager {
         labels: input.labels,
         workspaceId: input.workspaceId,
         providerHistory: importedEntries,
+        requiresPlugins: prepared.requiresPlugins,
         sessionMetrics: imported.sessionMetrics,
         persistence: imported.persistence,
         initialTitle,
@@ -2644,6 +2683,8 @@ export class AgentManager {
         owner: storedRecord.owner,
         background: storedRecord.background,
         env: storedRecord.launchEnv,
+        initialTitle: storedRecord.title,
+        requiresPlugins: storedRecord.requiresPlugins,
       },
       { history: "keep" },
     );
@@ -2820,7 +2861,7 @@ export class AgentManager {
 
     try {
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
-      const launchContext = await this.buildLaunchContext(
+      const { launchContext, verify } = await this.prepareProviderOpen(
         agentId,
         targetClient,
         storedConfig.cwd,
@@ -2834,6 +2875,7 @@ export class AgentManager {
           background: source.background,
           labels: source.labels,
           metadata: source.metadata,
+          requiresPlugins: source.requiresPlugins,
         },
       );
       const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -2842,6 +2884,7 @@ export class AgentManager {
         own: storedConfig.providerOptions,
       });
 
+      verify();
       targetSession = await targetClient.createSession(providerLaunchConfig, launchContext);
       await this.requireExternalMcpSupport(targetSession, providerLaunchConfig, launchContext);
       const targetRuntimeInfo = await targetSession.getRuntimeInfo().catch(() => undefined);
@@ -2912,6 +2955,7 @@ export class AgentManager {
         owner: source.owner,
         background: source.background,
         launchEnv: source.launchEnv,
+        requiresPlugins: source.requiresPlugins,
         createdAt: source.createdAt,
         updatedAt: new Date(),
         lastUserMessageAt: source.lastUserMessageAt,
@@ -3011,18 +3055,7 @@ export class AgentManager {
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
     this.assertAcceptingAgentRegistrations();
     let existing = this.requireSessionAgent(agentId);
-    if (this.hasInFlightRun(agentId)) {
-      await this.cancelAgentRunBefore(agentId, "reload");
-      existing = this.requireSessionAgent(agentId);
-    }
-    // An open rewind is judged from the resumed session's history.
-    const settleRewind = ((await this.timeline.describe({ agentId }))?.rewind ?? null) !== null;
-    const preservedLastUsage = existing.lastUsage;
-    const preservedSessionMetrics = existing.sessionMetrics;
-    const preservedLastError = existing.lastError;
-    const preservedAttention = existing.attention;
-    const handle = existing.persistence;
-    const provider = handle?.provider ?? existing.provider;
+    const provider = existing.persistence?.provider ?? existing.provider;
     const client = this.requireClient(provider);
     const refreshConfig = {
       ...existing.config,
@@ -3036,13 +3069,14 @@ export class AgentManager {
     );
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
-    const launchContext = await this.buildLaunchContext(
+    const { launchContext, verify } = await this.prepareProviderOpen(
       agentId,
       client,
       storedConfig.cwd,
       paseoToolPolicy,
       existing.launchEnv,
       {
+        requiresPlugins: existing.requiresPlugins,
         reason: "refresh",
         purpose: "interactive",
         workspaceId: existing.workspaceId,
@@ -3059,6 +3093,21 @@ export class AgentManager {
       options,
     );
 
+    // An open rewind is judged from the resumed session's history.
+    const settleRewind = ((await this.timeline.describe({ agentId }))?.rewind ?? null) !== null;
+    // A refused open must leave the current writer available.
+    verify();
+    if (this.hasInFlightRun(agentId)) {
+      await this.cancelAgentRunBefore(agentId, "reload");
+      existing = this.requireSessionAgent(agentId);
+      verify();
+    }
+    const preservedLastUsage = existing.lastUsage;
+    const preservedSessionMetrics = existing.sessionMetrics;
+    const preservedLastError = existing.lastError;
+    const preservedAttention = existing.attention;
+    const handle = existing.persistence;
+
     let session: AgentSession | undefined;
     let closedExisting: ManagedAgentClosed | undefined;
     let handedToRegistration = false;
@@ -3074,6 +3123,7 @@ export class AgentManager {
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+      verify();
       session = handle
         ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
         : await client.createSession(providerLaunchConfig, launchContext);
@@ -3085,6 +3135,7 @@ export class AgentManager {
       handedToRegistration = true;
       const registered = this.registerSession(session, storedConfig, agentId, {
         launchedOptions,
+        requiresPlugins: existing.requiresPlugins,
         labels: existing.labels,
         metadata: existing.metadata,
         workspaceId: existing.workspaceId,
@@ -6078,10 +6129,12 @@ export class AgentManager {
       initialTitle?: string | null;
       previousSessions?: AgentPersistenceHandle[];
       publishWhenReady?: boolean;
+      resetTimeline?: boolean;
       workspaceId?: string;
       owner?: AgentOwner;
       background?: boolean;
       launchEnv?: Record<string, string>;
+      requiresPlugins?: readonly string[];
     },
   ): Promise<ManagedAgent> {
     let registered = false;
@@ -6095,10 +6148,11 @@ export class AgentManager {
       const initialPersistedTitle = await this.resolveInitialPersistedTitle(
         resolvedAgentId,
         config,
-        options?.initialTitle ?? null,
+        options.initialTitle ?? null,
       );
 
       const now = new Date();
+      if (options.resetTimeline) await this.discardRetainedHistory(resolvedAgentId);
       // Read history before publishing the agent: a provider failure must leave the
       // session unregistered so the registration catch closes it.
       const timelineInit = await this.initializeAgentTimelineForRegister({
@@ -6389,6 +6443,7 @@ export class AgentManager {
           workspaceId?: string;
           owner?: AgentOwner;
           launchEnv?: Record<string, string>;
+          requiresPlugins?: readonly string[];
         }
       | undefined;
   }): ActiveManagedAgent {
@@ -6400,6 +6455,7 @@ export class AgentManager {
       workspaceId: options?.workspaceId,
       owner: options?.owner,
       launchEnv: options?.launchEnv,
+      requiresPlugins: mergeRequiredPlugins(options?.requiresPlugins),
       session,
       capabilities: session.capabilities,
       config,
@@ -6474,8 +6530,12 @@ export class AgentManager {
   }
 
   private async discardRetainedAgentState(agentId: string): Promise<void> {
-    const removed = await this.providerSubagents.deleteParent(agentId);
+    await this.discardRetainedHistory(agentId);
     this.discardRuntimeState(agentId);
+  }
+
+  private async discardRetainedHistory(agentId: string): Promise<void> {
+    const removed = await this.providerSubagents.deleteParent(agentId);
     for (const event of removed) this.publishProviderSubagent(event);
   }
 
@@ -8054,13 +8114,14 @@ export class AgentManager {
       : next;
   }
 
-  private async buildLaunchContext(
+  private async prepareProviderOpen(
     agentId: string,
     client: AgentClient,
     cwd: string,
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined,
-    env?: Record<string, string>,
-    opening?: {
+    env: Record<string, string> | undefined,
+    opening: {
+      requiresPlugins?: readonly string[];
       reason: PluginSessionOpenRequest["reason"];
       purpose: PluginSessionOpenRequest["purpose"];
       workspaceId?: string | null;
@@ -8069,7 +8130,8 @@ export class AgentManager {
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
     },
-  ): Promise<AgentLaunchContext> {
+  ) {
+    let transformed: Awaited<ReturnType<PluginSessionsRuntime["openSession"]>> | undefined;
     let appendSystemPrompt: string[] | undefined;
     let mcpServers: AgentSessionConfig["mcpServers"];
     let mcpServerOwners: Record<string, string> | undefined;
@@ -8079,17 +8141,17 @@ export class AgentManager {
         agentId,
         provider: client.provider,
         cwd,
-        workspaceId: opening?.workspaceId ?? null,
-        reason: opening?.reason ?? "resume",
-        purpose: opening?.purpose ?? "interactive",
+        workspaceId: opening.workspaceId ?? null,
+        reason: opening.reason,
+        purpose: opening.purpose,
         env: { ...env },
-        title: opening?.title ?? null,
-        background: opening?.background === true,
+        title: opening.title ?? null,
+        background: opening.background === true,
         ...agentEntityData(opening),
         tools: [],
         mcpServers: {},
       };
-      const transformed = await this.pluginSessions.openSession(request);
+      transformed = await this.pluginSessions.openSession(request);
       env = transformed.env;
       wrap = transformed.wrap;
       if (request.purpose === "interactive") {
@@ -8112,7 +8174,18 @@ export class AgentManager {
       },
     };
     await this.attachLaunchPaseoTools(context, agentId, client, paseoToolPolicy);
-    return context;
+    const requiresPlugins = mergeRequiredPlugins(
+      opening.requiresPlugins,
+      transformed?.requiresPlugins,
+    );
+    const verify = () => {
+      const missing = requiresPlugins?.filter((id) => {
+        const instance = transformed?.participants?.get(id);
+        return instance === undefined || !this.pluginLifecycle?.isPluginActive(id, instance);
+      });
+      if (missing?.length) throw new RequiredPluginInactiveError(missing);
+    };
+    return { launchContext: context, requiresPlugins, verify };
   }
 
   private async attachLaunchPaseoTools(
