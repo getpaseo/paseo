@@ -116,7 +116,7 @@ Agent Provider，包括 Paseo 自带的一等 Provider 和你在 `agents.provide
 }
 ```
 
-相对路径基于 `PASEO_HOME` 解析。已有的 worktree 保持原位；修改此设置只会改变 Paseo 之后创建和发现由 Paseo 管理的 worktree 的位置。
+相对路径基于 `PASEO_HOME` 解析。你也可以在 **设置 → 主机 → Workspaces** 中设置 worktree 根目录，重启 daemon 后生效。已有的 worktree 保持原位；修改此设置只会改变 Paseo 之后创建和发现由 Paseo 管理的 worktree 的位置。
 
 ## 语音 {#voice}
 

@@ -14,7 +14,7 @@ Git worktree 是工作区的一种。
 
 ## 目录结构与工作流程 {#layout-and-workflow}
 
-worktree 默认存放在 `$PASEO_HOME/worktrees/` 下，按源检出路径的哈希分组。你可以用 `config.json` 中的 `worktrees.root` 修改基础目录。每个 worktree 在其工作区创建时获得一个 slug 和一个分支。
+worktree 默认存放在 `$PASEO_HOME/worktrees/` 下，按源检出路径的哈希分组。你可以用 `config.json` 中的 `worktrees.root` 修改基础目录，或在 **设置 → 主机 → Workspaces** 中设置（重启 daemon 后生效）。每个 worktree 在其工作区创建时获得一个 slug 和一个分支。
 
 ```
 ~/.paseo/worktrees/

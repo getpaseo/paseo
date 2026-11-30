@@ -16,7 +16,7 @@ This page covers the git-specific details: where worktrees live, how branches ar
 
 ## Layout and workflow
 
-Worktrees live under `$PASEO_HOME/worktrees/` by default, grouped by a hash of the source checkout path. You can change the base directory with `worktrees.root` in `config.json`. Each worktree gets a slug and a branch when its workspace is created.
+Worktrees live under `$PASEO_HOME/worktrees/` by default, grouped by a hash of the source checkout path. You can change the base directory with `worktrees.root` in `config.json`, or in **Settings → Host → Workspaces** (applies after a daemon restart). Each worktree gets a slug and a branch when its workspace is created.
 
 ```
 ~/.paseo/worktrees/
