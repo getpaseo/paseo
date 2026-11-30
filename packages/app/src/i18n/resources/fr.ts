@@ -2039,6 +2039,17 @@ export const fr: TranslationResources = {
       fingerprintLabel: "Empreinte de la clé",
       relayLabel: "Relais",
       connect: "Se connecter",
+      savedHostLabel: "Hôte enregistré",
+      keyChanged: {
+        title: "L’identité de l’hôte a changé",
+        description:
+          "Ce lien utilise le même identifiant d’hôte que « {{label}} », mais une clé de chiffrement différente. Cela arrive si vous avez réinitialisé Paseo sur cette machine, ou si quelqu’un tente d’usurper votre hôte.",
+        passwordNote:
+          "Remplacer l’identité efface le mot de passe enregistré pour cet hôte. Ne continuez que si vous avez réinitialisé cet hôte vous-même.",
+        savedKeyLabel: "Clé enregistrée",
+        newKeyLabel: "Nouvelle clé",
+        replace: "Remplacer l’identité de l’hôte",
+      },
     },
     connectionMethods: {
       title: "Ajouter une connexion",

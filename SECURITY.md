@@ -44,6 +44,8 @@ The QR code or pairing link is the trust anchor. It contains the daemon's public
 
 When a daemon password is configured, relay clients send it in the encrypted `hello` message, so the relay never sees it. The daemon rejects a relay client that sends a wrong password or none, so a leaked pairing link alone does not grant access to a password-protected daemon.
 
+The app keeps one daemon key per saved host. A pairing link that names a saved host ID with a different key shows a "Host identity changed" warning with the saved and new key fingerprints. Cancel keeps the saved host unchanged. Replacing the identity removes every relay connection to the old key and clears the saved password, so the app never sends a password saved for one daemon key to another. Reset Paseo on a host and you see this warning once; see it for a host you did not reset and someone may be impersonating that host.
+
 ## Local daemon trust boundary
 
 By default, the daemon binds to `127.0.0.1`. With no password configured, anything that can reach the daemon socket can control the daemon. Loopback is reachable by other users on the machine and by some forwarding tools.

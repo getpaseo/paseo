@@ -2026,6 +2026,17 @@ export const ptBR: TranslationResources = {
       fingerprintLabel: "Impressão da chave",
       relayLabel: "Relay",
       connect: "Conectar",
+      savedHostLabel: "Host salvo",
+      keyChanged: {
+        title: "A identidade do host mudou",
+        description:
+          "Este link usa o mesmo ID de host que “{{label}}”, mas uma chave de criptografia diferente. Isso acontece se você redefiniu o Paseo nessa máquina, ou se alguém está tentando se passar pelo seu host.",
+        passwordNote:
+          "Substituir a identidade apaga a senha salva deste host. Continue apenas se você mesmo redefiniu este host.",
+        savedKeyLabel: "Chave salva",
+        newKeyLabel: "Nova chave",
+        replace: "Substituir identidade do host",
+      },
     },
     connectionMethods: {
       title: "Adicionar conexão",

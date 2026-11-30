@@ -1988,6 +1988,17 @@ export const ar: TranslationResources = {
       fingerprintLabel: "بصمة المفتاح",
       relayLabel: "المُرحّل",
       connect: "اتصال",
+      savedHostLabel: "المضيف المحفوظ",
+      keyChanged: {
+        title: "تغيّرت هوية المضيف",
+        description:
+          "يستخدم هذا الرابط معرّف المضيف نفسه الخاص بـ «{{label}}»، لكن بمفتاح تشفير مختلف. يحدث هذا إذا أعدت ضبط Paseo على ذلك الجهاز، أو إذا كان شخص ما يحاول انتحال هوية مضيفك.",
+        passwordNote:
+          "يؤدي استبدال الهوية إلى مسح أي كلمة مرور محفوظة لهذا المضيف. تابع فقط إذا أعدت ضبط هذا المضيف بنفسك.",
+        savedKeyLabel: "المفتاح المحفوظ",
+        newKeyLabel: "المفتاح الجديد",
+        replace: "استبدال هوية المضيف",
+      },
     },
     connectionMethods: {
       title: "إضافة اتصال",

@@ -2009,6 +2009,17 @@ export const ja: TranslationResources = {
       fingerprintLabel: "鍵のフィンガープリント",
       relayLabel: "リレー",
       connect: "接続",
+      savedHostLabel: "保存済みのホスト",
+      keyChanged: {
+        title: "ホストの識別情報が変わりました",
+        description:
+          "このリンクは「{{label}}」と同じホスト ID を使っていますが、暗号化キーが異なります。そのマシンで Paseo をリセットした場合や、誰かがあなたのホストになりすまそうとしている場合に起こります。",
+        passwordNote:
+          "識別情報を置き換えると、このホストに保存されたパスワードは消去されます。自分でこのホストをリセットした場合のみ続行してください。",
+        savedKeyLabel: "保存済みのキー",
+        newKeyLabel: "新しいキー",
+        replace: "ホストの識別情報を置き換える",
+      },
     },
     connectionMethods: {
       title: "接続を追加",
