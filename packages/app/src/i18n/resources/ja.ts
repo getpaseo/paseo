@@ -207,6 +207,10 @@ export const ja: TranslationResources = {
       pasteImageFailed: "画像を貼り付けられませんでした",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
     },
+    providerSwitch: {
+      switchingNextMessage: "次のメッセージで {{provider}} に切り替えます",
+      switchingAfterTurn: "このターン終了後に {{provider}} に切り替えます",
+    },
     clientCommands: {
       archiveAgent: "現在のエージェントをアーカイブ",
       freshDraft: "このエージェントをアーカイブして新しい下書きを開始",
@@ -280,6 +284,8 @@ export const ja: TranslationResources = {
       failedToLoad: "エージェントの読み込みに失敗しました",
       reconnecting: "再接続中",
       updating: "メッセージを更新中",
+      loadingAgent: "エージェントを読み込み中",
+      loadingHistory: "エージェントの履歴を読み込み中",
       timelineSyncFailed: "エージェントの履歴を更新できませんでした。",
       timelineSyncRetrying: "再試行しています…",
       archivingTitle: "エージェントをアーカイブ中...",
@@ -444,6 +450,13 @@ export const ja: TranslationResources = {
     },
     turnFooter: {
       workedFor: "作業時間 {{duration}}",
+    },
+    providerSwitch: {
+      switched: "{{from}} から {{to}} に切り替えました",
+      contextSummary: "{{count}} 件を引き継ぎました ({{chars}} / {{budget}} 文字)",
+      trimmed: "省略: {{reasons}}",
+      reasonTailWindow: "ウィンドウ外の古い履歴",
+      reasonCharBudget: "文字数上限",
     },
     compaction: {
       loading: "コンテキストを圧縮中...",
@@ -788,6 +801,8 @@ export const ja: TranslationResources = {
         resumeCommandUnavailable: "再開コマンドが利用できません",
         reloadingAgent: "エージェントを再読み込み中...",
         reloadedAgent: "エージェントを再読み込みしました",
+        reloadedAgentHistoryDiverged:
+          "エージェントを再読み込みしましたが、プロバイダーの履歴がこのチャットと一致しないため同期しませんでした",
         failedToReloadAgent: "エージェントの再読み込みに失敗しました",
         failedToCloseAgent: "エージェントを閉じられませんでした",
       },
@@ -1910,7 +1925,6 @@ export const ja: TranslationResources = {
     searchPlaceholder: "モデルを検索...",
     openProviderSettings: "{{provider}}の設定を開く",
     searchModelsAndProfilesPlaceholder: "モデルとプロファイルを検索...",
-    shownOfTotal: "{{total}} 件中 {{shown}} 件を表示",
     olderModels: "以前のモデル ({{count}})",
     allModels: "すべてのモデル ({{count}})",
     olderTag: "以前",
@@ -2017,7 +2031,6 @@ export const ja: TranslationResources = {
     },
     direct: {
       title: "直接接続",
-      helper: "Paseoサーバーのアドレスを入力してください。",
       fields: {
         host: "ホスト",
         port: "ポート",
@@ -2026,10 +2039,10 @@ export const ja: TranslationResources = {
         useSsl: "SSLを使用",
         connectionUri: "接続URI",
       },
-      advanced: {
-        label: "詳細設定",
-        show: "詳細設定を表示",
-        hide: "詳細設定を非表示",
+      modes: {
+        form: "フォーム",
+        uri: "URI",
+        uriOnlyLink: "ペアリングリンクはURIでのみ使用できます",
       },
       passwordVisibility: {
         show: "パスワードを表示",

@@ -1026,7 +1026,7 @@ test("preserves bypass capability across query restarts triggered by thinking ch
         effort: options.effort,
       });
 
-      return createBaseQueryMock(vi.fn(async () => ({ done: true, value: undefined })));
+      return createPendingQueryMock();
     },
   );
 

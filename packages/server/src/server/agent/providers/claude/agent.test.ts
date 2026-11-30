@@ -2847,18 +2847,37 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
           await transcript.close();
         }
 
+        const childImports = `
+            import { deepStrictEqual } from "node:assert";
+            import { ClaudeAgentClient } from ${JSON.stringify(new URL("./agent.ts", import.meta.url).href)};
+            import pino from ${JSON.stringify(import.meta.resolve("pino"))};
+        `;
+        // Cap the listing at its own budget on top of what loading the modules retains. A fixed
+        // cap also counted the module graph, which grows with unrelated imports.
+        const { stdout: loadedHeap } = await promisify(execFile)(process.execPath, [
+          "--expose-gc",
+          "--import",
+          import.meta.resolve("tsx"),
+          "--input-type=module",
+          "--eval",
+          `${childImports}
+            globalThis.gc();
+            console.log(process.memoryUsage().heapUsed);
+          `,
+        ]);
+        // Well under the 128 MiB transcript, so loading a whole history still runs out of heap.
+        const listingBudgetMiB = 64;
+        const heapCapMiB = Math.ceil(Number(loadedHeap) / (1024 * 1024)) + listingBudgetMiB;
+
         const { stdout } = await promisify(execFile)(
           process.execPath,
           [
-            "--max-old-space-size=96",
+            `--max-old-space-size=${heapCapMiB}`,
             "--import",
             import.meta.resolve("tsx"),
             "--input-type=module",
             "--eval",
-            `
-            import { deepStrictEqual } from "node:assert";
-            import { ClaudeAgentClient } from ${JSON.stringify(new URL("./agent.ts", import.meta.url).href)};
-            import pino from ${JSON.stringify(import.meta.resolve("pino"))};
+            `${childImports}
             import { mkdir, symlink } from "node:fs/promises";
             import path from "node:path";
             const clients = [];
@@ -4541,6 +4560,55 @@ describe("ClaudeAgentSession context window usage", () => {
 
       const nextTurn = await collectStreamEvents(session, "next compaction");
       expect(nextTurn.filter(isLoadingCompactionEvent)).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("shows Claude Code system notifications in the timeline and daemon log", async () => {
+    const logs: Array<{ level: number; msg: string; key?: string; text?: string }> = [];
+    const notification = (key: string, text: string, priority: string) => ({
+      type: "system",
+      subtype: "notification",
+      key,
+      text,
+      priority,
+      timeout_ms: 8000,
+      uuid: `uuid-${key}`,
+      session_id: "session-1",
+    });
+    const client = new ClaudeAgentClient({
+      logger: pino({}, { write: (line: string) => logs.push(JSON.parse(line)) }),
+      queryFactory: createQueryFactoryForTurns([
+        [
+          notification("code-mode-opt-in", "Code Mode isn't available.", "medium"),
+          notification("urgent", "Something needs attention.", "immediate"),
+          createSuccessResult(),
+        ],
+      ]),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+
+    try {
+      const events = await collectStreamEvents(session, "turn");
+
+      expect(
+        events.flatMap((event) =>
+          event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
+        ),
+      ).toEqual([
+        { type: "notification", level: "info", message: "Code Mode isn't available." },
+        { type: "notification", level: "warning", message: "Something needs attention." },
+      ]);
+      expect(
+        logs
+          .filter((entry) => entry.msg === "claude.notification")
+          .map(({ level, key, text }) => ({ level, key, text })),
+      ).toEqual([
+        { level: 30, key: "code-mode-opt-in", text: "Code Mode isn't available." },
+        { level: 40, key: "urgent", text: "Something needs attention." },
+      ]);
     } finally {
       await session.close();
     }

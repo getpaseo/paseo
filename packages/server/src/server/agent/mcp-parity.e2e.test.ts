@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { execSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { experimental_createMCPClient } from "ai";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -567,8 +567,10 @@ describe("Suite A: Core Fixes", () => {
         const notifications = await waitFor({
           timeoutMs: 10000,
           label: `${outcome} notification`,
-          check: () => {
-            const items = daemonHandle.daemon.agentManager.getTimeline(parentAgentId).filter(
+          check: async () => {
+            const items = (
+              await daemonHandle.daemon.agentManager.getTimeline(parentAgentId)
+            ).filter(
               (item) =>
                 item.type === "tool_call" &&
                 item.detail.type === "plain_text" &&
@@ -1152,6 +1154,36 @@ describe("Suite D: Provider Tools", () => {
 });
 
 describe("Suite E: Workspace Tools", () => {
+  test.each([false, true])(
+    "archive_workspace respects force=%s for untracked files",
+    async (force) => {
+      const created = await callToolStructured(topLevelClient, "create_workspace", {
+        isolation: "worktree",
+        path: worktreeRepoCwd,
+        baseBranch: "main",
+        branchName: `parity-archive-${force}`,
+      });
+      const cwd = str(created.cwd);
+      const file = path.join(cwd, "untracked.txt");
+      await writeFile(file, "keep this file");
+
+      const result = await callToolStructured(topLevelClient, "archive_workspace", {
+        workspaceId: str(created.workspaceId),
+        ...(force ? { force } : {}),
+      });
+      expect(result.removedDirectory).toBe(force);
+      if (force) {
+        await expect(readFile(file, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(result.directoryLeftBehind).toEqual({
+          path: cwd,
+          reason: "The worktree has uncommitted changes.",
+        });
+        await expect(readFile(file, "utf8")).resolves.toBe("keep this file");
+      }
+    },
+  );
+
   test("background worktree creation, discovery and archive use ordinary workspace ownership", async () => {
     const created = await callToolStructured(topLevelClient, "create_workspace", {
       isolation: "worktree",

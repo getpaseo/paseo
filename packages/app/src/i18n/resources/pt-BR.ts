@@ -206,6 +206,10 @@ export const ptBR: TranslationResources = {
       pasteImageFailed: "Falha ao colar a imagem",
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
     },
+    providerSwitch: {
+      switchingNextMessage: "Trocando para {{provider}} na próxima mensagem",
+      switchingAfterTurn: "Trocará para {{provider}} após este turno",
+    },
     clientCommands: {
       archiveAgent: "Arquivar o agente atual",
       freshDraft: "Arquivar este agente e iniciar um novo rascunho",
@@ -279,6 +283,8 @@ export const ptBR: TranslationResources = {
       failedToLoad: "Falha ao carregar agente",
       reconnecting: "Reconectando",
       updating: "Atualizando mensagens",
+      loadingAgent: "Carregando agente",
+      loadingHistory: "Carregando histórico do agente",
       timelineSyncFailed: "Não foi possível atualizar o histórico do agente.",
       timelineSyncRetrying: "Tentando novamente…",
       archivingTitle: "Arquivando agente...",
@@ -443,6 +449,13 @@ export const ptBR: TranslationResources = {
     },
     turnFooter: {
       workedFor: "Trabalhou por {{duration}}",
+    },
+    providerSwitch: {
+      switched: "Trocado de {{from}} para {{to}}",
+      contextSummary: "{{count}} itens transferidos ({{chars}} / {{budget}} caracteres)",
+      trimmed: "Cortado: {{reasons}}",
+      reasonTailWindow: "histórico anterior além da janela",
+      reasonCharBudget: "limite de caracteres",
     },
     compaction: {
       loading: "Compactando...",
@@ -786,6 +799,8 @@ export const ptBR: TranslationResources = {
         resumeCommandUnavailable: "Comando de retomada indisponível",
         reloadingAgent: "Recarregando agente...",
         reloadedAgent: "Agente recarregado",
+        reloadedAgentHistoryDiverged:
+          "Agente recarregado, mas o histórico do provedor não corresponde a este chat, então não foi sincronizado",
         failedToReloadAgent: "Falha ao recarregar agente",
         failedToCloseAgent: "Falha ao fechar agente",
       },
@@ -1923,7 +1938,6 @@ export const ptBR: TranslationResources = {
     searchPlaceholder: "Buscar modelos...",
     openProviderSettings: "Abrir configurações de {{provider}}",
     searchModelsAndProfilesPlaceholder: "Buscar modelos e perfis...",
-    shownOfTotal: "{{shown}} de {{total}} exibidos",
     olderModels: "Modelos anteriores ({{count}})",
     allModels: "Todos os modelos ({{count}})",
     olderTag: "Anterior",
@@ -2034,7 +2048,6 @@ export const ptBR: TranslationResources = {
     },
     direct: {
       title: "Conexão direta",
-      helper: "Informe o endereço de um servidor Paseo.",
       fields: {
         host: "Host",
         port: "Porta",
@@ -2043,10 +2056,10 @@ export const ptBR: TranslationResources = {
         useSsl: "Usar SSL",
         connectionUri: "URI da conexão",
       },
-      advanced: {
-        label: "Avançado",
-        show: "Mostrar avançado",
-        hide: "Ocultar avançado",
+      modes: {
+        form: "Formulário",
+        uri: "URI",
+        uriOnlyLink: "Links de pareamento só funcionam como URI",
       },
       passwordVisibility: {
         show: "Mostrar senha",

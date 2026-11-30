@@ -205,6 +205,10 @@ export const ar: TranslationResources = {
       pasteImageFailed: "تعذر لصق الصورة",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
+    providerSwitch: {
+      switchingNextMessage: "التبديل إلى {{provider}} في الرسالة التالية",
+      switchingAfterTurn: "سيتم التبديل إلى {{provider}} بعد هذا الدور",
+    },
     clientCommands: {
       archiveAgent: "أرشفة الوكيل الحالي",
       freshDraft: "أرشفة هذا الوكيل وابدأ مسودة جديدة",
@@ -278,6 +282,8 @@ export const ar: TranslationResources = {
       failedToLoad: "فشل تحميل الوكيل",
       reconnecting: "جارٍ إعادة الاتصال",
       updating: "جارٍ تحديث الرسائل",
+      loadingAgent: "جارٍ تحميل الوكيل",
+      loadingHistory: "جارٍ تحميل سجل الوكيل",
       timelineSyncFailed: "تعذر تحديث سجل الوكيل.",
       timelineSyncRetrying: "جارٍ إعادة المحاولة…",
       archivingTitle: "وكيل الارشيف...",
@@ -439,6 +445,13 @@ export const ar: TranslationResources = {
     },
     turnFooter: {
       workedFor: "عمل لمدة {{duration}}",
+    },
+    providerSwitch: {
+      switched: "تم التبديل من {{from}} إلى {{to}}",
+      contextSummary: "تم نقل {{count}} عنصر ({{chars}} / {{budget}} حرف)",
+      trimmed: "تم الاقتطاع: {{reasons}}",
+      reasonTailWindow: "سجل أقدم خارج النطاق",
+      reasonCharBudget: "حد الأحرف",
     },
     compaction: {
       loading: "الضغط...",
@@ -781,6 +794,8 @@ export const ar: TranslationResources = {
         resumeCommandUnavailable: "أمر الاستئناف غير متوفر",
         reloadingAgent: "وكيل إعادة التحميل...",
         reloadedAgent: "وكيل إعادة تحميل",
+        reloadedAgentHistoryDiverged:
+          "تمت إعادة تحميل الوكيل، لكن سجل المزوّد لا يطابق هذه المحادثة، لذا لم تتم مزامنته",
         failedToReloadAgent: "فشل في إعادة تحميل الوكيل",
         failedToCloseAgent: "فشل في إغلاق الوكيل",
       },
@@ -1889,7 +1904,6 @@ export const ar: TranslationResources = {
     searchPlaceholder: "نماذج البحث...",
     openProviderSettings: "افتح إعدادات{{provider}}",
     searchModelsAndProfilesPlaceholder: "البحث في النماذج والملفات الشخصية...",
-    shownOfTotal: "{{shown}} معروضة من {{total}}",
     olderModels: "نماذج أقدم ({{count}})",
     allModels: "كل النماذج ({{count}})",
     olderTag: "أقدم",
@@ -1996,7 +2010,6 @@ export const ar: TranslationResources = {
     },
     direct: {
       title: "اتصال مباشر",
-      helper: "أدخل عنوان خادم Paseo.",
       fields: {
         host: "Host",
         port: "ميناء",
@@ -2005,10 +2018,10 @@ export const ar: TranslationResources = {
         useSsl: "استخدم طبقة المقابس الآمنة",
         connectionUri: "معرف URI للاتصال",
       },
-      advanced: {
-        label: "متقدم",
-        show: "عرض متقدم",
-        hide: "إخفاء المتقدمة",
+      modes: {
+        form: "نموذج",
+        uri: "URI",
+        uriOnlyLink: "روابط الاقتران تعمل كـ URI فقط",
       },
       passwordVisibility: {
         show: "إظهار كلمة المرور",

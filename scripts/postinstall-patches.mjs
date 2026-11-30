@@ -63,6 +63,9 @@ const patchedPackages = [
   // each moved cell a fresh transform host. Reanimated re-applies a view's last animated
   // transform to every React commit, so a reused host painted one frame of new order plus old
   // drag translate (upstream computerjazz/react-native-draggable-flatlist#621, open).
+  // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
+  // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
+  // on launch. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",
@@ -121,6 +124,14 @@ const patchedPackages = [
   {
     nodeModulesPath: "packages/server/node_modules/@opencode-ai/sdk",
     patchPrefix: "@opencode-ai+sdk+",
+    cwd: "packages/server",
+  },
+  // Windows: wait 30 s instead of 5 s for the ConPTY output worker to report ready. A loaded
+  // machine delays that message past 5 s, and the program then exits with code -1 before it
+  // starts. Upstream keeps 5 s through 1.2.0-beta.18; keep while the server uses node-pty.
+  {
+    nodeModulesPath: "packages/server/node_modules/node-pty",
+    patchPrefix: "node-pty+",
     cwd: "packages/server",
   },
 ];

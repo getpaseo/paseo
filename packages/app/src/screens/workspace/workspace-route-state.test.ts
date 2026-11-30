@@ -31,8 +31,9 @@ function createWorkspaceDescriptor(): WorkspaceDescriptor {
 
 function resolve(input: {
   workspace?: WorkspaceDescriptor | null;
-  connectionStatus?: "online" | "offline";
+  connectionStatus?: "online" | "offline" | "connecting" | "idle";
   hasHydratedWorkspaces?: boolean;
+  hasRestoredCachedDirectory?: boolean;
   recovery?: WorkspaceRecoveryModel;
 }) {
   return resolveWorkspaceRouteState({
@@ -41,6 +42,7 @@ function resolve(input: {
     lastError: input.connectionStatus === "offline" ? "transport closed" : null,
     workspace: input.workspace ?? null,
     hasHydratedWorkspaces: input.hasHydratedWorkspaces ?? true,
+    hasRestoredCachedDirectory: input.hasRestoredCachedDirectory ?? true,
     recovery: input.recovery ?? { kind: "checking" },
   });
 }
@@ -68,6 +70,32 @@ describe("resolveWorkspaceRouteState", () => {
     });
   });
 
+  // The launch splash covers a wait on the cache, which ends without the host. Once only the
+  // host can deliver the workspace, the route shows what it is waiting for.
+  it.each(["online", "connecting", "idle", "offline"] as const)(
+    "waits on the cache while it can still restore the workspace and the host is %s",
+    (connectionStatus) => {
+      expect(
+        resolve({
+          connectionStatus,
+          hasHydratedWorkspaces: false,
+          hasRestoredCachedDirectory: false,
+        }),
+      ).toEqual({ kind: "loading", hostName: "Laptop", waitingFor: "cache" });
+    },
+  );
+
+  it.each(["connecting", "idle"] as const)(
+    "waits on the connection once the cache has no workspace and the host is %s",
+    (connectionStatus) => {
+      expect(resolve({ connectionStatus, hasHydratedWorkspaces: false })).toEqual({
+        kind: "loading",
+        hostName: "Laptop",
+        waitingFor: "connection",
+      });
+    },
+  );
+
   it("keeps a cached workspace visible while its host reconnects", () => {
     expect(
       resolve({ workspace: createWorkspaceDescriptor(), connectionStatus: "offline" }),
@@ -79,14 +107,16 @@ describe("resolveWorkspaceRouteState", () => {
     });
   });
 
-  it("waits for workspace hydration and authoritative recovery inspection", () => {
+  it("waits on the host for workspace hydration and authoritative recovery inspection", () => {
     expect(resolve({ hasHydratedWorkspaces: false })).toEqual({
       kind: "loading",
       hostName: "Laptop",
+      waitingFor: "workspace",
     });
     expect(resolve({ recovery: { kind: "checking" } })).toEqual({
       kind: "loading",
       hostName: "Laptop",
+      waitingFor: "workspace",
     });
   });
 
@@ -412,7 +442,7 @@ describe("post-restore handoff state machine", () => {
         lastError: "closed",
       },
       { kind: "unreachable", hostName: "Laptop", connectionStatus: "offline", lastError: "closed" },
-      { kind: "loading", hostName: "Laptop" },
+      { kind: "loading", hostName: "Laptop", waitingFor: "workspace" },
       { kind: "missing", hostName: "Laptop" },
       { kind: "recoveryUnavailable", hostName: "Laptop", message: "missing" },
       { kind: "recoveryInspectionFailed", hostName: "Laptop", error: "boom" },

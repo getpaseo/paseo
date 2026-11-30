@@ -134,17 +134,15 @@ describe("mobile model page", () => {
               providerId: section.providerId,
               status: section.status,
               expanded: section.expanded,
-              shown: section.shown,
-              total: section.total,
             }
           : section,
       ),
     ).toEqual([
-      { providerId: "claude", status: "ready", expanded: true, shown: 4, total: 19 },
-      { providerId: "codex", status: "ready", expanded: false, shown: 2, total: 2 },
-      { providerId: "opencode", status: "loading", expanded: false, shown: 0, total: 0 },
-      { providerId: "pi", status: "ready", expanded: false, shown: 2, total: 4 },
-      { providerId: "copilot", status: "error", expanded: false, shown: 0, total: 0 },
+      { providerId: "claude", status: "ready", expanded: true },
+      { providerId: "codex", status: "ready", expanded: false },
+      { providerId: "opencode", status: "loading", expanded: false },
+      { providerId: "pi", status: "ready", expanded: false },
+      { providerId: "copilot", status: "error", expanded: false },
     ]);
   });
 
@@ -154,10 +152,24 @@ describe("mobile model page", () => {
     expect(projection.sections[0]).toEqual({
       kind: "profiles",
       key: MODEL_PICKER_PROFILES_RAIL_KEY,
-      count: 2,
       expanded: false,
     });
     expect(projection.sections.find((section) => section.expanded)?.key).toBe("claude");
+  });
+
+  it("omits the Profiles accordion when extracted to Home, while still searching profiles", () => {
+    const extractedInput: MobileModelPageInput = {
+      ...inputWithProfiles,
+      showProfilesSection: false,
+    };
+    const browsed = browse(project([], extractedInput));
+    expect(browsed.sections.map((section) => section.key)).not.toContain(
+      MODEL_PICKER_PROFILES_RAIL_KEY,
+    );
+    const searched = project([{ kind: "query", query: "reviewer" }], extractedInput);
+    expect(searched.kind).toBe("search");
+    if (searched.kind !== "search") return;
+    expect(searched.profiles.map((item) => item.key)).toEqual(["profile:reviewer"]);
   });
 
   it("expands Profiles to list saved profiles, or Create profile when there are none", () => {
