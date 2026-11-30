@@ -3140,6 +3140,16 @@ export const zhCN: TranslationResources = {
       },
       workspaces: {
         unavailable: "连接到这个 Host 以管理 Workspace",
+        defaultProjectLocation: {
+          title: "默认项目位置",
+          hint: "克隆或创建项目时预选的父文件夹",
+          clear: "清除",
+        },
+        worktreesRoot: {
+          title: "Worktree 根目录",
+          hint: "新建 worktree 的基础目录，重启 daemon 后生效。当前：{{path}}",
+          clear: "清除",
+        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",

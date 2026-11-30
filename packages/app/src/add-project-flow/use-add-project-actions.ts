@@ -3,6 +3,8 @@ import { router } from "expo-router";
 import type { WorkspaceProjectDescriptorPayload } from "@getpaseo/protocol/messages";
 import { pickDirectory } from "@/desktop/pick-directory";
 import { getOpenProjectFailureReason, registerProjectDescriptor } from "@/hooks/open-project";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useCloneGithubProject, useOpenProject } from "@/hooks/use-open-project";
 import { getHostRuntimeStore, useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useAddProjectFlowStore } from "@/stores/add-project-flow-store";
@@ -45,6 +47,17 @@ export function useAddProjectActions(input: {
 }): AddProjectActions {
   const { hostId, setState, onClose } = input;
   const client = useHostRuntimeClient(hostId ?? "");
+  const localDaemonServerId = useLocalDaemonServerId();
+  const { config } = useDaemonConfig(hostId);
+  const configuredDefault = config?.defaultProjectLocation?.trim();
+  const browseDefaultPath =
+    hostId !== null &&
+    localDaemonServerId !== null &&
+    hostId === localDaemonServerId &&
+    configuredDefault &&
+    !configuredDefault.startsWith("~")
+      ? configuredDefault
+      : undefined;
   const openProject = useOpenProject(hostId);
   const cloneGithubProject = useCloneGithubProject(hostId);
   const setHasHydratedWorkspaces = useSessionStore((store) => store.setHasHydratedWorkspaces);
@@ -119,13 +132,15 @@ export function useAddProjectActions(input: {
     if (!hostId || submissionRef.current) return;
     void (async () => {
       try {
-        const path = await pickDirectory();
+        const path = await pickDirectory(
+          browseDefaultPath ? { defaultPath: browseDefaultPath } : {},
+        );
         if (path) openFolder(path);
       } catch {
         setState((state) => rejectSubmission(state, "Unable to browse for a folder"));
       }
     })();
-  }, [hostId, openFolder, setState]);
+  }, [browseDefaultPath, hostId, openFolder, setState]);
 
   const clone = useCallback(
     (repository: GithubRepositoryChoice, location: string) => {

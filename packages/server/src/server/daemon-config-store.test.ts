@@ -39,6 +39,7 @@ function reloadableConfig(
     enableTerminalAgentHooks: daemon.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: agents.idleRuntimeCleanup !== false,
     appendSystemPrompt: daemon.appendSystemPrompt ?? "",
+    defaultProjectLocation: daemon.defaultProjectLocation,
     terminalProfiles: daemon.terminalProfiles,
     agentProfiles: daemon.agentProfiles,
     cors: { allowedOrigins: [] },
@@ -2111,4 +2112,103 @@ test("usage policy persists across restart and live reload", async () => {
   } finally {
     rmSync(paseoHome, { recursive: true, force: true });
   }
+});
+
+describe("DaemonConfigStore location settings", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("patch defaultProjectLocation trims and persists under daemon, and empty string clears it", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-default-location-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig({}));
+
+    const updated = await store.patch({ defaultProjectLocation: "  /srv/projects  " });
+    expect(updated.defaultProjectLocation).toBe("/srv/projects");
+    expect(loadPersistedConfig(paseoHome).daemon?.defaultProjectLocation).toBe("/srv/projects");
+
+    const cleared = await store.patch({ defaultProjectLocation: "" });
+    expect(cleared.defaultProjectLocation).toBeUndefined();
+    expect(loadPersistedConfig(paseoHome).daemon?.defaultProjectLocation).toBeUndefined();
+  });
+
+  test("patch worktreesRoot persists worktrees.root, keeps servicePorts, and clears empty worktrees", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-worktrees-root-"));
+    tempDirs.push(paseoHome);
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        worktrees: { servicePorts: { range: "4000-4050" } },
+      }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
+
+    expect(store.get().activeWorktreesRoot).toBe(path.join(path.resolve(paseoHome), "worktrees"));
+
+    const updated = await store.patch({ worktreesRoot: "  /mnt/fast/worktrees  " });
+    expect(updated.worktreesRoot).toBe("/mnt/fast/worktrees");
+    expect(updated.activeWorktreesRoot).toBe(path.join(path.resolve(paseoHome), "worktrees"));
+    expect(loadPersistedConfig(paseoHome).worktrees).toEqual({
+      root: "/mnt/fast/worktrees",
+      servicePorts: { range: "4000-4050" },
+    });
+
+    // activeWorktreesRoot is read-only and ignored in patches.
+    const ignored = await store.patch({
+      activeWorktreesRoot: "/tmp/ignored",
+    } as Record<string, unknown>);
+    expect(ignored.activeWorktreesRoot).toBe(path.join(path.resolve(paseoHome), "worktrees"));
+
+    const clearedWithPorts = await store.patch({ worktreesRoot: "" });
+    expect(clearedWithPorts.worktreesRoot).toBeUndefined();
+    expect(loadPersistedConfig(paseoHome).worktrees).toEqual({
+      servicePorts: { range: "4000-4050" },
+    });
+
+    // Without servicePorts, clearing worktrees.root removes the empty worktrees object.
+    const noPortsHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-worktrees-empty-"));
+    tempDirs.push(noPortsHome);
+    const noPortsStore = new DaemonConfigStore(noPortsHome, reloadableConfig({}));
+    await noPortsStore.patch({ worktreesRoot: "/mnt/fast/worktrees" });
+    await noPortsStore.patch({ worktreesRoot: "" });
+    expect(loadPersistedConfig(noPortsHome).worktrees).toBeUndefined();
+  });
+
+  test("reload applies daemon.defaultProjectLocation and reports worktrees.root in restartRequiredPaths", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-location-reload-"));
+    tempDirs.push(paseoHome);
+    const initialPersisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(initialPersisted), undefined, {
+      reloadSource: {
+        resolve: (persisted) => ({
+          mutable: reloadableConfig(persisted),
+          overrideControlledPaths: [],
+        }),
+      },
+    });
+    const initialActive = store.get().activeWorktreesRoot;
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: { defaultProjectLocation: "/code/workspace" },
+        worktrees: { root: "/mnt/fast/worktrees" },
+      }),
+    );
+
+    const result = await store.reload();
+
+    expect(result.appliedPaths).toContain("daemon.defaultProjectLocation");
+    expect(result.appliedPaths).not.toContain("worktrees.root");
+    expect(result.restartRequiredPaths).toContain("worktrees.root");
+    expect(store.get().defaultProjectLocation).toBe("/code/workspace");
+    expect(store.get().worktreesRoot).toBe("/mnt/fast/worktrees");
+    expect(store.get().activeWorktreesRoot).toBe(initialActive);
+  });
 });

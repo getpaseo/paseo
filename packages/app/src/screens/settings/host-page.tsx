@@ -62,8 +62,10 @@ import { ICON_SIZE } from "@/styles/theme";
 import type { Theme } from "@/styles/theme";
 import { useProviderIcon } from "@/components/provider-icons";
 import { HostAgentToolsRow } from "./agent-tools-row";
+import { DefaultProjectLocationRow } from "./default-project-location-row";
 import { RestartRecoveryRow } from "./restart-recovery-card";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
+import { WorktreesRootRow } from "./worktrees-root-row";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
 
 const ThemedRestart = withUnistyles(RotateCw);
@@ -311,6 +313,9 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const supportsDefaultProjectLocation = useHostFeature(serverId, "defaultProjectLocationSetting");
+  const supportsWorktreesRoot = useHostFeature(serverId, "worktreesRootSetting");
+  const { config } = useDaemonConfig(serverId);
 
   if (!host) {
     return <HostNotFound />;
@@ -323,6 +328,14 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
         <>
           <SettingsSection title={t("settings.hostSections.workspaces")}>
             <AutoArchiveMergedWorkspacesCard serverId={serverId} />
+            {config && (supportsDefaultProjectLocation || supportsWorktreesRoot) ? (
+              <SettingsCard>
+                {supportsDefaultProjectLocation ? (
+                  <DefaultProjectLocationRow serverId={serverId} />
+                ) : null}
+                {supportsWorktreesRoot ? <WorktreesRootRow serverId={serverId} /> : null}
+              </SettingsCard>
+            ) : null}
           </SettingsSection>
           <MetadataGenerationPage serverId={serverId} />
         </>

@@ -3229,6 +3229,16 @@ export const ru: TranslationResources = {
       },
       workspaces: {
         unavailable: "Подключитесь к этому хосту, чтобы управлять рабочими пространствами",
+        defaultProjectLocation: {
+          title: "Расположение проектов по умолчанию",
+          hint: "Родительская папка, выбранная по умолчанию при клонировании или создании проекта",
+          clear: "Очистить",
+        },
+        worktreesRoot: {
+          title: "Корень worktree",
+          hint: "Базовая папка для новых worktree. Применяется после перезапуска daemon. Сейчас: {{path}}",
+          clear: "Очистить",
+        },
       },
       terminalProfiles: {
         unavailable: "Подключитесь к этому хосту, чтобы управлять профилями терминала",

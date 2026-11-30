@@ -527,6 +527,13 @@ function resolveAppendSystemPrompt(persisted: ReturnType<typeof loadPersistedCon
   return persisted.daemon?.appendSystemPrompt ?? "";
 }
 
+function resolveDefaultProjectLocation(
+  persisted: ReturnType<typeof loadPersistedConfig>,
+): string | undefined {
+  const trimmed = persisted.daemon?.defaultProjectLocation?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 function resolveUsageEnabled(persisted: ReturnType<typeof loadPersistedConfig>): boolean {
   return persisted.daemon?.usage?.enabled !== false;
 }
@@ -595,6 +602,7 @@ function resolveStaticLoadConfigSettings(
     browserToolsEnabled: tools.groups.browser,
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
+    defaultProjectLocation: resolveDefaultProjectLocation(persisted),
     ...resolveProfileLists(persisted),
     hostnames: mergeHostnames([
       persisted.daemon?.hostnames,
@@ -627,6 +635,7 @@ export type ResolvedDaemonSettings = Pick<
   | "autoArchiveAfterMerge"
   | "enableTerminalAgentHooks"
   | "appendSystemPrompt"
+  | "defaultProjectLocation"
   | "terminalProfiles"
   | "agentProfiles"
   | "skillSelection"

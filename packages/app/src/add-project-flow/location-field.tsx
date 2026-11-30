@@ -4,7 +4,7 @@ import { withUnistyles } from "react-native-unistyles";
 import { HardDrive } from "lucide-react-native";
 import { buildProjectPickerOptions } from "@/components/project-picker-options";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
-import { FieldTrigger } from "@/screens/new-workspace/form/field-trigger";
+import { FieldTrigger, type FieldTriggerVariant } from "@/screens/new-workspace/form/field-trigger";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { shortenPath } from "@/utils/shorten-path";
 import { buildSuggestedParentDirectories } from "./options";
@@ -24,6 +24,10 @@ interface LocationFieldProps {
   onChange: (location: string) => void;
   disabled: boolean;
   testID: string;
+  label?: string;
+  accessibilityLabel?: string;
+  title?: string;
+  variant?: FieldTriggerVariant;
 }
 
 /** Picks the parent directory for a new project: recent parents, a folder search, or a typed path. */
@@ -35,6 +39,10 @@ export function LocationField({
   onChange,
   disabled,
   testID,
+  label = "Location",
+  accessibilityLabel = "Project location",
+  title = "Location",
+  variant = "field",
 }: LocationFieldProps) {
   const anchorRef = useRef<View>(null);
   const [open, setOpen] = useState(false);
@@ -79,9 +87,9 @@ export function LocationField({
     <>
       <FieldTrigger
         ref={anchorRef}
-        variant="field"
-        label="Location"
-        accessibilityLabel="Project location"
+        variant={variant}
+        label={label}
+        accessibilityLabel={accessibilityLabel}
         icon={locationIcon}
         value={shortenPath(destination)}
         onPress={handleOpen}
@@ -98,7 +106,7 @@ export function LocationField({
         onSearchQueryChange={setQuery}
         searchPlaceholder="Search folders or enter a path"
         emptyText={search.error ?? (search.pending ? "Searching..." : "No matching folders")}
-        title="Location"
+        title={title}
         open={open}
         onOpenChange={handleOpenChange}
         anchorRef={anchorRef}

@@ -3186,6 +3186,16 @@ export const ko: TranslationResources = {
       },
       workspaces: {
         unavailable: "워크스페이스를 관리하려면 이 호스트에 연결하세요",
+        defaultProjectLocation: {
+          title: "기본 프로젝트 위치",
+          hint: "프로젝트를 복제하거나 생성할 때 미리 선택되는 상위 폴더",
+          clear: "지우기",
+        },
+        worktreesRoot: {
+          title: "Worktree 루트",
+          hint: "새 worktree의 기본 폴더. Daemon을 재시작한 후 적용됩니다. 사용 중: {{path}}",
+          clear: "지우기",
+        },
       },
       terminalProfiles: {
         unavailable: "터미널 프로필을 관리하려면 이 호스트에 연결하세요",
