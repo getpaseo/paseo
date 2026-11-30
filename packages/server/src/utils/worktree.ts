@@ -1962,8 +1962,8 @@ interface AdoptPluginWorktreeOptions {
   worktreeManagerPluginId: string;
   /** Worktree paths that existed before creation; an overlap fails instead of hijacking user worktrees. */
   existingWorktreePaths?: ReadonlySet<string>;
-  /** Remote head commit resolved before invoking the manager for change-request checkouts (`null` if unresolvable). */
-  expectedChangeRequestHeadSha?: string | null;
+  /** Head and remote resolved before invoking the manager for a change-request checkout. */
+  changeRequestHead?: { sha: string; remoteName: string };
 }
 
 export interface RunPluginWorktreeManagerCheckoutOptions<
@@ -2028,13 +2028,13 @@ async function runPluginWorktreeManagerCheckoutAtRepositoryRoot(
   if (!existingWorktreePaths) {
     return null;
   }
-  const expectedChangeRequestHeadSha =
+  const changeRequestHead =
     operation === "create" &&
     (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr")
-      ? await fetchChangeRequestHeadSha(cwd, source)
+      ? await fetchChangeRequestHead(cwd, source)
       : undefined;
   const managed = await run(
-    expectedChangeRequestHeadSha ? { changeRequestHeadSha: expectedChangeRequestHeadSha } : {},
+    changeRequestHead ? { changeRequestHeadSha: changeRequestHead.sha } : {},
   );
   if (!managed) return null;
   try {
@@ -2055,7 +2055,7 @@ async function runPluginWorktreeManagerCheckoutAtRepositoryRoot(
       worktreePath: validatedPath,
       worktreeManagerPluginId: managed.pluginId,
       existingWorktreePaths,
-      expectedChangeRequestHeadSha,
+      changeRequestHead,
     });
   } catch (error) {
     return cleanupFailedPluginWorktree(
@@ -2188,14 +2188,7 @@ async function assertNonOverlappingWorktreePath(input: {
 async function adoptPluginWorktree(
   options: AdoptPluginWorktreeOptions,
 ): Promise<Omit<CreatedWorktree, "branchName"> & { branchName: string | null }> {
-  const {
-    cwd,
-    source,
-    worktreePath,
-    worktreeManagerPluginId,
-    existingWorktreePaths,
-    expectedChangeRequestHeadSha,
-  } = options;
+  const { cwd, source, worktreePath, worktreeManagerPluginId, existingWorktreePaths } = options;
   const normalizedPath = await normalizePathForOwnership(worktreePath);
   const normalizedIdentity = normalizePathForIdentity(normalizedPath);
   if (existingWorktreePaths?.has(normalizedIdentity)) {
@@ -2243,21 +2236,30 @@ async function adoptPluginWorktree(
   }
   const branchName = detached ? null : rawBranch;
 
-  await verifyPluginCheckoutTarget({
-    cwd,
-    source,
-    worktreePath: normalizedPath,
-    branchName,
-    worktreeManagerPluginId,
-    expectedChangeRequestHeadSha,
-  });
-
-  if (
-    (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr") &&
-    branchName
-  ) {
-    const remotePlan = await resolveChangeRequestRemotePlan(cwd, source, branchName);
-    await applyWorktreeRemotePlan(cwd, branchName, remotePlan);
+  if (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr") {
+    const head = options.changeRequestHead ?? (await fetchChangeRequestHead(cwd, source));
+    await verifyPluginChangeRequestHead({
+      worktreePath: normalizedPath,
+      worktreeManagerPluginId,
+      expectedHead: head.sha,
+    });
+    if (branchName) {
+      const remotePlan = await resolveChangeRequestRemotePlan(
+        cwd,
+        source,
+        branchName,
+        head.remoteName,
+      );
+      await applyWorktreeRemotePlan(cwd, branchName, remotePlan);
+    }
+  } else {
+    await verifyPluginCheckoutTarget({
+      cwd,
+      source,
+      worktreePath: normalizedPath,
+      branchName,
+      worktreeManagerPluginId,
+    });
   }
 
   const metadata = await resolveWorktreeMetadata({ cwd, source, branchName });
@@ -2283,14 +2285,14 @@ async function adoptPluginWorktree(
  * Fetch the remote change-request head once into `refs/paseo/change-requests/<n>` so both the
  * worktree manager (via `request.headSha`) and adoption verification agree on one commit.
  */
-async function fetchChangeRequestHeadSha(
+async function fetchChangeRequestHead(
   cwd: string,
   source: Extract<WorktreeSource, { kind: "checkout-change-request" | "checkout-github-pr" }>,
-): Promise<string> {
+): Promise<{ sha: string; remoteName: string }> {
   const changeRequestNumber =
     source.kind === "checkout-github-pr" ? source.githubPrNumber : source.changeRequestNumber;
   const destination = `refs/paseo/change-requests/${changeRequestNumber}`;
-  await fetchFirstAvailableRef({
+  const remoteName = await fetchFirstAvailableRef({
     cwd,
     destination,
     sources: source.checkoutRefs ?? [
@@ -2300,20 +2302,15 @@ async function fetchChangeRequestHeadSha(
   const { stdout } = await runGitCommand(["rev-parse", "--verify", `${destination}^{commit}`], {
     cwd,
   });
-  return stdout.trim();
+  return { sha: stdout.trim(), remoteName };
 }
 
 async function verifyPluginChangeRequestHead(options: {
-  cwd: string;
-  source: Extract<WorktreeSource, { kind: "checkout-change-request" | "checkout-github-pr" }>;
   worktreePath: string;
   worktreeManagerPluginId: string;
-  expectedChangeRequestHeadSha?: string | null;
+  expectedHead: string;
 }): Promise<void> {
-  const { cwd, source, worktreePath, worktreeManagerPluginId, expectedChangeRequestHeadSha } =
-    options;
-  const expectedHead =
-    expectedChangeRequestHeadSha ?? (await fetchChangeRequestHeadSha(cwd, source));
+  const { worktreePath, worktreeManagerPluginId, expectedHead } = options;
   const { stdout: headStdout } = await runGitCommand(["rev-parse", "--verify", "HEAD^{commit}"], {
     cwd: worktreePath,
   });
@@ -2327,29 +2324,12 @@ async function verifyPluginChangeRequestHead(options: {
 
 async function verifyPluginCheckoutTarget(options: {
   cwd: string;
-  source: WorktreeSource;
+  source: Exclude<WorktreeSource, { kind: "checkout-change-request" | "checkout-github-pr" }>;
   worktreePath: string;
   branchName: string | null;
   worktreeManagerPluginId: string;
-  expectedChangeRequestHeadSha?: string | null;
 }): Promise<void> {
-  const {
-    cwd,
-    source,
-    worktreePath,
-    branchName,
-    worktreeManagerPluginId,
-    expectedChangeRequestHeadSha,
-  } = options;
-  if (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr") {
-    return verifyPluginChangeRequestHead({
-      cwd,
-      source,
-      worktreePath,
-      worktreeManagerPluginId,
-      expectedChangeRequestHeadSha,
-    });
-  }
+  const { cwd, source, worktreePath, branchName, worktreeManagerPluginId } = options;
   if (source.kind === "restore" || source.kind === "restore-from-base") {
     if (branchName !== source.branchName) {
       throw new Error(
@@ -2658,14 +2638,19 @@ async function resolveWorktreeSourcePlan({
       const localBranchName = await resolveUniqueLocalBranchName(cwd, localBranchCandidate);
       const changeRequestNumber =
         source.kind === "checkout-github-pr" ? source.githubPrNumber : source.changeRequestNumber;
-      await fetchFirstAvailableRef({
+      const remoteName = await fetchFirstAvailableRef({
         cwd,
         destination: `refs/heads/${localBranchName}`,
         sources: source.checkoutRefs ?? [
           { remoteName: "origin", remoteRef: `refs/pull/${changeRequestNumber}/head` },
         ],
       });
-      const remotePlan = await resolveChangeRequestRemotePlan(cwd, source, localBranchName);
+      const remotePlan = await resolveChangeRequestRemotePlan(
+        cwd,
+        source,
+        localBranchName,
+        remoteName,
+      );
 
       const metadata = await resolveWorktreeMetadata({
         cwd,
@@ -2686,14 +2671,15 @@ async function resolveChangeRequestRemotePlan(
   cwd: string,
   source: Extract<WorktreeSource, { kind: "checkout-change-request" | "checkout-github-pr" }>,
   localBranchName: string,
+  remoteName: string,
 ): Promise<Pick<WorktreeSourcePlan, "pushRemote" | "trackingRemote">> {
   const changeRequestNumber =
     source.kind === "checkout-github-pr" ? source.githubPrNumber : source.changeRequestNumber;
-  const shouldTrackOriginHead = source.trackOriginHead === true;
-  const trackingRemote = shouldTrackOriginHead
+  const shouldTrackHead = source.trackOriginHead === true;
+  const trackingRemote = shouldTrackHead
     ? await tryFetchWorktreeTrackingRemote({
         cwd,
-        remoteName: "origin",
+        remoteName,
         headRef: source.headRef,
       })
     : undefined;
@@ -2705,12 +2691,12 @@ async function resolveChangeRequestRemotePlan(
       headRef: source.headRef,
       track: true,
     };
-  } else if (shouldTrackOriginHead && localBranchName !== source.headRef) {
-    const originUrl = await getWorktreeRemotePushUrl(cwd, "origin");
-    if (originUrl) {
+  } else if (shouldTrackHead && localBranchName !== source.headRef) {
+    const remoteUrl = await getWorktreeRemotePushUrl(cwd, remoteName);
+    if (remoteUrl) {
       remotePlan.pushRemote = {
         name: `paseo-pr-${changeRequestNumber}`,
-        url: originUrl,
+        url: remoteUrl,
         headRef: source.headRef,
         track: false,
       };
