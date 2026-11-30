@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { getSyncedLoaderDotOpacity, getSyncedLoaderStep } from "./synced-loader-state";
+import { getSyncedLoaderDotOpacity, getSyncedLoaderStep } from "./state";
 
 describe("synced loader state", () => {
   test("advances through six wall-clock-aligned steps every 950 milliseconds", () => {
