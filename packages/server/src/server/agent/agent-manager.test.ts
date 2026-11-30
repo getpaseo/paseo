@@ -16009,6 +16009,55 @@ test("an out-of-band command racing idle cleanup waits for the resumed runtime",
   expect(h.prompts).toEqual([]);
 });
 
+test("an agent whose runtime idle cleanup released keeps its last usage, stored and reopened", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-idle-usage-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new SessionRecordingAgentClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  onTestFinished(async () => {
+    await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  const sweep = runtimeCleanup(manager);
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.runAgent(agent.id, "finish a turn");
+  const usage = {
+    inputTokens: 1200,
+    outputTokens: 80,
+    contextWindowMaxTokens: 200_000,
+    contextWindowUsedTokens: 1280,
+  };
+  client.sessions[0].pushEvent({ type: "usage_updated", provider: "codex", usage });
+  await manager.flush();
+
+  expect((await sweep({ now: new Date(Date.now() + 61 * 60_000) })).collected).toHaveLength(1);
+  expect(manager.getAgent(agent.id)).toBeNull();
+  const stored = buildStoredAgentPayload((await storage.get(agent.id))!, ["codex"], (p, own) =>
+    manager.effectiveOptionsFor(p, own),
+  );
+  expect(stored.lastUsage).toEqual(usage);
+
+  const states: ManagedAgent[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") states.push(event.agent);
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  await manager.clearAgentAttention(agent.id);
+  expect(states.map((state) => toAgentPayload(state).lastUsage)).toEqual([usage]);
+
+  const reopened = await ensureAgentLoaded(agent.id, {
+    agentManager: manager,
+    agentStorage: storage,
+    logger,
+  });
+  expect(toAgentPayload(reopened).lastUsage).toEqual(usage);
+});
+
 describe("agent options", () => {
   class OptionsSession extends TestAgentSession {
     readonly applied: ProviderOptions[] = [];
