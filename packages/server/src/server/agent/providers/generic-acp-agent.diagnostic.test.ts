@@ -24,6 +24,18 @@ function historyBudgetClock(): () => number {
 }
 
 describe("GenericACPAgentClient diagnostics", () => {
+  test("reports a provider exit while importing sessions before the listing deadline", async () => {
+    await withFakeACPAgent("exit-on-list", async (scriptPath, mode) => {
+      const client = new GenericACPAgentClient({
+        logger: createTestLogger(),
+        command: [process.execPath, scriptPath, mode],
+      });
+      await expect(
+        client.listImportableSessions({ signal: AbortSignal.timeout(2_000) }),
+      ).rejects.toThrow(/exit code 7[\s\S]*fixture listing diagnostic/);
+    });
+  });
+
   test("filters empty ACP sessions by replaying history and returns prompt previews", async () => {
     await withFakeACPAgent("history-list", async (scriptPath, mode, testDir) => {
       const closeTracePath = path.join(testDir, "session-close.jsonl");
@@ -335,6 +347,7 @@ async function withFakeACPAgent(
   mode:
     | "success"
     | "hang-session"
+    | "exit-on-list"
     | "history-list"
     | "history-load-failure"
     | "history-load-failures",
@@ -450,6 +463,11 @@ rl.on("line", (line) => {
     }
     send(message.id, {});
     return;
+  }
+
+  if (message.method === "session/list" && mode === "exit-on-list") {
+    fs.writeSync(2, "fixture listing diagnostic\\n");
+    process.exit(7);
   }
 
   if (message.method === "session/list" && mode === "history-list") {

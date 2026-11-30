@@ -1396,6 +1396,7 @@ export class ACPAgentClient implements AgentClient {
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
     const history = new ACPImportHistoryCollector();
+    const processExit = new AbortController();
     const signal = options?.signal ?? new AbortController().signal;
     signal.throwIfAborted();
     const probe = await this.spawnProcess(PROBE_ENV, {
@@ -1403,9 +1404,22 @@ export class ACPAgentClient implements AgentClient {
       deferCleanupOnError: true,
       ownsProcessGroup: true,
       client: this.buildProbeClient((params) => history.accept(params)),
+      onSpawned: ({ child, stderrChunks }) => {
+        // The SDK can leave session/list pending after EOF. On close, stderr is fully drained.
+        child.once("close", () => {
+          const detail = stderrChunks?.join("").trim();
+          const message = describeACPDisconnect(child);
+          processExit.abort(new Error(detail ? [message, detail].join("\n") : message));
+        });
+      },
     });
     try {
-      return await this.listImportableSessionsFromProbe(probe, history, options, signal);
+      return await this.listImportableSessionsFromProbe(
+        probe,
+        history,
+        options,
+        AbortSignal.any([signal, processExit.signal]),
+      );
     } finally {
       if (signal.aborted) {
         await this.closeProbe(probe);
