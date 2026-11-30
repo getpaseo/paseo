@@ -3182,15 +3182,35 @@ export const fr: TranslationResources = {
       tools: {
         instructionsTitle: "Instructions",
         toolsTitle: "Outils des agents",
+        pluginNote: "Les outils ajoutés par les plugins suivent aussi Activer les outils",
+        updateHostForGroups: "Mettez à jour cet hôte pour configurer chaque groupe d'outils",
+        groups: {
+          orchestration: {
+            title: "Orchestration",
+            hint: "Gérer les workspaces, les agents, les terminaux et les scripts",
+          },
+          schedules: {
+            title: "Planifications",
+            hint: "Créer et gérer des planifications et des heartbeats",
+          },
+          changeRequests: {
+            title: "Suivi des PR",
+            hint: "Surveiller les pull requests et merge requests",
+          },
+          browser: {
+            title: "Navigateur",
+            hint: "Contrôler les onglets du navigateur Paseo, y compris les sessions connectées. Activez uniquement pour des agents de confiance.",
+          },
+        },
       },
       orchestration: {
         title: "Orchestration",
         unavailable: "Connectez-vous à cet hôte pour gérer l’orchestration",
         enableTools: {
-          title: "Activer les outils Paseo",
-          hint: "Les agents pourront gérer les worktrees, les agents et les planifications",
-          accessibilityLabel: "Injecter les outils Paseo",
-          updateFailed: "Impossible de mettre à jour les outils Paseo.",
+          title: "Activer les outils",
+          hint: "Autorise Paseo et les plugins à fournir des outils aux agents.",
+          accessibilityLabel: "Activer les outils",
+          updateFailed: "Impossible de mettre à jour les outils.",
         },
         systemPrompt: {
           title: "Prompt système",

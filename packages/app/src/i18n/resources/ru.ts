@@ -3169,15 +3169,35 @@ export const ru: TranslationResources = {
       tools: {
         instructionsTitle: "Инструкции",
         toolsTitle: "Инструменты агентов",
+        pluginNote: "Инструменты плагинов также зависят от переключателя «Включить инструменты»",
+        updateHostForGroups: "Обновите этот хост, чтобы настраивать отдельные группы инструментов",
+        groups: {
+          orchestration: {
+            title: "Оркестрация",
+            hint: "Управление рабочими пространствами, агентами, терминалами и скриптами",
+          },
+          schedules: {
+            title: "Расписания",
+            hint: "Создание и управление расписаниями и heartbeat",
+          },
+          changeRequests: {
+            title: "Отслеживание PR",
+            hint: "Отслеживание обновлений pull request и merge request",
+          },
+          browser: {
+            title: "Браузер",
+            hint: "Управление вкладками браузера Paseo, включая авторизованные сессии. Включайте только для доверенных агентов.",
+          },
+        },
       },
       orchestration: {
         title: "Оркестрация",
         unavailable: "Подключитесь к этому хосту, чтобы управлять оркестрацией.",
         enableTools: {
-          title: "Включить инструменты Paseo",
-          hint: "Агенты смогут управлять worktree, агентами и расписаниями.",
-          accessibilityLabel: "Добавить инструменты Paseo",
-          updateFailed: "Не удалось обновить инструменты Paseo.",
+          title: "Включить инструменты",
+          hint: "Позволяет Paseo и плагинам предоставлять агентам инструменты.",
+          accessibilityLabel: "Включить инструменты",
+          updateFailed: "Не удалось обновить инструменты.",
         },
         systemPrompt: {
           title: "Системный промпт",
