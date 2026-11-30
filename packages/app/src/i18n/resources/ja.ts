@@ -2018,7 +2018,6 @@ export const ja: TranslationResources = {
     },
     direct: {
       title: "直接接続",
-      helper: "Paseoサーバーのアドレスを入力してください。",
       fields: {
         host: "ホスト",
         port: "ポート",
@@ -2027,10 +2026,10 @@ export const ja: TranslationResources = {
         useSsl: "SSLを使用",
         connectionUri: "接続URI",
       },
-      advanced: {
-        label: "詳細設定",
-        show: "詳細設定を表示",
-        hide: "詳細設定を非表示",
+      modes: {
+        form: "フォーム",
+        uri: "URI",
+        uriOnlyLink: "ペアリングリンクはURIでのみ使用できます",
       },
       passwordVisibility: {
         show: "パスワードを表示",

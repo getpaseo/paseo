@@ -2034,7 +2034,6 @@ export const ru: TranslationResources = {
     },
     direct: {
       title: "Прямое подключение",
-      helper: "Введите адрес сервера Paseo.",
       fields: {
         host: "Хост",
         port: "Порт",
@@ -2043,10 +2042,10 @@ export const ru: TranslationResources = {
         useSsl: "Использовать SSL",
         connectionUri: "URI подключения",
       },
-      advanced: {
-        label: "Дополнительные параметры",
-        show: "Показать дополнительные параметры",
-        hide: "Скрыть дополнительные параметры",
+      modes: {
+        form: "Форма",
+        uri: "URI",
+        uriOnlyLink: "Ссылки для сопряжения работают только как URI",
       },
       passwordVisibility: {
         show: "Показать пароль",
