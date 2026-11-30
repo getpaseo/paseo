@@ -3427,6 +3427,21 @@ export class DaemonClientCore {
     });
   }
 
+  /** Retry with the same request ID to recover the persisted archive receipt. */
+  async archiveWorkspaceRecord(
+    workspaceId: string,
+    requestId: string,
+  ): Promise<CorrelatedResponsePayload<"workspace.archive.record.response">> {
+    if (this.lastServerInfoMessage?.features?.workspaceArchiveRecord !== true) {
+      throw new Error("Update the host to archive a workspace without removing its checkout.");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.record.response">({
+      requestId,
+      message: { type: "workspace.archive.record.request", workspaceId },
+      timeout: 0,
+    });
+  }
+
   observeWorkspaceSetup(
     workspaceId: string,
     options?: { signal?: AbortSignal },

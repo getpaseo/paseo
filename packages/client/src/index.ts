@@ -236,6 +236,11 @@ export interface PaseoWorkspaceActions {
     workspace: string | PaseoWorkspaceHandle,
     requestId?: string,
   ): Promise<PaseoWorkspaceArchiveResult>;
+  /** Archives the record and leaves its checkout in place. Reuse the request ID to recover the receipt. */
+  archiveRecord(
+    workspace: string | PaseoWorkspaceHandle,
+    requestId: string,
+  ): Promise<PaseoWorkspaceArchiveResult>;
   /**
    * Local event subscription over the low-level driver's workspace_update stream.
    * The returned function only removes this SDK listener.
@@ -872,6 +877,8 @@ export function createPaseoApi(
       },
       archive: (workspace, requestId) =>
         daemonClient.archiveWorkspace(resolveWorkspaceId(workspace), requestId),
+      archiveRecord: (workspace, requestId) =>
+        daemonClient.archiveWorkspaceRecord(resolveWorkspaceId(workspace), requestId),
       subscribe: listenWorkspaces,
     },
     agents: {

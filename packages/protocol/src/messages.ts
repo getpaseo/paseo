@@ -3071,6 +3071,12 @@ export const ProjectGithubCloneRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const WorkspaceArchiveRecordRequestSchema = z.object({
+  type: z.literal("workspace.archive.record.request"),
+  workspaceId: z.string().min(1),
+  requestId: z.string().min(1),
+});
+
 export const ArchiveWorkspaceRequestSchema = z.object({
   type: z.literal("archive_workspace_request"),
   workspaceId: z.string(),
@@ -3871,6 +3877,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceGithubSearchRepositoriesRequestSchema,
   ProjectGithubCloneRequestSchema,
   ArchiveWorkspaceRequestSchema,
+  WorkspaceArchiveRecordRequestSchema,
   WorkspaceCreateRequestSchema,
   AgentCreateRequestSchema,
   CreationSubscribeRequestSchema,
@@ -4252,6 +4259,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceRecovery: z.boolean().optional(),
         // COMPAT(workspaceArchiveUndo): added in v0.15.3, remove gate after 2027-05-06.
         workspaceArchiveUndo: z.boolean().optional(),
+        // COMPAT(workspaceArchiveRecord): remove the gate once all supported hosts implement it.
+        workspaceArchiveRecord: z.boolean().optional(),
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: z.boolean().optional(),
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
@@ -5281,6 +5290,10 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     // An undo stopped this archive before it finished; `error` carries the reason.
     canceled: z.boolean().optional(),
   }),
+});
+
+export const WorkspaceArchiveRecordResponseSchema = ArchiveWorkspaceResponseMessageSchema.extend({
+  type: z.literal("workspace.archive.record.response"),
 });
 
 export const FetchAgentResponseMessageSchema = z.object({
@@ -8056,6 +8069,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   LegacyListAvailableEditorsResponseMessageSchema,
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
+  WorkspaceArchiveRecordResponseSchema,
   FetchAgentResponseMessageSchema,
   FetchAgentTimelineResponseMessageSchema,
   AgentTimelineReplacementMessageSchema,

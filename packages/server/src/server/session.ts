@@ -3689,6 +3689,7 @@ export class Session {
         return this.handleWorkspaceGithubSearchRepositoriesRequest(msg);
       case "project.github.clone.request":
         return this.handleProjectGithubCloneRequest(msg);
+      case "workspace.archive.record.request":
       case "archive_workspace_request":
         return this.handleArchiveWorkspaceRequest(msg);
       case "project.remove.request":
@@ -7082,11 +7083,16 @@ export class Session {
       }));
   }
 
-  private async archiveWorkspaceRecord(workspaceId: string, archivedAt?: string): Promise<void> {
+  private async archiveWorkspaceRecord(
+    workspaceId: string,
+    archivedAt?: string,
+    recordArchiveRequestId?: string,
+  ): Promise<void> {
     const archiveTimestamp = archivedAt ?? new Date().toISOString();
     const existingWorkspace = await archivePersistedWorkspaceRecord({
       workspaceId,
       archivedAt: archiveTimestamp,
+      context: { recordArchiveRequestId },
       workspaceRegistry: this.workspaceRegistry,
     });
     if (!existingWorkspace) {
@@ -8742,8 +8748,16 @@ export class Session {
   }
 
   private async handleArchiveWorkspaceRequest(
-    request: Extract<SessionInboundMessage, { type: "archive_workspace_request" }>,
+    request: Extract<
+      SessionInboundMessage,
+      { type: "archive_workspace_request" | "workspace.archive.record.request" }
+    >,
   ): Promise<void> {
+    const recordOnly = request.type === "workspace.archive.record.request";
+    const force = request.type === "archive_workspace_request" ? request.force : undefined;
+    const responseType = recordOnly
+      ? "workspace.archive.record.response"
+      : "archive_workspace_response";
     try {
       // Claim the archive queue before any await, so an undo sent right behind this request
       // queues after it and cancels it instead of running first.
@@ -8768,8 +8782,8 @@ export class Session {
               findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
               getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
               listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
-              archiveWorkspaceRecord: (workspaceId, archivedAt) =>
-                this.archiveWorkspaceRecord(workspaceId, archivedAt),
+              archiveWorkspaceRecord: (workspaceId, archivedAt, recordRequestId) =>
+                this.archiveWorkspaceRecord(workspaceId, archivedAt, recordRequestId),
               emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
               markWorkspaceArchiving: (workspaceIds, archivingAt) =>
                 this.markWorkspaceArchiving(workspaceIds, archivingAt),
@@ -8778,25 +8792,27 @@ export class Session {
                 assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
               isCheckoutUntrusted: (checkoutPath) =>
                 isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
-              killTerminalsForWorkspace: (workspaceId) =>
-                this.terminalController.killTerminalsForWorkspace(workspaceId),
+              killTerminalsForWorkspace: (workspaceId, strict) =>
+                this.terminalController.killTerminalsForWorkspace(workspaceId, strict),
               stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
               sessionLogger: this.sessionLogger,
             },
             {
               scope: { kind: "workspace", workspaceId: existing.workspaceId },
-              force: request.force,
+              force,
+              recordOnly,
               requestId: request.requestId,
               signal,
             },
           );
         },
-        request.force,
+        force,
+        recordOnly ? request.requestId : undefined,
       );
 
       if (outcome.kind === "canceled") {
         this.emit({
-          type: "archive_workspace_response",
+          type: responseType,
           payload: {
             requestId: request.requestId,
             workspaceId: request.workspaceId,
@@ -8808,10 +8824,13 @@ export class Session {
         return;
       }
 
-      const archivedWorkspace = await this.workspaceRegistry.get(request.workspaceId);
-      const archivedAt = archivedWorkspace?.archivedAt ?? new Date().toISOString();
+      const archivedAt = recordOnly
+        ? outcome.result.recordArchivedAt
+        : ((await this.workspaceRegistry.get(request.workspaceId))?.archivedAt ??
+          new Date().toISOString());
+      if (!archivedAt) throw new Error("Record-only archive has no persisted completion.");
       this.emit({
-        type: "archive_workspace_response",
+        type: responseType,
         payload: {
           requestId: request.requestId,
           workspaceId: request.workspaceId,
@@ -8828,7 +8847,7 @@ export class Session {
         "Failed to archive workspace",
       );
       this.emit({
-        type: "archive_workspace_response",
+        type: responseType,
         payload: {
           requestId: request.requestId,
           workspaceId: request.workspaceId,

@@ -17,7 +17,7 @@ interface PendingArchive {
 }
 
 type LaneEntry =
-  | ({ kind: "archiving"; force: boolean } & PendingArchive)
+  | ({ kind: "archiving"; force: boolean; recordRequestId?: string } & PendingArchive)
   | {
       kind: "restoring";
       pendingArchive: PendingArchive | null;
@@ -76,12 +76,19 @@ export class WorkspaceArchiveOperations {
     workspaceId: string,
     run: (signal: AbortSignal) => Promise<ArchiveResult>,
     force = false,
+    recordRequestId?: string,
   ): Promise<WorkspaceArchiveOutcome> {
     const current = this.lanes.get(workspaceId);
     if (current?.kind === "archiving") {
-      if (current.force === force) return current.done;
+      if (current.force === force && current.recordRequestId === recordRequestId) {
+        return current.done;
+      }
       return Promise.reject(
-        new Error("An archive with different force settings is already running."),
+        new Error(
+          current.recordRequestId !== undefined || recordRequestId !== undefined
+            ? "A different workspace archive is already running."
+            : "An archive with different force settings is already running.",
+        ),
       );
     }
     const controller = new AbortController();
@@ -95,7 +102,7 @@ export class WorkspaceArchiveOperations {
         return { kind: "canceled", archivedAt: error.archivedAt };
       }
     })();
-    this.claim(workspaceId, { kind: "archiving", force, controller, done });
+    this.claim(workspaceId, { kind: "archiving", force, recordRequestId, controller, done });
     return done;
   }
 
