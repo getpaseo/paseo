@@ -258,8 +258,37 @@ export async function expectAddHostFieldDrawnAsInput(page: Page, testId: string)
   await expect(field).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 }
 
-export async function toggleHostAdvanced(page: Page): Promise<void> {
-  await page.getByTestId("direct-host-advanced-toggle").click();
+function directConnectionModeSegment(page: Page, mode: "Form" | "URI") {
+  return page.getByTestId("direct-mode").getByRole("button", { name: mode, exact: true });
+}
+
+export async function selectDirectConnectionMode(page: Page, mode: "Form" | "URI"): Promise<void> {
+  await directConnectionModeSegment(page, mode).click();
+  await expectDirectConnectionMode(page, mode);
+}
+
+export async function expectDirectConnectionMode(page: Page, mode: "Form" | "URI"): Promise<void> {
+  await expect(directConnectionModeSegment(page, mode)).toHaveAttribute("aria-selected", "true");
+}
+
+export async function expectDirectFormModeDisabled(page: Page): Promise<void> {
+  await expect(directConnectionModeSegment(page, "Form")).toBeDisabled();
+}
+
+export async function connectDirectHost(page: Page): Promise<void> {
+  await page.getByTestId("direct-host-submit").click();
+  await expect(page.getByTestId("add-host-modal")).toHaveCount(0, { timeout: 30_000 });
+}
+
+export async function connectDirectHostExpectingPassword(page: Page, host: string): Promise<void> {
+  await page.getByTestId("direct-host-submit").click();
+  await expect(page.getByText(`Password for ${host}`, { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+export async function fillDirectHostPromptPassword(page: Page, password: string): Promise<void> {
+  await page.getByRole("textbox", { name: "Host password", exact: true }).fill(password);
 }
 
 export async function openCompactSettings(page: Page, expectedStartRoute: string): Promise<void> {
@@ -420,6 +449,10 @@ export async function expectDirectHostSslEnabled(page: Page): Promise<void> {
 export async function fillDirectHostAddress(page: Page, host: string, port: string): Promise<void> {
   await page.getByRole("textbox", { name: "Host", exact: true }).fill(host);
   await page.getByRole("textbox", { name: "Port", exact: true }).fill(port);
+}
+
+export async function pasteIntoDirectHost(page: Page, text: string): Promise<void> {
+  await page.getByRole("textbox", { name: "Host", exact: true }).fill(text);
 }
 
 export async function toggleDirectHostSsl(page: Page): Promise<void> {

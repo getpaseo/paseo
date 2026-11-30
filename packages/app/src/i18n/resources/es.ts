@@ -2051,7 +2051,6 @@ export const es: TranslationResources = {
     },
     direct: {
       title: "Conexión directa",
-      helper: "Ingrese la dirección de un servidorPaseo.",
       fields: {
         host: "Host",
         port: "Puerto",
@@ -2060,10 +2059,10 @@ export const es: TranslationResources = {
         useSsl: "Usar SSL",
         connectionUri: "URI de conexión",
       },
-      advanced: {
-        label: "Avanzado",
-        show: "Mostrar avanzado",
-        hide: "Ocultar avanzado",
+      modes: {
+        form: "Formulario",
+        uri: "URI",
+        uriOnlyLink: "Los enlaces de emparejamiento solo funcionan como URI",
       },
       passwordVisibility: {
         show: "Mostrar contraseña",

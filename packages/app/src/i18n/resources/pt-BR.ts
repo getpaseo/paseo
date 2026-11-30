@@ -2035,7 +2035,6 @@ export const ptBR: TranslationResources = {
     },
     direct: {
       title: "Conexão direta",
-      helper: "Informe o endereço de um servidor Paseo.",
       fields: {
         host: "Host",
         port: "Porta",
@@ -2044,10 +2043,10 @@ export const ptBR: TranslationResources = {
         useSsl: "Usar SSL",
         connectionUri: "URI da conexão",
       },
-      advanced: {
-        label: "Avançado",
-        show: "Mostrar avançado",
-        hide: "Ocultar avançado",
+      modes: {
+        form: "Formulário",
+        uri: "URI",
+        uriOnlyLink: "Links de pareamento só funcionam como URI",
       },
       passwordVisibility: {
         show: "Mostrar senha",

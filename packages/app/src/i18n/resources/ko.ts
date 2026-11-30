@@ -2009,7 +2009,6 @@ export const ko: TranslationResources = {
     },
     direct: {
       title: "직접 연결",
-      helper: "Paseo 서버의 주소를 입력하세요.",
       fields: {
         host: "호스트",
         port: "포트",
@@ -2018,10 +2017,10 @@ export const ko: TranslationResources = {
         useSsl: "SSL 사용",
         connectionUri: "연결 URI",
       },
-      advanced: {
-        label: "고급",
-        show: "고급 표시",
-        hide: "고급 숨기기",
+      modes: {
+        form: "양식",
+        uri: "URI",
+        uriOnlyLink: "페어링 링크는 URI로만 사용할 수 있습니다",
       },
       passwordVisibility: {
         show: "비밀번호 표시",

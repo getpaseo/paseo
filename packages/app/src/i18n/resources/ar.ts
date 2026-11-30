@@ -1997,7 +1997,6 @@ export const ar: TranslationResources = {
     },
     direct: {
       title: "اتصال مباشر",
-      helper: "أدخل عنوان خادم Paseo.",
       fields: {
         host: "Host",
         port: "ميناء",
@@ -2006,10 +2005,10 @@ export const ar: TranslationResources = {
         useSsl: "استخدم طبقة المقابس الآمنة",
         connectionUri: "معرف URI للاتصال",
       },
-      advanced: {
-        label: "متقدم",
-        show: "عرض متقدم",
-        hide: "إخفاء المتقدمة",
+      modes: {
+        form: "نموذج",
+        uri: "URI",
+        uriOnlyLink: "روابط الاقتران تعمل كـ URI فقط",
       },
       passwordVisibility: {
         show: "إظهار كلمة المرور",
