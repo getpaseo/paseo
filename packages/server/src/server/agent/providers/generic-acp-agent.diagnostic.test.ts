@@ -36,6 +36,25 @@ describe("GenericACPAgentClient diagnostics", () => {
     });
   });
 
+  test("keeps listed sessions visible when the provider exits while loading history", async () => {
+    const expectedSessions = [1, 2, 3, 4].map((number) => ({
+      providerHandleId: `failed-session-${number}`,
+      firstPromptPreview: null,
+      lastPromptPreview: null,
+    }));
+
+    await withFakeACPAgent("exit-on-load", async (scriptPath, mode, testDir) => {
+      const client = new GenericACPAgentClient({
+        logger: createTestLogger(),
+        command: [process.execPath, scriptPath, mode, "", "", "", testDir],
+      });
+
+      await expect(
+        client.listImportableSessions({ signal: AbortSignal.timeout(2_000) }),
+      ).resolves.toMatchObject(expectedSessions);
+    });
+  });
+
   test("filters empty ACP sessions by replaying history and returns prompt previews", async () => {
     await withFakeACPAgent("history-list", async (scriptPath, mode, testDir) => {
       const closeTracePath = path.join(testDir, "session-close.jsonl");
@@ -348,6 +367,7 @@ async function withFakeACPAgent(
     | "success"
     | "hang-session"
     | "exit-on-list"
+    | "exit-on-load"
     | "history-list"
     | "history-load-failure"
     | "history-load-failures",
@@ -429,6 +449,7 @@ rl.on("line", (line) => {
       agentCapabilities: {
         loadSession:
           mode === "history-list" ||
+          mode === "exit-on-load" ||
           mode === "history-load-failure" ||
           mode === "history-load-failures",
         sessionCapabilities: { close: {}, list: {} },
@@ -510,7 +531,7 @@ rl.on("line", (line) => {
     return;
   }
 
-  if (message.method === "session/list" && mode === "history-load-failures") {
+  if (message.method === "session/list" && (mode === "history-load-failures" || mode === "exit-on-load")) {
     send(message.id, {
       sessions: [1, 2, 3, 4].map((number) => ({
         sessionId: "failed-session-" + number,
@@ -518,7 +539,7 @@ rl.on("line", (line) => {
         title: "Could still be real " + number,
         updatedAt: "2026-09-04T20:00:00.000Z",
       })),
-      nextCursor: null,
+      nextCursor: mode === "exit-on-load" ? "next-page" : null,
     });
     return;
   }
@@ -561,6 +582,10 @@ rl.on("line", (line) => {
     }
     send(message.id, { modes: null, models: null, configOptions: [] });
     return;
+  }
+
+  if (message.method === "session/load" && mode === "exit-on-load") {
+    process.exit(9);
   }
 
   if (
