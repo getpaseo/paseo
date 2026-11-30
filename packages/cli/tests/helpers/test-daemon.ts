@@ -231,6 +231,7 @@ export async function startTestDaemon(options?: {
   port?: number;
   paseoHome?: string;
   workDir?: string;
+  cwd?: string;
   timeout?: number;
   /** Environment to inherit before applying test defaults and explicit overrides. */
   baseEnv?: NodeJS.ProcessEnv;
@@ -250,6 +251,7 @@ export async function startTestDaemon(options?: {
 
   // Start daemon process using tsx to run TypeScript directly
   const daemonProcess = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, "daemon", "run"], {
+    cwd: options?.cwd,
     env: {
       ...Object.fromEntries(
         Object.entries(options?.baseEnv ?? process.env).filter(
