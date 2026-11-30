@@ -2805,12 +2805,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         args,
         { cwd: input.cwd },
         z.object({
-          url: z.string(),
+          html_url: z.string(),
           number: z.number(),
         }),
         "{}",
       );
-      return parsed;
+      return { url: parsed.html_url, number: parsed.number };
     },
 
     async mergePullRequest(input) {

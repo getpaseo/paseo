@@ -193,6 +193,7 @@ export const en = {
       removeReview: "Remove review attachment",
     },
     errors: {
+      removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
       failedToSend: "Failed to send message",
       failedToCreateAgent: "Failed to create agent",
       noHostSelected: "No host selected",
@@ -202,6 +203,10 @@ export const en = {
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+    },
+    providerSwitch: {
+      switchingNextMessage: "Switching to {{provider}} on next message",
+      switchingAfterTurn: "Will switch to {{provider}} after this turn",
     },
     clientCommands: {
       archiveAgent: "Archive the current agent",
@@ -276,6 +281,8 @@ export const en = {
       failedToLoad: "Failed to load agent",
       reconnecting: "Reconnecting",
       updating: "Updating messages",
+      loadingAgent: "Loading agent",
+      loadingHistory: "Loading agent history",
       timelineSyncFailed: "Couldn't refresh agent history.",
       timelineSyncRetrying: "Retrying…",
       archivingTitle: "Archiving agent...",
@@ -438,6 +445,13 @@ export const en = {
     },
     turnFooter: {
       workedFor: "Worked for {{duration}}",
+    },
+    providerSwitch: {
+      switched: "Switched from {{from}} to {{to}}",
+      contextSummary: "{{count}} items transferred ({{chars}} / {{budget}} chars)",
+      trimmed: "Trimmed: {{reasons}}",
+      reasonTailWindow: "older history beyond window",
+      reasonCharBudget: "character budget",
     },
     compaction: {
       loading: "Compacting...",
@@ -780,6 +794,8 @@ export const en = {
         resumeCommandUnavailable: "Resume command not available",
         reloadingAgent: "Reloading agent...",
         reloadedAgent: "Reloaded agent",
+        reloadedAgentHistoryDiverged:
+          "Reloaded agent, but the provider's history doesn't match this chat, so it wasn't synced",
         failedToReloadAgent: "Failed to reload agent",
         failedToCloseAgent: "Failed to close agent",
       },
@@ -2025,7 +2041,6 @@ export const en = {
     },
     direct: {
       title: "Direct connection",
-      helper: "Enter the address of a Paseo server.",
       fields: {
         host: "Host",
         port: "Port",
@@ -2034,10 +2049,10 @@ export const en = {
         useSsl: "Use SSL",
         connectionUri: "Connection URI",
       },
-      advanced: {
-        label: "Advanced",
-        show: "Show advanced",
-        hide: "Hide advanced",
+      modes: {
+        form: "Form",
+        uri: "URI",
+        uriOnlyLink: "Pairing links only work as a URI",
       },
       passwordVisibility: {
         show: "Show password",
@@ -3273,15 +3288,35 @@ export const en = {
       tools: {
         instructionsTitle: "Instructions",
         toolsTitle: "Agent tools",
+        pluginNote: "Tools added by plugins also follow Enable tools",
+        updateHostForGroups: "Update this host to configure individual tool groups",
+        groups: {
+          orchestration: {
+            title: "Orchestration",
+            hint: "Manage workspaces, agents, terminals, and scripts",
+          },
+          schedules: {
+            title: "Schedules",
+            hint: "Create and manage schedules and heartbeats",
+          },
+          changeRequests: {
+            title: "PR watching",
+            hint: "Watch pull requests and merge requests for updates",
+          },
+          browser: {
+            title: "Browser",
+            hint: "Control Paseo browser tabs, including logged-in state. Enable only for agents you trust.",
+          },
+        },
       },
       orchestration: {
         title: "Orchestration",
         unavailable: "Connect to this host to manage orchestration",
         enableTools: {
-          title: "Enable Paseo tools",
-          hint: "Agents will be able to manage worktrees, agents and schedules",
-          accessibilityLabel: "Inject Paseo tools",
-          updateFailed: "Unable to update Paseo tools.",
+          title: "Enable tools",
+          hint: "Let Paseo and plugins give tools to agents.",
+          accessibilityLabel: "Enable tools",
+          updateFailed: "Unable to update tools.",
         },
         systemPrompt: {
           title: "System prompt",

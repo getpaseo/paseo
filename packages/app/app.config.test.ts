@@ -26,6 +26,29 @@ async function resolveAndroidManifest() {
   return exp._internal.modResults.android.manifest.manifest;
 }
 
+interface StyleItem {
+  $: { name: string };
+  _: string;
+}
+
+interface StyleGroup {
+  $: { name: string };
+  item?: StyleItem[];
+}
+
+async function resolveAndroidAppThemeItems(): Promise<Record<string, string>> {
+  const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["android"] });
+  await compileModsAsync(exp, {
+    projectRoot: __dirname,
+    introspect: true,
+    platforms: ["android"],
+    assertMissingModProviders: false,
+  });
+  const styles: StyleGroup[] = exp._internal.modResults.android.styles.resources.style;
+  const appTheme = styles.find((style) => style.$.name === "AppTheme");
+  return Object.fromEntries((appTheme?.item ?? []).map((item) => [item.$.name, item._]));
+}
+
 describe("Android app config", () => {
   afterEach(() => {
     if (originalFdroidFlag === undefined) {
@@ -58,6 +81,12 @@ describe("Android app config", () => {
     },
     30_000,
   );
+
+  // Without it, a dark device paints AppCompat's #303030 between the splash and the first screen.
+  it("paints the app window in the splash colour", async () => {
+    const appTheme = await resolveAndroidAppThemeItems();
+    expect(appTheme["android:windowBackground"]).toBe("@color/splashscreen_background");
+  }, 30_000);
 });
 
 it("follows system rotation on Android", async () => {

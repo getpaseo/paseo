@@ -88,7 +88,11 @@ export function AgentSettingsDrawer({
 }: AgentSettingsDrawerProps) {
   const { t } = useTranslation();
   const [page, setPage] = useState<AgentSheetPage>(AGENT_SHEET_HOME);
-  const [profilesExpanded, setProfilesExpanded] = useState(false);
+  // Profiles open on Home for a new agent, where a profile is the quickest way to configure it.
+  // `null` until the user toggles the card in this opening.
+  const [profilesToggled, setProfilesToggled] = useState<boolean | null>(null);
+  const profilesExpanded =
+    profilesToggled ?? (profiles?.target === "draft" && profiles.rows.length > 0);
   // Select pages search with this; the Model page keeps its own.
   const [pageQuery, setPageQuery] = useState("");
   const [pageSearchKey, setPageSearchKey] = useState(0);
@@ -103,8 +107,8 @@ export function AgentSettingsDrawer({
   });
 
   const toggleProfiles = useCallback(() => {
-    setProfilesExpanded((expanded) => !expanded);
-  }, []);
+    setProfilesToggled(!profilesExpanded);
+  }, [profilesExpanded]);
 
   const goTo = useCallback((next: AgentSheetPage) => {
     Keyboard.dismiss();
@@ -125,7 +129,7 @@ export function AgentSettingsDrawer({
   const close = useCallback(() => {
     Keyboard.dismiss();
     setPage(AGENT_SHEET_HOME);
-    setProfilesExpanded(false);
+    setProfilesToggled(null);
     setPageQuery("");
     modelPage.reset();
     onClose();
