@@ -257,6 +257,10 @@ beforeEach(async () => {
   });
   daemon = createFakeDaemon();
   seedSessionHosts([SERVER_ID]);
+  // A new host restores its cached directory, which would replace what is seeded before it lands.
+  await vi.waitFor(() =>
+    expect(useSessionStore.getState().sessions[SERVER_ID]?.hasRestoredCachedDirectory).toBe(true),
+  );
   useSessionStore.getState().updateSessionClient(SERVER_ID, daemon.client);
   seedSessionWorkspaces(SERVER_ID, new Map([[WORKSPACE_ID, descriptor()]]));
   install();
