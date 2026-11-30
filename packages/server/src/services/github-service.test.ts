@@ -4924,6 +4924,71 @@ describe("ForgeService", () => {
     ]);
   });
 
+  it.each([
+    {
+      repoViewAvailable: true,
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+    {
+      repoViewAvailable: false,
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+    {
+      repoViewAvailable: false,
+      selectedBase: "",
+      expectedBase: "fork-owner/repo",
+      expectedHead: "feature",
+    },
+  ])(
+    "creates a PR in $expectedBase with repo view available=$repoViewAvailable and selected base '$selectedBase'",
+    async ({ repoViewAvailable, selectedBase, expectedBase, expectedHead }) => {
+      const cwd = mkdtempSync(join(tmpdir(), "gh-fork-pr-"));
+      try {
+        execFileSync("git", ["init", "-q"], { cwd });
+        execFileSync("git", ["remote", "add", "origin", "https://github.com/fork-owner/repo.git"], {
+          cwd,
+        });
+        const calls: string[][] = [];
+        const service = createGitHubService({
+          resolveRepoHost: async () => null,
+          runner: async (args) => {
+            calls.push(args);
+            if (args[1] === "set-default") return { stdout: selectedBase, stderr: "" };
+            if (args[1] === "view" && !repoViewAvailable) throw new Error("repo view timed out");
+            const result =
+              args[0] === "repo"
+                ? { owner: { login: "acme" }, name: "repo" }
+                : {
+                    number: 7,
+                    url: "https://api.github.com/repos/acme/repo/pulls/7",
+                    html_url: "https://github.com/acme/repo/pull/7",
+                  };
+            return { stdout: JSON.stringify(result), stderr: "" };
+          },
+        });
+        await service.createPullRequest({ cwd, title: "Update", base: "main", head: "feature" });
+        expect(calls.at(-1)).toEqual([
+          "api",
+          "-X",
+          "POST",
+          `repos/${expectedBase}/pulls`,
+          "-f",
+          "title=Update",
+          "-f",
+          `head=${expectedHead}`,
+          "-f",
+          "base=main",
+        ]);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("routes gh calls to the resolved GitHub Enterprise host via GH_HOST", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),

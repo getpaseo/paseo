@@ -2775,23 +2775,27 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     async createPullRequest(input) {
-      // Resolve the owner/name slug offline from the origin remote first so a
-      // transient `gh repo view` failure can't block PR creation on github.com.
-      // `gh repo view` is the fallback: it auto-routes to the cwd remote's host
-      // (covering GitHub Enterprise Server) and survives a renamed repo.
-      let slug = await resolveGitHubSlugFromOrigin(input.cwd);
-      if (!slug) {
-        const repoView = await getGitHubRepoView({ cwd: input.cwd, run });
-        slug =
-          repoView?.owner?.login && repoView.name
-            ? `${repoView.owner.login}/${repoView.name}`
-            : null;
+      const [origin, repo] = await Promise.all([
+        deps.resolveOriginRepository(input.cwd),
+        getGitHubRepoView({ cwd: input.cwd, run }),
+      ]);
+      let slug = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
+      if (!slug && origin) {
+        // A selected default remote is also available locally when the repo view fails.
+        const selected = await run(["repo", "set-default", "--view"], { cwd: input.cwd });
+        slug = selected.trim()
+          ? (parseGitHubRemoteIdentity(selected.trim())?.repo ?? null)
+          : origin;
       }
       if (!slug) {
         throw new Error("Unable to resolve GitHub repository for pull request creation");
       }
       const args = ["api", "-X", "POST", `repos/${slug}/pulls`, "-f", `title=${input.title}`];
-      args.push("-f", `head=${input.head}`);
+      const head =
+        origin && origin.toLowerCase() !== slug.toLowerCase() && !input.head.includes(":")
+          ? `${origin.split("/")[0]}:${input.head}`
+          : input.head;
+      args.push("-f", `head=${head}`);
       args.push("-f", `base=${input.base}`);
       if (input.body) {
         args.push("-f", `body=${input.body}`);
