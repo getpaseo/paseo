@@ -15,6 +15,15 @@ import {
 
 const LABELS = { hostRequired: "Host is required", invalidPort: "Port is invalid" };
 const RELAY_LINK = "relay://relay.paseo.test:443/srv_abc?key=daemon-key&ssl=true";
+// The link `paseo daemon pair` prints first, next to the relay:// URI.
+const OFFER_LINK = `https://app.paseo.sh/#offer=${Buffer.from(
+  JSON.stringify({
+    v: 2,
+    serverId: "srv_offer",
+    daemonPublicKeyB64: "daemon-key",
+    relay: { endpoint: "relay.paseo.test:443" },
+  }),
+).toString("base64url")}`;
 
 function form(fields: Partial<Omit<DirectConnectionForm, "mode">>): DirectConnectionInput {
   const { host = "", ...rest } = fields;
@@ -137,6 +146,7 @@ describe("switching from URI to Form", () => {
     expect(canSwitchToForm(relay)).toBe(false);
     expect(switchMode(relay, "form")).toBe(relay);
     expect(canSwitchToForm(uri("https://app.paseo.sh/#connect=abc"))).toBe(false);
+    expect(canSwitchToForm(uri(OFFER_LINK))).toBe(false);
     expect(canSwitchToForm(uri("tcp://h:1"))).toBe(true);
   });
 });
@@ -161,6 +171,11 @@ describe("typing in Host", () => {
     expect(editHost(openDirectConnection(), "https://app.paseo.sh/#connect=abc")).toMatchObject({
       mode: "uri",
     });
+    expect(editHost(openDirectConnection(), OFFER_LINK)).toEqual({
+      mode: "uri",
+      uri: OFFER_LINK,
+      prompt: null,
+    });
   });
 });
 
@@ -181,6 +196,7 @@ describe("password prompt", () => {
 
   it("names a relay host by its server id", () => {
     expect(promptForPassword(uri(RELAY_LINK))).toMatchObject({ prompt: { host: "srv_abc" } });
+    expect(promptForPassword(uri(OFFER_LINK))).toMatchObject({ prompt: { host: "srv_offer" } });
   });
 
   it("keeps a typed password when the host asks again", () => {
@@ -233,6 +249,10 @@ describe("resolving the connection", () => {
       "Connection URI protocol must be tcp:",
     );
     expect(() => resolveConnection(uri(""), LABELS)).toThrow("Connection URI is required");
+  });
+
+  it("pairs through an offer link", () => {
+    expect(resolveConnection(uri(OFFER_LINK), LABELS)).toEqual({ kind: "relay", link: OFFER_LINK });
   });
 
   it("pairs through a relay link with the prompt password", () => {

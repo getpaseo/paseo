@@ -3,6 +3,7 @@ import {
   normalizeDirectConnectionHost,
   type DirectConnectionHostLabels,
 } from "@/components/direct-connection-host";
+import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import {
   parseConnectionUri,
   parseRelayConnectionUri,
@@ -37,7 +38,7 @@ export type ResolvedDirectConnection =
   | { kind: "relay"; link: string; password?: string };
 
 const DEFAULT_PORT = "6767";
-const URI_IN_HOST_PATTERN = /^(tcp|relay):\/\//i;
+const TCP_URI_PATTERN = /^tcp:\/\//i;
 
 export function openDirectConnection(): DirectConnectionForm {
   return { mode: "form", host: "", port: DEFAULT_PORT, useTls: false, password: "" };
@@ -122,14 +123,18 @@ function resolveTcpUri(uri: string, passwordOverride?: string): ResolvedDirectCo
   };
 }
 
+/** The three link formats a daemon prints for pairing: `relay://`, `#connect=`, and `#offer=`. */
 function isPairingLink(uri: string): boolean {
   const trimmed = uri.trim();
-  return trimmed.toLowerCase().startsWith("relay://") || trimmed.includes("#connect=");
+  return (
+    trimmed.toLowerCase().startsWith("relay://") ||
+    trimmed.includes("#connect=") ||
+    trimmed.includes("#offer=")
+  );
 }
 
 function looksLikeUri(text: string): boolean {
-  const trimmed = text.trim();
-  return URI_IN_HOST_PATTERN.test(trimmed) || trimmed.includes("#connect=");
+  return TCP_URI_PATTERN.test(text.trim()) || isPairingLink(text);
 }
 
 // Built as text, not through the strict serializer, so an invalid port carries over and Connect
@@ -162,7 +167,9 @@ function uriHostLabel(uri: string): string | null {
   const trimmed = uri.trim();
   if (isPairingLink(trimmed)) {
     try {
-      return parseRelayConnectionUri(trimmed).offer.serverId;
+      return trimmed.includes("#offer=")
+        ? (parseConnectionOfferFromUrl(trimmed)?.serverId ?? null)
+        : parseRelayConnectionUri(trimmed).offer.serverId;
     } catch {
       return null;
     }
