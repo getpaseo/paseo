@@ -6,6 +6,12 @@ import { expect, test } from "vitest";
 import { DiffOpcode, type DiffFrame } from "@getpaseo/protocol/binary-frames/index";
 import { DiffSubscriptions } from "./index.js";
 import { createFileObserver } from "../file-observer/index.js";
+import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
+import {
+  captureTurnTree,
+  retainTurnBaseline,
+  retainTurnComparison,
+} from "../agent/turn-changes.js";
 import {
   configureGitProcessPolicy,
   getGitCommandMetrics,
@@ -18,6 +24,97 @@ import {
   DEFAULT_GIT_PROCESS_POLICY,
   resolveGitProcessPolicy,
 } from "../../utils/git-process-scheduler.js";
+
+test.each(["working", "bare"] as const)(
+  "reads archived turn snapshots from a %s backing repo after worktree removal",
+  async (kind) => {
+    const scratch = await mkdtemp(join(tmpdir(), "paseo-archived-turn-diff-"));
+    const seed = join(scratch, "seed");
+    const root = kind === "bare" ? join(scratch, "repo.git") : seed;
+    const checkout = join(scratch, "checkout");
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
+    const now = "2026-03-01T12:00:00.000Z";
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "archived-turn",
+      projectId: "project",
+      cwd: checkout,
+      worktreeRoot: checkout,
+      mainRepoRoot: root,
+      isPaseoOwnedWorktree: true,
+      kind: "worktree",
+      displayName: "Archived turn",
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: now,
+    });
+    const requestWorkingTreeWatch = async () => {
+      throw new Error("Archived snapshots must not watch a checkout");
+    };
+    const streams = new DiffSubscriptions({ requestWorkingTreeWatch }, undefined, {
+      listAll: async () => [workspace],
+    });
+    try {
+      await mkdir(seed);
+      git(seed, "init", "-b", "main");
+      await writeFile(join(seed, "file.ts"), "export const value = 1;\n");
+      git(seed, "add", "file.ts");
+      git(
+        seed,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "initial",
+      );
+      if (kind === "bare") git(scratch, "clone", "--bare", seed, root);
+      const backingGit = (...args: string[]) =>
+        kind === "bare" ? git(root, "--git-dir=.", ...args) : git(root, ...args);
+      backingGit("worktree", "add", "--detach", checkout, "main");
+      const before = await captureTurnTree(checkout);
+      expect(before).toEqual(expect.any(String));
+      await retainTurnBaseline(checkout, "agent", before!);
+      await writeFile(join(checkout, "file.ts"), "export const value = 2;\n");
+      const after = await captureTurnTree(checkout);
+      expect(after).toEqual(expect.any(String));
+      await retainTurnComparison(checkout, "agent", {
+        turnId: "turn",
+        before: before!,
+        after: after!,
+      });
+      backingGit("worktree", "remove", "--force", checkout);
+
+      const frames: DiffFrame[] = [];
+      const stream = await streams.subscribe(
+        {
+          cwd: checkout,
+          base: { kind: "rev", rev: before! },
+          head: { kind: "rev", rev: after! },
+        },
+        async (frame) => {
+          frames.push(frame);
+        },
+      );
+      await stream.start();
+      expect(frames.at(-1)).toMatchObject({ opcode: DiffOpcode.End, error: null });
+      const bodies = frames.flatMap((frame) =>
+        frame.opcode === DiffOpcode.Bodies ? frame.files : [],
+      );
+      expect(bodies.map((file) => file.path)).toEqual(["file.ts"]);
+      expect(bodies.flatMap((file) => file.hunks.flatMap((hunk) => hunk.lines))).toContainEqual(
+        expect.objectContaining({ type: "add", content: "export const value = 2;" }),
+      );
+      await stream.release();
+    } finally {
+      await streams.close();
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+);
 
 async function createObservedWorktreeDiff(prefix: string) {
   const cwd = await mkdtemp(join(tmpdir(), prefix));

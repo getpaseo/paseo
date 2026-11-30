@@ -4676,6 +4676,7 @@ export class AgentManager {
       }
       accepted = true;
       if (shouldCapture) {
+        agent.latestTurnChanges = null;
         agent.pendingTurnChanges = { turnId: result.turnId, before };
       } else if (agent.latestTurnChanges) {
         agent.latestTurnChanges = null;

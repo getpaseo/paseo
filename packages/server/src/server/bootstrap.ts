@@ -1168,6 +1168,7 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     workspaceGitService,
     workspaceRuntimeStore,
+    workspaceRegistry,
   });
   const archiveWorkspaceRecordExternal = async (
     workspaceId: string,

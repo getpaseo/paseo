@@ -44,6 +44,7 @@ import { createAgentMessageDelivery } from "./agent-messages/index.js";
 import { AgentTurnBusyError, sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
+import { createRestartRecovery } from "./restart-recovery/index.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
   AgentClient,
@@ -17734,7 +17735,7 @@ test.each(["turn_completed", "turn_failed", "turn_canceled"] as const)(
   },
 );
 
-test("turn capture clears the previous comparison when shutdown closes an unfinished turn", async () => {
+test("turn capture clears the previous comparison before a crash or shutdown", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-shutdown-"));
   const cwd = join(scratch, "repo");
   mkdirSync(cwd);
@@ -17776,6 +17777,21 @@ test("turn capture clears the previous comparison when shutdown closes an unfini
     expect(manager.getAgent(agent.id)?.activeForegroundTurnId).toBe("shutdown-turn-2");
     const refs = () => git("for-each-ref", "--format=%(refname)", "refs/paseo/turn-changes/");
     expect(refs()).toContain("/pending");
+
+    // Read the durable state while the provider's second turn is still running.
+    await manager.flush();
+    const restartedStorage = new AgentStorage(storagePath, logger);
+    expect((await restartedStorage.get(agent.id))?.lastStatus).toBe("running");
+    const recovery = createRestartRecovery({
+      storage: restartedStorage,
+      settings: () => ({ enabled: false, prompt: "Resume working." }),
+      eligible: async () => true,
+      dispatch: vi.fn(),
+      report: vi.fn(),
+    });
+    await recovery.prepareStartup();
+    expect(await restartedStorage.get(agent.id)).toMatchObject({ lastStatus: "closed" });
+    expect((await restartedStorage.get(agent.id))?.latestTurnChanges).toBeUndefined();
 
     manager.prepareForShutdown();
     await manager.closeAgent(agent.id);
