@@ -19,10 +19,14 @@ export function createTestAgentMessages(params: {
       params.agentManager.tryRunOutOfBand(
         request.recipientId,
         request.prompt,
-        { clientMessageId: request.messageIds[0] },
+        {
+          clientMessageId: request.messageIds[0],
+          ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
+        },
         onAccepted,
       ),
     isRunning: (agentId) => params.agentManager.hasInFlightRun(agentId),
+    canSteer: (agentId) => params.agentManager.canSteer(agentId),
     hasPendingPermission: (agentId) => params.agentManager.hasPendingPermissions(agentId),
     subscribe: (notify) =>
       params.agentManager.subscribe(
@@ -31,6 +35,7 @@ export function createTestAgentMessages(params: {
         },
         { replayState: false },
       ),
+    onStop: (notify) => params.agentManager.onStop(notify),
     schedule:
       params.schedule ??
       ((_delay, callback) => {
@@ -42,10 +47,12 @@ export function createTestAgentMessages(params: {
         ...params,
         agentId: request.recipientId,
         prompt: request.prompt,
+        ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
         sessionMode: request.sessionMode,
         unarchive: request.unarchive,
         activeTurnBehavior: request.activeTurnBehavior,
         idleOnly: request.idleOnly,
+        admit: request.admit,
         clearPendingPermissions: request.clearPendingPermissions,
         runOptions: { clientMessageId: request.messageIds[0] },
       });
@@ -57,6 +64,8 @@ export function createTestAgentMessages(params: {
         );
       return result.disposition;
     },
+    awaitStart: (agentId, started) =>
+      waitForAgentRunStartWithTimeout(params.agentManager, agentId, started),
     onError: (error, request) =>
       params.logger.error(
         { err: error, agentId: request.recipientId, messageIds: request.messageIds },

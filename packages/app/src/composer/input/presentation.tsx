@@ -105,6 +105,8 @@ export function ComposerInputPresentation({
       <ComposerFullscreenBody fullscreen={fullscreen}>
         <View
           ref={inputWrapperRef}
+          // Keeps the editor's native parent across the toggle; see message-input-root.
+          collapsable={false}
           style={fullscreen ? styles.fullscreenInputWrapper : inputWrapperStyle}
           pointerEvents={inputPointerEvents}
         >

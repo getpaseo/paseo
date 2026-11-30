@@ -1,7 +1,10 @@
 import { MockLoadTestAgentClient } from "./agent/providers/mock-load-test-agent.js";
 import { createPaseoApi } from "@getpaseo/client";
 import type { AgentManager } from "./agent/agent-manager.js";
+import { AgentStorage } from "./agent/agent-storage.js";
+import { createTestLogger } from "../test-utils/test-logger.js";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "vitest";
@@ -15,6 +18,7 @@ import {
   TerminalStreamOpcode,
 } from "@getpaseo/protocol/binary-frames/index";
 import { DaemonClient } from "./test-utils/daemon-client.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { withTimeout } from "../utils/promise-timeout.js";
 import {
@@ -165,6 +169,7 @@ test("combined filtered agent lists create independent server-owned observations
       provider: "codex",
       cwd: daemon.staticDir,
       title: "Before",
+      labels: { role: "orchestrator" },
     });
     peer = await SubscriptionPeer.connect(daemon.port, "independent-agent-views");
     await peer.request({ type: "fetch_agents_request", requestId: "all", subscribe: {} });
@@ -184,7 +189,7 @@ test("combined filtered agent lists create independent server-owned observations
     expect(typeof all.subscriptionId).toBe("string");
     expect(typeof filtered.subscriptionId).toBe("string");
     expect(all.subscriptionId).not.toBe(filtered.subscriptionId);
-    await admin.updateAgent(agent.id, { name: "After" });
+    await admin.updateAgent(agent.id, { name: "After", labels: { role: "worker" } });
     await expect
       .poll(
         () =>
@@ -1422,6 +1427,42 @@ test("archive and delete replies retain their historical names and reach only th
   }
 });
 
+test("a delete that cannot remove the agent's history fails and leaves the agent usable", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  // A second connection to the daemon's database makes the history delete fail.
+  const database = new DatabaseSync(path.join(daemon.paseoHome, "paseo.db"));
+  try {
+    await admin.connect();
+    const agent = await admin.createAgent({ provider: "codex", cwd: daemon.staticDir });
+    database.exec(`CREATE TRIGGER refuse_history_delete BEFORE DELETE ON timeline_scopes
+      BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+
+    await expect(admin.deleteAgent(agent.id)).rejects.toThrow("disk I/O error");
+    const afterFailure = await admin.fetchAgents();
+    expect(afterFailure.entries.map((entry) => entry.agent.id)).toEqual([agent.id]);
+
+    await admin.updateAgent(agent.id, { name: "After the failed delete" });
+    // A fresh reader of the agent directory sees only what reached disk.
+    const stored = await new AgentStorage(
+      path.join(daemon.paseoHome, "agents"),
+      createTestLogger(),
+    ).get(agent.id);
+    expect(stored?.title).toBe("After the failed delete");
+
+    database.exec("DROP TRIGGER refuse_history_delete");
+    await admin.deleteAgent(agent.id);
+    expect((await admin.fetchAgents()).entries).toEqual([]);
+    expect(
+      database.prepare("SELECT agent_id FROM timeline_scopes WHERE agent_id = ?").all(agent.id),
+    ).toEqual([]);
+  } finally {
+    database.close();
+    await admin.close();
+    await daemon.close();
+  }
+});
+
 test("Hub bootstrap sends its server ID before the producer's synchronous snapshot", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
@@ -1973,6 +2014,77 @@ test("public project subscriptions request updates and release their producer de
   } finally {
     await api.dispose();
     await client.close();
+    await daemon.close();
+  }
+});
+
+test("another session lists and receives the archiving timestamp during agent teardown", async () => {
+  const teardownStarted = Promise.withResolvers<void>();
+  const teardownReleased = Promise.withResolvers<void>();
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      closeSession: async () => {
+        teardownStarted.resolve();
+        await teardownReleased.promise;
+      },
+    }),
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const initiator = new DaemonClient({ url });
+  const observer = new DaemonClient({ url });
+  const paseo = createPaseoApi(observer);
+
+  try {
+    await Promise.all([initiator.connect(), observer.connect()]);
+    const created = await initiator.createWorkspace({
+      source: { kind: "directory", path: daemon.staticDir },
+    });
+    if (!created.workspace) throw new Error(created.error ?? "Failed to create workspace");
+    const workspaceId = created.workspace.id;
+    await initiator.createAgent({ provider: "codex", cwd: daemon.staticDir, workspaceId });
+
+    const initial = await paseo.workspaces.list({ subscribe: {} });
+    expect(initial.entries.find((entry) => entry.id === workspaceId)?.archivingAt).toBeNull();
+    const timestamps: Array<string | null> = [];
+    initial.subscription.subscribe({
+      snapshot: () => {},
+      update: ({ type, payload }) => {
+        if (
+          type === "workspace_update" &&
+          payload.kind === "upsert" &&
+          payload.workspace.id === workspaceId
+        ) {
+          timestamps.push(payload.workspace.archivingAt);
+        }
+      },
+    });
+
+    const archive = initiator.archiveWorkspace(workspaceId);
+    try {
+      await Promise.race([
+        teardownStarted.promise,
+        archive.then(() => {
+          throw new Error("Archive completed before agent teardown started");
+        }),
+      ]);
+
+      const initiating = await initiator.fetchWorkspaces();
+      const archivingAt = initiating.entries.find((entry) => entry.id === workspaceId)?.archivingAt;
+      expect(archivingAt).toEqual(expect.any(String));
+
+      const observed = await paseo.workspaces.list();
+      expect(observed.entries.find((entry) => entry.id === workspaceId)?.archivingAt).toBe(
+        archivingAt,
+      );
+      expect(timestamps).toContain(archivingAt);
+    } finally {
+      teardownReleased.resolve();
+      await archive;
+    }
+  } finally {
+    teardownReleased.resolve();
+    await paseo.dispose();
+    await Promise.all([initiator.close(), observer.close()]);
     await daemon.close();
   }
 });

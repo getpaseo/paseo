@@ -1,6 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { ArrowLeft } from "lucide-react-native";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Image, ScrollView, Text, View } from "react-native";
@@ -14,7 +13,12 @@ import type {
   PluginListingDetail,
 } from "@getpaseo/protocol/plugin-registry";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import {
+  SettingsBackLink,
+  SettingsCard,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ui/external-link";
@@ -23,8 +27,12 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { useInstalledPlugin, usePluginEvaluationError } from "@/plugins/registry";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import {
+  useInstalledPlugin,
+  usePluginCatalogStatus,
+  usePluginEvaluationError,
+} from "@/plugins/registry";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { PluginSettingsContent } from "@/plugins/settings";
 import { usePluginActions, type PluginAction } from "./actions";
@@ -272,8 +280,6 @@ interface PluginPageModel {
   error?: string;
   /** Why the last update failed, while the update is still offered. The installed version keeps running. */
   updateError?: string;
-  /** The plugin's own settings screen, shown inline. */
-  screenId?: string;
   overview?: string;
 }
 
@@ -297,12 +303,10 @@ function usePluginPageModel({
   const directory = usePluginDirectory(serverId);
   const meta = useListingMeta();
   const pluginId = plugin?.id ?? "";
-  const installedPlugin = useInstalledPlugin(serverId, pluginId);
   const evaluationError = usePluginEvaluationError(serverId, pluginId);
   const pluginOperation = usePluginOperation(serverId, pluginId);
   const updates = usePluginUpdates(serverId);
   const text = listing ? listingText(listing, i18n.language) : undefined;
-  const requestedScreen = subject.kind === "installed" ? subject.screenId : undefined;
   return {
     name: plugin ? pluginDisplayName(plugin) : (text?.name ?? subjectId(subject)),
     description: text?.description ?? plugin?.description,
@@ -312,9 +316,20 @@ function usePluginPageModel({
     authorAvatar: listing && listingAuthorAvatar(listing),
     error: plugin ? (evaluationError ?? plugin.error) : failedError(installOperation),
     updateError: failedUpdateError(pluginOperation, updates.data, pluginId),
-    screenId: plugin ? (requestedScreen ?? installedPlugin?.settingsScreens[0]?.id) : undefined,
     overview: detail && listingOverview(detail, i18n.language),
   };
+}
+
+function usePluginPageSettings(
+  serverId: string,
+  subject: PluginPageSubject,
+  plugin: PluginListItem | undefined,
+) {
+  const pluginId = subject.kind === "installed" ? subject.pluginId : (plugin?.id ?? "");
+  const installedPlugin = useInstalledPlugin(serverId, pluginId);
+  const requestedScreen = subject.kind === "installed" ? subject.screenId : undefined;
+  const screenId = requestedScreen ?? installedPlugin?.settingsScreens[0]?.id;
+  return (plugin || installedPlugin) && screenId ? { pluginId, screenId } : undefined;
 }
 
 function subjectId(subject: PluginPageSubject): string {
@@ -404,6 +419,9 @@ export function PluginPage({
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
   const { plugin, listingId, listing, detail, loading } = useResolvedPlugin(serverId, subject);
+  const settings = usePluginPageSettings(serverId, subject, plugin);
+  const catalogStatus = usePluginCatalogStatus(serverId);
+  const connected = useHostRuntimeIsConnected(serverId);
   const installOperation = usePluginOperation(serverId, listingId);
   const model = usePluginPageModel({
     serverId,
@@ -428,18 +446,24 @@ export function PluginPage({
   }, [listingId, onBack, serverId, subject.kind]);
 
   const back = compact ? null : (
-    <Button onPress={onBack} variant="ghost" leftIcon={ArrowLeft} style={styles.back}>
-      {t("settings.plugins.screens.backToPlugins")}
-    </Button>
+    <View style={styles.back}>
+      <SettingsBackLink label={t("settings.plugins.screens.backToPlugins")} onPress={onBack} />
+    </View>
   );
-  if (loading)
+  const waitingForSettings =
+    subject.kind === "installed" &&
+    !plugin &&
+    !settings &&
+    connected &&
+    catalogStatus === "loading";
+  if (loading || waitingForSettings)
     return (
       <View>
         {back}
         <PluginPageSkeleton />
       </View>
     );
-  if (!plugin && !listing)
+  if (!plugin && !listing && !settings)
     return (
       <Alert
         size="sm"
@@ -482,6 +506,7 @@ export function PluginPage({
         listing={listing}
         overviewLoading={detail.isLoading}
         model={model}
+        settings={settings}
       />
       {installTarget ? (
         <InstallPluginSheet serverId={serverId} target={installTarget} onClose={closeInstall} />
@@ -496,12 +521,14 @@ function PluginPageBody({
   listing,
   overviewLoading,
   model,
+  settings,
 }: {
   serverId: string;
   plugin?: PluginListItem;
   listing?: PluginListing;
   overviewLoading: boolean;
   model: PluginPageModel;
+  settings?: { pluginId: string; screenId: string };
 }) {
   const { t } = useTranslation();
   return (
@@ -519,9 +546,9 @@ function PluginPageBody({
         </View>
       ) : null}
       {listing ? <MediaStrip urls={listingImages(listing)} /> : null}
-      {plugin && model.screenId ? (
+      {settings ? (
         // The plugin's settings screen brings its own sections.
-        <PluginSettingsContent serverId={serverId} pluginId={plugin.id} screenId={model.screenId} />
+        <PluginSettingsContent serverId={serverId} {...settings} />
       ) : null}
       {model.overview || (listing && overviewLoading) ? (
         <SettingsSection title={t("settings.plugins.gallery.sections.overview")}>
@@ -542,7 +569,7 @@ function PluginPageBody({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  back: { alignSelf: "flex-start", paddingHorizontal: 0, marginBottom: theme.spacing[4] },
+  back: { marginBottom: theme.spacing[4] },
   header: {
     flexDirection: "row",
     alignItems: "center",
