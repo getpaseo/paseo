@@ -30,7 +30,7 @@ import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { isPlatform } from "../test-utils/platform.js";
-import { buildServiceTunnelExposureId } from "@getpaseo/protocol/tunnels";
+import { buildServiceTunnelExposureId } from "./tunnels/index.js";
 import { findFreePort } from "./workspace-service-port-allocator.js";
 import {
   configureGitProcessPolicy,
@@ -772,13 +772,28 @@ describe("paseo daemon bootstrap", () => {
     }) => void;
     let emitTunnelEvent: TunnelEventFn | null = null;
     const closedExposureIds: string[] = [];
+    const openedTargets: Array<{ host: string; port: number }> = [];
+    // An IPv6-only service: the daemon must target ::1, not a fixed 127.0.0.1.
+    const service = createNetServer((socket) => socket.destroy());
+    const servicePort = await new Promise<number>((resolve, reject) => {
+      service.once("error", reject);
+      service.listen(0, "::1", () => {
+        const address = service.address();
+        if (address === null || typeof address === "string") {
+          reject(new Error("Service has no TCP address"));
+          return;
+        }
+        resolve(address.port);
+      });
+    });
 
     daemonHandle.daemon.tunnelManager.registerProvider({
       id: "cloudflared",
       pluginId: "cloudflared-tunnel",
       label: "Cloudflare Tunnel",
       status: async () => ({ status: "available", detail: "quick tunnel" }),
-      open(exposureId, _target, callbacks) {
+      open(exposureId, target, callbacks) {
+        openedTargets.push({ host: target.host, port: target.port });
         emitTunnelEvent = (event) =>
           callbacks.onEvent(event as Parameters<typeof callbacks.onEvent>[0]);
         return {
@@ -825,16 +840,14 @@ describe("paseo daemon bootstrap", () => {
         lifecycle: "running",
         terminalId: "term-web",
         exitCode: null,
-        port: 4123,
+        port: servicePort,
       });
 
       const exposureId = buildServiceTunnelExposureId(workspaceId, "web");
-      await daemonHandle.daemon.tunnelManager.expose({
-        id: exposureId,
+      const opening = client.openWorkspaceScriptTunnel({
+        workspaceId,
+        scriptName: "web",
         providerId: "cloudflared",
-        host: "127.0.0.1",
-        port: 4123,
-        waitForReady: false,
       });
 
       await vi.waitFor(() => {
@@ -858,6 +871,11 @@ describe("paseo daemon bootstrap", () => {
           },
         });
       });
+      await expect(opening).resolves.toMatchObject({
+        error: null,
+        script: { tunnel: { exposureId, state: "ready" } },
+      });
+      expect(openedTargets).toEqual([{ host: "::1", port: servicePort }]);
 
       emitTunnelEvent?.({ type: "reconnecting", reason: "network switch" });
       await vi.waitFor(() => {
@@ -887,6 +905,7 @@ describe("paseo daemon bootstrap", () => {
       unsubscribeScripts?.();
       await client.close().catch(() => undefined);
       await daemonHandle.close();
+      await new Promise<void>((resolve) => service.close(() => resolve()));
       await rm(workspaceDir, { recursive: true, force: true });
     }
   });

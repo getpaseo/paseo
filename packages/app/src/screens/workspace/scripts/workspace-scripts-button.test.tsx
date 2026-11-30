@@ -21,8 +21,8 @@ const {
   startWorkspaceScriptMock,
   killTerminalMock,
   listTunnelProvidersMock,
-  openTunnelExposureMock,
-  closeTunnelExposureMock,
+  openWorkspaceScriptTunnelMock,
+  closeWorkspaceScriptTunnelMock,
   setStringAsyncMock,
   copiedToastMock,
   openExternalUrlMock,
@@ -70,27 +70,20 @@ const {
         providers: [],
       }),
     ),
-    openTunnelExposureMock: vi.fn(async () => ({
-      requestId: "req-open",
-      exposure: {
-        id: "service:workspace-1:dev",
-        providerId: "cloudflare-tunnel",
-        target: { host: "127.0.0.1", port: 57483 },
-        state: "connecting" as const,
-        url: null,
-        stability: "ephemeral" as const,
-        detail: null,
+    openWorkspaceScriptTunnelMock: vi.fn(
+      async (): Promise<{ requestId: string; workspaceId: string; error: string | null }> => ({
+        requestId: "req-open",
+        workspaceId: "workspace-1",
         error: null,
-        createdAt: "2026-11-30T00:00:00.000Z",
-        updatedAt: "2026-11-30T00:00:00.000Z",
-      },
-      error: null,
-    })),
-    closeTunnelExposureMock: vi.fn(async () => ({
-      requestId: "req-close",
-      exposureId: "service:workspace-1:dev",
-      closed: true,
-    })),
+      }),
+    ),
+    closeWorkspaceScriptTunnelMock: vi.fn(
+      async (): Promise<{ requestId: string; workspaceId: string; error: string | null }> => ({
+        requestId: "req-close",
+        workspaceId: "workspace-1",
+        error: null,
+      }),
+    ),
     setStringAsyncMock: vi.fn(async () => true),
     copiedToastMock: vi.fn(),
     openExternalUrlMock: vi.fn(),
@@ -136,7 +129,9 @@ vi.mock("@/stores/session-store", () => ({
       sessions: Record<
         string,
         {
-          serverInfo?: { features?: { tunnelProviders?: boolean } };
+          serverInfo?: {
+            features?: { tunnelProviders?: boolean; workspaceScriptTunnels?: boolean };
+          };
           workspaces?: Map<string, unknown>;
         }
       >;
@@ -147,7 +142,8 @@ vi.mock("@/stores/session-store", () => ({
         "test-server": {
           serverInfo: {
             features: {
-              tunnelProviders: sessionStateMock.supportsTunnels,
+              tunnelProviders: true,
+              workspaceScriptTunnels: sessionStateMock.supportsTunnels,
             },
           },
           workspaces: new Map(),
@@ -319,8 +315,8 @@ const scriptClient = {
   startWorkspaceScript: startWorkspaceScriptMock,
   killTerminal: killTerminalMock,
   listTunnelProviders: listTunnelProvidersMock,
-  openTunnelExposure: openTunnelExposureMock,
-  closeTunnelExposure: closeTunnelExposureMock,
+  openWorkspaceScriptTunnel: openWorkspaceScriptTunnelMock,
+  closeWorkspaceScriptTunnel: closeWorkspaceScriptTunnelMock,
 };
 
 function ScriptsOwner({
@@ -336,8 +332,6 @@ function ScriptsOwner({
     client: scriptClient,
     serverId: "test-server",
     workspaceId: "workspace-1",
-    projectName: "paseo",
-    branchName: "feat/tunnels",
     scripts,
   });
   const sheet = useWorkspaceScriptsMenuPages({
@@ -455,28 +449,17 @@ describe("WorkspaceScriptsButton", () => {
     killTerminalMock.mockClear();
     listTunnelProvidersMock.mockReset();
     listTunnelProvidersMock.mockResolvedValue({ requestId: "req-providers", providers: [] });
-    openTunnelExposureMock.mockReset();
-    openTunnelExposureMock.mockResolvedValue({
+    openWorkspaceScriptTunnelMock.mockReset();
+    openWorkspaceScriptTunnelMock.mockResolvedValue({
       requestId: "req-open",
-      exposure: {
-        id: "service:workspace-1:dev",
-        providerId: "cloudflare-tunnel",
-        target: { host: "127.0.0.1", port: 57483 },
-        state: "connecting",
-        url: null,
-        stability: "ephemeral",
-        detail: null,
-        error: null,
-        createdAt: "2026-11-30T00:00:00.000Z",
-        updatedAt: "2026-11-30T00:00:00.000Z",
-      },
+      workspaceId: "workspace-1",
       error: null,
     });
-    closeTunnelExposureMock.mockReset();
-    closeTunnelExposureMock.mockResolvedValue({
+    closeWorkspaceScriptTunnelMock.mockReset();
+    closeWorkspaceScriptTunnelMock.mockResolvedValue({
       requestId: "req-close",
-      exposureId: "service:workspace-1:dev",
-      closed: true,
+      workspaceId: "workspace-1",
+      error: null,
     });
     setStringAsyncMock.mockClear();
     copiedToastMock.mockClear();
@@ -609,7 +592,7 @@ describe("WorkspaceScriptsButton", () => {
     expect(copiedToastMock).toHaveBeenCalledWith("localhost:57483");
   });
 
-  it("hides Tunnel controls when the daemon does not advertise tunnelProviders", () => {
+  it("hides Tunnel controls on a daemon with tunnel providers but no script tunnels", () => {
     sessionStateMock.supportsTunnels = false;
 
     current = renderScripts([
@@ -686,13 +669,10 @@ describe("WorkspaceScriptsButton", () => {
 
     fireEvent.click(cloudflareOption!);
     await waitFor(() => {
-      expect(openTunnelExposureMock).toHaveBeenCalledWith({
-        id: "service:workspace-1:dev",
+      expect(openWorkspaceScriptTunnelMock).toHaveBeenCalledWith({
+        workspaceId: "workspace-1",
+        scriptName: "dev",
         providerId: "cloudflare-tunnel",
-        host: "127.0.0.1",
-        port: 57483,
-        label: "dev",
-        slug: "dev--feat-tunnels--paseo",
       });
     });
   });
@@ -778,7 +758,10 @@ describe("WorkspaceScriptsButton", () => {
 
     fireEvent.click(stopButton);
     await waitFor(() => {
-      expect(closeTunnelExposureMock).toHaveBeenCalledWith("service:workspace-1:dev");
+      expect(closeWorkspaceScriptTunnelMock).toHaveBeenCalledWith({
+        workspaceId: "workspace-1",
+        scriptName: "dev",
+      });
     });
 
     await current.rerender([
@@ -817,7 +800,7 @@ describe("WorkspaceScriptsButton", () => {
         },
       ],
     });
-    openTunnelExposureMock.mockRejectedValueOnce(new Error("cloudflared binary missing"));
+    openWorkspaceScriptTunnelMock.mockRejectedValueOnce(new Error("cloudflared binary missing"));
 
     current = renderScripts([
       script({
@@ -881,7 +864,10 @@ describe("WorkspaceScriptsButton", () => {
     ) as HTMLElement;
     fireEvent.click(stopSheetButton);
     await waitFor(() => {
-      expect(closeTunnelExposureMock).toHaveBeenCalledWith("service:workspace-1:dev");
+      expect(closeWorkspaceScriptTunnelMock).toHaveBeenCalledWith({
+        workspaceId: "workspace-1",
+        scriptName: "dev",
+      });
     });
   });
 

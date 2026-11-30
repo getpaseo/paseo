@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildServiceTunnelExposureId,
-  buildServiceTunnelSlug,
-  parseServiceTunnelExposureId,
   ServerInfoStatusPayloadSchema,
   SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
@@ -161,48 +158,5 @@ describe("tunnel protocol schemas", () => {
       health: null,
     });
     expect(withNullTunnel.tunnel).toBeNull();
-  });
-
-  it("builds and parses service tunnel exposure IDs and clean slugs", () => {
-    const id = buildServiceTunnelExposureId("wks_abc", "dev:web");
-    expect(id).toBe("service:wks_abc:dev:web");
-    expect(parseServiceTunnelExposureId(id)).toEqual({
-      workspaceId: "wks_abc",
-      scriptName: "dev:web",
-    });
-    expect(parseServiceTunnelExposureId("tun_123")).toBeNull();
-    expect(parseServiceTunnelExposureId("service:missing-script")).toBeNull();
-    expect(parseServiceTunnelExposureId("service::web")).toBeNull();
-    expect(parseServiceTunnelExposureId("service:wks_1:")).toBeNull();
-
-    expect(
-      buildServiceTunnelSlug({
-        scriptName: "dev",
-        branchName: "feat/login",
-        projectName: "My App",
-      }),
-    ).toBe("dev--feat-login--my-app");
-    expect(
-      buildServiceTunnelSlug({
-        scriptName: "dev",
-        branchName: "main",
-        projectName: "paseo",
-      }),
-    ).toBe("dev--paseo");
-    expect(
-      buildServiceTunnelSlug({
-        scriptName: "dev",
-        branchName: null,
-        projectName: "paseo",
-      }),
-    ).toBe("dev--paseo");
-
-    const longSlug = buildServiceTunnelSlug({
-      scriptName: "very-long-service-name",
-      branchName: "feature/really-really-long-branch-name-for-testing",
-      projectName: "organization-monorepo-application",
-    });
-    expect(longSlug.length).toBeLessThanOrEqual(63);
-    expect(longSlug).toMatch(/^[a-z0-9-]+--[0-9a-f]{8}$/);
   });
 });

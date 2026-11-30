@@ -2218,6 +2218,8 @@ export class VoiceAssistantWebSocketServer {
         pluginNotifications: true,
         // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
         ...(this.tunnelManager ? { tunnelProviders: true } : {}),
+        // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
+        ...(this.tunnelManager ? { workspaceScriptTunnels: true } : {}),
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         usageReportUpdates: true,
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.

@@ -11,7 +11,7 @@ import {
   spawnWorkspaceScript,
 } from "./worktree-bootstrap.js";
 import { ensureWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
-import { buildServiceTunnelExposureId } from "@getpaseo/protocol/tunnels";
+import { buildServiceTunnelExposureId } from "./tunnels/index.js";
 import { TunnelManager } from "./tunnels/index.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import {

@@ -9,7 +9,7 @@ import {
   readPaseoConfigForProjection,
 } from "./script-status-projection.js";
 import { WorkspaceScriptPayloadSchema } from "@getpaseo/protocol/messages";
-import { buildServiceTunnelExposureId } from "@getpaseo/protocol/tunnels";
+import { buildServiceTunnelExposureId } from "./tunnels/index.js";
 import type { ScriptHealthState } from "./script-health-monitor.js";
 import { TunnelManager, type RegisteredTunnelProvider } from "./tunnels/index.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";

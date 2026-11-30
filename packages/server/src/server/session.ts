@@ -58,6 +58,8 @@ import {
   type WorkspaceScriptListRequest,
   type WorkspaceScriptStartRequest,
   type WorkspaceScriptStopRequest,
+  type WorkspaceScriptTunnelCloseRequest,
+  type WorkspaceScriptTunnelOpenRequest,
   type CloseItemsRequest,
   type DirectorySuggestionsRequest,
   type ProjectPlacementPayload,
@@ -3823,6 +3825,10 @@ export class Session {
         return this.handleWorkspaceScriptStartRequest(msg);
       case "workspace.script.stop.request":
         return this.handleWorkspaceScriptStopRequest(msg);
+      case "workspace.script.tunnel.open.request":
+        return this.handleWorkspaceScriptTunnelOpenRequest(msg);
+      case "workspace.script.tunnel.close.request":
+        return this.handleWorkspaceScriptTunnelCloseRequest(msg);
       default:
         return this.terminalController.dispatch(msg, this.delivery);
     }
@@ -8595,6 +8601,64 @@ export class Session {
           scriptName: request.scriptName,
           script: null,
           error: error instanceof Error ? error.message : "Failed to stop workspace script",
+        },
+      });
+    }
+  }
+
+  private async handleWorkspaceScriptTunnelOpenRequest(
+    request: WorkspaceScriptTunnelOpenRequest,
+  ): Promise<void> {
+    try {
+      const script = await this.workspaceScripts.openTunnel(request);
+      this.emit({
+        type: "workspace.script.tunnel.open.response",
+        payload: {
+          requestId: request.requestId,
+          workspaceId: request.workspaceId,
+          scriptName: request.scriptName,
+          script,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.script.tunnel.open.response",
+        payload: {
+          requestId: request.requestId,
+          workspaceId: request.workspaceId,
+          scriptName: request.scriptName,
+          script: null,
+          error: error instanceof Error ? error.message : "Failed to open tunnel",
+        },
+      });
+    }
+  }
+
+  private async handleWorkspaceScriptTunnelCloseRequest(
+    request: WorkspaceScriptTunnelCloseRequest,
+  ): Promise<void> {
+    try {
+      const script = await this.workspaceScripts.closeTunnel(request);
+      this.emit({
+        type: "workspace.script.tunnel.close.response",
+        payload: {
+          requestId: request.requestId,
+          workspaceId: request.workspaceId,
+          scriptName: request.scriptName,
+          script,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.script.tunnel.close.response",
+        payload: {
+          requestId: request.requestId,
+          workspaceId: request.workspaceId,
+          scriptName: request.scriptName,
+          script: null,
+          error: error instanceof Error ? error.message : "Failed to stop tunnel",
         },
       });
     }

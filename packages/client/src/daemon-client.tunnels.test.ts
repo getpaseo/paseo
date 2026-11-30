@@ -90,48 +90,42 @@ function createFakeTransport(features: Record<string, boolean | undefined>): {
         return;
       }
 
-      if (parsed.message.type === "tunnel.exposure.open.request") {
+      if (
+        parsed.message.type === "workspace.script.tunnel.open.request" ||
+        parsed.message.type === "workspace.script.tunnel.close.request"
+      ) {
+        const opening = parsed.message.type === "workspace.script.tunnel.open.request";
         emitMessage(
           JSON.stringify({
             type: "session",
             message: {
-              type: "tunnel.exposure.open.response",
+              type: opening
+                ? "workspace.script.tunnel.open.response"
+                : "workspace.script.tunnel.close.response",
               payload: {
                 requestId,
-                exposure: {
-                  id: parsed.message.id ?? "tun_1",
-                  providerId: parsed.message.providerId,
-                  target: {
-                    host: parsed.message.host,
-                    port: parsed.message.port,
-                    label: parsed.message.label,
-                    slug: parsed.message.slug,
-                  },
-                  state: "ready",
-                  url: "https://demo.trycloudflare.com",
-                  stability: "ephemeral",
-                  detail: null,
-                  error: null,
-                  createdAt: "2026-11-30T10:00:00.000Z",
-                  updatedAt: "2026-11-30T10:00:01.000Z",
+                workspaceId: parsed.message.workspaceId,
+                scriptName: parsed.message.scriptName,
+                script: {
+                  scriptName: parsed.message.scriptName,
+                  type: "service",
+                  hostname: "web",
+                  port: 3000,
+                  tunnel: opening
+                    ? {
+                        exposureId: "service:wks_1:web",
+                        providerId: parsed.message.providerId,
+                        state: "ready",
+                        url: "https://demo.trycloudflare.com",
+                        stability: "ephemeral",
+                        detail: null,
+                        error: null,
+                      }
+                    : null,
+                  lifecycle: "running",
+                  health: "healthy",
                 },
-              },
-            },
-          }),
-        );
-        return;
-      }
-
-      if (parsed.message.type === "tunnel.exposure.close.request") {
-        emitMessage(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "tunnel.exposure.close.response",
-              payload: {
-                requestId,
-                exposureId: parsed.message.exposureId,
-                closed: true,
+                error: null,
               },
             },
           }),
@@ -148,7 +142,13 @@ function createFakeTransport(features: Record<string, boolean | undefined>): {
   return { transport, sent };
 }
 
-describe("DaemonClient tunnel provider RPCs", () => {
+function sentMessageTypes(sent: unknown[]): string[] {
+  return sent.map((entry) =>
+    String((entry as { message?: { type?: string } }).message?.type ?? ""),
+  );
+}
+
+describe("DaemonClient tunnel RPCs", () => {
   test("fails closed with unsupported_capability when daemon does not advertise tunnelProviders", async () => {
     const { transport, sent } = createFakeTransport({});
     const client = new DaemonClient({
@@ -161,30 +161,42 @@ describe("DaemonClient tunnel provider RPCs", () => {
     await expect(client.listTunnelProviders()).rejects.toMatchObject({
       code: "unsupported_capability",
     });
-    await expect(
-      client.openTunnelExposure({
-        providerId: "cloudflared",
-        host: "127.0.0.1",
-        port: 3000,
-      }),
-    ).rejects.toMatchObject({ code: "unsupported_capability" });
-    await expect(client.closeTunnelExposure("service:wks_1:web")).rejects.toMatchObject({
-      code: "unsupported_capability",
-    });
-
-    expect(
-      sent.some((entry) =>
-        String((entry as { message?: { type?: string } }).message?.type ?? "").startsWith(
-          "tunnel.",
-        ),
-      ),
-    ).toBe(false);
+    expect(sentMessageTypes(sent).some((type) => type.startsWith("tunnel."))).toBe(false);
 
     await client.close();
   });
 
-  test("lists tunnel providers, opens an exposure, and closes an exposure", async () => {
-    const { transport } = createFakeTransport({ tunnelProviders: true });
+  test("refuses script tunnels on a daemon that has tunnel providers but not script tunnels", async () => {
+    const { transport, sent } = createFakeTransport({ tunnelProviders: true });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "test-client",
+      transportFactory: () => transport,
+    });
+    await client.connect();
+
+    await expect(
+      client.openWorkspaceScriptTunnel({
+        workspaceId: "wks_1",
+        scriptName: "web",
+        providerId: "cloudflared",
+      }),
+    ).rejects.toMatchObject({ code: "unsupported_capability" });
+    await expect(
+      client.closeWorkspaceScriptTunnel({ workspaceId: "wks_1", scriptName: "web" }),
+    ).rejects.toMatchObject({ code: "unsupported_capability" });
+    expect(sentMessageTypes(sent).some((type) => type.startsWith("workspace.script.tunnel."))).toBe(
+      false,
+    );
+
+    await client.close();
+  });
+
+  test("lists tunnel providers, then opens and closes a script tunnel", async () => {
+    const { transport } = createFakeTransport({
+      tunnelProviders: true,
+      workspaceScriptTunnels: true,
+    });
     const client = new DaemonClient({
       url: "ws://127.0.0.1:6767/ws",
       clientId: "test-client",
@@ -205,29 +217,28 @@ describe("DaemonClient tunnel provider RPCs", () => {
       ],
     });
 
-    const opened = await client.openTunnelExposure({
-      id: "service:wks_1:web",
-      providerId: "cloudflared",
-      host: "127.0.0.1",
-      port: 3000,
-      label: "web",
-      slug: "web--app",
+    const opened = await client.openWorkspaceScriptTunnel(
+      { workspaceId: "wks_1", scriptName: "web", providerId: "cloudflared" },
+      "req-open",
+    );
+    expect(opened).toMatchObject({
       requestId: "req-open",
-    });
-    expect(opened.exposure).toMatchObject({
-      id: "service:wks_1:web",
-      providerId: "cloudflared",
-      state: "ready",
-      url: "https://demo.trycloudflare.com",
-      stability: "ephemeral",
+      error: null,
+      script: {
+        scriptName: "web",
+        tunnel: {
+          providerId: "cloudflared",
+          state: "ready",
+          url: "https://demo.trycloudflare.com",
+        },
+      },
     });
 
-    const closed = await client.closeTunnelExposure("service:wks_1:web", "req-close");
-    expect(closed).toEqual({
-      requestId: "req-close",
-      exposureId: "service:wks_1:web",
-      closed: true,
-    });
+    const closed = await client.closeWorkspaceScriptTunnel(
+      { workspaceId: "wks_1", scriptName: "web" },
+      "req-close",
+    );
+    expect(closed).toMatchObject({ requestId: "req-close", error: null, script: { tunnel: null } });
 
     await client.close();
   });

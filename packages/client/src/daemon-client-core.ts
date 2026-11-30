@@ -3408,6 +3408,47 @@ export class DaemonClientCore {
     });
   }
 
+  private requireWorkspaceScriptTunnels(): void {
+    if (!this.isConnected) {
+      throw this.unavailableError();
+    }
+    // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
+    if (this.getLastServerInfoMessage()?.features?.workspaceScriptTunnels !== true) {
+      throw Object.assign(new Error("Update the daemon to open tunnels for workspace services"), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  async openWorkspaceScriptTunnel(
+    input: { workspaceId: string; scriptName: string; providerId: string },
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "workspace.script.tunnel.open.response" }>["payload"]
+  > {
+    this.requireWorkspaceScriptTunnels();
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      timeout: 35_000,
+      message: { type: "workspace.script.tunnel.open.request", ...input },
+      responseType: "workspace.script.tunnel.open.response",
+    });
+  }
+
+  async closeWorkspaceScriptTunnel(
+    input: { workspaceId: string; scriptName: string },
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "workspace.script.tunnel.close.response" }>["payload"]
+  > {
+    this.requireWorkspaceScriptTunnels();
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "workspace.script.tunnel.close.request", ...input },
+      responseType: "workspace.script.tunnel.close.response",
+    });
+  }
+
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
@@ -6244,49 +6285,6 @@ export class DaemonClientCore {
     return this.sendNamespacedCorrelatedSessionRequest<"tunnel.providers.list.response">({
       requestId,
       message: { type: "tunnel.providers.list.request" },
-    });
-  }
-
-  async openTunnelExposure(input: {
-    providerId: string;
-    host: string;
-    port: number;
-    id?: string;
-    label?: string;
-    slug?: string;
-    requestId?: string;
-  }): Promise<
-    Extract<SessionOutboundMessage, { type: "tunnel.exposure.open.response" }>["payload"]
-  > {
-    this.requireTunnelProviders();
-    return this.sendNamespacedCorrelatedSessionRequest<"tunnel.exposure.open.response">({
-      requestId: input.requestId,
-      timeout: 35_000,
-      message: {
-        type: "tunnel.exposure.open.request",
-        providerId: input.providerId,
-        host: input.host,
-        port: input.port,
-        ...(input.id !== undefined ? { id: input.id } : {}),
-        ...(input.label !== undefined ? { label: input.label } : {}),
-        ...(input.slug !== undefined ? { slug: input.slug } : {}),
-      },
-    });
-  }
-
-  async closeTunnelExposure(
-    exposureId: string,
-    requestId?: string,
-  ): Promise<
-    Extract<SessionOutboundMessage, { type: "tunnel.exposure.close.response" }>["payload"]
-  > {
-    this.requireTunnelProviders();
-    return this.sendNamespacedCorrelatedSessionRequest<"tunnel.exposure.close.response">({
-      requestId,
-      message: {
-        type: "tunnel.exposure.close.request",
-        exposureId,
-      },
     });
   }
 

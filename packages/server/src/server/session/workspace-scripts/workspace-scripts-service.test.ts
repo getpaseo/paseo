@@ -1,7 +1,8 @@
 import { DaemonConfigStore } from "../../daemon-config-store.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
-import { buildServiceTunnelExposureId } from "@getpaseo/protocol/tunnels";
+import { buildServiceTunnelExposureId } from "../../tunnels/index.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pino } from "pino";
@@ -12,6 +13,7 @@ import type {
   StartWorkspaceScriptRequest,
 } from "../../messages.js";
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
+import type { TunnelTarget } from "@getpaseo/plugin/server";
 import type {
   PersistedProjectRecord,
   PersistedWorkspaceRecord,
@@ -305,6 +307,123 @@ describe("stop", () => {
     });
     expect(tunnelClosed).toBe(true);
     expect(tunnelManager.getExposure(exposureId)).toBeNull();
+  });
+});
+
+describe("tunnels", () => {
+  function listenOnIpv6Loopback(): Promise<{ port: number; close(): Promise<void> }> {
+    return new Promise((resolve, reject) => {
+      const server = net.createServer((socket) => socket.destroy());
+      server.once("error", reject);
+      server.listen(0, "::1", () => {
+        const address = server.address();
+        if (address === null || typeof address === "string") {
+          reject(new Error("Server has no TCP address"));
+          return;
+        }
+        resolve({
+          port: address.port,
+          close: () => new Promise<void>((done) => server.close(() => done())),
+        });
+      });
+    });
+  }
+
+  function createTunnelManager(targets: TunnelTarget[]): TunnelManager {
+    const tunnelManager = new TunnelManager();
+    tunnelManager.registerProvider({
+      id: "cloudflared",
+      pluginId: "cloudflared-tunnel",
+      label: "Cloudflare Tunnel",
+      status: async () => ({ status: "available" }),
+      open(_id, target, callbacks) {
+        targets.push(target);
+        callbacks.onEvent({
+          type: "ready",
+          url: "https://web.trycloudflare.com",
+          stability: "ephemeral",
+        });
+        return {
+          async close() {
+            callbacks.onClosed();
+          },
+        };
+      },
+    });
+    return tunnelManager;
+  }
+
+  function writeServiceConfig(port: number): string {
+    const dir = mkdtempSync(join(tmpdir(), "workspace-scripts-"));
+    tempDirs.push(dir);
+    writeFileSync(
+      join(dir, "paseo.json"),
+      JSON.stringify({ scripts: { web: { type: "service", command: "npm run web", port } } }),
+    );
+    return dir;
+  }
+
+  test("opens a tunnel to the loopback address the service listens on, then closes it", async () => {
+    const listener = await listenOnIpv6Loopback();
+    try {
+      const dir = writeServiceConfig(listener.port);
+      const runtimeStore = new WorkspaceScriptRuntimeStore();
+      runtimeStore.set({
+        workspaceId: "ws-1",
+        scriptName: "web",
+        type: "service",
+        lifecycle: "running",
+        terminalId: "terminal-1",
+        exitCode: null,
+        port: listener.port,
+      });
+      const targets: TunnelTarget[] = [];
+      const { service, published } = buildService({
+        workspace: { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord,
+        scriptRuntimeStore: runtimeStore,
+        tunnelManager: createTunnelManager(targets),
+      });
+
+      const opened = await service.openTunnel({
+        workspaceId: "ws-1",
+        scriptName: "web",
+        providerId: "cloudflared",
+      });
+
+      expect(targets).toEqual([
+        expect.objectContaining({
+          host: "::1",
+          port: listener.port,
+          slug: "web--feature-scripts--paseo",
+        }),
+      ]);
+      expect(opened.tunnel).toMatchObject({
+        exposureId: buildServiceTunnelExposureId("ws-1", "web"),
+        state: "ready",
+        url: "https://web.trycloudflare.com",
+      });
+
+      const closed = await service.closeTunnel({ workspaceId: "ws-1", scriptName: "web" });
+      expect(closed.tunnel).toBeNull();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(published.at(-1)?.payload.scripts[0]?.tunnel ?? null).toBeNull();
+    } finally {
+      await listener.close();
+    }
+  });
+
+  test("refuses to open a tunnel for a service that is not running", async () => {
+    const dir = writeServiceConfig(3000);
+    const targets: TunnelTarget[] = [];
+    const { service } = buildService({
+      workspace: { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord,
+      tunnelManager: createTunnelManager(targets),
+    });
+
+    await expect(
+      service.openTunnel({ workspaceId: "ws-1", scriptName: "web", providerId: "cloudflared" }),
+    ).rejects.toThrow("Service 'web' is not running");
+    expect(targets).toEqual([]);
   });
 });
 

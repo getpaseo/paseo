@@ -9,7 +9,10 @@ export {
 } from "./manager.js";
 export { TunnelSession } from "./session.js";
 export {
+  buildServiceTunnelExposureId,
   closeServiceTunnel,
   closeWorkspaceServiceTunnels,
+  openServiceTunnel,
+  parseServiceTunnelExposureId,
   toWorkspaceScriptTunnel,
 } from "./service-tunnels.js";

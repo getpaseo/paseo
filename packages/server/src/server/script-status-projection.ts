@@ -4,13 +4,15 @@ import type {
   SessionOutboundMessage,
   WorkspaceScriptPayload,
 } from "@getpaseo/protocol/messages";
-import { buildServiceTunnelExposureId } from "@getpaseo/protocol/tunnels";
 import type { PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
 import { readPaseoConfigOrLastKnown } from "../utils/paseo-config-file.js";
 import { getScriptConfigs, isServiceScript } from "../utils/worktree.js";
 import type { ScriptHealthEntry, ScriptHealthState } from "./script-health-monitor.js";
-import type { TunnelManager } from "./tunnels/index.js";
-import { toWorkspaceScriptTunnel } from "./tunnels/index.js";
+import {
+  buildServiceTunnelExposureId,
+  toWorkspaceScriptTunnel,
+  type TunnelManager,
+} from "./tunnels/index.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 
 interface SessionEmitter {

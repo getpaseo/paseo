@@ -7,7 +7,7 @@ import {
 import { describe, expect, test, vi } from "vitest";
 import path from "node:path";
 import type pino from "pino";
-import { buildServiceTunnelExposureId } from "@getpaseo/protocol/tunnels";
+import { buildServiceTunnelExposureId } from "./tunnels/index.js";
 import { Session, type SessionOptions } from "./session.js";
 import { TunnelManager } from "./tunnels/index.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";

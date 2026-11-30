@@ -2,15 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Clipboard from "expo-clipboard";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import {
-  buildServiceTunnelExposureId,
-  buildServiceTunnelSlug,
-  type TunnelProviderInfo,
-} from "@getpaseo/protocol/tunnels";
+import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useFetchQuery } from "@/data/query";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
-import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-api-context";
 import {
@@ -51,13 +46,11 @@ export interface UseWorkspaceScriptActionsInput {
     | "startWorkspaceScript"
     | "killTerminal"
     | "listTunnelProviders"
-    | "openTunnelExposure"
-    | "closeTunnelExposure"
+    | "openWorkspaceScriptTunnel"
+    | "closeWorkspaceScriptTunnel"
   > | null;
   serverId: string;
   workspaceId: string;
-  projectName?: string | null;
-  branchName?: string | null;
   scripts: WorkspaceDescriptor["scripts"];
   onScriptTerminalStarted?: (terminalId: string) => void;
 }
@@ -76,27 +69,16 @@ export function useWorkspaceScriptActions({
   client,
   serverId,
   workspaceId,
-  projectName,
-  branchName,
   scripts,
   onScriptTerminalStarted,
 }: UseWorkspaceScriptActionsInput): WorkspaceScriptActions {
   const { t } = useTranslation();
   const toast = useToast();
   const activeConnection = useHostRuntimeSnapshot(serverId)?.activeConnection ?? null;
-  // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
+  // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
   const supportsTunnels = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.features?.tunnelProviders === true,
+    (state) => state.sessions[serverId]?.serverInfo?.features?.workspaceScriptTunnels === true,
   );
-  const storeProjectName = useSessionStore((state) => {
-    const workspace = selectWorkspace(state, serverId, workspaceId);
-    return workspace?.projectDisplayName ?? workspace?.name ?? null;
-  });
-  const storeBranchName = useSessionStore(
-    (state) => selectWorkspace(state, serverId, workspaceId)?.gitRuntime?.currentBranch ?? null,
-  );
-  const resolvedProjectName = projectName ?? storeProjectName;
-  const resolvedBranchName = branchName ?? storeBranchName;
   const pendingRestartRef = useRef<Set<string>>(new Set());
   const [tunnelProvidersRequested, setTunnelProvidersRequested] = useState(false);
   const [openingTunnels, setOpeningTunnels] = useState<ReadonlySet<string>>(() => new Set());
@@ -199,23 +181,14 @@ export function useWorkspaceScriptActions({
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      if (script.port === null) {
-        throw new Error(
-          t("workspace.scripts.tunnel.openFailed", { scriptName: script.scriptName }),
-        );
-      }
-      return await client.openTunnelExposure({
-        id: buildServiceTunnelExposureId(workspaceId, script.scriptName),
+      const result = await client.openWorkspaceScriptTunnel({
+        workspaceId,
+        scriptName: script.scriptName,
         providerId,
-        host: "127.0.0.1",
-        port: script.port,
-        label: script.scriptName,
-        slug: buildServiceTunnelSlug({
-          scriptName: script.scriptName,
-          branchName: resolvedBranchName,
-          projectName: resolvedProjectName ?? workspaceId,
-        }),
       });
+      if (result.error) {
+        throw new Error(result.error);
+      }
     },
     onMutate: ({ script }) => {
       setOpeningTunnels((prev) => new Set(prev).add(script.scriptName));
@@ -250,9 +223,13 @@ export function useWorkspaceScriptActions({
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      const exposureId =
-        script.tunnel?.exposureId ?? buildServiceTunnelExposureId(workspaceId, script.scriptName);
-      return await client.closeTunnelExposure(exposureId);
+      const result = await client.closeWorkspaceScriptTunnel({
+        workspaceId,
+        scriptName: script.scriptName,
+      });
+      if (result.error) {
+        throw new Error(result.error);
+      }
     },
     onMutate: (script) => {
       setClosingTunnels((prev) => new Set(prev).add(script.scriptName));
