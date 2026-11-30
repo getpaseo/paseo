@@ -977,6 +977,8 @@ export interface PluginTimelineStreamItem {
    * duration, and stats.
    */
   source?: StreamItem;
+  /** Only the first replacement row can inherit the source's legacy turn boundary. */
+  turnTrigger?: true;
   timelineCursor?: TimelinePosition;
   turnId?: string;
   timestamp: Date;

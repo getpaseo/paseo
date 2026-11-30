@@ -1,3 +1,4 @@
+import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem, ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentToolCallData, PluginTimelineStreamItem, StreamItem } from "@/types/stream";
 import { cloneAndFreeze } from "../freeze";
@@ -92,7 +93,7 @@ function transformSourceItem(
     sourceId: item.id,
   });
   if (transformed === undefined) return [item];
-  return transformed.map((pluginItem) => {
+  return transformed.map((pluginItem, index) => {
     const projected: PluginTimelineStreamItem = {
       kind: "plugin",
       // Output IDs are local to a source item. Encode each part so separators in
@@ -106,6 +107,7 @@ function transformSourceItem(
       version: pluginItem.version,
       data: pluginItem.data,
     };
+    if (index === 0 && isTimelineTurnTrigger(source)) projected.turnTrigger = true;
     if (item.timelineCursor) projected.timelineCursor = item.timelineCursor;
     if (item.turnId) projected.turnId = item.turnId;
     return projected;

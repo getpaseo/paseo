@@ -11,9 +11,9 @@ import { getActiveTabTestId } from "../support/helpers/launcher";
 import type { Page, Locator } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
-import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
+import { withDirectoryPlugin, withPromptTimelinePlugin } from "../support/helpers/plugin-timeline";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { getE2EDaemonPort } from "../support/helpers/daemon-port";
+import { daemonWsRoutePattern, getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
@@ -40,7 +40,35 @@ async function useChatDisplay(page: Page, chatDisplay: ChatDisplay): Promise<voi
   }, chatDisplay);
 }
 
-async function seedAnsweredAgent(title: string) {
+async function serveLegacyTimeline(page: Page) {
+  let stripped = 0;
+  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((frame) => server.send(frame));
+    server.onMessage((frame) => {
+      if (
+        typeof frame === "string" &&
+        frame.includes("assistant_message") &&
+        frame.includes('"turnId"')
+      ) {
+        const changed = JSON.stringify(JSON.parse(frame), (key, value) => {
+          if (key === "turnId") {
+            stripped++;
+            return undefined;
+          }
+          return value;
+        });
+        ws.send(changed);
+      } else ws.send(frame);
+    });
+  });
+  return () => stripped;
+}
+
+const FOLLOW_UP_PROMPT =
+  "Make the fix and run the burst script.\n" + "Keep the previous response visible.\n".repeat(40);
+
+async function seedAnsweredAgent(title: string, followUp = FOLLOW_UP_PROMPT) {
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "turn-collapse-",
     title,
@@ -48,10 +76,7 @@ async function seedAnsweredAgent(title: string) {
     initialPrompt: "Why does the chat stop following new output?",
   });
   await agent.client.waitForFinish(agent.agentId, 30_000);
-  await agent.client.sendAgentMessage(
-    agent.agentId,
-    "Make the fix and run the burst script.\n" + "Keep the previous response visible.\n".repeat(40),
-  );
+  await agent.client.sendAgentMessage(agent.agentId, followUp);
   await agent.client.waitForFinish(agent.agentId, 30_000);
   return agent;
 }
@@ -154,6 +179,26 @@ async function expandAndCollapseLongPrompt(page: Page) {
 }
 
 test.describe("Turn collapse", () => {
+  test("keeps both legacy replies after a plugin renders the prompts", async ({ page }) => {
+    test.setTimeout(120_000);
+    await useChatDisplay(page, "collapseTurns");
+    const strippedTurnIds = await serveLegacyTimeline(page);
+    const followUp = "Make the fix and run the burst script.";
+    const agent = await seedAnsweredAgent("Plugin prompt turns", followUp);
+    try {
+      await withPromptTimelinePlugin(async () => {
+        await openAgentRoute(page, agent);
+        await expect(page.getByTestId("plugin-prompt").last()).toBeVisible();
+        expect(strippedTurnIds()).toBeGreaterThan(0);
+        await expect(
+          page.getByTestId("assistant-message").filter({ hasText: "(end of synthetic stream)" }),
+        ).toHaveCount(2);
+      }, [followUp]);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("folds work before a plugin-rendered reply and reopens it", async ({ page }, info) => {
     test.setTimeout(120_000);
     await useChatDisplay(page, "collapseTurns");

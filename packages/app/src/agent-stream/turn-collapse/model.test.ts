@@ -1,3 +1,5 @@
+import { projectPluginTimelineItems } from "@/plugins/timeline/projection";
+import { continuesTurn, isTurnTrigger } from "../turn-membership";
 import { describe, expect, it } from "vitest";
 import type { StreamItem, ToolCallItem } from "@/types/stream";
 import { collapseTurns, type CollapseTurnsInput } from "./model";
@@ -62,7 +64,51 @@ function collapse(tail: StreamItem[], options: Partial<CollapseTurnsInput> = {})
 
 const ids = (items: StreamItem[]) => items.map((item) => item.id);
 
+function promptCards() {
+  return ["label", "details"].map((part) => ({
+    type: "plugin" as const,
+    id: part,
+    pluginId: "cards",
+    kind: "prompt",
+    version: 1,
+    data: null,
+  }));
+}
+
 describe("collapseTurns", () => {
+  it.each(["user_message", "agent_message"] as const)(
+    "keeps separate replies when a %s trigger is rendered by a plugin",
+    (kind) => {
+      const trigger = (id: string): StreamItem => {
+        if (kind === "user_message") return user(id);
+        const tool = shell(id);
+        if (tool.payload.source === "agent") tool.payload.data.name = "agent_message";
+        return tool;
+      };
+      const projected = projectPluginTimelineItems(
+        [
+          trigger("first"),
+          shell("tool-1"),
+          reply("answer-1"),
+          trigger("next"),
+          shell("tool-2"),
+          reply("answer-2"),
+        ],
+        ({ sourceId }) => {
+          if (sourceId !== "next") return undefined;
+          return promptCards();
+        },
+      );
+      const folded = collapse(projected);
+      expect(folded.tail.map((item) => item.id)).toEqual(
+        expect.arrayContaining(["answer-1", "answer-2", projected[3]!.id, projected[4]!.id]),
+      );
+      expect(isTurnTrigger(projected[3]!)).toBe(true);
+      expect(continuesTurn(projected[3]!, projected[4]!)).toBe(true);
+      expect(isTurnTrigger(projected[4]!)).toBe(false);
+    },
+  );
+
   it("keeps every card of the final reply outside the folded turn", () => {
     const items = [
       user("prompt"),
