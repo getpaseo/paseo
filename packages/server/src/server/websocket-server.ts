@@ -779,7 +779,13 @@ export class VoiceAssistantWebSocketServer {
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
     this.agentMessages = createAgentMessageDelivery({
-      store: createJsonAgentMessageQueueStore(paseoHome),
+      store: createJsonAgentMessageQueueStore(paseoHome, {
+        onCorruptFile: ({ recipientId, movedTo, error }) =>
+          this.logger.warn(
+            { err: error, agentId: recipientId, movedTo },
+            "Set aside a corrupt agent message queue file",
+          ),
+      }),
       paseoHome,
       recipientStatus: async (agentId) => {
         const record = await agentStorage.get(agentId);

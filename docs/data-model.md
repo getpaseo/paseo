@@ -61,7 +61,8 @@ $PASEO_HOME/
 ├── schedules/
 │   └── {scheduleId}.json                # One file per schedule
 ├── agent-queues/
-│   └── {agentId}.json                   # Undelivered messages for one agent; removed when empty
+│   ├── {agentId}.json                   # Undelivered messages for one agent; removed when empty
+│   └── {agentId}.json.corrupt.{ms}      # Unreadable queue file, set aside at startup
 ├── projects/
 │   ├── projects.json                    # Project registry
 │   ├── workspaces.json                  # Workspace registry

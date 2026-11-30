@@ -1,4 +1,4 @@
-import { readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { AgentAttachmentSchema } from "@getpaseo/protocol/messages";
 import { z } from "zod";
@@ -48,8 +48,29 @@ const PersistedRecipientQueueFileSchema = z.object({
   items: z.array(PersistedQueuedMessageSchema),
 });
 
+/** The file is there and readable, but does not hold this recipient's queue. */
+class CorruptQueueFileError extends Error {
+  constructor(
+    readonly filePath: string,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "CorruptQueueFileError";
+  }
+}
+
+/** A queue file that could not be read, and where it was moved to. */
+export interface CorruptQueueFile {
+  recipientId: string;
+  movedTo: string;
+  error: unknown;
+}
+
 /** Creates a per-agent atomic JSON file `AgentMessageQueueStore` under `$PASEO_HOME/agent-queues/`. */
-export function createJsonAgentMessageQueueStore(paseoHome: string): AgentMessageQueueStore {
+export function createJsonAgentMessageQueueStore(
+  paseoHome: string,
+  options: { onCorruptFile?: (file: CorruptQueueFile) => void } = {},
+): AgentMessageQueueStore {
   const queuesDir = resolve(join(paseoHome, "agent-queues"));
   const cache = new Map<string, RecipientQueueState>();
   const serializer = createKeyedSerializer();
@@ -80,13 +101,18 @@ export function createJsonAgentMessageQueueStore(paseoHome: string): AgentMessag
       throw error;
     }
 
-    const parsed = PersistedRecipientQueueFileSchema.parse(JSON.parse(raw));
-    for (const item of parsed.items) {
-      if (item.recipientId !== recipientId) {
-        throw new Error(
-          `Mismatched recipientId in ${filePath}: expected ${recipientId}, found ${item.recipientId}`,
-        );
+    let parsed: z.infer<typeof PersistedRecipientQueueFileSchema>;
+    try {
+      parsed = PersistedRecipientQueueFileSchema.parse(JSON.parse(raw));
+      for (const item of parsed.items) {
+        if (item.recipientId !== recipientId) {
+          throw new Error(
+            `Mismatched recipientId in ${filePath}: expected ${recipientId}, found ${item.recipientId}`,
+          );
+        }
       }
+    } catch (error) {
+      throw new CorruptQueueFileError(filePath, error);
     }
 
     const items = sortQueuedMessages(parsed.items.map(cloneQueuedMessage));
@@ -97,6 +123,13 @@ export function createJsonAgentMessageQueueStore(paseoHome: string): AgentMessag
     };
     cache.set(recipientId, state);
     return state;
+  }
+
+  /** Keeps the unreadable file for inspection and frees its name for new messages. */
+  async function setAside(recipientId: string, error: CorruptQueueFileError): Promise<void> {
+    const movedTo = `${error.filePath}.corrupt.${Date.now()}`;
+    await rename(error.filePath, movedTo);
+    options.onCorruptFile?.({ recipientId, movedTo, error: error.cause });
   }
 
   async function persistRecipient(recipientId: string, state: RecipientQueueState): Promise<void> {
@@ -150,8 +183,15 @@ export function createJsonAgentMessageQueueStore(paseoHome: string): AgentMessag
       const lists = await Promise.all(
         recipientIds.map((recipientId) =>
           serializer.run(recipientId, async () => {
-            const state = await loadRecipient(recipientId);
-            return state.items.map(cloneQueuedMessage);
+            try {
+              const state = await loadRecipient(recipientId);
+              return state.items.map(cloneQueuedMessage);
+            } catch (error) {
+              // One bad file must not keep the daemon from starting.
+              if (!(error instanceof CorruptQueueFileError)) throw error;
+              await setAside(recipientId, error);
+              return [];
+            }
           }),
         ),
       );

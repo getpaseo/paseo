@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -662,7 +662,31 @@ describe("createJsonAgentMessageQueueStore persistence & file hygiene", () => {
     await expect(
       createJsonAgentMessageQueueStore(home).listByRecipient("wrong-recipient"),
     ).rejects.toThrow(/Mismatched recipientId/);
-    await expect(createJsonAgentMessageQueueStore(home).listAll()).rejects.toThrow();
+  });
+
+  test("listAll sets one bad queue file aside and still loads every valid queue", async () => {
+    const home = await createTempHome();
+    const queuesDir = join(home, "agent-queues");
+    const writer = createJsonAgentMessageQueueStore(home);
+    await writer.enqueue(makeInput({ id: "m1", recipientId: "agent-1" }));
+    await writer.enqueue(makeInput({ id: "m2", recipientId: "agent-2" }));
+    await writeFile(join(queuesDir, "bad-agent.json"), "{broken", "utf8");
+    const corrupted: Array<{ recipientId: string; movedTo: string }> = [];
+    const store = createJsonAgentMessageQueueStore(home, {
+      onCorruptFile: ({ recipientId, movedTo }) => corrupted.push({ recipientId, movedTo }),
+    });
+
+    expect((await store.listAll()).map((item) => item.id)).toEqual(["m1", "m2"]);
+
+    const left = (await readdir(queuesDir)).filter((name) => name.startsWith("bad-agent"));
+    expect(left).toHaveLength(1);
+    const aside = left[0];
+    expect(aside).toMatch(/^bad-agent\.json\.corrupt\.\d+$/);
+    expect(await readFile(join(queuesDir, aside!), "utf8")).toBe("{broken");
+    expect(corrupted).toEqual([{ recipientId: "bad-agent", movedTo: join(queuesDir, aside!) }]);
+    // The recipient starts over with an empty queue.
+    await store.enqueue(makeInput({ id: "m3", recipientId: "bad-agent" }));
+    expect((await store.listByRecipient("bad-agent")).map((item) => item.id)).toEqual(["m3"]);
   });
 
   test("write failure rejects enqueue and does not pollute in-memory cache", async () => {
