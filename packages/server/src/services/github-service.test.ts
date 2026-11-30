@@ -3056,12 +3056,12 @@ describe("ForgeService", () => {
     expect(second.failedJobs[0]?.logTail).toBe(first.failedJobs[0]?.logTail);
     expect(runner.calls.map((call) => call.args)).toEqual([
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
       ["api", "repos/acme/repo/actions/jobs/789/logs"],
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
     ]);
   });
 
@@ -3122,8 +3122,8 @@ describe("ForgeService", () => {
     ]);
     expect(runner.calls.map((call) => call.args)).toEqual([
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
       ["api", "repos/acme/repo/actions/jobs/800/logs"],
       ["api", "repos/acme/repo/actions/jobs/801/logs"],
       ["api", "repos/acme/repo/actions/jobs/802/logs"],
