@@ -8,9 +8,10 @@ import {
   SettingsSwitch,
 } from "@/components/settings";
 import { isNative } from "@/constants/platform";
-import { useAppSettings, type ChatDisplay } from "@/hooks/use-settings";
+import { useAppSettings, type AgentTabLayout, type ChatDisplay } from "@/hooks/use-settings";
 
 const CHAT_DISPLAYS: readonly ChatDisplay[] = ["full", "collapseToolCalls", "collapseTurns"];
+const AGENT_TAB_LAYOUTS: readonly AgentTabLayout[] = ["horizontal", "vertical"];
 
 export function ChatSection() {
   const { t } = useTranslation();
@@ -37,6 +38,18 @@ export function ChatSection() {
     (chatOutlineEnabled: boolean) => void updateSettings({ chatOutlineEnabled }),
     [updateSettings],
   );
+  const agentTabLayoutOptions = useMemo(
+    () =>
+      AGENT_TAB_LAYOUTS.map((value) => ({
+        value,
+        label: t(`settings.general.agentTabLayout.options.${value}`),
+      })),
+    [t],
+  );
+  const changeAgentTabLayout = useCallback(
+    (agentTabLayout: AgentTabLayout) => void updateSettings({ agentTabLayout }),
+    [updateSettings],
+  );
 
   return (
     <View>
@@ -56,12 +69,21 @@ export function ChatSection() {
             onValueChange={changeChatDisplay}
           />
           {isNative ? null : (
-            <SettingsSwitch
-              label={t("settings.appearance.chatOutline.title")}
-              hint={t("settings.appearance.chatOutline.description")}
-              value={settings.chatOutlineEnabled}
-              onValueChange={changeChatOutline}
-            />
+            <>
+              <SettingsSwitch
+                label={t("settings.appearance.chatOutline.title")}
+                hint={t("settings.appearance.chatOutline.description")}
+                value={settings.chatOutlineEnabled}
+                onValueChange={changeChatOutline}
+              />
+              <SettingsSelect
+                label={t("settings.general.agentTabLayout.label")}
+                hint={t("settings.general.agentTabLayout.description")}
+                value={settings.agentTabLayout}
+                options={agentTabLayoutOptions}
+                onValueChange={changeAgentTabLayout}
+              />
+            </>
           )}
         </SettingsCard>
       </SettingsSection>

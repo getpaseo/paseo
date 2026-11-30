@@ -783,6 +783,18 @@ export const ptBR: TranslationResources = {
         terminalProfilesMenu: "Perfis de terminal",
         editTerminalProfiles: "Editar perfis",
       },
+      search: {
+        open: "Pesquisar agentes",
+        placeholder: "Pesquisar agentes",
+        clear: "Limpar pesquisa de agentes",
+        empty: "Nenhum agente encontrado",
+        archived: "Arquivado",
+        hint: "↑↓ para navegar · Enter para abrir · Esc para fechar",
+        close: "Fechar pesquisa de agentes",
+      },
+      agentRail: {
+        label: "Agentes",
+      },
       explorerSidebar: {
         open: "Abrir painel lateral",
         close: "Fechar painel lateral",
@@ -2767,6 +2779,14 @@ export const ptBR: TranslationResources = {
           full: "Completo",
           collapseToolCalls: "Recolher chamadas de ferramentas",
           collapseTurns: "Recolher turnos",
+        },
+      },
+      agentTabLayout: {
+        label: "Layout das abas de agentes",
+        description: "Mostrar as abas de agentes no topo do painel ou em uma barra vertical",
+        options: {
+          horizontal: "Horizontal",
+          vertical: "Barra vertical",
         },
       },
       language: {

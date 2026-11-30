@@ -778,6 +778,18 @@ export const ar: TranslationResources = {
         terminalProfilesMenu: "Terminal profiles",
         editTerminalProfiles: "Edit profiles",
       },
+      search: {
+        open: "بحث عن الوكلاء",
+        placeholder: "بحث عن الوكلاء",
+        clear: "مسح بحث الوكلاء",
+        empty: "لم يتم العثور على وكلاء",
+        archived: "مؤرشف",
+        hint: "↑↓ للتنقل · Enter للفتح · Esc للإغلاق",
+        close: "إغلاق بحث الوكلاء",
+      },
+      agentRail: {
+        label: "الوكلاء",
+      },
       explorerSidebar: {
         open: "افتح اللوحة الجانبية",
         close: "إغلاق اللوحة الجانبية",
@@ -2756,6 +2768,14 @@ export const ar: TranslationResources = {
           full: "كامل",
           collapseToolCalls: "طيّ استدعاءات الأدوات",
           collapseTurns: "طيّ الأدوار",
+        },
+      },
+      agentTabLayout: {
+        label: "تخطيط تبويبات الوكيل",
+        description: "عرض تبويبات الوكيل أعلى اللوحة أو في شريط عمودي",
+        options: {
+          horizontal: "أفقي",
+          vertical: "شريط عمودي",
         },
       },
       language: {

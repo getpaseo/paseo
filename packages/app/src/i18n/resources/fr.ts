@@ -785,6 +785,18 @@ export const fr: TranslationResources = {
         terminalProfilesMenu: "Profils de terminal",
         editTerminalProfiles: "Modifier les profils",
       },
+      search: {
+        open: "Rechercher des agents",
+        placeholder: "Rechercher des agents",
+        clear: "Effacer la recherche d’agents",
+        empty: "Aucun agent trouvé",
+        archived: "Archivé",
+        hint: "↑↓ pour naviguer · Entrée pour ouvrir · Échap pour fermer",
+        close: "Fermer la recherche d’agents",
+      },
+      agentRail: {
+        label: "Agents",
+      },
       explorerSidebar: {
         open: "Ouvrir la barre latérale de l’explorateur",
         close: "Fermer la barre latérale de l’explorateur",
@@ -2783,6 +2795,14 @@ export const fr: TranslationResources = {
           full: "Complet",
           collapseToolCalls: "Réduire les appels d’outils",
           collapseTurns: "Réduire les tours",
+        },
+      },
+      agentTabLayout: {
+        label: "Disposition des onglets d’agent",
+        description: "Afficher les onglets d’agent en haut du panneau ou dans une barre verticale",
+        options: {
+          horizontal: "Horizontal",
+          vertical: "Barre verticale",
         },
       },
       language: {

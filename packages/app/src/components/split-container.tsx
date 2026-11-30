@@ -65,6 +65,91 @@ import {
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { recordRenderProfileReasons, RenderProfile } from "@/utils/render-profiler";
 import { isNative } from "@/constants/platform";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { useAppSettings, type AgentTabLayout } from "@/hooks/use-settings";
+import {
+  mergePaneTabOrder,
+  partitionPaneTabsForLayout,
+} from "@/screens/workspace/workspace-agent-rail-model";
+import { WorkspaceAgentRail } from "@/screens/workspace/workspace-agent-rail";
+import {
+  clampAgentRailWidth,
+  WorkspaceAgentRailResizeHandle,
+} from "@/screens/workspace/workspace-agent-rail-resize-handle";
+
+/** Pane width below which the strip wins, and the content the rail must leave beside it. */
+const MIN_RAIL_PANE_WIDTH = 420;
+const MIN_RAIL_CONTENT_WIDTH = 240;
+
+function resolveUsesAgentRail(input: {
+  isCompact: boolean;
+  agentTabLayout: AgentTabLayout;
+  paneWidth: number;
+  railWidth: number;
+}): boolean {
+  return (
+    !input.isCompact &&
+    input.agentTabLayout === "vertical" &&
+    input.paneWidth >= Math.max(MIN_RAIL_PANE_WIDTH, input.railWidth + MIN_RAIL_CONTENT_WIDTH)
+  );
+}
+
+function resolvePaneTabLayout(usesAgentRail: boolean): AgentTabLayout {
+  return usesAgentRail ? "vertical" : "horizontal";
+}
+
+function resolveShowAgentRail(usesAgentRail: boolean, railTabCount: number): boolean {
+  return usesAgentRail && railTabCount > 0;
+}
+
+function WorkspaceAgentRailColumn({
+  enabled,
+  width,
+  serverId,
+  workspaceId,
+  tabs,
+  activeTabDescriptor,
+  onSelectTab,
+  onCloseTab,
+  onRenameTab,
+  onPreviewWidth,
+  onCommitWidth,
+}: {
+  enabled: boolean;
+  width: number;
+  serverId: string;
+  workspaceId: string;
+  tabs: readonly WorkspaceTabDescriptor[];
+  activeTabDescriptor: WorkspaceTabDescriptor | null;
+  onSelectTab: (tabId: string) => void;
+  onCloseTab: (tabId: string) => Promise<void> | void;
+  onRenameTab: (tab: WorkspaceTabDescriptor) => void;
+  onPreviewWidth: (width: number) => void;
+  onCommitWidth: (width: number) => void;
+}) {
+  if (!enabled) {
+    return null;
+  }
+  return (
+    <>
+      <WorkspaceAgentRail
+        serverId={serverId}
+        workspaceId={workspaceId}
+        tabs={tabs}
+        activeTabId={activeTabDescriptor?.tabId ?? null}
+        width={width}
+        onSelectTab={onSelectTab}
+        onCloseTab={onCloseTab}
+        onRenameTab={onRenameTab}
+      />
+      <WorkspaceAgentRailResizeHandle
+        width={width}
+        onPreviewWidth={onPreviewWidth}
+        onCommitWidth={onCommitWidth}
+      />
+    </>
+  );
+}
 
 interface SplitContainerProps {
   layout: WorkspaceLayout;
@@ -673,6 +758,25 @@ const SplitPaneView = memo(function SplitPaneView({
   recordRenderProfileReasons(`SplitPaneView:${pane.id}`, ["render"]);
   const paneRef = useRef<View | null>(null);
   const stableOnFocusPane = useStableEvent(onFocusPane);
+  const { settings, updateSettings } = useAppSettings();
+  const isCompact = useIsCompactFormFactor();
+  const [paneWidth, setPaneWidth] = useState(0);
+  const [railWidthPreview, setRailWidthPreview] = useState<number | null>(null);
+  const railWidth = clampAgentRailWidth(railWidthPreview ?? settings.agentRailWidth);
+  const handlePreviewAgentRailWidth = useCallback((next: number) => {
+    setRailWidthPreview(next);
+  }, []);
+  const handleCommitAgentRailWidth = useCallback(
+    (next: number) => {
+      setRailWidthPreview(null);
+      void updateSettings({ agentRailWidth: next });
+    },
+    [updateSettings],
+  );
+  const handlePaneLayout = useCallback((event: LayoutChangeEvent) => {
+    const width = Math.round(event.nativeEvent.layout.width);
+    setPaneWidth((current) => (current === width ? current : width));
+  }, []);
   const paneState = useMemo(
     () =>
       deriveWorkspacePaneState({
@@ -683,15 +787,29 @@ const SplitPaneView = memo(function SplitPaneView({
   );
   const paneTabs = useMemo(() => paneState.tabs.map((tab) => tab.descriptor), [paneState.tabs]);
   const activeTabDescriptor = paneState.activeTab?.descriptor ?? null;
+  // The vertical rail is a wide-layout affordance: a narrow pane keeps the top strip so its
+  // content is not squeezed by a fixed-width column.
+  const usesAgentRail = resolveUsesAgentRail({
+    isCompact,
+    agentTabLayout: settings.agentTabLayout,
+    paneWidth,
+    railWidth,
+  });
+  const tabPartition = useMemo(
+    () => partitionPaneTabsForLayout(paneTabs, resolvePaneTabLayout(usesAgentRail)),
+    [paneTabs, usesAgentRail],
+  );
+  const showAgentRail = resolveShowAgentRail(usesAgentRail, tabPartition.railTabs.length);
+  const stripTabs = tabPartition.stripTabs;
   const desktopTabRowItems = useMemo<WorkspaceDesktopTabRowItem[]>(
     () =>
-      paneTabs.map((tab) => ({
+      stripTabs.map((tab) => ({
         tab,
         isActive: tab.key === activeTabDescriptor?.key,
         isCloseHovered: hoveredCloseTabKey === tab.key,
         isClosingTab: closingTabIds.has(tab.tabId),
       })),
-    [activeTabDescriptor?.key, closingTabIds, hoveredCloseTabKey, paneTabs],
+    [activeTabDescriptor?.key, closingTabIds, hoveredCloseTabKey, stripTabs],
   );
 
   useEffect(() => {
@@ -743,12 +861,16 @@ const SplitPaneView = memo(function SplitPaneView({
   );
   const handleReorderTabs = useCallback(
     (nextTabs: WorkspaceTabDescriptor[]) => {
-      onReorderTabsInPane(
-        paneId,
-        nextTabs.map((tab) => tab.tabId),
-      );
+      const nextStripIds = nextTabs.map((tab) => tab.tabId);
+      const nextIds = usesAgentRail
+        ? mergePaneTabOrder(
+            paneTabs.map((tab) => tab.tabId),
+            nextStripIds,
+          )
+        : nextStripIds;
+      onReorderTabsInPane(paneId, nextIds);
     },
-    [onReorderTabsInPane, paneId],
+    [onReorderTabsInPane, paneId, paneTabs, usesAgentRail],
   );
   const handleSplitRight = useCallback(
     () => onSplitPaneEmpty({ targetPaneId: paneId, position: "right" }),
@@ -824,6 +946,7 @@ const SplitPaneView = memo(function SplitPaneView({
         ref={paneRef}
         collapsable={false}
         style={styles.pane}
+        onLayout={handlePaneLayout}
         testID={`workspace-pane-${pane.id}`}
       >
         <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
@@ -869,19 +992,34 @@ const SplitPaneView = memo(function SplitPaneView({
           </WindowChromeRegion>
         </AdaptiveWorkspaceChrome>
 
-        <View style={styles.paneContent}>
-          <WorkspacePanelHost
-            paneId={pane.id}
-            tabs={paneTabs}
-            activeTabId={activeTabDescriptor?.tabId ?? null}
-            normalizedServerId={normalizedServerId}
-            normalizedWorkspaceId={normalizedWorkspaceId}
-            isWorkspaceFocused={isWorkspaceFocused}
-            isPaneFocused={isFocused}
-            onFocusPane={stableOnFocusPane}
-            buildPaneContentModel={buildPaneContentModel}
+        <View style={styles.paneBody}>
+          <WorkspaceAgentRailColumn
+            enabled={showAgentRail}
+            width={railWidth}
+            serverId={normalizedServerId}
+            workspaceId={normalizedWorkspaceId}
+            tabs={tabPartition.railTabs}
+            activeTabDescriptor={activeTabDescriptor}
+            onSelectTab={onNavigateTab}
+            onCloseTab={onCloseTab}
+            onRenameTab={onRenameTab}
+            onPreviewWidth={handlePreviewAgentRailWidth}
+            onCommitWidth={handleCommitAgentRailWidth}
           />
-          <SplitDropZone paneId={pane.id} active={showDropZones} preview={dropPreview} />
+          <View style={styles.paneContent}>
+            <WorkspacePanelHost
+              paneId={pane.id}
+              tabs={paneTabs}
+              activeTabId={activeTabDescriptor?.tabId ?? null}
+              normalizedServerId={normalizedServerId}
+              normalizedWorkspaceId={normalizedWorkspaceId}
+              isWorkspaceFocused={isWorkspaceFocused}
+              isPaneFocused={isFocused}
+              onFocusPane={stableOnFocusPane}
+              buildPaneContentModel={buildPaneContentModel}
+            />
+            <SplitDropZone paneId={pane.id} active={showDropZones} preview={dropPreview} />
+          </View>
         </View>
       </View>
     </RenderProfile>
@@ -951,6 +1089,12 @@ const styles = StyleSheet.create((theme) => ({
   paneTabs: {
     position: "relative",
     minWidth: 0,
+  },
+  paneBody: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 0,
+    flexDirection: "row",
   },
   paneContent: {
     position: "relative",
