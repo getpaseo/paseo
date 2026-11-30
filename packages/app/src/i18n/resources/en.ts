@@ -203,6 +203,7 @@ export const en = {
       removeAttachment: "Remove attachment",
       removeImage: "Remove image attachment",
       removeFile: "Remove file attachment",
+      fileUploadFailed: "Upload failed. Retry or remove.",
       openGithub: "Open {{kind}} {{number}}",
       removeGithub: "Remove {{kind}} {{number}}",
       element: "Element",
