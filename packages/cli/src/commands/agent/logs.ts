@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
 import { connectToDaemon } from "../../utils/client.js";
 import { waitForStop } from "../../utils/wait-for-stop.js";
 import type { CommandError, CommandOptions } from "../../output/index.js";
@@ -466,7 +467,21 @@ async function runFollowMode({
   // Observe shutdown before history writes can encounter a closed reader.
   // Keep an early stop resolved while subscription setup is in flight.
   const stopController = new AbortController();
-  const stopped = waitForStop(stopController.signal);
+  const stopped = waitForStop(stopController.signal).then(() => {
+    const reason: unknown = stopController.signal.reason;
+    if (reason instanceof DaemonConnectionError) throw reason;
+    return null;
+  });
+  const stopWatchingConnection = client.subscribeConnectionStatus((state) => {
+    if (state.status === "disconnected" && !state.nextRetryAt) {
+      stopController.abort(
+        new DaemonConnectionError(
+          "The daemon connection was lost. Run the logs command again to resume following.",
+          "DAEMON_CONNECTION_LOST",
+        ),
+      );
+    }
+  });
   let unsubscribe: (() => void) | undefined;
   const json = usesJsonOutput(options);
   const writer = json
@@ -477,20 +492,18 @@ async function runFollowMode({
     const tailCount = parseTailCount(options.tail) ?? DEFAULT_FOLLOW_TAIL;
 
     // First, get existing timeline.
-    let existingItems: AgentTimelineItem[] = [];
-    try {
-      const history = await Promise.race([
-        fetchAgentTimelineItems(client, agentId, {
-          timeoutMs: LIVE_HISTORY_FETCH_TIMEOUT_MS,
-          sinceTimestampMs,
-        }),
-        stopped,
-      ]);
-      if (!history) return;
-      existingItems = history;
-    } catch (error) {
-      console.warn("Warning: failed to fetch existing timeline", error);
-    }
+    const history = await Promise.race([
+      fetchAgentTimelineItems(client, agentId, {
+        timeoutMs: LIVE_HISTORY_FETCH_TIMEOUT_MS,
+        sinceTimestampMs,
+      }).catch((error: unknown) => {
+        console.warn("Warning: failed to fetch existing timeline", error);
+        return [];
+      }),
+      stopped,
+    ]);
+    if (!history) return;
+    let existingItems = history;
     // Apply filter to existing items
     if (options.filter) {
       existingItems = existingItems.filter((item) => matchesFilter(item, options.filter));
@@ -562,6 +575,7 @@ async function runFollowMode({
 
     await stopped;
   } finally {
+    stopWatchingConnection();
     stopController.abort();
     writer.end();
     unsubscribe?.();
