@@ -411,6 +411,113 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       },
     );
 
+    it.each([
+      {
+        mapping: "+refs/heads/release/*:refs/remotes/company/*",
+        remoteBranch: "release/topic",
+        trackingBranch: "topic",
+      },
+      {
+        mapping: "+refs/heads/release/topic:refs/remotes/company/topic",
+        remoteBranch: "release/topic",
+        trackingBranch: "topic",
+      },
+      {
+        mapping: "+refs/heads/release/*-stable:refs/remotes/company/tracked/*-local",
+        remoteBranch: "release/topic-stable",
+        trackingBranch: "tracked/topic-local",
+      },
+    ])(
+      "refreshes the configured source of $mapping",
+      async ({ mapping, remoteBranch, trackingBranch }) => {
+        const remotePath = join(tempDir, "mapped.git");
+        const producer = join(tempDir, "mapped-producer");
+        execFileSync("git", ["init", "--bare", "-b", "main", remotePath], { cwd: repoDir });
+        execFileSync("git", ["remote", "add", "company", remotePath], { cwd: repoDir });
+        execFileSync("git", ["config", "remote.company.fetch", mapping], { cwd: repoDir });
+        execFileSync(
+          "git",
+          [
+            "push",
+            "company",
+            `main:refs/heads/${remoteBranch}`,
+            `main:refs/heads/${trackingBranch}`,
+          ],
+          { cwd: repoDir },
+        );
+        execFileSync("git", ["fetch", "company"], { cwd: repoDir });
+        const selectedRef = `refs/remotes/company/${trackingBranch}`;
+        const staleTip = execFileSync("git", ["rev-parse", selectedRef], {
+          cwd: repoDir,
+          encoding: "utf8",
+        }).trim();
+        execFileSync("git", ["clone", "--branch", remoteBranch, remotePath, producer], {
+          cwd: tempDir,
+        });
+        function commit(message: string) {
+          execFileSync(
+            "git",
+            [
+              "-c",
+              "user.name=Test",
+              "-c",
+              "user.email=test@example.com",
+              "-c",
+              "commit.gpgsign=false",
+              "commit",
+              "--allow-empty",
+              "-m",
+              message,
+            ],
+            { cwd: producer },
+          );
+          return execFileSync("git", ["rev-parse", "HEAD"], {
+            cwd: producer,
+            encoding: "utf8",
+          }).trim();
+        }
+        const selectedTip = commit("advance mapped source");
+        execFileSync("git", ["push", "origin", `HEAD:refs/heads/${remoteBranch}`], {
+          cwd: producer,
+        });
+        const unrelatedTip = commit("advance unrelated same-suffix branch");
+        execFileSync("git", ["push", "origin", `HEAD:refs/heads/${trackingBranch}`], {
+          cwd: producer,
+        });
+        expect(new Set([staleTip, selectedTip, unrelatedTip]).size).toBe(3);
+        const result = await createWorktreePrimitive({
+          cwd: repoDir,
+          worktreeSlug: "mapped-checkout",
+          paseoHome,
+          source: { kind: "checkout-branch", branchName: trackingBranch, remoteRef: selectedRef },
+        });
+        expect(
+          execFileSync("git", ["rev-parse", "HEAD"], {
+            cwd: result.worktreePath,
+            encoding: "utf8",
+          }).trim(),
+        ).toBe(selectedTip);
+        expect(
+          execFileSync("git", ["rev-parse", selectedRef], {
+            cwd: repoDir,
+            encoding: "utf8",
+          }).trim(),
+        ).toBe(selectedTip);
+        expect(
+          execFileSync("git", ["config", `branch.${trackingBranch}.merge`], {
+            cwd: repoDir,
+            encoding: "utf8",
+          }).trim(),
+        ).toBe(`refs/heads/${remoteBranch}`);
+        expect(
+          execFileSync("git", ["config", "--get-all", "remote.company.fetch"], {
+            cwd: repoDir,
+            encoding: "utf8",
+          }).trim(),
+        ).toBe(mapping);
+      },
+    );
+
     it("refreshes exact checkout refs from the longest configured remote", async () => {
       const selectedRemote = join(tempDir, "selected.git");
       const otherRemote = join(tempDir, "other.git");
