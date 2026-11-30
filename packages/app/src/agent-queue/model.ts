@@ -1,64 +1,63 @@
-import { AgentQueueResource, type PaseoAgentQueueItem } from "@getpaseo/client";
+import { AgentQueueCollection, type PaseoAgentQueueItem, type SyncStatus } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import {
-  createHostSyncedResourceModel,
-  hostRuntimeSyncedResourceHost,
-  type SyncedResourceClient,
-  type SyncedResourceHost,
-} from "@/synced-resource";
+  createHostSyncStore,
+  type HostSyncConnection,
+  hostRuntimeSyncHost,
+  type SyncClient,
+} from "@/sync";
 
-type AgentQueueClient = SyncedResourceClient &
+type AgentQueueClient = SyncClient &
   Pick<DaemonClient, "withdrawAgentQueueItem" | "promoteAgentQueueItem">;
 
 export interface AgentQueueSnapshot {
-  status: "loading" | "stale" | "ready" | "error";
+  status: SyncStatus;
   /** The host waits for Send now or the next prompt before it sends these. */
   held: boolean;
   /** Admission order. The first row is sent next. */
-  items: PaseoAgentQueueItem[];
+  items: readonly PaseoAgentQueueItem[];
   /** Rows with a command in flight. */
   busy: ReadonlySet<string>;
 }
 
 /**
- * One agent's queue as the host holds it. The host is the only writer: every update replaces
- * the rows, and a command changes nothing here until the host answers it.
+ * One agent's queue as the host holds it. The host is the only writer: a command changes
+ * nothing here until the host answers it.
  */
 export function createAgentQueueModel({
   serverId,
   agentId,
   initialActive,
-  host = hostRuntimeSyncedResourceHost(serverId),
+  host = hostRuntimeSyncHost(serverId),
 }: {
   serverId: string;
   agentId: string;
   initialActive?: boolean;
-  host?: SyncedResourceHost<AgentQueueClient>;
+  host?: HostSyncConnection<AgentQueueClient>;
 }) {
-  const resource = createHostSyncedResourceModel({
-    serverId,
-    resource: AgentQueueResource,
-    scope: { agentId },
+  const store = createHostSyncStore({
+    host,
+    resource: AgentQueueCollection,
+    args: { agentId },
     // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
     feature: "agentMessageQueue",
-    initialActive,
-    host,
+    active: initialActive,
   });
   let busy: ReadonlySet<string> = new Set();
-  // Rows the host confirmed it removed. The next queue it sends holds new row objects.
+  // Rows the host confirmed it removed. A later change to a row arrives as a new row object.
   const withdrawn = new WeakSet<PaseoAgentQueueItem>();
   let view: { source: unknown; snapshot: AgentQueueSnapshot } | null = null;
   const listeners = new Set<() => void>();
 
   const getSnapshot = (): AgentQueueSnapshot => {
-    const source = resource.getSnapshot();
+    const source = store.getSnapshot();
     if (view?.source !== source) {
       view = {
         source,
         snapshot: {
           status: source.status,
-          held: source.data?.held ?? false,
+          held: source.data?.meta.held ?? false,
           items: source.data?.items.filter((item) => !withdrawn.has(item)) ?? [],
           busy,
         },
@@ -79,7 +78,7 @@ export function createAgentQueueModel({
 
   // The row as the host last sent it, which an update during a command may have replaced.
   const hide = (messageId: string) => {
-    const row = resource.getSnapshot().data?.items.find((entry) => entry.id === messageId);
+    const row = store.getSnapshot().data?.items.find((entry) => entry.id === messageId);
     if (row) withdrawn.add(row);
   };
 
@@ -103,14 +102,14 @@ export function createAgentQueueModel({
     getSnapshot,
     subscribe(listener: () => void) {
       listeners.add(listener);
-      const unsubscribe = resource.subscribe(listener);
+      const unsubscribe = store.subscribe(listener);
       return () => {
         listeners.delete(listener);
         unsubscribe();
       };
     },
-    setActive: resource.setActive,
-    retry: resource.retry,
+    setActive: store.setActive,
+    retry: store.retry,
     withdraw: (messageId: string) =>
       command(messageId, async () => {
         const result = await connected().withdrawAgentQueueItem(agentId, messageId);

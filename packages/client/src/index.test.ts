@@ -2208,17 +2208,27 @@ const QUEUED_ITEM = {
   state: "queued" as const,
 };
 
-function answerQueueList(ws: FakeWebSocket, held: boolean, items: unknown[]): void {
-  const request = parseSentSessionMessage(ws.sent.at(-1));
-  expect(request).toMatchObject({ type: "agent.queue.list.request", agentId: "agent-a" });
+async function answerQueueList(ws: FakeWebSocket, held: boolean, items: unknown[]): Promise<void> {
+  // The list consults the client's cache before it asks the host.
+  const request = await vi.waitFor(() => {
+    const sent = parseSentSessionMessage(ws.sent.at(-1));
+    expect(sent).toEqual({
+      type: "agent.queue.sync.request",
+      requestId: expect.any(String),
+      args: { agentId: "agent-a" },
+    });
+    return sent;
+  });
   ws.message(
     sessionMessage({
-      type: "agent.queue.list.response",
+      type: "agent.queue.sync.response",
       payload: {
         requestId: request.requestId,
-        agentId: "agent-a",
-        sync: { mode: "snapshot", generation: "gen-1", seq: 0 },
-        data: { held, items },
+        sync: { mode: "snapshot", epoch: "epoch-1", headSeq: items.length, reason: "no_cursor" },
+        snapshot: {
+          items: items.map((value, index) => ({ seq: index + 1, value })),
+          meta: { held },
+        },
         error: null,
       },
     }),
@@ -2230,7 +2240,7 @@ test("agent handles list, withdraw, and promote queue items", async () => {
   const queue = client.agents.ref("agent-a").queue;
 
   const listed = queue.list();
-  answerQueueList(ws, true, [QUEUED_ITEM]);
+  await answerQueueList(ws, true, [QUEUED_ITEM]);
   await expect(listed).resolves.toEqual({ held: true, items: [QUEUED_ITEM] });
 
   const withdrawn = queue.withdraw("msg-1");
@@ -2286,53 +2296,55 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
   const received: unknown[] = [];
 
   const unsubscribe = client.agents.ref("agent-a").queue.subscribe((state) => received.push(state));
-  const listReq = parseSentSessionMessage(ws.sent.at(-1));
-  expect(listReq).toMatchObject({
-    type: "agent.queue.list.request",
-    agentId: "agent-a",
-    subscribe: {},
+  const subscribeReq = await vi.waitFor(() => {
+    const sent = parseSentSessionMessage(ws.sent.at(-1));
+    expect(sent).toEqual({
+      type: "agent.queue.sync.request",
+      requestId: expect.any(String),
+      args: { agentId: "agent-a" },
+      subscribe: {},
+    });
+    return sent;
   });
   ws.message(
     sessionMessage({
-      type: "agent.queue.list.response",
+      type: "agent.queue.sync.response",
       payload: {
-        requestId: listReq.requestId,
+        requestId: subscribeReq.requestId,
         subscriptionId: "queue-sdk",
-        agentId: "agent-a",
-        sync: { mode: "snapshot", generation: "gen-1", seq: 2 },
-        data: { held: true, items: [] },
+        sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 2, reason: "no_cursor" },
+        snapshot: { items: [], meta: { held: true } },
         error: null,
       },
     }),
   );
   await vi.waitFor(() => expect(received).toEqual([{ held: true, items: [] }]));
 
-  // Stale update in same generation is dropped.
+  // A frame the snapshot already covers is a duplicate and changes nothing.
   ws.message(
     sessionMessage({
       type: "agent.queue.update",
       payload: {
         subscriptionId: "queue-sdk",
-        agentId: "agent-a",
-        generation: "gen-1",
-        seq: 1,
-        data: { held: false, items: [QUEUED_ITEM] },
+        epoch: "epoch-1",
+        prevSeq: 1,
+        seq: 2,
+        event: { upserts: [{ seq: 2, value: QUEUED_ITEM }], removals: [], meta: { held: false } },
       },
     }),
   );
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(received).toEqual([{ held: true, items: [] }]);
 
-  // Newer live update is delivered.
   ws.message(
     sessionMessage({
       type: "agent.queue.update",
       payload: {
         subscriptionId: "queue-sdk",
-        agentId: "agent-a",
-        generation: "gen-1",
+        epoch: "epoch-1",
+        prevSeq: 2,
         seq: 3,
-        data: { held: false, items: [QUEUED_ITEM] },
+        event: { upserts: [{ seq: 3, value: QUEUED_ITEM }], removals: [], meta: { held: false } },
       },
     }),
   );
@@ -2343,7 +2355,7 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
     ]),
   );
 
-  // Reconnect re-subscribes with the latest cursor and handles unchanged + subsequent updates.
+  // Reconnect resubscribes from the cursor; an empty catch-up delivers nothing new.
   ws.readyState = 3;
   ws.onclose?.({ code: 1006, reason: "Connection lost" });
   const reconnecting = client.connect();
@@ -2364,21 +2376,21 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
   await reconnecting;
   await vi.waitFor(() =>
     expect(parseSentSessionMessage(next.sent.at(-1))).toMatchObject({
-      type: "agent.queue.list.request",
-      agentId: "agent-a",
+      type: "agent.queue.sync.request",
+      args: { agentId: "agent-a" },
       subscribe: {},
-      sync: { generation: "gen-1", afterSeq: 3 },
+      sync: { epoch: "epoch-1", afterSeq: 3 },
     }),
   );
   const reconnectReq = parseSentSessionMessage(next.sent.at(-1));
   next.message(
     sessionMessage({
-      type: "agent.queue.list.response",
+      type: "agent.queue.sync.response",
       payload: {
         requestId: reconnectReq.requestId,
         subscriptionId: "queue-sdk-2",
-        agentId: "agent-a",
-        sync: { mode: "unchanged", generation: "gen-1", seq: 3 },
+        sync: { mode: "changes", epoch: "epoch-1", headSeq: 3 },
+        delta: { upserts: [], removals: [] },
         error: null,
       },
     }),
@@ -2391,10 +2403,10 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
       type: "agent.queue.update",
       payload: {
         subscriptionId: "queue-sdk-2",
-        agentId: "agent-a",
-        generation: "gen-1",
+        epoch: "epoch-1",
+        prevSeq: 3,
         seq: 4,
-        data: { held: false, items: [] },
+        event: { upserts: [], removals: [{ id: "msg-1", seq: 4 }] },
       },
     }),
   );
@@ -2412,13 +2424,14 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
       type: "agent.queue.update",
       payload: {
         subscriptionId: "queue-sdk-2",
-        agentId: "agent-a",
-        generation: "gen-1",
+        epoch: "epoch-1",
+        prevSeq: 4,
         seq: 5,
-        data: { held: true, items: [QUEUED_ITEM] },
+        event: { upserts: [{ seq: 5, value: QUEUED_ITEM }], removals: [], meta: { held: true } },
       },
     }),
   );
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(received).toHaveLength(3);
   await client.close();
 });

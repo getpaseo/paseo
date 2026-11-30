@@ -10,6 +10,7 @@ import {
   createJsonFinishSubscriptionStore,
 } from "./agent/finish-subscriptions/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import type { AgentQueueBackend } from "./session/agent-queue-source.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
@@ -1553,6 +1554,7 @@ async function assemblePaseoDaemon({
     await wsServer?.agentMessages
       .clearRecipient(agentId)
       .catch((err) => logger.warn({ err, agentId }, "Could not clear archived agent's queue"));
+    wsServer?.agentQueue.evict({ agentId });
     await changeRequestWatches
       .archive(agentId)
       .catch((err) =>
@@ -1607,7 +1609,10 @@ async function assemblePaseoDaemon({
   });
 
   /** A deleted agent's queue goes with it, and a withdrawn message has no completion to report. */
-  function connectAgentMessageLifecycle(agentMessages: AgentMessageDelivery): void {
+  function connectAgentMessageLifecycle(
+    agentMessages: AgentMessageDelivery,
+    agentQueue: AgentQueueBackend,
+  ): void {
     agentManager.subscribe(
       (event) => {
         if (event.type !== "agent_removed") return;
@@ -1616,6 +1621,7 @@ async function assemblePaseoDaemon({
           .catch((err) =>
             logger.warn({ err, agentId: event.agentId }, "Could not clear deleted agent's queue"),
           );
+        agentQueue.evict({ agentId: event.agentId });
       },
       { replayState: false, includeInternal: true },
     );
@@ -2053,7 +2059,7 @@ async function assemblePaseoDaemon({
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             providerSnapshotManager.settlePluginProviders();
-            connectAgentMessageLifecycle(wsServer.agentMessages);
+            connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue);
             // Queues are restored before anything can prompt an agent or observe it as finished.
             await wsServer.agentMessages.start({
               waitForResume: (agentId) =>

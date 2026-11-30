@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import {
-  AgentQueueResource,
+  AgentQueueCollection,
   QueuedAgentMessagePayloadSchema,
   QueuedMessageSenderSchema,
   SendAgentMessageResponseMessageSchema,
@@ -62,57 +62,66 @@ describe("agent message queue protocol", () => {
     expect(QueuedAgentMessagePayloadSchema.parse(AGENT_ITEM)).toEqual(AGENT_ITEM);
   });
 
-  test("accepts queue list, withdraw, and promote requests and responses", () => {
+  test("accepts queue sync, withdraw, and promote requests and responses", () => {
     expect(
       SessionInboundMessageSchema.parse({
-        type: "agent.queue.list.request",
-        agentId: "agent-1",
-        requestId: "req-list",
+        type: "agent.queue.sync.request",
+        requestId: "req-sync",
+        args: { agentId: "agent-1" },
         subscribe: {},
-        sync: { generation: "gen-1", afterSeq: 2 },
+        sync: { epoch: "epoch-1", afterSeq: 2 },
       }),
     ).toMatchObject({
-      agentId: "agent-1",
-      requestId: "req-list",
+      args: { agentId: "agent-1" },
+      requestId: "req-sync",
       subscribe: {},
-      sync: { generation: "gen-1", afterSeq: 2 },
+      sync: { epoch: "epoch-1", afterSeq: 2 },
     });
+    expect(
+      SessionInboundMessageSchema.safeParse({
+        type: "agent.queue.sync.request",
+        requestId: "req-flat",
+        agentId: "agent-1",
+      }).success,
+    ).toBe(false);
 
     expect(
       SessionOutboundMessageSchema.parse({
-        type: "agent.queue.list.response",
+        type: "agent.queue.sync.response",
         payload: {
-          requestId: "req-list",
+          requestId: "req-sync",
           subscriptionId: "sub-1",
-          agentId: "agent-1",
-          sync: { mode: "snapshot", generation: "gen-1", seq: 3 },
-          data: { held: false, items: [USER_ITEM, AGENT_ITEM] },
+          sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 3, reason: "no_cursor" },
+          snapshot: {
+            items: [
+              { seq: 1, value: USER_ITEM },
+              { seq: 3, value: AGENT_ITEM },
+            ],
+            meta: { held: false },
+          },
           error: null,
         },
       }),
     ).toMatchObject({
       payload: {
-        sync: { mode: "snapshot", generation: "gen-1", seq: 3 },
-        data: { held: false, items: [USER_ITEM, AGENT_ITEM] },
+        sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 3 },
+        snapshot: { items: [{ value: USER_ITEM }, { value: AGENT_ITEM }], meta: { held: false } },
       },
     });
 
     expect(
       SessionOutboundMessageSchema.parse({
-        type: "agent.queue.list.response",
+        type: "agent.queue.sync.response",
         payload: {
-          requestId: "req-unchanged",
+          requestId: "req-changes",
           subscriptionId: "sub-1",
-          agentId: "agent-1",
-          sync: { mode: "unchanged", generation: "gen-1", seq: 3 },
+          sync: { mode: "changes", epoch: "epoch-1", headSeq: 5 },
+          delta: { upserts: [], removals: [{ id: "msg-1", seq: 5 }] },
           error: null,
         },
       }),
     ).toMatchObject({
-      payload: {
-        sync: { mode: "unchanged", generation: "gen-1", seq: 3 },
-        error: null,
-      },
+      payload: { delta: { upserts: [], removals: [{ id: "msg-1", seq: 5 }] }, error: null },
     });
 
     expect(
@@ -192,15 +201,30 @@ describe("agent message queue protocol", () => {
   });
 
   test("accepts synced queue updates and excludes agent.queue.update from session events", () => {
-    expect(AgentQueueResource.prefix).toBe("agent.queue");
+    expect(AgentQueueCollection).toMatchObject({
+      kind: "collection",
+      prefix: "agent.queue",
+      requestType: "agent.queue.sync.request",
+      responseType: "agent.queue.sync.response",
+      updateType: "agent.queue.update",
+    });
+    expect(AgentQueueCollection.key({ agentId: "agent-1" })).toBe("agent-1");
+    expect(AgentQueueCollection.itemId(USER_ITEM)).toBe("msg-1");
+    expect(AgentQueueCollection.compare?.(AGENT_ITEM, USER_ITEM)).toBeGreaterThan(0);
+
     for (const payload of [
-      { agentId: "agent-1", generation: "gen-1", seq: 1, data: { held: false, items: [] } },
+      {
+        epoch: "epoch-1",
+        prevSeq: 0,
+        seq: 1,
+        event: { upserts: [{ seq: 1, value: USER_ITEM }], removals: [] },
+      },
       {
         subscriptionId: "sub-1",
-        agentId: "agent-1",
-        generation: "gen-1",
+        epoch: "epoch-1",
+        prevSeq: 1,
         seq: 2,
-        data: { held: true, items: [USER_ITEM] },
+        event: { upserts: [], removals: [{ id: "msg-1", seq: 2 }], meta: { held: true } },
       },
     ]) {
       expect(

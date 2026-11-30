@@ -485,23 +485,22 @@ it("validates agent.queue outbound responses and update events via zod-aot", () 
   };
   for (const message of [
     {
-      type: "agent.queue.list.response",
+      type: "agent.queue.sync.response",
       payload: {
         requestId: "req-1",
         subscriptionId: "sub-1",
-        agentId: "agent-1",
-        sync: { mode: "snapshot", generation: "gen-1", seq: 1 },
-        data: { held: false, items: [item] },
+        sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 1, reason: "no_cursor" },
+        snapshot: { items: [{ seq: 1, value: item }], meta: { held: false } },
         error: null,
       },
     },
     {
-      type: "agent.queue.list.response",
+      type: "agent.queue.sync.response",
       payload: {
         requestId: "req-1b",
         subscriptionId: "sub-1",
-        agentId: "agent-1",
-        sync: { mode: "unchanged", generation: "gen-1", seq: 1 },
+        sync: { mode: "changes", epoch: "epoch-1", headSeq: 4 },
+        delta: { upserts: [], removals: [{ id: "msg-0", seq: 4 }], meta: { held: true } },
         error: null,
       },
     },
@@ -532,10 +531,10 @@ it("validates agent.queue outbound responses and update events via zod-aot", () 
       type: "agent.queue.update",
       payload: {
         subscriptionId: "sub-1",
-        agentId: "agent-1",
-        generation: "gen-1",
-        seq: 2,
-        data: { held: true, items: [item] },
+        epoch: "epoch-1",
+        prevSeq: 4,
+        seq: 5,
+        event: { upserts: [{ seq: 5, value: item }], removals: [] },
       },
     },
     {

@@ -151,7 +151,7 @@ function LineIcon({ children }: { children: ReactNode }): ReactElement {
   return <View style={styles.lineIcon}>{children}</View>;
 }
 
-function selectSenderTitles(items: PaseoAgentQueueItem[], hostId: string) {
+function selectSenderTitles(items: readonly PaseoAgentQueueItem[], hostId: string) {
   return (state: ReturnType<typeof useSessionStore.getState>): Record<string, string> => {
     const titles: Record<string, string> = {};
     for (const { sender } of items) {

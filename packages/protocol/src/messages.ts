@@ -1,5 +1,5 @@
 import { AgentMessageSchema } from "./agent-message.js";
-import { AgentQueueResource } from "./synced-resources.js";
+import { AgentQueueCollection } from "./sync/resources.js";
 import {
   HostsListRequestSchema,
   HostsAddRequestSchema,
@@ -70,8 +70,7 @@ export {
   type NotificationPreferencesInput,
 } from "./notification-preferences.js";
 import { z } from "zod";
-import { defineSyncedResource } from "./synced-resource.js";
-export * from "./synced-resource.js";
+import { defineSyncCollectionSchemas } from "./sync/schemas.js";
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
@@ -2308,24 +2307,18 @@ export const QueuedAgentMessagePayloadSchema = z.object({
 
 export type QueuedAgentMessagePayload = z.infer<typeof QueuedAgentMessagePayloadSchema>;
 
-export const AgentQueueStateSchema = z.object({
-  held: z.boolean(),
-  items: z.array(QueuedAgentMessagePayloadSchema),
+export { AgentQueueCollection };
+
+const AgentQueueSyncSchemas = defineSyncCollectionSchemas({
+  resource: AgentQueueCollection,
+  args: z.object({ agentId: z.string() }),
+  item: QueuedAgentMessagePayloadSchema,
+  meta: z.object({ held: z.boolean() }),
 });
 
-export type AgentQueueState = z.infer<typeof AgentQueueStateSchema>;
-
-export { AgentQueueResource };
-
-const AgentQueueResourceSchemas = defineSyncedResource({
-  prefix: AgentQueueResource.prefix,
-  scope: { agentId: z.string() },
-  value: AgentQueueStateSchema,
-});
-
-export const AgentQueueListRequestMessageSchema = AgentQueueResourceSchemas.requestSchema;
-export const AgentQueueListResponseMessageSchema = AgentQueueResourceSchemas.responseSchema;
-export const AgentQueueUpdateMessageSchema = AgentQueueResourceSchemas.updateSchema;
+export const AgentQueueSyncRequestMessageSchema = AgentQueueSyncSchemas.request;
+export const AgentQueueSyncResponseMessageSchema = AgentQueueSyncSchemas.response;
+export const AgentQueueUpdateMessageSchema = AgentQueueSyncSchemas.update;
 
 export const AgentQueueWithdrawRequestMessageSchema = z.object({
   type: z.literal("agent.queue.withdraw.request"),
@@ -3958,7 +3951,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentListRequestMessageSchema,
   AgentBackgroundWorkListRequestMessageSchema,
   AgentBackgroundWorkStopRequestMessageSchema,
-  AgentQueueListRequestMessageSchema,
+  AgentQueueSyncRequestMessageSchema,
   AgentQueueWithdrawRequestMessageSchema,
   AgentQueuePromoteRequestMessageSchema,
   ProviderSubagentTimelineRequestMessageSchema,
@@ -8275,7 +8268,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentBackgroundWorkListResponseMessageSchema,
   AgentBackgroundWorkStopResponseMessageSchema,
   AgentBackgroundWorkUpdateMessageSchema,
-  AgentQueueListResponseMessageSchema,
+  AgentQueueSyncResponseMessageSchema,
   AgentQueueWithdrawResponseMessageSchema,
   AgentQueuePromoteResponseMessageSchema,
   AgentQueueUpdateMessageSchema,

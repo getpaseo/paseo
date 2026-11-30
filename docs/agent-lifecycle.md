@@ -434,10 +434,11 @@ The queue track is the list above the composer of the messages the host holds fo
 (`packages/app/src/composer/queue/`). One list covers every sender, in the order the host sends
 them: your queued prompts, agent messages, finish notifications, and change-request updates.
 
-The host owns the [queue](#relationships). `packages/app/src/agent-queue/` reads it through a
-cursor-synced resource (`packages/app/src/synced-resource/`) scoped to the open agent, subscribed
-while the agent's panel is active. A hidden panel keeps its last rows, and resumes from its cursor
-when you return or the host reconnects. A queued message therefore survives a reload, is sent with
+The host owns the [queue](#relationships). `packages/app/src/agent-queue/` reads it as the open
+agent's `agent.queue` synced collection through `packages/app/src/sync/`, subscribed while the
+agent's panel is visible. A hidden panel keeps its last rows and releases the subscription. When you
+return or the host reconnects, the client sends its cursor and gets back only the rows added,
+changed, or removed since. A queued message therefore survives a reload, is sent with
 every client closed, and shows on every client that views the agent. Files upload to the host before
 the message is queued, so any device can open a row's attachments.
 

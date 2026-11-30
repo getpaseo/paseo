@@ -11425,27 +11425,33 @@ describe("agent queue RPCs and observation", () => {
     await expect(client.promoteAgentQueueItem("agent-a", "msg-1", "steer")).rejects.toThrow(
       "Update the host",
     );
-    expect(() => client.observeAgentQueue("agent-a")).toThrow("Update the host");
+    expect(() => client.agentQueue("agent-a")).toThrow("Update the host");
     expect(transport.sent).toHaveLength(0);
   });
 
-  test("lists, withdraws, promotes, and observes agent queue", async () => {
+  test("lists, withdraws, promotes, and syncs the agent queue", async () => {
     const { client, transport } = await connectQueueClient({
       ownedSubscriptions: true,
       agentMessageQueue: true,
     });
 
     const listPromise = client.listAgentQueue("agent-a");
-    const listReq = parseSentFrame(transport.sent.at(-1));
-    expect(listReq).toMatchObject({ type: "agent.queue.list.request", agentId: "agent-a" });
+    const listReq = await vi.waitFor(() => {
+      const sent = parseSentFrame(transport.sent.at(-1));
+      expect(sent).toEqual({
+        type: "agent.queue.sync.request",
+        requestId: expect.any(String),
+        args: { agentId: "agent-a" },
+      });
+      return sent;
+    });
     transport.triggerMessage(
       wrapSessionMessage({
-        type: "agent.queue.list.response",
+        type: "agent.queue.sync.response",
         payload: {
           requestId: listReq.requestId,
-          agentId: "agent-a",
-          sync: { mode: "snapshot", generation: "gen-1", seq: 0 },
-          data: { held: true, items: [QUEUED_ITEM] },
+          sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 2, reason: "no_cursor" },
+          snapshot: { items: [{ seq: 1, value: QUEUED_ITEM }], meta: { held: true } },
           error: null,
         },
       }),
@@ -11536,32 +11542,40 @@ describe("agent queue RPCs and observation", () => {
     );
     await expect(promoteMiss).resolves.toEqual({ promoted: false, reason: "not_found" });
 
-    const snapshots: unknown[] = [];
-    const observation = client.observeAgentQueue("agent-a");
-    observation.subscribe(() => snapshots.push(observation.getSnapshot()));
-    const subReq = parseSentFrame(transport.sent.at(-1));
-    expect(subReq).toMatchObject({
-      type: "agent.queue.list.request",
-      agentId: "agent-a",
-      subscribe: {},
+    // The store starts from what the list cached and asks only for what changed since.
+    const store = client.agentQueue("agent-a");
+    const unsubscribe = store.subscribe(() => {});
+    expect(store.getSnapshot()).toMatchObject({
+      status: "stale",
+      data: { items: [QUEUED_ITEM], meta: { held: true } },
+    });
+    const subReq = await vi.waitFor(() => {
+      const sent = parseSentFrame(transport.sent.at(-1));
+      expect(sent).toEqual({
+        type: "agent.queue.sync.request",
+        requestId: expect.any(String),
+        args: { agentId: "agent-a" },
+        subscribe: {},
+        sync: { epoch: "epoch-1", afterSeq: 2 },
+      });
+      return sent;
     });
     transport.triggerMessage(
       wrapSessionMessage({
-        type: "agent.queue.list.response",
+        type: "agent.queue.sync.response",
         payload: {
           requestId: subReq.requestId,
           subscriptionId: "sub-q",
-          agentId: "agent-a",
-          sync: { mode: "snapshot", generation: "gen-1", seq: 1 },
-          data: { held: true, items: [] },
+          sync: { mode: "changes", epoch: "epoch-1", headSeq: 3 },
+          delta: { upserts: [], removals: [{ id: "msg-1", seq: 3 }] },
           error: null,
         },
       }),
     );
     await vi.waitFor(() =>
-      expect(observation.getSnapshot()).toEqual({
+      expect(store.getSnapshot()).toMatchObject({
         status: "ready",
-        data: { held: true, items: [] },
+        data: { items: [], meta: { held: true } },
         error: null,
       }),
     );
@@ -11570,30 +11584,29 @@ describe("agent queue RPCs and observation", () => {
         type: "agent.queue.update",
         payload: {
           subscriptionId: "sub-q",
-          agentId: "agent-a",
-          generation: "gen-1",
-          seq: 2,
-          data: { held: false, items: [QUEUED_ITEM] },
+          epoch: "epoch-1",
+          prevSeq: 3,
+          seq: 4,
+          event: {
+            upserts: [{ seq: 4, value: { ...QUEUED_ITEM, state: "dispatching" } }],
+            removals: [],
+            meta: { held: false },
+          },
         },
       }),
     );
-    await vi.waitFor(() => expect(snapshots).toHaveLength(2));
-    expect(observation.getSnapshot()).toEqual({
-      status: "ready",
-      data: { held: false, items: [QUEUED_ITEM] },
-      error: null,
-    });
-    const releasing = observation.release();
     await vi.waitFor(() =>
-      expect(parseSentFrame(transport.sent.at(-1)).type).toBe("subscription.release.request"),
-    );
-    const releaseReq = parseSentFrame(transport.sent.at(-1));
-    transport.triggerMessage(
-      wrapSessionMessage({
-        type: "subscription.release.response",
-        payload: { requestId: releaseReq.requestId, subscriptionId: "sub-q" },
+      expect(store.getSnapshot()).toMatchObject({
+        status: "ready",
+        data: { items: [{ ...QUEUED_ITEM, state: "dispatching" }], meta: { held: false } },
       }),
     );
-    await releasing;
+    unsubscribe();
+    await vi.waitFor(() =>
+      expect(parseSentFrame(transport.sent.at(-1))).toMatchObject({
+        type: "subscription.release.request",
+        subscriptionId: "sub-q",
+      }),
+    );
   });
 });

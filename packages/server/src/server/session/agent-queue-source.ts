@@ -1,18 +1,16 @@
-import {
-  AgentQueueResource,
-  type AgentQueueState,
-  type QueuedAgentMessagePayload,
-  type QueuedMessageSender,
-} from "@getpaseo/protocol/messages";
-import type { AgentManager } from "../agent/agent-manager.js";
+import type { QueuedAgentMessagePayload, QueuedMessageSender } from "@getpaseo/protocol/messages";
+import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 import type {
   AgentMessageDelivery,
   PersistedQueuedMessage,
 } from "../agent/agent-messages/index.js";
-import type { AgentStorage } from "../agent/agent-storage.js";
-import { createSyncedResourceSource, type SyncedResourceSource } from "./synced-resource/index.js";
+import { createMemoryCollectionBackend, type MemoryCollectionBackend } from "../sync/index.js";
 
-export type AgentQueueSource = SyncedResourceSource<{ agentId: string }, AgentQueueState>;
+export type AgentQueueBackend = MemoryCollectionBackend<
+  { agentId: string },
+  QueuedAgentMessagePayload,
+  { held: boolean }
+>;
 
 function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): QueuedMessageSender {
   if (!source) return { kind: "user" };
@@ -56,30 +54,22 @@ export function toQueuedAgentMessagePayload(
   };
 }
 
-export function createAgentQueueSource(options: {
+/**
+ * The agent queue as a synced collection. Queue changes re-read only partitions someone
+ * subscribes to; the rest are marked stale and re-read when a client returns.
+ */
+export function createAgentQueueBackend(options: {
   agentMessages: Pick<AgentMessageDelivery, "list" | "onChange">;
-  agentManager: Pick<AgentManager, "getAgent">;
-  agentStorage: Pick<AgentStorage, "get">;
-  onError?: (error: unknown, scope: { agentId: string }) => void;
-}): AgentQueueSource {
-  const { agentMessages, agentManager, agentStorage, onError } = options;
-  return createSyncedResourceSource({
-    resource: AgentQueueResource,
+  onError?: (error: unknown, args: { agentId: string }) => void;
+}): AgentQueueBackend {
+  const { agentMessages } = options;
+  return createMemoryCollectionBackend({
+    resource: AgentQueueCollection,
     read: async ({ agentId }) => {
       const { held, items } = await agentMessages.list(agentId);
-      return {
-        held,
-        items: items.map(toQueuedAgentMessagePayload),
-      };
-    },
-    shouldNotify: async ({ agentId }) => {
-      const [record, agent] = await Promise.all([
-        agentStorage.get(agentId),
-        Promise.resolve(agentManager.getAgent(agentId)),
-      ]);
-      return !(agent?.internal || record?.internal);
+      return { items: items.map(toQueuedAgentMessagePayload), meta: { held } };
     },
     onChange: (notify) => agentMessages.onChange((agentId) => notify({ agentId })),
-    onError,
+    onError: options.onError,
   });
 }

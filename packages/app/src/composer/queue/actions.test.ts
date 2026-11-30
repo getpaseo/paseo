@@ -38,7 +38,7 @@ async function queueHolding(
 ) {
   const daemon = await startAgentQueueDaemon();
   daemons.push(daemon);
-  daemon.publish("agent", { held: false, items: [message] });
+  await daemon.publish("agent", { held: false, items: [message] });
   if (options.refuse) daemon.refuseWithdrawals(options.refuse);
   const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
   model.subscribe(() => {});

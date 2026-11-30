@@ -152,10 +152,10 @@ describe("SessionAuthorization", () => {
 
   test("authorizes agent.queue operations with workspace.read, workspace.write, and hub.execute", () => {
     const readOnly = new SessionAuthorization(["workspace.read"]);
-    expect(readOnly.allowsInbound(inboundMessage("agent.queue.list.request"))).toBe(true);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.sync.request"))).toBe(true);
     expect(readOnly.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(false);
     expect(readOnly.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(false);
-    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.list.response"))).toBe(true);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.sync.response"))).toBe(true);
     expect(readOnly.allowsOutbound(outboundMessage("agent.queue.update"))).toBe(true);
     expect(readOnly.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(false);
     expect(readOnly.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(false);

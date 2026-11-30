@@ -221,12 +221,15 @@ describe("unknown list variants degrade to one skipped element", () => {
     const envelope = session({
       type: "agent.queue.update",
       payload: {
-        agentId: "agent-1",
-        generation: "gen-1",
-        seq: 1,
-        data: {
-          held: false,
-          items: [knownItem, futureItem],
+        epoch: "epoch-1",
+        prevSeq: 1,
+        seq: 3,
+        event: {
+          upserts: [
+            { seq: 2, value: knownItem },
+            { seq: 3, value: futureItem },
+          ],
+          removals: [],
         },
       },
     });
@@ -239,10 +242,10 @@ describe("unknown list variants degrade to one skipped element", () => {
       data: {
         message: {
           payload: {
-            agentId: "agent-1",
-            generation: "gen-1",
-            seq: 1,
-            data: { held: false, items: [knownItem] },
+            epoch: "epoch-1",
+            prevSeq: 1,
+            seq: 3,
+            event: { upserts: [{ seq: 2, value: knownItem }], removals: [] },
           },
         },
       },

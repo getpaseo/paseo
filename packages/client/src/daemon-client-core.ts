@@ -27,39 +27,18 @@ import {
   type TimelineSubscription,
 } from "./connection/index.js";
 import { CreationClient } from "./creation/index.js";
-import { AgentQueueResource } from "@getpaseo/protocol/synced-resources";
-import type {
-  AgentQueueState,
-  CreationSnapshot,
-  QueuedAgentMessagePayload,
-} from "@getpaseo/protocol/messages";
-import type {
-  SyncedResourceCursor,
-  SyncedResourceDescriptor,
-  SyncedResourceSyncMeta,
-} from "@getpaseo/protocol/synced-resource-descriptor";
+import type { CreationSnapshot, QueuedAgentMessagePayload } from "@getpaseo/protocol/messages";
+import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 import {
-  SyncedResourceRegistry,
-  SyncedResourceRpcError,
-  type SyncedResourceObserveOptions,
-  type SyncedResourceRequestOptions,
-  type SyncedResourceResponsePayload,
-  type SyncedResourceSnapshot,
-  type SyncedResourceStatus,
-  type SyncedResourceSubscription,
-} from "./synced-resource.js";
-export {
-  AgentQueueResource,
-  type AgentQueueState,
-  type SyncedResourceCursor,
-  type SyncedResourceDescriptor,
-  type SyncedResourceObserveOptions,
-  type SyncedResourceRequestOptions,
-  type SyncedResourceSnapshot,
-  type SyncedResourceStatus,
-  type SyncedResourceSubscription,
-  type SyncedResourceSyncMeta,
-};
+  type CollectionState,
+  SyncedStoreRegistry,
+  type SyncBackoff,
+  type SyncPersistence,
+  type SyncRequestOptions,
+  type SyncResponse,
+  SyncRpcError,
+  type SyncStore,
+} from "./sync/index.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { z } from "zod";
 import type { SessionEventSubscription, WSOutboundMessage } from "@getpaseo/protocol/messages";
@@ -530,6 +509,10 @@ export interface DaemonClientConfig {
    * processes a wakeup per client every 10 s.
    */
   livenessHeartbeat?: boolean;
+  /** Keeps synced resource state between subscriptions. Defaults to 64 entries in memory. */
+  syncPersistence?: SyncPersistence;
+  /** Retry delays after a synced resource fails. Defaults to 1 s doubling up to 30 s. */
+  syncBackoff?: Partial<SyncBackoff>;
 }
 
 export interface DaemonClientTrace {
@@ -1181,9 +1164,12 @@ type CorrelatedResponsePayload<TType extends CorrelatedResponseType> =
 export type AgentBackgroundWorkListPayload =
   CorrelatedResponsePayload<"agent.background_work.list.response">;
 export type AgentBackgroundWorkItem = AgentBackgroundWorkListPayload["items"][number];
-export type AgentQueueListPayload = CorrelatedResponsePayload<"agent.queue.list.response">;
 export type AgentQueueItem = QueuedAgentMessagePayload;
-export type AgentQueueListResult = AgentQueueState;
+export interface AgentQueueListResult {
+  held: boolean;
+  items: AgentQueueItem[];
+}
+export type AgentQueueStore = SyncStore<CollectionState<AgentQueueItem, { held: boolean }>>;
 export type AgentQueueWithdrawPayload = CorrelatedResponsePayload<"agent.queue.withdraw.response">;
 export type AgentQueueWithdrawResult =
   | { withdrawn: true; item: AgentQueueItem }
@@ -1570,39 +1556,14 @@ export class DaemonClientCore {
     },
     failed: (error) => this.logger.error({ err: error }, "Subscription failed"),
   });
-  private readonly syncedResources = new SyncedResourceRegistry({
-    request: (message, responseType, options) =>
-      this.sendCorrelatedSessionRequest({
-        requestId: options?.requestId,
-        timeout: options?.timeout,
-        message,
-        responseType: responseType as CorrelatedResponseType,
-      }) as unknown as Promise<SyncedResourceResponsePayload<unknown>>,
-    observe: (request, signal) => {
-      let resetSource = false;
-      return this.owned.observe(
-        async (accept) => {
-          resetSource = false;
-          try {
-            return await request(accept);
-          } catch (error) {
-            resetSource =
-              !(error instanceof DaemonRpcError) &&
-              !(error instanceof SyncedResourceRpcError) &&
-              this.isConnected;
-            throw error;
-          }
-        },
-        signal,
-        () => {
-          if (resetSource) {
-            this.disposeTransport(1001, "Subscription request failed");
-            this.scheduleReconnect({ reason: "Subscription request failed" });
-          }
-        },
-      );
-    },
-  });
+  private readonly syncStores: SyncedStoreRegistry;
+  /**
+   * A synced resource partition. Collections fold themselves; streams take a reducer. The store is
+   * inert until subscribed and shares one host subscription with every store of the same key.
+   */
+  readonly sync: SyncedStoreRegistry["store"];
+  /** The current state of a synced resource partition, without keeping a subscription. */
+  readonly readSync: SyncedStoreRegistry["read"];
   private transport: DaemonTransport | null = null;
   private chunkedTransport: ChunkedTransport | null = null;
   private helloAuth: HelloAuth;
@@ -1680,6 +1641,23 @@ export class DaemonClientCore {
 
   constructor(private config: DaemonClientConfig) {
     this.codec = config.protocolCodec ?? leanProtocolCodec;
+    this.syncStores = new SyncedStoreRegistry({
+      host: {
+        // Synced resources are generic over their message names; their wire schemas validate them.
+        request: (message, responseType, options) =>
+          this.sendCorrelatedSessionRequest({
+            requestId: options?.requestId,
+            timeout: options?.timeout,
+            message: message as unknown as SessionInboundMessage,
+            responseType: responseType as CorrelatedResponseType,
+          }) as unknown as Promise<SyncResponse>,
+        observe: (request) => this.observeSync(request),
+      },
+      persistence: config.syncPersistence,
+      backoff: config.syncBackoff,
+    });
+    this.sync = this.syncStores.store.bind(this.syncStores);
+    this.readSync = this.syncStores.read.bind(this.syncStores);
     this.logger = config.logger ?? consoleLogger;
     this.relaySecurityFloorValue = config.e2ee?.minimumMode;
     this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
@@ -1994,7 +1972,7 @@ export class DaemonClientCore {
     this.providerSnapshotUpdates.clear();
     this.clearWaiters(new Error("Daemon client closed"));
     await this.diffStreams.close();
-    this.syncedResources.clear();
+    this.syncStores.clear();
     await this.owned.close();
     this.creations.close();
     this.rejectPendingSendQueue(new Error("Daemon client closed"));
@@ -4377,28 +4355,47 @@ export class DaemonClientCore {
     }
   }
 
-  readSyncedResource<TPrefix extends string, TScope extends Record<string, unknown>, TValue>(
-    resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>,
-    scope: TScope,
-    options?: SyncedResourceRequestOptions,
-  ): Promise<TValue> {
-    return this.syncedResources.read(resource, scope, options);
-  }
-
-  observeSyncedResource<TPrefix extends string, TScope extends Record<string, unknown>, TValue>(
-    resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>,
-    scope: TScope,
-    options?: SyncedResourceObserveOptions,
-  ): SyncedResourceSubscription<TValue> {
-    return this.syncedResources.observe(resource, scope, options);
-  }
-
   async listAgentQueue(
     agentId: string,
-    options: SyncedResourceRequestOptions = {},
+    options: SyncRequestOptions = {},
   ): Promise<AgentQueueListResult> {
     this.assertAgentMessageQueueSupported();
-    return this.readSyncedResource(AgentQueueResource, { agentId }, options);
+    const { items, meta } = await this.readSync(AgentQueueCollection, { agentId }, options);
+    return { held: meta.held, items: [...items] };
+  }
+
+  /** The agent's queue, kept current while subscribed. */
+  agentQueue(agentId: string): AgentQueueStore {
+    this.assertAgentMessageQueueSupported();
+    return this.sync(AgentQueueCollection, { agentId });
+  }
+
+  // A failed subscription request that is not a host answer means the connection is unusable.
+  private observeSync<T extends { subscriptionId: string }>(
+    request: (accept: (value: T) => void) => Promise<T>,
+  ): OwnedSubscription<T> {
+    let resetSource = false;
+    return this.owned.observe(
+      async (accept) => {
+        resetSource = false;
+        try {
+          return await request(accept);
+        } catch (error) {
+          resetSource =
+            !(error instanceof DaemonRpcError) &&
+            !(error instanceof SyncRpcError) &&
+            this.isConnected;
+          throw error;
+        }
+      },
+      undefined,
+      () => {
+        if (resetSource) {
+          this.disposeTransport(1001, "Subscription request failed");
+          this.scheduleReconnect({ reason: "Subscription request failed" });
+        }
+      },
+    );
   }
 
   async withdrawAgentQueueItem(
@@ -4444,14 +4441,6 @@ export class DaemonClientCore {
     if (payload.promoted) return { promoted: true };
     if (!payload.reason) throw new Error("Missing queue promote failure reason.");
     return { promoted: false, reason: payload.reason };
-  }
-
-  observeAgentQueue(
-    agentId: string,
-    options: SyncedResourceObserveOptions = {},
-  ): SyncedResourceSubscription<AgentQueueListResult> {
-    this.assertAgentMessageQueueSupported();
-    return this.observeSyncedResource(AgentQueueResource, { agentId }, options);
   }
 
   private assertAgentMessageQueueSupported(): void {
@@ -8038,7 +8027,7 @@ export class DaemonClientCore {
     this.chunkedTransport?.close();
     this.chunkedTransport = null;
     this.owned.disconnected();
-    this.syncedResources.disconnected();
+    this.syncStores.disconnected();
     this.diffStreams.disconnected();
     this.providerSnapshotUpdates.clear();
     this.stopLivenessHeartbeat();
@@ -8462,7 +8451,7 @@ export class DaemonClientCore {
     }
 
     this.owned.disconnected();
-    this.syncedResources.disconnected();
+    this.syncStores.disconnected();
     this.diffStreams.disconnected();
     this.providerSnapshotUpdates.clear();
 
@@ -8647,6 +8636,7 @@ export class DaemonClientCore {
             ...DEFAULT_CLIENT_CAPABILITIES,
             ...this.config.capabilities,
           });
+          this.syncStores.connected();
           this.creations.reconnect();
           this.flushPendingSendQueue();
           this.resolveConnect();

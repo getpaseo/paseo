@@ -20,7 +20,7 @@ async function observeQueue(
 ) {
   const daemon = await startAgentQueueDaemon(options);
   daemons.push(daemon);
-  daemon.publish("agent", queue);
+  await daemon.publish("agent", queue);
   const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
   model.subscribe(() => {});
   await daemon.settle();
@@ -28,18 +28,20 @@ async function observeQueue(
   return { daemon, model, rowIds };
 }
 
-test("shows the queue the host holds and replaces it with each update", async () => {
+test("shows the queue the host holds and follows its changes", async () => {
   const held = { held: true, items: [queuedItem("a", { held: true })] };
   const { daemon, model, rowIds } = await observeQueue(held);
   expect(model.getSnapshot()).toEqual({ status: "ready", ...held, busy: new Set() });
   expect(model.getSnapshot()).toBe(model.getSnapshot());
 
-  daemon.publish("agent", queueOf("b"));
+  await daemon.publish("agent", queueOf("b"));
+  await daemon.settle();
 
   expect(rowIds()).toEqual(["b"]);
+  expect(model.getSnapshot().held).toBe(false);
 });
 
-test("releases the host subscription while inactive and keeps its rows", async () => {
+test("releases the host subscription while inactive and catches up on its changes", async () => {
   const { daemon, model, rowIds } = await observeQueue();
 
   model.setActive(false);
@@ -48,23 +50,26 @@ test("releases the host subscription while inactive and keeps its rows", async (
   expect(model.getSnapshot().status).toBe("stale");
   expect(rowIds()).toEqual(["a", "b"]);
 
+  await daemon.publish("agent", queueOf("b", "c"));
   model.setActive(true);
   await daemon.settle();
-  expect(daemon.listAnswers).toEqual(["snapshot", "unchanged"]);
+  expect(daemon.syncAnswers()).toEqual(["snapshot", "changes"]);
   expect(model.getSnapshot().status).toBe("ready");
+  expect(rowIds()).toEqual(["b", "c"]);
 });
 
 test("offers a retry when the queue cannot be read", async () => {
   const daemon = await startAgentQueueDaemon();
   daemons.push(daemon);
-  daemon.publish("agent", queueOf("a"));
-  daemon.failNextList("timeout");
+  await daemon.publish("agent", queueOf("a"));
+  daemon.failNextSync("queue unavailable");
   const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
   model.subscribe(() => {});
   await daemon.settle();
   expect(model.getSnapshot().status).toBe("error");
 
   model.retry();
+  expect(model.getSnapshot().status).toBe("retrying");
   await daemon.settle();
 
   expect(model.getSnapshot()).toMatchObject({ status: "ready", items: [queuedItem("a")] });
@@ -84,8 +89,12 @@ test("marks a row busy while it is withdrawn, then hides it ahead of the host up
   expect(rowIds()).toEqual(["b"]);
   expect(await model.withdraw("a")).toBeNull();
 
-  // The next queue the host sends is the truth again, even if it holds the same id.
-  daemon.publish("agent", queueOf("a", "b"));
+  // A later change to the row is the host's truth again.
+  await daemon.publish("agent", {
+    held: false,
+    items: [queuedItem("a", { text: "edited" }), queuedItem("b", { seq: 2 })],
+  });
+  await daemon.settle();
   expect(rowIds()).toEqual(["a", "b"]);
 });
 
@@ -93,8 +102,9 @@ test("hides a withdrawn row even when an older update overtakes the answer", asy
   const { daemon, model, rowIds } = await observeQueue();
 
   const result = model.withdraw("a");
-  daemon.publish("agent", queueOf("a", "b", "c"));
+  await daemon.publish("agent", queueOf("a", "b", "c"));
   await result;
+  await daemon.settle();
 
   expect(rowIds()).toEqual(["b", "c"]);
 });
@@ -137,7 +147,8 @@ test("promotes a row with the chosen send behavior", async () => {
 
 test("rejects a command and releases the row while the host is disconnected", async () => {
   const { daemon, model, rowIds } = await observeQueue();
-  daemon.disconnect();
+  await daemon.disconnect();
+  await daemon.settle();
 
   await expect(model.withdraw("a")).rejects.toThrow("Host disconnected");
 
@@ -147,9 +158,7 @@ test("rejects a command and releases the row while the host is disconnected", as
 });
 
 test("has no queue and asks nothing of a host without the feature", async () => {
-  const { daemon, model } = await observeQueue(queueOf("a"), {
-    features: { ownedSubscriptions: true },
-  });
+  const { daemon, model } = await observeQueue(queueOf("a"), { features: {} });
 
   expect(model.getSnapshot()).toMatchObject({ status: "ready", items: [] });
   expect(daemon.requestCount()).toBe(0);

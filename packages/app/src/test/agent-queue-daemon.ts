@@ -1,5 +1,18 @@
-import type { PaseoAgentQueueItem, PaseoAgentQueueState } from "@getpaseo/client";
-import { DaemonClient, type DaemonTransport } from "@getpaseo/client/internal/daemon-client";
+import {
+  AgentQueueCollection,
+  type PaseoAgentQueueItem,
+  type PaseoAgentQueueState,
+} from "@getpaseo/client";
+import {
+  connectDaemonClient,
+  createMemoryCollectionBackend,
+  createSyncTestHost,
+  settle,
+  syncAnswers,
+  syncRequests,
+  syncRoute,
+  type SyncTestRoute,
+} from "./sync-host";
 
 export function queuedItem(
   id: string,
@@ -18,181 +31,82 @@ export function queuedItem(
 }
 
 export function queueOf(...ids: string[]): PaseoAgentQueueState {
-  return { held: false, items: ids.map((id) => queuedItem(id)) };
+  return { held: false, items: ids.map((id, index) => queuedItem(id, { seq: index + 1 })) };
 }
 
-interface Request {
-  type: string;
+type Respond = Parameters<SyncTestRoute<undefined>["handle"]>[0]["respond"];
+interface CommandRequest {
   requestId: string;
   agentId: string;
   messageId: string;
-  activeTurnBehavior?: string;
-  subscriptionId: string;
-  subscribe?: object;
-  sync?: { generation: string; afterSeq: number };
 }
 
-interface Connection {
-  send(message: unknown): void;
-  close(): void;
+/** Answers one command type. The host's queue only changes through `publish`. */
+function commandRoute(
+  type: "withdraw" | "promote",
+  answer: (request: CommandRequest) => object,
+): SyncTestRoute<undefined> {
+  return {
+    requestType: `agent.queue.${type}.request`,
+    handle: async ({ request, respond }) => {
+      const command = request as unknown as CommandRequest;
+      const { requestId, agentId, messageId } = command;
+      respond({
+        type: `agent.queue.${type}.response`,
+        payload: { requestId, agentId, messageId, error: null, ...answer(command) },
+      } as unknown as Parameters<Respond>[0]);
+    },
+  };
 }
-
-const GENERATION = "generation-1";
 
 /**
- * A daemon that holds agent queues in memory, behind a real `DaemonClient`. It speaks the wire
- * protocol over an in-process transport, so tests exercise the client's own subscription
- * registry. Commands are only answered: `publish` is what changes a queue.
+ * A daemon that holds agent queues in memory, behind a real `DaemonClient`. The queue resource
+ * is the server's own collection backend and sync handler, so tests exercise cursor catch-up,
+ * deltas and subscription lifetimes end to end. Commands are only answered: `publish` is what
+ * changes a queue.
  */
 export async function startAgentQueueDaemon(options: { features?: Record<string, boolean> } = {}) {
-  const features = options.features ?? { ownedSubscriptions: true, agentMessageQueue: true };
-  const queues = new Map<string, { seq: number; state: PaseoAgentQueueState }>();
-  const subscriptions = new Map<string, string>();
-  const requests: Request[] = [];
-  const listAnswers: string[] = [];
-  let connection: Connection | null = null;
-  let nextSubscription = 0;
-  let listFailure: string | null = null;
+  const queues = new Map<string, PaseoAgentQueueState>();
+  const subscribed = new Set<string>();
+  let syncFailure: string | null = null;
   let withdrawRefusal: "not_found" | "already_dispatching" | null = null;
 
-  const queueFor = (agentId: string) => {
-    const queue = queues.get(agentId) ?? { seq: 0, state: queueOf() };
-    queues.set(agentId, queue);
-    return queue;
-  };
-
-  const answerList = ({ requestId, agentId, subscribe, sync }: Request) => {
-    const respond = (payload: object) =>
-      connection?.send({
-        type: "agent.queue.list.response",
-        payload: { requestId, agentId, error: null, ...payload },
-      });
-    if (listFailure) {
-      listAnswers.push("error");
-      respond({ error: listFailure });
-      listFailure = null;
-      return;
-    }
-    const queue = queueFor(agentId);
-    const unchanged = sync?.generation === GENERATION && sync.afterSeq === queue.seq;
-    const mode = unchanged ? "unchanged" : "snapshot";
-    listAnswers.push(mode);
-    let subscriptionId: string | undefined;
-    if (subscribe) {
-      subscriptionId = `subscription-${++nextSubscription}`;
-      subscriptions.set(subscriptionId, agentId);
-    }
-    respond({
-      subscriptionId,
-      sync: { mode, generation: GENERATION, seq: queue.seq },
-      ...(unchanged ? {} : { data: queue.state }),
-    });
-  };
-
-  const answer = (request: Request) => {
-    const { type, requestId, agentId, messageId } = request;
-    if (type === "agent.queue.list.request") {
-      answerList(request);
-    } else if (type === "subscription.release.request") {
-      subscriptions.delete(request.subscriptionId);
-      connection?.send({
-        type: "subscription.release.response",
-        payload: { requestId, subscriptionId: request.subscriptionId },
-      });
-    } else if (type === "agent.queue.withdraw.request") {
-      const item = queueFor(agentId).state.items.find((entry) => entry.id === messageId);
-      const reason = withdrawRefusal ?? (item ? null : "not_found");
-      connection?.send({
-        type: "agent.queue.withdraw.response",
-        payload: {
-          requestId,
-          agentId,
-          messageId,
-          withdrawn: reason === null,
-          item: reason === null ? item : null,
-          reason,
-          error: null,
-        },
-      });
-    } else if (type === "agent.queue.promote.request") {
-      connection?.send({
-        type: "agent.queue.promote.response",
-        payload: { requestId, agentId, messageId, promoted: true, reason: null, error: null },
-      });
-    }
-  };
-
-  const openTransport = (): DaemonTransport => {
-    let deliver: (data: unknown) => void = () => {};
-    let opened: () => void = () => {};
-    let closed: (event?: unknown) => void = () => {};
-    let open = true;
-    const emit = (frame: unknown) => {
-      if (open) deliver(JSON.stringify(frame));
-    };
-    const current: Connection = {
-      send: (message) => emit({ type: "session", message }),
-      close: () => {
-        open = false;
-        subscriptions.clear();
-        closed();
-      },
-    };
-    connection = current;
-    queueMicrotask(() => {
-      opened();
-      current.send({
-        type: "status",
-        payload: {
-          status: "server_info",
-          serverId: "srv_agent_queue",
-          hostname: null,
-          version: null,
-          features,
-        },
-      });
-    });
-    return {
-      send: (data) => {
-        if (typeof data !== "string") return;
-        const frame = JSON.parse(data) as { type: string; message: Request };
-        queueMicrotask(() => {
-          if (frame.type === "ping") emit({ type: "pong" });
-          if (frame.type !== "session") return;
-          requests.push(frame.message);
-          answer(frame.message);
-        });
-      },
-      close: () => {
-        open = false;
-      },
-      onMessage: (handler) => {
-        deliver = (data) => handler(data, false);
-        return () => {};
-      },
-      onOpen: (handler) => {
-        opened = handler;
-        return () => {};
-      },
-      onClose: (handler) => {
-        closed = handler;
-        return () => {};
-      },
-      onError: () => () => {},
-    };
-  };
-
-  const client = new DaemonClient({
-    url: "ws://agent-queue.test",
-    clientId: "agent-queue-test",
-    transportFactory: openTransport,
-    reconnect: { enabled: false },
+  const backend = createMemoryCollectionBackend({
+    resource: AgentQueueCollection,
+    read: async ({ agentId }) => {
+      const { held, items } = queues.get(agentId) ?? queueOf();
+      return { items, meta: { held } };
+    },
+    onActiveChange: ({ agentId }, active) => {
+      if (active) subscribed.add(agentId);
+      else subscribed.delete(agentId);
+    },
   });
-  await client.connect();
-
-  /** Lets requests, answers and releases already in flight finish. */
-  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-  const requestsOfType = (type: string) => requests.filter((request) => request.type === type);
+  const host = createSyncTestHost({
+    features: options.features ?? { agentMessageQueue: true },
+    routes: [
+      syncRoute({
+        resource: AgentQueueCollection,
+        backend: {
+          ...backend,
+          read: (...input) => {
+            const failure = syncFailure;
+            syncFailure = null;
+            return failure ? Promise.reject(new Error(failure)) : backend.read(...input);
+          },
+        },
+      }),
+      commandRoute("withdraw", ({ agentId, messageId }) => {
+        const item = queues.get(agentId)?.items.find((entry) => entry.id === messageId);
+        const reason = withdrawRefusal ?? (item ? null : "not_found");
+        return { withdrawn: reason === null, item: reason === null ? item : null, reason };
+      }),
+      commandRoute("promote", () => ({ promoted: true, reason: null })),
+    ],
+  });
+  const client = await connectDaemonClient(host, undefined);
+  const commandTypes = new Set(["agent.queue.withdraw.request", "agent.queue.promote.request"]);
+  const received = () => host.connections.flatMap((connection) => connection.received);
 
   return {
     client,
@@ -202,38 +116,41 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
       subscribe: (listener: () => void) => client.subscribeConnectionStatus(() => listener()),
     },
     settle,
-    listRequests: () => requestsOfType("agent.queue.list.request"),
-    /** How each list request was answered: `snapshot`, `unchanged` or `error`. */
-    listAnswers,
-    commands: () =>
-      requests.filter(
-        (request) =>
-          request.type === "agent.queue.withdraw.request" ||
-          request.type === "agent.queue.promote.request",
+    syncRequests: () => syncRequests(host, AgentQueueCollection.prefix),
+    /** How each sync request was answered: `snapshot`, `changes` or `error`. */
+    syncAnswers: () => syncAnswers(host, AgentQueueCollection.prefix),
+    /** The events of every live update the host sent, in order. */
+    updates: () =>
+      host.connections.flatMap((connection) =>
+        connection.sent
+          .filter((message) => message.type === AgentQueueCollection.updateType)
+          .map((message) => (message as unknown as { payload: { event: unknown } }).payload.event),
       ),
-    requestCount: () => requests.length,
-    liveSubscriptions: () => [...subscriptions.values()],
-    publish(agentId: string, state: PaseoAgentQueueState) {
-      const queue = queueFor(agentId);
-      queue.seq += 1;
-      queue.state = state;
-      for (const [subscriptionId, subscribed] of subscriptions) {
-        if (subscribed !== agentId) continue;
-        connection?.send({
-          type: "agent.queue.update",
-          payload: { subscriptionId, agentId, generation: GENERATION, seq: queue.seq, data: state },
-        });
-      }
+    commands: () =>
+      received().filter((message) => commandTypes.has(message.type)) as unknown as Array<
+        CommandRequest & { type: string; activeTurnBehavior?: string }
+      >,
+    requestCount: () => received().length,
+    /** Agents whose queue some client holds a live subscription to. */
+    liveSubscriptions: () => [...subscribed],
+    /** Replaces an agent's queue. Subscribers get only what changed. */
+    async publish(agentId: string, state: PaseoAgentQueueState) {
+      queues.set(agentId, state);
+      await backend.notifyChanged({ agentId });
     },
-    failNextList(message: string) {
-      listFailure = message;
+    failNextSync(message: string) {
+      syncFailure = message;
     },
     refuseWithdrawals(reason: "not_found" | "already_dispatching") {
       withdrawRefusal = reason;
     },
-    disconnect: () => connection?.close(),
+    disconnect: () => host.connections.at(-1)?.drop(),
     reconnect: () => client.connect(),
-    close: () => client.close(),
+    async close() {
+      await client.close();
+      await host.close();
+      backend.close();
+    },
   };
 }
 

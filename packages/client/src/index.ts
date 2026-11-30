@@ -39,32 +39,30 @@ import type {
   WorkspaceDescriptorPayload,
   WorkspaceCreateRequest,
 } from "@getpaseo/protocol/messages";
-import {
-  AgentQueueResource,
-  DaemonClient,
-  type CreateAgentRequestOptions,
-  type AgentQueueState,
-  type SyncedResourceCursor,
-  type SyncedResourceDescriptor,
-  type SyncedResourceObserveOptions,
-  type SyncedResourceRequestOptions,
-  type SyncedResourceSnapshot,
-  type SyncedResourceStatus,
-  type SyncedResourceSubscription,
-  type SyncedResourceSyncMeta,
-} from "./daemon-client.js";
+import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
+export { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
+export type {
+  SyncCollectionDescriptor,
+  SyncCursor,
+  SyncPageRequest,
+  SyncResponseMeta,
+  SyncStreamDescriptor,
+  SyncUpdatePayload,
+} from "@getpaseo/protocol/sync/descriptor";
 export {
-  AgentQueueResource,
-  type AgentQueueState,
-  type SyncedResourceCursor,
-  type SyncedResourceDescriptor,
-  type SyncedResourceObserveOptions,
-  type SyncedResourceRequestOptions,
-  type SyncedResourceSnapshot,
-  type SyncedResourceStatus,
-  type SyncedResourceSubscription,
-  type SyncedResourceSyncMeta,
-};
+  type CollectionState,
+  type PersistedSyncState,
+  type SyncBackoff,
+  type SyncPersistence,
+  type SyncReducer,
+  type SyncRequestOptions,
+  SyncRpcError,
+  type SyncSnapshot,
+  type SyncStatus,
+  type SyncStore,
+  type SyncStoreOptions,
+  type SyncStreamStoreOptions,
+} from "./sync/index.js";
 import {
   createTerminalActions,
   type PaseoTerminalActions,
@@ -771,7 +769,7 @@ export function createPaseoApi(
     listenAgents,
     (agentId, handler) => own(() => daemonClient.subscribeAgentTimeline(agentId, handler)),
     () => own(() => daemonClient.observeAgentBackgroundWork()),
-    (agentId) => own(() => daemonClient.observeAgentQueue(agentId)),
+    own,
   );
   const createAgent = async (
     options: PaseoAgentCreateOptions,
@@ -1115,7 +1113,7 @@ function createAgentHandleFactory(
   listen: (handler: PaseoAgentUpdateHandler) => () => void,
   subscribeTimeline: DaemonClient["subscribeAgentTimeline"],
   observeBackgroundWork: () => ReturnType<DaemonClient["observeAgentBackgroundWork"]>,
-  observeAgentQueue: (agentId: string) => ReturnType<DaemonClient["observeAgentQueue"]>,
+  own: <T extends { release(): Promise<void> }>(create: () => T) => T,
 ): AgentHandleFactory {
   return (agent) => {
     const id = typeof agent === "string" ? agent : agent.id;
@@ -1194,13 +1192,11 @@ function createAgentHandleFactory(
         promote: (messageId, activeTurnBehavior, options) =>
           daemonClient.promoteAgentQueueItem(id, messageId, activeTurnBehavior, options),
         subscribe: (listener, options) => {
-          const observation = observeAgentQueue(id);
-          let released = false;
-          let lastDeliveredData: AgentQueueListResult | null = null;
+          const store = daemonClient.agentQueue(id);
+          let lastDelivered: unknown = null;
           let lastReportedError: Error | null = null;
           const deliver = () => {
-            if (released) return;
-            const snapshot = observation.getSnapshot();
+            const snapshot = store.getSnapshot();
             if (snapshot.status === "error") {
               if (snapshot.error && snapshot.error !== lastReportedError) {
                 lastReportedError = snapshot.error;
@@ -1210,23 +1206,19 @@ function createAgentHandleFactory(
               return;
             }
             lastReportedError = null;
-            if (
-              snapshot.status === "ready" &&
-              snapshot.data &&
-              snapshot.data !== lastDeliveredData
-            ) {
-              lastDeliveredData = snapshot.data;
-              listener(snapshot.data);
+            if (snapshot.status !== "ready" || !snapshot.data || snapshot.data === lastDelivered) {
+              return;
             }
+            lastDelivered = snapshot.data;
+            listener({ held: snapshot.data.meta.held, items: [...snapshot.data.items] });
           };
-          const unsubListener = observation.subscribe(deliver);
+          const subscription = own(() => {
+            const unsubscribe = store.subscribe(deliver);
+            return { release: async () => unsubscribe() };
+          });
           deliver();
           return () => {
-            released = true;
-            unsubListener();
-            void observation
-              .release()
-              .catch((error) => console.error("Agent queue subscription cleanup failed", error));
+            void subscription.release();
           };
         },
       },

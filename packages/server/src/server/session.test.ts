@@ -36,7 +36,7 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { Session } from "./session.js";
-import { createAgentQueueSource, type AgentQueueSource } from "./session/agent-queue-source.js";
+import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
@@ -361,7 +361,7 @@ interface SessionForTestOptions {
   orchestrationSkills?: SessionOptions["orchestrationSkills"];
   workspaceLabelService?: WorkspaceLabelService;
   agentMessages?: SessionOptions["agentMessages"];
-  agentQueueSource?: AgentQueueSource;
+  agentQueue?: AgentQueueBackend;
   messageReceipts?: SessionOptions["messageReceipts"];
 }
 
@@ -401,7 +401,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
     messageReceipts: options.messageReceipts ?? createMessageReceiptsStub(),
     agentMessages: options.agentMessages ?? createAgentMessageDeliveryStub(),
-    agentQueueSource: options.agentQueueSource,
+    agentQueue: options.agentQueue,
     creationService: createTestCreationService(),
     clientId: options.clientId ?? "test-client",
     onMessage: (message) => messages.push(message),
@@ -7055,81 +7055,91 @@ describe("agent.queue RPCs and live updates in Session", () => {
       });
 
       await session.handleMessage({
-        type: "agent.queue.list.request",
+        type: "agent.queue.sync.request",
         requestId: "req-list",
-        agentId: "agent-1",
+        args: { agentId: "agent-1" },
       });
 
-      const listResponse = findByType(messages, "agent.queue.list.response");
+      const listResponse = findByType(messages, "agent.queue.sync.response");
       expect(listResponse?.payload).toMatchObject({
         requestId: "req-list",
-        agentId: "agent-1",
-        sync: { mode: "snapshot", generation: expect.any(String), seq: expect.any(Number) },
+        sync: { mode: "snapshot", epoch: expect.any(String), headSeq: 5, reason: "no_cursor" },
         error: null,
-        data: {
-          held: false,
+        snapshot: {
+          meta: { held: false },
           items: [
             {
-              id: "m-user",
-              seq: 1,
-              text: "Human follow-up",
-              attachments: [attachment],
-              sender: { kind: "user" },
-              held: false,
-              state: "queued",
+              seq: expect.any(Number),
+              value: {
+                id: "m-user",
+                seq: 1,
+                text: "Human follow-up",
+                attachments: [attachment],
+                sender: { kind: "user" },
+                held: false,
+                state: "queued",
+              },
             },
             {
-              id: "m-agent",
-              seq: 2,
-              text: "Worker reply",
-              sender: {
-                kind: "agent_message",
-                agentId: "worker-1",
-                serverId: "srv-2",
-                title: "Worker",
+              seq: expect.any(Number),
+              value: {
+                id: "m-agent",
+                seq: 2,
+                text: "Worker reply",
+                sender: {
+                  kind: "agent_message",
+                  agentId: "worker-1",
+                  serverId: "srv-2",
+                  title: "Worker",
+                },
+                held: false,
+                state: "queued",
               },
-              held: false,
-              state: "queued",
             },
             {
-              id: "m-notify",
-              seq: 3,
-              text: "Finished",
-              sender: {
-                kind: "agent_notification",
-                agentId: "worker-2",
-                title: "Helper",
-                event: "finished",
+              seq: expect.any(Number),
+              value: {
+                id: "m-notify",
+                seq: 3,
+                text: "Finished",
+                sender: {
+                  kind: "agent_notification",
+                  agentId: "worker-2",
+                  title: "Helper",
+                  event: "finished",
+                },
+                held: false,
+                state: "queued",
               },
-              held: false,
-              state: "queued",
             },
             {
-              id: "m-cr",
-              seq: 4,
-              text: "CI failed",
-              sender: {
-                kind: "change_request_update",
-                url: "https://github.com/org/repo/pull/7",
+              seq: expect.any(Number),
+              value: {
+                id: "m-cr",
+                seq: 4,
+                text: "CI failed",
+                sender: {
+                  kind: "change_request_update",
+                  url: "https://github.com/org/repo/pull/7",
+                },
+                held: false,
+                state: "queued",
               },
-              held: false,
-              state: "queued",
             },
           ],
         },
       });
-      expect("attachments" in listResponse!.payload.data!.items[1]!).toBe(false);
+      expect("attachments" in listResponse!.payload.snapshot!.items[1]!.value).toBe(false);
 
       for (const [index, badId] of ["missing-1", "internal-1", "archived-1"].entries()) {
         messages.length = 0;
         await session.handleMessage({
-          type: "agent.queue.list.request",
+          type: "agent.queue.sync.request",
           requestId: `bad-${index}`,
-          agentId: badId,
+          args: { agentId: badId },
         });
-        expect(findByType(messages, "agent.queue.list.response")?.payload).toEqual({
+        expect(findByType(messages, "agent.queue.sync.response")?.payload).toEqual({
           requestId: `bad-${index}`,
-          agentId: badId,
           error: expect.any(String),
         });
       }
@@ -7366,7 +7376,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
     }
   });
 
-  test("pushes agent.queue.update only to owned subscribers, suppresses legacy and internal updates, supports cursor reconnects, and pushes empty on clearRecipient", async () => {
+  test("pushes agent.queue.update only to owned subscribers, never for internal agents, and catches reconnects up with changes", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-push-"));
     const agentMessages = createAgentMessageDelivery({
       store: createMemoryAgentMessageQueueStore(),
@@ -7387,11 +7397,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
           ? createStoredAgentRecord({ id: "internal-1", cwd: "/tmp/repo", internal: true })
           : createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/repo" }),
     };
-    const agentQueueSource = createAgentQueueSource({
-      agentMessages,
-      agentManager: agentManager as never,
-      agentStorage: agentStorage as never,
-    });
+    const agentQueue = createAgentQueueBackend({ agentMessages });
 
     const legacyMessages: SessionOutboundMessage[] = [];
     const legacyTargeted: Array<{ source: object; message: SessionOutboundMessage }> = [];
@@ -7399,7 +7405,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       messages: legacyMessages,
       targetedMessages: legacyTargeted,
       agentMessages,
-      agentQueueSource,
+      agentQueue,
       agentStorage,
     });
     legacySession.updateClientCapabilities({ provider_subagents: true }, {});
@@ -7409,55 +7415,58 @@ describe("agent.queue RPCs and live updates in Session", () => {
     const subscribedSession = createSessionForTest({
       messages: subscribedMessages,
       agentMessages,
-      agentQueueSource,
+      agentQueue,
       agentManager,
       agentStorage,
     });
     subscribedSession.updateClientCapabilities({ owned_subscriptions: true }, subscribedSource);
 
     try {
-      // Unrelated event subscription receives no queue updates.
-      await subscribedSession.handleMessage(
-        {
-          type: "session.events.set_subscription.request",
-          requestId: "sub-other",
-          events: ["agent.background_work.update"],
-        },
-        subscribedSource,
-      );
       await agentMessages.enqueue({
         recipientId: "agent-1",
         messageId: "m-before-sub",
         text: "Early",
         activeTurnBehavior: "queue",
       });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(subscribedMessages.some((m) => m.type === "agent.queue.update")).toBe(false);
 
-      // Subscribe to agent.queue for agent-1.
-      subscribedMessages.length = 0;
       await subscribedSession.handleMessage(
         {
-          type: "agent.queue.list.request",
+          type: "agent.queue.sync.request",
           requestId: "sub-queue",
-          agentId: "agent-1",
+          args: { agentId: "agent-1" },
           subscribe: {},
         },
         subscribedSource,
       );
-      const initialResponse = findByType(subscribedMessages, "agent.queue.list.response");
+      const initialResponse = findByType(subscribedMessages, "agent.queue.sync.response");
       expect(initialResponse?.payload).toMatchObject({
         requestId: "sub-queue",
         subscriptionId: expect.any(String),
-        agentId: "agent-1",
-        sync: { mode: "snapshot", generation: agentQueueSource.generation, seq: 1 },
-        data: { held: false, items: [expect.objectContaining({ id: "m-before-sub" })] },
+        sync: { mode: "snapshot", epoch: expect.any(String), headSeq: 2 },
+        snapshot: {
+          meta: { held: false },
+          items: [{ seq: 1, value: expect.objectContaining({ id: "m-before-sub" }) }],
+        },
         error: null,
       });
       const subId = initialResponse!.payload.subscriptionId!;
+      const epoch = initialResponse!.payload.sync!.epoch;
       subscribedMessages.length = 0;
 
-      // Internal agent queue changes never emit.
+      // An internal agent's queue is never readable, so its changes never reach anyone.
+      await subscribedSession.handleMessage(
+        {
+          type: "agent.queue.sync.request",
+          requestId: "sub-internal",
+          args: { agentId: "internal-1" },
+          subscribe: {},
+        },
+        subscribedSource,
+      );
+      expect(findByType(subscribedMessages, "agent.queue.sync.response")?.payload).toEqual({
+        requestId: "sub-internal",
+        error: "Unknown agent 'internal-1'",
+      });
       await agentMessages.enqueue({
         recipientId: "internal-1",
         messageId: "m-internal",
@@ -7467,38 +7476,52 @@ describe("agent.queue RPCs and live updates in Session", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(subscribedMessages.some((m) => m.type === "agent.queue.update")).toBe(false);
 
-      const latestQueueUpdate = () =>
-        subscribedMessages.findLast((m) => m.type === "agent.queue.update");
+      const queueUpdates = () =>
+        subscribedMessages.flatMap((m) => (m.type === "agent.queue.update" ? [m.payload] : []));
 
-      // Visible agent queue change pushes to subscribed session only, never to legacy session.
+      // Only the new item travels, chained to the response by prevSeq.
       await agentMessages.enqueue({
         recipientId: "agent-1",
         messageId: "m-visible",
         text: "Visible",
         activeTurnBehavior: "queue",
       });
-      await expect.poll(() => latestQueueUpdate()?.payload.data.items.length).toBe(2);
-      expect(latestQueueUpdate()?.payload).toMatchObject({
+      await expect.poll(() => queueUpdates().length).toBe(1);
+      expect(queueUpdates()[0]).toEqual({
         subscriptionId: subId,
-        agentId: "agent-1",
-        generation: agentQueueSource.generation,
-        seq: 2,
+        epoch,
+        prevSeq: 2,
+        seq: 3,
+        event: {
+          upserts: [{ seq: 3, value: expect.objectContaining({ id: "m-visible" }) }],
+          removals: [],
+        },
       });
       const legacyAll = [...legacyMessages, ...legacyTargeted.map((e) => e.message)];
       expect(legacyAll.some((m) => m.type === "agent.queue.update")).toBe(false);
 
-      // Clearing the queue (archive/delete) pushes an empty agent.queue.update.
+      // Clearing the queue (archive/delete) pushes tombstones for every item.
       await agentMessages.clearRecipient("agent-1");
-      await expect.poll(() => latestQueueUpdate()?.payload.data.items).toEqual([]);
-      const clearedSeq = latestQueueUpdate()!.payload.seq;
+      await expect.poll(() => queueUpdates().length).toBe(2);
+      expect(queueUpdates()[1]).toMatchObject({
+        prevSeq: 3,
+        seq: 5,
+        event: {
+          upserts: [],
+          removals: [
+            { id: "m-before-sub", seq: 4 },
+            { id: "m-visible", seq: 5 },
+          ],
+        },
+      });
 
-      // Reconnecting across sessions with matching cursor returns unchanged without data.
+      // A client reconnecting with its cursor gets only what it missed.
       const reconnectedMessages: SessionOutboundMessage[] = [];
       const reconnectedSource = {};
       const reconnectedSession = createSessionForTest({
         messages: reconnectedMessages,
         agentMessages,
-        agentQueueSource,
+        agentQueue,
         agentManager,
         agentStorage,
       });
@@ -7506,20 +7529,25 @@ describe("agent.queue RPCs and live updates in Session", () => {
       try {
         await reconnectedSession.handleMessage(
           {
-            type: "agent.queue.list.request",
+            type: "agent.queue.sync.request",
             requestId: "reconnect-1",
-            agentId: "agent-1",
+            args: { agentId: "agent-1" },
             subscribe: {},
-            sync: { generation: agentQueueSource.generation, afterSeq: clearedSeq },
+            sync: { epoch, afterSeq: 3 },
           },
           reconnectedSource,
         );
-        const reconnectRes = findByType(reconnectedMessages, "agent.queue.list.response");
-        expect(reconnectRes?.payload).toEqual({
+        expect(findByType(reconnectedMessages, "agent.queue.sync.response")?.payload).toEqual({
           requestId: "reconnect-1",
           subscriptionId: expect.any(String),
-          agentId: "agent-1",
-          sync: { mode: "unchanged", generation: agentQueueSource.generation, seq: clearedSeq },
+          sync: { mode: "changes", epoch, headSeq: 5 },
+          delta: {
+            upserts: [],
+            removals: [
+              { id: "m-before-sub", seq: 4 },
+              { id: "m-visible", seq: 5 },
+            ],
+          },
           error: null,
         });
       } finally {
@@ -7528,7 +7556,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
     } finally {
       await legacySession.cleanup();
       await subscribedSession.cleanup();
-      agentQueueSource.close();
+      agentQueue.close();
       await agentMessages.close();
       rmSync(receiptDir, { recursive: true, force: true });
     }

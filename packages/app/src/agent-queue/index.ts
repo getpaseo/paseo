@@ -1,16 +1,15 @@
-import { useActivatedModel } from "@/synced-resource";
+import { useActivatedStore } from "@/sync";
 import { createAgentQueueModel, type AgentQueueModel, type AgentQueueSnapshot } from "./model";
 
 export type { AgentQueueModel, AgentQueueSnapshot } from "./model";
 
-/** Observes one agent's queue while the caller is mounted in an active panel. */
+/** Observes one agent's queue while the caller is mounted in a visible panel. */
 export function useAgentQueue(
   serverId: string,
   agentId: string,
 ): { model: AgentQueueModel; queue: AgentQueueSnapshot } {
-  const { model, snapshot } = useActivatedModel(
-    JSON.stringify([serverId, agentId]),
-    (initialActive) => createAgentQueueModel({ serverId, agentId, initialActive }),
+  const { store, snapshot } = useActivatedStore(JSON.stringify([serverId, agentId]), (active) =>
+    createAgentQueueModel({ serverId, agentId, initialActive: active }),
   );
-  return { model, queue: snapshot };
+  return { model: store, queue: snapshot };
 }
