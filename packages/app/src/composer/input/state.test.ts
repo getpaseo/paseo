@@ -172,11 +172,37 @@ describe("dictation keyboard behavior", () => {
 });
 
 describe("dictation transcript behavior", () => {
+  it("inserts dictated words into the paragraph at the cursor", () => {
+    const value = "Intro: \n\nKeep this as the second paragraph.";
+    let draft = value;
+    let selection = { start: 7, end: 7 };
+
+    applyDictationTranscript("Spoken words.", {
+      input: { text: value, selection: { start: 7, end: 7 } },
+      defaultSendBehavior: "interrupt" as const,
+      isAgentRunning: false,
+      onQueue: undefined,
+      replaceText: (text, caret) => {
+        draft = text;
+        selection = caret ?? selection;
+      },
+      onSubmit: () => {
+        throw new Error("Insert must leave the message unsent");
+      },
+      attachments: [],
+      cwd: "/repo",
+      autoSend: false,
+    });
+
+    expect(draft).toBe("Intro: Spoken words.\n\nKeep this as the second paragraph.");
+    expect(selection).toEqual({ start: 20, end: 20 });
+  });
+
   it("publishes an auto-sent transcript to the composer before submitting it", () => {
     const actions: string[] = [];
 
     applyDictationTranscript("spoken prompt", {
-      value: "typed context",
+      input: { text: "typed context", selection: { start: 13, end: 13 } },
       defaultSendBehavior: "interrupt",
       isAgentRunning: false,
       onQueue: undefined,
