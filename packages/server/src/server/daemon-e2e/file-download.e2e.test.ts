@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import {
+  mkdirSync,
   mkdtempSync,
   writeFileSync,
   rmSync,
@@ -67,6 +68,43 @@ describe("daemon E2E", () => {
   afterEach(async () => {
     await ctx.cleanup();
   }, 60000);
+
+  describe("daemon state", () => {
+    test("keeps daemon state out of file reads, downloads, and suggestions while worktrees stay readable", async () => {
+      const home = ctx.daemon.paseoHome;
+      writeFileSync(path.join(home, "e2e-secret.json"), '{"secret":true}');
+      const worktree = path.join(home, "worktrees", "proj", "feature");
+      mkdirSync(worktree, { recursive: true });
+      writeFileSync(path.join(worktree, "README.md"), "worktree file");
+      const denied = "Access to Paseo daemon state is not allowed";
+
+      await expect(ctx.client.readFile(home, "e2e-secret.json")).rejects.toThrow(denied);
+      await expect(
+        ctx.client.readFile(path.dirname(home), `${path.basename(home)}/e2e-secret.json`),
+      ).rejects.toThrow(denied);
+      await expect(ctx.client.listDirectory(home, ".")).rejects.toThrow(denied);
+      const deniedToken = await ctx.client.requestDownloadToken(home, "e2e-secret.json");
+      expect(deniedToken).toMatchObject({ token: null, error: denied });
+      const suggestions = await ctx.client.getDirectorySuggestions({
+        query: "",
+        cwd: home,
+        includeFiles: true,
+      });
+      expect(suggestions.entries).not.toContainEqual(
+        expect.objectContaining({ path: "e2e-secret.json" }),
+      );
+
+      const worktreeFile = await ctx.client.readFile(worktree, "README.md");
+      expect(new TextDecoder().decode(worktreeFile.bytes)).toBe("worktree file");
+      const token = await ctx.client.requestDownloadToken(worktree, "README.md");
+      expect(token.error).toBeNull();
+      const download = await fetch(
+        `http://127.0.0.1:${ctx.daemon.port}/api/files/download?token=${token.token}`,
+      );
+      expect(download.status).toBe(200);
+      expect(await download.text()).toBe("worktree file");
+    });
+  });
 
   describe("file download tokens", () => {
     test("lets a page on a loopback alias of the request's host and port fetch a download", async () => {

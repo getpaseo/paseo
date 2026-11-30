@@ -188,6 +188,7 @@ import {
   normalizeImportAgentRequest,
 } from "./agent/import-sessions.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
+import { DaemonStateGuard } from "./daemon-state-guard.js";
 import {
   checkoutLiteFromGitSnapshot,
   checkoutFromPersistedWorkspacePlacement,
@@ -878,6 +879,7 @@ export class Session {
   private readonly paseoHome: string;
   private readonly projectIcons: ProjectIconReader;
   private readonly worktreesRoot: string | undefined;
+  private readonly daemonState: DaemonStateGuard;
   private readonly rewindInitiators = new Map<string, object | undefined>();
 
   private agentManager: AgentManager;
@@ -1064,6 +1066,7 @@ export class Session {
     this.creationService = options.creationService;
     this.projectIcons = new ProjectIconReader(paseoHome);
     this.worktreesRoot = worktreesRoot;
+    this.daemonState = new DaemonStateGuard({ paseoHome, worktreesRoot });
     this.pluginRuntime = pluginRuntime;
     this.orchestrationSkills = orchestrationSkills;
     this.sessionLogger = logger.child({
@@ -1079,6 +1082,7 @@ export class Session {
       },
       downloadTokenStore,
       paseoHome,
+      daemonState: this.daemonState,
       logger: this.sessionLogger,
     });
     this.agentManager = agentManager;
@@ -6043,8 +6047,9 @@ export class Session {
       // show a consent prompt, and each blocked call holds a libuv threadpool thread.
       const excludedDiscoveryPaths =
         !searchesWorkspace && process.platform === "darwin" ? [join(homeRoot, "Library")] : [];
-      const entries = await searchDirectoryEntries({
-        root: workspaceCwd ? expandTilde(workspaceCwd) : homeRoot,
+      const searchRoot = workspaceCwd ? expandTilde(workspaceCwd) : homeRoot;
+      const foundEntries = await searchDirectoryEntries({
+        root: searchRoot,
         query,
         pathFormat: searchesWorkspace ? "relative" : "absolute",
         pathQueryPolicy: searchesWorkspace ? "slashes" : "rooted",
@@ -6061,6 +6066,10 @@ export class Session {
         matchMode,
         limit,
       });
+      const entries = foundEntries.filter(
+        (entry) =>
+          !this.daemonState.reachesDaemonState({ cwd: searchRoot, relativePath: entry.path }),
+      );
       const directories = entries
         .filter((entry) => entry.kind === "directory")
         .map((entry) => entry.path);
