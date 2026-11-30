@@ -447,10 +447,17 @@ wide layouts keep local geometry. That export is
 what `patches/@gorhom+bottom-sheet+*.patch` adds.
 
 A sheet whose owner may veto the close (unsaved work) passes `enableDismissOnClose={false}`. Every
-close path then parks the sheet at index -1 with its content mounted; the owner hears
-`onChange(-1)`, runs its guard, and either snaps back to 0 or drops its state, which unmounts the
-sheet and takes it off the stack. Calling `dismiss()` on such a sheet bypasses the guard and
-unmounts it, so its backdrop and Back press call `close()`.
+close path then parks the sheet at index -1 with its content mounted; the owner runs its guard and
+either snaps back to 0 or drops its state, which unmounts the sheet and takes it off the stack.
+Calling `dismiss()` on such a sheet bypasses the guard and unmounts it, so its backdrop and Back
+press call `close()`.
+
+Run that guard from the wrapper's `onClosed`. Gorhom only calls `onChange` when a close ends at a
+different index than the one it already recorded, and an interrupted mount animation leaves that
+record at -1, so the close that follows is invisible: the sheet parks with its backdrop still over
+the app, and every tap in the covered area is lost. `onClosed` watches the close animation settle at
+the closed detent and reports it either way. Keeping `onChange` as well is harmless as long as the
+guard is idempotent.
 
 The wrapper must give Gorhom an object ref. Gorhom accepts a callback ref at the React boundary
 but stores it in the modal queue and later reads `.current`; provider dismissal, replacement,
