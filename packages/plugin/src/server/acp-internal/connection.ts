@@ -9,7 +9,6 @@ import {
   ndJsonStream,
   type Client,
   type AgentCapabilities,
-  type ContentBlock,
   type CreateElicitationRequest,
   type CreateElicitationResponse,
   type NewSessionResponse,
@@ -29,6 +28,7 @@ import type {
   AcpConfigAccess,
   AcpConfigChange,
   AcpConfigureContext,
+  AcpPromptBlock,
   AcpRequest,
   AcpToolCallSnapshot,
   AcpTransformer,
@@ -630,6 +630,7 @@ class AcpRuntime {
   private readonly transformers: readonly AcpTransformer[];
   private configOptions: SessionConfigOption[] = [];
   private modes: NewSessionResponse["modes"] = null;
+  private advertisedCommands: readonly ProviderCommand[] = [];
   private commandWaiter: (() => void) | null = null;
   private receivedInitialCommands = false;
   private messageSequence = 0;
@@ -979,6 +980,7 @@ class AcpRuntime {
       }
     }
     const prompt = toAcpPrompt(input.prompt);
+    const wirePrompt = this.transformWirePrompt(prompt);
     this.replayWindow = null;
     const turnId = `acp:${input.prompt.clientMessageId}`;
     this.fallbackChunkIds.clear();
@@ -1022,7 +1024,7 @@ class AcpRuntime {
     // The SDK dispatches notifications without awaiting them, so the prompt response can resolve
     // while earlier session updates are still queued. Apply them before the turn ends.
     const settled = this.call(
-      this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
+      this.connection.prompt({ sessionId: this.nativeSessionId, prompt: wirePrompt }),
     ).then(
       async (response): Promise<void> => {
         await this.drainNotifications();
@@ -1882,6 +1884,7 @@ class AcpRuntime {
         }
         return entry;
       });
+      this.advertisedCommands = commands;
       this.emit({ type: "session.commands", sessionId: this.options.boundarySessionId, commands });
       this.receivedInitialCommands = true;
       this.commandWaiter?.();
@@ -2051,6 +2054,7 @@ class AcpRuntime {
 
   private emitVendorUpdate(update: AcpVendorUpdate): void {
     if (update.type === "commands") {
+      this.advertisedCommands = update.commands;
       this.emit({
         type: "session.commands",
         sessionId: this.options.boundarySessionId,
@@ -2162,6 +2166,18 @@ class AcpRuntime {
     });
   }
 
+  private transformWirePrompt(blocks: readonly AcpPromptBlock[]): AcpPromptBlock[] {
+    const context = {
+      sessionId: this.options.boundarySessionId,
+      commands: this.advertisedCommands,
+    };
+    let wire = blocks;
+    for (const transformer of this.transformers) {
+      wire = transformer.prompt?.(wire, context) ?? wire;
+    }
+    return [...wire];
+  }
+
   private steerDeferredPrompt(input: Extract<ProviderInput, { type: "session.prompt" }>): void {
     const active = this.activePrompt;
     const deferred = active?.deferred;
@@ -2220,8 +2236,9 @@ class AcpRuntime {
         active.lastPromptResponseWireSeq = null;
         active.lastAssistantMessage = undefined;
         if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
+        const wirePrompt = this.transformWirePrompt(prompt);
         const response = await this.call(
-          this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
+          this.connection.prompt({ sessionId: this.nativeSessionId, prompt: wirePrompt }),
         );
         await this.drainNotifications();
         if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
@@ -2717,7 +2734,7 @@ function toAcpMcpServers(config: ProviderSessionConfig) {
 
 function toAcpPrompt(
   prompt: Extract<ProviderInput, { type: "session.prompt" }>["prompt"],
-): ContentBlock[] {
+): AcpPromptBlock[] {
   if (prompt.input.type === "command") {
     const suffix = prompt.input.arguments ? ` ${prompt.input.arguments}` : "";
     return [{ type: "text", text: `/${prompt.input.name}${suffix}` }];
