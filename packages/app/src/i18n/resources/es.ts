@@ -196,6 +196,7 @@ export const es: TranslationResources = {
       removeReview: "Eliminar archivo adjunto de reseña",
     },
     errors: {
+      removePluginCommandAttachments: "Quita los archivos adjuntos para ejecutar /{{command}}.",
       failedToSend: "No se pudo enviar el mensaje",
       failedToCreateAgent: "No se pudo crear el agente",
       noHostSelected: "Ningún anfitrión seleccionado",
@@ -206,6 +207,10 @@ export const es: TranslationResources = {
         "No hay ninguna imagen en el portapapeles actual. Prueba a pegar desde el teclado.",
       pasteImageFailed: "No se pudo pegar la imagen",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+    },
+    providerSwitch: {
+      switchingNextMessage: "Cambiando a {{provider}} en el próximo mensaje",
+      switchingAfterTurn: "Se cambiará a {{provider}} después de este turno",
     },
     clientCommands: {
       archiveAgent: "Archivar el agente actual",
@@ -280,6 +285,8 @@ export const es: TranslationResources = {
       failedToLoad: "No se pudo cargar el agente",
       reconnecting: "Reconectando",
       updating: "Actualizando mensajes",
+      loadingAgent: "Cargando agente",
+      loadingHistory: "Cargando historial del agente",
       timelineSyncFailed: "No se pudo actualizar el historial del agente.",
       timelineSyncRetrying: "Reintentando…",
       archivingTitle: "Agente de archivo...",
@@ -444,6 +451,13 @@ export const es: TranslationResources = {
     },
     turnFooter: {
       workedFor: "Trabajó durante {{duration}}",
+    },
+    providerSwitch: {
+      switched: "Cambiado de {{from}} a {{to}}",
+      contextSummary: "{{count}} elementos transferidos ({{chars}} / {{budget}} caracteres)",
+      trimmed: "Recortado: {{reasons}}",
+      reasonTailWindow: "historial anterior fuera de la ventana",
+      reasonCharBudget: "límite de caracteres",
     },
     compaction: {
       loading: "Compactando...",
@@ -788,6 +802,8 @@ export const es: TranslationResources = {
         resumeCommandUnavailable: "Comando de reanudación no disponible",
         reloadingAgent: "Agente de recarga...",
         reloadedAgent: "Agente recargado",
+        reloadedAgentHistoryDiverged:
+          "Agente recargado, pero el historial del proveedor no coincide con este chat, así que no se sincronizó",
         failedToReloadAgent: "No se pudo recargar el agente",
         failedToCloseAgent: "No se pudo cerrar el agente",
       },
@@ -2049,7 +2065,6 @@ export const es: TranslationResources = {
     },
     direct: {
       title: "Conexión directa",
-      helper: "Ingrese la dirección de un servidorPaseo.",
       fields: {
         host: "Host",
         port: "Puerto",
@@ -2058,10 +2073,10 @@ export const es: TranslationResources = {
         useSsl: "Usar SSL",
         connectionUri: "URI de conexión",
       },
-      advanced: {
-        label: "Avanzado",
-        show: "Mostrar avanzado",
-        hide: "Ocultar avanzado",
+      modes: {
+        form: "Formulario",
+        uri: "URI",
+        uriOnlyLink: "Los enlaces de emparejamiento solo funcionan como URI",
       },
       passwordVisibility: {
         show: "Mostrar contraseña",
@@ -3167,15 +3182,35 @@ export const es: TranslationResources = {
       tools: {
         instructionsTitle: "Instrucciones",
         toolsTitle: "Herramientas de agentes",
+        pluginNote: "Las herramientas de los plugins también siguen Habilitar herramientas",
+        updateHostForGroups: "Actualiza este host para configurar grupos de herramientas",
+        groups: {
+          orchestration: {
+            title: "Orquestación",
+            hint: "Gestiona workspaces, agentes, terminales y scripts",
+          },
+          schedules: {
+            title: "Programaciones",
+            hint: "Crea y gestiona programaciones y heartbeats",
+          },
+          changeRequests: {
+            title: "Seguimiento de PR",
+            hint: "Supervisa pull requests y merge requests para ver actualizaciones",
+          },
+          browser: {
+            title: "Navegador",
+            hint: "Controla las pestañas del navegador de Paseo, incluido el estado con sesión iniciada. Actívalo solo para agentes de confianza.",
+          },
+        },
       },
       orchestration: {
         title: "Orquestación",
         unavailable: "Conéctese a este host para administrar la orquestación",
         enableTools: {
-          title: "Habilitar herramientasPaseo",
-          hint: "Los agentes podrán gestionar árboles de trabajo, agentes y horarios.",
-          accessibilityLabel: "Inyectar herramientasPaseo",
-          updateFailed: "No se pudieron actualizar las herramientas de Paseo.",
+          title: "Habilitar herramientas",
+          hint: "Permite que Paseo y los plugins proporcionen herramientas a los agentes.",
+          accessibilityLabel: "Habilitar herramientas",
+          updateFailed: "No se pudieron actualizar las herramientas.",
         },
         systemPrompt: {
           title: "Aviso del sistema",

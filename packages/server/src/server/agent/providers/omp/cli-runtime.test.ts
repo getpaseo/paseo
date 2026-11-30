@@ -1,11 +1,11 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import pino from "pino";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { OmpCliRuntime } from "./cli-runtime.js";
 import type { OmpRuntimeLaunch } from "./runtime.js";
@@ -52,6 +52,20 @@ function createOmpChild(options?: {
   return child;
 }
 
+const spawnedLaunches: OmpRuntimeLaunch[] = [];
+
+// Tests that never close their session would otherwise leave the generated extension behind.
+afterEach(async () => {
+  await Promise.all(
+    spawnedLaunches.splice(0).map(({ argv }) => {
+      const extensionPath = argv[argv.indexOf("--extension") + 1];
+      return extensionPath
+        ? rm(path.dirname(extensionPath), { recursive: true, force: true })
+        : undefined;
+    }),
+  );
+});
+
 function createRuntime(
   child: OmpChild,
   launches: OmpRuntimeLaunch[] = [],
@@ -64,6 +78,7 @@ function createRuntime(
     requestTimeoutMs: options?.requestTimeoutMs,
     spawnProcess: (launch) => {
       launches.push(launch);
+      spawnedLaunches.push(launch);
       return child;
     },
   });
@@ -194,6 +209,37 @@ describe("OMP CLI runtime", () => {
     await expect(result).rejects.toThrow("rejected");
     await session.close();
   });
+  test("launches OMP with the background work extension and removes it on close", async () => {
+    const child = createOmpChild();
+    const launches: OmpRuntimeLaunch[] = [];
+    const session = await createRuntime(child, launches).startSession({
+      cwd: "/workspace/project",
+      extraArgs: ["--approval-mode", "write"],
+    });
+    const argv = launches[0]?.argv ?? [];
+    const extensionPath = argv[argv.indexOf("--extension") + 1];
+    expect(argv.slice(-4)).toEqual(["--approval-mode", "write", "--extension", extensionPath]);
+    await expect(access(extensionPath!)).resolves.toBeUndefined();
+
+    await session.close();
+    await expect(access(extensionPath!)).rejects.toThrow();
+  });
+
+  test("does not start OMP when the start was aborted before the extension was written", async () => {
+    const child = createOmpChild();
+    const launches: OmpRuntimeLaunch[] = [];
+    const controller = new AbortController();
+    controller.abort(new Error("daemon shutting down"));
+
+    await expect(
+      createRuntime(child, launches).startSession({
+        cwd: "/workspace/project",
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("daemon shutting down");
+    expect(launches).toEqual([]);
+  });
+
   test("sends the prompt streamingBehavior only when one is given", async () => {
     const child = createOmpChild();
     const session = await createRuntime(child, []).startSession({ cwd: "/workspace/project" });
@@ -583,7 +629,9 @@ describe("OMP CLI runtime", () => {
 
   test("rejects startup when OMP exits before advertising readiness", async () => {
     const child = createOmpChild({ emitReady: false });
-    const startup = createRuntime(child).startSession({ cwd: "/workspace/project" });
+    const launches: OmpRuntimeLaunch[] = [];
+    const startup = createRuntime(child, launches).startSession({ cwd: "/workspace/project" });
+    await vi.waitFor(() => expect(launches).toHaveLength(1));
 
     child.stderr.write("startup exploded");
     child.emit("exit", 7, null);
