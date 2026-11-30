@@ -56,17 +56,23 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
     message: message.startsWith("Cannot connect to daemon at ")
       ? message
       : `Cannot connect to daemon at ${describeDaemonTarget(options.target)}: ${message}`,
-    details: describeConnectionRemedy(code, options.target),
+    details: describeConnectionRemedy(code, options.target, message),
   };
 }
 
-function describeConnectionRemedy(code: string, target: DaemonTarget): string {
+function describeConnectionRemedy(code: string, target: DaemonTarget, message: string): string {
   if (code === "AUTH_REQUIRED")
     return "The daemon requires a password. Set PASEO_PASSWORD and retry.";
   if (code === "AUTH_FAILED")
     return "The daemon rejected the password. Check PASEO_PASSWORD and retry.";
   if (target.kind === "instance")
     return `Start with: paseo daemon start --home ${JSON.stringify(target.home)}`;
+  const host = target.host.trim();
+  if (
+    message === "Unexpected server response: 400" &&
+    /^(?:[\w.-]+|\[[\da-f:.]+\]):\d+$/i.test(host)
+  )
+    return `The endpoint returned HTTP 400 to a plaintext WebSocket request. If this endpoint uses TLS, use wss://${host}.`;
   return "Check the selected endpoint and credentials. SSH transport does not install or start the daemon.";
 }
 
