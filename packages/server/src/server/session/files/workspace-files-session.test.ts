@@ -634,12 +634,14 @@ describe("WorkspaceFilesSession daemon state", () => {
     const project = join(root, "project");
     mkdirSync(worktree, { recursive: true });
     mkdirSync(join(home, "uploads", "upload-1"), { recursive: true });
+    mkdirSync(join(home, "plans"));
     mkdirSync(project);
     writeFileSync(join(home, "local-credential"), "secret-credential");
     writeFileSync(join(home, "daemon-keypair.json"), '{"secretKey":"k"}');
     writeFileSync(join(home, "config.json"), "{}");
     writeFileSync(join(worktree, "README.md"), "worktree file");
     writeFileSync(join(home, "uploads", "upload-1", "pasted.txt"), "uploaded");
+    writeFileSync(join(home, "plans", "feature.md"), "# Plan");
     writeFileSync(join(project, "notes.txt"), "project file");
     symlinkSync(join(home, "local-credential"), join(project, "credential-link"));
     symlinkSync(join(home, "local-credential"), join(worktree, "credential-link"));
@@ -843,7 +845,7 @@ describe("WorkspaceFilesSession daemon state", () => {
     expect(existsSync(join(machine.home, "daemon-keypair.json"))).toBe(true);
   });
 
-  test("keeps files in managed worktrees, uploads, and ordinary projects readable", async () => {
+  test("keeps files in managed worktrees, uploads, plans, and ordinary projects readable", async () => {
     const machine = makeMachine();
     const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
 
@@ -851,6 +853,7 @@ describe("WorkspaceFilesSession daemon state", () => {
       [machine.worktree, "README.md", "worktree file"],
       [machine.root, "paseo-home/worktrees/proj/feature/README.md", "worktree file"],
       [join(machine.home, "uploads", "upload-1"), "pasted.txt", "uploaded"],
+      [machine.root, "paseo-home/plans/feature.md", "# Plan"],
       [machine.project, "notes.txt", "project file"],
     ]) {
       const payload = await readFile(subsystem, emitted, cwd, path);
