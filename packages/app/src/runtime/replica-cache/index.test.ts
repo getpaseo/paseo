@@ -1481,3 +1481,49 @@ it("discards the agent cursor when a pre-metadata agent row is restored", async 
   expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
   expect(restored.agents.size).toBe(0);
 });
+
+it("cross-client inline images survive a durable timeline cache round trip", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const message: StreamItem = {
+    kind: "user_message",
+    id: "image-message",
+    messageId: "image-message",
+    text: "",
+    timestamp: new Date("2026-10-12T00:00:00.000Z"),
+    timelineCursor: { epoch: "image-epoch", seq: 1 },
+    inlineImages: [{ data: "AA==", mimeType: "image/png" }],
+  };
+  const value = {
+    agentId: "agent-1",
+    items: [message],
+    range: { epoch: "image-epoch", startSeq: 1, endSeq: 1 },
+    hasOlder: false,
+  };
+  writer.commitTimeline(SERVER_ID, "agent-1", value);
+  await writer.flush();
+  expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+});
+
+it("timeline image references survive a durable cache round trip", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const value = {
+    agentId: "agent-1",
+    items: [
+      {
+        kind: "user_message" as const,
+        id: "image",
+        text: "",
+        timestamp: new Date("2026-10-12T00:00:00.000Z"),
+        timelineCursor: { epoch: "image-epoch", seq: 1 },
+        imageRefs: [{ id: "a".repeat(64), mimeType: "image/png", size: 307_200 }],
+      },
+    ],
+    range: { epoch: "image-epoch", startSeq: 1, endSeq: 1 },
+    hasOlder: false,
+  };
+  writer.commitTimeline(SERVER_ID, "agent-1", value);
+  await writer.flush();
+  expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+});

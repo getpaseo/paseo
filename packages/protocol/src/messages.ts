@@ -809,15 +809,35 @@ export const UploadedImageSchema = z.object({
   path: z.string(),
 });
 
+const ImageAttachmentSchema = z.object({
+  data: z.string(), // base64 encoded image
+  mimeType: z.string(), // e.g., "image/jpeg", "image/png"
+});
+
+export const PromptImageUploadSchema = z.object({
+  id: z.string().regex(/^upload_[0-9a-f-]{36}$/),
+  fileName: z.string().min(1),
+  mimeType: z.string().min(1),
+  size: z.number().int().nonnegative(),
+});
+export type PromptImageUpload = z.infer<typeof PromptImageUploadSchema>;
+
+export const AgentTimelineImageReferenceSchema = z.object({
+  id: z.string().regex(/^[0-9a-f]{64}$/),
+  mimeType: z.string(),
+  size: z.number().int().nonnegative(),
+});
+
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
 // the inner tool_call branch from the generated outer dispatch.
 export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
   z.object({
     type: z.literal("user_message"),
     text: z.string(),
+    images: z.array(z.union([UploadedImageSchema, ImageAttachmentSchema])).optional(),
+    imageRefs: z.array(AgentTimelineImageReferenceSchema).optional(),
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
-    images: z.array(UploadedImageSchema).optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
@@ -1398,11 +1418,6 @@ export const ChangeRequestCheckoutSourceSchema = z.object({
   projectPath: z.string().optional(),
 });
 
-const ImageAttachmentSchema = z.object({
-  data: z.string(), // base64 encoded image
-  mimeType: z.string(), // e.g., "image/jpeg", "image/png"
-});
-
 export const ActiveTurnBehaviorSchema = z.enum(["interrupt", "steer"]);
 export type ActiveTurnBehavior = z.infer<typeof ActiveTurnBehaviorSchema>;
 /** Any sender may also queue: wait until the recipient's running turn ends. */
@@ -1416,6 +1431,7 @@ export const SendAgentMessageSchema = z.object({
   messageId: z.string().optional(), // Client-provided ID for deduplication
   activeTurnBehavior: ActiveTurnBehaviorSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
+  imageUploads: z.array(PromptImageUploadSchema).optional(),
   attachments: AgentAttachmentsSchema,
 });
 
@@ -1588,6 +1604,7 @@ export const SendAgentMessageRequestSchema = z.object({
   /** Non-agent senders default to interrupt; agent senders default to queue. */
   activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
+  imageUploads: z.array(PromptImageUploadSchema).optional(),
   attachments: AgentAttachmentsSchema,
 });
 
@@ -1964,6 +1981,7 @@ export const CreateAgentRequestMessageSchema = z.object({
   clientMessageId: z.string().optional(),
   outputSchema: z.record(z.string(), z.unknown()).optional(),
   images: z.array(ImageAttachmentSchema).optional(),
+  imageUploads: z.array(PromptImageUploadSchema).optional(),
   attachments: AgentAttachmentsSchema,
   git: GitSetupOptionsSchema.optional(),
   worktree: CreateAgentWorktreeTargetSchema.optional(),
@@ -3168,6 +3186,13 @@ export const FileExplorerRequestSchema = z.object({
   maxBytes: z.number().int().positive().optional(),
 });
 
+export const AgentTimelineImageReadRequestSchema = z.object({
+  type: z.literal("agent.timeline.image.read.request"),
+  agentId: z.string(),
+  imageId: z.string().regex(/^[0-9a-f]{64}$/),
+  requestId: z.string(),
+});
+
 export const FileVersionSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("ready"),
@@ -3837,6 +3862,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceClearAttentionRequestSchema,
   WorkspaceMarkUnreadRequestSchema,
   FileExplorerRequestSchema,
+  AgentTimelineImageReadRequestSchema,
   FileSubscribeRequestSchema,
   FileUnsubscribeRequestSchema,
   FileWriteRequestSchema,
@@ -4103,6 +4129,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(worktreeRefActions): added after v0.16.2, remove gate after 2027-11-19.
         // Hosts without it check out a change request even when asked to branch off it.
         worktreeRefActions: z.boolean().optional(),
+        // COMPAT(timelineImages): added in v0.15.x, remove gate after 2027-11-06.
+        timelineImages: z.boolean().optional(),
         // COMPAT(workspaceSetupRun): added in v0.8.0, remove gate after 2027-09-02.
         workspaceSetupRun: z.boolean().optional(),
         // COMPAT(workspaceTerminals): added in v0.8.0, remove gate after 2027-09-05.
@@ -6776,6 +6804,11 @@ export const FileExplorerResponseSchema = z.object({
   }),
 });
 
+export const AgentTimelineImageReadResponseSchema = z.object({
+  type: z.literal("agent.timeline.image.read.response"),
+  payload: z.object({ requestId: z.string(), error: z.string().nullable() }),
+});
+
 export const FileSubscribeResponseSchema = z.object({
   type: z.literal("fs.file.subscribe.response"),
   payload: z.object({
@@ -8072,6 +8105,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PaseoWorktreeArchiveResponseSchema,
   CreatePaseoWorktreeResponseSchema,
   FileExplorerResponseSchema,
+  AgentTimelineImageReadResponseSchema,
   FileSubscribeResponseSchema,
   FileUnsubscribeResponseSchema,
   FileWriteResponseSchema,
@@ -8566,6 +8600,8 @@ export type WorkspaceClearAttentionRequest = z.infer<typeof WorkspaceClearAttent
 export type WorkspaceMarkUnreadRequest = z.infer<typeof WorkspaceMarkUnreadRequestSchema>;
 export type FileExplorerRequest = z.infer<typeof FileExplorerRequestSchema>;
 export type FileExplorerResponse = z.infer<typeof FileExplorerResponseSchema>;
+export type AgentTimelineImageReadRequest = z.infer<typeof AgentTimelineImageReadRequestSchema>;
+export type AgentTimelineImageReadResponse = z.infer<typeof AgentTimelineImageReadResponseSchema>;
 export type FileVersion = z.infer<typeof FileVersionSchema>;
 export type FileSubscribeRequest = z.infer<typeof FileSubscribeRequestSchema>;
 export type FileSubscribeResponse = z.infer<typeof FileSubscribeResponseSchema>;

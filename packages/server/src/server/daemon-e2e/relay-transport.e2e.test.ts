@@ -626,20 +626,13 @@ async function waitForCapturedLog(
         await client.connect();
         const statuses: string[] = [];
         client.subscribeConnectionStatus((state) => statuses.push(state.status));
-        for (const imageMiB of [30, 61]) {
-          const images = [
-            {
-              data: "A".repeat(4 * Math.ceil((imageMiB * 1024 * 1024) / 3)),
-              mimeType: "image/png",
-            },
-          ];
+        for (const payloadMiB of [30, 61]) {
           const creation = client.createWorkspace({
             source: { kind: "directory", path: daemon.staticDir },
             agent: {
               provider: "claude",
               cwd: daemon.staticDir,
-              initialPrompt: "Describe these screens.",
-              images,
+              initialPrompt: "A".repeat(4 * Math.ceil((payloadMiB * 1024 * 1024) / 3)),
             },
           });
           if (supportsDrain)
@@ -653,23 +646,18 @@ async function waitForCapturedLog(
             agent: {
               provider: "claude",
               cwd: daemon.staticDir,
-              initialPrompt: "Describe these screens.",
-              images: [{ data: "A".repeat(101 * 1024 * 1024), mimeType: "image/png" }],
+              initialPrompt: "A".repeat(101 * 1024 * 1024),
             },
           }),
         ).rejects.toThrow(/too large.*100\.0 MiB/);
         expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 2 : 0);
         const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
-        const attachment = client.sendMessage(agent.id, "Describe these screens.", {
-          images: [{ data: "A".repeat(40 * 1024 * 1024), mimeType: "image/png" }],
-        });
+        const attachment = client.sendMessage(agent.id, "A".repeat(40 * 1024 * 1024));
         if (supportsDrain) await attachment;
         else await expect(attachment).rejects.toThrow(/too large.*32\.0 MiB/);
-        await expect(
-          client.sendMessage(agent.id, "Describe these screens.", {
-            images: [{ data: "A".repeat(101 * 1024 * 1024), mimeType: "image/png" }],
-          }),
-        ).rejects.toThrow(/too large.*100\.0 MiB/);
+        await expect(client.sendMessage(agent.id, "A".repeat(101 * 1024 * 1024))).rejects.toThrow(
+          /too large.*100\.0 MiB/,
+        );
         await client.sendMessage(agent.id, "A small follow-up still works.");
         expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 3 : 1);
         // Respect the per-item content budget while exceeding the relay frame limit.
@@ -679,14 +667,24 @@ async function waitForCapturedLog(
             type: "user_message",
             text,
           });
-        const timeline = await client.fetchAgentTimeline(agent.id, {
-          projection: "canonical",
-          limit: 0,
-          timeout: 30000,
-        });
-        const delivered = timeline.entries.filter(
-          (row) => row.item.type === "user_message" && row.item.text === text,
-        );
+        const delivered: Awaited<ReturnType<HostClient["fetchAgentTimeline"]>>["entries"] = [];
+        let cursor: { epoch: string; seq: number } | undefined;
+        for (;;) {
+          const timeline = await client.fetchAgentTimeline(agent.id, {
+            projection: "canonical",
+            direction: cursor ? "before" : "tail",
+            ...(cursor ? { cursor } : {}),
+            limit: 0,
+            timeout: 30000,
+          });
+          delivered.push(
+            ...timeline.entries.filter(
+              (row) => row.item.type === "user_message" && row.item.text === text,
+            ),
+          );
+          if (!timeline.hasOlder || !timeline.startCursor) break;
+          cursor = timeline.startCursor;
+        }
         expect(delivered).toHaveLength(220);
         expect(delivered.length * Buffer.byteLength(text)).toBeGreaterThan(50 * 1024 * 1024);
         await client.ping();
@@ -1561,6 +1559,24 @@ async function waitForCapturedLog(
       expect(result.size).toBe(source.byteLength);
       expect(result.bytes.byteLength).toBe(source.byteLength);
       expect(sha256(result.bytes)).toBe(sha256(source));
+
+      const agent = await client.createAgent({ provider: "codex", cwd: workspaceDir });
+      await client.sendAgentMessage(agent.id, "relay image", {
+        images: [{ data: source.toString("base64"), mimeType: "image/png" }],
+      });
+      let imageId: string | undefined;
+      await expect
+        .poll(async () => {
+          const timeline = await client!.fetchAgentTimeline(agent.id, {
+            direction: "tail",
+            limit: 0,
+          });
+          const item = timeline.entries[0]?.item;
+          imageId = item?.type === "user_message" ? item.imageRefs?.[0]?.id : undefined;
+          return Boolean(imageId);
+        })
+        .toBe(true);
+      expect(sha256(await client.readTimelineImage(agent.id, imageId!))).toBe(sha256(source));
     } catch (err) {
       const tail = lines.slice(-50).join("");
       // eslint-disable-next-line no-console
