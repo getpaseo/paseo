@@ -248,6 +248,38 @@ describe("createFollowTranscriptWriter", () => {
     expect(output).toBe("first\nsecond\n");
   });
 
+  it("prints one row per tool call when interleaved calls receive status updates", () => {
+    const first = {
+      type: "tool_call",
+      callId: "a",
+      name: "Bash",
+      status: "running",
+      detail: { type: "unknown", input: "ls", output: null },
+      error: null,
+    } as const;
+    const second = { ...first, callId: "b" };
+    const items: AgentTimelineItem[] = [first, second, { ...first, status: "completed" }];
+    expect(collect(items)).toBe(collect([first, second]));
+  });
+
+  it("recognizes calls in the printed history and forgets them when the turn ends", () => {
+    const call = {
+      type: "tool_call",
+      callId: "a",
+      name: "Bash",
+      status: "running",
+      detail: { type: "unknown", input: "ls", output: null },
+      error: null,
+    } as const;
+    const chunks: string[] = [];
+    const writer = createFollowTranscriptWriter((chunk) => chunks.push(chunk), undefined, [call]);
+    writer.push({ ...call, status: "completed" });
+    expect(chunks).toEqual([]);
+    writer.end();
+    writer.push(call);
+    expect(chunks.join("")).toBe(collect([call]));
+  });
+
   it("prints the thought prefix once for a merged reasoning stream", () => {
     const output = collect([
       { type: "reasoning", text: "checking the" },

@@ -211,7 +211,14 @@ function lastNonWhitespaceIndex(text: string): number {
 export function createFollowTranscriptWriter(
   write: (chunk: string) => void = (chunk) => void process.stdout.write(chunk),
   filter?: string,
+  history: readonly AgentTimelineItem[] = [],
 ): FollowTranscriptWriter {
+  const toolRows = new Map<string, string>();
+  for (const item of history) {
+    if (item.type === "tool_call") {
+      toolRows.set(item.callId, formatAgentActivityTranscript([item]));
+    }
+  }
   let pending: PendingStreamingText | null = null;
 
   const emit = (chain: PendingStreamingText, text: string): void => {
@@ -292,10 +299,15 @@ export function createFollowTranscriptWriter(
       closePending();
       const transcript = formatAgentActivityTranscript([item]);
       if (transcript && transcript !== NO_ACTIVITY_MESSAGE) {
+        if (item.type === "tool_call") {
+          if (toolRows.get(item.callId) === transcript) return;
+          toolRows.set(item.callId, transcript);
+        }
         write(`${transcript}\n`);
       }
     },
     end() {
+      toolRows.clear();
       closePending();
     },
   };
@@ -469,9 +481,7 @@ async function runFollowMode({
   const stopped = waitForStop(stopController.signal);
   let unsubscribe: (() => void) | undefined;
   const json = usesJsonOutput(options);
-  const writer = json
-    ? createFollowJsonWriter(options.filter)
-    : createFollowTranscriptWriter(undefined, options.filter);
+  let finishTranscript: (() => void) | undefined;
   try {
     const DEFAULT_FOLLOW_TAIL = 10;
     const tailCount = parseTailCount(options.tail) ?? DEFAULT_FOLLOW_TAIL;
@@ -495,6 +505,15 @@ async function runFollowMode({
     if (options.filter) {
       existingItems = existingItems.filter((item) => matchesFilter(item, options.filter));
     }
+
+    const writer = json
+      ? createFollowJsonWriter(options.filter)
+      : createFollowTranscriptWriter(
+          undefined,
+          options.filter,
+          selectTailItems(existingItems, tailCount),
+        );
+    finishTranscript = writer.end;
 
     // Print existing transcript (tail-like behavior)
     if (json) {
@@ -563,7 +582,7 @@ async function runFollowMode({
     await stopped;
   } finally {
     stopController.abort();
-    writer.end();
+    finishTranscript?.();
     unsubscribe?.();
     await client.close();
   }
