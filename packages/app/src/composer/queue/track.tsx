@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactElement } from "react";
+import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -9,8 +9,10 @@ import { useAgentQueue } from "@/agent-queue";
 import { Button } from "@/components/ui/button";
 import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { SendBehavior } from "@/composer/input/state";
+import { COMPOSER_PADDING_HORIZONTAL } from "@/composer/input/toolbar-rails";
 import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";
 import {
@@ -28,6 +30,9 @@ const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedPause = withUnistyles(Pause);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedX = withUnistyles(X);
+
+/** A few rows and the top of the next, so a longer queue reads as scrollable. */
+const QUEUE_MAX_HEIGHT = 240;
 
 interface ComposerQueueTrackProps {
   serverId: string;
@@ -95,23 +100,35 @@ export function ComposerQueueTrack({
       ) : null}
       {view.notice ? (
         <View style={styles.status}>
-          <ThemedPause size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+          <LineIcon>
+            <ThemedPause size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+          </LineIcon>
           <Text style={styles.muted}>{view.notice}</Text>
         </View>
       ) : null}
-      <View style={styles.rows} role="list" aria-label={t("composer.queue.title")}>
-        {view.rows.map((row) => (
-          <QueueRow
-            key={row.id}
-            row={row}
-            onEdit={handleEdit}
-            onCancel={handleCancel}
-            onSendNow={handleSendNow}
-          />
-        ))}
+      {/* The frame sizes the list: a style on this ScrollView is dropped on web. */}
+      <View style={styles.rowsFrame}>
+        <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+          <View style={styles.rows} role="list" aria-label={t("composer.queue.title")}>
+            {view.rows.map((row) => (
+              <QueueRow
+                key={row.id}
+                row={row}
+                onEdit={handleEdit}
+                onCancel={handleCancel}
+                onSendNow={handleSendNow}
+              />
+            ))}
+          </View>
+        </ScrollView>
       </View>
     </View>
   );
+}
+
+/** An icon beside text that truncates keeps its size; the text gives up the width. */
+function LineIcon({ children }: { children: ReactNode }): ReactElement {
+  return <View style={styles.lineIcon}>{children}</View>;
 }
 
 function selectSenderTitles(items: PaseoAgentQueueItem[], hostId: string) {
@@ -151,11 +168,13 @@ function QueueRow({
       <View style={styles.body}>
         {row.label ? (
           <View style={styles.meta}>
-            {row.icon === "change_request" ? (
-              <ThemedGitPullRequest size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
-            ) : (
-              <ThemedBot size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
-            )}
+            <LineIcon>
+              {row.icon === "change_request" ? (
+                <ThemedGitPullRequest size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+              ) : (
+                <ThemedBot size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+              )}
+            </LineIcon>
             <Text style={styles.metaText} numberOfLines={1}>
               {row.label}
             </Text>
@@ -168,7 +187,9 @@ function QueueRow({
         ) : null}
         {row.attachmentLabel ? (
           <View style={styles.meta}>
-            <ThemedPaperclip size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+            <LineIcon>
+              <ThemedPaperclip size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+            </LineIcon>
             <Text style={styles.metaText}>{row.attachmentLabel}</Text>
           </View>
         ) : null}
@@ -209,19 +230,31 @@ function QueueRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // The composer's height is capped. When it runs out, the queue gives up height and its rows
+  // scroll before the message input shrinks.
   track: {
+    flexShrink: 1000,
+    minHeight: 0,
     gap: theme.spacing[2],
   },
-  // Lines up with the text inside the rows, which sits behind their border and padding.
+  // Rows put their text on the composer's text rail: the same border, then the same padding.
+  // The status line carries a clear border to land there too.
   status: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
+    paddingHorizontal: COMPOSER_PADDING_HORIZONTAL,
+    borderLeftWidth: theme.borderWidth[1],
+    borderColor: "transparent",
   },
   muted: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  rowsFrame: {
+    flexShrink: 1,
+    minHeight: 0,
+    maxHeight: QUEUE_MAX_HEIGHT,
   },
   rows: {
     gap: theme.spacing[2],
@@ -230,7 +263,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingLeft: theme.spacing[3],
+    paddingLeft: COMPOSER_PADDING_HORIZONTAL,
     paddingRight: theme.spacing[2],
     paddingVertical: theme.spacing[2],
     backgroundColor: theme.colors.surface1,
@@ -247,6 +280,9 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
+  },
+  lineIcon: {
+    flexShrink: 0,
   },
   metaText: {
     flexShrink: 1,

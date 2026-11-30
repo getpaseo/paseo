@@ -3,6 +3,7 @@ import { expectAgentIdle } from "../support/helpers/agent-stream";
 import {
   attachComposerTestImage,
   cancelAgent,
+  composerLocator,
   expectAttachmentPill,
   expectComposerDraft,
   expectComposerVisible,
@@ -13,13 +14,17 @@ import {
   cancelQueuedMessage,
   editQueuedMessage,
   expectDeliveredImage,
+  expectComposerOnScreen,
   expectDeliveredOnce,
+  expectSenderIconUnsquashed,
   openSecondClient,
   queuedRow,
   queuedRows,
   queueMessage,
   queuePausedNotice,
+  queueThroughHost,
   reopenAgent,
+  scrollQueueFrom,
   seedAgentWithOpenTurn,
   sendQueuedMessageNow,
 } from "../support/helpers/composer-queue";
@@ -48,6 +53,7 @@ test.describe("Composer queue", () => {
         await expect(queuedRows(page)).toHaveCount(0);
         await expectComposerDraft(page, prompt);
         await expectAttachmentPill(page, "composer-image-attachment-pill");
+        await expect(composerLocator(page)).toBeFocused();
       });
 
       await test.step("queue the revised prompt with the same image", async () => {
@@ -158,6 +164,42 @@ test.describe("Composer queue", () => {
     }
   });
 
+  test("a long queue scrolls without pushing the composer off screen", async ({ page }) => {
+    const texts = Array.from({ length: 20 }, (_, index) => `Queued update ${index + 1}.`);
+    const first = "Queued update 1.";
+    const last = "Queued update 20.";
+    const agent = await seedAgentWithOpenTurn({ repoPrefix: "queue-long-", title: "Queue long" });
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      await queueThroughHost(agent, texts);
+      await expect(queuedRows(page)).toHaveCount(20);
+
+      for (const viewport of [
+        { width: 1280, height: 800 },
+        { width: 390, height: 844 },
+        // A phone with its keyboard open.
+        { width: 390, height: 500 },
+      ]) {
+        await test.step(`${viewport.width}x${viewport.height}`, async () => {
+          await page.setViewportSize(viewport);
+          await expect(queuedRow(page, first)).toBeVisible();
+          await expectComposerOnScreen(page);
+
+          await scrollQueueFrom(page, first, 5000);
+          // Scrolled to the end, a fractional frame height can clip a sub-pixel of the row.
+          await expect(queuedRow(page, last)).toBeInViewport({ ratio: 0.99 });
+          await expectComposerOnScreen(page);
+
+          await scrollQueueFrom(page, last, -5000);
+          await expect(queuedRow(page, first)).toBeInViewport({ ratio: 1 });
+        });
+      }
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("a message queued by another agent can be cancelled but not edited", async ({ page }) => {
     const message = "The release notes are ready for review.";
     const agent = await seedAgentWithOpenTurn({
@@ -169,7 +211,7 @@ test.describe("Composer queue", () => {
         provider: "mock",
         cwd: agent.cwd,
         workspaceId: agent.workspaceId,
-        title: "Release helper",
+        title: "Release coordination and changelog verification helper for the mobile team",
         model: "e2e-fast-stream",
       });
       await openAgentRoute(page, agent);
@@ -181,10 +223,16 @@ test.describe("Composer queue", () => {
       });
 
       const row = queuedRow(page, message);
-      await expect(row).toContainText("Sent by Release helper");
+      await expect(row).toContainText("Sent by Release coordination");
       await expect(row.getByRole("button", { name: "Send queued message now" })).toBeEnabled();
       await expect(row.getByRole("button", { name: "Cancel queued message" })).toBeEnabled();
       await expect(row.getByRole("button", { name: "Edit queued message" })).toHaveCount(0);
+
+      await test.step("a long sender name truncates without squashing its icon", async () => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect(row).toBeInViewport();
+        await expectSenderIconUnsquashed(row);
+      });
 
       await cancelQueuedMessage(page, message);
 

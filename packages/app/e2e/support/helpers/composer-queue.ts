@@ -1,6 +1,12 @@
 import { expect, type Browser, type Locator, type Page } from "@playwright/test";
 import { hideDeveloperToasts } from "../developer-ui.mjs";
-import { expectComposerDraft, fillComposerDraft, sendDraftToQueue } from "./composer";
+import {
+  agentStopButton,
+  composerLocator,
+  expectComposerDraft,
+  fillComposerDraft,
+  sendDraftToQueue,
+} from "./composer";
 import { openAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 
 export interface AgentWithOpenTurn extends MockAgentWorkspace {
@@ -67,6 +73,32 @@ export async function sendQueuedMessageNow(page: Page, text: string): Promise<vo
 
 export function queuePausedNotice(page: Page): Locator {
   return page.getByText("Queue paused until you send a message", { exact: true });
+}
+
+/** Queues through the host, for tests that need more rows than are worth typing. */
+export async function queueThroughHost(agent: AgentWithOpenTurn, texts: string[]): Promise<void> {
+  for (const text of texts) {
+    await agent.client.sendAgentMessage(agent.agentId, text, { activeTurnBehavior: "queue" });
+  }
+}
+
+/** The composer input and Stop are both fully on screen. */
+export async function expectComposerOnScreen(page: Page): Promise<void> {
+  await expect(composerLocator(page)).toBeInViewport({ ratio: 1 });
+  await expect(agentStopButton(page)).toBeInViewport({ ratio: 1 });
+}
+
+/** Turns the mouse wheel over one row, as a user does to move through the queue. */
+export async function scrollQueueFrom(page: Page, text: string, deltaY: number): Promise<void> {
+  await queuedRow(page, text).hover();
+  await page.mouse.wheel(0, deltaY);
+}
+
+/** The icon leading a row's "Sent by" line is drawn at its full width. */
+export async function expectSenderIconUnsquashed(row: Locator): Promise<void> {
+  const icon = await row.locator("svg").first().boundingBox();
+  if (!icon) throw new Error("The row has no visible sender icon");
+  expect(icon.width).toBeGreaterThanOrEqual(icon.height);
 }
 
 /** The queued prompt reached the transcript exactly once and left the queue. */

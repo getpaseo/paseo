@@ -2142,8 +2142,9 @@ function ComposerContentImpl({
     (message: RestoredQueuedMessage) => {
       replaceUserInput(message.text);
       setSelectedAttachments(message.attachments);
+      focusInput();
     },
-    [replaceUserInput, setSelectedAttachments],
+    [focusInput, replaceUserInput, setSelectedAttachments],
   );
   const handleQueuedMessageAlreadySending = useCallback(() => {
     toastErrorRef.current(t("composer.queue.alreadySending"));
