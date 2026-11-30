@@ -323,6 +323,33 @@ describe("listCheckoutCommits", () => {
     ]);
   });
 
+  it("preserves literal rename arrows in commit file paths", async () => {
+    const { repoDir } = initRepoOnMain();
+    const paths = ["one => two.txt", "reports/{old => new}.txt"];
+    // Import the commit without checking these names out on Windows.
+    const blob = execFileSync("git", ["rev-parse", "HEAD:README.md"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+    execFileSync("git", ["fast-import", "--quiet"], {
+      cwd: repoDir,
+      input: [
+        "commit refs/heads/main",
+        "committer Test User <test@test.com> 1700000000 +0000",
+        "data 11",
+        "Add reports",
+        "from refs/heads/main^0",
+        ...paths.map((path) => `M 100644 ${blob} ${path}`),
+        "",
+      ].join("\n"),
+    });
+
+    const { commits } = await listCheckoutCommits({ cwd: repoDir });
+    expect(commits[0]?.files).toEqual(
+      paths.map((path) => ({ path, status: "added", additions: 1, deletions: 0 })),
+    );
+  });
+
   it("classifies renamed files with status renamed and correct destination path", async () => {
     const { repoDir } = initRepoOnMain();
     git(["checkout", "-b", "feature"], repoDir);
