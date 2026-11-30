@@ -275,6 +275,19 @@ function parseSteeringReplayShape(prompt: AgentPromptInput): SteeringReplayShape
   return match?.[1] === "claude" || match?.[1] === "codex" ? match[1] : null;
 }
 
+const MAX_HELD_TOOL_CALL_MS = 30 * 60 * 1000;
+
+// A turn whose only activity is one running tool call. Nothing streams while it holds, so a
+// client shows its running indicators over an otherwise idle conversation.
+function parseHeldToolCallMs(prompt: AgentPromptInput): number | null {
+  const match = /hold a running shell tool call for (\d+)ms/i.exec(promptToText(prompt));
+  if (!match) {
+    return null;
+  }
+  const holdMs = Number(match[1]);
+  return Number.isSafeInteger(holdMs) ? Math.min(holdMs, MAX_HELD_TOOL_CALL_MS) : null;
+}
+
 function parseSettledAssistantImageMarkdown(prompt: AgentPromptInput): string | null {
   const match = /^emit settled assistant image markdown:\s*(!\[[^\]\r\n]*\]\(.+\))\s*$/i.exec(
     promptToText(prompt),
@@ -946,9 +959,12 @@ export class MockLoadTestAgentSession implements AgentSession {
     const structuredBranchName = parseStructuredBranchNamePrompt(prompt);
     const settledAssistantImageMarkdown = parseSettledAssistantImageMarkdown(prompt);
     const steeringReplayShape = parseSteeringReplayShape(prompt);
+    const heldToolCallMs = parseHeldToolCallMs(prompt);
     const scheduleTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
+      } else if (heldToolCallMs !== null) {
+        this.scheduleHeldToolCallTurn(turn, heldToolCallMs);
       } else if (steeringReplayShape) {
         this.scheduleSteeringReplayTurn(turn, steeringReplayShape);
       } else if (this.streamingAssistantResponse !== null) {
@@ -1309,6 +1325,45 @@ export class MockLoadTestAgentSession implements AgentSession {
         });
         this.finishTurnWithText(turn, "Foreground command completed after steering.");
       }, 5_000);
+      turn.timer.unref?.();
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleHeldToolCallTurn(turn: ActiveTurn, holdMs: number): void {
+    turn.timer = setTimeout(() => {
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      const callId = `${turn.turnId}:held-shell`;
+      const detail: ToolCallDetail = {
+        type: "shell",
+        command: `sleep ${Math.ceil(holdMs / 1000)}`,
+        cwd: "/tmp/paseo-mock-load",
+      };
+      this.emitTimeline(
+        turn.turnId,
+        createToolCall({ callId, name: "bash", status: "running", detail }),
+      );
+      turn.timer = setTimeout(() => {
+        if (this.activeTurn !== turn) return;
+        this.clearTurnTimer(turn);
+        this.emitTimeline(
+          turn.turnId,
+          createToolCall({
+            callId,
+            name: "bash",
+            status: "completed",
+            detail: { ...detail, output: "", exitCode: 0 },
+          }),
+        );
+        this.emitTimeline(turn.turnId, {
+          type: "assistant_message",
+          text: "Held command completed.",
+          messageId: turn.assistantMessageId,
+        });
+        this.finishTurnWithText(turn, "Held command completed.");
+      }, holdMs);
       turn.timer.unref?.();
     }, 0);
     turn.timer.unref?.();
