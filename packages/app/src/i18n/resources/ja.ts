@@ -785,6 +785,18 @@ export const ja: TranslationResources = {
         terminalProfilesMenu: "ターミナルプロファイル",
         editTerminalProfiles: "プロファイルを編集",
       },
+      search: {
+        open: "エージェントを検索",
+        placeholder: "エージェントを検索",
+        clear: "エージェント検索をクリア",
+        empty: "エージェントが見つかりません",
+        archived: "アーカイブ済み",
+        hint: "↑↓ で移動 · Enter で開く · Esc で閉じる",
+        close: "エージェント検索を閉じる",
+      },
+      agentRail: {
+        label: "エージェント",
+      },
       explorerSidebar: {
         open: "サイドパネルを開く",
         close: "サイドパネルを閉じる",
@@ -2746,6 +2758,14 @@ export const ja: TranslationResources = {
           full: "すべて",
           collapseToolCalls: "ツール呼び出しを折りたたむ",
           collapseTurns: "ターンを折りたたむ",
+        },
+      },
+      agentTabLayout: {
+        label: "エージェントタブのレイアウト",
+        description: "エージェントタブをペイン上部または縦型レールに表示します",
+        options: {
+          horizontal: "横並び",
+          vertical: "縦型レール",
         },
       },
       language: {

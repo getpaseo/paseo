@@ -778,6 +778,18 @@ export const zhCN: TranslationResources = {
         terminalProfilesMenu: "Terminal profiles",
         editTerminalProfiles: "Edit profiles",
       },
+      search: {
+        open: "搜索 Agent",
+        placeholder: "搜索 Agent",
+        clear: "清除 Agent 搜索",
+        empty: "没有找到 Agent",
+        archived: "已归档",
+        hint: "↑↓ 选择 · Enter 打开 · Esc 关闭",
+        close: "关闭 Agent 搜索",
+      },
+      agentRail: {
+        label: "Agent",
+      },
       explorerSidebar: {
         open: "打开侧边面板",
         close: "关闭侧边面板",
@@ -2692,6 +2704,14 @@ export const zhCN: TranslationResources = {
           full: "完整",
           collapseToolCalls: "折叠工具调用",
           collapseTurns: "折叠轮次",
+        },
+      },
+      agentTabLayout: {
+        label: "Agent 标签栏布局",
+        description: "Agent 标签显示在窗格顶部，或显示在侧边竖向栏中",
+        options: {
+          horizontal: "横向",
+          vertical: "竖向侧栏",
         },
       },
       language: {

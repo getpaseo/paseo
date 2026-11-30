@@ -1,0 +1,49 @@
+import type { AgentTabLayout } from "@/hooks/use-settings";
+import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+
+export interface PaneTabPartition {
+  /** Agent tabs rendered in the vertical rail; empty in the horizontal layout. */
+  railTabs: WorkspaceTabDescriptor[];
+  /** Tabs that stay in the pane's top strip. */
+  stripTabs: WorkspaceTabDescriptor[];
+}
+
+export function partitionPaneTabsForLayout(
+  tabs: readonly WorkspaceTabDescriptor[],
+  layout: AgentTabLayout,
+): PaneTabPartition {
+  if (layout === "horizontal") {
+    return { railTabs: [], stripTabs: [...tabs] };
+  }
+  const railTabs: WorkspaceTabDescriptor[] = [];
+  const stripTabs: WorkspaceTabDescriptor[] = [];
+  for (const tab of tabs) {
+    if (tab.kind === "agent") {
+      railTabs.push(tab);
+    } else {
+      stripTabs.push(tab);
+    }
+  }
+  return { railTabs, stripTabs };
+}
+
+/**
+ * Reorders a subset of a pane's tabs without moving the tabs that are not in it.
+ * Dragging inside the top strip reorders only the strip's tabs, so the agent tabs
+ * keep their slots in the pane's tab order.
+ */
+export function mergePaneTabOrder(
+  paneTabIds: readonly string[],
+  orderedSubset: readonly string[],
+): string[] {
+  const subset = new Set(orderedSubset);
+  let cursor = 0;
+  return paneTabIds.map((tabId) => {
+    if (!subset.has(tabId)) {
+      return tabId;
+    }
+    const next = orderedSubset[cursor];
+    cursor += 1;
+    return next ?? tabId;
+  });
+}

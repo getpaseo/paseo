@@ -786,6 +786,18 @@ export const ru: TranslationResources = {
         terminalProfilesMenu: "Профили терминала",
         editTerminalProfiles: "Изменить профили",
       },
+      search: {
+        open: "Поиск агентов",
+        placeholder: "Поиск агентов",
+        clear: "Очистить поиск агентов",
+        empty: "Агенты не найдены",
+        archived: "В архиве",
+        hint: "↑↓ навигация · Enter открыть · Esc закрыть",
+        close: "Закрыть поиск агентов",
+      },
+      agentRail: {
+        label: "Агенты",
+      },
       explorerSidebar: {
         open: "Открыть боковую панель",
         close: "Закрыть боковую панель",
@@ -2770,6 +2782,14 @@ export const ru: TranslationResources = {
           full: "Полностью",
           collapseToolCalls: "Сворачивать вызовы инструментов",
           collapseTurns: "Сворачивать ходы",
+        },
+      },
+      agentTabLayout: {
+        label: "Раскладка вкладок агентов",
+        description: "Показывать вкладки агентов сверху панели или в вертикальной панели",
+        options: {
+          horizontal: "Горизонтально",
+          vertical: "Вертикальная панель",
         },
       },
       language: {

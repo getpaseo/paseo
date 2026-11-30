@@ -42,6 +42,12 @@ export interface SearchFieldProps {
   variant?: "default" | "card";
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
+  /** Focuses the input when it mounts, for a field that heads a just-opened dialog. */
+  autoFocus?: boolean;
+  /** Fires when the keyboard's search key is pressed. */
+  onSubmitEditing?: () => void;
+  /** Extra key handling, e.g. moving through a result list with the arrow keys. */
+  onKeyPress?: (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => void;
   testID?: string;
   clearTestID?: string;
 }
@@ -63,6 +69,9 @@ export function SearchField({
   size = "md",
   variant = "default",
   clearOnEscape = false,
+  autoFocus = false,
+  onSubmitEditing,
+  onKeyPress,
   testID,
   clearTestID,
 }: SearchFieldProps): ReactElement {
@@ -76,9 +85,10 @@ export function SearchField({
   }, [onChangeText]);
   const handleKeyPress = useCallback(
     (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
-      if (event.nativeEvent.key === "Escape") handleClear();
+      onKeyPress?.(event);
+      if (clearOnEscape && event.nativeEvent.key === "Escape") handleClear();
     },
-    [handleClear],
+    [clearOnEscape, handleClear, onKeyPress],
   );
   // The input owns its text, so an owner emptying `value` has to empty it too.
   useEffect(() => {
@@ -104,6 +114,7 @@ export function SearchField({
         testID={testID}
         ref={inputRef}
         initialValue={value}
+        autoFocus={autoFocus}
         onChangeText={onChangeText}
         onFocus={handleFocus}
         onBlur={handleBlur}
@@ -112,7 +123,8 @@ export function SearchField({
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"
-        onKeyPress={clearOnEscape ? handleKeyPress : undefined}
+        onSubmitEditing={onSubmitEditing}
+        onKeyPress={clearOnEscape || onKeyPress ? handleKeyPress : undefined}
         style={[styles.input, small && styles.inputSmall]}
       />
       {value.length > 0 ? (

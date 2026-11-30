@@ -777,6 +777,18 @@ export const en = {
         terminalProfilesMenu: "Terminal profiles",
         editTerminalProfiles: "Edit profiles",
       },
+      search: {
+        open: "Search agents",
+        placeholder: "Search agents",
+        clear: "Clear agent search",
+        empty: "No agents found",
+        archived: "Archived",
+        hint: "↑↓ to navigate · Enter to open · Esc to close",
+        close: "Close agent search",
+      },
+      agentRail: {
+        label: "Agents",
+      },
       explorerSidebar: {
         open: "Open Explorer sidebar",
         close: "Close Explorer sidebar",
@@ -2854,6 +2866,14 @@ export const en = {
           full: "Full",
           collapseToolCalls: "Collapse tool calls",
           collapseTurns: "Collapse turns",
+        },
+      },
+      agentTabLayout: {
+        label: "Agent tab layout",
+        description: "Show agent tabs along the top of the pane or in a vertical rail",
+        options: {
+          horizontal: "Horizontal",
+          vertical: "Vertical rail",
         },
       },
       language: {

@@ -780,6 +780,18 @@ export const ko: TranslationResources = {
         terminalProfilesMenu: "터미널 프로필",
         editTerminalProfiles: "프로필 편집",
       },
+      search: {
+        open: "에이전트 검색",
+        placeholder: "에이전트 검색",
+        clear: "에이전트 검색 지우기",
+        empty: "에이전트를 찾을 수 없습니다",
+        archived: "보관됨",
+        hint: "↑↓ 이동 · Enter 열기 · Esc 닫기",
+        close: "에이전트 검색 닫기",
+      },
+      agentRail: {
+        label: "에이전트",
+      },
       explorerSidebar: {
         open: "사이드 패널 열기",
         close: "사이드 패널 닫기",
@@ -2735,6 +2747,14 @@ export const ko: TranslationResources = {
           full: "전체",
           collapseToolCalls: "도구 호출 접기",
           collapseTurns: "턴 접기",
+        },
+      },
+      agentTabLayout: {
+        label: "에이전트 탭 레이아웃",
+        description: "에이전트 탭을 창 상단 또는 세로 레일에 표시합니다",
+        options: {
+          horizontal: "가로",
+          vertical: "세로 레일",
         },
       },
       language: {
