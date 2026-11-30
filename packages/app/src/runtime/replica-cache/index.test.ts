@@ -1424,6 +1424,52 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
   expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
 });
 
+it("heals cached user_message rows whose stored id collided on a shared provider messageId", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const sharedProviderMessageId = "9ffc3d6e-f0ff-4005-8675-e76e9c5eb5a8";
+  const value = timeline();
+  value.items = [
+    {
+      kind: "user_message",
+      id: sharedProviderMessageId,
+      messageId: sharedProviderMessageId,
+      clientMessageId: "client-queued-1",
+      text: "first queued prompt",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1 },
+    },
+    {
+      kind: "user_message",
+      id: sharedProviderMessageId,
+      messageId: sharedProviderMessageId,
+      clientMessageId: "client-direct-2",
+      text: "second direct prompt",
+      timestamp: new Date(2),
+      timelineCursor: { epoch: "epoch-1", seq: 2 },
+    },
+  ];
+  writer.commitTimeline(SERVER_ID, "agent-1", value);
+  await writer.flush();
+
+  const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+  expect(restored?.items.map((item) => item.id)).toEqual(["client-queued-1", "client-direct-2"]);
+  expect(restored?.items).toMatchObject([
+    {
+      kind: "user_message",
+      id: "client-queued-1",
+      clientMessageId: "client-queued-1",
+      messageId: sharedProviderMessageId,
+    },
+    {
+      kind: "user_message",
+      id: "client-direct-2",
+      clientMessageId: "client-direct-2",
+      messageId: sharedProviderMessageId,
+    },
+  ]);
+});
+
 it("retains workspace metadata across replica-cache reload and invalidates pre-metadata rows", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);

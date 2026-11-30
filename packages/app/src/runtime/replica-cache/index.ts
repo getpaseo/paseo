@@ -564,6 +564,14 @@ function deserializeTimelineItem(item: StoredTimelineItem): StreamItem {
   return deserializeBuiltinTimelineItem(item);
 }
 
+// COMPAT(userMessageRowId): added in v0.18.2, remove after 2027-06-01.
+// Earlier builds stored batched user rows under the shared provider messageId instead of clientMessageId.
+function storedUserMessageRowId(
+  item: Extract<StoredTimelineItem, { kind: "user_message" }>,
+): string {
+  return item.clientMessageId && item.id === item.messageId ? item.clientMessageId : item.id;
+}
+
 function deserializeBuiltinTimelineItem(
   item: Exclude<StoredTimelineItem, { kind: "plugin" }>,
 ): StreamItem {
@@ -577,6 +585,7 @@ function deserializeBuiltinTimelineItem(
     case "user_message":
       return {
         ...base,
+        id: storedUserMessageRowId(item),
         kind: item.kind,
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),

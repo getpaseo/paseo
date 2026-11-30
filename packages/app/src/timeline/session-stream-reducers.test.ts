@@ -2495,7 +2495,63 @@ describe("processTimelineResponse", () => {
         .map((item) => ({ id: item.id, messageId: item.messageId })),
     ).toEqual([
       { id: "local-prompt", messageId: undefined },
-      { id: "remote-prompt", messageId: "remote-prompt" },
+      { id: "remote-client-prompt", messageId: "remote-prompt" },
+    ]);
+  });
+
+  it("assigns unique row ids when batched user messages share a provider messageId", () => {
+    const sharedProviderMessageId = "9ffc3d6e-f0ff-4005-8675-e76e9c5eb5a8";
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      initRequestDirection: "tail",
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [
+          {
+            ...makeTimelineEntry(1, "first queued prompt", "user_message"),
+            item: {
+              type: "user_message",
+              text: "first queued prompt",
+              messageId: sharedProviderMessageId,
+              clientMessageId: "client-queued-1",
+            },
+          },
+          {
+            ...makeTimelineEntry(2, "second direct prompt", "user_message"),
+            item: {
+              type: "user_message",
+              text: "second direct prompt",
+              messageId: sharedProviderMessageId,
+              clientMessageId: "client-direct-2",
+            },
+          },
+        ],
+      },
+    });
+
+    expect(
+      result.tail.map((item) =>
+        item.kind === "user_message"
+          ? { id: item.id, clientMessageId: item.clientMessageId, messageId: item.messageId }
+          : null,
+      ),
+    ).toEqual([
+      {
+        id: "client-queued-1",
+        clientMessageId: "client-queued-1",
+        messageId: sharedProviderMessageId,
+      },
+      {
+        id: "client-direct-2",
+        clientMessageId: "client-direct-2",
+        messageId: sharedProviderMessageId,
+      },
     ]);
   });
 

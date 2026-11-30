@@ -969,7 +969,7 @@ function appendUserMessage(
 
   const chunkSeed = chunk.trim() || chunk || images?.[0]?.id || "image";
   const nextItem = createUserMessage({
-    id: messageId ?? createUniqueTimelineId(state, "user", chunkSeed, timestamp),
+    id: clientMessageId || messageId || createUniqueTimelineId(state, "user", chunkSeed, timestamp),
     clientMessageId,
     messageId,
     timelineCursor,
@@ -1967,7 +1967,9 @@ function buildCanonicalUserMessage(params: {
   const fallbackKey = normalized.chunk.trim() || images?.[0]?.id || "image";
   const canonical = createUserMessage({
     id:
-      item.messageId ?? createUniqueTimelineId([...tail, ...head], "user", fallbackKey, timestamp),
+      item.clientMessageId ||
+      item.messageId ||
+      createUniqueTimelineId([...tail, ...head], "user", fallbackKey, timestamp),
     messageId: item.messageId,
     clientMessageId: item.clientMessageId,
     turnId,
