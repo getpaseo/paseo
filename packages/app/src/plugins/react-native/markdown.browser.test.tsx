@@ -164,6 +164,7 @@ function createInstalledPlugin(serverId: string): InstalledPlugin {
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    timelineFooters: [],
     notificationOpenHandlers: [],
   };
 }
