@@ -2231,6 +2231,10 @@ export class VoiceAssistantWebSocketServer {
         skillManagement: true,
         // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, remove gate after 2027-04-26.
         idleRuntimeCleanupSetting: true,
+        // COMPAT(defaultProjectLocationSetting): added in v0.18.3, remove gate after 2027-06-01.
+        defaultProjectLocationSetting: true,
+        // COMPAT(worktreesRootSetting): added in v0.18.3, remove gate after 2027-06-01.
+        worktreesRootSetting: true,
         resumeOnStartupSetting: true,
         // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
         metadataGenerationInstructions: true,

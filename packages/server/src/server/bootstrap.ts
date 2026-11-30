@@ -211,6 +211,7 @@ import { createGitMutationService } from "./session/git-mutation/git-mutation-se
 import { workspaceIdsOnCheckout } from "./workspace-directory.js";
 import { configureGitProcessPolicy } from "../utils/run-git-command.js";
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
+import { resolvePaseoWorktreesBaseRoot } from "../utils/worktree.js";
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
 import {
   createAgentCommand,
@@ -368,6 +369,7 @@ export interface PaseoDaemonConfig {
   autoArchiveAfterMerge?: boolean;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
+  defaultProjectLocation?: string;
   terminalProfiles?: TerminalProfile[];
   agentProfiles?: AgentProfile[];
   skillSelection?: AgentSkillSelection;
@@ -560,6 +562,9 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     resumeOnStartup: config.resumeOnStartup === true,
     resumePrompt: config.resumePrompt ?? "Resume working.",
     appendSystemPrompt: config.appendSystemPrompt ?? "",
+    ...(config.defaultProjectLocation !== undefined
+      ? { defaultProjectLocation: config.defaultProjectLocation }
+      : {}),
     pluginsEnabled: config.pluginsEnabled ?? false,
     plugins: config.plugins ?? {},
     skills: { selection: config.skillSelection },
@@ -637,7 +642,16 @@ async function assemblePaseoDaemon({
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
-  const initialMutableConfig = createInitialMutableDaemonConfig(config);
+  const initialMutableConfig: MutableDaemonConfig = {
+    ...createInitialMutableDaemonConfig(config),
+    ...(config.configReload?.startupPersisted.worktrees?.root !== undefined
+      ? { worktreesRoot: config.configReload.startupPersisted.worktrees.root }
+      : {}),
+    activeWorktreesRoot: resolvePaseoWorktreesBaseRoot({
+      paseoHome: config.paseoHome,
+      worktreesRoot: config.worktreesRoot,
+    }),
+  };
   const speechService =
     dependencies.speechService ??
     createSpeechService({

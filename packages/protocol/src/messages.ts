@@ -288,6 +288,12 @@ export const MutableDaemonConfigSchema = z
     resumeOnStartup: z.boolean().optional(),
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().default(""),
+    // COMPAT(defaultProjectLocationSetting): added in v0.18.3, keep optional for older hosts.
+    defaultProjectLocation: z.string().optional(),
+    // COMPAT(worktreesRootSetting): added in v0.18.3, keep optional for older hosts.
+    worktreesRoot: z.string().optional(),
+    // COMPAT(worktreesRootSetting): added in v0.18.3, keep optional for older hosts.
+    activeWorktreesRoot: z.string().optional(),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).optional(),
@@ -316,6 +322,8 @@ export const MutableDaemonConfigPatchSchema = z
     resumeOnStartup: z.boolean().optional(),
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().optional(),
+    defaultProjectLocation: z.string().optional(),
+    worktreesRoot: z.string().optional(),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     pluginsEnabled: z.boolean().optional(),
@@ -4213,6 +4221,10 @@ export const ServerInfoStatusPayloadSchema = z
         skillManagement: z.boolean().optional(),
         // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, remove gate after 2027-04-26.
         idleRuntimeCleanupSetting: z.boolean().optional(),
+        // COMPAT(defaultProjectLocationSetting): added in v0.18.3, remove gate after 2027-06-01.
+        defaultProjectLocationSetting: z.boolean().optional(),
+        // COMPAT(worktreesRootSetting): added in v0.18.3, remove gate after 2027-06-01.
+        worktreesRootSetting: z.boolean().optional(),
         // COMPAT(restartRecovery): added in v0.14.0, remove gate after 2027-04-28.
         resumeOnStartupSetting: z.boolean().optional(),
         // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.

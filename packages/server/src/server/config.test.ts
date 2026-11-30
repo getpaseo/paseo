@@ -275,3 +275,24 @@ test("loads private plugin registry settings through the configuration boundary"
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("loads defaultProjectLocation from persisted config and ignores blank values", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "paseo-default-project-location-"));
+  try {
+    expect(loadConfig(home, { env: {} }).defaultProjectLocation).toBeUndefined();
+
+    await writeFile(
+      path.join(home, "config.json"),
+      JSON.stringify({ daemon: { defaultProjectLocation: "  /srv/repos  " } }),
+    );
+    expect(loadConfig(home, { env: {} }).defaultProjectLocation).toBe("/srv/repos");
+
+    await writeFile(
+      path.join(home, "config.json"),
+      JSON.stringify({ daemon: { defaultProjectLocation: "   " } }),
+    );
+    expect(loadConfig(home, { env: {} }).defaultProjectLocation).toBeUndefined();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

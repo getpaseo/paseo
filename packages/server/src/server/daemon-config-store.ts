@@ -21,6 +21,7 @@ import {
 import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { mergeSpeechSettingsPatch, type SpeechSettingsOwner } from "./speech/speech-settings.js";
+import { resolvePaseoWorktreesBaseRoot } from "../utils/worktree.js";
 
 export type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 
@@ -42,6 +43,8 @@ interface SupportedMutableConfigPatch {
   resumeOnStartup?: boolean;
   resumePrompt?: string;
   appendSystemPrompt?: string;
+  defaultProjectLocation?: string;
+  worktreesRoot?: string;
   terminalProfiles?: MutableDaemonConfig["terminalProfiles"];
   agentProfiles?: MutableDaemonConfig["agentProfiles"];
   skills?: MutableDaemonConfig["skills"];
@@ -160,6 +163,25 @@ function omitMetadataGenerationProvidersFromConfig<
       providers: nextProviders,
     },
   } as T;
+}
+
+function normalizeOptionalStringFields<
+  T extends { defaultProjectLocation?: string; worktreesRoot?: string },
+>(config: T): T {
+  const next = { ...config };
+  for (const key of ["defaultProjectLocation", "worktreesRoot"] as const) {
+    const value = next[key];
+    if (value === undefined) {
+      continue;
+    }
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      next[key] = trimmed;
+    } else {
+      delete next[key];
+    }
+  }
+  return next;
 }
 
 function normalizeMetadataGeneration<
@@ -299,6 +321,7 @@ const RELOADABLE_PATHS = [
   "daemon.autoArchiveAfterMerge",
   "daemon.enableTerminalAgentHooks",
   "daemon.appendSystemPrompt",
+  "daemon.defaultProjectLocation",
   "daemon.terminalProfiles",
   "daemon.agentProfiles",
   "app.baseUrl",
@@ -327,6 +350,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.autoArchiveAfterMerge", "autoArchiveAfterMerge"],
   ["daemon.enableTerminalAgentHooks", "enableTerminalAgentHooks"],
   ["daemon.appendSystemPrompt", "appendSystemPrompt"],
+  ["daemon.defaultProjectLocation", "defaultProjectLocation"],
   ["daemon.terminalProfiles", "terminalProfiles"],
   ["daemon.agentProfiles", "agentProfiles"],
   ["app.baseUrl", "app.baseUrl"],
@@ -428,6 +452,10 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.appendSystemPrompt !== undefined
       ? { appendSystemPrompt: patch.appendSystemPrompt }
       : {}),
+    ...(patch.defaultProjectLocation !== undefined
+      ? { defaultProjectLocation: patch.defaultProjectLocation }
+      : {}),
+    ...(patch.worktreesRoot !== undefined ? { worktreesRoot: patch.worktreesRoot } : {}),
     ...(patch.terminalProfiles !== undefined ? { terminalProfiles: patch.terminalProfiles } : {}),
     ...(patch.agentProfiles !== undefined ? { agentProfiles: patch.agentProfiles } : {}),
     ...(patch.pluginsEnabled !== undefined ? { pluginsEnabled: patch.pluginsEnabled } : {}),
@@ -517,11 +545,21 @@ export class DaemonConfigStore {
     this.speechOwner = options.speech;
     this.startupPersisted = options.startupPersisted ?? loadPersistedConfig(paseoHome, this.logger);
     this.lastKnownPersisted = this.startupPersisted;
-    this.current = MutableDaemonConfigSchema.parse({
-      ...foldConfigProfiles({ config: initial, providers: initial.providers, source: "stored" }),
-      relay: initial.relay ?? { enabled: true },
-      ...this.readSpeech(this.startupPersisted),
-    });
+    const initialWorktreesRoot = initial.worktreesRoot ?? this.startupPersisted.worktrees?.root;
+    this.current = MutableDaemonConfigSchema.parse(
+      normalizeOptionalStringFields({
+        ...foldConfigProfiles({ config: initial, providers: initial.providers, source: "stored" }),
+        relay: initial.relay ?? { enabled: true },
+        ...(initialWorktreesRoot !== undefined ? { worktreesRoot: initialWorktreesRoot } : {}),
+        activeWorktreesRoot:
+          initial.activeWorktreesRoot ??
+          resolvePaseoWorktreesBaseRoot({
+            paseoHome,
+            worktreesRoot: this.startupPersisted.worktrees?.root?.trim() || undefined,
+          }),
+        ...this.readSpeech(this.startupPersisted),
+      }),
+    );
   }
 
   public get(): MutableDaemonConfig {
@@ -580,10 +618,12 @@ export class DaemonConfigStore {
     }
     if (parsedPatch.plugins !== undefined) merged.plugins = parsedPatch.plugins;
     const next = MutableDaemonConfigSchema.parse(
-      normalizeMetadataGeneration(
-        omitMetadataGenerationProvidersFromConfig(
-          omitProvidersFromConfig(merged, removedProviders),
-          removedProviders,
+      normalizeOptionalStringFields(
+        normalizeMetadataGeneration(
+          omitMetadataGenerationProvidersFromConfig(
+            omitProvidersFromConfig(merged, removedProviders),
+            removedProviders,
+          ),
         ),
       ),
     );
@@ -692,15 +732,19 @@ export class DaemonConfigStore {
     const resolved = this.reloadSource.resolve(persisted);
     // Plugin source changes require the plugin lifecycle operation or a daemon
     // restart. The global switch is independently reloadable.
-    const desired = MutableDaemonConfigSchema.parse({
-      ...foldConfigProfiles({
-        config: resolved.mutable,
-        providers: resolved.mutable.providers,
-        source: "stored",
+    const desired = MutableDaemonConfigSchema.parse(
+      normalizeOptionalStringFields({
+        ...foldConfigProfiles({
+          config: resolved.mutable,
+          providers: resolved.mutable.providers,
+          source: "stored",
+        }),
+        plugins: this.current.plugins,
+        worktreesRoot: persisted.worktrees?.root ?? resolved.mutable.worktreesRoot,
+        activeWorktreesRoot: this.current.activeWorktreesRoot,
+        ...this.readSpeech(persisted),
       }),
-      plugins: this.current.plugins,
-      ...this.readSpeech(persisted),
-    });
+    );
     const changedSinceLastApply = diffPaths(this.lastKnownPersisted, persisted);
     const overrideControlledPaths = compactOwnedPaths(
       changedSinceLastApply.filter((path) =>
@@ -903,6 +947,7 @@ function mergeMutablePatchIntoPersistedConfig(params: {
   const { persisted, patch, removeProviders, persistRelayEnabled } = params;
   const daemon = mergeMutableDaemonPatch(persisted.daemon, patch, persistRelayEnabled);
   const agents = mergeMutableAgentPatch(persisted.agents, patch, removeProviders);
+  const worktrees = mergeMutableWorktreesPatch(persisted.worktrees, patch);
   const withSpeech = patch.features
     ? mergeSpeechSettingsPatch(persisted, patch.features)
     : persisted;
@@ -912,7 +957,27 @@ function mergeMutablePatchIntoPersistedConfig(params: {
     ...(patch.plugins !== undefined ? { plugins: patch.plugins } : {}),
     ...(daemon ? { daemon } : { daemon: undefined }),
     ...(agents ? { agents } : { agents: undefined }),
+    ...(worktrees ? { worktrees } : { worktrees: undefined }),
   } as PersistedConfig;
+}
+
+function mergeMutableWorktreesPatch(
+  persistedWorktrees: PersistedConfig["worktrees"],
+  patch: Omit<SupportedMutableConfigPatch, "removeProviders">,
+): PersistedConfig["worktrees"] {
+  if (patch.worktreesRoot === undefined) {
+    return persistedWorktrees;
+  }
+
+  const next = { ...persistedWorktrees };
+  const trimmed = patch.worktreesRoot.trim();
+  if (trimmed.length > 0) {
+    next.root = trimmed;
+  } else {
+    delete next.root;
+  }
+
+  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 function mergeMutableAgentPatch(
@@ -989,6 +1054,14 @@ function mergeMutableDaemonPatch(
     next.enableTerminalAgentHooks = patch.enableTerminalAgentHooks;
   }
   if (patch.appendSystemPrompt !== undefined) next.appendSystemPrompt = patch.appendSystemPrompt;
+  if (patch.defaultProjectLocation !== undefined) {
+    const trimmed = patch.defaultProjectLocation.trim();
+    if (trimmed.length > 0) {
+      next.defaultProjectLocation = trimmed;
+    } else {
+      delete next.defaultProjectLocation;
+    }
+  }
   if (patch.terminalProfiles !== undefined) next.terminalProfiles = patch.terminalProfiles;
   if (patch.agentProfiles !== undefined) next.agentProfiles = patch.agentProfiles;
   return Object.keys(next).length > 0 ? next : undefined;
