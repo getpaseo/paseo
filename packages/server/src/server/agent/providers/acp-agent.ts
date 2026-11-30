@@ -2760,6 +2760,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const option = findSelectConfigOption({
       configOptions: this.configOptions,
       category: "thought_level",
+      value: thinkingOptionId,
     });
     if (!option) {
       throw new Error(`${this.provider} does not expose ACP thought-level selection`);
@@ -3681,6 +3682,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       const option = findSelectConfigOption({
         configOptions: this.configOptions,
         category: "thought_level",
+        value: requested,
       });
       if (!option || findSelectConfigChoice({ option, value: requested })) {
         throw error;
@@ -4192,16 +4194,31 @@ export function findSelectConfigOption({
   configOptions,
   category,
   id,
+  value,
 }: {
   configOptions: SessionConfigOption[] | null | undefined;
   category: string;
   id?: string;
+  value?: string;
 }): SelectConfigOption | null {
-  const option = configOptions?.find(
+  const matching = configOptions?.filter(
     (entry): entry is SelectConfigOption =>
       entry.type === "select" && entry.category === category && (!id || entry.id === id),
   );
-  return option ?? null;
+  if (category === "thought_level" && matching && matching.length > 1) {
+    // Some models offer a thinking toggle and a separate effort selector.
+    // Display the levels, but send stored toggle values to the selector that accepts them.
+    const candidates = value
+      ? matching.filter((option) => findSelectConfigChoice({ option, value }))
+      : matching;
+    const levels = candidates.find((option) =>
+      flattenSelectOptions(option.options).some(
+        (choice) => choice.value !== "true" && choice.value !== "false",
+      ),
+    );
+    return levels ?? candidates[0] ?? matching[0] ?? null;
+  }
+  return matching?.[0] ?? null;
 }
 
 function findSelectConfigOptionById({
@@ -4316,10 +4333,7 @@ function deriveCurrentConfigValue(
   configOptions: SessionConfigOption[] | null | undefined,
   category: string,
 ): string | null {
-  const option = configOptions?.find(
-    (entry): entry is Extract<SessionConfigOption, { type: "select" }> =>
-      entry.type === "select" && entry.category === category,
-  );
+  const option = findSelectConfigOption({ configOptions, category });
   return option?.currentValue ?? null;
 }
 
