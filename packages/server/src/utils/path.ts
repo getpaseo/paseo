@@ -1,8 +1,12 @@
-import os from "node:os";
-import { realpathSync } from "node:fs";
+import { realpath as realpathCallback, realpathSync } from "node:fs";
 import { realpath as realpathAsync } from "node:fs/promises";
+import os from "node:os";
 import nodePath from "node:path";
+import { promisify } from "node:util";
 import pLimit from "p-limit";
+
+const realpathFallbackAsync = promisify(realpathCallback);
+const NATIVE_REALPATH_UNSUPPORTED_CODES = new Set(["ENOSYS", "EINVAL"]);
 
 /**
  * Expand tilde in path to home directory
@@ -83,8 +87,8 @@ export function createAsyncPathVariantResolver(options?: {
         return await realpathAsync(value);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | undefined)?.code;
-        if (code && code !== "ENOENT" && code !== "ENOTDIR") {
-          return realpathSync(value);
+        if (code && NATIVE_REALPATH_UNSUPPORTED_CODES.has(code)) {
+          return await realpathFallbackAsync(value);
         }
         throw error;
       }

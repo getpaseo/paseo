@@ -208,4 +208,24 @@ describe("async path variant resolver", () => {
       }
     },
   );
+
+  test.skipIf(process.platform === "win32")(
+    "handles circular symlinks (ELOOP) without failing or falling back synchronously",
+    async () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "paseo-async-eloop-"));
+      try {
+        const linkA = join(tempDir, "loop-a");
+        const linkB = join(tempDir, "loop-b");
+        symlinkSync(linkB, linkA, "dir");
+        symlinkSync(linkA, linkB, "dir");
+
+        const resolver = createAsyncPathVariantResolver();
+        await expect(resolver.matches(linkA, linkB)).resolves.toBe(false);
+        await expect(resolver.isInsideRoot(linkA, join(tempDir, "other"))).resolves.toBe(false);
+        await expect(resolver.normalizeIdentity(linkA)).resolves.toEqual(expect.any(String));
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

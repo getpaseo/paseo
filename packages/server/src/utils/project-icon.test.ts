@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import type { Dirent } from "fs";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from "fs";
+import { readdir, stat } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import {
@@ -281,6 +283,37 @@ describe("findProjectIcon", () => {
       const result = await findProjectIcon(tempDir);
       expect(result).toBe(join(tempDir, "packages", "app", "public", "favicon.ico"));
     });
+  });
+
+  it("falls back to stat when Dirent reports DT_UNKNOWN", async () => {
+    mkdirSync(join(tempDir, "public", "favicon.svg"), { recursive: true });
+    mkdirSync(join(tempDir, "public", "nested"), { recursive: true });
+    writeFileSync(join(tempDir, "public", "nested", "favicon.png"), "nested icon");
+
+    const dtUnknownFs = {
+      readdir: async (dir: string, options: { withFileTypes: true }): Promise<Dirent[]> => {
+        const entries = await readdir(dir, options);
+        return entries.map(
+          (entry) =>
+            ({
+              name: entry.name,
+              parentPath: entry.parentPath,
+              path: entry.path,
+              isFile: () => false,
+              isDirectory: () => false,
+              isSymbolicLink: () => false,
+              isBlockDevice: () => false,
+              isCharacterDevice: () => false,
+              isFIFO: () => false,
+              isSocket: () => false,
+            }) as unknown as Dirent,
+        );
+      },
+      stat,
+    };
+
+    const result = await findProjectIcon(tempDir, { fs: dtUnknownFs });
+    expect(result).toBe(join(tempDir, "public", "nested", "favicon.png"));
   });
 });
 
