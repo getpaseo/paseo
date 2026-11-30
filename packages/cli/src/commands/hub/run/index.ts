@@ -16,7 +16,7 @@ import { HubCommandError } from "../error.js";
 import { addHubResolutionHelp } from "../help.js";
 import type { HubHttpClient } from "../hub-client/index.js";
 import { reportHubProgress, type HubReporter } from "../reporter.js";
-import { availableTriggers, explainRunFailure } from "./internal/failures.js";
+import { availableTriggers, explainRunFailure, explainSignIn } from "./internal/failures.js";
 import {
   assertDeclared,
   encodeInvocation,
@@ -91,10 +91,10 @@ export async function runHubRun(
   const triggers = organizationTriggers(dependencies.hub, origin, credential);
 
   const name = triggerArgument ?? (await pickTrigger(triggers, origin, dependencies.prompts));
-  const inputs =
+  const { inputs, unchecked } =
     flags.length > 0 || canAsk
-      ? await completeInputs({ name, flags, prompt, canAsk, options, dependencies, triggers })
-      : flags;
+      ? await completeInputs({ name, flags, prompt, canAsk, dependencies, triggers })
+      : { inputs: flags, unchecked: undefined };
 
   reportHubProgress(dependencies.reporter, options, `Running ${name} on ${origin}`);
   const deliveryKey = options.deliveryKey ?? randomUUID();
@@ -107,6 +107,10 @@ export async function runHubRun(
       deliveryKey,
       input: encodeInvocation(inputs, prompt),
     });
+    // Said once Hub has accepted: a failed `--json` run keeps stderr as the error alone.
+    if (unchecked !== undefined) {
+      dependencies.reporter.progress(`Input names were not checked: ${unchecked}.`);
+    }
     return { type: "single", data: { ...run, origin }, schema };
   } catch (error) {
     throw await explainRunFailure(error, {
@@ -114,6 +118,7 @@ export async function runHubRun(
       origin,
       project: options.project,
       deliveryKey,
+      keyFromCaller: options.deliveryKey !== undefined,
       triggers,
     });
   }
@@ -167,10 +172,11 @@ function organizationTriggers(
   let listed: Promise<readonly ManualTrigger[] | null> | undefined;
   const list = async () => {
     try {
-      return (await hub.listTriggers(origin, credential)).map(readManualTrigger);
+      const documents = await hub.listTriggers(origin, credential);
+      return documents.flatMap((document) => readManualTrigger(document) ?? []);
     } catch (error) {
       if (error instanceof HubCommandError && error.hubProblem?.status === 403) return null;
-      throw error;
+      throw explainSignIn(error, origin);
     }
   };
   return () => (listed ??= list());
@@ -202,36 +208,26 @@ async function completeInputs(input: {
   flags: InputValue[];
   prompt: string;
   canAsk: boolean;
-  options: HubRunOptions;
   dependencies: HubRunDependencies;
   triggers: OrganizationTriggers;
-}): Promise<InputValue[]> {
-  const { name, flags, prompt, canAsk, options, dependencies } = input;
+}): Promise<{ inputs: InputValue[]; unchecked?: string }> {
+  const { name, flags, prompt, canAsk, dependencies } = input;
   const listed = await input.triggers();
   const trigger = listed?.find((candidate) => candidate.name === name);
   if (trigger === undefined) {
-    const reason = uncheckedReason(listed, options.project);
-    if (flags.length > 0 && reason !== undefined) {
-      dependencies.reporter.progress(`Input names were not checked: ${reason}.`);
-    }
-    return flags;
+    if (flags.length === 0) return { inputs: flags };
+    const unchecked =
+      listed === null
+        ? "this credential cannot list triggers (configuration:validate)"
+        : `no readable organization trigger "${name}"`;
+    return { inputs: flags, unchecked };
   }
   // A trigger that cannot run gets Hub's answer, not questions about its inputs.
-  if (!isRunnable(trigger)) return flags;
+  if (!isRunnable(trigger)) return { inputs: flags };
   assertDeclared(trigger, flags);
-  if (!canAsk) return flags;
+  if (!canAsk) return { inputs: flags };
   const missing = missingInputs(trigger, flags, prompt);
-  return [...flags, ...(await askInputs(dependencies.prompts, missing))];
-}
-
-/** Why `-i` names went unchecked. Nothing to say when Hub is about to reject the trigger. */
-function uncheckedReason(
-  listed: readonly ManualTrigger[] | null,
-  project: string | undefined,
-): string | undefined {
-  if (listed === null) return "this credential cannot list triggers (configuration:validate)";
-  if (project !== undefined) return "legacy project triggers cannot be listed";
-  return undefined;
+  return { inputs: [...flags, ...(await askInputs(dependencies.prompts, missing))] };
 }
 
 async function readPrompt(

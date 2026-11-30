@@ -1,6 +1,5 @@
 import YAML from "yaml";
 import { z } from "zod";
-import { HubCommandError } from "../../error.js";
 import type { HubTrigger } from "../../hub-client/index.js";
 
 const inputsSchema = z
@@ -37,36 +36,35 @@ export interface ManualTrigger {
   inputs: DeclaredInput[];
 }
 
-export function readManualTrigger(trigger: HubTrigger): ManualTrigger {
-  const { manual, inputs } = readDocument(trigger);
-  return {
-    name: trigger.name,
-    enabled: trigger.enabled,
-    manual,
-    inputs: Object.entries(inputs ?? {}).map(([name, input]) => Object.assign(input, { name })),
-  };
+/** `null`: a document this CLI cannot read. Hub still decides whether it runs. */
+export function readManualTrigger(trigger: HubTrigger): ManualTrigger | null {
+  try {
+    // Hub's parser follows `<<` merge keys.
+    const document: unknown = YAML.parse(trigger.yaml, { merge: true });
+    const { manual, inputs } = readDocument(trigger.format, document);
+    return {
+      name: trigger.name,
+      enabled: trigger.enabled,
+      manual,
+      inputs: Object.entries(inputs ?? {}).map(([name, input]) => Object.assign(input, { name })),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function isRunnable(trigger: ManualTrigger): boolean {
   return trigger.enabled && trigger.manual;
 }
 
-function readDocument(trigger: HubTrigger): {
-  manual: boolean;
-  inputs: z.infer<typeof inputsSchema>;
-} {
-  try {
-    const document: unknown = YAML.parse(trigger.yaml);
-    if (trigger.format === "legacy_multistep") {
-      const { on, inputs } = legacyMultistepSchema.parse(document).legacy_multistep.trigger;
-      return { manual: on === "manual.run", inputs };
-    }
-    const { on, inputs } = singleRunSchema.parse(document);
-    return { manual: Object.hasOwn(on, "manual.run"), inputs };
-  } catch {
-    throw new HubCommandError(
-      "HUB_INVALID_RESPONSE",
-      `Hub returned a trigger document this CLI cannot read: ${trigger.name}.`,
-    );
+function readDocument(
+  format: HubTrigger["format"],
+  document: unknown,
+): { manual: boolean; inputs: z.infer<typeof inputsSchema> } {
+  if (format === "legacy_multistep") {
+    const { on, inputs } = legacyMultistepSchema.parse(document).legacy_multistep.trigger;
+    return { manual: on === "manual.run", inputs };
   }
+  const { on, inputs } = singleRunSchema.parse(document);
+  return { manual: Object.hasOwn(on, "manual.run"), inputs };
 }

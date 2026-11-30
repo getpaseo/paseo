@@ -1,6 +1,6 @@
 import { isCancel, select, text } from "@clack/prompts";
 import { HubCommandError } from "../../error.js";
-import type { InputValue } from "./inputs.js";
+import { sendableInput, type InputValue } from "./inputs.js";
 import type { DeclaredInput } from "./manual-trigger.js";
 
 /** Questions asked in a terminal. `null` means the person cancelled. */
@@ -45,7 +45,7 @@ export async function askInputs(
             validate: (value) => invalidAnswer(input, value),
           })
         : await prompts.select({ message: input.name, options });
-    values.push({ name: input.name, value: answered(answer) });
+    values.push(sendableInput(input.name, answered(answer)));
   }
   return values;
 }

@@ -7,6 +7,7 @@ interface RunAttempt {
   origin: string;
   project: string | undefined;
   deliveryKey: string;
+  keyFromCaller: boolean;
   /** The organization's triggers, or null when they cannot be listed. */
   triggers(): Promise<readonly ManualTrigger[] | null>;
 }
@@ -22,19 +23,14 @@ export async function explainRunFailure(error: unknown, attempt: RunAttempt): Pr
   ) {
     return explainMissingTrigger(error, attempt);
   }
-  if (problem?.code === "invalid_input") return explainInvalidInput(error, attempt);
+  if (problem?.code === "invalid_input") {
+    return forCorrection(await explainInvalidInput(error, attempt), attempt);
+  }
   if (problem?.code === "actor_forbidden") {
-    return advise(
-      error,
-      "Pass --actor <name> with a name listed in the trigger's filters.from_users.",
-    );
+    const advice = "Pass --actor <name> with a name listed in the trigger's filters.from_users.";
+    return forCorrection(advise(error, advice), attempt);
   }
-  if (problem?.status === 401) {
-    return advise(
-      error,
-      `Run \`paseo hub login ${attempt.origin}\`, or check --api-key and PASEO_HUB_API_KEY.`,
-    );
-  }
+  if (problem?.status === 401) return explainSignIn(error, attempt.origin);
   // Hub may hold the request already: only the same delivery key makes a retry safe.
   if (
     problem === undefined ||
@@ -48,6 +44,20 @@ export async function explainRunFailure(error: unknown, attempt: RunAttempt): Pr
     );
   }
   return error;
+}
+
+export function explainSignIn(error: unknown, origin: string): unknown {
+  if (!(error instanceof HubCommandError) || error.hubProblem?.status !== 401) return error;
+  return advise(
+    error,
+    `Run \`paseo hub login ${origin}\`, or check --api-key and PASEO_HUB_API_KEY.`,
+  );
+}
+
+// Hub stores a request before rejecting it, and replays the stored one for the same key.
+function forCorrection(error: HubCommandError, attempt: RunAttempt): HubCommandError {
+  if (!attempt.keyFromCaller) return error;
+  return advise(error, "Send the corrected request with a new --delivery-key.");
 }
 
 async function explainInvalidInput(

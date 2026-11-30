@@ -476,6 +476,109 @@ legacy_multistep:
     );
   });
 
+  it.each([
+    ["a legacy project trigger", "legacy-deploy", [deployTrigger]],
+    [
+      "a trigger document it cannot read",
+      "odd",
+      [deployTrigger, trigger("odd", "name: odd\non: nonsense\n")],
+    ],
+  ])("says the input names were not checked for %s", async (_case, name, triggers) => {
+    const hub = await startHub({ triggers });
+    const cli = harness({ login: { origin: hub.origin, credential: "stored-secret" } });
+
+    await cli.run(name, undefined, { input: ["environment=staging"] });
+
+    assert.equal(
+      cli.progress.at(-1),
+      `Input names were not checked: no readable organization trigger "${name}".`,
+    );
+  });
+
+  it("is not blocked by another trigger's unreadable document, and reads YAML merge keys", async () => {
+    const hub = await startHub({
+      triggers: [
+        trigger("odd", "name: odd\non: nonsense\n"),
+        trigger(
+          "merged",
+          "name: merged\non:\n  manual.run: {}\ninputs:\n  a: &text {type: string}\n  b: {<<: *text}\n",
+        ),
+      ],
+    });
+    const cli = harness({ login: { origin: hub.origin, credential: "stored-secret" } });
+
+    await cli.run("merged", undefined, { input: ["b=two"] });
+
+    assert.deepEqual(
+      hub.dispatches().map(({ input }) => input),
+      ["b=two"],
+    );
+    assert.deepEqual(cli.progress, [`Running merged on ${hub.origin}`]);
+  });
+
+  it("adds nothing to the error output when an unchecked run fails", async () => {
+    const hub = await startHub({
+      list: problem(403, "insufficient_scope", "Insufficient scope"),
+      run: problem(503, "infrastructure_unavailable", "Service unavailable"),
+    });
+    const cli = harness({ env: { PASEO_HUB_URL: hub.origin, PASEO_HUB_API_KEY: "ci-secret" } });
+
+    await assert.rejects(cli.run("deploy", undefined, { input: ["a=b"], json: true }));
+
+    assert.deepEqual(cli.progress, []);
+  });
+
+  it("points at hub login when the credential expired before the triggers were listed", async () => {
+    const hub = await startHub({ list: problem(401, "unauthorized", "Authentication required") });
+    const cli = harness({ login: { origin: hub.origin, credential: "stored-secret" } });
+
+    await assert.rejects(cli.run("deploy", undefined, { input: ["a=b"] }), (error) => {
+      assert.ok(error instanceof HubCommandError);
+      assert.match(error.details ?? "", /paseo hub login http/u);
+      return true;
+    });
+    assert.deepEqual(hub.dispatches(), []);
+  });
+
+  it.each([
+    problem(403, "actor_forbidden", "Actor forbidden"),
+    problem(400, "invalid_input", "Invalid trigger input"),
+  ])("asks for a new delivery key to correct a rejected request: %#", async (response) => {
+    const hub = await startHub({ run: response });
+    const cli = harness({ login: { origin: hub.origin, credential: "stored-secret" } });
+    const details = async (options: HubRunOptions) => {
+      let caught: unknown;
+      await cli.run("deploy", undefined, options).catch((error: unknown) => {
+        caught = error;
+      });
+      assert.ok(caught instanceof HubCommandError);
+      return caught.details ?? "";
+    };
+
+    assert.match(await details({ deliveryKey: "build-42" }), /new --delivery-key/u);
+    assert.doesNotMatch(await details({}), /--delivery-key/u);
+  });
+
+  it("does not send a picked choice that Hub would cut at the space", async () => {
+    const hub = await startHub({
+      triggers: [
+        trigger(
+          "region",
+          "name: region\non:\n  manual.run: {}\ninputs:\n  region: {type: string, required: true, choices: [us east]}\n",
+        ),
+      ],
+    });
+    const cli = harness({
+      login: { origin: hub.origin, credential: "stored-secret" },
+      interactive: true,
+      answers: ["us east"],
+    });
+
+    await rejectsWith(cli.run("region", undefined), "HUB_RUN_INPUT", /cannot contain spaces/u);
+
+    assert.deepEqual(hub.dispatches(), []);
+  });
+
   it("starts nothing when the question is cancelled", async () => {
     const hub = await startHub({ triggers: [deployTrigger] });
     const cli = harness({

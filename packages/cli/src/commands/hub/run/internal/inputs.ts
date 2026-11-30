@@ -3,7 +3,8 @@ import type { DeclaredInput, ManualTrigger } from "./manual-trigger.js";
 
 // Hub's manual dispatch takes one string: leading `name=value` tokens, then the prompt. A token
 // it does not recognise ends the inputs and becomes prompt text, and the run starts with defaults.
-// These checks stop everything Hub would misread without saying so; Hub validates the rest.
+// These checks stop an `-i` value Hub would misread without saying so; Hub validates the rest.
+// Pairs at the start of the prompt are Hub's own syntax and pass through.
 const INPUT_NAME = /^[a-z][a-z0-9_-]*$/u;
 const LEADING_TOKEN = /^([a-z][a-z0-9_-]*)=[^\s]*(?:\s+|$)/u;
 
@@ -23,13 +24,17 @@ export function parseInputFlags(flags: readonly string[]): InputValue[] {
         `Input names are lowercase letters, digits, "-" and "_", starting with a letter. Got "${name}".`,
       );
     }
-    if (/\s/u.test(value)) {
-      throw invalidInput(
-        `Input "${name}" cannot contain spaces. Hub separates inputs by spaces; put free text in the prompt.`,
-      );
-    }
-    return { name, value };
+    return sendableInput(name, value);
   });
+}
+
+export function sendableInput(name: string, value: string): InputValue {
+  if (/\s/u.test(value)) {
+    throw invalidInput(
+      `Input "${name}" cannot contain spaces. Hub separates inputs by spaces; put free text in the prompt.`,
+    );
+  }
+  return { name, value };
 }
 
 export function encodeInvocation(inputs: readonly InputValue[], prompt: string): string {
