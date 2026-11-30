@@ -741,8 +741,10 @@ describe("terminal emulator runtime in a real browser", () => {
     { name: "DSR-5", bytes: "\x1b[5n" },
     { name: "DSR-6", bytes: "\x1b[6n" },
     { name: "DSR-?6", bytes: "\x1b[?6n" },
+    { name: "DSR-?996-color-scheme", bytes: "\x1b[?996n" },
     { name: "DECRQM", bytes: "\x1b[1$p" },
     { name: "DECRQM-?", bytes: "\x1b[?1$p" },
+    { name: "DECRQM-?2031", bytes: "\x1b[?2031$p" },
     { name: "DECRQSS", bytes: "\x1bP$qm\x1b\\" },
     { name: "OSC-10-foreground-color", bytes: "\x1b]10;?\x07" },
     { name: "OSC-11-background-color", bytes: "\x1b]11;?\x07" },
@@ -755,6 +757,29 @@ describe("terminal emulator runtime in a real browser", () => {
 
     mounted.runtime.write({ data: terminalOutput(bytes) });
     await nextFrame();
+    await nextFrame();
+
+    expect(mounted.inputs).toEqual([]);
+  });
+
+  // The daemon owns DEC 2031: it sends one ESC[?997;Nn per palette switch. A browser
+  // report on top of that delivers the switch twice.
+  it("does not emit a PTY input report when the theme changes under DEC 2031", async () => {
+    await page.viewport(900, 600);
+    const mounted = createTerminalHost({ width: 720, height: 360 });
+
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+
+    const writeCommitted = (bytes: string) =>
+      new Promise<void>((resolve) =>
+        mounted.runtime.write({ data: terminalOutput(bytes), onCommitted: resolve }),
+      );
+
+    mounted.runtime.setTheme({ theme: { background: "#ffffff", foreground: "#1a1a1e" } });
+    await writeCommitted("\x1b[?2031h");
+    mounted.runtime.setTheme({ theme: { background: "#181b1a", foreground: "#fafafa" } });
+    mounted.runtime.setTheme({ theme: { background: "#ffffff", foreground: "#1a1a1e" } });
+    await writeCommitted("\x1b]11;#000000\x07");
     await nextFrame();
 
     expect(mounted.inputs).toEqual([]);

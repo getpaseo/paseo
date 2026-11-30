@@ -29,7 +29,8 @@ import {
   type HostRuntimeControllerDeps,
   type HostRuntimeStorage,
 } from "./host-runtime";
-import type { ReplicaRow, ReplicaRowStore } from "./replica-cache/row-store";
+import { replicaPayloadBytes } from "./replica-cache/payload-bytes";
+import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cache/row-store";
 
 import { subscriptionFixture } from "./subscription-fixture";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
@@ -203,6 +204,10 @@ class FakeDaemonClient {
     this.setConnectionState({ status: "disconnected", reason: "Connection lost" });
     this.daemonVersion = version;
     this.setConnectionState({ status: "connected" });
+  }
+
+  subscribeRawMessages(_handler: (message: SessionOutboundMessage) => void): () => void {
+    return () => {};
   }
 
   subscribeConnectionStatus(listener: (status: ConnectionState) => void): () => void {
@@ -640,12 +645,12 @@ function createMemoryReplicaRowStore(): ReplicaRowStore {
           (!acceptedIds || acceptedIds.has(row.id)),
       );
     },
-    readAll: async () => {
-      const hosts = new Map<string, ReplicaRow[]>();
-      for (const row of rows.values()) {
-        const hostRows = hosts.get(row.serverId) ?? [];
-        hostRows.push(row);
-        hosts.set(row.serverId, hostRows);
+    readIndex: async () => {
+      const hosts = new Map<string, ReplicaRowSize[]>();
+      for (const { serverId, kind, id, payload } of rows.values()) {
+        const hostRows = hosts.get(serverId) ?? [];
+        hostRows.push({ serverId, kind, id, bytes: replicaPayloadBytes(payload) });
+        hosts.set(serverId, hostRows);
       }
       return [...hosts].map(([serverId, hostRows]) => ({ serverId, rows: hostRows }));
     },
@@ -1112,6 +1117,106 @@ describe("HostRuntimeController", () => {
       latencyMs: 42,
     });
     expect(activeClient.latencyMeasurements()).toEqual([]);
+  });
+
+  it("measures active latency on demand when an online host has no sample yet", async () => {
+    useHostRuntimeClock();
+    const initialClient = new FakeDaemonClient();
+    initialClient.setConnectionState({ status: "connected" });
+    initialClient.ping = async () => ({ rttMs: 14 });
+    const controller = new HostRuntimeController({
+      host: makeHost({
+        connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
+        preferredConnectionId: "direct:lan:6767",
+      }),
+      deps: makeDeps({ "direct:lan:6767": 14 }, []),
+    });
+
+    await controller.start({
+      autoProbe: false,
+      initialConnection: {
+        connectionId: "direct:lan:6767",
+        existingClient: initialClient as unknown as DaemonClient,
+      },
+    });
+    expect(controller.getSnapshot().probeByConnectionId.get("direct:lan:6767")).toEqual({
+      status: "pending",
+      latencyMs: null,
+    });
+
+    await controller.refreshActiveLatency();
+
+    expect(controller.getSnapshot().probeByConnectionId.get("direct:lan:6767")).toEqual({
+      status: "available",
+      latencyMs: 14,
+    });
+  });
+
+  it("keeps an on-demand active latency sample when a slower probe on another connection finishes", async () => {
+    useHostRuntimeClock();
+    const initialClient = new FakeDaemonClient();
+    initialClient.setConnectionState({ status: "connected" });
+    initialClient.ping = async () => ({ rttMs: 14 });
+    const relayProbeStarted = createDeferred<void>();
+    const slowRelayProbe = createDeferred<{
+      client: DaemonClient;
+      serverId: string;
+      hostname: string | null;
+    }>();
+    const relayClient = new FakeDaemonClient();
+    relayClient.setConnectionState({ status: "connected" });
+    relayClient.ping = async () => ({ rttMs: 90 });
+
+    const controller = new HostRuntimeController({
+      host: makeHost(),
+      deps: {
+        ...makeDeps({}, []),
+        connectToDaemon: async ({ host, connection }) => {
+          if (connection.id === "relay:relay.paseo.sh:443") {
+            relayProbeStarted.resolve();
+            return slowRelayProbe.promise;
+          }
+          return {
+            client: initialClient as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: null,
+          };
+        },
+      },
+    });
+
+    // Startup runs the first probe cycle immediately; wait until the slower relay probe is in
+    // flight, then measure active latency on demand before the relay probe resolves.
+    const startPromise = controller.start({
+      autoProbe: false,
+      initialConnection: {
+        connectionId: "direct:lan:6767",
+        existingClient: initialClient as unknown as DaemonClient,
+      },
+    });
+    await relayProbeStarted.promise;
+
+    await controller.refreshActiveLatency();
+    expect(controller.getSnapshot().probeByConnectionId.get("direct:lan:6767")).toEqual({
+      status: "available",
+      latencyMs: 14,
+    });
+
+    slowRelayProbe.resolve({
+      client: relayClient as unknown as DaemonClient,
+      serverId: "srv_test",
+      hostname: null,
+    });
+    await startPromise;
+
+    expect(controller.getSnapshot().probeByConnectionId.get("direct:lan:6767")).toEqual({
+      status: "available",
+      latencyMs: 14,
+    });
+    expect(controller.getSnapshot().probeByConnectionId.get("relay:relay.paseo.sh:443")).toEqual({
+      status: "available",
+      latencyMs: 90,
+    });
   });
 
   it.each([12, null])(
@@ -3163,6 +3268,48 @@ describe("HostRuntimeStore", () => {
     session.clearSession(host.serverId);
   });
 
+  // A route waits on the cache until the host's cached directory is restored, so every host
+  // restores it, not only the hosts in the registry at launch.
+  it("restores the cached directory of a host added after the registry loaded", async () => {
+    const host = makeHost();
+    const storage = createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" });
+    let fullScans = 0;
+    const backingStore = createMemoryReplicaRowStore();
+    const replicaRowStore: ReplicaRowStore = {
+      ...backingStore,
+      read: async (...args) => {
+        fullScans += 1;
+        return backingStore.read(...args);
+      },
+    };
+    const store = new HostRuntimeStore({
+      storage,
+      replicaRowStore,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          throw new Error("unreachable");
+        },
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+    const registryLoaded = onceHostListMatches(store, () => store.isHostRegistryLoaded());
+    store.boot();
+    await registryLoaded;
+
+    store.syncHosts([host]);
+
+    await vi.waitFor(() =>
+      expect(useSessionStore.getState().sessions[host.serverId]?.hasRestoredCachedDirectory).toBe(
+        true,
+      ),
+    );
+    expect(fullScans).toBe(1);
+
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
+  });
+
   it("loads the directory for a consumer that sees a restored host before the registry finishes loading", async () => {
     const host = makeHost({
       connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
@@ -3366,7 +3513,11 @@ describe("HostRuntimeStore", () => {
     store.boot();
     await registryLoaded;
 
-    expect(store.getHosts()[0]?.appearance).toEqual({ color: "none", badgeDisplay: null });
+    expect(store.getHosts()[0]?.appearance).toEqual({
+      color: "none",
+      badgeDisplay: null,
+    });
+    expect("icon" in (store.getHosts()[0]?.appearance ?? {})).toBe(false);
 
     store.syncHosts([]);
   });
@@ -3391,6 +3542,7 @@ describe("HostRuntimeStore", () => {
 
     const updated = store.getHosts()[0];
     expect(updated?.appearance).toEqual({ color: "teal", badgeDisplay: null });
+    expect("icon" in (updated?.appearance ?? {})).toBe(false);
     expect(updated?.updatedAt).not.toBe(host.updatedAt);
 
     const persisted = await storage.getItem("@paseo:daemon-registry");
@@ -3402,10 +3554,60 @@ describe("HostRuntimeStore", () => {
     store.syncHosts([]);
   });
 
+  it("records a chosen host icon and resets to auto without disturbing color or badge display", async () => {
+    const host = makeHost({
+      serverId: "srv_appearance",
+      appearance: { color: "violet", badgeDisplay: "icon" },
+    });
+    const storage = createMemoryHostRuntimeStorage();
+    await storage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
+    await storage.setItem("@paseo:e2e", "1");
+    const store = createAppearanceStore(storage);
+
+    const registryLoaded = onceHostListMatches(store, () => store.isHostRegistryLoaded());
+    store.boot();
+    await registryLoaded;
+
+    const hostListChanged = onceHostListMatches(
+      store,
+      () => store.getHosts()[0]?.appearance.icon === "laptop",
+    );
+    await store.setHostIcon("srv_appearance", "laptop");
+    await hostListChanged;
+
+    expect(store.getHosts()[0]?.appearance).toEqual({
+      color: "violet",
+      icon: "laptop",
+      badgeDisplay: "icon",
+    });
+
+    const persisted = await storage.getItem("@paseo:daemon-registry");
+    expect(JSON.parse(persisted ?? "[]")[0].appearance).toEqual({
+      color: "violet",
+      icon: "laptop",
+      badgeDisplay: "icon",
+    });
+
+    const resetToAuto = onceHostListMatches(
+      store,
+      () => store.getHosts()[0]?.appearance.icon === undefined,
+    );
+    await store.setHostIcon("srv_appearance", null);
+    await resetToAuto;
+
+    expect(store.getHosts()[0]?.appearance).toEqual({
+      color: "violet",
+      badgeDisplay: "icon",
+    });
+    expect("icon" in (store.getHosts()[0]?.appearance ?? {})).toBe(false);
+
+    store.syncHosts([]);
+  });
+
   it("records a chosen badge display without disturbing the color", async () => {
     const host = makeHost({
       serverId: "srv_appearance",
-      appearance: { color: "amber", badgeDisplay: null },
+      appearance: { color: "amber", icon: "server", badgeDisplay: null },
     });
     const storage = createMemoryHostRuntimeStorage();
     await storage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
@@ -3423,11 +3625,16 @@ describe("HostRuntimeStore", () => {
     await store.setHostBadgeDisplay("srv_appearance", "icon");
     await hostListChanged;
 
-    expect(store.getHosts()[0]?.appearance).toEqual({ color: "amber", badgeDisplay: "icon" });
+    expect(store.getHosts()[0]?.appearance).toEqual({
+      color: "amber",
+      icon: "server",
+      badgeDisplay: "icon",
+    });
 
     const persisted = await storage.getItem("@paseo:daemon-registry");
     expect(JSON.parse(persisted ?? "[]")[0].appearance).toEqual({
       color: "amber",
+      icon: "server",
       badgeDisplay: "icon",
     });
 
@@ -3476,16 +3683,25 @@ describe("HostRuntimeStore", () => {
     };
 
     const color = store.setHostColor("srv_appearance", "teal");
+    const icon = store.setHostIcon("srv_appearance", "mini");
     const display = store.setHostBadgeDisplay("srv_appearance", "icon");
     await Promise.resolve();
     expect(writeCount).toBe(1);
 
     firstWrite.resolve();
-    await Promise.all([color, display]);
+    await Promise.all([color, icon, display]);
 
-    expect(store.getHosts()[0]?.appearance).toEqual({ color: "teal", badgeDisplay: "icon" });
+    expect(store.getHosts()[0]?.appearance).toEqual({
+      color: "teal",
+      icon: "mini",
+      badgeDisplay: "icon",
+    });
     const persistedHosts = JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]");
-    expect(persistedHosts[0]?.appearance).toEqual({ color: "teal", badgeDisplay: "icon" });
+    expect(persistedHosts[0]?.appearance).toEqual({
+      color: "teal",
+      icon: "mini",
+      badgeDisplay: "icon",
+    });
     store.syncHosts([]);
   });
 

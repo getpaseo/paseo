@@ -168,7 +168,7 @@ if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
   exit 0
 fi
 if [ "$1" = "api" ]; then
-  echo '{"url":"https://github.acme.internal/acme/repo/pull/7","number":7}'
+  echo '{"url":"https://github.acme.internal/api/v3/repos/acme/repo/pulls/7","html_url":"https://github.acme.internal/acme/repo/pull/7","number":7}'
   exit 0
 fi
 echo "unexpected gh args: $*" >&2
@@ -917,6 +917,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
     const reads = recordCurrentPullRequestStatusReads(service);
@@ -990,6 +992,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
     const reads = recordCurrentPullRequestStatusReads(service);
@@ -1036,6 +1040,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
     const reads = recordCurrentPullRequestStatusReads(service);
@@ -1079,6 +1085,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
 
@@ -1108,6 +1116,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
 
@@ -3131,12 +3141,12 @@ describe("ForgeService", () => {
     expect(second.failedJobs[0]?.logTail).toBe(first.failedJobs[0]?.logTail);
     expect(runner.calls.map((call) => call.args)).toEqual([
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
       ["api", "repos/acme/repo/actions/jobs/789/logs"],
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
     ]);
   });
 
@@ -3197,8 +3207,8 @@ describe("ForgeService", () => {
     ]);
     expect(runner.calls.map((call) => call.args)).toEqual([
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
       ["api", "repos/acme/repo/actions/jobs/800/logs"],
       ["api", "repos/acme/repo/actions/jobs/801/logs"],
       ["api", "repos/acme/repo/actions/jobs/802/logs"],
@@ -4862,10 +4872,9 @@ describe("ForgeService", () => {
 
     expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(1);
     runner.resolveNext(currentPullRequestJson());
-    for (let i = 0; i < 10 && runner.calls.length < 2; i += 1) {
-      await Promise.resolve();
-    }
-    expect(runner.calls[1]?.args[0]).toBe("api");
+    await vi.waitFor(() => {
+      expect(runner.calls[1]?.args[0]).toBe("api");
+    });
     runner.resolveNext(currentPullRequestGithubFactsJson());
 
     await expect(Promise.all([first, second])).resolves.toEqual([
@@ -4902,7 +4911,11 @@ describe("ForgeService", () => {
   it("resolves the repo slug from the workspace when creating a pull request", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
-      JSON.stringify({ url: "https://github.com/acme/repo/pull/7", number: 7 }),
+      JSON.stringify({
+        url: "https://api.github.com/repos/acme/repo/pulls/7",
+        html_url: "https://github.com/acme/repo/pull/7",
+        number: 7,
+      }),
     ]);
     const service = createGitHubService({
       runner: runner.runner,
@@ -4941,7 +4954,11 @@ describe("ForgeService", () => {
   it("routes gh calls to the resolved GitHub Enterprise host via GH_HOST", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
-      JSON.stringify({ url: "https://github.acme.internal/acme/repo/pull/7", number: 7 }),
+      JSON.stringify({
+        url: "https://github.acme.internal/api/v3/repos/acme/repo/pulls/7",
+        html_url: "https://github.acme.internal/acme/repo/pull/7",
+        number: 7,
+      }),
     ]);
     const service = createGitHubService({
       runner: runner.runner,
@@ -5809,4 +5826,48 @@ it("skips pagination after the last exact observer releases its PR", async () =>
     service.dispose?.();
     vi.useRealTimers();
   }
+});
+
+it("forwards the resolved gh executablePath to the command runner", async () => {
+  const seenExecutablePaths: Array<string | undefined> = [];
+  const service = createGitHubService({
+    resolveGhPath: async () => "/opt/github-cli/bin/gh",
+    resolveRepoHost: async () => null,
+    runner: async (_args, options) => {
+      seenExecutablePaths.push(options.executablePath);
+      return { stdout: "[]", stderr: "" };
+    },
+  });
+
+  await service.searchIssuesAndPrs({ cwd: "/repo", query: "test", kinds: ["github-issue"] });
+  expect(seenExecutablePaths).toEqual(["/opt/github-cli/bin/gh"]);
+});
+
+it("re-resolves gh and retries when the previously cached executable disappears", async () => {
+  let availablePath = "/first/bin/gh";
+  const seenExecutablePaths: Array<string | undefined> = [];
+  const service = createGitHubService({
+    resolveGhPath: async () => availablePath,
+    resolveRepoHost: async () => null,
+    runner: async (_args, options) => {
+      seenExecutablePaths.push(options.executablePath);
+      if (options.executablePath !== availablePath) {
+        const error = new Error("spawn ENOENT") as NodeJS.ErrnoException;
+        error.code = "ENOENT";
+        throw error;
+      }
+      return { stdout: "[]", stderr: "" };
+    },
+  });
+
+  await service.searchIssuesAndPrs({ cwd: "/repo", query: "first", kinds: ["github-issue"] });
+  availablePath = "/second/bin/gh";
+  const secondResult = await service.searchIssuesAndPrs({
+    cwd: "/repo",
+    query: "second",
+    kinds: ["github-issue"],
+  });
+
+  expect(secondResult.featuresEnabled).toBe(true);
+  expect(seenExecutablePaths).toEqual(["/first/bin/gh", "/first/bin/gh", "/second/bin/gh"]);
 });
