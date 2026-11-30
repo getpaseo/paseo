@@ -1215,6 +1215,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
 
       const env = buildTerminalEnvironment({
         shell: "/bin/zsh",
+        env: {},
         baseEnv: {
           HOME: homeDir,
           PATH: `${appDir}:${appDir}/usr/sbin:/usr/local/bin:/usr/bin:/bin`,
