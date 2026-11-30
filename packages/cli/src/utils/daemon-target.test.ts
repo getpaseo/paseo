@@ -1,8 +1,11 @@
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
-import { test, expect } from "vitest";
+import { test, expect, vi } from "vitest";
+import { runStatusCommand } from "../commands/daemon/status.js";
+import * as connection from "./client.js";
 import { selectDaemonTarget, describeDaemonTarget } from "./daemon-target.js";
 import {
   resolveDaemonCredential,
+  defaultConnectTimeout,
   resolveClientPaseoHome,
   buildDaemonConnectionCommandError,
 } from "./client.js";
@@ -19,6 +22,41 @@ test("explicit selectors win over both environment selectors", () => {
   });
   expect(() => selectDaemonTarget({}, env)).toThrow();
   expect(() => selectDaemonTarget({ home: "/tmp/b", host: "chosen:23456" }, {})).toThrow();
+});
+
+test("slow relay connections get the full handshake budget, including status probes", () => {
+  const relay = { kind: "endpoint", host: "relay://relay.example:443/srv?key=key" } as const;
+  const direct = { kind: "endpoint", host: "127.0.0.1:6767" } as const;
+  expect(defaultConnectTimeout(relay, 1_500, {})).toBe(90_000);
+  expect(defaultConnectTimeout(direct, 1_500, {})).toBe(1_500);
+  expect(defaultConnectTimeout(relay, 1_500, { PASEO_CONNECT_TIMEOUT_MS: "120000" })).toBe(120_000);
+  expect(() => defaultConnectTimeout(direct, 1_500, { PASEO_CONNECT_TIMEOUT_MS: "-1" })).toThrow(
+    "PASEO_CONNECT_TIMEOUT_MS",
+  );
+});
+
+test("status uses the relay budget for both the connection and status request", async () => {
+  const daemonTarget = { kind: "endpoint", host: "relay://relay.example:443/srv?key=key" } as const;
+  const getDaemonStatus = vi.fn().mockResolvedValue({ version: "test" });
+  const client = {
+    getDaemonStatus,
+    getLastServerInfoMessage: () => null,
+    isConnected: true,
+    close: vi.fn(),
+  };
+  const connect = vi
+    .spyOn(connection, "connectToDaemon")
+    .mockResolvedValue(client as unknown as Awaited<ReturnType<typeof connection.connectToDaemon>>);
+  vi.stubEnv("PASEO_CONNECT_TIMEOUT_MS", "45000");
+  try {
+    const result = await runStatusCommand({ daemonTarget }, {} as never);
+    expect(result.data.connectedDaemon).toBe("reachable");
+    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ timeout: 45_000 }));
+    expect(getDaemonStatus).toHaveBeenCalledWith({ timeout: 45_000 });
+  } finally {
+    connect.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
 test("endpoint connections resolve local credentials from PASEO_HOME", () => {
