@@ -7479,15 +7479,19 @@ describe("ACP tool call rows", () => {
     }).connect({ versions: [1], capabilities: ["prompt.message", "session.list"] });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
+    const findListing = () =>
+      harness.instances.find((instance) => countRequests(instance, "session/list") > 0);
     try {
       await connection.send({ type: "sessions", requestId: "list", limit: 1 });
-      await expect.poll(() => countRequests(harness.instances[1], "session/list")).toBe(2);
       const listed = await waitForEvent(events, (event) => event.type === "sessions");
       expect(listed).toMatchObject({ sessions: [{ title: "First page" }] });
-      await expect.poll(() => harness.instances[1].readsCanceled).toBe(true);
-      expect(harness.instances[1].writesClosed).toBe(true);
+      await expect.poll(findListing).toMatchObject({ readsCanceled: true, writesClosed: true });
+      const requests = findListing()?.requests.filter(
+        (request) => request.method === "session/list",
+      );
+      expect(requests?.map((request) => request.params)).toEqual([{}, { cursor: "stalled" }]);
     } finally {
-      const listing = harness.instances[1];
+      const listing = findListing();
       if (listing && !listing.readsCanceled) listing.closeFromAgent();
       await connection.close();
     }
