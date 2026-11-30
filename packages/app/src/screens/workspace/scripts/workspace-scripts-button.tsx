@@ -4,8 +4,11 @@ import { Pressable, Text, View } from "react-native";
 import {
   ChevronDown,
   Copy,
+  ExternalLink,
   Eye,
+  Globe,
   Play,
+  Radio,
   RotateCw,
   Square,
   SquareTerminal,
@@ -16,25 +19,26 @@ import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  type MenuPageDefinition,
   useDropdownMenuClose,
 } from "@/components/ui/dropdown-menu";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MENU_ITEM_HEIGHT } from "@/components/ui/menu/menu-geometry";
+import { openExternalUrl } from "@/utils/open-external-url";
 import { openServiceUrl } from "@/utils/open-service-url";
-import type {
-  WorkspaceScriptLinkKind,
-  WorkspaceScriptLinkTarget,
-} from "@/utils/workspace-script-links";
+import { stripUrlProtocol, type WorkspaceScriptLinkTarget } from "@/utils/workspace-script-links";
 import type { Theme } from "@/styles/theme";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import { extraMutedIconColorMapping } from "@/components/ui/icon-color";
-import { ExitCodeBadge, routeLabelKey, ScriptIcon } from "./script-marks";
+import { ExitCodeBadge, ScriptIcon } from "./script-marks";
 import { scriptToneColorMapping } from "./script-status";
+import { TunnelProvidersPage } from "./tunnel-picker-page";
 import type { WorkspaceScriptActions } from "./use-workspace-script-actions";
 
-type RowActionIcon = "copy" | "open" | "restart" | "start" | "stop" | "terminal";
+type RowActionIcon = "copy" | "external" | "open" | "restart" | "start" | "stop" | "terminal";
 
 interface WorkspaceScriptsButtonProps {
   actions: WorkspaceScriptActions;
@@ -49,9 +53,13 @@ const ThemedPlay = withUnistyles(Play);
 const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedEye = withUnistyles(Eye);
+const ThemedExternalLink = withUnistyles(ExternalLink);
+const ThemedGlobe = withUnistyles(Globe);
+const ThemedRadio = withUnistyles(Radio);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedSquare = withUnistyles(Square);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
 const foregroundColorMapping = (theme: Theme) => ({
   color: theme.colors.foreground,
@@ -59,7 +67,16 @@ const foregroundColorMapping = (theme: Theme) => ({
 const mutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
+const statusSuccessColorMapping = (theme: Theme) => ({
+  color: theme.colors.statusSuccess,
+});
 const playFillTransparent = { fill: "transparent" };
+
+const TUNNEL_TRIGGER_ICON = <ThemedRadio size={13} uniProps={mutedColorMapping} />;
+
+function tunnelPageId(scriptName: string): string {
+  return `workspace-scripts-tunnel/${scriptName}`;
+}
 
 interface ScriptRowActionButtonProps {
   accessibilityLabel: string;
@@ -81,6 +98,8 @@ function RowActionIconElement({
   switch (icon) {
     case "copy":
       return <ThemedCopy size={11} uniProps={colorMapping} />;
+    case "external":
+      return <ThemedExternalLink size={11} uniProps={colorMapping} />;
     case "open":
       return <ThemedEye size={12} uniProps={colorMapping} />;
     case "restart":
@@ -137,154 +156,31 @@ function ScriptRowActionButton({
   );
 }
 
-interface ServiceLinkRowProps {
-  selectedTarget: WorkspaceScriptLinkTarget;
-  targets: WorkspaceScriptLinkTarget[];
-  scriptName: string;
-  onSelectKind: (kind: WorkspaceScriptLinkKind) => void;
-  onCopy: (target: WorkspaceScriptLinkTarget) => void;
-}
-
-function ServiceRouteOption({
-  scriptName,
-  selectedKind,
+function ServiceLocalLinkRow({
   target,
-  onSelect,
-}: {
-  scriptName: string;
-  selectedKind: WorkspaceScriptLinkKind;
-  target: WorkspaceScriptLinkTarget;
-  onSelect: (kind: WorkspaceScriptLinkKind) => void;
-}): ReactElement {
-  const { t } = useTranslation();
-  const handleSelect = useCallback(() => onSelect(target.kind), [onSelect, target.kind]);
-  return (
-    <DropdownMenuItem
-      testID={`workspace-scripts-route-${scriptName}-${target.kind}`}
-      selected={target.kind === selectedKind}
-      showSelectedCheck
-      description={target.label}
-      onSelect={handleSelect}
-    >
-      {t(routeLabelKey(target.kind))}
-    </DropdownMenuItem>
-  );
-}
-
-function ServiceRouteTriggerContent({
-  hovered,
-  label,
-}: {
-  hovered: boolean;
-  label: string;
-}): ReactElement {
-  return (
-    <>
-      <View style={styles.routeSelectorButton}>
-        <ThemedChevronDown
-          size={14}
-          uniProps={hovered ? foregroundColorMapping : mutedColorMapping}
-        />
-      </View>
-      <Text
-        style={hovered ? [styles.hostLabel, styles.hostLabelActive] : styles.hostLabel}
-        numberOfLines={1}
-      >
-        {label}
-      </Text>
-    </>
-  );
-}
-
-function ServiceRouteSelector({
   scriptName,
-  selectedTarget,
-  targets,
-  onSelect,
-}: {
-  scriptName: string;
-  selectedTarget: WorkspaceScriptLinkTarget;
-  targets: WorkspaceScriptLinkTarget[];
-  onSelect: (kind: WorkspaceScriptLinkKind) => void;
-}): ReactElement {
-  const { t } = useTranslation();
-  const accessibilityLabel = t("workspace.scripts.accessibility.chooseUrl", { scriptName });
-
-  return (
-    <DropdownMenu>
-      <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild triggerRefProp="ref">
-          <View collapsable={false} style={styles.routeSelectorFrame}>
-            <DropdownMenuTrigger
-              accessibilityRole="button"
-              accessibilityLabel={accessibilityLabel}
-              testID={`workspace-scripts-route-${scriptName}`}
-              hitSlop={6}
-              style={styles.routeSelectorTrigger}
-            >
-              {({ hovered }) => (
-                <ServiceRouteTriggerContent hovered={hovered} label={selectedTarget.label} />
-              )}
-            </DropdownMenuTrigger>
-          </View>
-        </TooltipTrigger>
-        <TooltipContent
-          testID={`workspace-scripts-route-${scriptName}-tooltip`}
-          side="top"
-          align="center"
-          offset={8}
-        >
-          <Text style={styles.tooltipText}>{t("workspace.scripts.actions.chooseUrl")}</Text>
-        </TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent side="bottom" align="end" minWidth={220} maxWidth={280}>
-        {targets.map((target) => (
-          <ServiceRouteOption
-            key={target.kind}
-            scriptName={scriptName}
-            selectedKind={selectedTarget.kind}
-            target={target}
-            onSelect={onSelect}
-          />
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function ServiceLinkRow({
-  selectedTarget,
-  targets,
-  scriptName,
-  onSelectKind,
   onCopy,
-}: ServiceLinkRowProps): ReactElement {
+}: {
+  target: WorkspaceScriptLinkTarget;
+  scriptName: string;
+  onCopy: (target: WorkspaceScriptLinkTarget) => void;
+}): ReactElement {
   const { t } = useTranslation();
   const closeMenu = useDropdownMenuClose();
-  const { label } = selectedTarget;
 
   const handleCopy = useCallback(() => {
     closeMenu();
-    onCopy(selectedTarget);
-  }, [selectedTarget, onCopy, closeMenu]);
+    onCopy(target);
+  }, [target, onCopy, closeMenu]);
 
   return (
     <View style={styles.hostRow}>
-      {targets.length > 1 ? (
-        <ServiceRouteSelector
-          scriptName={scriptName}
-          selectedTarget={selectedTarget}
-          targets={targets}
-          onSelect={onSelectKind}
-        />
-      ) : (
-        <View style={styles.routeDisplay}>
-          <View style={styles.routeSelectorButton} />
-          <Text style={styles.hostLabel} numberOfLines={1}>
-            {label}
-          </Text>
-        </View>
-      )}
+      <View style={styles.routeDisplay}>
+        <View style={styles.leadingSlot} />
+        <Text style={styles.hostLabel} numberOfLines={1}>
+          {target.label}
+        </Text>
+      </View>
       <ScriptRowActionButton
         accessibilityLabel={t("workspace.scripts.accessibility.copyUrl", { scriptName })}
         testID={`workspace-scripts-copy-${scriptName}`}
@@ -292,6 +188,174 @@ function ServiceLinkRow({
         onPress={handleCopy}
         tooltipLabel={t("workspace.scripts.actions.copyUrl")}
       />
+    </View>
+  );
+}
+
+function ServiceTunnelSection({
+  script,
+  actions,
+}: {
+  script: WorkspaceDescriptor["scripts"][number];
+  actions: WorkspaceScriptActions;
+}): ReactElement {
+  const { t } = useTranslation();
+  const closeMenu = useDropdownMenuClose();
+  const { scriptName, tunnel } = script;
+  const isOpening = actions.isOpeningTunnel(scriptName);
+  const isClosing = actions.isClosingTunnel(scriptName);
+  const inlineError = actions.getTunnelError(scriptName);
+  const { copyUrl, closeTunnel } = actions;
+
+  const readyUrl = tunnel?.state === "ready" ? tunnel.url : null;
+  const readyLabel = readyUrl ? stripUrlProtocol(readyUrl) : null;
+
+  const handleOpenTunnel = useCallback(() => {
+    if (!readyUrl) return;
+    closeMenu();
+    void openExternalUrl(readyUrl);
+  }, [closeMenu, readyUrl]);
+
+  const handleCopyTunnel = useCallback(() => {
+    if (!readyUrl || !readyLabel) return;
+    closeMenu();
+    copyUrl({ url: readyUrl, label: readyLabel });
+  }, [closeMenu, copyUrl, readyLabel, readyUrl]);
+
+  const handleStopTunnel = useCallback(() => {
+    closeTunnel(script);
+  }, [closeTunnel, script]);
+
+  if (!tunnel && !isOpening) {
+    return (
+      <View style={styles.tunnelTriggerContainer}>
+        <DropdownMenuSubTrigger
+          id={tunnelPageId(scriptName)}
+          leading={TUNNEL_TRIGGER_ICON}
+          testID={`workspace-scripts-tunnel-${scriptName}`}
+        >
+          {t("workspace.scripts.tunnel.title")}
+        </DropdownMenuSubTrigger>
+        {inlineError ? (
+          <Text
+            style={styles.tunnelErrorText}
+            testID={`workspace-scripts-tunnel-error-${scriptName}`}
+          >
+            {inlineError}
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (tunnel?.state === "ready" && readyUrl && readyLabel) {
+    const providerLabel = actions.getTunnelProviderLabel(tunnel.providerId);
+    const metaLabel =
+      tunnel.stability === "ephemeral"
+        ? `${providerLabel} · ${t("workspace.scripts.tunnel.ephemeralNote")}`
+        : providerLabel;
+    return (
+      <View
+        style={styles.tunnelActiveBlock}
+        testID={`workspace-scripts-tunnel-active-${scriptName}`}
+      >
+        <View style={styles.hostRow}>
+          <View style={styles.routeDisplay}>
+            <View style={styles.leadingSlot}>
+              <ThemedGlobe size={12} uniProps={statusSuccessColorMapping} />
+            </View>
+            <Text style={[styles.hostLabel, styles.hostLabelActive]} numberOfLines={1}>
+              {readyLabel}
+            </Text>
+          </View>
+          <ScriptRowActionButton
+            accessibilityLabel={t("workspace.scripts.accessibility.openTunnelUrl", { scriptName })}
+            testID={`workspace-scripts-tunnel-open-${scriptName}`}
+            icon="external"
+            onPress={handleOpenTunnel}
+            tooltipLabel={t("workspace.scripts.tunnel.openUrl")}
+          />
+          <ScriptRowActionButton
+            accessibilityLabel={t("workspace.scripts.accessibility.copyTunnelUrl", { scriptName })}
+            testID={`workspace-scripts-tunnel-copy-${scriptName}`}
+            icon="copy"
+            onPress={handleCopyTunnel}
+            tooltipLabel={t("workspace.scripts.tunnel.copyUrl")}
+          />
+          <ScriptRowActionButton
+            accessibilityLabel={t("workspace.scripts.accessibility.stopTunnel", { scriptName })}
+            testID={`workspace-scripts-tunnel-stop-${scriptName}`}
+            disabled={isClosing}
+            icon="stop"
+            onPress={handleStopTunnel}
+            tooltipLabel={t("workspace.scripts.tunnel.stop")}
+          />
+        </View>
+        <View style={styles.tunnelMetaRow}>
+          <View style={styles.leadingSlot} />
+          <Text style={styles.tunnelMetaText} numberOfLines={1}>
+            {metaLabel}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (tunnel?.state === "error") {
+    const errorMessage = tunnel.error ?? t("workspace.scripts.tunnel.errorFallback");
+    return (
+      <View
+        style={styles.tunnelActiveBlock}
+        testID={`workspace-scripts-tunnel-active-${scriptName}`}
+      >
+        <View style={styles.hostRow}>
+          <View style={styles.routeDisplay}>
+            <View style={styles.leadingSlot} />
+            <Text style={styles.tunnelErrorInlineText} numberOfLines={2}>
+              {errorMessage}
+            </Text>
+          </View>
+          <ScriptRowActionButton
+            accessibilityLabel={t("workspace.scripts.accessibility.stopTunnel", { scriptName })}
+            testID={`workspace-scripts-tunnel-stop-${scriptName}`}
+            disabled={isClosing}
+            icon="stop"
+            onPress={handleStopTunnel}
+            tooltipLabel={t("workspace.scripts.tunnel.stop")}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  const statusText =
+    tunnel?.state === "reconnecting"
+      ? t("workspace.scripts.tunnel.reconnecting")
+      : t("workspace.scripts.tunnel.connecting");
+  const providerLabel = tunnel ? actions.getTunnelProviderLabel(tunnel.providerId) : null;
+
+  return (
+    <View style={styles.tunnelActiveBlock} testID={`workspace-scripts-tunnel-active-${scriptName}`}>
+      <View style={styles.hostRow}>
+        <View style={styles.routeDisplay}>
+          <View style={styles.leadingSlot}>
+            <ThemedLoadingSpinner size={12} uniProps={mutedColorMapping} />
+          </View>
+          <Text style={styles.hostLabel} numberOfLines={1}>
+            {providerLabel ? `${statusText} · ${providerLabel}` : statusText}
+          </Text>
+        </View>
+        {tunnel ? (
+          <ScriptRowActionButton
+            accessibilityLabel={t("workspace.scripts.accessibility.stopTunnel", { scriptName })}
+            testID={`workspace-scripts-tunnel-stop-${scriptName}`}
+            disabled={isClosing}
+            icon="stop"
+            onPress={handleStopTunnel}
+            tooltipLabel={t("workspace.scripts.tunnel.stop")}
+          />
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -314,21 +378,23 @@ function ScriptRow({
   const { t } = useTranslation();
   const isRunning = script.lifecycle === "running";
   const exitCode = script.exitCode ?? null;
-  const { selected: selectedLink, targets: linkTargets } = actions.resolveLinks(script);
+  const localLink = actions.resolveLocalLink(script);
   const liveTerminalId =
     script.terminalId && liveTerminalIdSet.has(script.terminalId) ? script.terminalId : null;
   const showExitBadge = !isRunning && exitCode !== null;
+  const showTunnelSection =
+    actions.supportsTunnels && script.type === "service" && isRunning && script.port !== null;
   const { start, stop, restart } = actions;
   const closeMenu = useDropdownMenuClose();
 
   const handleOpenService = useCallback(() => {
-    if (!selectedLink) return;
+    if (!localLink) return;
     closeMenu();
-    void openServiceUrl(selectedLink.url, {
+    void openServiceUrl(localLink.url, {
       openInApp: onOpenUrlInBrowserTab,
       serverId: actions.serverId,
     });
-  }, [actions.serverId, selectedLink, closeMenu, onOpenUrlInBrowserTab]);
+  }, [actions.serverId, localLink, closeMenu, onOpenUrlInBrowserTab]);
 
   const handleView = useCallback(() => {
     if (liveTerminalId) onViewTerminal?.(liveTerminalId);
@@ -364,7 +430,7 @@ function ScriptRow({
       />
     ) : null;
 
-  const openServiceAction = selectedLink ? (
+  const openServiceAction = localLink ? (
     <ScriptRowActionButton
       accessibilityLabel={t("workspace.scripts.accessibility.openService", {
         scriptName: script.scriptName,
@@ -430,17 +496,16 @@ function ScriptRow({
         ) : null}
         {lifecycleAction}
       </View>
-      {selectedLink ? (
+      {localLink ? (
         <View style={styles.hostList}>
-          <ServiceLinkRow
-            selectedTarget={selectedLink}
-            targets={linkTargets}
+          <ServiceLocalLinkRow
+            target={localLink}
             scriptName={script.scriptName}
-            onSelectKind={actions.selectRoute}
             onCopy={actions.copyUrl}
           />
         </View>
       ) : null}
+      {showTunnelSection ? <ServiceTunnelSection script={script} actions={actions} /> : null}
     </View>
   );
 }
@@ -464,6 +529,33 @@ export function WorkspaceScriptsButton({
     [],
   );
 
+  const handleOpenChange = useCallback(
+    (open: boolean) => {
+      if (open && actions.supportsTunnels) {
+        actions.loadTunnelProviders();
+      }
+    },
+    [actions],
+  );
+
+  const tunnelPages = useMemo<MenuPageDefinition[]>(() => {
+    if (!actions.supportsTunnels) return [];
+    return scripts
+      .filter(
+        (script) =>
+          script.type === "service" &&
+          script.lifecycle === "running" &&
+          script.port !== null &&
+          !script.tunnel &&
+          !actions.isOpeningTunnel(script.scriptName),
+      )
+      .map((script) => ({
+        id: tunnelPageId(script.scriptName),
+        title: t("workspace.scripts.tunnel.title"),
+        content: <TunnelProvidersPage script={script} actions={actions} />,
+      }));
+  }, [actions, scripts, t]);
+
   if (scripts.length === 0) {
     return null;
   }
@@ -475,7 +567,7 @@ export function WorkspaceScriptsButton({
   return (
     <View style={styles.row}>
       <View style={styles.splitButton}>
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={handleOpenChange}>
           <DropdownMenuTrigger
             testID="workspace-scripts-button"
             style={triggerStyle}
@@ -492,8 +584,9 @@ export function WorkspaceScriptsButton({
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
-            minWidth={200}
-            maxWidth={280}
+            minWidth={220}
+            maxWidth={300}
+            pages={tunnelPages}
             testID="workspace-scripts-menu"
           >
             {scripts.map((script) => (
@@ -596,6 +689,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
+  leadingSlot: {
+    width: 14,
+    height: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
   hostLabel: {
     flexShrink: 1,
     fontSize: theme.fontSize.sm,
@@ -605,25 +705,40 @@ const styles = StyleSheet.create((theme) => ({
   hostLabelActive: {
     color: theme.colors.foreground,
   },
-  iconActionButton: {
-    padding: 2,
+  tunnelTriggerContainer: {
+    marginTop: 2,
   },
-  routeSelectorButton: {
-    width: 14,
-    height: 14,
-    alignItems: "center",
-    justifyContent: "center",
+  tunnelActiveBlock: {
+    marginTop: 2,
+    paddingHorizontal: theme.spacing[3],
   },
-  routeSelectorFrame: {
-    flex: 1,
-    minWidth: 0,
-  },
-  routeSelectorTrigger: {
-    flex: 1,
+  tunnelMetaRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minWidth: 0,
+    paddingBottom: 2,
+  },
+  tunnelMetaText: {
+    flexShrink: 1,
+    fontSize: theme.fontSize.sm,
+    lineHeight: 14,
+    color: theme.colors.foregroundMuted,
+  },
+  tunnelErrorText: {
+    paddingHorizontal: theme.spacing[3],
+    paddingBottom: 4,
+    fontSize: theme.fontSize.sm,
+    lineHeight: 14,
+    color: theme.colors.statusDanger,
+  },
+  tunnelErrorInlineText: {
+    flexShrink: 1,
+    fontSize: theme.fontSize.sm,
+    lineHeight: 14,
+    color: theme.colors.statusDanger,
+  },
+  iconActionButton: {
+    padding: 2,
   },
   tooltipText: {
     fontSize: theme.fontSize.base,

@@ -6223,6 +6223,73 @@ export class DaemonClientCore {
     });
   }
 
+  private requireTunnelProviders(): void {
+    if (!this.isConnected) {
+      throw this.unavailableError();
+    }
+    // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
+    if (this.getLastServerInfoMessage()?.features?.tunnelProviders !== true) {
+      throw Object.assign(new Error("Update the daemon to use tunnel providers"), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  async listTunnelProviders(
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "tunnel.providers.list.response" }>["payload"]
+  > {
+    this.requireTunnelProviders();
+    return this.sendNamespacedCorrelatedSessionRequest<"tunnel.providers.list.response">({
+      requestId,
+      message: { type: "tunnel.providers.list.request" },
+    });
+  }
+
+  async openTunnelExposure(input: {
+    providerId: string;
+    host: string;
+    port: number;
+    id?: string;
+    label?: string;
+    slug?: string;
+    requestId?: string;
+  }): Promise<
+    Extract<SessionOutboundMessage, { type: "tunnel.exposure.open.response" }>["payload"]
+  > {
+    this.requireTunnelProviders();
+    return this.sendNamespacedCorrelatedSessionRequest<"tunnel.exposure.open.response">({
+      requestId: input.requestId,
+      timeout: 35_000,
+      message: {
+        type: "tunnel.exposure.open.request",
+        providerId: input.providerId,
+        host: input.host,
+        port: input.port,
+        ...(input.id !== undefined ? { id: input.id } : {}),
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        ...(input.slug !== undefined ? { slug: input.slug } : {}),
+      },
+    });
+  }
+
+  async closeTunnelExposure(
+    exposureId: string,
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "tunnel.exposure.close.response" }>["payload"]
+  > {
+    this.requireTunnelProviders();
+    return this.sendNamespacedCorrelatedSessionRequest<"tunnel.exposure.close.response">({
+      requestId,
+      message: {
+        type: "tunnel.exposure.close.request",
+        exposureId,
+      },
+    });
+  }
+
   async requestProjectIcon(
     cwd: string,
     requestId?: string,

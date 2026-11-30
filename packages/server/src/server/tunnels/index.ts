@@ -8,3 +8,8 @@ export {
   type TunnelManagerEvent,
 } from "./manager.js";
 export { TunnelSession } from "./session.js";
+export {
+  closeServiceTunnel,
+  closeWorkspaceServiceTunnels,
+  toWorkspaceScriptTunnel,
+} from "./service-tunnels.js";

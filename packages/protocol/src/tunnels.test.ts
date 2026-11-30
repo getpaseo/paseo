@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildServiceTunnelExposureId,
+  buildServiceTunnelSlug,
+  parseServiceTunnelExposureId,
   ServerInfoStatusPayloadSchema,
   SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
+  WorkspaceScriptPayloadSchema,
 } from "./messages.js";
 
 describe("tunnel protocol schemas", () => {
@@ -104,5 +108,101 @@ describe("tunnel protocol schemas", () => {
     expect(
       ServerInfoStatusPayloadSchema.parse({ ...base, features: {} }).features?.tunnelProviders,
     ).toBeUndefined();
+  });
+
+  it("parses WorkspaceScriptPayload with optional tunnel state and remains wire-compatible", () => {
+    const legacy = WorkspaceScriptPayloadSchema.parse({
+      scriptName: "web",
+      hostname: "web",
+      port: 3000,
+      lifecycle: "running",
+      health: "healthy",
+    });
+    expect(legacy.tunnel).toBeUndefined();
+
+    const withTunnel = WorkspaceScriptPayloadSchema.parse({
+      scriptName: "web",
+      type: "service",
+      hostname: "web",
+      port: 3000,
+      localProxyUrl: null,
+      publicProxyUrl: "https://demo.trycloudflare.com",
+      proxyUrl: "https://demo.trycloudflare.com",
+      tunnel: {
+        exposureId: "service:wks_1:web",
+        providerId: "cloudflared",
+        state: "ready",
+        url: "https://demo.trycloudflare.com",
+        stability: "ephemeral",
+        detail: null,
+        error: null,
+      },
+      lifecycle: "running",
+      health: "healthy",
+      exitCode: null,
+      terminalId: "term-1",
+    });
+    expect(withTunnel.tunnel).toEqual({
+      exposureId: "service:wks_1:web",
+      providerId: "cloudflared",
+      state: "ready",
+      url: "https://demo.trycloudflare.com",
+      stability: "ephemeral",
+      detail: null,
+      error: null,
+    });
+
+    const withNullTunnel = WorkspaceScriptPayloadSchema.parse({
+      scriptName: "web",
+      hostname: "web",
+      port: 3000,
+      tunnel: null,
+      lifecycle: "running",
+      health: null,
+    });
+    expect(withNullTunnel.tunnel).toBeNull();
+  });
+
+  it("builds and parses service tunnel exposure IDs and clean slugs", () => {
+    const id = buildServiceTunnelExposureId("wks_abc", "dev:web");
+    expect(id).toBe("service:wks_abc:dev:web");
+    expect(parseServiceTunnelExposureId(id)).toEqual({
+      workspaceId: "wks_abc",
+      scriptName: "dev:web",
+    });
+    expect(parseServiceTunnelExposureId("tun_123")).toBeNull();
+    expect(parseServiceTunnelExposureId("service:missing-script")).toBeNull();
+    expect(parseServiceTunnelExposureId("service::web")).toBeNull();
+    expect(parseServiceTunnelExposureId("service:wks_1:")).toBeNull();
+
+    expect(
+      buildServiceTunnelSlug({
+        scriptName: "dev",
+        branchName: "feat/login",
+        projectName: "My App",
+      }),
+    ).toBe("dev--feat-login--my-app");
+    expect(
+      buildServiceTunnelSlug({
+        scriptName: "dev",
+        branchName: "main",
+        projectName: "paseo",
+      }),
+    ).toBe("dev--paseo");
+    expect(
+      buildServiceTunnelSlug({
+        scriptName: "dev",
+        branchName: null,
+        projectName: "paseo",
+      }),
+    ).toBe("dev--paseo");
+
+    const longSlug = buildServiceTunnelSlug({
+      scriptName: "very-long-service-name",
+      branchName: "feature/really-really-long-branch-name-for-testing",
+      projectName: "organization-monorepo-application",
+    });
+    expect(longSlug.length).toBeLessThanOrEqual(63);
+    expect(longSlug).toMatch(/^[a-z0-9-]+--[0-9a-f]{8}$/);
   });
 });
