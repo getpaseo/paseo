@@ -176,6 +176,16 @@
                 },
                 "additionalProperties": {}
               },
+              "options": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              "systemPrompt": {
+                "type": "string"
+              },
               "notes": {
                 "type": "string"
               }
@@ -489,6 +499,12 @@
                   "required": ["id", "label"]
                 }
               },
+              "shownModels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "disallowedTools": {
                 "type": "array",
                 "items": {
@@ -556,6 +572,9 @@
                 "required": ["provider"],
                 "additionalProperties": false
               }
+            },
+            "instructions": {
+              "type": "string"
             }
           },
           "additionalProperties": false

@@ -5,6 +5,7 @@ import { createPiExtensionHost } from "../index.js";
 import { streamPiHistory } from "../../history-mapper.js";
 import type { AgentStreamEvent } from "../../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../../provider-subagents/store.js";
+import { AgentTimeline } from "../../../../timeline/index.js";
 import { PiCustomEntrySchema } from "../../rpc-types.js";
 
 function progress(data: Record<string, unknown>) {
@@ -50,12 +51,13 @@ describe("pi-dynamic-workflows adapter", () => {
     for await (const event of streamPiHistory("pi", [], [], {}, undefined, undefined, entries))
       replay.push(event);
     expect(replay).toEqual(live);
-    const store = new ProviderSubagentStore();
+    const store = new ProviderSubagentStore(new AgentTimeline());
     for (const event of live) {
-      if (event.type === "provider_subagent") store.apply("parent", event.provider, event.event);
+      if (event.type === "provider_subagent")
+        await store.apply("parent", event.provider, event.event);
     }
     expect(
-      store.list("parent").map(({ title, status, parentSubagentId, subtitle }) => ({
+      (await store.list("parent")).map(({ title, status, parentSubagentId, subtitle }) => ({
         title,
         status,
         parentSubagentId,

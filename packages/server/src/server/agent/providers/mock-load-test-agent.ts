@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import type {
   AgentCapabilityFlags,
   AgentClient,
-  AgentFeature,
+  AgentOptionControl,
   AgentLaunchContext,
   AgentMode,
   AgentModelDefinition,
@@ -30,7 +30,9 @@ import type {
   SteerResult,
   ToolCallDetail,
   ToolCallTimelineItem,
+  ConversationRewindCut,
 } from "../agent-sdk-types.js";
+import { RewindNotAppliedError } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 
@@ -460,6 +462,25 @@ function parseLargeAgentStreamPayloadPrompt(
   };
 }
 
+/**
+ * A reply whose code blocks close in two arrivals: one backtick, a pause, then
+ * the other two. Providers and the daemon's coalescing window can end a delta
+ * anywhere, so this is the deterministic version of a closing fence that is
+ * still being typed when a frame paints.
+ */
+const SPLIT_CLOSING_FENCE_PAUSE_MS = 800;
+const SPLIT_CLOSING_FENCE_CHUNKS: ReadonlyArray<{ text: string; pauseMs?: number }> = [
+  { text: "Here is the first snippet:\n\n```ts\nconst answer = 42;\nconsole.log(answer);\n" },
+  { text: "`", pauseMs: SPLIT_CLOSING_FENCE_PAUSE_MS },
+  { text: "``\n\nAnd a second one:\n\n```sh\necho done\n" },
+  { text: "`", pauseMs: SPLIT_CLOSING_FENCE_PAUSE_MS },
+  { text: "``\n\nBoth blocks are closed." },
+];
+
+function isSplitClosingFencePrompt(prompt: AgentPromptInput): boolean {
+  return /stream a code block with a split closing fence/i.test(promptToText(prompt));
+}
+
 function parseAgentStreamStressPrompt(prompt: AgentPromptInput): AgentStreamStressRequest | null {
   const text = promptToText(prompt);
   const match = /emit\s+(\d+)\s+(coalesced\s+|tool\s+)?agent stream updates/i.exec(text);
@@ -715,6 +736,7 @@ function createToolCall(input: {
 export class MockLoadTestAgentClient implements AgentClient {
   readonly provider: AgentProvider = MOCK_LOAD_TEST_PROVIDER_ID;
   readonly capabilities = CAPABILITIES;
+  private readonly sessionHistories = new Map<string, AgentStreamEvent[]>();
 
   constructor(private readonly logger?: Logger) {}
 
@@ -722,9 +744,13 @@ export class MockLoadTestAgentClient implements AgentClient {
     config: AgentSessionConfig,
     _launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
+    const sessionId = randomUUID();
+    const history: AgentStreamEvent[] = [];
+    this.sessionHistories.set(sessionId, history);
     return new MockLoadTestAgentSession({
       config,
-      sessionId: randomUUID(),
+      sessionId,
+      history,
       logger: this.logger,
     });
   }
@@ -735,6 +761,11 @@ export class MockLoadTestAgentClient implements AgentClient {
     _launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+    let history = this.sessionHistories.get(handle.sessionId);
+    if (!history) {
+      history = [];
+      this.sessionHistories.set(handle.sessionId, history);
+    }
     return new MockLoadTestAgentSession({
       config: {
         cwd: metadata.cwd ?? overrides?.cwd ?? process.cwd(),
@@ -743,6 +774,7 @@ export class MockLoadTestAgentClient implements AgentClient {
         provider: MOCK_LOAD_TEST_PROVIDER_ID,
       },
       sessionId: handle.sessionId,
+      history,
       logger: this.logger,
     });
   }
@@ -787,12 +819,12 @@ function getConfiguredAssistantResponses(value: unknown): string[] {
 export class MockLoadTestAgentSession implements AgentSession {
   readonly provider: AgentProvider = MOCK_LOAD_TEST_PROVIDER_ID;
   readonly capabilities = CAPABILITIES;
-  readonly features: AgentFeature[] = [];
+  readonly controls: AgentOptionControl[] = [];
   readonly id: string;
   private readonly usageSessionKey = randomUUID();
 
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
-  private readonly history: AgentStreamEvent[] = [];
+  private readonly history: AgentStreamEvent[];
   private readonly logger?: Logger;
   private activeTurn: ActiveTurn | null = null;
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
@@ -806,24 +838,30 @@ export class MockLoadTestAgentSession implements AgentSession {
   private remainingPromptRejections: number;
   private remainingSteerFailures: number;
 
-  constructor(options: { config: AgentSessionConfig; sessionId: string; logger?: Logger }) {
+  constructor(options: {
+    config: AgentSessionConfig;
+    sessionId: string;
+    history?: AgentStreamEvent[];
+    logger?: Logger;
+  }) {
     this.id = options.sessionId;
+    this.history = options.history ?? [];
     this.logger = options.logger;
     this.modeId = options.config.modeId ?? MOCK_LOAD_TEST_MODE_ID;
     this.modelId = options.config.model ?? MOCK_LOAD_TEST_DEFAULT_MODEL_ID;
     this.assistantResponse =
-      typeof options.config.featureValues?.mockAssistantResponse === "string"
-        ? options.config.featureValues.mockAssistantResponse
+      typeof options.config.providerOptions?.mockAssistantResponse === "string"
+        ? options.config.providerOptions.mockAssistantResponse
         : null;
     this.assistantResponses = getConfiguredAssistantResponses(
-      options.config.featureValues?.mockAssistantResponses,
+      options.config.providerOptions?.mockAssistantResponses,
     );
     this.streamingAssistantResponse =
-      typeof options.config.featureValues?.mockStreamingAssistantResponse === "string"
-        ? options.config.featureValues.mockStreamingAssistantResponse
+      typeof options.config.providerOptions?.mockStreamingAssistantResponse === "string"
+        ? options.config.providerOptions.mockStreamingAssistantResponse
         : null;
     const requestedStreamingInterval =
-      options.config.featureValues?.mockStreamingAssistantIntervalMs;
+      options.config.providerOptions?.mockStreamingAssistantIntervalMs;
     this.streamingAssistantIntervalMs =
       typeof requestedStreamingInterval === "number" &&
       Number.isFinite(requestedStreamingInterval) &&
@@ -831,10 +869,10 @@ export class MockLoadTestAgentSession implements AgentSession {
         ? Math.min(requestedStreamingInterval, 1_000)
         : MOCK_LOAD_TEST_INTERVAL_MS;
     this.rewindError =
-      typeof options.config.featureValues?.mockRewindError === "string"
-        ? options.config.featureValues.mockRewindError
+      typeof options.config.providerOptions?.mockRewindError === "string"
+        ? options.config.providerOptions.mockRewindError
         : null;
-    const requestedPromptRejections = options.config.featureValues?.mockPromptRejections;
+    const requestedPromptRejections = options.config.providerOptions?.mockPromptRejections;
     this.remainingPromptRejections =
       typeof requestedPromptRejections === "number" &&
       Number.isSafeInteger(requestedPromptRejections) &&
@@ -842,7 +880,7 @@ export class MockLoadTestAgentSession implements AgentSession {
         ? requestedPromptRejections
         : 0;
     this.remainingSteerFailures = getPositiveFeatureInteger(
-      options.config.featureValues?.mockSteerAmbiguousFailures,
+      options.config.providerOptions?.mockSteerAmbiguousFailures,
     );
   }
 
@@ -903,6 +941,7 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.activeTurn = turn;
     const largePayload = parseLargeAgentStreamPayloadPrompt(prompt);
     const stress = parseAgentStreamStressPrompt(prompt);
+    const splitClosingFence = isSplitClosingFencePrompt(prompt);
     const questionPrompt = parseMockQuestionPrompt(prompt);
     const structuredBranchName = parseStructuredBranchNamePrompt(prompt);
     const settledAssistantImageMarkdown = parseSettledAssistantImageMarkdown(prompt);
@@ -931,6 +970,8 @@ export class MockLoadTestAgentSession implements AgentSession {
         this.scheduleLargePayloadTurn(turn, largePayload);
       } else if (stress) {
         this.scheduleStressTurn(turn, stress);
+      } else if (splitClosingFence) {
+        this.scheduleSplitClosingFenceTurn(turn);
       } else {
         this.schedule(turn, 0);
       }
@@ -1131,10 +1172,11 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.listeners.clear();
   }
 
-  async revertConversation(input: { messageId: string }): Promise<void> {
+  async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
     this.failConfiguredRewind();
     this.validateRewindTarget(input.messageId);
-    this.keepFirstUserMessageHistory();
+    this.keepHistoryBefore(input.messageId);
+    return { kind: "at_target" };
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
@@ -1142,10 +1184,11 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.validateRewindTarget(input.messageId);
   }
 
-  async revertBoth(input: { messageId: string }): Promise<void> {
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
     this.failConfiguredRewind();
     this.validateRewindTarget(input.messageId);
-    this.keepFirstUserMessageHistory();
+    this.keepHistoryBefore(input.messageId);
+    return { kind: "at_target" };
   }
 
   async setModel(modelId: string | null): Promise<void> {
@@ -1173,7 +1216,7 @@ export class MockLoadTestAgentSession implements AgentSession {
 
   private failConfiguredRewind(): void {
     if (this.rewindError) {
-      throw new Error(this.rewindError);
+      throw new RewindNotAppliedError(this.rewindError);
     }
   }
 
@@ -1185,7 +1228,9 @@ export class MockLoadTestAgentSession implements AgentSession {
         event.item.messageId === messageId,
     );
     if (!isKnownUserMessage) {
-      throw new Error(`Mock rewind target ${messageId} was not found in session history`);
+      throw new RewindNotAppliedError(
+        `Mock rewind target ${messageId} was not found in session history`,
+      );
     }
   }
 
@@ -1266,6 +1311,33 @@ export class MockLoadTestAgentSession implements AgentSession {
       }, 5_000);
       turn.timer.unref?.();
     }, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleSplitClosingFenceTurn(turn: ActiveTurn): void {
+    const chunks = [...SPLIT_CLOSING_FENCE_CHUNKS];
+    const finalText = chunks.map((chunk) => chunk.text).join("");
+    const emitNext = () => {
+      if (this.activeTurn !== turn) {
+        return;
+      }
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      const chunk = chunks.shift();
+      if (chunk === undefined) {
+        this.finishTurnWithText(turn, finalText);
+        return;
+      }
+      turn.emittedTokens += 1;
+      this.emitTimeline(turn.turnId, {
+        type: "assistant_message",
+        text: chunk.text,
+        messageId: turn.assistantMessageId,
+      });
+      turn.timer = setTimeout(emitNext, chunk.pauseMs ?? this.streamingAssistantIntervalMs);
+      turn.timer.unref?.();
+    };
+    turn.timer = setTimeout(emitNext, 0);
     turn.timer.unref?.();
   }
 
@@ -1721,16 +1793,14 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.history.push(event);
   }
 
-  private keepFirstUserMessageHistory(): void {
-    const nextHistory: AgentStreamEvent[] = [];
-    for (const event of this.history) {
-      if (event.type === "timeline" && event.item.type === "user_message") {
-        nextHistory.push(event);
-        break;
-      }
-    }
-    this.history.length = 0;
-    this.history.push(...nextHistory);
+  private keepHistoryBefore(messageId: string): void {
+    const targetIndex = this.history.findIndex(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "user_message" &&
+        event.item.messageId === messageId,
+    );
+    this.history.length = targetIndex;
   }
 
   private clearTurnTimer(turn: ActiveTurn): void {

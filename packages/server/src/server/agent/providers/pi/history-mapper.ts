@@ -1,5 +1,12 @@
 import { mapCustomMessageToToolCall } from "../custom-message.js";
-import type { AgentStreamEvent, AgentTimelineItem, ToolCallDetail } from "../../agent-sdk-types.js";
+import type {
+  AgentMetric,
+  AgentStreamEvent,
+  AgentTimelineItem,
+  ToolCallDetail,
+} from "../../agent-sdk-types.js";
+import type { MeasuredStep } from "../turn-metrics.js";
+import { piReplayedTurns } from "./metrics.js";
 import {
   materializeProviderImage,
   renderProviderImageOutputAsAssistantMarkdown,
@@ -317,22 +324,34 @@ export async function* streamPiHistory(
   extensionHost: PiExtensionHost = createPiExtensionHost(undefined, undefined, 16 * 1024 * 1024),
   signal?: AbortSignal,
   customEntries: readonly PiCustomEntry[] = [],
-): AsyncGenerator<AgentStreamEvent> {
+): AsyncGenerator<AgentStreamEvent, PiHistoryReplay> {
   const mapper = new PiHistoryMapper(provider, userEntries, hooks, extensionHost);
+  const turns = piReplayedTurns();
+  const replay: PiHistoryReplay = { lastReply: null };
+  // Each finished turn's metrics follow its rows, as they do live.
+  const turnCompleted = (metrics: AgentMetric[]): AgentStreamEvent[] =>
+    metrics.length ? [{ type: "turn_completed", provider, metrics }] : [];
   for (const message of messages) {
-    if (signal?.aborted) return;
-    for (const event of await mapper.mapMessages([message])) {
-      if (signal?.aborted) return;
+    if (signal?.aborted) return replay;
+    const events = [
+      ...turnCompleted(turns.observe(message)),
+      ...(await mapper.mapMessages([message])),
+    ];
+    for (const event of events) {
+      if (signal?.aborted) return replay;
       yield event;
     }
   }
+  yield* turnCompleted(turns.end());
+  replay.lastReply = turns.lastReply;
   for (const event of await mapper.hydrate()) {
-    if (signal?.aborted) return;
+    if (signal?.aborted) return replay;
     yield event;
   }
   // Live background entries can arrive during getHistory or child hydration.
   // Drain the growing replay buffer last so an old snapshot cannot win the replay.
   yield* streamCustomEntryHistory({ mapper, customEntries, signal });
+  return replay;
 }
 
 interface PiCustomEntryHistoryInput {
@@ -356,6 +375,11 @@ async function* streamCustomEntryHistory({
       yield event;
     }
   }
+}
+
+export interface PiHistoryReplay {
+  /** The most recent reply replayed, for the session's metrics. */
+  lastReply: MeasuredStep | null;
 }
 
 function toToolResultTimelineItem(input: {

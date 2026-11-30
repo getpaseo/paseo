@@ -19,7 +19,9 @@ import { flushSync } from "react-dom";
 import { withUnistyles } from "react-native-unistyles";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { LoadingState } from "@/components/ui/loading-state";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useTranslation } from "react-i18next";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
@@ -30,20 +32,16 @@ import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy } from "./strategy";
 import {
-  abandonHistoryStartPaginationRequest,
-  createHistoryStartPaginationState,
-  evaluateHistoryStartPagination,
   isHistoryStartLoadingOperation,
-  rearmHistoryStartPagination,
-  settleHistoryStartPagination,
   type HistoryStartPaginationInput,
-  type HistoryStartPaginationTransition,
 } from "./history-start-pagination";
+import { useHistoryStartPagination } from "./use-history-start-pagination";
 import {
   createHistoryStartSettleScheduler,
   type HistoryStartSettleScheduler,
 } from "./history-start-settle-scheduler";
 import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
+import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "@/chat-rail/gutters";
 import { useScrollToMessage } from "./use-scroll-to-message.web";
 
 interface CreateWebStreamStrategyInput {
@@ -60,8 +58,10 @@ const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1;
 const HISTORY_START_SETTLE_FRAMES = 2;
 const HISTORY_START_SLOT_HEIGHT_PX = 32;
 const CONTENT_PADDING_TOP_PX = 16;
+const CONTENT_PADDING_BOTTOM_PX = 16;
 const UPWARD_INPUT_EVIDENCE_TIMEOUT_MS = 100;
 const VIRTUALIZER_SCROLL_MARGIN_PX = HISTORY_START_SLOT_HEIGHT_PX + CONTENT_PADDING_TOP_PX;
+const MAX_SYNC_LAYOUT_PASSES = 16;
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -77,7 +77,17 @@ const historyStartSlotStyle: CSSProperties = {
 };
 
 const streamRowsHostStyle: CSSProperties = { position: "relative", width: "100%" };
+const initialFillStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  pointerEvents: "none",
+};
 
+// Rows and the live auxiliary (turn footer, pending permissions) center their content with
+// `alignSelf`, which only applies inside a flex container.
 const streamRowStyle: CSSProperties = {
   display: "flex",
   flexDirection: "column",
@@ -109,6 +119,127 @@ function isScrollContainerMeasurable(
   scrollContainer: Pick<HTMLElement, "clientHeight" | "scrollHeight">,
 ): boolean {
   return scrollContainer.clientHeight > 0 && scrollContainer.scrollHeight > 0;
+}
+
+function getUnclampedScrollTop(
+  scrollContainer: Pick<HTMLElement, "scrollTop" | "clientHeight" | "scrollHeight">,
+  lastKnownScrollTop: number,
+): number {
+  if (!isScrollContainerMeasurable(scrollContainer)) {
+    return scrollContainer.scrollTop;
+  }
+  const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+  const isBrowserClamped =
+    maxScrollTop < lastKnownScrollTop - 0.5 &&
+    Math.abs(scrollContainer.scrollTop - maxScrollTop) <= 1;
+  return isBrowserClamped ? lastKnownScrollTop : scrollContainer.scrollTop;
+}
+
+interface MountedRowOffset {
+  topWithoutVirtual: number;
+  height: number;
+  mountedIndex: number;
+}
+
+interface MountedRowSnapshot {
+  firstRowId: string | null;
+  offsets: Map<string, MountedRowOffset>;
+}
+
+function findNonVirtualizedRowIndex(
+  segments: Pick<StreamRenderInput["segments"], "historyMounted" | "liveHead">,
+  rowId: string,
+): number {
+  const mountedIndex = segments.historyMounted.findIndex((row) => row.id === rowId);
+  if (mountedIndex >= 0) {
+    return mountedIndex;
+  }
+  const liveHeadIndex = segments.liveHead.findIndex((row) => row.id === rowId);
+  return liveHeadIndex >= 0 ? segments.historyMounted.length + liveHeadIndex : -1;
+}
+
+interface CommittedLayoutMetrics {
+  hasCommittedFlowHeight: boolean;
+  virtualSpacerHeight: number;
+  nonVirtualFlowHeight: number;
+  nonVirtualRowCount: number;
+}
+
+interface ProjectRangeOffsetInput {
+  container: HTMLElement;
+  virtualizer: Virtualizer<HTMLElement, Element>;
+  followOutput: boolean;
+  isJumpSettling: boolean;
+  lastClampedBaselineScrollTop: number;
+  committedLayoutMetrics: CommittedLayoutMetrics;
+  anchorId: string | null;
+  anchorIndex: number;
+  segments: Pick<StreamRenderInput["segments"], "historyMounted" | "liveHead">;
+  mountedSnapshot: MountedRowSnapshot;
+  readingAnchor: ReturnType<typeof createReadingAnchor>;
+  readingRowReplacements: StreamRenderInput["readingRowReplacements"];
+}
+
+function projectRangeOffset(input: ProjectRangeOffsetInput): number {
+  const { container, virtualizer } = input;
+  if (input.isJumpSettling) {
+    return container.scrollTop;
+  }
+  const baseScrollTop = getUnclampedScrollTop(container, input.lastClampedBaselineScrollTop);
+  if (input.followOutput && isScrollContainerMeasurable(container)) {
+    const { committedLayoutMetrics } = input;
+    const currentNonVirtualRowCount =
+      input.segments.historyMounted.length + input.segments.liveHead.length;
+    if (
+      !committedLayoutMetrics.hasCommittedFlowHeight ||
+      currentNonVirtualRowCount < committedLayoutMetrics.nonVirtualRowCount
+    ) {
+      return baseScrollTop;
+    }
+    const projectedFlowHeight =
+      committedLayoutMetrics.nonVirtualFlowHeight + virtualizer.getTotalSize();
+    return Math.max(0, projectedFlowHeight - container.clientHeight);
+  }
+  if (input.anchorIndex >= 0) {
+    const measurement = virtualizer.measurementsCache[input.anchorIndex];
+    if (!measurement) {
+      return baseScrollTop;
+    }
+    return input.readingAnchor.project(
+      baseScrollTop,
+      {
+        id: String(measurement.key),
+        top: measurement.start,
+        height: measurement.size,
+      },
+      input.readingRowReplacements,
+    );
+  }
+  if (!input.anchorId) {
+    return baseScrollTop;
+  }
+  const mountedAnchor = input.mountedSnapshot.offsets.get(input.anchorId);
+  if (!mountedAnchor) {
+    return baseScrollTop;
+  }
+  const currentMountedIndex = findNonVirtualizedRowIndex(input.segments, input.anchorId);
+  const currentFirstMountedId =
+    input.segments.historyMounted[0]?.id ?? input.segments.liveHead[0]?.id ?? null;
+  if (
+    currentMountedIndex !== mountedAnchor.mountedIndex ||
+    currentFirstMountedId !== input.mountedSnapshot.firstRowId
+  ) {
+    return baseScrollTop;
+  }
+  return input.readingAnchor.project(
+    baseScrollTop,
+    {
+      id: input.anchorId,
+      top: mountedAnchor.topWithoutVirtual + virtualizer.getTotalSize(),
+      height: mountedAnchor.height,
+    },
+    input.readingRowReplacements,
+  );
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -298,6 +429,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     viewportRef,
     routeBottomAnchorRequest,
     isAuthoritativeHistoryReady,
+    isInitialHistoryLoading,
+    revealInitialHistory,
     onNearBottomChange,
     onReadingPositionChange,
     onNearHistoryStart,
@@ -306,6 +439,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     olderHistoryProgressKey,
     scrollEnabled,
     contentMaxWidth,
+    outlineInset = 0,
     isMobileBreakpoint,
   } = props;
   const historyVirtualized = useRevisedHistoryRows(
@@ -318,6 +452,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     [historyMounted, historyVirtualized, inputSegments],
   );
   const isActive = useRetainedPanelActive();
+  const { t } = useTranslation();
+  const rowsHostRef = useRef<HTMLDivElement | null>(null);
+  const virtualSpacerRef = useRef<HTMLDivElement | null>(null);
+  const auxiliaryRef = useRef<HTMLDivElement | null>(null);
   const isActiveRef = useRef(isActive);
   const scrollContainerRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLElement | null>(null);
@@ -328,6 +466,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     contentRef.current = node;
   }, []);
   const [followOutput, setFollowOutputr] = useState(true);
+  const [rangeProjectionEpoch, setRangeProjectionEpoch] = useState(0);
   const followOutputRef = useRef(followOutput);
   const setFollowOutput = (value: boolean) => {
     followOutputRef.current = value;
@@ -335,6 +474,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     return value;
   };
   const lastKnownScrollTopRef = useRef(0);
+  const lastClampedBaselineScrollTopRef = useRef(0);
+  const segmentsRef = useRef(segments);
+  segmentsRef.current = segments;
+  const isJumpSettlingRef = useRef<() => boolean>(() => false);
   const mouseScrollGestureRef = useRef<
     | { kind: "scrollbar"; pointerId: number }
     | {
@@ -350,13 +493,23 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const lastTouchClientYRef = useRef<number | null>(null);
   const pendingAutoScrollFrameRef = useRef<number | null>(null);
   const pendingAutoScrollTimeoutRef = useRef<number | null>(null);
+  const deferredLayoutFrameRef = useRef<number | null>(null);
+  const lastProjectedRangeOffsetRef = useRef<number | null>(null);
+  const syncLayoutPassesRef = useRef(0);
+  const syncLayoutResetScheduledRef = useRef(false);
   const historyStartReadyRef = useRef(false);
-  const [historyStartPaginationState, setHistoryStartPaginationState] = useState(
-    createHistoryStartPaginationState,
-  );
-  const historyStartPaginationStateRef = useRef(historyStartPaginationState);
   const readingAnchor = useMemo(createReadingAnchor, []);
   const measuredRowHeights = useRef(new Map<string, { width: number; height: number }>());
+  const mountedRowSnapshotRef = useRef<MountedRowSnapshot>({
+    firstRowId: null,
+    offsets: new Map(),
+  });
+  const committedLayoutMetricsRef = useRef<CommittedLayoutMetrics>({
+    hasCommittedFlowHeight: false,
+    virtualSpacerHeight: 0,
+    nonVirtualFlowHeight: 0,
+    nonVirtualRowCount: 0,
+  });
   const historyStartSettleSchedulerRef = useRef<HistoryStartSettleScheduler | null>(null);
   const lastActiveFollowOutputLayoutRef = useRef<ActiveFollowOutputLayout | null>(null);
   const lastObservedViewportGeometryRef = useRef<ObservedViewportGeometry | null>(null);
@@ -395,37 +548,50 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const rowVirtualizerRef = useRef<Virtualizer<HTMLElement, Element> | null>(null);
   const rangeExtractor = useCallback(
     (range: VirtualRange): number[] => {
-      const anchorIndex = segments.historyVirtualized.findIndex(
-        (row) => row.id === readingAnchor.getRowId(props.readingRowReplacements),
-      );
+      // Busts TanStack's getVirtualIndexes memo when a post-commit check detects a stale projection.
+      void rangeProjectionEpoch;
+      const anchorId = readingAnchor.getRowId(props.readingRowReplacements);
+      const anchorIndex = anchorId
+        ? segments.historyVirtualized.findIndex((row) => row.id === anchorId)
+        : -1;
       const container = scrollContainerRef.current;
       // TanStack has computed the new measurements before calling the extractor.
       // Select against the pending anchor correction, before mounting any rows at
       // the stale pre-prepend offset. The DOM correction still belongs to commit.
       const virtualizer = rowVirtualizerRef.current!;
-      const measurement = virtualizer.measurementsCache[anchorIndex];
-      const correctedOffset =
-        container && measurement
-          ? readingAnchor.project(
-              container.scrollTop,
-              {
-                id: String(measurement.key),
-                top: measurement.start,
-              },
-              props.readingRowReplacements,
-            )
-          : container?.scrollTop;
+      const virtualizerOffset = virtualizer.scrollOffset ?? 0;
+      const correctedOffset = container
+        ? projectRangeOffset({
+            container,
+            virtualizer,
+            followOutput: followOutputRef.current,
+            isJumpSettling: isJumpSettlingRef.current(),
+            lastClampedBaselineScrollTop: lastClampedBaselineScrollTopRef.current,
+            committedLayoutMetrics: committedLayoutMetricsRef.current,
+            anchorId,
+            anchorIndex,
+            segments: segmentsRef.current,
+            mountedSnapshot: mountedRowSnapshotRef.current,
+            readingAnchor,
+            readingRowReplacements: props.readingRowReplacements,
+          })
+        : undefined;
       let visibleRange = range;
+      let projectedRangeOffset: number | null = null;
       if (
         container &&
         correctedOffset !== undefined &&
-        Math.abs(correctedOffset - container.scrollTop) > 0.5
+        Math.abs(correctedOffset - virtualizerOffset) > 0.5
       ) {
-        const first = virtualizer.getVirtualItemForOffset(correctedOffset);
-        const last = virtualizer.getVirtualItemForOffset(correctedOffset + container.clientHeight);
-        if (first && last)
+        const projectedOffset = Math.max(0, correctedOffset);
+        const first = virtualizer.getVirtualItemForOffset(projectedOffset);
+        const last = virtualizer.getVirtualItemForOffset(projectedOffset + container.clientHeight);
+        if (first && last) {
           visibleRange = { ...range, startIndex: first.index, endIndex: last.index };
+          projectedRangeOffset = projectedOffset;
+        }
       }
+      lastProjectedRangeOffsetRef.current = projectedRangeOffset;
       return [
         ...new Set([
           ...defaultRangeExtractor(visibleRange),
@@ -434,7 +600,13 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         ]),
       ].sort((left, right) => left - right);
     },
-    [chatFindRowIndexes, readingAnchor, segments.historyVirtualized, props.readingRowReplacements],
+    [
+      chatFindRowIndexes,
+      rangeProjectionEpoch,
+      readingAnchor,
+      segments.historyVirtualized,
+      props.readingRowReplacements,
+    ],
   );
   const virtualOffsetListener = useRef<((offset: number, scrolling: boolean) => void) | null>(null);
   const observeVirtualOffset = useCallback<typeof observeElementOffset>((instance, onOffset) => {
@@ -445,10 +617,18 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       unsubscribe?.();
     };
   }, []);
-  const contentWidth = contentRef.current?.getBoundingClientRect().width;
+  // The scroll viewport keeps its width when the reading column changes.
+  // Track the effective column width for cached measurements and estimates.
+  const readContentWidth = () => {
+    const available = rowsHostRef.current?.getBoundingClientRect().width;
+    return available ? Math.min(available, contentMaxWidth ?? available) : contentMaxWidth;
+  };
+  const contentWidth = readContentWidth();
   const rowVirtualizer = useVirtualizer({
     count: segments.historyVirtualized.length,
     enabled: shouldUseVirtualizer,
+    // History can become virtualized after the reader has already scrolled the mounted rows.
+    initialOffset: () => scrollContainerRef.current?.scrollTop ?? 0,
     initialRect: {
       width: scrollContainerRef.current?.clientWidth ?? 0,
       height: scrollContainerRef.current?.clientHeight ?? 0,
@@ -459,7 +639,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       const row = segments.historyVirtualized[index];
       const measured = row && measuredRowHeights.current.get(row.id);
       if (measured && measured.width === contentWidth) return measured.height;
-      return row ? estimateStreamItemHeight({ item: row, contentMaxWidth }) : 120;
+      return row
+        ? estimateStreamItemHeight({ item: row, contentMaxWidth: contentWidth ?? 0 })
+        : 120;
     },
     observeElementOffset: observeVirtualOffset,
     rangeExtractor,
@@ -467,6 +649,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     overscan: 8,
   });
   rowVirtualizerRef.current = rowVirtualizer;
+  useLayoutEffect(() => {
+    // Discard offscreen sizes measured with the previous text wrapping.
+    rowVirtualizer.measure();
+  }, [contentMaxWidth, outlineInset, rowVirtualizer]);
   // Scroll correction belongs to the viewport's committed layout. The virtualizer
   // otherwise writes scrollTop before React applies its new row positions.
   rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
@@ -479,62 +665,41 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }
     const bottomAnchorSettled =
       !followOutputRef.current || isScrollContainerNearBottom(scrollContainer);
+    const isUnderfilled =
+      (rowsHostRef.current?.getBoundingClientRect().height ?? 0) +
+        (auxiliaryRef.current?.getBoundingClientRect().height ?? 0) <
+      scrollContainer.clientHeight;
     return {
       distanceFromHistoryStart: scrollContainer.scrollTop,
+      isUnderfilled,
       hasOlderHistory,
       isLoadingOlderHistory,
       // An explicit jump owns the landing position. Revealing another local
       // page here changes the virtual index before the target has mounted.
-      isReady: historyStartReadyRef.current && bottomAnchorSettled && !isJumpSettling(),
+      // Reveal an already-filled viewport during initial layout before paint;
+      // still wait for rAF before auto-fetching older pages on underfilled views.
+      isReady:
+        (historyStartReadyRef.current || !isUnderfilled) &&
+        isAuthoritativeHistoryReady &&
+        bottomAnchorSettled &&
+        !isJumpSettling(),
       progressKey: olderHistoryProgressKey,
     };
   });
-  const applyHistoryStartPaginationTransition = useStableEvent(
-    (transition: HistoryStartPaginationTransition) => {
-      const previousState = historyStartPaginationStateRef.current;
-      historyStartPaginationStateRef.current = transition.state;
-      if (transition.state !== previousState) {
-        setHistoryStartPaginationState(transition.state);
-      }
-      if (!transition.shouldLoad || olderHistoryProgressKey === null) {
-        return;
-      }
-      const requestedProgressKey = olderHistoryProgressKey;
-      void (async () => {
-        const started = await onNearHistoryStart();
-        if (started === true) {
-          return;
-        }
-        applyHistoryStartPaginationTransition({
-          state: abandonHistoryStartPaginationRequest(
-            historyStartPaginationStateRef.current,
-            requestedProgressKey,
-          ),
-          shouldLoad: false,
-        });
-      })();
-    },
+  const { state: historyStartPaginationState, controller: historyStartPagination } =
+    useHistoryStartPagination({
+      initiallyVisible: !isInitialHistoryLoading,
+      read: getHistoryStartPaginationInput,
+      load: async () => onNearHistoryStart(),
+      scheduleSettle: () => scheduleHistoryStartPrependSettle(),
+    });
+  const evaluateHistoryStart = useStableEvent(() => historyStartPagination.update());
+  const disposeHistoryStart = useStableEvent(() => historyStartPagination.dispose());
+  const isHistoryStartSettling = useStableEvent(
+    () => historyStartPagination.state.status === "settling",
   );
-  const evaluateHistoryStart = useStableEvent(() => {
-    const input = getHistoryStartPaginationInput();
-    if (!input) {
-      return;
-    }
-    const transition = evaluateHistoryStartPagination(
-      historyStartPaginationStateRef.current,
-      input,
-    );
-    applyHistoryStartPaginationTransition(transition);
-  });
-  const rearmHistoryStartFromUserIntent = useStableEvent(() => {
-    const rearmed = rearmHistoryStartPagination(historyStartPaginationStateRef.current);
-    if (rearmed === historyStartPaginationStateRef.current) {
-      return;
-    }
-    historyStartPaginationStateRef.current = rearmed;
-    setHistoryStartPaginationState(rearmed);
-    evaluateHistoryStart();
-  });
+  const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
+  const rearmHistoryStartFromUserIntent = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartPrependSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
     if (!scheduler) {
@@ -542,22 +707,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         settleFrames: HISTORY_START_SETTLE_FRAMES,
         requestFrame: (callback) => window.requestAnimationFrame(callback),
         cancelFrame: (frame) => window.cancelAnimationFrame(frame),
-        isSettling: () => historyStartPaginationStateRef.current.status === "settling",
+        isSettling: () => isHistoryStartSettling(),
         isLoading: () => {
           const input = getHistoryStartPaginationInput();
           return !input || input.isLoadingOlderHistory;
         },
-        onSettle: () => {
-          const input = getHistoryStartPaginationInput();
-          if (!input) {
-            return;
-          }
-          const transition = settleHistoryStartPagination(
-            historyStartPaginationStateRef.current,
-            input,
-          );
-          applyHistoryStartPaginationTransition(transition);
-        },
+        onSettle: () => historyStartPagination.settle(),
       });
       historyStartSettleSchedulerRef.current = scheduler;
     }
@@ -570,8 +725,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       "[data-history-row-id][data-index]",
     ) ?? []) {
       const index = Number(element.dataset.index);
+      const measurement = rowVirtualizer.measurementsCache[index];
+      if (!measurement) continue;
       const height = measureVirtualElement(element, undefined, rowVirtualizer);
-      if (rowVirtualizer.measurementsCache[index]?.size === height) continue;
+      if (measurement.size === height) continue;
       rowVirtualizer.resizeItem(index, height);
       resized = true;
     }
@@ -599,6 +756,22 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     [virtualRowObserver],
   );
   useEffect(() => () => virtualRowObserver.disconnect(), [virtualRowObserver]);
+
+  const cancelDeferredLayoutPass = useCallback(() => {
+    const pendingFrame = deferredLayoutFrameRef.current;
+    if (pendingFrame !== null) {
+      deferredLayoutFrameRef.current = null;
+      window.cancelAnimationFrame(pendingFrame);
+    }
+  }, []);
+
+  useEffect(
+    () => () => {
+      cancelDeferredLayoutPass();
+      syncLayoutPassesRef.current = 0;
+    },
+    [cancelDeferredLayoutPass],
+  );
 
   const cancelPendingStickToBottom = useCallback(() => {
     const pendingFrame = pendingAutoScrollFrameRef.current;
@@ -631,16 +804,34 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       window.performance.now() + UPWARD_INPUT_EVIDENCE_TIMEOUT_MS;
   }, []);
 
+  const hasUpwardInputEvidence = useCallback(() => {
+    const mouseGesture = mouseScrollGestureRef.current;
+    return (
+      mouseGesture?.kind === "scrollbar" ||
+      (mouseGesture?.kind === "autoscroll" && mouseGesture.hasUpwardEvidence) ||
+      window.performance.now() < upwardInputEvidenceUntilRef.current
+    );
+  }, []);
+
   useLayoutEffect(() => {
     if (isActive) {
       return;
     }
     cancelPendingStickToBottom();
+    cancelDeferredLayoutPass();
+    lastProjectedRangeOffsetRef.current = null;
+    syncLayoutPassesRef.current = 0;
     historyStartSettleSchedulerRef.current?.cancel();
     clearMouseScrollGesture();
     clearUpwardInputEvidence();
     lastTouchClientYRef.current = null;
-  }, [cancelPendingStickToBottom, clearMouseScrollGesture, clearUpwardInputEvidence, isActive]);
+  }, [
+    cancelDeferredLayoutPass,
+    cancelPendingStickToBottom,
+    clearMouseScrollGesture,
+    clearUpwardInputEvidence,
+    isActive,
+  ]);
 
   const scrollMessagesToBottom = useCallback(
     (behavior: ScrollBehaviorLike = "auto") => {
@@ -657,6 +848,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       }
       scrollElementToBottom(scrollContainer, behavior);
       lastKnownScrollTopRef.current = scrollContainer.scrollTop;
+      lastClampedBaselineScrollTopRef.current = scrollContainer.scrollTop;
       syncNearBottom(scrollContainer, onNearBottomChange);
       evaluateHistoryStart();
     },
@@ -729,6 +921,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     setFollowOutput,
     onNearBottomChange,
   });
+  isJumpSettlingRef.current = isJumpSettling;
 
   // Row tops in content coordinates, which survive scrolling.
   const measureRows = useStableEvent(() => {
@@ -737,13 +930,88 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (!container || !content) return null;
     const viewportTop = container.getBoundingClientRect().top;
     const scrollTop = container.scrollTop;
-    const width = content.getBoundingClientRect().width;
-    return Array.from(content.querySelectorAll<HTMLElement>("[data-history-row-id]"), (element) => {
-      const bounds = element.getBoundingClientRect();
-      const id = element.dataset.historyRowId!;
-      measuredRowHeights.current.set(id, { width, height: bounds.height });
-      return { id, top: bounds.top - viewportTop + scrollTop, height: bounds.height };
+    const width = readContentWidth() ?? 0;
+    const virtualSpacerHeight = virtualSpacerRef.current?.getBoundingClientRect().height ?? 0;
+    const rowsHostHeight = rowsHostRef.current?.getBoundingClientRect().height ?? 0;
+    const auxiliaryHeight = auxiliaryRef.current?.getBoundingClientRect().height ?? 0;
+    const shouldTrackMountedOffsets = !followOutputRef.current;
+    const mountedOffsets = mountedRowSnapshotRef.current.offsets;
+    mountedOffsets.clear();
+    let firstRowId: string | null = null;
+    let mountedIndex = 0;
+    const rows = Array.from(
+      content.querySelectorAll<HTMLElement>("[data-history-row-id]"),
+      (element) => {
+        const bounds = element.getBoundingClientRect();
+        const id = element.dataset.historyRowId!;
+        const top = bounds.top - viewportTop + scrollTop;
+        measuredRowHeights.current.set(id, { width, height: bounds.height });
+        if (!element.hasAttribute("data-index")) {
+          if (shouldTrackMountedOffsets) {
+            if (firstRowId === null) {
+              firstRowId = id;
+            }
+            mountedOffsets.set(id, {
+              topWithoutVirtual: top - virtualSpacerHeight,
+              height: bounds.height,
+              mountedIndex,
+            });
+          }
+          mountedIndex += 1;
+        }
+        return { id, top, height: bounds.height };
+      },
+    );
+    mountedRowSnapshotRef.current.firstRowId = firstRowId;
+    committedLayoutMetricsRef.current = {
+      hasCommittedFlowHeight: true,
+      virtualSpacerHeight,
+      nonVirtualFlowHeight:
+        VIRTUALIZER_SCROLL_MARGIN_PX +
+        Math.max(0, rowsHostHeight - virtualSpacerHeight) +
+        auxiliaryHeight +
+        CONTENT_PADDING_BOTTOM_PX,
+      nonVirtualRowCount: mountedIndex,
+    };
+    return rows;
+  });
+
+  const scheduleDeferredLayoutPass = useStableEvent(() => {
+    if (deferredLayoutFrameRef.current !== null || !isActiveRef.current) {
+      return;
+    }
+    deferredLayoutFrameRef.current = window.requestAnimationFrame(() => {
+      deferredLayoutFrameRef.current = null;
+      syncLayoutPassesRef.current = 0;
+      if (!isActiveRef.current) {
+        return;
+      }
+      if (measureVirtualizedRows()) {
+        return;
+      }
+      reconcileReadingPosition();
+      if (followOutputRef.current && scrollContainerRef.current) {
+        reconcileProjectedRange(scrollContainerRef.current);
+      }
     });
+  });
+
+  const reconcileProjectedRange = useStableEvent((container: HTMLElement): boolean => {
+    const projectedOffset = lastProjectedRangeOffsetRef.current;
+    if (projectedOffset === null) {
+      return false;
+    }
+    if (Math.abs(container.scrollTop - projectedOffset) <= 0.5) {
+      lastProjectedRangeOffsetRef.current = null;
+      return false;
+    }
+    if (syncLayoutPassesRef.current >= MAX_SYNC_LAYOUT_PASSES) {
+      scheduleDeferredLayoutPass();
+      return true;
+    }
+    lastProjectedRangeOffsetRef.current = null;
+    setRangeProjectionEpoch((value) => value + 1);
+    return true;
   });
 
   const reconcileReadingPosition = useStableEvent(() => {
@@ -753,8 +1021,11 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (!rows) return;
     const shouldAnchor = !followOutputRef.current && !isJumpSettling();
     if (!shouldAnchor) readingAnchor.reset();
+    const anchorScrollTop = shouldAnchor
+      ? getUnclampedScrollTop(container, lastClampedBaselineScrollTopRef.current)
+      : container.scrollTop;
     const correctedTop = readingAnchor.reconcile(
-      container.scrollTop,
+      anchorScrollTop,
       rows,
       false,
       props.readingRowReplacements,
@@ -766,9 +1037,20 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (Math.abs(correctedTop - container.scrollTop) > 0.5) {
       container.scrollTop = correctedTop;
       lastKnownScrollTopRef.current = container.scrollTop;
+    }
+    lastClampedBaselineScrollTopRef.current = container.scrollTop;
+    const virtualizerOffset = rowVirtualizer.scrollOffset ?? 0;
+    if (virtualOffsetListener.current && Math.abs(container.scrollTop - virtualizerOffset) > 0.5) {
+      if (syncLayoutPassesRef.current >= MAX_SYNC_LAYOUT_PASSES) {
+        scheduleDeferredLayoutPass();
+        return;
+      }
       // The DOM scroll event arrives later. Fill the corrected virtual range in
       // this layout so the reader does not get a frame containing only the pin.
-      virtualOffsetListener.current?.(container.scrollTop, false);
+      virtualOffsetListener.current(container.scrollTop, false);
+    }
+    if (reconcileProjectedRange(container)) {
+      return;
     }
     // A disclosure that closes back to the end of the list rejoins the output.
     if (disclosurePendingRef.current) {
@@ -780,26 +1062,52 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   // Apply row positions and their scroll correction in the same paint, including
   // the ordinary-to-virtualized handoff and measurements of newly mounted rows.
   useLayoutEffect(() => {
+    if (!isActive) {
+      cancelDeferredLayoutPass();
+      lastProjectedRangeOffsetRef.current = null;
+      syncLayoutPassesRef.current = 0;
+      return;
+    }
+    if (syncLayoutPassesRef.current >= MAX_SYNC_LAYOUT_PASSES) {
+      scheduleDeferredLayoutPass();
+      return;
+    }
+    syncLayoutPassesRef.current += 1;
+    if (!syncLayoutResetScheduledRef.current) {
+      syncLayoutResetScheduledRef.current = true;
+      queueMicrotask(() => {
+        syncLayoutResetScheduledRef.current = false;
+        syncLayoutPassesRef.current = 0;
+      });
+    }
     // Commit positions for every resized row before accepting reading geometry.
     // Child layout can change during this commit, ahead of ResizeObserver delivery.
-    if (!isActive || measureVirtualizedRows()) return;
+    if (measureVirtualizedRows()) return;
+    cancelDeferredLayoutPass();
     reconcileReadingPosition();
   }, [
+    cancelDeferredLayoutPass,
     contentWidth,
     isActive,
     segments,
     virtualRows,
     measureVirtualizedRows,
     reconcileReadingPosition,
+    scheduleDeferredLayoutPass,
   ]);
 
   const stopFollowingOutputFromUserIntent = useStableEvent(() => {
+    finishInitialFill();
     cancelPendingStickToBottom();
     if (followOutputRef.current) {
       setFollowOutput(false);
     }
     rearmHistoryStartFromUserIntent();
   });
+
+  useEffect(() => {
+    if (revealInitialHistory) finishInitialFill();
+  }, [finishInitialFill, revealInitialHistory]);
 
   const handleDomScroll = useCallback(() => {
     const scrollContainer = scrollContainerRef.current;
@@ -812,19 +1120,20 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const scrolledUp = currentScrollTop < lastKnownScrollTopRef.current - USER_SCROLL_DELTA_EPSILON;
     const scrolledDown =
       currentScrollTop > lastKnownScrollTopRef.current + USER_SCROLL_DELTA_EPSILON;
-    const mouseGesture = mouseScrollGestureRef.current;
-    const hasUpwardInputEvidence =
-      mouseGesture?.kind === "scrollbar" ||
-      (mouseGesture?.kind === "autoscroll" && mouseGesture.hasUpwardEvidence) ||
-      window.performance.now() < upwardInputEvidenceUntilRef.current;
+    const userScrolledUp = scrolledUp && hasUpwardInputEvidence();
 
     if (!followOutputRef.current && isAtBottom && scrolledDown && !isJumpSettling()) {
       setFollowOutput(true);
-    } else if (followOutputRef.current && scrolledUp && hasUpwardInputEvidence) {
+    } else if (followOutputRef.current && userScrolledUp) {
       stopFollowingOutputFromUserIntent();
+    } else if (userScrolledUp) {
+      // Wheel listeners can run before or after the browser applies the scroll, so the
+      // upward scroll itself re-arms loading when it reaches the start.
+      rearmHistoryStartFromUserIntent();
     }
 
     lastKnownScrollTopRef.current = currentScrollTop;
+    lastClampedBaselineScrollTopRef.current = currentScrollTop;
     if (!followOutputRef.current && !isJumpSettling() && (scrolledUp || scrolledDown)) {
       readingAnchor.scroll(currentScrollTop);
     }
@@ -832,8 +1141,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     evaluateHistoryStart();
   }, [
     evaluateHistoryStart,
+    hasUpwardInputEvidence,
     isJumpSettling,
     readingAnchor,
+    rearmHistoryStartFromUserIntent,
     stopFollowingOutputFromUserIntent,
     updateScrollMetrics,
   ]);
@@ -846,10 +1157,11 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     return () => {
       window.cancelAnimationFrame(frame);
       historyStartReadyRef.current = false;
+      disposeHistoryStart();
       historyStartSettleSchedulerRef.current?.cancel();
       historyStartSettleSchedulerRef.current = null;
     };
-  }, [evaluateHistoryStart]);
+  }, [disposeHistoryStart, evaluateHistoryStart]);
 
   useLayoutEffect(() => {
     if (!isActiveRef.current || !isActivationReady) {
@@ -915,11 +1227,15 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (!followOutputRef.current || resumedUnchangedLayout) return;
     cancelPendingStickToBottom();
     scrollMessagesToBottom("auto");
+    if (scrollContainerRef.current) {
+      reconcileProjectedRange(scrollContainerRef.current);
+    }
   }, [
     activationKey,
     cancelPendingStickToBottom,
     isActive,
     isActivationReady,
+    reconcileProjectedRange,
     renderLiveAuxiliary,
     scrollMessagesToBottom,
     segments.historyMounted,
@@ -938,16 +1254,18 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       updateScrollMetrics();
     }
     evaluateHistoryStart();
-    if (historyStartPaginationStateRef.current.status === "settling") {
+    if (isHistoryStartSettling()) {
       scheduleHistoryStartPrependSettle();
     }
   }, [
     evaluateHistoryStart,
     hasOlderHistory,
     isActive,
+    isAuthoritativeHistoryReady,
     isLoadingOlderHistory,
     olderHistoryProgressKey,
     scheduleHistoryStartPrependSettle,
+    isHistoryStartSettling,
     segments.historyMounted.length,
     segments.historyVirtualized.length,
     segments.liveHead.length,
@@ -985,8 +1303,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       } else {
         lastObservedViewportGeometryRef.current = nextGeometry;
       }
-      reconcileReadingPosition();
-      if (historyStartPaginationStateRef.current.status === "settling") {
+      if (deferredLayoutFrameRef.current === null) {
+        reconcileReadingPosition();
+      }
+      if (isHistoryStartSettling()) {
         scheduleHistoryStartPrependSettle();
       }
       updateScrollMetrics();
@@ -1020,6 +1340,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     isActive,
     reportReadingPosition,
     scheduleHistoryStartPrependSettle,
+    isHistoryStartSettling,
     forceStickToBottom,
     updateScrollMetrics,
     measureVirtualizedRows,
@@ -1190,11 +1511,15 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         }
         scheduleStickToBottom();
       },
-      holdRow: (rowId, apply) => {
+      holdRow: (rowId, apply, triggerEdge) => {
         cancelPendingStickToBottom();
         setFollowOutput(false);
         const row = measureRows()?.find((candidate) => candidate.id === rowId);
-        if (row) readingAnchor.pin(row);
+        const scrollTop = scrollContainerRef.current?.scrollTop;
+        if (scrollTop !== undefined) {
+          lastClampedBaselineScrollTopRef.current = scrollTop;
+        }
+        if (row && scrollTop !== undefined) readingAnchor.pin(row, triggerEdge, scrollTop);
         disclosurePendingRef.current = true;
         apply();
       },
@@ -1218,17 +1543,23 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   ]);
 
   const contentContainerStyle = useMemo((): CSSProperties => {
+    const gutter = isMobileBreakpoint ? 8 : CHAT_COLUMN_BASE_GUTTER;
+    const { paddingLeft, paddingRight } = resolveChatColumnGutters({
+      gutter,
+      outlineInset,
+      contentMaxWidth,
+    });
     return {
       display: "flex",
       flexDirection: "column",
       minHeight: "100%",
       paddingTop: CONTENT_PADDING_TOP_PX,
-      paddingBottom: 16,
-      paddingLeft: isMobileBreakpoint ? 8 : 16,
-      paddingRight: isMobileBreakpoint ? 8 : 16,
+      paddingBottom: CONTENT_PADDING_BOTTOM_PX,
+      paddingLeft,
+      paddingRight,
       boxSizing: "border-box",
     };
-  }, [isMobileBreakpoint]);
+  }, [contentMaxWidth, isMobileBreakpoint, outlineInset]);
   const scrollContainerStyle = useMemo((): CSSProperties => {
     const overlayScrollbarEnabled = scrollEnabled && !isMobileBreakpoint;
     return {
@@ -1241,8 +1572,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       // Detached reading has one owner: reconcileReadingPosition.
       overflowAnchor: followOutput ? "auto" : "none",
       scrollbarWidth: overlayScrollbarEnabled ? "none" : undefined,
+      opacity: historyStartPaginationState.visible ? 1 : 0,
     };
-  }, [followOutput, isMobileBreakpoint, scrollEnabled]);
+  }, [followOutput, historyStartPaginationState.visible, isMobileBreakpoint, scrollEnabled]);
   const viewportStyle = useMemo(
     (): CSSProperties => ({
       position: "relative",
@@ -1319,14 +1651,21 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const isLoadingOperation = isHistoryStartLoadingOperation(historyStartPaginationState);
     return (
       <div style={historyStartSlotStyle} data-testid="older-history-slot">
-        {isLoadingOperation ? (
+        {isLoadingOperation && (
           <div data-testid="load-older-history-spinner">
             <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
           </div>
-        ) : null}
+        )}
+        {!isLoadingOperation &&
+          historyStartPaginationState.status === "failed" &&
+          hasOlderHistory && (
+            <button type="button" onClick={rearmHistoryStartFromUserIntent}>
+              {t("paneFind.retry")}
+            </button>
+          )}
       </div>
     );
-  }, [historyStartPaginationState]);
+  }, [historyStartPaginationState, hasOlderHistory, rearmHistoryStartFromUserIntent, t]);
   const shouldRenderEmpty =
     !boundary.hasMountedHistory &&
     !boundary.hasVirtualizedHistory &&
@@ -1346,8 +1685,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       >
         <div ref={handleContentRef} style={contentContainerStyle}>
           {historyStartSlot}
-          <div style={streamRowsHostStyle}>
-            <div style={virtualRowsContainerStyle} />
+          <div ref={rowsHostRef} style={streamRowsHostStyle}>
+            <div ref={virtualSpacerRef} style={virtualRowsContainerStyle} />
             {[
               ...virtualRows.map((virtualRow) => {
                 const item = segments.historyVirtualized[virtualRow.index];
@@ -1374,10 +1713,17 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
               ...mountedRows,
             ]}
           </div>
-          {liveAuxiliary}
+          <div ref={auxiliaryRef} style={streamRowStyle}>
+            {liveAuxiliary}
+          </div>
           {shouldRenderEmpty ? listEmptyComponent : null}
         </div>
       </div>
+      {!historyStartPaginationState.visible ? (
+        <div style={initialFillStyle}>
+          <LoadingState testID="agent-initial-fill" title={t("agentPanel.states.loadingHistory")} />
+        </div>
+      ) : null}
       {scrollEnabled && !isMobileBreakpoint ? (
         <DomOverlayScrollbar
           scrollContainerRef={scrollContainerRef}
