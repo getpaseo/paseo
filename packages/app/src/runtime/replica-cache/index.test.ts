@@ -233,6 +233,18 @@ function timeline(text = "Cached") {
   };
 }
 
+async function cacheMultiByteTimelineAfterOtherHost(
+  storage: MemoryStorage,
+  maxBytes?: number,
+): Promise<void> {
+  const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+  cache.setHosts([SERVER_ID, "other-host"]);
+  cache.commitTimeline("other-host", "agent-1", timeline("other host"));
+  await cache.flush();
+  cache.commitTimeline(SERVER_ID, "agent-1", timeline(`plain café 日本語 ${"🙂".repeat(50)}`));
+  await cache.flush();
+}
+
 it("keeps the unsettled turn with the cached messages", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
@@ -976,6 +988,26 @@ describe("ReplicaCache", () => {
     expect(storage.rows.has(`${SERVER_ID}:agent:agent-1`)).toBe(false);
     expect(storage.rows.has(`${SERVER_ID}:project:project-1`)).toBe(true);
   });
+
+  it.each([
+    { slack: 0, retained: [SERVER_ID, "other-host"] },
+    { slack: -1, retained: [SERVER_ID] },
+  ])(
+    "evicts on the exact stored size of text of every UTF-8 width (budget slack $slack)",
+    async ({ slack, retained }) => {
+      const unbounded = new MemoryStorage();
+      await cacheMultiByteTimelineAfterOtherHost(unbounded);
+      let storedBytes = 0;
+      for (const row of unbounded.rows.values()) storedBytes += Buffer.byteLength(row.payload);
+      const storage = new MemoryStorage();
+
+      await cacheMultiByteTimelineAfterOtherHost(storage, storedBytes + slack);
+
+      const cachedHosts = new Set<string>();
+      for (const row of storage.rows.values()) cachedHosts.add(row.serverId);
+      expect([...cachedHosts].sort()).toEqual(retained);
+    },
+  );
 
   it("removes a targeted corrupt row from eviction bookkeeping", async () => {
     const otherServerId = "other-host";
