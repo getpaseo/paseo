@@ -954,6 +954,19 @@ it("keeps table cell pipes escaped in text/plain table syntax and literal in tex
   expect(content?.html).toContain("<td>Value | detail</td>");
 });
 
+it("keeps a table cell's line breaks inside its row", () => {
+  const message = mountFixture();
+  message.innerHTML =
+    "<table><thead><tr><th>Name<br>label</th><th>Note</th></tr></thead><tbody><tr><td>first<br>second</td><td>&lt;br&gt; stays text</td></tr></tbody></table>";
+  const content = createAssistantSelectionClipboardContent(selectNodeContents(message));
+  expect(content?.plainText).toBe(
+    "| Name<br>label | Note |\n| --- | --- |\n| first<br>second | <br> stays text |",
+  );
+  expect(content?.html).toContain("<th>Name<br>\nlabel</th>");
+  expect(content?.html).toContain("<td>first<br>\nsecond</td>");
+  expect(content?.html).toContain("<td>&lt;br&gt; stays text</td>");
+});
+
 it("copies a workspace image path instead of its temporary display URL", () => {
   const message = mountFixture();
   const sources = JSON.stringify({ "blob:preview": "assets/chart.png" });

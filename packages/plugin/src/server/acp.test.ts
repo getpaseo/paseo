@@ -7457,6 +7457,46 @@ describe("ACP tool call rows", () => {
     }
   });
 
+  it("returns enough sessions and closes the connection when another page stalls", async () => {
+    const harness = connectorHarness({
+      capabilities: { sessionCapabilities: { list: {} } },
+      handleRequest(runtime, request) {
+        if (request.method !== "session/list") return false;
+        const { cursor } = request.params as { cursor?: string };
+        if (!cursor) {
+          runtime.respond(request, {
+            sessions: [{ sessionId: "s1", cwd: "/repo", title: "First page" }],
+            nextCursor: "stalled",
+          });
+        }
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "stalled-listing",
+      label: "Stalled listing",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.list"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const findListing = () =>
+      harness.instances.find((instance) => countRequests(instance, "session/list") > 0);
+    try {
+      await connection.send({ type: "sessions", requestId: "list", limit: 1 });
+      const listed = await waitForEvent(events, (event) => event.type === "sessions");
+      expect(listed).toMatchObject({ sessions: [{ title: "First page" }] });
+      await expect.poll(findListing).toMatchObject({ readsCanceled: true, writesClosed: true });
+      const requests = findListing()?.requests.filter(
+        (request) => request.method === "session/list",
+      );
+      expect(requests?.map((request) => request.params)).toEqual([{}, { cursor: "stalled" }]);
+    } finally {
+      const listing = findListing();
+      if (listing && !listing.readsCanceled) listing.closeFromAgent();
+      await connection.close();
+    }
+  });
+
   it("resumes the generic ACP adapter's saved Auto Accept toggle in the unattended mode", async () => {
     const harness = connectorHarness({
       configOptions: [

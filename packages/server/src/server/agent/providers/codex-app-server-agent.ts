@@ -45,6 +45,9 @@ import {
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
+  type ConversationRewindCut,
+  type ConversationRewindResult,
+  RewindNotAppliedError,
 } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { runProviderRefreshActivity } from "../provider-refresh-deadline.js";
@@ -146,10 +149,12 @@ import {
 } from "../provider-notices.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import {
+  applyCodexMcpToolApproval,
   applyCodexToolPolicy,
   CodexProviderOptionsSchema,
   type CodexProviderOptions,
 } from "./codex/options.js";
+import { PASEO_MCP_SERVER_NAME } from "../runtime-mcp-config.js";
 
 function assertChildWithPipes(
   child: ChildProcess,
@@ -355,6 +360,7 @@ interface CodexAppServerAgentDeps {
     extends: string;
   };
   customCodexConfig?: CodexCustomProviderConfig | null;
+  voiceToolsEnabled?: boolean;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
   _createCodexClient?: (
@@ -4974,6 +4980,13 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       if (review) this.preparePlanReviewDispatch(review, turnStart.params);
       await this.client.request("turn/start", turnStart.params, TURN_START_TIMEOUT_MS);
+      // The revision may already have proposed a new plan while the acknowledgement was in flight.
+      if (review?.mode === "plan" && this.pendingPermissions.has(review.permissionRequestId)) {
+        this.resolvePlanPermission(review.permissionRequestId, {
+          behavior: "deny",
+          message: "Superseded by plan feedback",
+        });
+      }
       return { turnId };
     } catch (error) {
       this.pendingForegroundTurnIdentification?.resolve(null);
@@ -5004,7 +5017,6 @@ export class CodexAppServerAgentSession implements AgentSession {
     } else {
       delete params.collaborationMode;
     }
-    this.dismissPendingPlanApprovals("Superseded by plan feedback");
   }
 
   async steerActiveTurn(
@@ -5127,6 +5139,11 @@ export class CodexAppServerAgentSession implements AgentSession {
           : { index, turnId: this.userMessageProviderTurnIds.get(messageId) ?? null };
       },
       count: () => this.userMessageTurnIds.length,
+      list: () =>
+        this.userMessageTurnIds.map((messageId) => ({
+          messageId,
+          turnId: this.userMessageProviderTurnIds.get(messageId) ?? null,
+        })),
     };
   }
 
@@ -5581,43 +5598,69 @@ export class CodexAppServerAgentSession implements AgentSession {
       : null;
   }
 
-  async revertConversation(input: { messageId: string }): Promise<void> {
-    await this.connect();
-    if (!this.client) {
-      throw new Error("Codex client is not initialized");
+  async revertConversation(input: { messageId: string }): Promise<ConversationRewindResult> {
+    let threadBefore: string | null;
+    let client: CodexAppServerClient;
+    try {
+      await this.connect();
+      if (!this.client) {
+        throw new Error("Codex client is not initialized");
+      }
+      if (this.currentThreadId) {
+        await this.ensureThreadLoaded();
+      } else {
+        await this.ensureThread();
+      }
+      await this.ensureHistoryIndexed();
+      threadBefore = this.currentThreadId;
+      client = this.client;
+    } catch (error) {
+      throw RewindNotAppliedError.from(error);
     }
-    if (this.currentThreadId) {
-      await this.ensureThreadLoaded();
-    } else {
-      await this.ensureThread();
-    }
-    await this.ensureHistoryIndexed();
 
-    await revertCodexConversation({
-      client: this.client,
-      threadId: this.currentThreadId,
-      messageId: input.messageId,
-      cwd: this.config.cwd ?? null,
-      model: this.config.model ?? null,
-      serviceTier: this.serviceTier,
-      config: this.buildCodexInnerConfig(),
-      developerInstructions: this.threadDeveloperInstructions(),
-      userMessageTurns: this.codexUserMessageTurns(),
-      threadRollbackAvailable: this.threadRollbackAvailable,
-      setThreadId: async (threadId) => {
-        await this.instructionSnapshot.apply(
-          threadId,
-          this.client!.request.bind(this.client),
-          this.supportsInstructionSnapshots,
-        );
-        this.currentThreadId = threadId;
-        // Codex writes a forked thread's rollout when it forks it, even before any turn.
-        this.savedThreadId = threadId;
-        this.cachedRuntimeInfo = null;
-        this.stagedHistory = await this.readThreadHistory(this.client);
-        this.reconcileAsyncQuestionsAfterRewind(this.stagedHistory.timeline);
-      },
-    });
+    // The rewind forks; the thread it started from stays as it was. It happened once this session
+    // continues the fork.
+    let failure: unknown = null;
+    let cut: ConversationRewindCut | null = null;
+    try {
+      cut = await revertCodexConversation({
+        client,
+        threadId: threadBefore,
+        messageId: input.messageId,
+        cwd: this.config.cwd ?? null,
+        model: this.config.model ?? null,
+        serviceTier: this.serviceTier,
+        config: this.buildCodexInnerConfig(),
+        developerInstructions: this.threadDeveloperInstructions(),
+        userMessageTurns: this.codexUserMessageTurns(),
+        threadRollbackAvailable: this.threadRollbackAvailable,
+        setThreadId: async (threadId) => {
+          await this.instructionSnapshot.apply(
+            threadId,
+            client.request.bind(client),
+            this.supportsInstructionSnapshots,
+          );
+          this.currentThreadId = threadId;
+          // Codex writes a forked thread's rollout when it forks it, even before any turn.
+          this.savedThreadId = threadId;
+          this.cachedRuntimeInfo = null;
+          this.stagedHistory = await this.readThreadHistory(client);
+          this.reconcileAsyncQuestionsAfterRewind(this.stagedHistory.timeline);
+        },
+      });
+    } catch (error) {
+      failure = error;
+    }
+    if (this.currentThreadId === threadBefore) {
+      throw RewindNotAppliedError.from(
+        failure ?? new Error("Codex did not switch to the rewound thread"),
+      );
+    }
+    if (failure) {
+      this.logger.warn({ err: failure }, "Codex rewound the conversation but failed afterwards");
+    }
+    // A failure after the switch leaves what the fork kept unreported; the resumed history shows it.
+    return cut ?? { kind: "unreported" };
   }
 
   async interrupt(): Promise<void> {
@@ -6202,7 +6245,10 @@ export class CodexAppServerAgentSession implements AgentSession {
         }
       }
     }
-    const configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
+    let configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
+    if (this.deps.voiceToolsEnabled && this.config.mcpServers?.[PASEO_MCP_SERVER_NAME]) {
+      configured = applyCodexMcpToolApproval(configured, PASEO_MCP_SERVER_NAME, "speak");
+    }
     return Object.keys(configured).length > 0 ? configured : null;
   }
 
@@ -8459,7 +8505,11 @@ export class CodexAppServerAgentClient implements AgentClient {
       null,
       this.logger,
       async () => spawn(),
-      { ...this.sessionDeps(launchContext?.env), environment },
+      {
+        ...this.sessionDeps(launchContext?.env),
+        environment,
+        ...(launchContext?.voiceToolsEnabled ? { voiceToolsEnabled: true } : {}),
+      },
       options?.persistSession === false,
       goalsEnabled,
       autoReviewEnabled,
@@ -8497,7 +8547,11 @@ export class CodexAppServerAgentClient implements AgentClient {
       handle,
       this.logger,
       async () => spawn(),
-      { ...this.sessionDeps(launchContext?.env), environment },
+      {
+        ...this.sessionDeps(launchContext?.env),
+        environment,
+        ...(launchContext?.voiceToolsEnabled ? { voiceToolsEnabled: true } : {}),
+      },
       false,
       goalsEnabled,
       autoReviewEnabled,

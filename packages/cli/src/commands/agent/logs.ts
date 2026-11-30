@@ -446,10 +446,10 @@ export async function runLogsCommand(
     const transcript = formatAgentActivityTranscript(timelineItems, tailCount);
     console.log(transcript);
   } catch (err) {
+    await client.close().catch(() => {});
     if (err && typeof err === "object" && "code" in err) throw err;
     const message = err instanceof Error ? err.message : String(err);
     console.error(`Error: Failed to get logs: ${message}`);
-    await client.close().catch(() => {});
     process.exit(1);
   }
 }
@@ -491,7 +491,6 @@ async function runFollowMode({
     } catch (error) {
       console.warn("Warning: failed to fetch existing timeline", error);
     }
-
     // Apply filter to existing items
     if (options.filter) {
       existingItems = existingItems.filter((item) => matchesFilter(item, options.filter));
@@ -520,6 +519,11 @@ async function runFollowMode({
       if (message.type === "agent.timeline.replacement") {
         writer.end();
         notice("\n[Timeline replaced; earlier output is no longer current]");
+        return;
+      }
+      if (message.type === "agent.timeline.rewind") {
+        writer.end();
+        notice("\n[Conversation rewound; output since the rewound message is no longer current]");
         return;
       }
 

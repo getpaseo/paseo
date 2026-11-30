@@ -29,7 +29,7 @@ function timeline(agentId: string, text: string) {
         id: "message-1",
         text,
         timestamp: new Date("2026-07-18T08:02:00.000Z"),
-        timelineCursor: { epoch: "epoch-1", seq: 12 },
+        timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
       },
     ],
     range: { epoch: "epoch-1", startSeq: 1, endSeq: 12 },

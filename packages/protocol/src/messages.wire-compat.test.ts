@@ -217,6 +217,64 @@ describe("wire schema compatibility", () => {
     });
   });
 
+  test("rewind operations are opt-in and older fetch responses still parse", () => {
+    expect(
+      WSHelloMessageSchema.parse({
+        type: "hello",
+        clientId: "capable-client",
+        clientType: "mobile",
+        protocolVersion: 1,
+        capabilities: { timeline_rewind_operations: true },
+      }).capabilities,
+    ).toEqual({ timeline_rewind_operations: true });
+
+    const rewind = {
+      type: "agent.timeline.rewind",
+      payload: {
+        subscriptionId: "sub-1",
+        agentId: "agent-1",
+        epoch: "epoch-1",
+        seq: 12,
+        retireFromSeq: 7,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(rewind)).toEqual(rewind);
+
+    const page = {
+      requestId: "fetch-1",
+      agentId: "agent-1",
+      agent: null,
+      direction: "after",
+      projection: "projected",
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 14, nextSeq: 15 },
+      startCursor: { epoch: "epoch-1", seq: 13 },
+      endCursor: { epoch: "epoch-1", seq: 14 },
+      hasOlder: true,
+      hasNewer: false,
+      entries: [],
+      error: null,
+    };
+    const withRetirements = { ...page, retirements: [{ seq: 12, retireFromSeq: 7 }] };
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "fetch_agent_timeline_response",
+        payload: withRetirements,
+      }),
+    ).toMatchObject({ payload: { retirements: [{ seq: 12, retireFromSeq: 7 }] } });
+    // A daemon before rewind operations sends no retirements.
+    const older = SessionOutboundMessageSchema.parse({
+      type: "fetch_agent_timeline_response",
+      payload: page,
+    });
+    expect(older.type === "fetch_agent_timeline_response" && older.payload.retirements).toBe(
+      undefined,
+    );
+  });
+
   test("server info strips unknown legacy features while accepting former turn identity", () => {
     const parsed = ServerInfoStatusPayloadSchema.parse({
       status: "server_info",
@@ -798,5 +856,58 @@ describe("provider metrics", () => {
         turnMetrics: [{ label: "Cache", value: "82%", tone: "sparkly" }],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("daemon tools config wire compatibility", () => {
+  const baseConfig = {
+    mcp: { enabled: true, injectIntoAgents: true },
+    browserTools: { enabled: false },
+  };
+  const tools = {
+    enabled: true,
+    groups: {
+      orchestration: true,
+      schedules: true,
+      changeRequests: true,
+      browser: false,
+    },
+  };
+
+  test("new apps read daemon.tools and daemonToolsConfig feature from a new daemon", () => {
+    const parsed = MutableDaemonConfigSchema.parse({ ...baseConfig, tools });
+    expect(parsed.tools).toEqual(tools);
+
+    const serverInfo = ServerInfoStatusPayloadSchema.parse({
+      status: "server_info",
+      serverId: "srv_1",
+      features: { daemonToolsConfig: true },
+    });
+    expect(serverInfo.features?.daemonToolsConfig).toBe(true);
+  });
+
+  test("new apps accept configs from older daemons that omit tools and daemonToolsConfig", () => {
+    const parsed = MutableDaemonConfigSchema.parse(baseConfig);
+    expect(parsed.tools).toBeUndefined();
+    expect(parsed.mcp.injectIntoAgents).toBe(true);
+    expect(parsed.browserTools.enabled).toBe(false);
+  });
+
+  test("patches accept both unified tools patches and legacy mcp/browserTools patches", () => {
+    expect(
+      MutableDaemonConfigPatchSchema.parse({
+        tools: { enabled: false, groups: { browser: true } },
+      }).tools,
+    ).toEqual({ enabled: false, groups: { browser: true } });
+
+    expect(
+      MutableDaemonConfigPatchSchema.parse({
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: true },
+      }),
+    ).toMatchObject({
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: true },
+    });
   });
 });

@@ -8,6 +8,7 @@ import type { AgentMode } from "@getpaseo/protocol/agent-types";
 import { getAgentModeOptionIcon } from "@/agent-controls/icons";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import {
+  ListSettingsRows,
   SettingsCard,
   SettingsDetailRow,
   SettingsSection,
@@ -19,6 +20,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView as SheetScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { SteppedSlider, type SteppedSliderOption } from "@/components/ui/stepped-slider";
+import { TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { isNative } from "@/constants/platform";
 import { ICON_SIZE } from "@/styles/theme";
 import {
@@ -85,17 +87,19 @@ export function AgentSheetHome({
     >
       {/* Themed insets sit on a View: the sheet scroller drops a themed contentContainerStyle on web. */}
       <View style={styles.content}>
-        <View style={styles.block}>{topCard}</View>
-        {blocks.map((block) => (
-          <HomeBlock
-            key={blockKey(block)}
-            block={block}
-            modeControl={modeControl}
-            disabled={disabled}
-            onOpenSelect={onOpenSelect}
-          />
-        ))}
-        {footer}
+        <ListSettingsRows>
+          <View style={styles.block}>{topCard}</View>
+          {blocks.map((block) => (
+            <HomeBlock
+              key={blockKey(block)}
+              block={block}
+              modeControl={modeControl}
+              disabled={disabled}
+              onOpenSelect={onOpenSelect}
+            />
+          ))}
+          {footer}
+        </ListSettingsRows>
       </View>
     </SheetScrollView>
   );
@@ -663,7 +667,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
   },
   radioRow: {
-    minHeight: 44,
+    minHeight: TOUCH_TARGET,
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: theme.spacing[4],

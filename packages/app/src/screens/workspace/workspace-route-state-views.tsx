@@ -4,9 +4,14 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { LoadingState } from "@/components/ui/loading-state";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatConnectionStatus } from "@/utils/daemons";
-import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
+import { useNativeSplashHold } from "@/native-splash";
+import type {
+  WorkspaceLoadingSource,
+  WorkspaceRouteState,
+} from "@/screens/workspace/workspace-route-state";
 import type { Theme } from "@/styles/theme";
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -28,7 +33,9 @@ export function renderWorkspaceRouteGate(input: {
 }): React.ReactNode {
   switch (input.state.kind) {
     case "loading":
-      return <WorkspaceConnecting hostName={input.state.hostName} />;
+      return (
+        <WorkspaceLoading waitingFor={input.state.waitingFor} hostName={input.state.hostName} />
+      );
     case "missing":
       return (
         <WorkspaceEmptyState
@@ -86,26 +93,35 @@ function getWorkspaceHostStateTitle(
   state: Extract<WorkspaceRouteState, { kind: "unreachable" }>,
   t: ReturnType<typeof useTranslation>["t"],
 ): string {
-  if (state.connectionStatus === "connecting" || state.connectionStatus === "idle") {
-    return t("workspace.route.connecting");
-  }
   if (state.connectionStatus === "offline") {
     return t("workspace.route.hostOffline", { hostName: state.hostName });
   }
   return t("workspace.route.cannotReachHost", { hostName: state.hostName });
 }
 
-function WorkspaceConnecting({ hostName }: { hostName: string }) {
+/**
+ * The one loading state of a workspace, from the route waiting for its workspace to the content
+ * waiting for its tabs. Each stage puts the same spinner in the same place. The launch splash stays
+ * up while the cache can still deliver; a wait on the host shows here and says so.
+ */
+export function WorkspaceLoading({
+  waitingFor,
+  hostName,
+}: {
+  waitingFor: WorkspaceLoadingSource;
+  hostName: string;
+}) {
   const { t } = useTranslation();
-
+  useNativeSplashHold(waitingFor === "cache");
+  if (waitingFor === "cache") return <LoadingState testID="workspace-loading" />;
   return (
-    <View style={styles.emptyState}>
-      <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
-      <View style={styles.textStack}>
-        <Text style={styles.title}>{t("workspace.route.loading")}</Text>
-        <Text style={styles.description}>{hostName}</Text>
-      </View>
-    </View>
+    <LoadingState
+      testID="workspace-loading"
+      title={
+        waitingFor === "connection" ? t("workspace.route.connecting") : t("workspace.route.loading")
+      }
+      description={hostName}
+    />
   );
 }
 
@@ -213,21 +229,14 @@ function WorkspaceUnreachable({
   onManageHost: () => void;
 }) {
   const { t } = useTranslation();
-  const canRetry = state.connectionStatus === "offline" || state.connectionStatus === "error";
-
   return (
     <View style={styles.emptyState}>
-      {state.connectionStatus === "connecting" || state.connectionStatus === "idle" ? (
-        <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
-      ) : null}
       <View style={styles.textStack}>
         <Text style={styles.title}>{getWorkspaceHostStateTitle(state, t)}</Text>
         <Text style={styles.description}>
-          {state.connectionStatus === "connecting" || state.connectionStatus === "idle"
-            ? state.hostName
-            : t("workspace.route.hostStatus", {
-                status: formatConnectionStatus(state.connectionStatus),
-              })}
+          {t("workspace.route.hostStatus", {
+            status: formatConnectionStatus(state.connectionStatus),
+          })}
         </Text>
         {state.lastError ? (
           <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
@@ -242,16 +251,14 @@ function WorkspaceUnreachable({
           </Tooltip>
         ) : null}
       </View>
-      {canRetry ? (
-        <View style={styles.actions}>
-          <Button variant="default" leftIcon={RotateCw} onPress={onRetry}>
-            {t("common.actions.retry")}
-          </Button>
-          <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
-            {t("workspace.route.manageHost")}
-          </Button>
-        </View>
-      ) : null}
+      <View style={styles.actions}>
+        <Button variant="default" leftIcon={RotateCw} onPress={onRetry}>
+          {t("common.actions.retry")}
+        </Button>
+        <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
+          {t("workspace.route.manageHost")}
+        </Button>
+      </View>
     </View>
   );
 }

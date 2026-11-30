@@ -195,6 +195,7 @@ export const ko: TranslationResources = {
       removeReview: "리뷰 첨부 제거",
     },
     errors: {
+      removePluginCommandAttachments: "/{{command}} 명령을 실행하려면 첨부 파일을 제거하세요.",
       failedToSend: "메시지를 보내지 못했습니다",
       failedToCreateAgent: "에이전트를 생성하지 못했습니다",
       noHostSelected: "선택된 호스트가 없습니다",
@@ -204,6 +205,10 @@ export const ko: TranslationResources = {
       noClipboardImage: "현재 클립보드에 이미지가 없습니다. 키보드에서 붙여넣기를 시도해 보세요.",
       pasteImageFailed: "이미지를 붙여넣지 못했습니다.",
       fileTooLarge: "{{fileName}}이(가) 너무 큽니다 (최대 {{size}})",
+    },
+    providerSwitch: {
+      switchingNextMessage: "다음 메시지에서 {{provider}}(으)로 전환합니다",
+      switchingAfterTurn: "이 턴이 끝난 후 {{provider}}(으)로 전환합니다",
     },
     clientCommands: {
       archiveAgent: "현재 에이전트 보관",
@@ -284,6 +289,8 @@ export const ko: TranslationResources = {
       failedToLoad: "에이전트를 불러오지 못했습니다",
       reconnecting: "다시 연결하는 중",
       updating: "메시지 업데이트 중",
+      loadingAgent: "에이전트 불러오는 중",
+      loadingHistory: "에이전트 기록 불러오는 중",
       timelineSyncFailed: "에이전트 기록을 새로고침할 수 없습니다.",
       timelineSyncRetrying: "재시도 중…",
       archivingTitle: "에이전트 보관 중...",
@@ -446,6 +453,13 @@ export const ko: TranslationResources = {
     },
     turnFooter: {
       workedFor: "작업 시간 {{duration}}",
+    },
+    providerSwitch: {
+      switched: "{{from}}에서 {{to}}(으)로 전환됨",
+      contextSummary: "{{count}}개 항목 전달됨 ({{chars}} / {{budget}}자)",
+      trimmed: "생략됨: {{reasons}}",
+      reasonTailWindow: "창 범위를 벗어난 이전 기록",
+      reasonCharBudget: "문자 수 제한",
     },
     compaction: {
       loading: "압축하는 중...",
@@ -789,6 +803,8 @@ export const ko: TranslationResources = {
         resumeCommandUnavailable: "재개 명령을 사용할 수 없습니다",
         reloadingAgent: "에이전트 다시 로드 중...",
         reloadedAgent: "에이전트를 다시 로드했습니다",
+        reloadedAgentHistoryDiverged:
+          "에이전트를 다시 로드했지만 제공자 기록이 이 채팅과 일치하지 않아 동기화하지 않았습니다",
         failedToReloadAgent: "에이전트를 다시 로드하지 못했습니다",
         failedToCloseAgent: "에이전트를 닫지 못했습니다",
       },
@@ -2013,7 +2029,6 @@ export const ko: TranslationResources = {
     },
     direct: {
       title: "직접 연결",
-      helper: "Paseo 서버의 주소를 입력하세요.",
       fields: {
         host: "호스트",
         port: "포트",
@@ -2022,10 +2037,10 @@ export const ko: TranslationResources = {
         useSsl: "SSL 사용",
         connectionUri: "연결 URI",
       },
-      advanced: {
-        label: "고급",
-        show: "고급 표시",
-        hide: "고급 숨기기",
+      modes: {
+        form: "양식",
+        uri: "URI",
+        uriOnlyLink: "페어링 링크는 URI로만 사용할 수 있습니다",
       },
       passwordVisibility: {
         show: "비밀번호 표시",
@@ -3118,15 +3133,35 @@ export const ko: TranslationResources = {
       tools: {
         instructionsTitle: "지침",
         toolsTitle: "에이전트 도구",
+        pluginNote: "플러그인이 추가한 도구도 도구 활성화 스위치를 따릅니다",
+        updateHostForGroups: "개별 도구 그룹을 설정하려면 이 호스트를 업데이트하세요",
+        groups: {
+          orchestration: {
+            title: "오케스트레이션",
+            hint: "워크스페이스, 에이전트, 터미널, 스크립트 관리",
+          },
+          schedules: {
+            title: "일정",
+            hint: "일정 및 하트비트 생성과 관리",
+          },
+          changeRequests: {
+            title: "PR 감시",
+            hint: "풀 리퀘스트와 머지 리퀘스트 업데이트 감시",
+          },
+          browser: {
+            title: "브라우저",
+            hint: "로그인된 상태를 포함해 Paseo 브라우저 탭을 제어합니다. 신뢰하는 에이전트에만 활성화하세요.",
+          },
+        },
       },
       orchestration: {
         title: "오케스트레이션",
         unavailable: "오케스트레이션을 관리하려면 이 호스트에 연결하세요",
         enableTools: {
-          title: "Paseo 도구 활성화",
-          hint: "에이전트가 워크트리, 에이전트, 일정을 관리할 수 있습니다",
-          accessibilityLabel: "Paseo 도구 주입",
-          updateFailed: "Paseo 도구를 업데이트할 수 없습니다.",
+          title: "도구 활성화",
+          hint: "Paseo와 플러그인이 에이전트에 도구를 제공할 수 있게 합니다.",
+          accessibilityLabel: "도구 활성화",
+          updateFailed: "도구를 업데이트할 수 없습니다.",
         },
         systemPrompt: {
           title: "시스템 프롬프트",
