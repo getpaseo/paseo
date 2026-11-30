@@ -2286,6 +2286,7 @@ export class AgentManager {
             metadata: record.metadata,
             attention: extractAttention(record),
             // Shown until the reopened session reports its own.
+            lastUsage: record.lastUsage,
             sessionMetrics: record.sessionMetrics,
           }
         : {}),
@@ -3642,7 +3643,7 @@ export class AgentManager {
         unsubscribeSession: null,
         persistence: record.persistence ?? null,
         lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
-        lastUsage: undefined,
+        lastUsage: record.lastUsage,
         sessionMetrics: record.sessionMetrics,
         lastError: record.lastError ?? undefined,
         attention,
