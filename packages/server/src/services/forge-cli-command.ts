@@ -161,6 +161,8 @@ export function createForgeCliRunner(options: CreateForgeCliRunnerOptions): Forg
       envOverlay: { ...options.envOverlay, ...runOptions.envOverlay },
       maxBuffer: 10 * 1024 * 1024,
       timeout: options.timeoutMs,
+      // execFile sends one signal at the deadline. A CLI can ignore SIGTERM.
+      killSignal: "SIGKILL",
     });
   }
 
