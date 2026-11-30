@@ -9480,6 +9480,40 @@ test("rejects usage requests when the host has neither capability", async () => 
   expect(mock.sent).toEqual([]);
 });
 
+test("project suggestions accept a slow provider response past the default deadline", async () => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "slow-projects",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+  const requestId = "slow-source";
+  const payload = {
+    requestId,
+    suggestions: [
+      {
+        rootPath: "/repo",
+        displayName: "repo",
+        sessionCount: 1,
+        providerIds: ["opencode"],
+        lastActivityAt: "2026-11-01T00:00:00Z",
+      },
+    ],
+    providerErrors: [],
+  };
+  const result = client.listProjectSuggestions({ requestId }).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(65_000);
+  mock.triggerMessage(wrapSessionMessage({ type: "project.suggestions.response", payload }));
+  expect(await result).toEqual(payload);
+});
+
 test("usage request timeout detaches its update listener", async () => {
   vi.useFakeTimers();
   try {
