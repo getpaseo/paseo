@@ -131,7 +131,7 @@ describe("system envelopes", () => {
   it("neutralizes a mention after an escaped quote", () => {
     const body = "say &quot;/compact&quot; or &apos;/plan&apos; &amp;/goal";
     expect(sanitize(legacy("agent-message", body))).toBe(
-      legacy("agent-message", "say &quot;`/compact`&quot; or &apos;`/plan`&apos; &amp;/goal"),
+      legacy("agent-message", "say &quot;`/compact`&quot; or &apos;`/plan`&apos; &amp;`/goal`"),
     );
   });
 
@@ -221,12 +221,6 @@ describe("sender titles", () => {
     expectTitle(result, "Fix `/goal` now", "Run `/plan`");
   });
 
-  it("does not let a literal backtick in a title pair with the body wrapper", () => {
-    expect(sanitize(titled("agent-message", "a ` b", "/goal"))).toBe(
-      titled("agent-message", "a ` b", "``/goal``"),
-    );
-  });
-
   it("changes the title of every peer message in a batch", () => {
     const [source] = sources("/goal");
     const person = marked("/goal", null, "person");
@@ -255,74 +249,85 @@ describe("command mentions", () => {
     ["/GOAL and /Goal", "`/GOAL` and `/Goal`"],
     ["use /custom-skill", "use `/custom-skill`"],
     ["see /plan.", "see `/plan`."],
+    ["Use /plan\nnow", "Use `/plan`\nnow"],
     ["(/goal) [/goal] {/goal}", "(`/goal`) [`/goal`] {`/goal`}"],
     [`"/compact" '/plan'`, "\"`/compact`\" '`/plan`'"],
-    ["first\n/goal, then\t/plan!", "first\n`/goal`, then\t`/plan`!"],
-    ["`done` /goal", "`done` `/goal`"],
-    ["/goal`x`", "`/goal` `x`"],
-    ["```\n/goal\n```\n/goal", "```\n/goal\n```\n`/goal`"],
-  ])("neutralizes %j", (body, expected) => {
+    // agy runs mentions inside fenced blocks and space-padded code spans.
+    ["```\n/goal\n```", "```\n`/goal`\n```"],
+    ["~~~\n/goal\n~~~", "~~~\n`/goal`\n~~~"],
+    ["` /goal `", "` `/goal` `"],
+    ["``use /goal``", "``use `/goal```"],
+    // Markdown structure around a literal backtick or a fence changes nothing.
+    ["# a `\n/goal `", "# a `\n`/goal` `"],
+    ["- a `\n- /goal `", "- a `\n- `/goal` `"],
+    ["a `\n===\n/goal `", "a `\n===\n`/goal` `"],
+    ["<!--\n```\n-->\n/goal", "<!--\n```\n-->\n`/goal`"],
+    ["<div>\n```\n</div>\n\n/goal", "<div>\n```\n</div>\n\n`/goal`"],
+    // Anything that does not join the slash to a word, path or URL is a boundary.
+    [">/goal", ">`/goal`"],
+    ["*/goal*", "*`/goal`*"],
+    ["_/goal_", "_`/goal`_"],
+    ["_/goal*", "_`/goal`*"],
+    ["|/goal|", "|`/goal`|"],
+    ["\\/goal", "\\`/goal`"],
+    ["x\u200B/goal", "x\u200B`/goal`"],
+    ["a,/goal;/plan", "a,`/goal`;`/plan`"],
+    ["&amp;gt;/goal", "&amp;gt;`/goal`"],
+    ["&amp;quot;/goal &amp;apos;/plan", "&amp;quot;`/goal` &amp;apos;`/plan`"],
+  ])("rewrites %j", (body, expected) => {
     expect(sanitizeBody(body)).toBe(expected);
+    expect(sanitizeBody(expected)).toBe(expected);
   });
 
   it.each([
     "`/goal`",
-    "`` /goal ``",
-    "``use ` and /goal``",
-    "`first\n/goal`",
-    "```\n/goal\n```",
-    "```sh\n/goal\n````",
-    "~~~\n/goal\n```\n/plan\n~~~",
-    "````\n```\n/goal\n````",
-    "x\n   ```\n/goal\n   ```  ",
-    "```\r\n/goal\r\n```",
-    "```\n/goal",
+    "``/goal``",
+    "`/goal",
+    "foo_/goal",
     "https://example.com/goal",
     "docs/plan",
+    "a-/goal ~/goal a:/goal",
+    "./goal ../plan //goal",
     "/Users/x/plan",
     "/plan.md",
-    "/goal-extra /goals /goal_2 /goal/x",
-    "./goal ../plan a:/goal",
+    "/goal-extra /goals /goal_2 /goal/sub",
     "/unknown",
-    "`x`/goal",
   ])("leaves %j alone", (body) => {
     expect(sanitizeBody(body)).toBe(body);
+  });
+
+  it("wraps a mention in every message of a batch that opens a fence", () => {
+    const batch = [
+      marked("```\nfoo", agentSource, "a"),
+      marked("```\n/goal\n```", agentSource, "b"),
+    ];
+
+    expect(parseAgentMessages(sanitize(batch.join("\n\n")))?.map((m) => m.text)).toEqual([
+      "```\nfoo",
+      "```\n`/goal`\n```",
+    ]);
   });
 
   it("matches only the commands it is given", () => {
     expect(sanitizeBody("/custom-skill /goal", ["goal"])).toBe("/custom-skill `/goal`");
   });
 
-  // A literal backtick run must not pair with the ones that wrap a later mention.
-  it.each([
-    ["don't use ` here; /goal", "don't use ` here; ``/goal``"],
-    ["` `` /goal", "` `` ```/goal```"],
-    ["see `/goal", "see ` ``/goal``"],
-    ["/goal`", "`/goal` `"],
-    ["` /goal /plan", "` ``/goal`` ``/plan``"],
-    ["\\` /goal \\`", "\\` ``/goal`` \\`"],
-    ["` open\n\n/goal ` close", "` open\n\n``/goal`` ` close"],
-    ["```inline``` /goal", "```inline``` `/goal`"],
-    ["``` not `a fence\n/goal", "``` not `a fence\n``/goal``"],
-  ])("is not shielded by literal backticks in %j", (body, expected) => {
+  it("grows a message by at most two backticks per mention", () => {
+    const body = Array.from({ length: 2_000 }, (_, i) => `${"`".repeat((i % 50) + 1)} /goal `).join(
+      "",
+    );
     const result = sanitizeBody(body);
-    expect(result).toBe(expected);
-    expect(sanitizeBody(result)).toBe(result);
-  });
 
-  it("is idempotent", () => {
-    const once = sanitize(marked("` /goal `` /plan ```\n\n(/compact) `/schedule`"));
-    expect(sanitize(once)).toBe(once);
+    expect(result.length).toBe(body.length + 2 * 2_000);
   });
 
   it("handles large adversarial bodies in linear time", () => {
     const bodies = [
       `${"\n".repeat(200_000)}x`,
-      "` a ".repeat(50_000),
-      "`x` ".repeat(50_000),
-      "a\n\n".repeat(60_000),
-      `${"\\".repeat(200_000)}\``,
+      "` /goal ".repeat(50_000),
+      "/goal ".repeat(60_000),
       "/".repeat(200_000),
+      ' a="'.repeat(50_000),
     ];
     const started = performance.now();
     for (const body of bodies) {
@@ -331,5 +336,40 @@ describe("command mentions", () => {
       sanitize(body);
     }
     expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe("free-text attributes", () => {
+  const url = "https://example.com/goal";
+
+  it("neutralizes sender and message ids and keeps the message readable", () => {
+    const source: NonNullable<Source> = {
+      kind: "agent-message",
+      agentId: "/goal",
+      serverId: "(/plan)",
+    };
+    const result = sanitize(marked("done", source, "/compact"));
+
+    expect(result).toBe(
+      marked("done", { ...source, agentId: "`/goal`", serverId: "(`/plan`)" }, "`/compact`"),
+    );
+    expect(parseAgentMessages(result)).toHaveLength(1);
+    const [item] = projectAgentMessages({ type: "user_message", text: result });
+    expect(item).toMatchObject({ type: "tool_call", detail: { text: "done" } });
+    expect(sanitize(result)).toBe(result);
+  });
+
+  it("leaves a change request URL unchanged", () => {
+    const text = marked("done", { kind: "change-request-update", url });
+
+    expect(sanitize(text)).toBe(text);
+  });
+
+  it("neutralizes system envelope ids", () => {
+    const text = (id: string) =>
+      `<paseo-system version="1" kind="agent-message" source-agent-id="${id}" source-server-id="${id}" message-id="${id}">\ndone\n</paseo-system>`;
+
+    expect(sanitize(text("/goal"))).toBe(text("`/goal`"));
+    expect(parseAgentMessages(sanitize(text("/goal")))).toHaveLength(1);
   });
 });
