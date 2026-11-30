@@ -7,6 +7,7 @@ import { LaunchWrapUnsupportedError, ProviderOptionsValidationError } from "./pr
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
+import { isPluginAgentClient } from "./plugin-provider.js";
 import { AgentTurnChangedError } from "./agent-prompt.js";
 import {
   continuesAssistantMessage,
@@ -955,6 +956,19 @@ const RETIRED_INTERNAL_AGENT_LIMIT = 500;
 export interface RetiredInternalAgent {
   record: ArchivedStoredAgentRecord;
   lastMessage: string | null;
+}
+
+function buildPluginReloadResumeOptions(
+  client: AgentClient,
+  overrides?: Partial<AgentSessionConfig>,
+): AgentResumeSessionOptions | undefined {
+  if (!isPluginAgentClient(client)) return undefined;
+  return {
+    savedPreferenceFallback: {
+      model: overrides?.model === undefined,
+      thinkingOption: overrides?.thinkingOptionId === undefined,
+    },
+  };
 }
 
 export class AgentManager {
@@ -1930,8 +1944,6 @@ export class AgentManager {
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
     const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
-    const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
-
     const launchEnv = record?.launchEnv;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -1940,6 +1952,12 @@ export class AgentManager {
       { purpose, env: launchEnv },
     );
     const client = this.requireClient(handle.provider);
+    const currentResumeOptions = {
+      purpose,
+      ...(resumeOptions?.savedPreferenceFallback && isPluginAgentClient(client)
+        ? { savedPreferenceFallback: resumeOptions.savedPreferenceFallback }
+        : {}),
+    } satisfies AgentResumeSessionOptions;
     const available = await client.isAvailable();
     if (!available) {
       throw new Error(
@@ -2207,7 +2225,12 @@ export class AgentManager {
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
       session = handle
-        ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
+        ? await client.resumeSession(
+            handle,
+            providerLaunchConfig,
+            launchContext,
+            buildPluginReloadResumeOptions(client, overrides),
+          )
         : await client.createSession(providerLaunchConfig, launchContext);
       await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
       this.assertVoiceSpeakSupportIfRequired(session, providerLaunchConfig, launchContext, options);

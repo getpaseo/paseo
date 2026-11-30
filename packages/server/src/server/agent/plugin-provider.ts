@@ -53,6 +53,7 @@ import type {
   AgentPermissionResponse,
   AgentPersistenceHandle,
   AgentPromptInput,
+  AgentResumeSessionOptions,
   AgentRunOptions,
   AgentRunResult,
   AgentSession,
@@ -1175,6 +1176,18 @@ interface PendingChild {
   opened: Extract<ProviderEvent, { type: "session.opened" }>;
 }
 
+const NON_CONFIG_RESUME_ERROR =
+  /not found on PATH|Provider runtime is closed|Provider connection is closed|timed out|did not initialize|process exited|aborted|not available|not installed|EACCES|ENOENT/i;
+
+function shouldRetrySavedPreferenceFallback(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return !NON_CONFIG_RESUME_ERROR.test(message);
+}
+
+export function isPluginAgentClient(client: AgentClient): boolean {
+  return client instanceof PluginAgentClient;
+}
+
 class PluginAgentClient implements AgentClient {
   readonly provider: string;
   private readonly label: string;
@@ -1245,17 +1258,41 @@ class PluginAgentClient implements AgentClient {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
+    options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     if (!overrides?.cwd) {
       throw new Error(`Plugin provider '${this.provider}' requires cwd to resume a session`);
     }
-    return await this.openSession({
-      config: { ...overrides, provider: this.provider, cwd: overrides.cwd },
-      launchContext,
-      persistence: decodePersistence(handle),
-      history: "replay",
-      persist: true,
-    });
+    const config: AgentSessionConfig = {
+      ...overrides,
+      provider: this.provider,
+      cwd: overrides.cwd,
+    };
+    const persistence = decodePersistence(handle);
+    try {
+      return await this.openSession({
+        config,
+        launchContext,
+        persistence,
+        history: "replay",
+        persist: true,
+      });
+    } catch (error) {
+      const fallback = options?.savedPreferenceFallback;
+      const canDropModel = Boolean(fallback?.model && config.model);
+      const canDropThinking = Boolean(fallback?.thinkingOption && config.thinkingOptionId);
+      if ((!canDropModel && !canDropThinking) || !shouldRetrySavedPreferenceFallback(error)) {
+        throw error;
+      }
+      return await this.resumeWithSavedPreferenceFallback({
+        originalError: error,
+        config,
+        launchContext,
+        persistence,
+        canDropModel,
+        canDropThinking,
+      });
+    }
   }
 
   async fetchCatalog(
@@ -1362,6 +1399,85 @@ class PluginAgentClient implements AgentClient {
     await this.runtime.close();
   }
 
+  private async resumeWithSavedPreferenceFallback(input: {
+    originalError: unknown;
+    config: AgentSessionConfig;
+    launchContext?: AgentLaunchContext;
+    persistence?: ProviderPersistence;
+    canDropModel: boolean;
+    canDropThinking: boolean;
+  }): Promise<PluginAgentSession> {
+    const fallbackConfig: AgentSessionConfig = { ...input.config };
+    if (input.canDropModel) delete fallbackConfig.model;
+    if (input.canDropThinking) delete fallbackConfig.thinkingOptionId;
+
+    const mappedConfig = mapSessionConfig(fallbackConfig, input.launchContext, true);
+    let bridge: ProviderRuntimeSession;
+    try {
+      bridge = await this.runtime.openSession({
+        sessionId: randomUUID(),
+        config: mappedConfig,
+        persistence: input.persistence,
+        history: "replay",
+      });
+    } catch {
+      throw input.originalError;
+    }
+
+    const openingNotices: ProviderEvent[] = [];
+    try {
+      let modelFellBack = false;
+      const savedModel = input.canDropModel ? input.config.model : undefined;
+      if (savedModel && bridge.config.model !== savedModel) {
+        const offeredModels = bridge.config.models;
+        const mightStillOfferSavedModel =
+          offeredModels.length === 0 || offeredModels.some((model) => model.id === savedModel);
+        if (mightStillOfferSavedModel) {
+          try {
+            await bridge.configure({ model: savedModel });
+          } catch {
+            modelFellBack = true;
+          }
+        } else {
+          modelFellBack = true;
+        }
+      }
+
+      const savedThinking = input.canDropThinking ? input.config.thinkingOptionId : undefined;
+      if (
+        savedThinking &&
+        bridge.config.thinkingOptions.some((option) => option.id === savedThinking)
+      ) {
+        try {
+          await bridge.configure({ thinkingOption: savedThinking });
+        } catch {
+          // Leave the active model's default thinking level intact when the saved option is rejected.
+        }
+      }
+
+      if (modelFellBack && savedModel) {
+        const activeModel = bridge.config.model;
+        openingNotices.push({
+          type: "session.notice",
+          sessionId: bridge.id,
+          notice: {
+            id: "plugin:saved-model-unavailable",
+            severity: "warning",
+            title: "Saved model unavailable",
+            description: activeModel
+              ? `The provider no longer offers ${savedModel}. This chat reopened with ${activeModel}.`
+              : `The provider no longer offers ${savedModel}. This chat reopened with the provider's active model.`,
+          },
+        });
+      }
+    } catch (recoveryError) {
+      await bridge.close().catch(() => undefined);
+      throw recoveryError;
+    }
+
+    return this.buildSession(bridge, mappedConfig, openingNotices);
+  }
+
   private async openSession(input: {
     config: AgentSessionConfig;
     launchContext?: AgentLaunchContext;
@@ -1369,13 +1485,21 @@ class PluginAgentClient implements AgentClient {
     history: "replay" | "skip";
     persist: boolean;
   }): Promise<PluginAgentSession> {
-    const sessionId = randomUUID();
+    const config = mapSessionConfig(input.config, input.launchContext, input.persist);
     const bridge = await this.runtime.openSession({
-      sessionId,
-      config: mapSessionConfig(input.config, input.launchContext, input.persist),
+      sessionId: randomUUID(),
+      config,
       persistence: input.persistence,
       history: input.history,
     });
+    return this.buildSession(bridge, config);
+  }
+
+  private buildSession(
+    bridge: ProviderRuntimeSession,
+    config: ProviderSessionConfig,
+    openingNotices: readonly ProviderEvent[] = [],
+  ): PluginAgentSession {
     const forget = () => {
       for (const [id, owner] of this.rootsBySession) {
         if (owner === session) this.rootsBySession.delete(id);
@@ -1385,7 +1509,6 @@ class PluginAgentClient implements AgentClient {
       this.rootsBySession.set(next.id, session);
       this.attachPendingChildren();
     };
-    const config = mapSessionConfig(input.config, input.launchContext, input.persist);
     const session = new PluginAgentSession(
       this.provider,
       bridge,
@@ -1414,6 +1537,7 @@ class PluginAgentClient implements AgentClient {
             env: { ...this.runtime.connectedLaunch.env, ...config.env },
           }
         : undefined,
+      openingNotices,
     );
     bind(bridge);
     return session;
@@ -1515,6 +1639,7 @@ class PluginAgentSession implements AgentSession {
     private readonly onBind: (bridge: ProviderRuntimeSession) => void,
     givenOptions: Readonly<Record<string, JsonValue>>,
     private readonly usageLaunch: ProviderLaunch | undefined,
+    openingNotices: readonly ProviderEvent[] = [],
   ) {
     this.subagentIdsBySession.set(bridge.id, null);
     // Every setting the session opened with that was not given, including ones nobody set.
@@ -1522,6 +1647,7 @@ class PluginAgentSession implements AgentSession {
     this.openOptionsPatch = this.optionDifferences(givenOptions);
     this.commitOptions();
     for (const event of bridge.history) this.accept(event, false);
+    for (const notice of openingNotices) this.accept(notice, false);
     // Opening notices arrive before the manager subscribes to the session.
     // Commit them on registration and replay the same timestamps from history.
     this.initialTimeline = this.timelineHistory().filter(

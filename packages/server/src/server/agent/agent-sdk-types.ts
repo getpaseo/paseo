@@ -739,6 +739,14 @@ export interface AgentResumeSessionOptions {
   purpose?: AgentResumePurpose;
   /** See AgentCreateSessionOptions.configuredModelIds. */
   configuredModelIds?: readonly string[];
+  /**
+   * Permits falling back to the provider's active model or skipping an incompatible
+   * thinking level only for preferences loaded from persistence (never explicit overrides).
+   */
+  savedPreferenceFallback?: {
+    model?: boolean;
+    thinkingOption?: boolean;
+  };
 }
 
 /**

@@ -5297,6 +5297,12 @@ export class Session {
           effectiveOverrides,
           undefined,
           { workspaceId: matched?.record.workspaceId },
+          {
+            savedPreferenceFallback: {
+              model: overrides?.model === undefined,
+              thinkingOption: overrides?.thinkingOptionId === undefined,
+            },
+          },
         );
       } catch (error) {
         if (matched?.didUnarchive && matched.originalArchivedAt) {

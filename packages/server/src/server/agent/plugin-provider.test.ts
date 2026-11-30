@@ -4285,3 +4285,350 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+describe("saved preference fallback on plugin resume (#10416)", () => {
+  function persistenceHandle(provider: string): AgentPersistenceHandle {
+    const persistence = { version: 1, data: { sessionId: "native-1" } };
+    return {
+      provider,
+      sessionId: `plugin:${JSON.stringify(persistence)}`,
+    };
+  }
+
+  function createRetiredModelHarness(options: {
+    offeredModels: readonly string[];
+    activeModel: string;
+    thinkingByModel: Readonly<Record<string, readonly string[]>>;
+    failWith?: string;
+  }) {
+    const opens: Array<{ model?: string; thinkingOption?: string }> = [];
+    const configures: Array<{ model?: string | null; thinkingOption?: string | null }> = [];
+    const sessionModels = new Map<string, string>();
+    const sessionThinking = new Map<string, string | undefined>();
+
+    const emitConfig = (emit: (event: ProviderEvent) => void, sessionId: string) => {
+      const model = sessionModels.get(sessionId) ?? options.activeModel;
+      const thinkingOptions = (options.thinkingByModel[model] ?? []).map((id) => ({
+        id,
+        label: id,
+      }));
+      emit({
+        type: "session.config",
+        sessionId,
+        config: {
+          model,
+          models: options.offeredModels.map((id) => ({ id, label: id })),
+          modes: [{ id: "default", label: "Default" }],
+          mode: "default",
+          thinkingOptions,
+          thinkingOption: sessionThinking.get(sessionId),
+          settings: [],
+        },
+      });
+    };
+
+    const harness = createProviderHarness({
+      capabilities: ["session.configure", "session.persistence"],
+      handleInput(input, emit) {
+        if (input.type === "session.open") {
+          opens.push({
+            model: input.config.model,
+            thinkingOption: input.config.thinkingOption,
+          });
+          if (options.failWith) {
+            emit({
+              type: "request.failed",
+              requestId: input.requestId,
+              error: { message: options.failWith },
+            });
+            return true;
+          }
+          const requestedModel = input.config.model;
+          if (requestedModel && !options.offeredModels.includes(requestedModel)) {
+            emit({
+              type: "request.failed",
+              requestId: input.requestId,
+              error: { message: `Unknown model ID: ${requestedModel}` },
+            });
+            return true;
+          }
+          const activeModel = requestedModel ?? options.activeModel;
+          const allowedThinking = options.thinkingByModel[activeModel] ?? [];
+          if (input.config.thinkingOption) {
+            if (allowedThinking.length === 0) {
+              emit({
+                type: "request.failed",
+                requestId: input.requestId,
+                error: { message: "ACP session does not expose thinking configuration" },
+              });
+              return true;
+            }
+            if (!allowedThinking.includes(input.config.thinkingOption)) {
+              emit({
+                type: "request.failed",
+                requestId: input.requestId,
+                error: { message: `Unknown thinking level: ${input.config.thinkingOption}` },
+              });
+              return true;
+            }
+          }
+          sessionModels.set(input.sessionId, activeModel);
+          sessionThinking.set(input.sessionId, input.config.thinkingOption);
+          emit({
+            type: "session.opened",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            capabilities: ["session.configure", "session.persistence"],
+            restoration: "core",
+            persistence: input.persistence ?? { version: 1, data: { sessionId: "native-1" } },
+            cwd: input.config.cwd,
+          });
+          emitConfig(emit, input.sessionId);
+          emit({
+            type: "timeline.item",
+            sessionId: input.sessionId,
+            item: {
+              type: "assistant_message",
+              id: "hist-1",
+              text: "Recovered history message",
+            },
+          });
+          emit({
+            type: "session.ready",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+          });
+          return true;
+        }
+        if (input.type === "session.configure") {
+          configures.push({
+            model: input.changes.model,
+            thinkingOption: input.changes.thinkingOption,
+          });
+          if (input.changes.model !== undefined && input.changes.model !== null) {
+            if (!options.offeredModels.includes(input.changes.model)) {
+              emit({
+                type: "request.failed",
+                requestId: input.requestId,
+                error: { message: `Unknown model ID: ${input.changes.model}` },
+              });
+              return true;
+            }
+            sessionModels.set(input.sessionId, input.changes.model);
+            sessionThinking.set(input.sessionId, undefined);
+          }
+          if (input.changes.thinkingOption !== undefined && input.changes.thinkingOption !== null) {
+            const currentModel = sessionModels.get(input.sessionId) ?? options.activeModel;
+            const allowedThinking = options.thinkingByModel[currentModel] ?? [];
+            if (!allowedThinking.includes(input.changes.thinkingOption)) {
+              emit({
+                type: "request.failed",
+                requestId: input.requestId,
+                error: { message: "ACP session does not expose thinking configuration" },
+              });
+              return true;
+            }
+            sessionThinking.set(input.sessionId, input.changes.thinkingOption);
+          }
+          emitConfig(emit, input.sessionId);
+          emit({ type: "request.completed", requestId: input.requestId });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    return { harness, opens, configures };
+  }
+
+  test("falls back when saved model retires and skips saved thinking when fallback model exposes none", async () => {
+    const logger = createTestLogger();
+    const { harness, opens } = createRetiredModelHarness({
+      offeredModels: ["orchestrator", "current-model"],
+      activeModel: "orchestrator",
+      thinkingByModel: {
+        orchestrator: [],
+        "current-model": ["high", "low"],
+      },
+    });
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([{ ...harness.registration, id: "acp-retire" }]);
+    const manager = new AgentManager({
+      logger,
+      clients: plugins.clients(),
+    });
+
+    const handle = persistenceHandle("acp-retire");
+
+    try {
+      const resumed = await manager.resumeAgentFromPersistence(
+        handle,
+        { cwd: tmpdir(), model: "retired-model", thinkingOptionId: "high" },
+        undefined,
+        undefined,
+        { savedPreferenceFallback: { model: true, thinkingOption: true } },
+      );
+
+      expect(opens).toEqual([
+        { model: "retired-model", thinkingOption: "high" },
+        { model: undefined, thinkingOption: undefined },
+      ]);
+      expect(resumed.runtimeInfo.model).toBe("orchestrator");
+      await manager.hydrateTimelineFromProvider(resumed.id);
+      const timeline = manager.getTimeline(resumed.id);
+      expect(
+        timeline.some(
+          (entry) =>
+            entry.type === "notification" &&
+            entry.level === "warning" &&
+            entry.message.includes("retired-model") &&
+            entry.message.includes("orchestrator"),
+        ),
+      ).toBe(true);
+      expect(
+        timeline.some(
+          (entry) =>
+            entry.type === "assistant_message" && entry.text === "Recovered history message",
+        ),
+      ).toBe(true);
+
+      // Reload agent with no explicit overrides also succeeds.
+      const reloaded = await manager.reloadAgentSession(resumed.id, undefined, {
+        rehydrateFromDisk: true,
+      });
+      expect(reloaded.runtimeInfo.model).toBe("orchestrator");
+
+      // Switching to a supported replacement model works afterward.
+      await manager.setAgentModel(resumed.id, "current-model");
+      expect(manager.getAgent(resumed.id)?.runtimeInfo.model).toBe("current-model");
+    } finally {
+      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+      await plugins.shutdown();
+    }
+  });
+
+  test("reapplies saved thinking option when fallback model supports it", async () => {
+    const logger = createTestLogger();
+    const { harness, configures } = createRetiredModelHarness({
+      offeredModels: ["current-model"],
+      activeModel: "current-model",
+      thinkingByModel: { "current-model": ["low", "high"] },
+    });
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([{ ...harness.registration, id: "acp-retire-think" }]);
+    const client = plugins.clients()["acp-retire-think"]!;
+    const handle = persistenceHandle("acp-retire-think");
+
+    try {
+      const session = await client.resumeSession(
+        handle,
+        { cwd: tmpdir(), model: "retired-model", thinkingOptionId: "high" },
+        undefined,
+        { savedPreferenceFallback: { model: true, thinkingOption: true } },
+      );
+      expect(await session.getRuntimeInfo()).toMatchObject({
+        model: "current-model",
+        thinkingOptionId: "high",
+      });
+      expect(configures).toEqual([{ model: undefined, thinkingOption: "high" }]);
+      await session.close();
+    } finally {
+      await plugins.shutdown();
+    }
+  });
+
+  test("rejects explicit model override even when saved thinking fallback is enabled", async () => {
+    const logger = createTestLogger();
+    const { harness, opens } = createRetiredModelHarness({
+      offeredModels: ["old-model", "current-model"],
+      activeModel: "old-model",
+      thinkingByModel: { "old-model": ["high"], "current-model": ["high"] },
+    });
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([{ ...harness.registration, id: "acp-explicit-override" }]);
+    const client = plugins.clients()["acp-explicit-override"]!;
+    const handle = persistenceHandle("acp-explicit-override");
+
+    try {
+      await expect(
+        client.resumeSession(
+          handle,
+          { cwd: tmpdir(), model: "typo-model", thinkingOptionId: "high" },
+          undefined,
+          { savedPreferenceFallback: { model: false, thinkingOption: true } },
+        ),
+      ).rejects.toThrow("Unknown model ID: typo-model");
+      expect(opens.every((entry) => entry.model === "typo-model")).toBe(true);
+    } finally {
+      await plugins.shutdown();
+    }
+  });
+
+  test("preserves active saved model when only its saved thinking level was retired", async () => {
+    const logger = createTestLogger();
+    const { harness } = createRetiredModelHarness({
+      offeredModels: ["default-model", "kept-model"],
+      activeModel: "default-model",
+      thinkingByModel: { "default-model": [], "kept-model": ["high"] },
+    });
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([{ ...harness.registration, id: "acp-retire-only-think" }]);
+    const client = plugins.clients()["acp-retire-only-think"]!;
+    const handle = persistenceHandle("acp-retire-only-think");
+
+    try {
+      const session = await client.resumeSession(
+        handle,
+        { cwd: tmpdir(), model: "kept-model", thinkingOptionId: "minimal" },
+        undefined,
+        { savedPreferenceFallback: { model: true, thinkingOption: true } },
+      );
+      expect(await session.getRuntimeInfo()).toMatchObject({
+        model: "kept-model",
+        thinkingOptionId: null,
+      });
+      // No "Saved model unavailable" warning because kept-model stayed active.
+      const events: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) events.push(event);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "timeline" &&
+            event.item.type === "notification" &&
+            event.item.message.includes("Saved model unavailable"),
+        ),
+      ).toBe(false);
+      await session.close();
+    } finally {
+      await plugins.shutdown();
+    }
+  });
+
+  test("does not retry non-config startup errors during resume", async () => {
+    const logger = createTestLogger();
+    const { harness, opens } = createRetiredModelHarness({
+      offeredModels: ["current-model"],
+      activeModel: "current-model",
+      thinkingByModel: { "current-model": [] },
+      failWith: "ACP provider antigravity did not initialize",
+    });
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([{ ...harness.registration, id: "acp-startup-err" }]);
+    const client = plugins.clients()["acp-startup-err"]!;
+    const handle = persistenceHandle("acp-startup-err");
+
+    try {
+      await expect(
+        client.resumeSession(
+          handle,
+          { cwd: tmpdir(), model: "retired-model", thinkingOptionId: "high" },
+          undefined,
+          { savedPreferenceFallback: { model: true, thinkingOption: true } },
+        ),
+      ).rejects.toThrow("ACP provider antigravity did not initialize");
+      expect(opens).toHaveLength(1);
+    } finally {
+      await plugins.shutdown();
+    }
+  });
+});
