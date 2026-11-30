@@ -10,6 +10,8 @@ const MARKER_START = "\n\n<paseo-message ";
 const MARKER_PATTERN = /^<paseo-message((?:\s+[a-z-]+="[^"<>]*")+)\/>$/;
 const SYSTEM_OPEN_PATTERN = /<paseo-system((?:\s+[a-z-]+="[^"<>]*")*)>\n/y;
 const SYSTEM_CLOSE = "\n</paseo-system>";
+const ATTRIBUTE_PATTERN = /(\s+)([a-z-]+)="([^"<>]*)"/g;
+const SENDER_TITLE = "source-agent-title";
 const USER_MESSAGE_KIND = "user-message";
 
 const OPENING_FENCE = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/;
@@ -31,13 +33,16 @@ interface Replacement {
   text: string;
 }
 
-interface BodyScan {
-  body: string;
+interface ScanOptions {
   commands: CommandNames;
-  /** The body is XML escaped, so a quote before a mention reads as an entity. */
+  /** The text is XML escaped, so a quote before a mention reads as an entity. */
   escaped: boolean;
-  /** Lengths of the backtick runs seen so far that open no code span. */
+  /** Lengths of the backtick runs seen so far in this message that open no code span. */
   strayRuns: Set<number>;
+}
+
+interface BodyScan extends ScanOptions {
+  body: string;
   replacements: Replacement[];
 }
 
@@ -47,8 +52,9 @@ interface BacktickRun {
 }
 
 /**
- * Wraps command mentions inside Paseo's peer and daemon envelopes in inline code. A person's
- * messages, and any text that is not made entirely of envelopes, are returned unchanged.
+ * Wraps command mentions in inline code inside the bodies and sender titles of Paseo's peer and
+ * daemon envelopes. A person's messages, and any text that is not made entirely of envelopes, are
+ * returned unchanged.
  */
 export function neutralizeEnvelopedCommands(text: string, commandNames: Iterable<string>): string {
   const names = new Set(Array.from(commandNames, (name) => name.toLowerCase()));
@@ -80,10 +86,23 @@ function endWithoutNewlines(text: string, end: number): number {
 
 function readAttributes(raw: string): Map<string, string> {
   const attributes = new Map<string, string>();
-  for (const match of raw.matchAll(/\s+([a-z-]+)="([^"<>]*)"/g)) {
-    attributes.set(match[1]!, match[2]!);
+  for (const match of raw.matchAll(ATTRIBUTE_PATTERN)) {
+    attributes.set(match[2]!, match[3]!);
   }
   return attributes;
+}
+
+function rewriteAttributes(tag: string, rewrite: (name: string, value: string) => string): string {
+  return tag.replace(
+    ATTRIBUTE_PATTERN,
+    (_, space: string, name: string, value: string) => `${space}${name}="${rewrite(name, value)}"`,
+  );
+}
+
+/** The sending agent picks its own title, so a title can carry a mention too. */
+function neutralizeTitle(value: string, commands: CommandNames, strayRuns: Set<number>): string {
+  // A title sits inside a tag, where a line cannot open a fenced block.
+  return neutralizeMarkdown(value, { commands, escaped: true, strayRuns }, false);
 }
 
 /**
@@ -107,11 +126,15 @@ function markedReplacements(text: string, commands: CommandNames): Replacement[]
     const bodyStart = markerStart - Number(length);
     if (bodyStart < 0) return null;
     if (kind !== USER_MESSAGE_KIND) {
+      const strayRuns = new Set<number>();
       const body = text.slice(bodyStart, markerStart);
-      const neutralized = neutralizeBody(body, commands, false);
-      if (neutralized !== body) {
-        const resized = marker.replace(/(\slength=")\d+(")/, `$1${neutralized.length}$2`);
-        segments.push({ start: bodyStart, end, text: `${neutralized}\n\n${resized}` });
+      const neutralized = neutralizeMarkdown(body, { commands, escaped: false, strayRuns }, true);
+      const rewritten = rewriteAttributes(marker, (name, value) => {
+        if (name === "length") return String(neutralized.length);
+        return name === SENDER_TITLE ? neutralizeTitle(value, commands, strayRuns) : value;
+      });
+      if (neutralized !== body || rewritten !== marker) {
+        segments.push({ start: bodyStart, end, text: `${neutralized}\n\n${rewritten}` });
       }
     }
     end = endWithoutNewlines(text, bodyStart);
@@ -139,8 +162,15 @@ function systemReplacements(text: string, commands: CommandNames): Replacement[]
     const bodyEnd = schedule ? end - SYSTEM_CLOSE.length : text.indexOf(SYSTEM_CLOSE, bodyStart);
     if (bodyEnd < bodyStart || !text.startsWith(SYSTEM_CLOSE, bodyEnd)) return null;
     if (readAttributes(open[1]!).get("kind") !== USER_MESSAGE_KIND) {
+      // The tag is read first: a literal backtick in a title precedes the body.
+      const strayRuns = new Set<number>();
+      const tag = rewriteAttributes(open[0], (name, value) =>
+        name === SENDER_TITLE ? neutralizeTitle(value, commands, strayRuns) : value,
+      );
+      if (tag !== open[0]) replacements.push({ start: cursor, end: bodyStart, text: tag });
       const body = text.slice(bodyStart, bodyEnd);
-      const neutralized = neutralizeBody(body, commands, !schedule);
+      const options = { commands, escaped: !schedule, strayRuns };
+      const neutralized = neutralizeMarkdown(body, options, true);
       if (neutralized !== body) {
         replacements.push({ start: bodyStart, end: bodyEnd, text: neutralized });
       }
@@ -157,8 +187,8 @@ function systemReplacements(text: string, commands: CommandNames): Replacement[]
  * Wraps each command mention that is outside Markdown code. Fenced blocks are skipped whole; the
  * lines between them are read a paragraph at a time, because a code span cannot cross a blank line.
  */
-function neutralizeBody(body: string, commands: CommandNames, escaped: boolean): string {
-  const scan: BodyScan = { body, commands, escaped, strayRuns: new Set(), replacements: [] };
+function neutralizeMarkdown(body: string, options: ScanOptions, fences: boolean): string {
+  const scan: BodyScan = { ...options, body, replacements: [] };
   let paragraphStart: number | null = null;
   let fence: string | null = null;
   const endParagraph = (end: number) => {
@@ -174,7 +204,7 @@ function neutralizeBody(body: string, commands: CommandNames, escaped: boolean):
       const closing = CLOSING_FENCE.exec(line)?.[1];
       if (closing && closing[0] === fence[0] && closing.length >= fence.length) fence = null;
     } else {
-      const opening = OPENING_FENCE.exec(line);
+      const opening = fences ? OPENING_FENCE.exec(line) : null;
       // Backticks after a backtick fence make the line an inline code span instead.
       if (opening && !(opening[1]!.startsWith("`") && opening[2]!.includes("`"))) {
         endParagraph(lineStart);

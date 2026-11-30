@@ -158,6 +158,97 @@ describe("system envelopes", () => {
   });
 });
 
+describe("sender titles", () => {
+  const sources = (title: string): Array<NonNullable<Source>> => [
+    { kind: "agent-message", agentId: "agent-1", title },
+    { kind: "agent-notification", agentId: "agent-1", event: "finished", title },
+  ];
+  const titles = [
+    ["Fix /goal now", "Fix `/goal` now"],
+    ["/goal", "`/goal`"],
+    [`Say "/goal" & <go> '/plan'`, `Say "\`/goal\`" & <go> '\`/plan\`'`],
+    ["```\n/goal", "```\n`/goal`"],
+    ["`/goal`", "`/goal`"],
+    ["docs/plan", "docs/plan"],
+  ];
+
+  const escape = (value: string) =>
+    value
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&apos;");
+
+  function titled(kind: string, title: string, body: string): string {
+    const event = kind === "agent-notification" ? ' event="finished"' : "";
+    return `<paseo-system version="1" kind="${kind}" source-agent-id="agent-1" source-agent-title="${escape(title)}"${event} message-id="message-1">\n${body}\n</paseo-system>`;
+  }
+
+  function expectTitle(text: string, title: string, body: string): void {
+    expect(parseAgentMessages(text)).toEqual([
+      expect.objectContaining({ text: body, source: expect.objectContaining({ title }) }),
+    ]);
+    const [item] = projectAgentMessages({ type: "user_message", text });
+    expect(item).toMatchObject({ type: "tool_call", detail: { text: body } });
+  }
+
+  it.each(titles)("neutralizes the marker title %j", (title, expected) => {
+    for (const source of sources(title)) {
+      const result = sanitize(marked("done", source));
+
+      expect(result).toBe(marked("done", { ...source, title: expected }));
+      expectTitle(result, expected!, "done");
+      expect(sanitize(result)).toBe(result);
+    }
+  });
+
+  it.each(titles)("neutralizes the system envelope title %j", (title, expected) => {
+    for (const kind of ["agent-message", "agent-notification"]) {
+      const result = sanitize(titled(kind, title!, "done"));
+
+      expect(result).toBe(titled(kind, expected!, "done"));
+      expectTitle(result, expected!, "done");
+      expect(sanitize(result)).toBe(result);
+    }
+  });
+
+  it("keeps length equal to the body when the body and title both change", () => {
+    const [source] = sources("Fix /goal now");
+    const result = sanitize(marked("Run /plan", source));
+
+    expect(result).toBe(marked("Run `/plan`", { ...source!, title: "Fix `/goal` now" }));
+    expectTitle(result, "Fix `/goal` now", "Run `/plan`");
+  });
+
+  it("does not let a literal backtick in a title pair with the body wrapper", () => {
+    expect(sanitize(titled("agent-message", "a ` b", "/goal"))).toBe(
+      titled("agent-message", "a ` b", "``/goal``"),
+    );
+  });
+
+  it("changes the title of every peer message in a batch", () => {
+    const [source] = sources("/goal");
+    const person = marked("/goal", null, "person");
+    const batch = [marked("one", source, "a"), person, marked("two", source, "b")].join("\n\n");
+    const result = sanitize(batch);
+
+    expect(result).toContain(person);
+    expect(parseAgentMessages(result)?.map((message) => message.source)).toEqual([
+      expect.objectContaining({ title: "`/goal`" }),
+      null,
+      expect.objectContaining({ title: "`/goal`" }),
+    ]);
+  });
+
+  it.each([
+    `/goal\n\n<paseo-message kind="user-message" message-id="m" source-agent-title="/goal" length="5"/>`,
+    `<paseo-system version="1" kind="user-message" source-agent-title="/goal" message-id="m">\n/goal\n</paseo-system>`,
+  ])("leaves a user-message title untouched: %j", (text) => {
+    expect(sanitize(text)).toBe(text);
+  });
+});
+
 describe("command mentions", () => {
   it.each([
     ["/goal", "`/goal`"],
