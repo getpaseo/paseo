@@ -1,4 +1,4 @@
-import { memo, useCallback, useState, type ReactElement } from "react";
+import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Pencil, Search, X } from "lucide-react-native";
@@ -11,8 +11,10 @@ import {
 } from "@/components/ui/context-menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { WorkspaceAgentSearchDialog } from "@/screens/workspace/workspace-agent-search";
+import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { sortAgentTabsByRecency } from "@/screens/workspace/workspace-agent-rail-model";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import {
   WorkspaceTabOptionRow,
@@ -110,6 +112,18 @@ export const WorkspaceAgentRail = memo(function WorkspaceAgentRail({
   onRenameTab,
 }: WorkspaceAgentRailProps): ReactElement {
   const { t } = useTranslation();
+  const agents = useSessionStore((state) => state.sessions[serverId]?.agents);
+  const agentLastActivity = useSessionStore((state) => state.agentLastActivity);
+  const sortedTabs = useMemo(() => {
+    const activity = new Map<string, number>();
+    for (const tab of tabs) {
+      if (tab.target.kind !== "agent") continue;
+      const id = tab.target.agentId;
+      const time = (agentLastActivity.get(id) ?? agents?.get(id)?.lastActivityAt)?.getTime();
+      if (time !== undefined && Number.isFinite(time)) activity.set(id, time);
+    }
+    return sortAgentTabsByRecency(tabs, activity);
+  }, [agentLastActivity, agents, tabs]);
   const [searchOpen, setSearchOpen] = useState(false);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const closeSearch = useCallback(() => setSearchOpen(false), []);
@@ -150,7 +164,7 @@ export const WorkspaceAgentRail = memo(function WorkspaceAgentRail({
         showsVerticalScrollIndicator={false}
         testID="workspace-agent-rail-scroll"
       >
-        {tabs.map((tab) => (
+        {sortedTabs.map((tab) => (
           <AgentRailRow
             key={tab.key}
             serverId={serverId}
