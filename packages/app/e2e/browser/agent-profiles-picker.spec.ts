@@ -128,7 +128,9 @@ test.describe("Agent profiles in the model picker", () => {
     }
   });
 
-  test("the compact drawer keeps a running agent's Profiles collapsed", async ({ page }) => {
+  test("the compact drawer keeps a running agent's Profiles collapsed and its rows one height", async ({
+    page,
+  }, testInfo) => {
     const seed = await seedAgentProfiles([PROFILE]);
     const workspace = await seedMockAgentWorkspace({
       repoPrefix: "agent-profiles-compact-running-",
@@ -144,6 +146,21 @@ test.describe("Agent profiles in the model picker", () => {
       await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
       await expect(page.getByTestId("agent-controls-profiles")).toBeVisible();
       await expect(page.getByTestId("agent-controls-profiles-list")).toHaveCount(0);
+
+      // Settings rows (Model, switches) sit in the same list as the Profiles header and mode rows.
+      const sheet = page.getByTestId("agent-controls-settings-list");
+      const rows = [
+        sheet.getByTestId("agent-controls-profiles"),
+        sheet.getByTestId("agent-controls-model"),
+        sheet.locator('[data-testid^="mode-option-"]').first(),
+      ];
+      const heights = [];
+      for (const row of rows) {
+        await expect(row).toBeVisible();
+        heights.push(Math.round((await row.boundingBox())!.height));
+      }
+      await page.screenshot({ path: testInfo.outputPath("compact-agent-settings.png") });
+      expect(new Set(heights).size, `row heights ${heights.join(", ")}`).toBe(1);
     } finally {
       await workspace.cleanup();
       await seed.restore();
