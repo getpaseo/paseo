@@ -60,6 +60,7 @@ import {
   toggleDirectHostSsl,
   expectDirectHostUriValue,
   expectDirectHostUriHidden,
+  expectDirectFormFullyVisible,
   expectDiagnosticsContent,
   expectAboutContent,
   expectGeneralContent,
@@ -763,4 +764,17 @@ test("docked navigation keeps its density and Settings preserves reading width",
   await page.setViewportSize({ width: 599, height: 951 });
   await expectSettingsSidebarHidden(page);
   await expectAppearanceContent(page);
+});
+
+test.describe("Settings — small phone", () => {
+  test.use({ viewport: { width: 360, height: 640 } });
+
+  test("direct connection shows the whole form above Cancel and Connect", async ({ page }) => {
+    await gotoAppShell(page);
+    await openCompactSidebar(page);
+    await openSettingsFromCompactSidebar(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+    await expectDirectFormFullyVisible(page);
+  });
 });

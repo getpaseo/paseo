@@ -35,6 +35,9 @@ import {
 } from "./direct-connection";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
+// The sheet's default first stop (65%) cuts off Password on phones about 690dp tall or shorter.
+// 80% fits the whole form above Cancel and Connect down to 640dp.
+const SNAP_POINTS = ["80%", "92%"];
 
 interface DirectConnectionLabels {
   hostRequired: string;
@@ -382,6 +385,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       visible={visible}
       onClose={handleClose}
       footer={footer}
+      snapPoints={SNAP_POINTS}
       testID="add-host-modal"
     >
       <SegmentedControl

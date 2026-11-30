@@ -472,6 +472,12 @@ export async function expectDirectHostUriHidden(page: Page): Promise<void> {
   await expect(page.getByTestId("direct-host-uri-input")).toHaveCount(0);
 }
 
+/** The whole form shows above Cancel and Connect, with nothing cut off by the footer. */
+export async function expectDirectFormFullyVisible(page: Page): Promise<void> {
+  await expect(page.getByTestId("direct-password-input")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId("direct-password-visibility-toggle")).toBeInViewport({ ratio: 1 });
+}
+
 export async function expectDiagnosticsContent(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Run" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Play test" })).toBeVisible();
