@@ -20,6 +20,8 @@
  */
 
 import assert from "node:assert";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtemp, rm } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -179,9 +181,46 @@ try {
     console.log("✓ global --host targets the requested daemon\n");
   }
 
-  // Test 11: conflicting explicit --host selectors are rejected
+  // Test 11: a bare endpoint that returns HTTP 400 gets TLS guidance
   {
-    console.log("Test 11: conflicting explicit --host selectors are rejected");
+    const server = createServer((_request, response) => {
+      response.writeHead(400).end();
+    });
+    server.listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      assert(address && typeof address !== "string");
+      const host = `127.0.0.1:${address.port}`;
+      const result = await runLocalPaseo(["--host", host, "ls"], { PASEO_HOME: paseoHome });
+      assert.strictEqual(result.exitCode, 1);
+      assert.match(result.stderr, /Unexpected server response: 400/);
+      assert(result.stderr.includes(`If this endpoint uses TLS, use wss://${host}`));
+
+      const portOnly = await runLocalPaseo(["--host", String(address.port), "ls"], {
+        PASEO_HOME: paseoHome,
+      });
+      assert.strictEqual(portOnly.exitCode, 1);
+      assert.match(portOnly.stderr, /Unexpected server response: 400/);
+      assert(portOnly.stderr.includes(`If this endpoint uses TLS, use wss://${host}`));
+
+      const explicit = await runLocalPaseo(["--host", `ws://${host}`, "ls"], {
+        PASEO_HOME: paseoHome,
+      });
+      assert.strictEqual(explicit.exitCode, 1);
+      assert.match(explicit.stderr, /Unexpected server response: 400/);
+      assert(!explicit.stderr.includes("If this endpoint uses TLS"));
+      const help = await runLocalPaseo(["ls", "--help"]);
+      assert.strictEqual(help.exitCode, 0);
+      assert.match(help.stdout, /For TLS, use\s+wss:\/\/host:port/);
+    } finally {
+      server.close();
+    }
+  }
+
+  // Test 12: conflicting explicit --host selectors are rejected
+  {
+    console.log("Test 12: conflicting explicit --host selectors are rejected");
     const firstHost = `localhost:${port}`;
     const lastHost = `localhost:${await getAvailablePort()}`;
     const result = await runLocalPaseo(["--host", firstHost, "ls", "--host", lastHost]);

@@ -2318,6 +2318,7 @@ const exampleDaemonVersions: Record<string, string> = {
   "sidebar-views": "0.16.0",
   notifications: "0.18.0-beta.1",
   "tunnel-provider": "0.18.0-beta.1",
+  "workspace-layout": "0.18.3",
 };
 
 it.each(examples)("builds and loads the %s plugin example", async (example) => {

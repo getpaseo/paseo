@@ -26,8 +26,8 @@ const pendingArchiveAttempts = new Set<string>();
 /** Checks and starts one archive at a time for a workspace. */
 export async function runWorkspaceArchiveAttempt(input: {
   workspace: WorkspaceArchiveTarget;
-  confirm?: () => Promise<boolean>;
-  archive: () => Promise<void>;
+  confirm?: () => Promise<{ force: boolean } | null>;
+  archive: (options?: { force: boolean }) => Promise<void>;
 }): Promise<void> {
   const { serverId, workspaceId } = input.workspace;
   const key = JSON.stringify([serverId, workspaceId]);
@@ -35,18 +35,23 @@ export async function runWorkspaceArchiveAttempt(input: {
 
   pendingArchiveAttempts.add(key);
   try {
-    if (input.confirm && !(await input.confirm())) return;
+    const confirmed = input.confirm ? await input.confirm() : undefined;
+    if (confirmed === null) return;
     if (!isWorkspaceListed(input.workspace)) return;
     // Archive hides the row synchronously. Undo can restore it and start a new
     // archive while the previous daemon request is still settling.
-    return input.archive();
+    return input.archive(confirmed);
   } finally {
     pendingArchiveAttempts.delete(key);
   }
 }
 
-interface WorkspaceArchiveClient {
-  archiveWorkspace: (workspaceId: string) => Promise<{ error: string | null; canceled?: boolean }>;
+export interface WorkspaceArchiveClient {
+  archiveWorkspace: (
+    workspaceId: string,
+    requestId?: string,
+    options?: { force?: boolean },
+  ) => Promise<{ error: string | null; canceled?: boolean }>;
 }
 
 interface WorkspaceArchiveUndoClient {
@@ -158,8 +163,11 @@ function invalidateAgentHistory(serverId: string): void {
 async function archiveWorkspaceOrThrow(input: {
   client: WorkspaceArchiveClient;
   workspaceId: string;
+  force?: boolean;
 }): Promise<WorkspaceArchiveOutcome> {
-  const payload = await input.client.archiveWorkspace(input.workspaceId);
+  const payload = input.force
+    ? await input.client.archiveWorkspace(input.workspaceId, undefined, { force: true })
+    : await input.client.archiveWorkspace(input.workspaceId);
   if (payload.canceled) {
     return "canceled";
   }
@@ -176,6 +184,7 @@ async function archiveWorkspaceOrThrow(input: {
 export function beginOptimisticWorkspaceArchive(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
+  force?: boolean;
 }): OptimisticWorkspaceArchive {
   const snapshot = hideWorkspaceOptimistically(input.workspace);
   const done = (async () => {
@@ -183,6 +192,7 @@ export function beginOptimisticWorkspaceArchive(input: {
       const outcome = await archiveWorkspaceOrThrow({
         client: input.client,
         workspaceId: input.workspace.workspaceId,
+        force: input.force,
       });
       if (outcome === "canceled") {
         restoreOptimisticallyHiddenWorkspace({ serverId: input.workspace.serverId, snapshot });
@@ -201,6 +211,7 @@ export function beginOptimisticWorkspaceArchive(input: {
 export async function archiveWorkspaceOptimistically(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
+  force?: boolean;
 }): Promise<WorkspaceArchiveOutcome> {
   return beginOptimisticWorkspaceArchive(input).done;
 }

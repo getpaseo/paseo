@@ -128,6 +128,8 @@ import type {
   DaemonConfigReloadResponse,
   DiagnosticsResponse,
   AgentRewindResponseMessage,
+  AgentProviderSwitchRequest,
+  AgentProviderSwitchResponseMessage,
   ListTerminalsResponse,
   CreateTerminalResponse,
   SubscribeTerminalResponse,
@@ -522,6 +524,28 @@ export interface SendMessageOptions {
   activeTurnBehavior?: AgentActiveTurnBehavior;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
+}
+
+export interface SwitchAgentProviderOptions {
+  provider: AgentProvider;
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  providerOptions?: Record<string, unknown>;
+  text: string;
+  messageId?: string;
+  images?: Array<{ data: string; mimeType: string }>;
+  attachments?: AgentProviderSwitchRequest["attachments"];
+}
+
+export class AgentProviderSwitchError extends Error {
+  constructor(
+    message: string,
+    readonly agent?: AgentSnapshotPayload,
+  ) {
+    super(message);
+    this.name = "AgentProviderSwitchError";
+  }
 }
 
 export interface AgentAttentionRequiredNotification {
@@ -1192,8 +1216,14 @@ function toTimeoutError(error: unknown, label: string, timeoutMs: number): Error
   return error instanceof Error ? error : new Error(String(error));
 }
 
+interface ConnectionAttempt {
+  startedAt: number;
+  timeout: ReturnType<typeof setTimeout> | null;
+}
+
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 1500;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30000;
+const FOREGROUND_STALE_CONNECT_MS = 3_000;
 const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
 // The daemon allows 90s per provider; retain its result through the delivery margin.
 const RECENT_PROVIDER_SESSIONS_TIMEOUT_MS = 100_000;
@@ -1501,7 +1531,7 @@ export class DaemonClientCore {
   private checkoutStatusInFlight: Map<string, Promise<CheckoutStatusPayload>> = new Map();
   private connectionListeners: Set<(status: ConnectionState) => void> = new Set();
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
-  private connectTimeout: ReturnType<typeof setTimeout> | null = null;
+  private connectionAttempt: ConnectionAttempt | null = null;
   private pendingGenericTransportErrorTimeout: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private traceConnectionAttempt = 0;
@@ -1626,16 +1656,16 @@ export class DaemonClientCore {
     }
 
     this.shouldReconnect = true;
-    this.connectPromise = new Promise((resolve, reject) => {
+    const connection = new Promise<void>((resolve, reject) => {
       this.connectResolve = resolve;
       this.connectReject = reject;
-      this.attemptConnect();
     });
-
-    return this.connectPromise;
+    this.connectPromise = connection;
+    this.attemptConnect();
+    return connection;
   }
 
-  private async attemptConnect(): Promise<void> {
+  private attemptConnect(): void {
     if (this.connectionState.status === "disposed") {
       this.rejectConnect(new Error("Daemon client is disposed"));
       return;
@@ -1648,6 +1678,12 @@ export class DaemonClientCore {
     if (this.connectionState.status === "connecting") {
       return;
     }
+    void this.openConnectionAttempt("CONNECT_REQUEST");
+  }
+
+  private async openConnectionAttempt(
+    trigger: "CONNECT_REQUEST" | "STALE_CONNECT_ON_FOREGROUND",
+  ): Promise<void> {
     // This attempt supersedes any retry the last disconnect scheduled. Left
     // armed, that retry would tear down the connection this attempt opens.
     if (this.reconnectTimeout) {
@@ -1655,14 +1691,25 @@ export class DaemonClientCore {
       this.reconnectTimeout = null;
     }
 
+    // Retire the old transport before credential lookup can yield.
+    this.disposeTransport(
+      1001,
+      trigger === "STALE_CONNECT_ON_FOREGROUND" ? "Stale connection attempt" : "Reconnecting",
+    );
+    this.lastServerInfoMessage = null;
+    this.authFailureReasonValue = null;
+    const attempt: ConnectionAttempt = { startedAt: Date.now(), timeout: null };
+    this.connectionAttempt = attempt;
+    this.updateConnectionState(
+      { status: "connecting", attempt: this.reconnectAttempt },
+      { event: trigger },
+    );
+
     try {
       const resolution = resolveConnectionAuth(this.config);
       const selected = resolution instanceof Promise ? await resolution : resolution;
-      if (!this.shouldReconnect) return;
+      if (this.connectionAttempt !== attempt) return;
       this.helloAuth = selected.helloAuth;
-      // Reconnect can overlap with browser close/error delivery ordering.
-      // Always dispose previous transport before constructing the next one.
-      this.disposeTransport();
       const baseTransportFactory =
         this.config.transportFactory ??
         createWebSocketTransportFactory(this.config.webSocketFactory ?? defaultWebSocketFactory);
@@ -1682,7 +1729,7 @@ export class DaemonClientCore {
         // Load relay E2EE crypto lazily so non-E2EE clients never import @getpaseo/relay.
         const { createRelayE2eeTransportFactory } =
           await import("./daemon-client-relay-e2ee-transport.js");
-        if (!this.shouldReconnect) return;
+        if (this.connectionAttempt !== attempt) return;
         transportFactory = createRelayE2eeTransportFactory({
           baseFactory: transportFactory,
           daemonPublicKeyB64,
@@ -1714,31 +1761,7 @@ export class DaemonClientCore {
         deliver: (frame) => this.handleTransportMessage(frame),
         onActivity: () => this.recordTransportActivity(),
       });
-      this.lastServerInfoMessage = null;
-      this.authFailureReasonValue = null;
-
-      this.updateConnectionState(
-        {
-          status: "connecting",
-          attempt: this.reconnectAttempt,
-        },
-        { event: "CONNECT_REQUEST" },
-      );
-      this.resetConnectTimeout();
-      const timeoutMs = Math.max(1, this.config.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
-      this.connectTimeout = setTimeout(() => {
-        if (this.connectionState.status !== "connecting") {
-          return;
-        }
-        this.lastErrorValue = "Connection timed out";
-        this.disposeTransport(1001, "Connection timed out");
-        this.scheduleReconnect({
-          reason: "Connection timed out",
-          event: "CONNECT_TIMEOUT",
-          reasonCode: "connect_timeout",
-        });
-      }, timeoutMs);
-
+      this.armHandshakeTimeout(attempt);
       this.transportCleanup = [
         transport.onOpen(() => {
           this.traceInstant("paseo.connection.open");
@@ -1755,7 +1778,6 @@ export class DaemonClientCore {
               event && typeof event === "object" && "code" in event ? event.code : "unknown",
             ),
           });
-          this.resetConnectTimeout();
           if (this.pendingGenericTransportErrorTimeout) {
             clearTimeout(this.pendingGenericTransportErrorTimeout);
             this.pendingGenericTransportErrorTimeout = null;
@@ -1764,6 +1786,8 @@ export class DaemonClientCore {
           // An endpoint security policy close cannot be fixed by retrying.
           const securityFailure = describeEndpointSecurityClose(event);
           if (securityFailure) this.setReconnectEnabled(false);
+          // A transport error may already have scheduled this socket's retry before its close.
+          if (this.reconnectTimeout && !securityFailure && !this.authFailureReasonValue) return;
           const reason = this.authFailureReasonValue
             ? new DaemonAuthenticationError(this.authFailureReasonValue).message
             : (securityFailure ?? describeTransportClose(event));
@@ -1779,7 +1803,7 @@ export class DaemonClientCore {
         }),
         transport.onError((event) => {
           this.traceInstant("paseo.connection.error");
-          this.resetConnectTimeout();
+          this.clearConnectionAttempt();
           const reason = describeTransportError(event);
           const isGeneric = reason === "Transport error";
           // Browser WebSocket.onerror often provides no useful details and is followed
@@ -1833,7 +1857,7 @@ export class DaemonClientCore {
         }),
       ];
     } catch (error) {
-      this.resetConnectTimeout();
+      if (this.connectionAttempt !== attempt) return;
       const message = error instanceof Error ? error.message : "Failed to connect";
       this.lastErrorValue = message;
       this.scheduleReconnect({
@@ -1879,7 +1903,7 @@ export class DaemonClientCore {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = null;
     }
-    this.resetConnectTimeout();
+    this.clearConnectionAttempt();
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
     this.clearWaiters(new Error("Daemon client closed"));
@@ -1914,7 +1938,19 @@ export class DaemonClientCore {
       if (options?.verify) this.verifyConnectionOnForeground();
       return;
     }
-    if (this.connectionState.status === "connecting") return;
+    if (options?.verify) this.reconnectAttempt = 0;
+    if (this.connectionState.status === "connecting") {
+      if (
+        options?.verify &&
+        this.config.reconnect?.enabled !== false &&
+        this.connectionAttempt &&
+        Date.now() - this.connectionAttempt.startedAt >= FOREGROUND_STALE_CONNECT_MS
+      ) {
+        // Keep work queued while the client opens a fresh transport.
+        void this.openConnectionAttempt("STALE_CONNECT_ON_FOREGROUND");
+      }
+      return;
+    }
     if (this.connectPromise) {
       this.attemptConnect();
       return;
@@ -3230,6 +3266,8 @@ export class DaemonClientCore {
   listProjectSuggestions(options?: ProjectSuggestionsOptions): Promise<ProjectSuggestionsPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"project.suggestions.response">({
       requestId: options?.requestId,
+      // Provider session discovery can take 90 seconds before the daemon resolves project roots.
+      timeout: 120_000,
       message: {
         type: "project.suggestions.request",
         ...(options?.providers ? { providers: options.providers } : {}),
@@ -3373,12 +3411,14 @@ export class DaemonClientCore {
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
+    options?: { force?: boolean },
   ): Promise<ArchiveWorkspacePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "archive_workspace_request",
         workspaceId,
+        ...(options?.force === true ? { force: true } : {}),
       },
       responseType: "archive_workspace_response",
       // Archive may wait for a queued checkout operation and then run teardown/manager removal,
@@ -4374,6 +4414,56 @@ export class DaemonClientCore {
     };
   }
 
+  async switchAgentProvider(
+    agentId: string,
+    options: SwitchAgentProviderOptions,
+  ): Promise<{ agent?: AgentSnapshotPayload }> {
+    if (this.lastServerInfoMessage?.features?.providerSwitching !== true) {
+      throw new Error("Update the Paseo host to switch providers in an existing chat.");
+    }
+    const requestId = this.createRequestId();
+    const messageId = options.messageId ?? crypto.randomUUID();
+    const message = this.codec.parseInbound({
+      type: "agent.provider.switch.request",
+      requestId,
+      agentId,
+      provider: options.provider,
+      ...(options.model !== undefined ? { model: options.model } : {}),
+      ...(options.modeId !== undefined ? { modeId: options.modeId } : {}),
+      ...(options.thinkingOptionId !== undefined
+        ? { thinkingOptionId: options.thinkingOptionId }
+        : {}),
+      ...(options.providerOptions !== undefined
+        ? { providerOptions: options.providerOptions }
+        : {}),
+      text: options.text,
+      messageId,
+      images: options.images,
+      attachments: options.attachments,
+    });
+    const payload: AgentProviderSwitchResponseMessage["payload"] = await this.sendRequest({
+      requestId,
+      message,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (msg.type !== "agent.provider.switch.response") {
+          return null;
+        }
+        if (msg.payload.requestId !== requestId) {
+          return null;
+        }
+        return msg.payload;
+      },
+    });
+    if (!payload.accepted) {
+      throw new AgentProviderSwitchError(
+        payload.error ?? "switchAgentProvider rejected",
+        payload.agent,
+      );
+    }
+    return payload.agent ? { agent: payload.agent } : {};
+  }
+
   /** The behavior to put on the wire for this host. */
   private activeTurnBehaviorForHost(
     options: SendMessageOptions,
@@ -4470,12 +4560,29 @@ export class DaemonClientCore {
     }
   }
 
-  async setAgentMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null> {
+  private expectedProviderWireField(options?: {
+    expectedProvider?: AgentProvider;
+  }): { expectedProvider: AgentProvider } | Record<string, never> {
+    if (
+      options?.expectedProvider &&
+      this.lastServerInfoMessage?.features?.providerSwitching === true
+    ) {
+      return { expectedProvider: options.expectedProvider };
+    }
+    return {};
+  }
+
+  async setAgentMode(
+    agentId: string,
+    modeId: string,
+    options?: { expectedProvider?: AgentProvider },
+  ): Promise<AgentProviderNotice | null> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "set_agent_mode_request",
       agentId,
       modeId,
+      ...this.expectedProviderWireField(options),
       requestId,
     });
     const payload = await this.sendRequest({
@@ -4498,12 +4605,17 @@ export class DaemonClientCore {
     return payload.notice ?? null;
   }
 
-  async setAgentModel(agentId: string, modelId: string | null): Promise<void> {
+  async setAgentModel(
+    agentId: string,
+    modelId: string | null,
+    options?: { expectedProvider?: AgentProvider },
+  ): Promise<void> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "set_agent_model_request",
       agentId,
       modelId,
+      ...this.expectedProviderWireField(options),
       requestId,
     });
     const payload = await this.sendRequest({
@@ -4525,13 +4637,19 @@ export class DaemonClientCore {
     }
   }
 
-  async setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
+  async setAgentFeature(
+    agentId: string,
+    featureId: string,
+    value: unknown,
+    options?: { expectedProvider?: AgentProvider },
+  ): Promise<void> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "set_agent_feature_request",
       agentId,
       featureId,
       value,
+      ...this.expectedProviderWireField(options),
       requestId,
     });
     const payload = await this.sendRequest({
@@ -4560,6 +4678,7 @@ export class DaemonClientCore {
   async setAgentOptions(
     agentId: string,
     patch: Record<string, unknown>,
+    options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
     const legacy = this.legacyProviderOptions();
     if (legacy) {
@@ -4567,11 +4686,11 @@ export class DaemonClientCore {
       const pending = this.legacyResetControls(agentId, patch);
       const controls = pending ? await pending : [];
       for (const [featureId, value] of legacy.featureWrites(patch, controls)) {
-        await this.setAgentFeature(agentId, featureId, value);
+        await this.setAgentFeature(agentId, featureId, value, options);
       }
       return null;
     }
-    return this.applyAgentConfig(agentId, { options: patch });
+    return this.applyAgentConfig(agentId, { options: patch }, options);
   }
 
   /**
@@ -4591,12 +4710,14 @@ export class DaemonClientCore {
   async setAgentThinkingOption(
     agentId: string,
     thinkingOptionId: string | null,
+    options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "set_agent_thinking_request",
       agentId,
       thinkingOptionId,
+      ...this.expectedProviderWireField(options),
       requestId,
     });
     const payload = await this.sendRequest({
@@ -4629,6 +4750,7 @@ export class DaemonClientCore {
   async applyAgentConfig(
     agentId: string,
     config: AgentConfigApply,
+    options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
     let wireConfig = config;
     const legacy = this.legacyProviderOptions();
@@ -4642,6 +4764,7 @@ export class DaemonClientCore {
       type: "agent.config.apply.request",
       agentId,
       config: wireConfig,
+      ...this.expectedProviderWireField(options),
       requestId,
     });
     const payload = await this.sendRequest({
@@ -5527,6 +5650,7 @@ export class DaemonClientCore {
       branchName?: string;
       workspaceId?: string;
       scope?: "workspace" | "worktree";
+      force?: boolean;
     },
     requestId?: string,
   ): Promise<PaseoWorktreeArchivePayload> {
@@ -5539,6 +5663,7 @@ export class DaemonClientCore {
         branchName: input.branchName,
         ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
         ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(input.force ? { force: true } : {}),
       },
       responseType: "paseo_worktree_archive_response",
       // Archive may wait for a queued checkout operation and then run teardown/manager removal,
@@ -7685,7 +7810,7 @@ export class DaemonClientCore {
   }
 
   private cleanupTransport(): void {
-    this.resetConnectTimeout();
+    this.clearConnectionAttempt();
     if (this.pendingGenericTransportErrorTimeout) {
       clearTimeout(this.pendingGenericTransportErrorTimeout);
       this.pendingGenericTransportErrorTimeout = null;
@@ -7700,12 +7825,24 @@ export class DaemonClientCore {
     this.transportCleanup = [];
   }
 
-  private resetConnectTimeout(): void {
-    if (!this.connectTimeout) {
-      return;
-    }
-    clearTimeout(this.connectTimeout);
-    this.connectTimeout = null;
+  private armHandshakeTimeout(attempt: ConnectionAttempt): void {
+    const timeoutMs = Math.max(1, this.config.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
+    attempt.timeout = setTimeout(() => {
+      if (this.connectionAttempt !== attempt) return;
+      this.disposeTransport(1001, "Connection timed out");
+      this.scheduleReconnect({
+        reason: "Connection timed out",
+        event: "CONNECT_TIMEOUT",
+        reasonCode: "connect_timeout",
+      });
+    }, timeoutMs);
+  }
+
+  private clearConnectionAttempt(): void {
+    const attempt = this.connectionAttempt;
+    if (!attempt) return;
+    if (attempt.timeout !== null) clearTimeout(attempt.timeout);
+    this.connectionAttempt = null;
   }
 
   private handleTransportMessage(data: unknown): void {
@@ -8068,6 +8205,7 @@ export class DaemonClientCore {
     // Attempt now instead of after the backoff delay. Failures of that attempt back off as usual.
     immediate?: boolean;
   }): void {
+    this.clearConnectionAttempt();
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = null;
@@ -8255,7 +8393,7 @@ export class DaemonClientCore {
         this.destinationServerId = serverInfo.serverId;
         this.connectionFailure = undefined;
         if (this.connectionState.status === "connecting") {
-          this.resetConnectTimeout();
+          this.clearConnectionAttempt();
           this.reconnectAttempt = 0;
           this.updateConnectionState({ status: "connected" }, { event: "HELLO_SERVER_INFO" });
           this.startLivenessHeartbeat();
