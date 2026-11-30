@@ -1760,6 +1760,47 @@ describe("PluginAgentClientRegistry", () => {
     },
   );
 
+  test("publishes reopened child sessions in replay order", async () => {
+    const harness = createProviderHarness({
+      openChildren(parentSessionId, emit) {
+        for (const title of ["First child run", "Latest child run"]) {
+          emit({
+            type: "session.opened",
+            sessionId: "reused-child",
+            parentSessionId,
+            capabilities: [],
+            restoration: "parent",
+            cwd: "/workspace",
+            title,
+          });
+          emit({ type: "session.closed", sessionId: "reused-child" });
+        }
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    try {
+      const session = await registry.clients()[harness.registration.id]!.createSession({
+        provider: harness.registration.id,
+        cwd: "/workspace",
+      });
+      const titles: string[] = [];
+      for await (const event of session.streamHistory()) {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "upsert" &&
+          event.event.id === "reused-child" &&
+          event.event.title
+        ) {
+          titles.push(event.event.title);
+        }
+      }
+      expect(titles.at(-1)).toBe("Latest child run");
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("preserves nested provider child ownership during opening", async () => {
     const harness = createProviderHarness({ openChildren: openNestedChildren });
     const registry = new PluginAgentClientRegistry(createTestLogger());
