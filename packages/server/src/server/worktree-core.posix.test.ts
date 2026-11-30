@@ -660,6 +660,29 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
       expect(mergeBase).toBe(devTip);
     });
 
+    test("branches off the requested base when an archived branch has the workspace name", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitRepoWithDevBranch();
+      cleanupPaths.push(tempDir);
+      git(repoDir, "branch", "reuse-name", "main");
+
+      const result = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "branch-off",
+          refName: "dev",
+          worktreeSlug: "reuse-name",
+          paseoHome,
+        },
+        createCoreDeps(),
+      );
+
+      expect(result.worktree.branchName).toBe("reuse-name-1");
+      expect(git(result.worktree.worktreePath, "rev-parse", "HEAD")).toBe(
+        git(repoDir, "rev-parse", "dev"),
+      );
+      expect(git(repoDir, "rev-parse", "reuse-name")).toBe(git(repoDir, "rev-parse", "main"));
+    });
+
     test("checks out an explicit existing branch", async () => {
       const { tempDir, repoDir, paseoHome } = createGitRepoWithDevBranch();
       cleanupPaths.push(tempDir);

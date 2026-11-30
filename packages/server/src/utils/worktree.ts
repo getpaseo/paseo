@@ -2569,7 +2569,7 @@ async function prepareWorktreeBranchOffAtRepositoryRoot(
 ): Promise<PreparedWorktreeBranchOff> {
   const baseRef = previous?.baseRef ?? (await resolveBaseBranchForWorktree(cwd, source.baseBranch));
   const branchExists = await localBranchExists(cwd, source.branchName);
-  const checkoutRef = branchExists ? source.branchName : (source.startPoint ?? baseRef);
+  const checkoutRef = source.startPoint ?? baseRef;
   if (checkoutRef !== previous?.checkoutRef) {
     await refreshRemoteTrackingBaseRef(cwd, checkoutRef);
   }
