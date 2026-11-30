@@ -62,6 +62,23 @@ exit 1
     ).resolves.toBe(false);
   });
 
+  it("rejects a host at the deadline when the CLI ignores SIGTERM", async () => {
+    const cli = writeFakeCli(`#!/bin/sh
+if [ "$1" = "--version" ]; then
+  exit 0
+fi
+exec "$FORGE_TEST_NODE" -e 'process.on("SIGTERM", () => {}); setTimeout(() => process.exit(0), 12000);'
+`);
+
+    await expect(
+      probeHostViaCliAuthStatus({
+        cli,
+        host: "git.acme.internal",
+        envOverlay: { FORGE_TEST_NODE: process.execPath },
+      }),
+    ).resolves.toBe(false);
+  }, 20_000);
+
   it("rejects a host when the CLI is missing", async () => {
     await expect(
       probeHostViaCliAuthStatus({
