@@ -458,7 +458,8 @@ A row the host is `dispatching` takes no command. A held queue shows a paused no
 does not name Stop, because a refused turn start holds the queue too.
 
 A host without `server_info.features.agentMessageQueue` has no queue track. The composer offers no
-Queue action there, and a `queue` send behavior sends as `interrupt`.
+Queue action there, and a `queue` send behavior sends as `steer`, so it does not cut the running
+turn.
 
 ## The subagents track
 

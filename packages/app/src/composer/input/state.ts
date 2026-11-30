@@ -12,9 +12,10 @@ export function resolveActiveSendBehavior(
   hostHasMessageQueue: boolean,
 ): SendBehavior {
   if (sendBehavior !== "queue") return sendBehavior;
+  if (hasPendingPermission) return "interrupt";
   // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
-  if (!hostHasMessageQueue) return "interrupt";
-  return hasPendingPermission ? "interrupt" : sendBehavior;
+  // Steering keeps the running turn alive on a host that cannot hold the message.
+  return hostHasMessageQueue ? "queue" : "steer";
 }
 
 interface ComposerSurfaceState {

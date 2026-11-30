@@ -201,8 +201,9 @@ describe("composer send behavior", () => {
     expect(resolveActiveSendBehavior("steer", true, true)).toBe("steer");
   });
 
-  it("interrupts instead of queueing on a host without a message queue", () => {
-    expect(resolveActiveSendBehavior("queue", false, false)).toBe("interrupt");
+  it("steers instead of queueing on a host without a message queue, keeping the turn", () => {
+    expect(resolveActiveSendBehavior("queue", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, false)).toBe("interrupt");
     expect(resolveActiveSendBehavior("steer", false, false)).toBe("steer");
     expect(resolveActiveSendBehavior("interrupt", false, false)).toBe("interrupt");
   });
