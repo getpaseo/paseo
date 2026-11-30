@@ -32,6 +32,7 @@ import {
   normalizeCodexOutputSchema,
   toAgentUsage,
 } from "./codex-app-server-agent.js";
+import { AgentTimeline, type TimelineEntry } from "../timeline/index.js";
 
 describe("mapCodexPlanUpdateToTodo", () => {
   test("preserves checklist progress without creating a plan card", () => {
@@ -103,6 +104,9 @@ import { asInternals as castInternals, createStub } from "../../test-utils/class
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
+import { isolatePaseoHome } from "../../../test-utils/isolated-paseo-home.js";
+
+isolatePaseoHome();
 
 interface CollaborationModeRecord {
   name: string;
@@ -731,7 +735,6 @@ function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry
 
   async function open(): Promise<void> {
     await manager.resumeAgentFromPersistence(handle, config, agentId);
-    await manager.hydrateTimelineFromProvider(agentId);
   }
 
   return {
@@ -749,7 +752,7 @@ function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry
     // Cold-loads the agent, closes its runtime, and reopens it while Paseo keeps its timeline.
     async loadCloseAndReopen(): Promise<AgentTimelineItem[]> {
       await open();
-      const projected = manager.getTimeline(agentId);
+      const projected = await manager.getTimeline(agentId);
       await manager.closeAgent(agentId);
       await open();
       return projected;
@@ -1470,6 +1473,31 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test.each(["thread/start", "thread/resume"] as const)(
+    "%s appends plugin instructions to the developer instructions configured in Codex",
+    async (method) => {
+      const appServer = createFakeCodexAppServer({
+        "config/read": () => ({ config: { developer_instructions: "Configured role" } }),
+      });
+      const provider = createProviderWithFakeAppServer(appServer);
+      const config = { pluginAppendSystemPrompt: ["Plugin instructions"] };
+      const session =
+        method === "thread/start"
+          ? await provider.createSession(createConfig(config))
+          : await provider.resumeSession({ sessionId: "saved-thread" }, config);
+      try {
+        await session.startTurn("hello");
+        await appServer.waitForTurnStart();
+        expect(
+          appServer.requests().find((request) => request.method === method)?.params,
+        ).toMatchObject({ developerInstructions: "Configured role\n\nPlugin instructions" });
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("reopen injects current instructions once, including an explicit empty snapshot", async () => {
     const handlers = {
       initialize: () => ({ userAgent: "codex/0.165.0" }),
@@ -1767,6 +1795,121 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("injects MCP servers as per-server dotted overrides so alias -c mcp_servers.* entries survive", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = await createProviderWithFakeAppServer(appServer).createSession(
+      createConfig({
+        mcpServers: {
+          paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+          "plugin-tool": { type: "stdio", command: "node", args: ["server.js"] },
+        },
+      }),
+    );
+    try {
+      await session.startTurn("hello");
+      const threadStart = appServer.requests().find((req) => req.method === "thread/start");
+      const startConfig = (threadStart?.params as { config?: Record<string, unknown> } | undefined)
+        ?.config;
+      expect(startConfig).toEqual({
+        "mcp_servers.paseo": {
+          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+        },
+        "mcp_servers.plugin-tool": {
+          command: "node",
+          args: ["server.js"],
+        },
+      });
+      expect(startConfig).not.toHaveProperty("mcp_servers");
+      appServer.completeTurn();
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("omits mcp_servers from thread/start config when mcpServers is empty", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = await createProviderWithFakeAppServer(appServer).createSession(
+      createConfig({ mcpServers: {} }),
+    );
+    try {
+      await session.startTurn("hello");
+      const threadStart = appServer.requests().find((req) => req.method === "thread/start");
+      expect(
+        (threadStart?.params as { config?: Record<string, unknown> } | undefined)?.config,
+      ).toBeUndefined();
+      appServer.completeTurn();
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("falls back to whole-table mcp_servers when an injected server name contains a dot", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = await createProviderWithFakeAppServer(appServer).createSession(
+      createConfig({
+        mcpServers: {
+          paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+          "my.dotted": { type: "http", url: "http://127.0.0.1:8080/mcp" },
+        },
+      }),
+    );
+    try {
+      await session.startTurn("hello");
+      const threadStart = appServer.requests().find((req) => req.method === "thread/start");
+      const startConfig = (threadStart?.params as { config?: Record<string, unknown> } | undefined)
+        ?.config;
+      expect(startConfig).toEqual({
+        mcp_servers: {
+          paseo: {
+            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          },
+          "my.dotted": {
+            url: "http://127.0.0.1:8080/mcp",
+          },
+        },
+      });
+      expect(Object.keys(startConfig ?? {})).toEqual(["mcp_servers"]);
+      appServer.completeTurn();
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("auto-approves paseo speak tool during active voice sessions without restricting enabled_tools", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = await createProviderWithFakeAppServer(appServer).createSession(
+      createConfig({
+        modeId: "auto",
+        mcpServers: {
+          paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+        },
+      }),
+      { voiceToolsEnabled: true },
+    );
+    try {
+      await session.startTurn("say hello");
+      const threadStart = appServer.requests().find((req) => req.method === "thread/start");
+      const startConfig = (threadStart?.params as { config?: Record<string, unknown> } | undefined)
+        ?.config;
+      expect(startConfig).toEqual({
+        "mcp_servers.paseo": {
+          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          tools: { speak: { approval_mode: "approve" } },
+        },
+      });
+      expect(startConfig).not.toHaveProperty("mcp_servers");
+      expect(startConfig?.["mcp_servers.paseo"]).not.toHaveProperty("enabled_tools");
+      expect(startConfig?.["mcp_servers.paseo"]).not.toHaveProperty("default_tools_approval_mode");
+      appServer.completeTurn();
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("preapproves only granted tools on the injected Codex MCP server", async () => {
     const session = createSession({
       modeId: undefined,
@@ -1788,21 +1931,27 @@ describe("Codex app-server provider", () => {
 
     await session.startTurn("finish");
 
-    const turnStart = request.mock.calls.find(([method]) => method === "turn/start")?.[1];
+    const turnStart = request.mock.calls.find(([method]) => method === "turn/start")?.[1] as {
+      sandboxPolicy?: unknown;
+      config?: Record<string, unknown>;
+    };
     expect(turnStart).toMatchObject({
       sandboxPolicy: { type: "readOnly" },
       config: {
         sandbox_mode: "read-only",
-        mcp_servers: {
-          hub: {
-            enabled_tools: ["finish_execution"],
-            default_tools_approval_mode: "prompt",
-            tools: { finish_execution: { approval_mode: "approve" } },
-          },
+        "mcp_servers.hub": {
+          url: "http://127.0.0.1/hub",
+          enabled_tools: ["finish_execution"],
+          default_tools_approval_mode: "prompt",
+          tools: { finish_execution: { approval_mode: "approve" } },
         },
       },
     });
-    expect(turnStart).not.toHaveProperty("config.mcp_servers.hub.tools.reply");
+    expect(turnStart.config).not.toHaveProperty("mcp_servers");
+    expect(
+      (turnStart.config?.["mcp_servers.hub"] as { tools?: Record<string, unknown> } | undefined)
+        ?.tools,
+    ).not.toHaveProperty("reply");
   });
 
   test("passes ephemeral: true to thread/start when constructed as ephemeral", async () => {
@@ -2403,11 +2552,38 @@ describe("Codex app-server provider", () => {
     expect(session.usageSession()).toMatchObject({
       provider: "codex",
       env: { CODEX_HOME: "/fixture/profile" },
+      launch: { command: "codex", args: [], env: { CODEX_HOME: "/fixture/profile" } },
       sessionKey: expect.any(String),
     });
     expect(spawns).toBe(0);
     await session.close();
     expect(session.usageSession()).toBeNull();
+  });
+
+  test("exposes replacement wrapper launch on usageSession", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+      {
+        environment: { HOME: "/fixture/codex" },
+        runtimeSettings: {
+          command: { mode: "replace", argv: ["/opt/homebrew/bin/teamcodex", "run", "--"] },
+        },
+      },
+    );
+
+    expect(session.usageSession()).toMatchObject({
+      provider: "codex",
+      launch: {
+        command: "/opt/homebrew/bin/teamcodex",
+        args: ["run", "--"],
+        env: { HOME: "/fixture/codex" },
+      },
+    });
+    await session.close();
   });
 
   test("loads archived Codex history without resuming the native thread", async () => {
@@ -2465,6 +2641,134 @@ describe("Codex app-server provider", () => {
     expect(spawns).toBe(1);
     await session.close();
     appServer.assertNoErrors();
+  });
+
+  test.each(["interactive", "history"] as const)(
+    "spawns a wrapped %s resume through the launch wrap",
+    async (purpose) => {
+      const spawned: Array<{ command: string; args: string[]; wrap?: readonly string[] }> = [];
+      let resumes = 0;
+      // History reads the archived thread; an interactive resume unarchives it and resumes again.
+      const appServer = createFakeCodexAppServer({
+        "thread/loaded/list": () => ({ data: [] }),
+        "thread/resume": () =>
+          resumes++ === 0
+            ? Promise.reject(new Error(archivedThreadErrorMessage("archived-thread-id")))
+            : { thread: { id: "archived-thread-id" } },
+        "thread/unarchive": () => ({ thread: { id: "archived-thread-id" } }),
+        "thread/read": () => ({ thread: { turns: [] } }),
+      });
+      const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+        appServerProcess: {
+          resolvePrefix: async () => ({
+            command: "/opt/codex/bin/codex",
+            args: ["--profile", "x"],
+          }),
+          spawn: ({ command, args, options }) => {
+            spawned.push({ command, args, wrap: options.wrap });
+            return appServer.child;
+          },
+        },
+      });
+      const internals = castInternals<{
+        goalsEnabledPromise: Promise<boolean> | null;
+        autoReviewEnabledPromise: Promise<boolean> | null;
+      }>(provider);
+      internals.goalsEnabledPromise = Promise.resolve(false);
+      internals.autoReviewEnabledPromise = Promise.resolve(false);
+
+      const session = await provider.resumeSession(
+        archivedThreadHandle(),
+        undefined,
+        { wrap: ["/opt/sandbox/bin/run", "--profile", "a b"] },
+        { purpose },
+      );
+
+      expect(spawned.length).toBeGreaterThan(0);
+      for (const input of spawned) {
+        expect(input).toEqual({
+          command: "/opt/codex/bin/codex",
+          args: ["--profile", "x", "app-server"],
+          wrap: ["/opt/sandbox/bin/run", "--profile", "a b"],
+        });
+      }
+      await session.close();
+      appServer.assertNoErrors();
+    },
+  );
+
+  test("emits usage_observed on account/rateLimits/updated", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    const observed: Extract<AgentStreamEvent, { type: "usage_observed" }>[] = [];
+    session.subscribe((event) => {
+      if (event.type === "usage_observed") observed.push(event);
+    });
+
+    await session.connect();
+    appServer.child.stdout.write(
+      `${JSON.stringify({
+        method: "account/rateLimits/updated",
+        params: {
+          rateLimits: {
+            limitId: "codex",
+            limitName: null,
+            planType: "pro",
+            primary: { usedPercent: 31, windowDurationMins: 300, resetsAt: 1795725600 },
+            secondary: { usedPercent: 64, windowDurationMins: 10080, resetsAt: 1795917600 },
+            credits: { hasCredits: true, unlimited: false, balance: "19.5" },
+          },
+        },
+      })}\n`,
+    );
+
+    await expect.poll(() => observed.length).toBe(1);
+    expect(observed[0]).toEqual({
+      type: "usage_observed",
+      provider: "codex",
+      sourceId: "codex",
+      planLabel: "pro",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5-hour",
+          shortLabel: "5h",
+          summary: true,
+          usedPct: 31,
+          remainingPct: 69,
+          durationSeconds: 18_000,
+          resetsAt: "2026-11-26T20:40:00.000Z",
+          tone: "ok",
+        },
+        {
+          id: "weekly",
+          label: "Weekly",
+          shortLabel: "wk",
+          summary: true,
+          usedPct: 64,
+          remainingPct: 36,
+          durationSeconds: 604_800,
+          resetsAt: "2026-11-29T02:00:00.000Z",
+          tone: "ok",
+        },
+      ],
+      balances: [
+        {
+          id: "credits",
+          label: "Credits",
+          remaining: 19.5,
+          unit: "credits",
+          tone: "ok",
+        },
+      ],
+    });
+    appServer.assertNoErrors();
+    await session.close();
   });
 
   test("unarchives Codex when an active Paseo agent resumes an archived thread", async () => {
@@ -2568,7 +2872,7 @@ describe("Codex app-server provider", () => {
         "thread/read",
       ]);
       expect(historyMethods(1)).toEqual(["thread/loaded/list", "thread/resume"]);
-      expect(codex.manager.getTimeline(codex.agentId)).toEqual(projected);
+      expect(await codex.manager.getTimeline(codex.agentId)).toEqual(projected);
     } finally {
       await codex.close();
     }
@@ -2622,7 +2926,7 @@ describe("Codex app-server provider", () => {
       expect(codex.latestAppServer().recordedRollbacks).toEqual([
         { threadId: "forked-thread", numTurns: 1 },
       ]);
-      expect(codex.manager.getTimeline(codex.agentId)).toEqual([
+      expect(await codex.manager.getTimeline(codex.agentId)).toEqual([
         expect.objectContaining({ type: "user_message", messageId: "user-1", text: "First" }),
         expect.objectContaining({ type: "assistant_message", text: "First answer." }),
       ]);
@@ -2675,19 +2979,19 @@ describe("Codex app-server provider", () => {
       appServer.completeTurn({ threadId: "saved-thread" });
       await run;
 
-      const toolCalls = codex.manager
-        .getTimeline(codex.agentId)
-        .filter((item) => item.type === "tool_call");
+      const toolCalls = (await codex.manager.getTimeline(codex.agentId)).filter(
+        (item) => item.type === "tool_call",
+      );
       expect(new Set(toolCalls.map((item) => item.callId))).toEqual(new Set(["spawn-child"]));
       expect(toolCalls.at(-1)).toMatchObject({ callId: "spawn-child", status: "completed" });
-      expect(codex.manager.getProviderSubagent(codex.agentId, "child-thread")).toMatchObject({
+      expect(await codex.manager.getProviderSubagent(codex.agentId, "child-thread")).toMatchObject({
         toolCallId: "spawn-child",
         status: "completed",
       });
       expect(
-        codex.manager
-          .fetchProviderSubagentTimeline(codex.agentId, "child-thread")
-          .rows.map((row) => row.item),
+        (await codex.manager.fetchProviderSubagentTimeline(codex.agentId, "child-thread")).rows.map(
+          (row) => row.item,
+        ),
       ).toEqual([
         expect.objectContaining({ type: "assistant_message", text: "Child started." }),
         expect.objectContaining({ type: "assistant_message", text: "Child replied." }),
@@ -2960,6 +3264,89 @@ describe("Codex app-server provider", () => {
     await session.close();
   });
 
+  test("a steered prompt's rewind reports the native turn the fork removed, and the timeline keeps what Codex kept", async () => {
+    const appServer = createFakeCodexAppServer({
+      initialize: () => ({ userAgent: "paseo/0.159.0 (Ubuntu 26.4.0; x86_64) (paseo; 0)" }),
+      "thread/read": () => ({
+        thread: { id: "thread-1", historyMode: "legacy", turns: [] },
+      }),
+      "thread/rollback": () => ({
+        __jsonRpcError: {
+          code: -32600,
+          message: "Invalid request: unknown variant `thread/rollback`",
+        },
+      }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+
+    await session.startTurn("remember zero");
+    emitCodexUserMessage(appServer, {
+      id: "codex-zero",
+      text: "remember zero",
+      turnId: "turn-zero",
+    });
+    appServer.completeTurn();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await session.startTurn("remember first");
+    emitCodexUserMessage(appServer, {
+      id: "codex-first",
+      text: "remember first",
+      turnId: "turn-first",
+    });
+    // A steer joins the running native turn.
+    emitCodexUserMessage(appServer, {
+      id: "codex-second",
+      text: "remember second",
+      turnId: "turn-first",
+    });
+    appServer.completeTurn();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const cut = await session.revertConversation({ messageId: "codex-second" });
+
+    expect(
+      appServer
+        .requests()
+        .filter((request) => request.method === "thread/fork")
+        .map((request) => (request.params as { beforeTurnId?: string }).beforeTurnId),
+    ).toEqual(["turn-first"]);
+    expect(cut).toEqual({ kind: "after", retainedMessageId: "codex-zero" });
+
+    const timeline = new AgentTimeline();
+    const scope = { agentId: "agent" };
+    await timeline.create(scope);
+    await timeline.append(scope, [
+      prompt("zero"),
+      { item: { type: "assistant_message", text: "reply zero" } },
+      prompt("first"),
+      prompt("second"),
+      { item: { type: "assistant_message", text: "reply second" } },
+    ]);
+    const intent = await timeline.beginRewind(scope, "second");
+    await timeline.recordRewindCut(scope, intent.id, cut);
+    await timeline.completeRewind(scope, intent.id);
+    expect((await timeline.readRows(scope)).map((row) => row.item)).toEqual([
+      { type: "user_message", text: "zero", messageId: "zero" },
+      { type: "assistant_message", text: "reply zero" },
+    ]);
+    appServer.assertNoErrors();
+    await session.close();
+
+    function prompt(name: string): TimelineEntry {
+      return {
+        item: { type: "user_message", text: name, messageId: name },
+        providerMessageId: `codex-${name}`,
+      };
+    }
+  });
+
   test("keeps a background terminal controllable on its original thread after rewind", async () => {
     let live = true;
     const appServer = createFakeCodexAppServer({
@@ -3180,13 +3567,12 @@ describe("Codex app-server provider", () => {
       expect(forkConfigs).toEqual([
         expect.objectContaining({
           ...customCodexConfig,
-          mcp_servers: {
-            paseo: expect.objectContaining({
-              url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
-            }),
-          },
+          "mcp_servers.paseo": expect.objectContaining({
+            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          }),
         }),
       ]);
+      expect(forkConfigs[0]).not.toHaveProperty("mcp_servers");
       appServer.assertNoErrors();
       await session.close();
     },

@@ -19,10 +19,14 @@ export function createTestAgentMessages(params: {
       params.agentManager.tryRunOutOfBand(
         request.recipientId,
         request.prompt,
-        { clientMessageId: request.messageIds[0] },
+        {
+          clientMessageId: request.messageIds[0],
+          ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
+        },
         onAccepted,
       ),
     isRunning: (agentId) => params.agentManager.hasInFlightRun(agentId),
+    canSteer: (agentId) => params.agentManager.canSteer(agentId),
     hasPendingPermission: (agentId) => params.agentManager.hasPendingPermissions(agentId),
     subscribe: (notify) =>
       params.agentManager.subscribe(
@@ -43,6 +47,7 @@ export function createTestAgentMessages(params: {
         ...params,
         agentId: request.recipientId,
         prompt: request.prompt,
+        ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
         sessionMode: request.sessionMode,
         unarchive: request.unarchive,
         activeTurnBehavior: request.activeTurnBehavior,

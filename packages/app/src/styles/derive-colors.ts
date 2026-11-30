@@ -10,7 +10,7 @@
  * A ratio keeps the step equally visible on every base; a lightness delta disappears near black.
  * The numbers come from the default themes: Paseo dark and Light.
  */
-import { contrastRatio, mixHexColors, stepContrast } from "@/utils/color";
+import { contrastRatio, mixHexColors, stepContrast, translucentStep } from "@/utils/color";
 
 export type ColorScheme = "light" | "dark";
 
@@ -18,6 +18,11 @@ const SURFACE_STATE_STEPS = {
   dark: { hover: 1.11, selected: 1.245 },
   light: { hover: 1.15, selected: 1.35 },
 } as const;
+
+// The 1px line under each open folder in a tree, measured on the sidebar. It starts above the
+// selected fill so a hovered row does not swallow it. Light needs the larger step to read as the
+// same weight.
+const TREE_GUIDE_STEPS = { dark: 1.35, light: 1.47 } as const;
 
 // Fills for chips, bubbles, tracks and secondary buttons, as `surface3` and `surface4`.
 const NEUTRAL_FILL_STEPS = {
@@ -51,6 +56,14 @@ export function deriveSurfaceStates(
     hover: stepContrast(surface, foreground, steps.hover),
     selected: stepContrast(surface, foreground, steps.selected),
   };
+}
+
+/**
+ * Translucent, because trees also sit on the page, workspace panes and sheets. A solid color picked
+ * for the sidebar fades on those.
+ */
+export function deriveTreeGuide(sidebar: string, foreground: string, scheme: ColorScheme): string {
+  return translucentStep(sidebar, foreground, TREE_GUIDE_STEPS[scheme]);
 }
 
 /** The neutral fills that sit on the page background. */
