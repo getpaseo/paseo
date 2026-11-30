@@ -311,6 +311,7 @@ import {
 } from "./worktree-session.js";
 import {
   archiveByScope,
+  getRecordArchiveReceipt,
   resolveWorkspaceBackingPath,
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
@@ -3773,6 +3774,8 @@ export class Session {
         return this.handleWorkspaceRecoveryInspectRequest(msg);
       case "workspace.recovery.restore.request":
         return this.handleWorkspaceRecoveryRestoreRequest(msg);
+      case "workspace.archive.get_record_receipt.request":
+        return this.handleGetWorkspaceArchiveRecordReceiptRequest(msg);
       case "workspace.archive.undo.request":
         return this.handleWorkspaceArchiveUndoRequest(msg);
       case "workspace.clear_attention.request":
@@ -8745,6 +8748,31 @@ export class Session {
       },
       request,
     );
+  }
+
+  private async handleGetWorkspaceArchiveRecordReceiptRequest(
+    request: Extract<
+      SessionInboundMessage,
+      { type: "workspace.archive.get_record_receipt.request" }
+    >,
+  ): Promise<void> {
+    const { workspaceId, archiveRequestId, requestId } = request;
+    const workspace = await this.workspaceRegistry.get(workspaceId);
+    const archivedAt = this.workspaceArchiveOperations.hasPendingOperation(workspaceId)
+      ? null
+      : getRecordArchiveReceipt(workspace, archiveRequestId);
+    this.emit({
+      type: "workspace.archive.get_record_receipt.response",
+      payload: {
+        requestId,
+        workspaceId,
+        archiveRequestId,
+        archivedAt,
+        ...(archivedAt
+          ? { error: null, removedDirectory: false }
+          : { error: "Record-only archive receipt is unavailable." }),
+      },
+    });
   }
 
   private async handleArchiveWorkspaceRequest(

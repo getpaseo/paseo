@@ -55,6 +55,10 @@ export class WorkspaceArchiveOperations {
     return this.archiving.get(workspaceId)?.startedAt ?? null;
   }
 
+  hasPendingOperation(workspaceId: string): boolean {
+    return this.lanes.has(workspaceId) || this.archiving.has(workspaceId);
+  }
+
   markArchiving(workspaceIds: Iterable<string>, startedAt: string): void {
     for (const id of workspaceIds) {
       const current = this.archiving.get(id);

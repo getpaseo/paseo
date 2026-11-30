@@ -3427,7 +3427,7 @@ export class DaemonClientCore {
     });
   }
 
-  /** Retry with the same request ID to recover the persisted archive receipt. */
+  /** Archive a workspace record and preserve its checkout. */
   async archiveWorkspaceRecord(
     workspaceId: string,
     requestId: string,
@@ -3440,6 +3440,25 @@ export class DaemonClientCore {
       message: { type: "workspace.archive.record.request", workspaceId },
       timeout: 0,
     });
+  }
+
+  /** Read an archive receipt without retrying the archive. */
+  async getWorkspaceArchiveRecordReceipt(
+    workspaceId: string,
+    archiveRequestId: string,
+  ): Promise<CorrelatedResponsePayload<"workspace.archive.get_record_receipt.response">> {
+    if (this.lastServerInfoMessage?.features?.workspaceArchiveRecordReceipt !== true) {
+      throw new Error("Update the host to read record-only archive receipts.");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.get_record_receipt.response">(
+      {
+        message: {
+          type: "workspace.archive.get_record_receipt.request",
+          workspaceId,
+          archiveRequestId,
+        },
+      },
+    );
   }
 
   observeWorkspaceSetup(

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { createPaseoApi } from "@getpaseo/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
@@ -186,6 +187,22 @@ test("record-only archive keeps the linked worktree and returns the same receipt
   expect(terminal.terminal?.id).toBeTruthy();
 
   const requestId = "preserve-worktree";
+  const terminalId = terminal.terminal?.id;
+  const workspaces = createPaseoApi(ctx.client).workspaces;
+  const removals = collectWorkspaceRemovals(ctx.client);
+  await ctx.client.fetchWorkspaces({ subscribe: {} });
+  expect(await workspaces.getArchiveRecordReceipt(workspaceId, requestId)).toMatchObject({
+    workspaceId,
+    archiveRequestId: requestId,
+    archivedAt: null,
+    error: expect.any(String),
+  });
+  expect(await activeWorkspaceIds()).toContain(workspaceId);
+  expect(await activeAgentIds()).toContain(agent.id);
+  expect(await terminalIdsForWorkspace(cwd, workspaceId)).toContain(terminalId);
+  expect(removals.workspaceIds).toEqual([]);
+  removals.stop();
+
   const receipt = await ctx.client.archiveWorkspaceRecord(workspaceId, requestId);
   expect(receipt).toEqual({
     requestId,
@@ -204,6 +221,29 @@ test("record-only archive keeps the linked worktree and returns the same receipt
 
   await ctx.cleanup();
   ctx = await createDaemonTestContext({ paseoHomeRoot: homeRoot, staticDir, cleanup: false });
+  const restartedWorkspaces = createPaseoApi(ctx.client).workspaces;
+  const restartedRemovals = collectWorkspaceRemovals(ctx.client);
+  await ctx.client.fetchWorkspaces({ subscribe: {} });
+  expect(await restartedWorkspaces.getArchiveRecordReceipt(workspaceId, requestId)).toEqual({
+    requestId: expect.any(String),
+    workspaceId,
+    archiveRequestId: requestId,
+    archivedAt: receipt.archivedAt,
+    error: null,
+    removedDirectory: false,
+  });
+  expect(
+    await restartedWorkspaces.getArchiveRecordReceipt(workspaceId, "wrong-request"),
+  ).toMatchObject({
+    workspaceId,
+    archiveRequestId: "wrong-request",
+    archivedAt: null,
+    error: expect.any(String),
+  });
+  expect(await activeWorkspaceIds()).not.toContain(workspaceId);
+  expect(restartedRemovals.workspaceIds).toEqual([]);
+  restartedRemovals.stop();
+
   expect(await ctx.client.archiveWorkspaceRecord(workspaceId, requestId)).toEqual(receipt);
   const unrelated = await ctx.client.archiveWorkspaceRecord(workspaceId, "unrelated-request");
   expect(unrelated.archivedAt).toBeNull();

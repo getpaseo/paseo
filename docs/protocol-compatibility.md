@@ -134,10 +134,12 @@ would ignore an optional preservation flag on the ordinary archive request. The 
 workspace's agents, terminals, and setup, then archives the workspace record without invoking the
 worktree removal or teardown hooks.
 
-Reuse the workspace ID and request ID after a lost response. A successful response carries the
-persisted `archivedAt` for that request. An archived record from a different operation cannot
-produce this receipt. The receipt proves what that operation did. Check the path independently if
-you need to establish that the checkout still exists.
+After a lost response, call `workspace.archive.get_record_receipt.request` on a host advertising
+`server_info.features.workspaceArchiveRecordReceipt`. Pass the original workspace ID and archive
+request ID. The lookup has its own correlation ID and returns the persisted `archivedAt` and
+`removedDirectory: false` for a matching receipt. An unavailable receipt leaves the outcome unknown,
+including whether the archive is still running. The receipt describes the archive operation.
+Check the path independently to establish whether the checkout still exists.
 
 ## Every shim is tagged and dated
 

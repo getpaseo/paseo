@@ -329,10 +329,18 @@ function requireRecordArchiveReceipt(
   record: PersistedWorkspaceRecord | null | undefined,
   requestId: string,
 ): string {
-  if (!record?.archivedAt || record.recordArchiveRequestId !== requestId) {
+  const archivedAt = getRecordArchiveReceipt(record, requestId);
+  if (!archivedAt) {
     throw new Error("No record-only archive completed for this request.");
   }
-  return record.archivedAt;
+  return archivedAt;
+}
+
+export function getRecordArchiveReceipt(
+  record: PersistedWorkspaceRecord | null | undefined,
+  requestId: string,
+): string | null {
+  return record?.recordArchiveRequestId === requestId ? (record.archivedAt ?? null) : null;
 }
 
 async function resolveArchiveCheckoutPath(
