@@ -358,6 +358,8 @@ export async function runPaseoCli(
     env?: NodeJS.ProcessEnv;
     /** Close the reading end of the CLI's stdout, as a launcher that discards output does. */
     closedStdout?: boolean;
+    /** Observe captured stderr when a streaming command reports readiness. */
+    onStderr?: (output: string) => void;
   },
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const timeout = options?.timeout ?? 60000;
@@ -396,6 +398,7 @@ export async function runPaseoCli(
 
     proc.stderr?.on("data", (data) => {
       appendOutputCapture(stderr, data);
+      options?.onStderr?.(formatOutputCapture(stderr));
     });
 
     const timeoutId = setTimeout(() => {
