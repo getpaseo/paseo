@@ -156,6 +156,8 @@ function mountTimeline(
   };
 
   return {
+    rowElement,
+    scrollContainer,
     render: (
       segments: Partial<StreamRenderInput["segments"]>,
       overrides?: Partial<Omit<StreamRenderInput, "segments">>,
@@ -192,6 +194,30 @@ function mountTimeline(
       }),
   };
 }
+
+it("defers scrolling until layout when output grows inside a message", async () => {
+  const timeline = mountTimeline(Array.from({ length: 8 }, (_, index) => row(index)));
+  await timeline.settle();
+
+  let scrollCalls = 0;
+  timeline.scrollContainer.scrollTo = new Proxy(timeline.scrollContainer.scrollTo, {
+    apply(scrollTo, element, args) {
+      scrollCalls++;
+      return Reflect.apply(scrollTo, element, args);
+    },
+  });
+
+  const extraContent = document.createElement("div");
+  extraContent.style.height = "40px";
+  await act(async () => {
+    timeline.rowElement("message-7").append(extraContent);
+    await Promise.resolve();
+    expect(scrollCalls).toBe(0);
+  });
+  await timeline.settle();
+  expect(scrollCalls).toBeGreaterThan(0);
+  expect(timeline.distanceFromEnd()).toBe(0);
+});
 
 describe("web disclosure hold", () => {
   it.each([{ isMobileBreakpoint: true }, { isMobileBreakpoint: false }])(
