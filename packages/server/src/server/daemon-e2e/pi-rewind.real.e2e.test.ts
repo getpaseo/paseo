@@ -406,7 +406,7 @@ test("seeded compacted Pi history survives daemon reload, native rewind and Fork
     {
       type: "message",
       id: "system",
-      parentId: null,
+      parentId: "old-model",
       timestamp,
       message: {
         role: "system",
