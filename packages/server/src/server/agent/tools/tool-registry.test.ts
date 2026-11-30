@@ -200,7 +200,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     expect([...catalog.tools.keys()].sort()).toEqual(["demo_plugin_tool", "speak"]);
   });
 
-  test("omits all agent tools including speak and plugin tools when master tools.enabled is false", () => {
+  test("keeps only speak for an active voice session when master tools.enabled is false", () => {
     const catalog = createPaseoToolCatalog(
       createMinimalDeps({
         callerAgentId: "agent-1",
@@ -217,7 +217,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       }),
     );
 
-    expect([...catalog.tools.keys()]).toEqual([]);
+    expect([...catalog.tools.keys()]).toEqual(["speak"]);
   });
 
   test("top-level catalog excludes agent-only tools and supports permission filtering for external MCP", () => {

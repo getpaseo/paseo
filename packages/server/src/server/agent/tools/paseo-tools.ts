@@ -817,7 +817,8 @@ function createToolCatalog(
     if (!isToolAllowedInScope(metadata.scope, scope)) {
       return;
     }
-    if (scope === "agent" && !toolsConfig.enabled) {
+    // Voice mode delivers `speak` on its own, whether or not agent tools are enabled.
+    if (scope === "agent" && !toolsConfig.enabled && metadata.group !== "voice") {
       return;
     }
     if (isBuiltInToolGroup(metadata.group) && !toolsConfig.groups[metadata.group]) {

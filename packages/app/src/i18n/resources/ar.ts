@@ -2656,9 +2656,6 @@ export const ar: TranslationResources = {
         info: "يحوّل وضع الصوت كلامك إلى نص ويقرأ ردود الوكيل بصوت عالٍ.",
         enabled: "وضع الصوت",
         enabledHint: "تحدّث مع وكلائك دون استخدام يديك",
-        toolsRequiredTitle: "يتطلب وضع الصوت أدوات الوكلاء",
-        toolsRequiredDescription: "فعّل «تمكين الأدوات» حتى يتمكن الوكيل من نطق الردود.",
-        enablingTools: "جارٍ التمكين...",
       },
       openai: {
         apiKey: "مفتاح API",
@@ -3176,7 +3173,7 @@ export const ar: TranslationResources = {
         unavailable: "اتصل بهذا المضيف لإدارة التنسيق",
         enableTools: {
           title: "تمكين الأدوات",
-          hint: "يسمح لـ Paseo والإضافات بتوفير الأدوات للوكلاء. مطلوب لوضع الصوت.",
+          hint: "يسمح لـ Paseo والإضافات بتوفير الأدوات للوكلاء.",
           accessibilityLabel: "تمكين الأدوات",
           updateFailed: "تعذر تحديث الأدوات.",
         },

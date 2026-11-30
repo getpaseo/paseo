@@ -2646,10 +2646,6 @@ export const ja: TranslationResources = {
         info: "ボイスモードは話した内容を文字起こしし、エージェントの返答を読み上げます。",
         enabled: "ボイスモード",
         enabledHint: "ハンズフリーでエージェントと会話します",
-        toolsRequiredTitle: "ボイスモードにはエージェントツールが必要です",
-        toolsRequiredDescription:
-          "エージェントが音声で返答できるように、ツールを有効にしてください。",
-        enablingTools: "有効化中...",
       },
       openai: {
         apiKey: "API キー",
@@ -3172,7 +3168,7 @@ export const ja: TranslationResources = {
         unavailable: "オーケストレーションを管理するにはこのホストに接続してください",
         enableTools: {
           title: "ツールを有効にする",
-          hint: "Paseo とプラグインからエージェントへツールを提供します。ボイスモードに必要です。",
+          hint: "Paseo とプラグインからエージェントへツールを提供します。",
           accessibilityLabel: "ツールを有効にする",
           updateFailed: "ツールを更新できませんでした。",
         },

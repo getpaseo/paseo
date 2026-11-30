@@ -2754,9 +2754,6 @@ export const en = {
         info: "Voice mode transcribes what you say and reads agent replies aloud.",
         enabled: "Voice mode",
         enabledHint: "Talk with your agents hands-free",
-        toolsRequiredTitle: "Voice mode requires agent tools",
-        toolsRequiredDescription: "Turn on Enable tools so the agent can speak replies.",
-        enablingTools: "Enabling...",
       },
       openai: {
         apiKey: "API key",
@@ -3276,7 +3273,7 @@ export const en = {
         unavailable: "Connect to this host to manage orchestration",
         enableTools: {
           title: "Enable tools",
-          hint: "Let Paseo and plugins give tools to agents. Required for voice mode.",
+          hint: "Let Paseo and plugins give tools to agents.",
           accessibilityLabel: "Enable tools",
           updateFailed: "Unable to update tools.",
         },

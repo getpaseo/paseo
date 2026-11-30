@@ -169,7 +169,7 @@ describe("agent tools UI state and legacy daemon compatibility", () => {
     ).toEqual({ mcp: { injectIntoAgents: false } });
   });
 
-  it("reports whether host agent tools are enabled for Voice UI checks", () => {
+  it("reports whether host agent tools are enabled", () => {
     expect(isHostAgentToolsEnabled(null)).toBe(true);
     expect(isHostAgentToolsEnabled(makeConfig({ tools: { enabled: true } }))).toBe(true);
     expect(isHostAgentToolsEnabled(makeConfig({ tools: { enabled: false } }))).toBe(false);

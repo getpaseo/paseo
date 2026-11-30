@@ -2678,10 +2678,6 @@ export const es: TranslationResources = {
         info: "El modo de voz transcribe lo que dices y lee en voz alta las respuestas del agente.",
         enabled: "Modo de voz",
         enabledHint: "Habla con tus agentes sin usar las manos",
-        toolsRequiredTitle: "El modo de voz requiere herramientas de agentes",
-        toolsRequiredDescription:
-          "Activa Habilitar herramientas para que el agente pueda hablar sus respuestas.",
-        enablingTools: "Activando...",
       },
       openai: {
         apiKey: "Clave de API",
@@ -3210,7 +3206,7 @@ export const es: TranslationResources = {
         unavailable: "Conéctese a este host para administrar la orquestación",
         enableTools: {
           title: "Habilitar herramientas",
-          hint: "Permite que Paseo y los plugins proporcionen herramientas a los agentes. Necesario para el modo de voz.",
+          hint: "Permite que Paseo y los plugins proporcionen herramientas a los agentes.",
           accessibilityLabel: "Habilitar herramientas",
           updateFailed: "No se pudieron actualizar las herramientas.",
         },

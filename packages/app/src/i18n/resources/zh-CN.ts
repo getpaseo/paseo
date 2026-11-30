@@ -2595,9 +2595,6 @@ export const zhCN: TranslationResources = {
         info: "语音模式会转写你说的话，并朗读智能体的回复。",
         enabled: "语音模式",
         enabledHint: "免手动与智能体对话",
-        toolsRequiredTitle: "语音模式需要启用代理工具",
-        toolsRequiredDescription: "开启“启用工具”后，智能体才能播报语音回复。",
-        enablingTools: "正在启用...",
       },
       openai: {
         apiKey: "API 密钥",
@@ -3109,7 +3106,7 @@ export const zhCN: TranslationResources = {
         unavailable: "连接到这个 Host 以管理编排",
         enableTools: {
           title: "启用工具",
-          hint: "允许 Paseo 和插件为智能体提供工具。语音模式需要开启此项。",
+          hint: "允许 Paseo 和插件为智能体提供工具。",
           accessibilityLabel: "启用工具",
           updateFailed: "无法更新工具设置。",
         },

@@ -2632,9 +2632,6 @@ export const ko: TranslationResources = {
         info: "음성 모드는 말한 내용을 텍스트로 옮기고 에이전트의 답변을 소리 내어 읽어 줍니다.",
         enabled: "음성 모드",
         enabledHint: "손을 쓰지 않고 에이전트와 대화하세요",
-        toolsRequiredTitle: "음성 모드에는 에이전트 도구가 필요합니다",
-        toolsRequiredDescription: "에이전트가 음성으로 답할 수 있도록 도구 활성화를 켜세요.",
-        enablingTools: "활성화 중...",
       },
       openai: {
         apiKey: "API 키",
@@ -3155,7 +3152,7 @@ export const ko: TranslationResources = {
         unavailable: "오케스트레이션을 관리하려면 이 호스트에 연결하세요",
         enableTools: {
           title: "도구 활성화",
-          hint: "Paseo와 플러그인이 에이전트에 도구를 제공할 수 있게 합니다. 음성 모드에 필요합니다.",
+          hint: "Paseo와 플러그인이 에이전트에 도구를 제공할 수 있게 합니다.",
           accessibilityLabel: "도구 활성화",
           updateFailed: "도구를 업데이트할 수 없습니다.",
         },

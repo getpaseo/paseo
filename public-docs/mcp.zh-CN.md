@@ -10,13 +10,13 @@ nav: MCP 参考
 
 ## 配置 {#configuration}
 
-| 设置                                 | 默认值  | 用途                                                     |
-| ------------------------------------ | ------- | -------------------------------------------------------- |
-| `daemon.tools.enabled`               | `true`  | 让 Paseo 启动的 Agent 可以使用它的工具。语音模式也需要。 |
-| `daemon.tools.groups.orchestration`  | `true`  | 主机、工作区、Agent、Provider、脚本和终端。              |
-| `daemon.tools.groups.schedules`      | `true`  | 计划任务和心跳。                                         |
-| `daemon.tools.groups.changeRequests` | `true`  | 监控 Pull Request 和 Merge Request。                     |
-| `daemon.tools.groups.browser`        | `false` | [浏览器自动化](/docs/browser)。                          |
+| 设置                                 | 默认值  | 用途                                        |
+| ------------------------------------ | ------- | ------------------------------------------- |
+| `daemon.tools.enabled`               | `true`  | 让 Paseo 启动的 Agent 可以使用它的工具。    |
+| `daemon.tools.groups.orchestration`  | `true`  | 主机、工作区、Agent、Provider、脚本和终端。 |
+| `daemon.tools.groups.schedules`      | `true`  | 计划任务和心跳。                            |
+| `daemon.tools.groups.changeRequests` | `true`  | 监控 Pull Request 和 Merge Request。        |
+| `daemon.tools.groups.browser`        | `false` | [浏览器自动化](/docs/browser)。             |
 
 在应用中，打开 **设置 → 主机 → 工具与提示词**。开启 **启用工具**，然后展开它来开关各个工具组。插件提供的工具同样受 **启用工具** 控制。
 

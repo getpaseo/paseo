@@ -12,13 +12,13 @@ category: Orchestration
 
 ## Configuration
 
-| Setting                              | Default | Purpose                                                                        |
-| ------------------------------------ | ------- | ------------------------------------------------------------------------------ |
-| `daemon.tools.enabled`               | `true`  | Give agents launched by Paseo access to its tools. Voice mode also needs this. |
-| `daemon.tools.groups.orchestration`  | `true`  | Hosts, workspaces, agents, providers, scripts, and terminals.                  |
-| `daemon.tools.groups.schedules`      | `true`  | Schedules and heartbeats.                                                      |
-| `daemon.tools.groups.changeRequests` | `true`  | Watching pull requests and merge requests.                                     |
-| `daemon.tools.groups.browser`        | `false` | [Browser automation](/docs/browser).                                           |
+| Setting                              | Default | Purpose                                                       |
+| ------------------------------------ | ------- | ------------------------------------------------------------- |
+| `daemon.tools.enabled`               | `true`  | Give agents launched by Paseo access to its tools.            |
+| `daemon.tools.groups.orchestration`  | `true`  | Hosts, workspaces, agents, providers, scripts, and terminals. |
+| `daemon.tools.groups.schedules`      | `true`  | Schedules and heartbeats.                                     |
+| `daemon.tools.groups.changeRequests` | `true`  | Watching pull requests and merge requests.                    |
+| `daemon.tools.groups.browser`        | `false` | [Browser automation](/docs/browser).                          |
 
 In the app, open **Settings → Host → Tools & prompts**. Turn on **Enable tools**, then expand it to turn each group on or off. Tools added by plugins follow **Enable tools**.
 

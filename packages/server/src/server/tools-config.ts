@@ -8,10 +8,6 @@ export interface ResolvedDaemonToolsConfig {
   groups: ResolvedDaemonToolGroups;
 }
 
-export const VOICE_REQUIRES_TOOLS_REASON_CODE = "tools_disabled" as const;
-export const VOICE_REQUIRES_TOOLS_MESSAGE =
-  "Voice mode requires agent tools. Turn on Enable tools in Settings > Tools.";
-
 export function normalizeDaemonToolGroups(
   groups?: MutableDaemonToolGroups,
   legacyBrowserEnabled?: boolean,
