@@ -197,6 +197,7 @@ export const ru: TranslationResources = {
     },
     errors: {
       draftLoadFailed: "Не удалось загрузить сохранённый черновик.",
+      removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",
       failedToSend: "Не удалось отправить сообщение",
       failedToCreateAgent: "Не удалось создать агента.",
       creationOutcomeUnknown:
@@ -209,6 +210,10 @@ export const ru: TranslationResources = {
         "В текущем буфере обмена нет изображения. Попробуйте вставить его с клавиатуры.",
       pasteImageFailed: "Не удалось вставить изображение",
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
+    },
+    providerSwitch: {
+      switchingNextMessage: "Переключение на {{provider}} в следующем сообщении",
+      switchingAfterTurn: "Переключение на {{provider}} после этого хода",
     },
     clientCommands: {
       archiveAgent: "Архивировать текущего агента",
@@ -283,6 +288,8 @@ export const ru: TranslationResources = {
       failedToLoad: "Не удалось загрузить агента",
       reconnecting: "Повторное подключение",
       updating: "Обновление сообщений",
+      loadingAgent: "Загрузка агента",
+      loadingHistory: "Загрузка истории агента",
       timelineSyncFailed: "Не удалось обновить историю агента.",
       timelineSyncRetrying: "Повторная попытка…",
       archivingTitle: "Агент перемещается в архив...",
@@ -446,6 +453,13 @@ export const ru: TranslationResources = {
     },
     turnFooter: {
       workedFor: "Время работы: {{duration}}",
+    },
+    providerSwitch: {
+      switched: "Переключено с {{from}} на {{to}}",
+      contextSummary: "Передано элементов: {{count}} ({{chars}} / {{budget}} симв.)",
+      trimmed: "Сокращено: {{reasons}}",
+      reasonTailWindow: "более ранняя история вне окна",
+      reasonCharBudget: "лимит символов",
     },
     compaction: {
       loading: "Сжатие контекста...",
@@ -792,6 +806,8 @@ export const ru: TranslationResources = {
         resumeCommandUnavailable: "Команда возобновления недоступна",
         reloadingAgent: "Перезагрузка агента...",
         reloadedAgent: "Агент перезагружен",
+        reloadedAgentHistoryDiverged:
+          "Агент перезагружен, но история провайдера не совпадает с этим чатом, поэтому она не синхронизирована",
         failedToReloadAgent: "Не удалось перезагрузить агента",
         failedToCloseAgent: "Не удалось закрыть агента",
       },
@@ -2035,7 +2051,6 @@ export const ru: TranslationResources = {
     },
     direct: {
       title: "Прямое подключение",
-      helper: "Введите адрес сервера Paseo.",
       fields: {
         host: "Хост",
         port: "Порт",
@@ -2044,10 +2059,10 @@ export const ru: TranslationResources = {
         useSsl: "Использовать SSL",
         connectionUri: "URI подключения",
       },
-      advanced: {
-        label: "Дополнительные параметры",
-        show: "Показать дополнительные параметры",
-        hide: "Скрыть дополнительные параметры",
+      modes: {
+        form: "Форма",
+        uri: "URI",
+        uriOnlyLink: "Ссылки для сопряжения работают только как URI",
       },
       passwordVisibility: {
         show: "Показать пароль",
@@ -3158,15 +3173,35 @@ export const ru: TranslationResources = {
       tools: {
         instructionsTitle: "Инструкции",
         toolsTitle: "Инструменты агентов",
+        pluginNote: "Инструменты плагинов также зависят от переключателя «Включить инструменты»",
+        updateHostForGroups: "Обновите этот хост, чтобы настраивать отдельные группы инструментов",
+        groups: {
+          orchestration: {
+            title: "Оркестрация",
+            hint: "Управление рабочими пространствами, агентами, терминалами и скриптами",
+          },
+          schedules: {
+            title: "Расписания",
+            hint: "Создание и управление расписаниями и heartbeat",
+          },
+          changeRequests: {
+            title: "Отслеживание PR",
+            hint: "Отслеживание обновлений pull request и merge request",
+          },
+          browser: {
+            title: "Браузер",
+            hint: "Управление вкладками браузера Paseo, включая авторизованные сессии. Включайте только для доверенных агентов.",
+          },
+        },
       },
       orchestration: {
         title: "Оркестрация",
         unavailable: "Подключитесь к этому хосту, чтобы управлять оркестрацией.",
         enableTools: {
-          title: "Включить инструменты Paseo",
-          hint: "Агенты смогут управлять worktree, агентами и расписаниями.",
-          accessibilityLabel: "Добавить инструменты Paseo",
-          updateFailed: "Не удалось обновить инструменты Paseo.",
+          title: "Включить инструменты",
+          hint: "Позволяет Paseo и плагинам предоставлять агентам инструменты.",
+          accessibilityLabel: "Включить инструменты",
+          updateFailed: "Не удалось обновить инструменты.",
         },
         systemPrompt: {
           title: "Системный промпт",

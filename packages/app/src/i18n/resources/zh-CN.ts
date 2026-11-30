@@ -196,6 +196,7 @@ export const zhCN: TranslationResources = {
     },
     errors: {
       draftLoadFailed: "无法加载已保存的草稿。",
+      removePluginCommandAttachments: "请先移除附件，再运行 /{{command}}。",
       failedToSend: "发送消息失败",
       failedToCreateAgent: "创建 Agent 失败",
       creationOutcomeUnknown: "上一次启动可能仍在进行中。再次启动前，请检查工作区和智能体。",
@@ -206,6 +207,10 @@ export const zhCN: TranslationResources = {
       noClipboardImage: "当前剪贴板中没有图片。请尝试通过键盘粘贴。",
       pasteImageFailed: "无法粘贴图片",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+    },
+    providerSwitch: {
+      switchingNextMessage: "下一条消息将切换到 {{provider}}",
+      switchingAfterTurn: "本轮结束后将切换到 {{provider}}",
     },
     clientCommands: {
       archiveAgent: "归档当前 Agent",
@@ -280,6 +285,8 @@ export const zhCN: TranslationResources = {
       failedToLoad: "加载 Agent 失败",
       reconnecting: "正在重新连接",
       updating: "正在更新消息",
+      loadingAgent: "正在加载代理",
+      loadingHistory: "正在加载代理历史记录",
       timelineSyncFailed: "无法刷新代理历史记录。",
       timelineSyncRetrying: "正在重试…",
       archivingTitle: "正在归档 Agent...",
@@ -441,6 +448,13 @@ export const zhCN: TranslationResources = {
     },
     turnFooter: {
       workedFor: "工作了 {{duration}}",
+    },
+    providerSwitch: {
+      switched: "已从 {{from}} 切换到 {{to}}",
+      contextSummary: "已传递 {{count}} 项上下文（{{chars}} / {{budget}} 字符）",
+      trimmed: "已裁剪：{{reasons}}",
+      reasonTailWindow: "超出窗口的早期历史",
+      reasonCharBudget: "字符预算限制",
     },
     compaction: {
       loading: "正在压缩...",
@@ -783,6 +797,8 @@ export const zhCN: TranslationResources = {
         resumeCommandUnavailable: "恢复命令不可用",
         reloadingAgent: "正在重新加载 Agent...",
         reloadedAgent: "已重新加载 Agent",
+        reloadedAgentHistoryDiverged:
+          "已重新加载 Agent，但提供方的历史记录与此对话不一致，因此未同步",
         failedToReloadAgent: "重新加载 Agent 失败",
         failedToCloseAgent: "关闭 Agent 失败",
       },
@@ -1978,7 +1994,6 @@ export const zhCN: TranslationResources = {
     },
     direct: {
       title: "直接连接",
-      helper: "输入 Paseo server 的地址。",
       fields: {
         host: "Host",
         port: "端口",
@@ -1987,10 +2002,10 @@ export const zhCN: TranslationResources = {
         useSsl: "使用 SSL",
         connectionUri: "连接 URI",
       },
-      advanced: {
-        label: "高级",
-        show: "显示高级选项",
-        hide: "隐藏高级选项",
+      modes: {
+        form: "表单",
+        uri: "URI",
+        uriOnlyLink: "配对链接只能以 URI 形式使用",
       },
       passwordVisibility: {
         show: "显示密码",
@@ -3068,15 +3083,35 @@ export const zhCN: TranslationResources = {
       tools: {
         instructionsTitle: "指令",
         toolsTitle: "代理工具",
+        pluginNote: "插件提供的工具同样受“启用工具”开关控制",
+        updateHostForGroups: "更新此 Host 以单独配置各个工具组",
+        groups: {
+          orchestration: {
+            title: "编排",
+            hint: "管理工作区、智能体、终端和脚本",
+          },
+          schedules: {
+            title: "计划任务",
+            hint: "创建和管理计划任务与心跳",
+          },
+          changeRequests: {
+            title: "PR 监控",
+            hint: "监控 Pull Request 和 Merge Request 的更新",
+          },
+          browser: {
+            title: "浏览器",
+            hint: "控制 Paseo 浏览器标签页，包括已登录状态。仅对受信任的智能体启用。",
+          },
+        },
       },
       orchestration: {
         title: "编排",
         unavailable: "连接到这个 Host 以管理编排",
         enableTools: {
-          title: "启用 Paseo tools",
-          hint: "Agent 将能够管理 worktree、Agent 和计划",
-          accessibilityLabel: "注入 Paseo tools",
-          updateFailed: "无法更新 Paseo 工具。",
+          title: "启用工具",
+          hint: "允许 Paseo 和插件为智能体提供工具。",
+          accessibilityLabel: "启用工具",
+          updateFailed: "无法更新工具设置。",
         },
         systemPrompt: {
           title: "System prompt",
