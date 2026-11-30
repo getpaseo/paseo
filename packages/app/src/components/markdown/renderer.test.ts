@@ -948,7 +948,7 @@ describe("GitHub comment HTML normalization", () => {
       { type: "LineBreak" },
       {
         type: "Link",
-        attributes: { url: "https://example.com/second", recognizedLink: "true" },
+        attributes: { url: "https://example.com/second" },
         children: [{ type: "Text", content: "https://example.com/second" }],
       },
     ]);

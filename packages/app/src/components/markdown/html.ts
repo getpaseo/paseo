@@ -55,7 +55,8 @@ export function normalizeMarkdownHtml(source: string): string {
     } else if ("children" in node) node.children.forEach(protectCode);
   }
   protectCode(tree);
-  const tableRanges = collectTableRanges(source, codeRanges);
+  // Only `<br>` reads these, so a source without one skips the extra parse.
+  const tableRanges = /<br/i.test(source) ? collectTableRanges(source, codeRanges) : [];
   const links: (string | undefined)[] = [];
   let previousTag: { name: string; end: number } | null = null;
   const convert = (raw: string, offset: number): string => {
