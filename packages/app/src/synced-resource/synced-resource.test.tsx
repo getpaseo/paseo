@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { AgentQueueResource } from "@getpaseo/protocol/messages";
+import { AgentQueueResource } from "@getpaseo/client";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, test } from "vitest";

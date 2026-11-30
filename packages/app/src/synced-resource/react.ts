@@ -1,12 +1,6 @@
 import type { SyncedResourceSnapshot } from "@getpaseo/client";
-import type {
-  SyncedResourceDefinition,
-  SyncedResourceScope,
-  SyncedResourceScopeShape,
-  SyncedResourceValue,
-} from "@getpaseo/protocol/synced-resource";
+import type { SyncedResourceDescriptor } from "@getpaseo/protocol/synced-resource-descriptor";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import type { z } from "zod";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { createHostSyncedResourceModel, type SyncedResourceFeature } from "./model";
 
@@ -40,14 +34,14 @@ export function useActivatedModel<Model, Snapshot>(
 /** Observes a synced resource while the caller is mounted in an active panel. */
 export function useSyncedResource<
   TPrefix extends string,
-  TScope extends SyncedResourceScopeShape,
-  TValue extends z.ZodTypeAny,
+  TScope extends Record<string, unknown>,
+  TValue,
 >(
   serverId: string,
-  resource: SyncedResourceDefinition<TPrefix, TScope, TValue>,
-  scope: SyncedResourceScope<TScope>,
+  resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>,
+  scope: TScope,
   options?: { feature?: SyncedResourceFeature; enabled?: boolean },
-): SyncedResourceSnapshot<SyncedResourceValue<TValue>> & { retry: () => void } {
+): SyncedResourceSnapshot<TValue> & { retry: () => void } {
   const feature = options?.feature;
   // Callers pass `scope` inline, so its key names the subscription, not its identity.
   const key = JSON.stringify([serverId, resource.prefix, resource.scopeKey(scope), feature]);

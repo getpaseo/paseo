@@ -1,6 +1,6 @@
-import type { PaseoAgentQueueItem } from "@getpaseo/client";
+import { AgentQueueResource, type PaseoAgentQueueItem } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { AgentQueueResource, type ActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import {
   createHostSyncedResourceModel,
   hostRuntimeSyncedResourceHost,

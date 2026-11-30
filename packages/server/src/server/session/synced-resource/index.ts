@@ -1,12 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type {
   SyncedResourceCursor,
-  SyncedResourceDefinition,
-  SyncedResourceScope,
-  SyncedResourceScopeShape,
-  SyncedResourceValue,
-} from "@getpaseo/protocol/synced-resource";
-import type { z } from "zod";
+  SyncedResourceDescriptor,
+} from "@getpaseo/protocol/synced-resource-descriptor";
 import type { SessionOutboundMessage } from "../../messages.js";
 import type { OwnedSubscription, SessionDelivery } from "../owned-subscriptions/index.js";
 
@@ -37,26 +33,26 @@ export interface SyncedResourceSource<Scope, Value> {
 
 export interface CreateSyncedResourceSourceOptions<
   TPrefix extends string,
-  TScope extends SyncedResourceScopeShape,
-  TValue extends z.ZodTypeAny,
+  TScope extends Record<string, unknown>,
+  TValue,
 > {
-  resource: SyncedResourceDefinition<TPrefix, TScope, TValue>;
+  resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>;
   generation?: string;
-  read: (scope: SyncedResourceScope<TScope>) => Promise<SyncedResourceValue<TValue>>;
-  onChange?: (notify: (scope: SyncedResourceScope<TScope>) => void) => () => void;
-  shouldNotify?: (scope: SyncedResourceScope<TScope>) => boolean | Promise<boolean>;
-  onError?: (error: unknown, scope: SyncedResourceScope<TScope>) => void;
+  read: (scope: TScope) => Promise<TValue>;
+  onChange?: (notify: (scope: TScope) => void) => () => void;
+  shouldNotify?: (scope: TScope) => boolean | Promise<boolean>;
+  onError?: (error: unknown, scope: TScope) => void;
 }
 
 export function createSyncedResourceSource<
   TPrefix extends string,
-  TScope extends SyncedResourceScopeShape,
-  TValue extends z.ZodTypeAny,
+  TScope extends Record<string, unknown>,
+  TValue,
 >(
   options: CreateSyncedResourceSourceOptions<TPrefix, TScope, TValue>,
-): SyncedResourceSource<SyncedResourceScope<TScope>, SyncedResourceValue<TValue>> {
-  type Scope = SyncedResourceScope<TScope>;
-  type Value = SyncedResourceValue<TValue>;
+): SyncedResourceSource<TScope, TValue> {
+  type Scope = TScope;
+  type Value = TValue;
 
   const { resource, read, shouldNotify, onError } = options;
   const generation = options.generation ?? randomUUID();
@@ -164,26 +160,26 @@ export function createSyncedResourceSource<
 
 export interface HandleSyncedResourceListRequestOptions<
   TPrefix extends string,
-  TScope extends SyncedResourceScopeShape,
-  TValue extends z.ZodTypeAny,
+  TScope extends Record<string, unknown>,
+  TValue,
 > {
-  resource: SyncedResourceDefinition<TPrefix, TScope, TValue>;
-  source: SyncedResourceSource<SyncedResourceScope<TScope>, SyncedResourceValue<TValue>>;
+  resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>;
+  source: SyncedResourceSource<TScope, TValue>;
   delivery: SessionDelivery;
   emitForSource: (message: SessionOutboundMessage, source?: object) => void;
   request: {
     requestId: string;
     subscribe?: { subscriptionId?: string };
     sync?: SyncedResourceCursor;
-  } & SyncedResourceScope<TScope>;
+  } & TScope;
   sourceSocket: object | undefined;
-  authorize: (scope: SyncedResourceScope<TScope>) => void | Promise<void>;
+  authorize: (scope: TScope) => void | Promise<void>;
 }
 
 export async function handleSyncedResourceListRequest<
   TPrefix extends string,
-  TScope extends SyncedResourceScopeShape,
-  TValue extends z.ZodTypeAny,
+  TScope extends Record<string, unknown>,
+  TValue,
 >(options: HandleSyncedResourceListRequestOptions<TPrefix, TScope, TValue>): Promise<void> {
   const { resource, source, delivery, emitForSource, request, sourceSocket, authorize } = options;
   const scope = resource.pickScope(request);
@@ -212,7 +208,7 @@ export async function handleSyncedResourceListRequest<
 
     let bootstrap:
       | Promise<{
-          result: SyncedResourceSnapshotResult<SyncedResourceValue<TValue>>;
+          result: SyncedResourceSnapshotResult<TValue>;
           unsubscribe: () => void;
         }>
       | undefined;
@@ -229,9 +225,9 @@ export async function handleSyncedResourceListRequest<
       legacySlot,
     );
 
-    const pending: Array<SyncedResourceUpdate<SyncedResourceValue<TValue>>> = [];
+    const pending: Array<SyncedResourceUpdate<TValue>> = [];
     let ready = false;
-    const emitUpdate = (update: SyncedResourceUpdate<SyncedResourceValue<TValue>>): void => {
+    const emitUpdate = (update: SyncedResourceUpdate<TValue>): void => {
       owner?.emit({
         type: resource.updateType,
         payload: {

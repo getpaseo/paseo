@@ -1,13 +1,7 @@
 import type { SyncedResourceSnapshot, SyncedResourceSubscription } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
-import type {
-  SyncedResourceDefinition,
-  SyncedResourceScope,
-  SyncedResourceScopeShape,
-  SyncedResourceValue,
-} from "@getpaseo/protocol/synced-resource";
-import type { z } from "zod";
+import type { SyncedResourceDescriptor } from "@getpaseo/protocol/synced-resource-descriptor";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
 export type SyncedResourceFeature = keyof NonNullable<ServerInfoStatusPayload["features"]>;
@@ -33,12 +27,12 @@ export function hostRuntimeSyncedResourceHost(serverId: string): SyncedResourceH
 
 export interface SyncedResourceModelOptions<
   TPrefix extends string,
-  TScope extends SyncedResourceScopeShape,
-  TValue extends z.ZodTypeAny,
+  TScope extends Record<string, unknown>,
+  TValue,
 > {
   serverId: string;
-  resource: SyncedResourceDefinition<TPrefix, TScope, TValue>;
-  scope: SyncedResourceScope<TScope>;
+  resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>;
+  scope: TScope;
   /** A host without this feature is never asked, and the resource reads as empty. */
   feature?: SyncedResourceFeature;
   initialActive?: boolean;
@@ -60,12 +54,10 @@ export interface SyncedResourceModel<Value> {
  */
 export function createHostSyncedResourceModel<
   TPrefix extends string,
-  TScope extends SyncedResourceScopeShape,
-  TValue extends z.ZodTypeAny,
->(
-  options: SyncedResourceModelOptions<TPrefix, TScope, TValue>,
-): SyncedResourceModel<SyncedResourceValue<TValue>> {
-  type Value = SyncedResourceValue<TValue>;
+  TScope extends Record<string, unknown>,
+  TValue,
+>(options: SyncedResourceModelOptions<TPrefix, TScope, TValue>): SyncedResourceModel<TValue> {
+  type Value = TValue;
   const {
     resource,
     scope,

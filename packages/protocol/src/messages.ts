@@ -1,4 +1,5 @@
 import { AgentMessageSchema } from "./agent-message.js";
+import { AgentQueueResource } from "./synced-resources.js";
 import {
   HostsListRequestSchema,
   HostsAddRequestSchema,
@@ -2314,15 +2315,17 @@ export const AgentQueueStateSchema = z.object({
 
 export type AgentQueueState = z.infer<typeof AgentQueueStateSchema>;
 
-export const AgentQueueResource = defineSyncedResource({
-  prefix: "agent.queue",
+export { AgentQueueResource };
+
+const AgentQueueResourceSchemas = defineSyncedResource({
+  prefix: AgentQueueResource.prefix,
   scope: { agentId: z.string() },
   value: AgentQueueStateSchema,
 });
 
-export const AgentQueueListRequestMessageSchema = AgentQueueResource.requestSchema;
-export const AgentQueueListResponseMessageSchema = AgentQueueResource.responseSchema;
-export const AgentQueueUpdateMessageSchema = AgentQueueResource.updateSchema;
+export const AgentQueueListRequestMessageSchema = AgentQueueResourceSchemas.requestSchema;
+export const AgentQueueListResponseMessageSchema = AgentQueueResourceSchemas.responseSchema;
+export const AgentQueueUpdateMessageSchema = AgentQueueResourceSchemas.updateSchema;
 
 export const AgentQueueWithdrawRequestMessageSchema = z.object({
   type: z.literal("agent.queue.withdraw.request"),

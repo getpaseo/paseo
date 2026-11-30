@@ -1,12 +1,8 @@
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type {
-  SyncedResourceDefinition,
-  SyncedResourceScope,
-  SyncedResourceScopeShape,
+  SyncedResourceDescriptor,
   SyncedResourceSyncMeta,
-  SyncedResourceValue,
-} from "@getpaseo/protocol/synced-resource";
-import type { z } from "zod";
+} from "@getpaseo/protocol/synced-resource-descriptor";
 import type { OwnedSubscription } from "./connection/owned.js";
 
 export type SyncedResourceStatus = "loading" | "stale" | "ready" | "error";
@@ -103,16 +99,12 @@ export class SyncedResourceRegistry {
     this.maxCacheEntries = options?.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
   }
 
-  async read<
-    TPrefix extends string,
-    TScope extends SyncedResourceScopeShape,
-    TValue extends z.ZodTypeAny,
-  >(
-    resource: SyncedResourceDefinition<TPrefix, TScope, TValue>,
-    scope: SyncedResourceScope<TScope>,
+  async read<TPrefix extends string, TScope extends Record<string, unknown>, TValue>(
+    resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>,
+    scope: TScope,
     options?: SyncedResourceRequestOptions,
-  ): Promise<SyncedResourceValue<TValue>> {
-    type Value = SyncedResourceValue<TValue>;
+  ): Promise<TValue> {
+    type Value = TValue;
     const pickedScope = resource.pickScope(scope);
     const payload = (await this.host.request(
       {
@@ -131,16 +123,12 @@ export class SyncedResourceRegistry {
     return payload.data;
   }
 
-  observe<
-    TPrefix extends string,
-    TScope extends SyncedResourceScopeShape,
-    TValue extends z.ZodTypeAny,
-  >(
-    resource: SyncedResourceDefinition<TPrefix, TScope, TValue>,
-    scope: SyncedResourceScope<TScope>,
+  observe<TPrefix extends string, TScope extends Record<string, unknown>, TValue>(
+    resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>,
+    scope: TScope,
     options?: SyncedResourceObserveOptions,
-  ): SyncedResourceSubscription<SyncedResourceValue<TValue>> {
-    type Value = SyncedResourceValue<TValue>;
+  ): SyncedResourceSubscription<TValue> {
+    type Value = TValue;
     const pickedScope = resource.pickScope(scope);
     const key = JSON.stringify([resource.prefix, resource.scopeKey(pickedScope)]);
     const handleListeners = new Set<() => void>();

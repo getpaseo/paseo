@@ -27,7 +27,7 @@ import {
   type TimelineSubscription,
 } from "./connection/index.js";
 import { CreationClient } from "./creation/index.js";
-import { AgentQueueResource } from "@getpaseo/protocol/messages";
+import { AgentQueueResource } from "@getpaseo/protocol/synced-resources";
 import type {
   AgentQueueState,
   CreationSnapshot,
@@ -35,12 +35,9 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type {
   SyncedResourceCursor,
-  SyncedResourceDefinition,
-  SyncedResourceScope,
-  SyncedResourceScopeShape,
+  SyncedResourceDescriptor,
   SyncedResourceSyncMeta,
-  SyncedResourceValue,
-} from "@getpaseo/protocol/synced-resource";
+} from "@getpaseo/protocol/synced-resource-descriptor";
 import {
   SyncedResourceRegistry,
   SyncedResourceRpcError,
@@ -55,16 +52,13 @@ export {
   AgentQueueResource,
   type AgentQueueState,
   type SyncedResourceCursor,
-  type SyncedResourceDefinition,
+  type SyncedResourceDescriptor,
   type SyncedResourceObserveOptions,
   type SyncedResourceRequestOptions,
-  type SyncedResourceScope,
-  type SyncedResourceScopeShape,
   type SyncedResourceSnapshot,
   type SyncedResourceStatus,
   type SyncedResourceSubscription,
   type SyncedResourceSyncMeta,
-  type SyncedResourceValue,
 };
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { z } from "zod";
@@ -4383,27 +4377,19 @@ export class DaemonClientCore {
     }
   }
 
-  readSyncedResource<
-    TPrefix extends string,
-    TScope extends SyncedResourceScopeShape,
-    TValue extends z.ZodTypeAny,
-  >(
-    resource: SyncedResourceDefinition<TPrefix, TScope, TValue>,
-    scope: SyncedResourceScope<TScope>,
+  readSyncedResource<TPrefix extends string, TScope extends Record<string, unknown>, TValue>(
+    resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>,
+    scope: TScope,
     options?: SyncedResourceRequestOptions,
-  ): Promise<SyncedResourceValue<TValue>> {
+  ): Promise<TValue> {
     return this.syncedResources.read(resource, scope, options);
   }
 
-  observeSyncedResource<
-    TPrefix extends string,
-    TScope extends SyncedResourceScopeShape,
-    TValue extends z.ZodTypeAny,
-  >(
-    resource: SyncedResourceDefinition<TPrefix, TScope, TValue>,
-    scope: SyncedResourceScope<TScope>,
+  observeSyncedResource<TPrefix extends string, TScope extends Record<string, unknown>, TValue>(
+    resource: SyncedResourceDescriptor<TPrefix, TScope, TValue>,
+    scope: TScope,
     options?: SyncedResourceObserveOptions,
-  ): SyncedResourceSubscription<SyncedResourceValue<TValue>> {
+  ): SyncedResourceSubscription<TValue> {
     return this.syncedResources.observe(resource, scope, options);
   }
 
