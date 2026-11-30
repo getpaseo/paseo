@@ -1012,6 +1012,7 @@ export class DaemonConfigStore {
         patch,
         removeProviders,
         persistRelayEnabled: this.relayEnabledMutable,
+        pluginsBeforePatch: this.current.plugins ?? {},
       });
     const nextPersisted = merge(persisted);
     const knownNext = merge(this.lastKnownPersisted);
@@ -1025,8 +1026,9 @@ function mergeMutablePatchIntoPersistedConfig(params: {
   patch: Omit<SupportedMutableConfigPatch, "removeProviders">;
   removeProviders: readonly string[];
   persistRelayEnabled: boolean;
+  pluginsBeforePatch: PluginSources;
 }): PersistedConfig {
-  const { persisted, patch, removeProviders, persistRelayEnabled } = params;
+  const { persisted, patch, removeProviders, persistRelayEnabled, pluginsBeforePatch } = params;
   const daemon = mergeMutableDaemonPatch(persisted.daemon, patch, persistRelayEnabled);
   const agents = mergeMutableAgentPatch(persisted.agents, patch, removeProviders);
   const withSpeech = patch.features
@@ -1035,10 +1037,38 @@ function mergeMutablePatchIntoPersistedConfig(params: {
   return {
     ...withSpeech,
     ...(patch.pluginsEnabled !== undefined ? { pluginsEnabled: patch.pluginsEnabled } : {}),
-    ...(patch.plugins !== undefined ? { plugins: patch.plugins } : {}),
+    ...(patch.plugins !== undefined
+      ? {
+          plugins: applyChangedPluginEntries({
+            persisted: persisted.plugins,
+            before: pluginsBeforePatch,
+            after: patch.plugins,
+          }),
+        }
+      : {}),
     ...(daemon ? { daemon } : { daemon: undefined }),
     ...(agents ? { agents } : { agents: undefined }),
   } as PersistedConfig;
+}
+
+type PluginSources = NonNullable<MutableDaemonConfig["plugins"]>;
+
+// The daemon never reloads plugin entries from config.json, so its copy can be stale. Writing only
+// the entries this patch changed keeps entries other writers put on disk until the next restart.
+function applyChangedPluginEntries(params: {
+  persisted: PersistedConfig["plugins"];
+  before: PluginSources;
+  after: PluginSources;
+}): PluginSources {
+  const { persisted, before, after } = params;
+  const next: PluginSources = { ...persisted };
+  for (const [pluginId, source] of Object.entries(after)) {
+    if (!isEqualValue(before[pluginId], source)) next[pluginId] = source;
+  }
+  for (const pluginId of Object.keys(before)) {
+    if (!(pluginId in after)) delete next[pluginId];
+  }
+  return next;
 }
 
 function mergeMutableAgentPatch(
