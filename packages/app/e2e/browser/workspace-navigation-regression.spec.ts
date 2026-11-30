@@ -46,7 +46,7 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import { addConnectedHostAndReload, addOfflineHostAndReload } from "../support/helpers/hosts";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 
-const LOADING_WORKSPACE_TEXT_PATTERN = /Loading workspace/i;
+const LOADING_WORKSPACE_TEST_ID = "workspace-loading";
 async function expectNoLoadingWorkspacePane(
   page: Page,
   input: { label: string; durationMs?: number },
@@ -63,7 +63,7 @@ async function expectNoLoadingWorkspacePane(
       .catch((error) => `[body unavailable: ${error instanceof Error ? error.message : error}]`);
     samples.push(`${Date.now() - startedAt}ms ${url}\n${text.slice(0, 1000)}`);
 
-    if (LOADING_WORKSPACE_TEXT_PATTERN.test(text)) {
+    if ((await page.getByTestId(LOADING_WORKSPACE_TEST_ID).count()) > 0) {
       throw new Error(
         `${input.label}: loading workspace pane appeared during reconnect window.\n\n${samples.join(
           "\n\n---\n\n",
@@ -76,7 +76,7 @@ async function expectNoLoadingWorkspacePane(
 }
 
 async function expectNoLoadingPane(page: Page): Promise<void> {
-  await expect(page.getByText(LOADING_WORKSPACE_TEXT_PATTERN)).toHaveCount(0);
+  await expect(page.getByTestId(LOADING_WORKSPACE_TEST_ID)).toHaveCount(0);
 }
 
 async function getVisibleDraftTabCount(page: Page): Promise<number> {

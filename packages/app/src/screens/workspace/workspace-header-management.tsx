@@ -97,6 +97,7 @@ export function useWorkspaceHeaderManagement({
           </DropdownMenuSubTrigger>
           <WorkspaceReadStateMenuItem serverId={serverId} workspaceId={workspaceId} />
           <OpenInFileManagerMenuItem
+            serverId={serverId}
             path={workspaceDirectory}
             testID="workspace-header-open-folder"
           />

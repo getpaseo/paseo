@@ -5,7 +5,9 @@
 import { polyfillCrypto } from "./crypto";
 import { polyfillNavigator } from "./navigator";
 import { polyfillScreenOrientation } from "./screen-orientation";
+import { configureZodJit } from "./zod-jit";
 
+configureZodJit();
 polyfillCrypto();
 polyfillNavigator();
 // Polyfill screen.orientation for WebKitGTK desktop runtimes that lack the API.

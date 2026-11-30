@@ -2,7 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { identityForeground, type IdentityColorName } from "@/styles/identity-colors";
 import { openSettings } from "./app";
 import { buildSeededHost } from "./daemon-registry";
-import { clickSettingsBackToWorkspace, openHostSection, selectSettingsHost } from "./settings";
+import { clickSettingsBackToWorkspace, openClientHostSettings } from "./settings";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const SEED_NONCE_KEY = "@paseo:e2e-seed-nonce";
@@ -76,15 +76,24 @@ export async function addOfflineHostsAndReload(
 
 export async function addConnectedHostAndReload(
   page: Page,
-  input: { serverId: string; label: string; port: number; primaryLabel?: string },
+  input: {
+    serverId: string;
+    label: string;
+    port: number;
+    primaryLabel?: string;
+    destination?: string;
+  },
 ): Promise<void> {
-  await addConnectedHostsAndReload(page, [input], { primaryLabel: input.primaryLabel });
+  await addConnectedHostsAndReload(page, [input], {
+    primaryLabel: input.primaryLabel,
+    destination: input.destination,
+  });
 }
 
 export async function addConnectedHostsAndReload(
   page: Page,
   inputs: Array<{ serverId: string; label: string; port: number }>,
-  options?: { primaryLabel?: string },
+  options?: { primaryLabel?: string; destination?: string },
 ): Promise<void> {
   const connectedHosts = inputs.map((input) =>
     buildSeededHost({
@@ -123,7 +132,8 @@ export async function addConnectedHostsAndReload(
     },
   );
 
-  await page.reload();
+  if (options?.destination) await page.goto(options.destination);
+  else await page.reload();
 }
 
 export async function waitForConnectedHost(
@@ -170,8 +180,7 @@ export async function selectAllHostsFilter(page: Page): Promise<void> {
 
 export async function openHostAppearanceSettings(page: Page, serverId: string): Promise<void> {
   await openSettings(page);
-  await selectSettingsHost(page, serverId);
-  await openHostSection(page, serverId, "host");
+  await openClientHostSettings(page, serverId);
   await expect(page.getByTestId("host-appearance-preview")).toBeVisible({ timeout: 15_000 });
 }
 

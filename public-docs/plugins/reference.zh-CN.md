@@ -13,15 +13,19 @@ nav: 参考
 本地插件是安装到某个 Paseo daemon 中的目录来源。插件可以贡献：
 
 - 为 Paseo 客户端添加 React Native 界面，以及侧边栏顶部和底部项；
-- 作为工作区标签页打开的工作区面板和 Agent 面板；
+- 替换侧边栏列表的[侧边栏视图](/docs/plugins/sidebar-views)，以及工作区行上的[徽标](#workspace-row-badge-items)；
+- 作为工作区标签页打开的工作区面板和 Agent 面板，以及这些标签页的[布局](#workspace-layout)；
 - 用于查看或编辑匹配文件的[文件面板](#file-panels)；
 - Command Center 中的全局、工作区和 Agent 操作；
-- 消息 Composer 中的斜杠命令；
+- 消息 Composer 中的斜杠命令、[控件](#composer-items)、胶囊和可搜索的外部资源；
+- 工作区标题栏中的[按钮](#header-buttons)，以及新建工作区界面上的[字段](#new-workspace-items)；
+- [设置界面](#settings-screens)，以及 **设置 → 外观** 中的浅色和深色主题；
 - 经过转换的、以及由 daemon 推送的 Agent 时间线行；
-- **设置 → 外观** 中的浅色和深色主题；
-- 在 daemon 旁运行、经过 schema 校验的 RPC 处理函数；
-- 通过 TypeScript SDK 执行的普通 Paseo 操作；
-- 消息 Composer 中可搜索的外部资源。
+- 面向活跃客户端或移动推送的[通知](#notifications)以及自定义点击处理函数；
+- 在 daemon 旁运行、经过 schema 校验的 RPC 处理函数和事件流；
+- 修改或观察工作区、worktree 和 Agent 操作的[钩子](/docs/plugins/hooks)；
+- [Agent Provider](/docs/plugins/providers)、[用量来源](#usage-sources)和 [worktree 管理器](#worktree-managers)；
+- 通过 TypeScript SDK 执行的普通 Paseo 操作。
 
 插件代码是受信任的，没有沙盒。客户端界面在 Paseo 应用中运行。后端贡献在一个子进程中运行，可以访问 daemon 所在的机器，包括它的文件、进程、凭据和网络。
 
@@ -239,6 +243,12 @@ Paseo 为客户端代码提供以下模块：
 
 脚手架的 `tsconfig.json` 省略了 DOM 库。请让跨平台组件远离 DOM 全局对象；不要添加 `/// <reference lib="dom" />`，也不要在 `lib` 中加入 `"DOM"`。`layout.platform` 携带与 React Native 的 `Platform.OS` 相同的值，用于渲染决策。
 
+### 未捕获的错误 {#uncaught-errors}
+
+在 iOS 和 Android 上，React Native 把从按压处理函数、定时器、动画帧或微任务中抛出的错误视为致命错误：release 版应用会直接退出。当错误的调用栈中有插件代码的帧时，Paseo 会捕获这个错误。应用记录 `[Plugins] Uncaught error in <host>/<plugin>` 并继续运行。渲染和 effect 中的错误仍由插件的错误边界处理。
+
+Paseo 通过源 URL `paseo-plugin://<host>/<plugin>/index.client.js` 识别插件代码。客户端包用 `new Function` 编译的代码也会获得源 URL。其他编译出的代码在 Hermes 上没有源 URL，所以它的错误仍然是致命的。这包括 `eval`、`globalThis.Function`，以及在已编译代码内部调用 `new Function` 生成的代码。如果你用这些方式编译代码，请在源码末尾加上 `//# sourceURL=paseo-plugin://<plugin-id>/<file>.js`。
+
 ### 播放音频 {#play-audio}
 
 调用 `client.playAudio({ base64, mimeType }): Promise<void>` 在当前客户端（浏览器、Electron、iOS 或 Android）上播放音频文件。传入插件 RPC 返回的 base64 文件即可；不需要浏览器全局对象或平台检查。
@@ -345,11 +355,11 @@ openBrowser({ url, workspaceId: remoteWorkspaceId, serverId: remoteServerId });
 | 应用内浏览器的工作区 ID 为空                     | 在创建标签页之前抛出 `workspaceId is required.`                        |
 | 目标主机/工作区未知，或其工作区列表尚未加载      | 在创建标签页之前抛出 `Workspace is unavailable on the requested host.` |
 
-跨客户端的、带类型的主机范围持久化请使用[设置 API](#settings-screens)。打开你自己注册的贡献请使用 `openSettings`、`openScreen` 和 `openPanel`。
+跨客户端的、带类型的主机范围持久化请使用[设置 API](#settings-screens)。打开你自己注册的贡献请使用 `openSettings` 和 `openScreen`，打开面板请使用[工作区布局](#workspace-layout)句柄。
 
 ### 服务端运行时 {#server-runtime}
 
-Paseo 为服务端代码提供 `@getpaseo/plugin`、`@getpaseo/plugin/server`、`@getpaseo/plugin/server/provider`、`@getpaseo/plugin/server/acp` 和 `zod`。后端贡献在 daemon 子进程中运行，可以通过 Node 访问宿主机器。请把文件系统、进程、凭据以及其他本机工作放在 `server/` 下。没有 `index.server.ts` 的插件不会启动子进程。
+Paseo 为服务端代码提供 `@getpaseo/plugin`、`@getpaseo/plugin/server`、`@getpaseo/plugin/server/provider`、`@getpaseo/plugin/server/acp`、`@getpaseo/plugin/server/usage` 和 `zod`。后端贡献在 daemon 子进程中运行，可以通过 Node 访问宿主机器。请把文件系统、进程、凭据以及其他本机工作放在 `server/` 下。没有 `index.server.ts` 的插件不会启动子进程。
 
 ### Provider {#providers}
 
@@ -508,17 +518,17 @@ type UsageProblem =
 
 内置的会话路由：
 
-| 来源         | 会话                                           | 登录存储                                                                     |
-| ------------ | ---------------------------------------------- | ---------------------------------------------------------------------------- |
-| Claude       | `claude`                                       | `CLAUDE_CONFIG_DIR` 或默认位置；在 macOS 上，该目录对应的钥匙串条目优先      |
-| Claude       | 使用 `anthropic/…` 模型的 `pi`、`omp`          | 该运行环境的 Anthropic 登录存储                                              |
-| Codex        | `codex`                                        | `CODEX_HOME/auth.json` 或默认位置                                            |
-| Codex        | 使用 `openai/…` 模型的 `pi`、`opencode`、`omp` | 该运行环境的 OpenAI 登录存储                                                 |
-| Cursor       | `cursor`                                       | 该会话的 `XDG_CONFIG_HOME`、`APPDATA` 或主目录下 cursor-agent 的 `auth.json` |
-| Muse         | `muse`                                         | 该会话自己的 Muse 启动配置                                                   |
-| 其他内置来源 | 任意                                           | 无会话发现                                                                   |
+| 来源         | 会话                                           | 登录存储                                                                                                                                              |
+| ------------ | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude       | `claude`                                       | `CLAUDE_CONFIG_DIR` 或默认位置；在 macOS 上，该目录对应的钥匙串条目优先                                                                               |
+| Claude       | 使用 `anthropic/…` 模型的 `pi`、`omp`          | 该运行环境的 Anthropic 登录存储                                                                                                                       |
+| Codex        | `codex`                                        | `CODEX_HOME/auth.json` 或默认位置                                                                                                                     |
+| Codex        | 使用 `openai/…` 模型的 `pi`、`opencode`、`omp` | 该运行环境的 OpenAI 登录存储                                                                                                                          |
+| Cursor       | `cursor`                                       | 该会话的 `XDG_CONFIG_HOME`、`APPDATA` 或主目录下 cursor-agent 的 `auth.json`；在 macOS 上默认读取钥匙串，除非设置了 `AGENT_CLI_CREDENTIAL_STORE=file` |
+| Muse         | `muse`                                         | 该会话自己的 Muse 启动配置                                                                                                                            |
+| 其他内置来源 | 任意                                           | 无会话发现                                                                                                                                            |
 
-Claude 会排除 Bedrock、Vertex 以及使用其他 `ANTHROPIC_BASE_URL` 的会话。Codex 会排除设置了 `OPENAI_BASE_URL` 的会话。Cursor 会排除通过 `CURSOR_API_KEY` 或 `CURSOR_AUTH_TOKEN` 验证的会话，以及在 macOS 上把登录保存在钥匙串中的会话（除非设置了 `AGENT_CLI_CREDENTIAL_STORE=file`，否则这是默认行为）。
+Claude 会排除 Bedrock、Vertex 以及使用其他 `ANTHROPIC_BASE_URL` 的会话。Codex 会排除设置了 `OPENAI_BASE_URL` 的会话。Cursor 会排除通过 `CURSOR_API_KEY` 或 `CURSOR_AUTH_TOKEN` 验证的会话。
 
 使用稳定的账号键：由 `[A-Za-z0-9._-]` 中的字符组成，长度为 1–128。它标识被计量配额的账号或组织，并且在 token 轮换后保持不变。不要把凭据或原始邮箱地址用作键。对于敏感的稳定身份，请使用 `hashAccountKey()`；当账号元数据不可用时，使用存储位置标识。标签可以为账号命名，但不会成为账号的身份。
 
@@ -657,6 +667,83 @@ export default function contribute(server: PluginServerContext) {
 
 完整插件见 [worktrunk 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)。
 
+## 隧道 Provider {#tunnel-providers}
+
+**需要 Paseo 0.18**。在服务端入口 `index.server.ts` 中调用 `server.registerTunnelProvider()` 注册隧道 Provider，可将本地 HTTP `host:port` 目标转为公网 HTTPS URL。注册返回一个清理函数，调用后会注销该 Provider 并关闭其所有活动的暴露。
+
+```ts
+import {
+  execCommand,
+  spawnProcess,
+  terminateProcess,
+  type PluginServerContext,
+} from "@getpaseo/plugin/server";
+
+export default function contribute(server: PluginServerContext) {
+  return server.registerTunnelProvider({
+    id: "custom-tunnel",
+    label: "Custom Tunnel",
+    description: "Expose local HTTP targets through a custom tunnel binary.",
+    docsUrl: "https://example.com/docs/custom-tunnel",
+    async status({ signal }) {
+      try {
+        const { stdout } = await execCommand("custom-tunnel", ["--version"], {
+          signal,
+          timeout: 5_000,
+        });
+        return { status: "available", detail: stdout.trim() || undefined };
+      } catch {
+        return {
+          status: "unavailable",
+          reason: "custom-tunnel is not installed or not on PATH.",
+          installUrl: "https://example.com/install",
+          fixHint: "Install custom-tunnel and make sure that it is on PATH.",
+        };
+      }
+    },
+    async open(target, { report, signal }) {
+      report({ type: "connecting" });
+      const child = spawnProcess("custom-tunnel", ["http", `${target.host}:${target.port}`], {
+        stdio: "pipe",
+      });
+      signal.addEventListener(
+        "abort",
+        () => {
+          void terminateProcess(child, "SIGTERM").catch(() => undefined);
+        },
+        { once: true },
+      );
+      let ready = false;
+      child.stderr.on("data", (chunk) => {
+        if (ready || signal.aborted) return;
+        const match = /https:\/\/[a-z0-9.-]+/i.exec(String(chunk));
+        if (!match) return;
+        ready = true;
+        report({ type: "ready", url: match[0], stability: "ephemeral" });
+      });
+      await new Promise<void>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", () => resolve());
+      });
+      report({ type: "closed", reason: signal.aborted ? "aborted" : undefined });
+    },
+  });
+}
+```
+
+- `id` 必须匹配 `/^[a-z][a-z0-9._-]*$/`，且在已安装插件和内置插件之间唯一。
+- `status({ paseo, signal })` 检查该 Provider 能否在此主机上打开隧道。返回 `{ status: "available", detail? }` 或 `{ status: "unavailable", reason, installUrl?, fixHint? }`。
+- `open(target, { paseo, signal, report })` 负责一个暴露，直到 `signal` 中止或隧道关闭。`target` 包含 `{ id, host, port, label?, slug? }`。
+- 暴露状态变化时调用 `report(event)`：
+  - `{ type: "connecting", detail? }`
+  - `{ type: "ready", url, stability?: "ephemeral" | "stable", detail? }`
+  - `{ type: "reconnecting", reason? }`
+  - `{ type: "error", message, recoverable?: boolean }`
+  - `{ type: "closed", reason? }`
+- 隧道保持连接期间，`open()` 应保持挂起。`signal` 中止时，停止子进程或移除远程规则，报告 `{ type: "closed" }`，然后返回。如果 `open()` 抛出错误，或在报告 `ready` 之前退出，Paseo 会将该暴露标记为失败并将其完整移除。
+
+完整插件见 [tunnel-provider 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/tunnel-provider)。
+
 ## 入口与清理 {#entry-point-and-cleanup}
 
 每个存在的入口都默认导出一个贡献函数，并返回清理函数。客户端入口接收 `PluginClientContext`；服务端入口接收 `PluginServerContext`。客户端注册方法返回幂等的移除函数，但标题栏按钮和 Composer 标签除外，它们返回 `{ update, remove }` 句柄。入口的清理函数会在 Paseo 移除剩余的注册之前运行。
@@ -672,6 +759,78 @@ export default function contribute(client: PluginClientContext) {
 ```
 
 清理函数可以是异步的。请释放插件创建的计时器、监听器、套接字和其他资源。重新加载、停用和移除会销毁受影响的插件安装。停止服务端插件还会关闭它的 daemon 会话并停止其子进程。客户端安装遵循[主机与生命周期](#hosts-and-lifecycle)中的规则，包括在暂时断开连接时保留安装。
+
+## 通知 {#notifications}
+
+**需要 Paseo 0.18**。在服务端钩子、RPC 处理函数或后台监听器中调用 `server.notifications.send()`，可在用户当前活跃的桌面/Web 客户端上发送系统通知，或在用户离开时发送移动端推送通知。
+
+```ts
+// index.server.ts
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+
+export default function contribute(server: PluginServerContext) {
+  const unhook = server.addHook("agent.turn.after", async ({ agent, outcome }) => {
+    if (outcome.kind !== "failed" || agent.background) return;
+    await server.notifications.send({
+      title: agent.title ?? "Agent failed",
+      body: outcome.error.message,
+      key: `agent-failed:${agent.id}`,
+      open: { type: "agent", agentId: agent.id },
+      data: { agentId: agent.id },
+    });
+  });
+  return () => unhook();
+}
+```
+
+### 发送输入与限制 {#send-input-and-limits}
+
+| 字段    | 必填 | 限制 / 行为                                                                                     |
+| ------- | ---- | ----------------------------------------------------------------------------------------------- |
+| `title` | 是   | 去除首尾空白后的非空字符串；超过 160 个字符时自动截断。                                         |
+| `body`  | 是   | 去除首尾空白的字符串；超过 500 个字符时自动截断。                                               |
+| `key`   | 否   | 去除首尾空白的字符串，1–128 个字符。同一插件在 60 秒内发送相同 `key` 会返回 `deduplicated`。    |
+| `open`  | 否   | 声明式点击目标（ID 最多 256 个字符，序列化后不超过 1,024 UTF-8 字节），在未由处理函数处理时用。 |
+| `data`  | 否   | 序列化后不超过 1,024 UTF-8 字节的纯 JSON 对象，点击通知时传递给 `client.onNotificationOpen`。   |
+
+声明式 `open` 目标无需客户端入口：
+
+- `{ type: "agent", agentId: string }` 打开并聚焦该 Agent。若当前活跃可见客户端已聚焦在该 Agent 上，Paseo 会抑制该通知。
+- `{ type: "workspace", workspaceId: string }` 打开该工作区。
+- `{ type: "screen", screenId: string, params?: Record<string, string> }` 携带 URL 参数打开插件界面。
+
+`server.notifications.send()` 会解析为以下结果之一：
+
+- `{ status: "sent", notificationId: string }`：daemon 已受理并进入投递流程（即使某台设备静音了该通知）。
+- `{ status: "deduplicated" }`：`key` 与当前插件在过去 60 秒内发送的通知重复。
+- `{ status: "rate_limited" }`：当前插件超出了单插件令牌桶限制（突发容量 10，每 6 秒补充 1 个）。
+
+字段非法、`title` 为空，或 `open`/`data` 超过 1,024 UTF-8 字节会使返回的 Promise 被拒绝。用户可以在 **设置 → 通知** 中关闭全部插件通知或静音单个插件。
+
+### 在客户端处理通知点击 {#handle-notification-taps-on-the-client}
+
+如需根据 `data` 自定义点击跳转逻辑，请在 `index.client.tsx` 中注册 `client.onNotificationOpen(handler)`：
+
+```tsx
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+
+export default function contribute(client: PluginClientContext) {
+  const unsub = client.onNotificationOpen(({ event, openScreen, navigation }) => {
+    if (typeof event.data?.agentId === "string") {
+      navigation.openAgent({ agentId: event.data.agentId, focusHost: true });
+    } else {
+      openScreen({
+        screenId: "alert",
+        params: { notificationId: event.notificationId },
+      });
+    }
+  });
+  return () => unsub();
+}
+```
+
+处理函数接收 `PluginCommandCapabilities`（`paseo`、`rpc`、`openScreen`、`composers`、`openSettings`）、`navigation.openAgent`、`navigation.openWorkspace` 以及 `event: { type: "opened", notificationId, data }`。注册 `onNotificationOpen` 后，该处理函数会接管此插件的所有通知点击。通过通知点击冷启动应用时，Paseo 会等待目标主机的插件目录加载完成后再调用你的处理函数；若插件未注册处理函数、所有已注册处理函数均抛出错误，或目录未能在时限内加载完成，Paseo 会回退到通知的声明式 `open` 目标。完整示例见 `plugin-examples/notifications`。
 
 ## 生命周期钩子 {#lifecycle-hooks}
 
@@ -1510,6 +1669,7 @@ export default function contribute(client: PluginClientContext) {
 `workspaceId`、只读的 `params`、`revision` 和 `tab`。工作区面板使用空的
 `PluginWorkspacePanelParams`；Agent 面板的 `PluginAgentPanelParams` 包含 `agentId`。
 每次向同一标签页重新发送 params 时，`revision` 都会递增，即使请求与上次相同。
+`tab.id` 是该标签页在[工作区布局](#workspace-layout)中的 ID。它需要 Paseo 0.18.3 或更高版本。
 
 `tab.setModified(boolean)` 标记未保存的更改，并在关闭前询问。`tab.state` 是由面板定义的持久化
 JSON，初始为 `undefined`；`tab.setState(value)` 替换整个值。每个标签页拥有独立状态。
@@ -1552,6 +1712,8 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 | `statusEnteredAt`    | ISO 时间戳或 `null`                                               |
 | `archivingAt`        | ISO 时间戳或 `null`                                               |
 | `diffStat`           | `{ additions: number; deletions: number } \| null`                |
+| `parentWorkspace`    | `WorkspaceRef \| null`                                            |
+| `metadata`           | `Readonly<Record<string, JsonValue>>`                             |
 
 Agent 快照字段：
 
@@ -1575,6 +1737,7 @@ Agent 快照字段：
 | `attentionReason`   | `"finished" \| "error" \| "permission" \| null`                |
 | `parentAgentId`     | `string \| null`                                               |
 | `labels`            | `Record<string, string>`                                       |
+| `metadata`          | `Readonly<Record<string, JsonValue>>`                          |
 
 `backgroundWork.count` 是 Agent 在回合结束后仍在运行的 shell 和监视器数量，没有时为 `0`。Agent 可能处于 `idle` 且 `attentionReason: "finished"`，同时这些工作仍在运行，因此请按插件的需要组合这些字段：
 
@@ -1591,6 +1754,172 @@ if (busy === null) return null; // Agent 不可用。
 [后台 Agent](/docs/sdk/agents#run-a-helper-as-a-background-agent) 的 `background` 为 `true`，它是不出现在标签页、列表和提醒中的辅助 Agent，在创建时确定。后台工作区中的 Agent 除非本身以后台 Agent 创建，否则 `background` 为 `false`；要判断工作区，读取工作区自己的 `background`。`backgroundWork` 和 `background` 需要 Paseo 0.16.0 或更高版本。
 
 标签页的焦点、拆分、关闭、持久化、查询状态、API/RPC Provider 以及渲染错误边界都由 Paseo 负责。如果恢复的标签页所对应的插件、面板、上下文、工作区或 Agent 不可用，该标签页会保持打开并显示“不可用”消息，而不会让工作区崩溃。
+
+## 工作区布局 {#workspace-layout}
+
+插件通过 `PluginWorkspaceLayout` 句柄读取并编排本客户端上某个工作区的窗格和标签页。编排不等于导航：
+任何方法都不会改变用户所在的屏幕。要在编排之后显示该工作区，请在组件中调用
+`navigation.openWorkspace({ workspaceId })`。需要 Paseo 0.18.3 或更高版本。
+
+| 你所在的位置                                   | 如何获得句柄                                       |
+| ---------------------------------------------- | -------------------------------------------------- |
+| 组件                                           | `useWorkspaceLayout(workspaceId)`                  |
+| 工作区或 Agent 命令（Command Center 或斜杠）   | 上下文中的 `workspaceLayout`，已绑定到 `workspace` |
+| 其他客户端代码，例如标题栏按钮或 Composer 标签 | `client.workspaceLayout(workspaceId)`              |
+
+对同一个工作区，它们返回同一个句柄。
+
+这个命令把 Agent 的聊天打开在左侧，把审查面板打开在右侧：
+
+```ts
+client.addCommandCenterItem({
+  id: "review-layout",
+  title: "Review layout",
+  icon: "Columns2",
+  context: "agent",
+  onSelect({ workspaceLayout, agent }) {
+    const chat = workspaceLayout.open({ panelId: "paseo/agent", params: { agentId: agent.id } });
+    workspaceLayout.open(
+      { panelId: "review", params: { agentId: agent.id } },
+      {
+        // 手机把聊天显示在工作区上方时，`paneId` 为 null，此时没有可分屏的窗格。
+        placement: chat.paneId
+          ? { type: "split", paneId: chat.paneId, side: "right", size: 0.4 }
+          : undefined,
+      },
+    );
+  },
+});
+```
+
+[工作区布局示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/workspace-layout)
+包含这个命令、一个 `/aside` 斜杠命令，以及一个跟随当前焦点文件的大纲面板。
+
+### 打开和编排标签页 {#open-and-arrange-tabs}
+
+| 方法                                      | 效果                                                                                     |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `open(target, options?)`                  | 打开一个已注册的面板，并返回 `{ tabId, paneId }`。                                       |
+| `focus(tabId)`                            | 显示并聚焦一个已打开的标签页。                                                           |
+| `close(tabId)`                            | 执行该标签页关闭按钮的操作。                                                             |
+| `move(tabId, placement)`                  | 移动一个已打开的标签页，并返回 `{ tabId, paneId }`。移入隐藏的 Explorer 后它仍保持隐藏。 |
+| `closePane(paneId)`                       | 关闭一个主窗格及其标签页，或隐藏 Explorer。只剩一个主窗格时不做任何事。                  |
+| `explorer.show()`、`.hide()`、`.toggle()` | 显示或隐藏 Explorer。                                                                    |
+
+`close` 和 `closePane` 会询问与关闭按钮相同的问题，并产生相同的效果。例如，关闭终端标签页会终止该终端。
+当没有标签页或窗格使用该 ID 时，`focus`、`close` 和 `closePane` 不做任何事。
+
+`target` 是 `{ panelId, params? }`。默认情况下 `open` 执行显示（reveal）：如果同一面板、同一标识的标签页已经打开，
+Paseo 就在原处聚焦它，并以新的 `revision` 重新把 params 发给它。`placement` 只决定尚未打开的标签页放在哪里。
+要移动已打开的标签页，请调用 `move`。
+
+| `placement`                              | 标签页放在哪里                                                                                                                                              |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ type: "focused" }`                    | 默认值：获得焦点的窗格；如果面板不允许放在那里，则放到面板的第一个位置。                                                                                    |
+| `{ type: "pane", paneId }`               | 指定的窗格。                                                                                                                                                |
+| `{ type: "beside" }`                     | 侧边窗格。Paseo 在首次使用时创建它。                                                                                                                        |
+| `{ type: "split", paneId, side, size? }` | 在 `paneId` 的 `left`、`right`、`top` 或 `bottom` 新建窗格。`size` 是它在 `paneId` 原有空间中占的比例，0.1 到 0.9。省略 `size` 时，大小与在界面中分屏相同。 |
+| `{ type: "explorer" }`                   | Explorer。                                                                                                                                                  |
+
+| `intent`       | 效果                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------ |
+| `"reveal"`     | 默认值。复用已打开的标签页，显示并聚焦它。                                           |
+| `"background"` | 复用或新增标签页，不抢占焦点。                                                       |
+| `"new"`        | 新增一个标签页。对 Agent、终端、浏览器、Changes 和 Files，其行为与 `"reveal"` 相同。 |
+
+当面板未注册、面板拒绝 params、面板不允许该位置、窗格不存在，或窗格无法继续拆分时，`open` 会抛出错误。
+对于相同的位置错误以及未打开的标签页，`move` 会抛出错误。你自己的面板在入口函数返回之后才完成注册，
+因此请在回调或组件中调用 `open`。
+
+当本客户端在插件所在主机上不认识该工作区时，所有会改变布局的方法都会抛出
+`PluginWorkspaceUnavailableError`，包括该主机的工作区尚未加载完成的时候。
+
+### 面板 ID {#panel-ids}
+
+面板 ID 是 `<pluginId>/<panelId>`。不带前缀的 ID 表示你自己的面板。读取时总是返回完整形式。工作区面板不接受 params，
+Agent 面板接受 `{ agentId }`。
+
+Paseo 自带的面板使用 `paseo` 命名空间：
+
+| 面板 ID              | 显示内容             | Params                           | 位置                |
+| -------------------- | -------------------- | -------------------------------- | ------------------- |
+| `paseo/agent`        | Agent 的聊天         | `{ agentId }`                    | workspace、explorer |
+| `paseo/subagent`     | Provider 的 subagent | `{ parentAgentId, subagentId }`  | workspace、explorer |
+| `paseo/terminal`     | 终端                 | `{ terminalId }`                 | workspace、explorer |
+| `paseo/browser`      | 浏览器标签页         | `{ browserId }`                  | workspace           |
+| `paseo/file`         | 文件                 | `{ path, lineStart?, lineEnd? }` | workspace、explorer |
+| `paseo/diff`         | 工作区 diff          | 无                               | workspace、explorer |
+| `paseo/commit-diff`  | 单个提交的 diff      | `{ sha }`                        | workspace、explorer |
+| `paseo/pull-request` | 工作区的 PR          | 无                               | workspace、explorer |
+| `paseo/changes`      | Changes 树           | 无                               | explorer            |
+| `paseo/files`        | 文件树               | `{ reveal? }`                    | explorer            |
+
+- `path` 相对于工作区目录，或者是绝对路径。`lineEnd` 需要同时提供 `lineStart`，且不能小于它。
+- `reveal` 是工作区内要展开并选中的路径。它是相对路径，且不含 `..`。读取时不会返回它。
+- `paseo/new_tab`、`paseo/draft` 和 `paseo/setup` 会出现在读取结果中。`open` 无法打开它们。
+
+### 读取布局 {#read-the-layout}
+
+`get()` 返回当前状态：
+
+| 字段            | 含义                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `panes`         | 按阅读顺序排列的可见窗格：`{ id, kind, tabIds, activeTabId }`。`kind` 是 `main` 或 `explorer`。Explorer 仅在显示时列出。 |
+| `tabs`          | 所有已打开的标签页，包括隐藏 Explorer 中的标签页：`{ id, paneId, panelId, params, locations, title, modified }`。        |
+| `focusedPaneId` | 获得焦点的主窗格。Explorer 从不获得焦点；要了解它显示的内容，请读取它的 `activeTabId`。                                  |
+| `focusedTabId`  | 焦点窗格的当前标签页，或手机上覆盖在工作区之上显示的标签页。                                                             |
+| `explorer`      | `{ visible }`。                                                                                                          |
+
+对于本客户端不认识的工作区，`get()` 返回空列表、`null` ID 和隐藏的 Explorer。在布局发生变化之前，`get()` 返回同一个对象。
+`subscribe(listener)` 在布局变化后调用 `listener({ type: "changed" })`，并返回取消订阅函数。插件停止时，Paseo
+会释放尚存的订阅。
+
+在组件中，给 `useWorkspaceLayout` 传一个选择器。当选中的内容变化时（浅比较），组件重新渲染：
+
+```tsx
+const path = useWorkspaceLayout(workspaceId, (state) => {
+  const focused = state.tabs.find((tab) => tab.id === state.focusedTabId);
+  return focused?.panelId === "paseo/file" ? String(focused.params.path) : null;
+});
+```
+
+面板通过 `tab.id` 找到自己的标签页，例如 `workspaceLayout.close(tab.id)`。
+
+### 手机和触屏平板 {#phones-and-touch-tablets}
+
+手机和触屏平板只显示一个主窗格，因此 `pane`、`beside` 和 `split` 都指这个窗格。同一份代码无需判断即可在所有布局上运行。
+
+在手机上：
+
+- 打开到主窗格的文件、subagent 或子 Agent 聊天会覆盖在工作区之上显示。它的 `paneId` 是 `null`。
+- Explorer 覆盖整个屏幕。整个应用只有一个 Explorer 浮层和一个 Agent 列表，它们覆盖在屏幕上的那个工作区之上。
+
+对不在屏幕上的工作区，布局命令只改变该工作区的布局，不会打开或关闭屏幕上的任何内容。标签页仍会在该工作区内被选中。`close`
+和 `closePane` 仍会像 UI 一样先询问用户。
+
+- 在手机上调用 `navigation.openWorkspace` 之后，Explorer 处于关闭状态，你打开的标签页已在其中被选中。请在工作区显示到屏幕上之后再调用
+  `explorer.show()`，例如在用户于该工作区运行的命令中调用。
+- 在手机上，`get().explorer.visible` 反映的是整个应用唯一的浮层，与屏幕上是哪个工作区无关。
+
+### 编排你创建的内容 {#arrange-what-you-create}
+
+先创建全部内容。然后在布局调用之间不插入任何 `await` 地进行编排，这样用户无法在中途改变布局。
+
+```ts
+async onSelect({ paseo, workspace, workspaceLayout }) {
+  const ref = paseo.workspaces.ref(workspace.id);
+  const [agent, terminal] = await Promise.all([
+    ref.agents.create({ config: { provider: "codex/gpt-5.5" }, prompt: "Run the tests" }),
+    ref.terminals.create({ name: "tests" }),
+  ]);
+  workspaceLayout.open({ panelId: "paseo/agent", params: { agentId: agent.id } });
+  const tests = workspaceLayout.open({ panelId: "paseo/terminal", params: { terminalId: terminal.id } });
+  workspaceLayout.move(tests.tabId, { type: "beside" });
+},
+```
+
+对于新终端和没有父级的新 Agent，Paseo 会自行添加标签页。这可能发生在你的 `open` 运行之前，而 `open` 会让已打开的标签页留在原处。
+要把这样的标签页放到指定位置，请调用 `move`。用 `parent` 创建的子 Agent 不会自动获得标签页。
 
 ## 文件面板 {#file-panels}
 
@@ -1613,13 +1942,13 @@ export default function contribute(client: PluginClientContext) {
 
 `addFilePanel` 接收一个 `PluginFilePanelContribution`，并返回一个幂等的清理函数。客户端入口被卸载时，Paseo 也会移除该注册。
 
-| 字段        | 必填 | 含义                                                                 |
-| ----------- | ---- | -------------------------------------------------------------------- |
-| `id`        | 是   | 插件内唯一的 ID，匹配 `^[a-z][a-z0-9-]*$`。                          |
-| `title`     | 是   | 显示在选择器、**打开方式…** 菜单和 **设置 > 文件** 中的非空标签。    |
-| `icon`      | 是   | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                  |
-| `files`     | 是   | `{ extensions: readonly string[]; filenames?: readonly string[] }`。 |
-| `Component` | 是   | 接收 `PluginFilePanelProps` 的组件。                                 |
+| 字段        | 必填 | 含义                                                                           |
+| ----------- | ---- | ------------------------------------------------------------------------------ |
+| `id`        | 是   | 插件内唯一的 ID，匹配 `^[a-z][a-z0-9-]*$`。                                    |
+| `title`     | 是   | 显示在选择器、**打开方式…** 菜单和 **设置 → 聊天与面板 → 文件** 中的非空标签。 |
+| `icon`      | 是   | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                            |
+| `files`     | 是   | `{ extensions: readonly string[]; filenames?: readonly string[] }`。           |
+| `Component` | 是   | 接收 `PluginFilePanelProps` 的组件。                                           |
 
 扩展名不带前导点，匹配时不区分大小写。文件名按完整的 basename 匹配，区分大小写。选择器不包含路径、glob 或通配符。只按文件名选择时，请使用 `extensions: []`。至少需要一个扩展名或文件名。
 
@@ -1700,7 +2029,7 @@ hook 的重新读取会采用磁盘上的版本，因此下一次写入会覆盖
 
 **不再询问** 会在此设备上为该扩展名记住这个选择。当某个候选面板匹配了确切的文件名时，该选择改为应用于那个 basename。不可用的关联在该主机上会被忽略，并为安装了其面板的主机保留。
 
-用户有三种方式选择面板：第一次打开时的选择器、标签页菜单中的 **打开方式…**，以及 **设置 > 文件**。打开方式会切换当前标签页，并且对于这个标签页优先于记住的关联，直到标签页被重新定向；其中的 **始终用于** 会记住当前显示的面板。从链接或搜索结果在某一行打开文件时，标签页会切换到它的内置面板，并在源代码视图中显示该行。没有候选面板的文件显示 **二进制预览不可用**；二进制文件没有源代码面板。
+用户有三种方式选择面板：第一次打开时的选择器、标签页菜单中的 **打开方式…**，以及 **设置 → 聊天与面板 → 文件**（有插件注册文件面板时显示）。打开方式会切换当前标签页，并且对于这个标签页优先于记住的关联，直到标签页被重新定向；其中的 **始终用于** 会记住当前显示的面板。从链接或搜索结果在某一行打开文件时，标签页会切换到它的内置面板，并在源代码视图中显示该行。没有候选面板的文件显示 **二进制预览不可用**；二进制文件没有源代码面板。
 
 ### DocumentFrame {#documentframe}
 
@@ -1746,10 +2075,10 @@ client.addCommandCenterItem({
   icon: "Scan",
   keywords: ["inspect"],
   context: "agent",
-  async onSelect({ paseo, rpc, workspace, agent, openPanel }) {
+  async onSelect({ paseo, rpc, workspace, agent, workspaceLayout }) {
     await paseo.workspaces.ref(workspace.id).setTitle(`Review ${agent.id}`);
     await rpc(refreshReview, { agentId: agent.id });
-    openPanel("review");
+    workspaceLayout.open({ panelId: "review", params: { agentId: agent.id } });
   },
 });
 ```
@@ -1769,17 +2098,20 @@ client.addCommandCenterItem({
 
 每个回调都会收到：
 
-| 字段                      | 上下文         | 含义                                                                                            |
-| ------------------------- | -------------- | ----------------------------------------------------------------------------------------------- |
-| `context`                 | 全部           | 对应的判别字段。                                                                                |
-| `paseo`                   | 全部           | 所选主机现有的 `PaseoApi`。                                                                     |
-| `rpc(contract, input)`    | 全部           | 对此安装的 daemon 端插件处理函数的带类型调用。                                                  |
-| `openScreen(input)`       | 全部           | 打开此插件注册的某个界面：`{ screenId, params? }`。                                             |
-| `workspace`               | 工作区和 Agent | 同步的工作区快照。                                                                              |
-| `agent`                   | Agent          | 同步的、与之匹配的 Agent 快照。                                                                 |
-| `openPanel(id, options?)` | 工作区和 Agent | 在回调当前的上下文中打开一个已注册的面板。传入 `{ location: "explorer" }` 可以打开到 Explorer。 |
+| 字段                   | 上下文         | 含义                                                                            |
+| ---------------------- | -------------- | ------------------------------------------------------------------------------- |
+| `context`              | 全部           | 对应的判别字段。                                                                |
+| `paseo`                | 全部           | 所选主机现有的 `PaseoApi`。                                                     |
+| `rpc(contract, input)` | 全部           | 对此安装的 daemon 端插件处理函数的带类型调用。                                  |
+| `openScreen(input)`    | 全部           | 打开此插件注册的某个界面：`{ screenId, params? }`。                             |
+| `workspace`            | 工作区和 Agent | 同步的工作区快照。                                                              |
+| `agent`                | Agent          | 同步的、与之匹配的 Agent 快照。                                                 |
+| `workspaceLayout`      | 工作区和 Agent | `workspace` 的[窗格和标签页](#workspace-layout)。需要 Paseo 0.18.3 或更高版本。 |
 
-Agent 回调可以打开 Agent 面板或工作区面板。工作区回调只能打开工作区面板。未知的界面和面板 ID 会明确报错。普通的工作区、Agent、Provider 和 daemon 配置操作请使用 `paseo`。插件特有的文件系统、凭据、厂商或 daemon 本地工作请使用 `rpc`。
+未知的界面和面板 ID 会明确报错。普通的工作区、Agent、Provider 和 daemon 配置操作请使用 `paseo`。插件特有的文件系统、凭据、厂商或 daemon 本地工作请使用 `rpc`。
+
+**已弃用，2027-05-01 之后移除：** 命令上下文和 `client` 上的 `openPanel(id, options?)` 仍然可用。请按照
+[迁移指南](/docs/plugins/migration#openpanel-in-v018)通过[工作区布局](#workspace-layout)打开面板。
 
 ## 斜杠命令 {#slash-commands}
 
@@ -1792,9 +2124,9 @@ client.addSlashCommand({
   description: "Run the review bot",
   argumentHint: "[scope]",
   context: "agent",
-  async onSubmit({ args, agent, rpc, openPanel }) {
+  async onSubmit({ args, agent, rpc, workspaceLayout }) {
     await rpc(refreshReview, { agentId: agent.id, scope: args });
-    openPanel("review");
+    workspaceLayout.open({ panelId: "review", params: { agentId: agent.id } });
   },
 });
 ```
@@ -1834,7 +2166,7 @@ const review = client.addHeaderButton({
     behavior: {
       kind: "action",
       onPress() {
-        client.openPanel("review", { workspaceId });
+        client.workspaceLayout(workspaceId).open({ panelId: "review" });
       },
     },
   },
@@ -2063,7 +2395,7 @@ const pill = client.addComposerPill({
     behavior: {
       kind: "action",
       onPress() {
-        client.openPanel("review", { workspaceId, agentId });
+        client.workspaceLayout(workspaceId).open({ panelId: "review", params: { agentId } });
       },
     },
   },

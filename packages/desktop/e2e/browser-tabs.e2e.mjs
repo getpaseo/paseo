@@ -18,6 +18,11 @@ import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
 import { runSettingsScrollRegression } from "./settings-scroll.electron.mjs";
 import { buildFillFixture, verifyReactFormFill } from "./browser-fill.electron.mjs";
+import {
+  buildFocusFixture,
+  FOCUS_FIXTURE_PATH,
+  runBrowserFocusIsolationRegression,
+} from "./browser-focus.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
@@ -218,10 +223,16 @@ const CSP_PAGE_PATH = "/csp-no-eval";
 
 async function startTargetPage() {
   const fillFixture = await buildFillFixture();
+  const focusFixture = buildFocusFixture();
   const server = createServer((request, response) => {
     if (request.url === "/react-fill") {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       response.end(fillFixture);
+      return;
+    }
+    if (request.url === FOCUS_FIXTURE_PATH) {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(focusFixture);
       return;
     }
     if (request.url === CSP_PAGE_PATH) {
@@ -1361,20 +1372,8 @@ async function main() {
   let client = null;
 
   try {
-    // Observe the real Electron shell handoff without launching a user's browser.
-    const openerDirectory = path.join(runtimeDir, "url-handler");
-    const externalOpenLog = path.join(artifactDir, "external-opens.txt");
-    fs.mkdirSync(openerDirectory, { recursive: true });
-    fs.writeFileSync(externalOpenLog, "");
-    fs.writeFileSync(
-      path.join(openerDirectory, "xdg-open"),
-      '#!/bin/sh\nprintf "%s\\n" "$1" >> "$PASEO_TEST_EXTERNAL_OPEN_LOG"\n',
-      { mode: 0o755 },
-    );
     const commonEnv = {
       ...process.env,
-      PATH: `${openerDirectory}${path.delimiter}${process.env.PATH}`,
-      PASEO_TEST_EXTERNAL_OPEN_LOG: externalOpenLog,
       PASEO_HOME: paseoHome,
       PASEO_LISTEN: listen,
       PASEO_DAEMON_ENDPOINT: `localhost:${daemonPort}`,
@@ -1414,6 +1413,30 @@ async function main() {
     children.push(remoteDaemon.child);
     await waitForPort(remotePort, "remote daemon", remoteDaemon);
 
+    const desktopEnv = { ...commonEnv };
+    let externalOpenLog = null;
+    if (process.platform === "linux") {
+      // Observe Electron's shell handoff without launching the system browser.
+      const openerDirectory = path.join(runtimeDir, "url-handler");
+      externalOpenLog = path.join(artifactDir, "external-opens.txt");
+      fs.mkdirSync(openerDirectory, { recursive: true });
+      fs.writeFileSync(externalOpenLog, "");
+      fs.writeFileSync(
+        path.join(openerDirectory, "xdg-open"),
+        '#!/bin/sh\nprintf "%s\\n" "$1" >> "$PASEO_TEST_EXTERNAL_OPEN_LOG"\n',
+        { mode: 0o755 },
+      );
+
+      // Keep the test PATH when Electron imports its login shell environment.
+      const loginShell = path.join(runtimeDir, "login-shell");
+      fs.writeFileSync(loginShell, '#!/bin/sh\nexec /bin/bash --noprofile --norc "$@"\n', {
+        mode: 0o755,
+      });
+      desktopEnv.SHELL = loginShell;
+      desktopEnv.PATH = `${openerDirectory}${path.delimiter}${process.env.PATH}`;
+      desktopEnv.PASEO_TEST_EXTERNAL_OPEN_LOG = externalOpenLog;
+    }
+
     const desktopArgs = [
       process.execPath,
       devRunner,
@@ -1432,7 +1455,7 @@ async function main() {
       {
         cwd: rootDir,
         env: {
-          ...commonEnv,
+          ...desktopEnv,
           EXPO_UNSTABLE_HEADLESS: "1",
           EXPO_PORT: String(expoPort),
           EXPO_DEV_URL: `http://localhost:${expoPort}`,
@@ -1460,8 +1483,33 @@ async function main() {
         remoteWorkspaceId: workspaceIds[1],
         url: target.url,
         artifactDir,
-        externalOpenLog: process.platform === "linux" ? externalOpenLog : null,
+        externalOpenLog,
       });
+    const checkFocusIsolation = (browserClient, callerAgentId, typingAgent) =>
+      runBrowserFocusIsolationRegression({
+        page,
+        client: browserClient,
+        call: (name, args) => callBrowserTool(browserClient, name, args),
+        serverId: status.serverId,
+        targetUrl: target.url,
+        browserWorkspaceId: workspaceIds[0],
+        callerAgentId,
+        typingAgent,
+        resizeWindow: (size) => resizeDesktopWindow(inspectorPort, size),
+        evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
+      });
+    if (process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1") {
+      const callerAgentId = await createCallerAgent(daemonPort);
+      const typingAgent = {
+        workspaceId: workspaceIds.at(-1),
+        agentId: await createCallerAgent(daemonPort, workspaceIds.at(-1)),
+      };
+      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+      const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
+      writeJson(path.join(artifactDir, "result.json"), { focusIsolation });
+      console.log("Desktop browser focus isolation regression passed.");
+      return;
+    }
     if (process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1") {
       const pluginLinks = await checkPluginLinks();
       writeJson(path.join(artifactDir, "result.json"), { pluginLinks });
@@ -1504,6 +1552,7 @@ async function main() {
       typingAgent,
       artifactDir,
     });
+    const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
     const pluginLinks = await checkPluginLinks();
     const routingClient = await connectBrowserToolClient(daemonPort, typingAgent.agentId);
     try {
@@ -1518,6 +1567,7 @@ async function main() {
     }
     writeJson(path.join(artifactDir, "result.json"), {
       ...report,
+      focusIsolation,
       settingsMemory,
       pluginLinks,
       adaptiveTheme,

@@ -70,6 +70,33 @@
           },
           "additionalProperties": {}
         },
+        "tools": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "groups": {
+              "type": "object",
+              "properties": {
+                "orchestration": {
+                  "type": "boolean"
+                },
+                "schedules": {
+                  "type": "boolean"
+                },
+                "changeRequests": {
+                  "type": "boolean"
+                },
+                "browser": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "usage": {
           "type": "object",
           "properties": {
@@ -182,6 +209,9 @@
                   "type": "string"
                 },
                 "additionalProperties": {}
+              },
+              "systemPrompt": {
+                "type": "string"
               },
               "notes": {
                 "type": "string"
@@ -496,6 +526,12 @@
                   "required": ["id", "label"]
                 }
               },
+              "shownModels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "disallowedTools": {
                 "type": "array",
                 "items": {
@@ -563,6 +599,9 @@
                 "required": ["provider"],
                 "additionalProperties": false
               }
+            },
+            "instructions": {
+              "type": "string"
             }
           },
           "additionalProperties": false
