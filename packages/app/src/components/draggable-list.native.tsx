@@ -84,6 +84,9 @@ export function DraggableListHandle({ testID, style, children }: DraggableListHa
 }
 
 const SCROLL_ENABLED_FLEX_STYLE = { flex: 1 };
+// Viewports of rows a nestable list keeps rendered around the container's viewport: two above,
+// two below. FlatList's default of 21 would still render a long sidebar in full.
+const NESTED_WINDOW_SIZE = 5;
 
 // A drop remounts every row between the drag's start and end slots (see the draggable-flatlist
 // patch), so state held inside a rendered row resets when a drop moves it. Keep state that must
@@ -206,9 +209,12 @@ export function DraggableList<T>({
       showsVerticalScrollIndicator={showsVerticalScrollIndicator}
       scrollEnabled={scrollEnabled}
       // A list that doesn't scroll shows every row, so it renders them all in its first commit.
-      // FlatList's default first render is 10 rows; a nested list remounted by a drop would paint
-      // 10 rows, then grow on a later commit.
-      initialNumToRender={scrollEnabled ? undefined : data.length}
+      // FlatList's default first render is 10 rows; a list remounted by a drop would paint 10
+      // rows, then grow on a later commit. A nestable list is the exception: its
+      // NestableScrollContainer is a VirtualizedList, so it renders only the rows near that
+      // container's viewport, and a hidden sidebar does not render rows nobody can see.
+      initialNumToRender={scrollEnabled || nestable ? undefined : data.length}
+      windowSize={nestable ? NESTED_WINDOW_SIZE : undefined}
       extraData={extraData}
       simultaneousHandlers={simultaneousHandlers}
       dragGestureHostPresented={gestureHostPresented}

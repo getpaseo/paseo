@@ -1,24 +1,27 @@
 import {
-  createModelPickerState,
   MODEL_PICKER_PROFILES_RAIL_KEY,
+  orderProvidersForPicker,
   projectModelPicker,
   type ModelPickerInput,
   type ModelPickerListItem,
   type ModelPickerPane,
   type ModelPickerState,
 } from "@/components/model-browser-panes-view";
-import type { NavigableProfileRow } from "@/components/model-browser-view";
-import { partitionProviderModels } from "@/provider-selection/model-curation";
+import {
+  MODEL_BROWSER_CREATE_PROFILE_KEY,
+  modelBrowserProfileKey,
+  type NavigableProfileRow,
+} from "@/components/model-browser-view";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 
 /**
- * The compact model picker: Profiles (when the surface offers them) and one section per provider,
- * stacked as an accordion. At most one section is open at a time, and tapping the open section
- * collapses it so every group can sit closed. A query replaces the accordion with ranked results
- * across profiles and every provider, folded models included.
+ * The compact model picker: optional Profiles section and one section per provider, stacked as an
+ * accordion. At most one section is open at a time, and tapping the open section collapses it so
+ * every group can sit closed. A query replaces the accordion with ranked results across profiles
+ * and every provider, folded models included.
  *
- * It delegates to the desktop picker's projection so both form factors order, fold, rank and
- * search the same way.
+ * It delegates model folding, ordering, and search to the desktop picker's projection so both form
+ * factors behave identically.
  */
 
 export interface MobileModelPageInput<TProfile extends NavigableProfileRow = NavigableProfileRow> {
@@ -26,6 +29,8 @@ export interface MobileModelPageInput<TProfile extends NavigableProfileRow = Nav
   /** `null` when the surface offers no profiles. */
   profiles: readonly TProfile[] | null;
   canCreateProfile: boolean;
+  /** False when Profiles is rendered outside this page (for example on Agent settings Home). */
+  showProfilesSection?: boolean;
   selectedProvider: string;
   selectedModel: string;
 }
@@ -46,7 +51,6 @@ export type MobileModelPageAction =
 export interface MobileProfilesSection {
   kind: "profiles";
   key: typeof MODEL_PICKER_PROFILES_RAIL_KEY;
-  count: number;
   expanded: boolean;
 }
 
@@ -56,11 +60,6 @@ export interface MobileProviderSection {
   providerId: string;
   label: string;
   status: "ready" | "loading" | "error";
-  /** Models listed before the fold. */
-  shown: number;
-  total: number;
-  /** Some models sit behind a fold, so `shown` and `total` differ in meaning. */
-  folds: boolean;
   expanded: boolean;
 }
 
@@ -75,11 +74,11 @@ export type MobileModelPageProjection<TProfile extends NavigableProfileRow = Nav
   | {
       kind: "browse";
       sections: MobileModelSection[];
-      /** False for a lone provider without profiles: its models are the page, with no header above them. */
+      /** False for a lone provider without a Profiles section: its models fill the page. */
       showSectionHeaders: boolean;
       /** What the open section lists, or `null` when every section is collapsed. */
       body: MobileModelBody<TProfile> | null;
-      /** The selected model's row in the open list, which the list scrolls into view. */
+      /** The selected model's row in the open list, which opens already in view. */
       selectedIndex: number | null;
     }
   | {
@@ -97,7 +96,7 @@ export function createMobileModelPageState<TProfile extends NavigableProfileRow>
 ): MobileModelPageState {
   return {
     query: "",
-    expandedKey: createModelPickerState(toPickerInput(input)).railKey,
+    expandedKey: resolveInitialExpandedKey(input),
     foldOverrides: {},
   };
 }
@@ -122,42 +121,47 @@ export function reduceMobileModelPage(
   }
 }
 
+export function buildMobileProfileListItems<TProfile extends NavigableProfileRow>(
+  profiles: readonly TProfile[],
+  canCreateProfile: boolean,
+): ModelPickerListItem<TProfile>[] {
+  if (profiles.length === 0) {
+    return canCreateProfile
+      ? [{ kind: "createProfile", key: MODEL_BROWSER_CREATE_PROFILE_KEY }]
+      : [];
+  }
+  return profiles.map((profile) => ({
+    kind: "profile",
+    key: modelBrowserProfileKey(profile.id),
+    profile,
+  }));
+}
+
 export function projectMobileModelPage<TProfile extends NavigableProfileRow>(
   input: MobileModelPageInput<TProfile>,
   state: MobileModelPageState,
 ): MobileModelPageProjection<TProfile> {
   if (input.providers.length === 0) return { kind: "noProviders" };
-  const picker = projectModelPicker<TProfile>(toPickerInput(input), toPickerState(state));
-  const { pane } = picker;
-  if (pane.kind === "noMatches") return { kind: "noMatches", query: pane.query };
-  if (pane.kind === "search") {
-    return { kind: "search", profiles: pane.profiles, models: pane.models, items: pane.items };
-  }
-  const sections: MobileModelSection[] = [];
-  if (picker.layout === "twoPane") {
-    for (const item of picker.rail) {
-      if (item.kind === "profiles") {
-        sections.push({
-          kind: "profiles",
-          key: item.key,
-          count: item.count,
-          expanded: false,
-        });
-      } else {
-        const provider = input.providers.find((entry) => entry.id === item.providerId);
-        if (provider) sections.push(toProviderSection(provider, false));
-      }
+  if (state.query.trim().length > 0) {
+    const picker = projectModelPicker<TProfile>(toPickerInput(input), toPickerState(state));
+    if (picker.pane.kind === "noMatches") return { kind: "noMatches", query: picker.pane.query };
+    if (picker.pane.kind === "search") {
+      return {
+        kind: "search",
+        profiles: picker.pane.profiles,
+        models: picker.pane.models,
+        items: picker.pane.items,
+      };
     }
-  } else {
-    const provider = input.providers.find((entry) => entry.id === picker.railKey);
-    if (provider) sections.push(toProviderSection(provider, true));
   }
+
+  const sections = buildSections(input);
   const showSectionHeaders = sections.length > 1;
-  const expandedKey = showSectionHeaders && state.expandedKey === null ? null : picker.railKey;
+  const expandedKey = resolveExpandedKey(sections, state.expandedKey, showSectionHeaders);
   for (const section of sections) {
     section.expanded = section.key === expandedKey;
   }
-  const body = expandedKey === null ? null : pane;
+  const body = expandedKey === null ? null : buildSectionBody(input, state, expandedKey);
   return {
     kind: "browse",
     sections,
@@ -165,6 +169,81 @@ export function projectMobileModelPage<TProfile extends NavigableProfileRow>(
     body,
     selectedIndex: body ? findSelectedIndex(body, input) : null,
   };
+}
+
+function resolveInitialExpandedKey<TProfile extends NavigableProfileRow>(
+  input: MobileModelPageInput<TProfile>,
+): string {
+  const selected = input.providers.find((provider) => provider.id === input.selectedProvider);
+  if (selected) return selected.id;
+  if (input.showProfilesSection !== false && (input.profiles?.length ?? 0) > 0) {
+    return MODEL_PICKER_PROFILES_RAIL_KEY;
+  }
+  const ready = input.providers.find((provider) => provider.modelSelection.kind === "models");
+  return (ready ?? input.providers[0])?.id ?? MODEL_PICKER_PROFILES_RAIL_KEY;
+}
+
+function buildSections<TProfile extends NavigableProfileRow>(
+  input: MobileModelPageInput<TProfile>,
+): MobileModelSection[] {
+  const ordered: MobileModelSection[] = orderProvidersForPicker(input.providers).ordered.map(
+    (provider) => toProviderSection(provider),
+  );
+  if (input.showProfilesSection !== false && input.profiles !== null) {
+    ordered.unshift({
+      kind: "profiles",
+      key: MODEL_PICKER_PROFILES_RAIL_KEY,
+      expanded: false,
+    });
+  }
+  return ordered;
+}
+
+function resolveExpandedKey(
+  sections: readonly MobileModelSection[],
+  requestedKey: string | null,
+  showSectionHeaders: boolean,
+): string | null {
+  if (showSectionHeaders && requestedKey === null) return null;
+  if (requestedKey !== null && sections.some((section) => section.key === requestedKey)) {
+    return requestedKey;
+  }
+  return sections[0]?.key ?? null;
+}
+
+function buildSectionBody<TProfile extends NavigableProfileRow>(
+  input: MobileModelPageInput<TProfile>,
+  state: MobileModelPageState,
+  expandedKey: string,
+): MobileModelBody<TProfile> | null {
+  if (expandedKey === MODEL_PICKER_PROFILES_RAIL_KEY) {
+    return {
+      kind: "profiles",
+      items: buildMobileProfileListItems(input.profiles ?? [], input.canCreateProfile),
+    };
+  }
+  const provider = input.providers.find((entry) => entry.id === expandedKey);
+  if (!provider) return null;
+  // Pass only the expanded provider with profiles omitted so the shared picker projects that
+  // provider's own models, fold, loading, or error state cleanly.
+  const picker = projectModelPicker<TProfile>(
+    {
+      providers: [provider],
+      profiles: null,
+      canCreateProfile: false,
+      selectedProvider: input.selectedProvider,
+      selectedModel: input.selectedModel,
+    },
+    {
+      query: "",
+      railKey: provider.id,
+      focus: "list",
+      activeKey: null,
+      foldOverrides: state.foldOverrides,
+    },
+  );
+  if (picker.pane.kind === "search" || picker.pane.kind === "noMatches") return null;
+  return picker.pane;
 }
 
 function findSelectedIndex<TProfile extends NavigableProfileRow>(
@@ -200,33 +279,17 @@ function toPickerState(state: MobileModelPageState): ModelPickerState {
   };
 }
 
-function toProviderSection(
-  provider: ProviderSelectorProvider,
-  expanded: boolean,
-): MobileProviderSection {
-  const base = {
-    kind: "provider" as const,
+function toProviderSection(provider: ProviderSelectorProvider): MobileProviderSection {
+  const selection = provider.modelSelection;
+  let status: MobileProviderSection["status"] = "ready";
+  if (selection.kind === "loading") status = "loading";
+  else if (selection.kind === "error") status = "error";
+  return {
+    kind: "provider",
     key: provider.id,
     providerId: provider.id,
     label: provider.label,
-    expanded,
-  };
-  const selection = provider.modelSelection;
-  if (selection.kind !== "models") {
-    return {
-      ...base,
-      status: selection.kind === "loading" ? "loading" : "error",
-      shown: 0,
-      total: 0,
-      folds: false,
-    };
-  }
-  const partition = partitionProviderModels(selection.rows, provider.shownModels, "");
-  return {
-    ...base,
-    status: "ready",
-    shown: partition.primary.length,
-    total: selection.rows.length,
-    folds: partition.foldKind !== null,
+    status,
+    expanded: false,
   };
 }

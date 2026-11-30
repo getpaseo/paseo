@@ -74,6 +74,14 @@ test("malformed endpoint diagnostics never expose the supplied credential", () =
   }
 });
 
+test("TLS guidance keeps port 80 from the bare endpoint", () => {
+  const result = buildDaemonConnectionCommandError({
+    target: { kind: "endpoint", host: "example.test:80" },
+    error: new Error("Unexpected server response: 400"),
+  });
+  expect(result.details).toContain("wss://example.test:80/ws");
+});
+
 test("CLI selects an explicit password before a matching local credential and never sends the latter remotely", async () => {
   const home = await mkdtemp(join(tmpdir(), "paseo-cli-credential-"));
   const previousPassword = process.env.PASEO_PASSWORD;

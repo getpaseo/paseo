@@ -13,6 +13,7 @@ import {
   DaemonClient,
 } from "./test-utils/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { resolveDaemonVersion } from "./daemon-version.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { getFullAccessConfig, getAskModeConfig } from "./daemon-e2e/agent-configs.js";
 import { parsePcm16MonoWav, wordSimilarity } from "./test-utils/dictation-e2e.js";
@@ -332,6 +333,210 @@ test("DaemonClient uploads a >24 MiB multi-photo batch sequentially with support
   } finally {
     await client.close();
     await daemon.close();
+  }
+}, 60_000);
+
+test("DaemonClient delivers uploaded image attachments to plugin providers without leaking uploadedImage metadata", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-plugin-img-e2e-"));
+  const pluginDir = path.join(root, "plugin");
+  const promptLogPath = path.join(root, "received-prompts.jsonl");
+  const providerId = "vision-plugin-provider";
+  const pluginId = "vision-plugin-provider-plugin";
+  mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(
+    path.join(pluginDir, "paseo-plugin.json"),
+    JSON.stringify({
+      id: pluginId,
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  writeFileSync(
+    path.join(pluginDir, "index.server.ts"),
+    `import { appendFileSync } from "node:fs";
+import type {
+  ProviderEvent,
+  ProviderInput,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
+
+const CAPABILITIES = ["prompt.message", "prompt.image", "session.persistence"];
+const LOG_PATH = ${JSON.stringify(promptLogPath)};
+
+const provider: ProviderRegistration = {
+  id: ${JSON.stringify(providerId)},
+  label: "Vision plugin provider",
+  async connect() {
+    let listener: ((event: ProviderEvent) => void) | null = null;
+    const emit = (event: ProviderEvent) => listener?.(event);
+    let turn = 0;
+    return {
+      version: 1,
+      capabilities: CAPABILITIES,
+      async send(input: ProviderInput) {
+        if (input.type === "catalog") {
+          emit({
+            type: "catalog",
+            requestId: input.requestId,
+            catalog: {
+              models: [{ id: "vision-model", label: "Vision model" }],
+              modes: [],
+              thinkingOptions: [],
+              defaultModel: "vision-model",
+            },
+          });
+          return;
+        }
+        if (input.type === "session.open") {
+          emit({
+            type: "session.opened",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            capabilities: CAPABILITIES,
+            restoration: "core",
+            persistence: { version: 1, data: { token: "vision" } },
+            cwd: input.config.cwd,
+          });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type === "session.prompt") {
+          appendFileSync(LOG_PATH, JSON.stringify(input.prompt) + "\\n");
+          turn += 1;
+          const turnId = "turn-" + turn;
+          emit({
+            type: "session.prompt_result",
+            sessionId: input.sessionId,
+            clientMessageId: input.prompt.clientMessageId,
+            result: { type: "turn", turnId },
+          });
+          emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
+          emit({
+            type: "timeline.item",
+            sessionId: input.sessionId,
+            item: { type: "assistant_message", id: "reply-" + turn, text: "Received image #" + turn },
+          });
+          emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "completed" });
+          return;
+        }
+        if (input.type === "session.close") {
+          emit({ type: "session.closed", sessionId: input.sessionId });
+        }
+        if ("requestId" in input) {
+          emit({ type: "request.completed", requestId: input.requestId });
+        }
+      },
+      onEvent(next) {
+        listener = next;
+        return () => {
+          if (listener === next) listener = null;
+        };
+      },
+      close() {},
+    };
+  },
+};
+
+export default function contribute(server: { registerProvider(p: ProviderRegistration): void }) {
+  server.registerProvider(provider);
+  return () => undefined;
+}
+`,
+  );
+
+  const daemon = await createTestPaseoDaemon({
+    paseoHomeRoot: path.join(root, "home"),
+    staticDir: path.join(root, "static"),
+    pluginsEnabled: true,
+    plugins: {
+      [pluginId]: { source: "directory", path: pluginDir, enabled: true },
+    },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+  });
+
+  try {
+    await client.connect();
+    expect(client.getLastServerInfoMessage()?.features?.uploadedImageAttachments).toBe(true);
+
+    const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42]);
+    const upload = await client.uploadFile({
+      fileName: "plugin-photo.png",
+      mimeType: "image/png",
+      bytes: pngBytes,
+    });
+    expect(upload.error).toBeNull();
+    expect(upload.file).not.toBeNull();
+    const uploadedImageAttachment = { ...upload.file!, role: "image" as const };
+
+    const agent = await client.createAgent({
+      provider: providerId,
+      cwd: tmpCwd(),
+      title: "Plugin vision agent",
+      initialPrompt: "Inspect on create",
+      clientMessageId: "plugin-create-img",
+      attachments: [uploadedImageAttachment],
+    });
+    await client.waitForFinish(agent.id, 10_000);
+
+    await client.sendAgentMessage(agent.id, "Inspect on send", {
+      messageId: "plugin-send-img",
+      attachments: [uploadedImageAttachment],
+    });
+    await client.waitForFinish(agent.id, 10_000);
+
+    await client.sendAgentMessage(agent.id, "Inspect on queue", {
+      messageId: "plugin-queue-img",
+      activeTurnBehavior: "queue",
+      attachments: [uploadedImageAttachment],
+    });
+    await client.waitForFinish(agent.id, 10_000);
+
+    const loggedLines = (await readFile(promptLogPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as { input: { type: string; content: Array<Record<string, unknown>> } },
+      );
+    expect(loggedLines).toHaveLength(3);
+    for (const logged of loggedLines) {
+      expect(logged.input.type).toBe("message");
+      const imageBlocks = logged.input.content.filter((block) => block.type === "image");
+      expect(imageBlocks).toEqual([
+        {
+          type: "image",
+          data: Buffer.from(pngBytes).toString("base64"),
+          mimeType: "image/png",
+        },
+      ]);
+      expect(Object.keys(imageBlocks[0]!)).toEqual(["type", "data", "mimeType"]);
+      expect(JSON.stringify(logged)).not.toContain("uploadedImage");
+      expect(JSON.stringify(logged)).not.toContain(upload.file!.path);
+    }
+
+    const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
+    for (const clientMessageId of ["plugin-create-img", "plugin-send-img", "plugin-queue-img"]) {
+      const userRow = timeline.entries.find(
+        (entry) =>
+          entry.item.type === "user_message" && entry.item.clientMessageId === clientMessageId,
+      );
+      expect(userRow?.item).toMatchObject({
+        type: "user_message",
+        images: [
+          {
+            id: upload.file!.id,
+            fileName: "plugin-photo.png",
+            mimeType: "image/png",
+            size: pngBytes.byteLength,
+          },
+        ],
+      });
+    }
+  } finally {
+    await client.close();
+    await daemon.close();
+    rmSync(root, { recursive: true, force: true });
   }
 }, 60_000);
 

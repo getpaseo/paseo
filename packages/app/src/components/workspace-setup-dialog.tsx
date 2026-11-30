@@ -24,7 +24,7 @@ import {
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
-import { uploadImageAttachments } from "@/attachments/service";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   resolveComposerAttachmentSubmitFormat,
@@ -122,6 +122,7 @@ function failureMessageForCreationMethod(
 function buildCreateAgentOptions({
   composerState,
   text,
+  images,
   attachments,
   workspaceDirectory,
   workspaceId,
@@ -134,6 +135,7 @@ function buildCreateAgentOptions({
     selectedSystemPrompt: string;
   };
   text: string;
+  images?: CreateAgentRequestOptions["images"];
   attachments: NonNullable<CreateAgentRequestOptions["attachments"]>;
   workspaceDirectory: string;
   workspaceId: string;
@@ -152,6 +154,7 @@ function buildCreateAgentOptions({
       ? { systemPrompt: composerState.selectedSystemPrompt }
       : {}),
     ...(text.trim() ? { initialPrompt: text.trim() } : {}),
+    ...(images && images.length > 0 ? { images } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
   };
 }
@@ -327,19 +330,20 @@ export function WorkspaceSetupDialog() {
             supportsForgeAttachments: supportsForgeSearch,
           }),
         });
-        const uploadedImageAttachments =
+        const imagePayload =
           wirePayload.images.length > 0
-            ? await uploadImageAttachments({
+            ? await prepareImageAttachmentsForSend({
                 client: withConnectedClient(),
                 images: wirePayload.images,
               })
-            : undefined;
+            : {};
         if (!pendingWorkspaceSetup) throw new Error(t("workspaceSetup.errors.pendingRequired"));
         let createdAgent: AgentSnapshotPayload | undefined;
         const { workspaceId: _workspaceId, ...agentInput } = buildCreateAgentOptions({
           composerState,
           text,
-          attachments: [...wirePayload.attachments, ...(uploadedImageAttachments ?? [])],
+          images: imagePayload.images,
+          attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
           workspaceDirectory: cwd,
           workspaceId: "",
           provider: composerState.selectedProvider,

@@ -692,6 +692,60 @@ test("runtime info cannot reconnect after Stop fails to retire an in-flight reco
   }
 });
 
+test("Stop cancels child tool rows when retiring a reconnect during thread resume", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "codex-stop-reconnect-child-tool-"));
+  const initial = createFakeCodexAppServer();
+  const reconnecting = createFakeCodexAppServer({ "thread/resume": () => new Promise(() => {}) });
+  const onExit = vi.fn();
+  reconnecting.child.once("exit", onExit);
+  const manager = new AgentManager({
+    clients: { codex: new ProcessExitCodexClient([initial, reconnecting]) },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const toolRows = async () =>
+    (await manager.fetchProviderSubagentTimeline(agent.id, "resumed-child")).rows.flatMap(
+      ({ item }) =>
+        item.type === "tool_call" && item.callId === "resumed-tool" ? [item.status] : [],
+    );
+
+  try {
+    const first = manager.runAgent(agent.id, "save the thread");
+    await initial.waitForTurnStart();
+    initial.startsTurn({ threadId: "thread-1", turnId: "first-turn" });
+    initial.completeTurn();
+    await expect(first).resolves.toMatchObject({ sessionId: "thread-1" });
+    initial.disconnect();
+
+    const pending = manager.runAgent(agent.id, "reconnect to the saved thread");
+    void pending.catch(() => undefined);
+    await reconnecting.waitForRequest("thread/resume");
+    reconnecting.startsSubAgent({
+      callId: "resume-child",
+      threadId: "resumed-child",
+      parentThreadId: "thread-1",
+      agentPath: "/root/child",
+    });
+    reconnecting.startsTerminalCommand({
+      threadId: "resumed-child",
+      turnId: "child-turn",
+      itemId: "resumed-tool",
+      command: "sleep 60",
+    });
+    await expect.poll(toolRows).toEqual(["running"]);
+
+    await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+    await expect(pending).resolves.toMatchObject({ canceled: true });
+    expect(onExit).toHaveBeenCalledOnce();
+    await expect.poll(toolRows).toEqual(["canceled"]);
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("session close disposes a provider that arrives from an in-flight reconnect", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "codex-process-close-reconnect-"));
   const initialAppServer = createFakeCodexAppServer();
@@ -1420,7 +1474,7 @@ test("a lost second startup reply settles the first turn's child and tool rows",
     await expect
       .poll(rows)
       .toEqual(initial.map(({ id, turnId }) => ({ id, turnId, status: "canceled" })));
-    expect(manager.listProviderSubagents(agent.id)).toContainEqual(
+    expect(await manager.listProviderSubagents(agent.id)).toContainEqual(
       expect.objectContaining({ status: "canceled" }),
     );
   } finally {
