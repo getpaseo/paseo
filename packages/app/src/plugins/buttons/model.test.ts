@@ -26,6 +26,7 @@ function installation(): InstalledPlugin {
     sidebarViews: [],
     sidebarItems: { header: [], footer: [] },
     legacySidebarItems: [],
+    workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
     newWorkspaceItems: [],
@@ -37,6 +38,7 @@ function installation(): InstalledPlugin {
     timelineTransformers: [],
     timelineRenderers: [],
     timelineFooters: [],
+    notificationOpenHandlers: [],
   };
 }
 

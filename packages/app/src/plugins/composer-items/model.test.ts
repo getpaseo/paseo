@@ -37,6 +37,7 @@ function installed(): InstalledPlugin {
     filePanels: [],
     composerItems: [],
     newWorkspaceItems: [],
+    workspaceRowBadgeItems: [],
     workspacePanels: [],
     commandCenterItems: [],
     clientSlashCommands: [],
@@ -58,6 +59,7 @@ function installed(): InstalledPlugin {
     timelineTransformers: [],
     timelineRenderers: [],
     timelineFooters: [],
+    notificationOpenHandlers: [],
   };
 }
 
@@ -106,6 +108,7 @@ function fakeInput(initial: UserComposerAttachment[] = [], locked = false) {
     isLive: () => true,
     revealed: true,
     isRevealed: () => view.revealed,
+    isFocused: () => false,
     focus: async (options) => {
       view.focused.push(options);
     },

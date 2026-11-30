@@ -1,19 +1,19 @@
-import type { AgentTimelineItem } from "./agent-sdk-types.js";
-import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { AgentTimelineItem, ToolCallTimelineItem } from "./agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { isLikelyExternalToolName } from "@getpaseo/protocol/tool-name-normalization";
-import { buildAgentMessageDisplay } from "@getpaseo/protocol/paseo-tool-presentation/index";
+import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
+import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { projectTimelineRows, selectItemsByProjectedLimit } from "./timeline-projection.js";
 
 const DEFAULT_MAX_ITEMS = 0;
 const MAX_TOOL_INPUT_CHARS = 400;
 const MAX_TOOL_SUMMARY_CHARS = 200;
-const MAX_FORK_CONTEXT_CHARS = 100_000;
+export const MAX_FORK_CONTEXT_CHARS = 100_000;
 const MAX_FORK_METADATA_CHARS = 1_000;
 const FORK_HISTORY_OMITTED = "[Earlier chat history omitted]\n";
-// A fork copies only these kinds, so only they can make a checkpoint stale.
+// A fork copies only these kinds.
 const FORK_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [
   "user_message",
   "assistant_message",
@@ -27,7 +27,7 @@ interface ActivityCuratorOptions {
   includeExternalToolInput?: boolean;
 }
 
-interface ActivityEntry {
+export interface ActivityEntry {
   text: string;
 }
 
@@ -84,7 +84,7 @@ function formatToolSummary(summary: string | undefined): string | null {
 function inputFromUnknownDetail(
   detail: Extract<AgentTimelineItem, { type: "tool_call" }>["detail"],
 ): unknown {
-  return detail.type === "unknown" ? detail.input : null;
+  return detail.type === "unknown" ? detail.input : undefined;
 }
 
 function projectForCuration(items: readonly AgentTimelineItem[]): AgentTimelineItem[] {
@@ -127,18 +127,31 @@ function formatToolCallEntry(
   return activityEntry(summary ? `[${displayName}] ${summary}` : `[${displayName}]`);
 }
 
-function appendAgentMessageEntries(entries: ActivityEntry[], message: AgentMessage) {
-  const display = buildAgentMessageDisplay(message);
-  entries.push(
-    activityEntry(
-      display.summary ? `[${display.displayName}] ${display.summary}` : `[${display.displayName}]`,
-    ),
-  );
-  const body = message.text.trim();
+function appendBody(entries: ActivityEntry[], text: string | undefined) {
+  const body = text?.trim();
   if (body) entries.push(activityEntry(body));
 }
 
-function curateProjectedActivityEntries(
+function appendToolCallEntries(
+  entries: ActivityEntry[],
+  item: ToolCallTimelineItem,
+  options?: ActivityCuratorOptions,
+) {
+  if (item.agentMessage?.event === "message") {
+    const sender = item.agentMessage.sender;
+    entries.push(activityEntry(`[Message received] ${sender.title ?? sender.id}`));
+    appendBody(entries, item.agentMessage.text);
+    return;
+  }
+  const legacy = item.agentMessage ? legacyAgentNotificationToolCall(item.agentMessage) : null;
+  const call = legacy ? { ...item, ...legacy } : item;
+  entries.push(formatToolCallEntry(call, options));
+  // A prompt the daemon delivered is read in full, like a person's prompt.
+  if (isTimelineTurnTrigger(call) && call.detail.type === "plain_text")
+    appendBody(entries, call.detail.text);
+}
+
+export function curateProjectedActivityEntries(
   items: readonly AgentTimelineItem[],
   options?: ActivityCuratorOptions,
 ): ActivityEntry[] {
@@ -164,14 +177,9 @@ function curateProjectedActivityEntries(
       case "reasoning":
         appendTextEntry(entries, item, options);
         break;
-      case "tool_call": {
-        if (item.agentMessage) {
-          appendAgentMessageEntries(entries, item.agentMessage);
-          break;
-        }
-        entries.push(formatToolCallEntry(item, options));
+      case "tool_call":
+        appendToolCallEntries(entries, item, options);
         break;
-      }
       case "todo":
         entries.push(activityEntry("[Tasks]"));
         for (const entry of item.items) {
@@ -185,6 +193,11 @@ function curateProjectedActivityEntries(
         break;
       case "compaction":
         entries.push(activityEntry("[Compacted]"));
+        break;
+      case "provider_switch":
+        entries.push(
+          activityEntry(`[Switched provider: ${item.fromProvider} -> ${item.toProvider}]`),
+        );
         break;
     }
   }
@@ -275,25 +288,25 @@ function selectForkContextRows(input: {
     );
   }
   const boundarySeq = projectedRows[boundaryIndex].seqEnd;
-  if (
-    projectedRows.some(
-      (row) =>
-        FORK_CONTEXT_KINDS.includes(row.item.type) &&
-        row.seqStart <= boundarySeq &&
-        row.seqEnd > boundarySeq,
-    )
-  ) {
-    throw new Error(
-      "This checkpoint changed after it was created. Fork from a later completed response instead.",
-    );
-  }
-  const projected = projectedRows.filter((row) => row.seqEnd <= boundarySeq);
+  // Only tool calls and plugin cards fold later updates into an earlier row, and a fork doesn't
+  // copy plugin cards. So the only row that spans the checkpoint and still reaches the fork is a
+  // tool call.
+  const items = projectedRows.flatMap((row) => {
+    if (row.seqEnd <= boundarySeq) return [row.item];
+    if (row.seqStart > boundarySeq || row.item.type !== "tool_call") return [];
+    return [toolCallAtCheckpoint(row.item)];
+  });
 
-  return {
-    items: projected.map((entry) => entry.item),
-    boundaryCursor,
-    boundaryMessageId,
-  };
+  return { items, boundaryCursor, boundaryMessageId };
+}
+
+/**
+ * A tool call that started before the checkpoint and changed after it, such as background work
+ * that outlives a reply. The projection keeps only its latest payload, so the fork copies it as
+ * still running.
+ */
+function toolCallAtCheckpoint(item: ToolCallTimelineItem): ToolCallTimelineItem {
+  return { ...item, status: "running", error: null };
 }
 
 function trimContextMetadata(value: string | null | undefined): string | null {

@@ -1,5 +1,5 @@
 import securityPlugin from "./overview.fixture.json" with { type: "json" };
-import { expect, test, type Page, type Locator } from "./fixtures";
+import { expect, test, waitForHydration, type Page, type Locator } from "./fixtures";
 import registry from "./registry.fixture.json" with { type: "json" };
 import { CATEGORIES } from "../src/plugins/categories";
 import copy from "../src/i18n/resources/en.json" with { type: "json" };
@@ -7,12 +7,6 @@ import copy from "../src/i18n/resources/en.json" with { type: "json" };
 async function openPlugins(page: Page) {
   await page.goto("/plugins");
   await expect(page.getByRole("heading", { level: 1, name: /^Plugins/ })).toBeVisible();
-}
-
-async function waitForInteractivePage(page: Page) {
-  // Server-rendered content is visible before hydration attaches its click handlers.
-  // The language selector stays disabled until that page has hydrated.
-  await expect(page.getByRole("button", { name: "Language: English" }).first()).toBeEnabled();
 }
 
 function pluginCards(page: Page, section: string): Locator {
@@ -84,18 +78,18 @@ test("browses from the directory into a category, a plugin, and its author", asy
     });
   });
   await openPlugins(page);
-  await waitForInteractivePage(page);
+  await waitForHydration(page);
 
   await page.getByRole("region", { name: "Categories" }).getByRole("link", { name: /Git/ }).click();
   await expect(page).toHaveURL(/\/plugins\/category\/git$/);
   await expect(page.getByRole("heading", { level: 1, name: /^Git/ })).toBeVisible();
-  await waitForInteractivePage(page);
+  await waitForHydration(page);
   await expect(page.getByRole("link", { name: /Dracula/ })).toHaveCount(0);
 
   await page.getByRole("link", { name: /Fresh Worktrees/ }).click();
   await expect(page).toHaveURL(/\/plugins\/omercnet\/fresh-worktrees$/);
   await expect(page.getByRole("heading", { name: "Fresh Worktrees" })).toHaveCount(1);
-  await waitForInteractivePage(page);
+  await waitForHydration(page);
   await expect(page.getByText("paseo plugin add omercnet/fresh-worktrees")).toHaveCount(1);
   await expect(
     page.getByRole("heading", { level: 2, name: "Behavior", exact: true }),
@@ -163,6 +157,8 @@ test("shows each plugin's author with their avatar on browse cards", async ({ pa
 test("filters by search and clears to all plugins", async ({ page }) => {
   await page.goto("/");
   await openPlugins(page);
+  // Enter submits only once hydration attaches the search form's handler.
+  await waitForHydration(page);
 
   await submitSearch(page, "graphite");
   await expect(page).toHaveURL(/\/plugins\/all\?q=graphite$/);
@@ -183,7 +179,7 @@ test("filters by search and clears to all plugins", async ({ page }) => {
 test("keeps the directory's ranking window when searching", async ({ page }) => {
   await page.goto("/plugins?window=month");
   await submitSearch(page, "graphite");
-  await expect(page).toHaveURL(/\/plugins\/all\?q=graphite&window=month$/);
+  await expectDirectorySearch(page, "graphite", "month");
   await expect(page.getByRole("link", { name: "This month" })).toHaveAttribute(
     "aria-current",
     "true",
@@ -192,7 +188,7 @@ test("keeps the directory's ranking window when searching", async ({ page }) => 
 
 test("submits the visible search term when its input event was missed", async ({ page }) => {
   await page.goto("/plugins?window=month");
-  await expect(page.getByRole("button", { name: "Language: English" }).first()).toBeEnabled();
+  await waitForHydration(page);
   await fillSearchWithMissedInputEvent(page, "graphite");
 
   await page.keyboard.press("Enter");
@@ -257,6 +253,7 @@ test("searches from the directory on submit, and Back returns to the directory",
 }) => {
   await page.goto("/");
   await openPlugins(page);
+  await waitForHydration(page);
   const entries = await historyLength(page);
 
   await typeSearch(page, "gra");
@@ -364,10 +361,16 @@ test.describe("search engine visits without JavaScript", () => {
   });
 
   test("renders search results and submits the search form", async ({ page }) => {
-    await page.goto("/plugins/all?q=graphite");
+    await page.goto("/plugins?window=month");
+    await submitSearch(page, "graphite");
+    await expectDirectorySearch(page, "graphite", "month");
     await expect(
       page.getByRole("heading", { level: 1, name: /^Results for “graphite”/ }),
     ).toBeVisible();
+    await expect(page.getByRole("link", { name: "This month" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
     await expect(page.getByRole("main").getByRole("link", { name: /Graphite/ })).toBeVisible();
     await expect(page.getByRole("link", { name: /Dracula/ })).toHaveCount(0);
 
@@ -463,6 +466,15 @@ async function fillSearchWithMissedInputEvent(page: Page, term: string) {
 async function submitSearch(page: Page, term: string) {
   await searchPlugins(page, term);
   await page.keyboard.press("Enter");
+}
+
+async function expectDirectorySearch(page: Page, term: string, window: string) {
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === "/plugins/all" &&
+      url.searchParams.get("q") === term &&
+      url.searchParams.get("window") === window,
+  );
 }
 
 async function typeSearch(page: Page, term: string) {
@@ -592,6 +604,7 @@ test.describe("registry fixture layout", () => {
     ] as const) {
       await page.setViewportSize({ width, height: 720 });
       await page.goto("/plugins/omercnet/dracula");
+      await expectPageWithinViewport(page);
       const three = page.getByRole("link", { name: /^Dracula (screenshot|video) \d$/ });
       const shares = await three.evaluateAll(visibleShares);
       expect(shares.map((share) => (share > 0.1 && share < 0.5 ? "peeks" : share))).toEqual(
