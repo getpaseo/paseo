@@ -114,7 +114,7 @@ export function resolveProjectGitIdentity(input: {
     if (workspace.workspaceKind === "checkout") continue;
     const checkout = workspace.project?.checkout;
     const remoteUrl = workspace.gitRuntime?.remoteUrl;
-    if (!checkout?.isGit || !remoteUrl) continue;
+    if (!checkout?.isGit || remoteUrl === undefined) continue;
     const projectRootPath = input.project.projectRootPath;
     // A workspace can own an independent nested project, and a linked worktree can
     // override origin. Only accept Git facts observed at the selected project or
@@ -126,15 +126,14 @@ export function resolveProjectGitIdentity(input: {
       continue;
     }
 
+    // An explicit missing or unsupported remote contradicts any older usable URL.
+    if (remoteUrl === null) return null;
     const identity = deriveProjectGitIdentity({
       projectRootPath,
       worktreeRoot: checkout.worktreeRoot,
       remoteUrl,
     });
-    if (!identity) continue;
-
-    if (resolved && !sameLocalProjectLinkIdentity(resolved, identity)) {
-      // Contradictory workspace snapshots are not proof of an identity.
+    if (!identity || (resolved && !sameLocalProjectLinkIdentity(resolved, identity))) {
       return null;
     }
     resolved = identity;

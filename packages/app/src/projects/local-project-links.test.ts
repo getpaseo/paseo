@@ -419,6 +419,54 @@ describe("local project links", () => {
     ).toBeNull();
   });
 
+  test.each([null, "file:///repos/mirror/app.git"])(
+    "blocks project links when the selected checkout reports origin %s alongside a stale URL",
+    (remoteUrl) => {
+      const snapshots = hosts();
+      const selectedHost = snapshots[0]!;
+      const stale = selectedHost.workspaces[0]!;
+      const originalPlacements = buildProjectLinkPlacements({ hosts: snapshots });
+      const link = {
+        id: "link-1",
+        members: originalPlacements.map(({ serverId, projectId }) => ({ serverId, projectId })),
+        identity: { repository: "github.com/acme/app", subdirectory: "packages/web" },
+      };
+      selectedHost.workspaces.push({ ...stale, id: "updated", gitRuntime: { remoteUrl } });
+
+      const placements = buildProjectLinkPlacements({ hosts: snapshots });
+
+      expect(placements[0]?.identity).toBeNull();
+      expect(buildProjectLinkSuggestions({ placements, links: [] })).toEqual([]);
+      expect(buildProjectLinkGroupingOverrides({ placements, links: [link] })).toEqual(
+        new Map(
+          placements.map((placement) => [projectLinkPlacementKey(placement), { kind: "blocked" }]),
+        ),
+      );
+    },
+  );
+
+  test("ignores unreported remotes and negative observations from another checkout", () => {
+    const selectedHost = hosts()[0]!;
+    const descriptor = selectedHost.projects[0]!;
+    const selected = selectedHost.workspaces[0]!;
+    const otherCheckout = workspace({
+      id: "other-checkout",
+      projectId: descriptor.projectId,
+      projectRoot: descriptor.projectRootPath,
+      workspaceDirectory: "/repos/other-worktree/packages/web",
+      worktreeRoot: "/repos/other-worktree",
+      mainRepoRoot: "/repos/app",
+      remote: "file:///repos/mirror/app.git",
+    });
+
+    expect(
+      resolveProjectGitIdentity({
+        project: descriptor,
+        workspaces: [selected, { ...selected, id: "unreported", gitRuntime: {} }, otherCheckout],
+      }),
+    ).toMatchObject({ repository: "github.com/acme/app", subdirectory: "packages/web" });
+  });
+
   test("suggests only exact cross-host matches that automatic grouping missed", () => {
     const placements = buildProjectLinkPlacements({ hosts: hosts() });
     expect(buildProjectLinkSuggestions({ placements, links: [] })).toEqual([
