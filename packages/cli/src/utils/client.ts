@@ -67,13 +67,26 @@ function describeConnectionRemedy(code: string, target: DaemonTarget, message: s
     return "The daemon rejected the password. Check PASEO_PASSWORD and retry.";
   if (target.kind === "instance")
     return `Start with: paseo daemon start --home ${JSON.stringify(target.home)}`;
-  const host = target.host.trim();
-  if (
-    message === "Unexpected server response: 400" &&
-    /^(?:[\w.-]+|\[[\da-f:.]+\]):\d+$/i.test(host)
-  )
-    return `The endpoint returned HTTP 400 to a plaintext WebSocket request. If this endpoint uses TLS, use wss://${host}.`;
+  const tlsUrl =
+    message === "Unexpected server response: 400" ? tlsUrlForBareHost(target.host.trim()) : null;
+  if (tlsUrl)
+    return `The endpoint returned HTTP 400 to a plaintext WebSocket request. If this endpoint uses TLS, use ${tlsUrl}.`;
   return "Check the selected endpoint and credentials. SSH transport does not install or start the daemon.";
+}
+
+function tlsUrlForBareHost(host: string): string | null {
+  if (host.includes("://")) return null;
+  try {
+    const parsed = parseHostTarget(host);
+    if (parsed.kind !== "socket" || parsed.offer || parsed.socketPath) return null;
+    const url = new URL(parsed.url);
+    const port = url.port || "80";
+    url.protocol = "wss:";
+    url.port = port;
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function normalizeDaemonHost(raw: string): string | null {

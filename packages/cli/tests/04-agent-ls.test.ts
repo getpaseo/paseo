@@ -197,6 +197,13 @@ try {
       assert.match(result.stderr, /Unexpected server response: 400/);
       assert(result.stderr.includes(`If this endpoint uses TLS, use wss://${host}`));
 
+      const portOnly = await runLocalPaseo(["--host", String(address.port), "ls"], {
+        PASEO_HOME: paseoHome,
+      });
+      assert.strictEqual(portOnly.exitCode, 1);
+      assert.match(portOnly.stderr, /Unexpected server response: 400/);
+      assert(portOnly.stderr.includes(`If this endpoint uses TLS, use wss://${host}`));
+
       const explicit = await runLocalPaseo(["--host", `ws://${host}`, "ls"], {
         PASEO_HOME: paseoHome,
       });
