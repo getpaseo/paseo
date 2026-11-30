@@ -272,7 +272,7 @@ describe("Provider protocol evolvability", () => {
     expect(() => parseProviderEvent({ type: "session.turn", sessionId: "session-1" })).toThrow();
   });
 
-  it("rejects a failed tool_call with a null error and accepts non-null errors", () => {
+  it("keeps accepting failed tool_call events with null errors for plugin compatibility", () => {
     const baseTool = {
       id: "tool-1",
       type: "tool_call",
@@ -281,19 +281,15 @@ describe("Provider protocol evolvability", () => {
       detail: { type: "unknown", input: null, output: null },
     } as const;
     expect(
-      ProviderEventSchema.safeParse({
-        type: "timeline.item",
-        sessionId: "session-1",
-        item: { ...baseTool, status: "failed", error: null },
-      }).success,
-    ).toBe(false);
-    expect(() =>
       parseProviderEvent({
         type: "timeline.item",
         sessionId: "session-1",
         item: { ...baseTool, status: "failed", error: null },
       }),
-    ).toThrow();
+    ).toMatchObject({
+      type: "timeline.item",
+      item: { status: "failed", error: null },
+    });
     expect(
       parseProviderEvent({
         type: "timeline.item",

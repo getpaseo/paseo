@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsDetailRow, SettingsSection } from "@/components/settings";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
@@ -33,12 +33,20 @@ export function WaysToConnect({ serverId, onOpenRelay }: WaysToConnectProps) {
   const client = useHostRuntimeClient(serverId);
   const connection = useHostRuntimeSnapshot(serverId)?.connectionStatus;
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
-  const { query: statusQuery } = useDaemonDeviceStatus(
-    serverId,
-    client,
-    Boolean(client && connection === "online" && serverInfo?.features?.daemonStatusRpc === true),
+  const isHostOnline = Boolean(
+    client && connection === "online" && serverInfo?.features?.daemonStatusRpc === true,
   );
-  const relayRow = describeRelayRow(statusQuery.data?.relay, t);
+  const {
+    query: statusQuery,
+    queryClient,
+    queryKey,
+  } = useDaemonDeviceStatus(serverId, client, isHostOnline);
+  useEffect(() => {
+    if (!isHostOnline) {
+      queryClient.removeQueries({ queryKey });
+    }
+  }, [isHostOnline, queryClient, queryKey]);
+  const relayRow = describeRelayRow(isHostOnline ? statusQuery.data?.relay : undefined, t);
 
   const docsLink = useMemo(
     () => ({

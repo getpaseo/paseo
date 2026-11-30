@@ -2052,9 +2052,16 @@ export const es: TranslationResources = {
       title: "Relé",
       hint: "Sin configuración, cifrado de extremo a extremo, escanea un código QR",
       connected: "Conectado",
+      connecting: "Conectando…",
       disconnected: "Desconectado",
       disconnectedHint: "El canal de control del relé está desconectado. Reconectando…",
-      disconnectedError: "Control del relé desconectado: {{error}}",
+      errors: {
+        readyTimeout: "Se agotó el tiempo de espera del canal de control del relé.",
+        staleTimeout: "Se agotó el tiempo de conexión del canal de control del relé.",
+        pingFailed: "Falló la señal de mantenimiento del canal de control del relé.",
+        socketError: "Error de conexión en el canal de control del relé.",
+        socketClosed: "Se cerró la conexión del canal de control del relé.",
+      },
       off: "Desactivado",
     },
     tailscale: {

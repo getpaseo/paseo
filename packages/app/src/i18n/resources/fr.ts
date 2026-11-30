@@ -2050,9 +2050,16 @@ export const fr: TranslationResources = {
       title: "Relais",
       hint: "Aucune configuration, chiffré de bout en bout, scannez un QR code",
       connected: "Connecté",
+      connecting: "Connexion…",
       disconnected: "Déconnecté",
       disconnectedHint: "Le canal de contrôle du relais est déconnecté. Reconnexion…",
-      disconnectedError: "Contrôle du relais déconnecté : {{error}}",
+      errors: {
+        readyTimeout: "Délai d'attente dépassé pour la connexion de contrôle du relais.",
+        staleTimeout: "La connexion de contrôle du relais a expiré.",
+        pingFailed: "Échec du maintien de connexion du contrôle du relais.",
+        socketError: "Échec de la connexion de contrôle du relais.",
+        socketClosed: "Connexion de contrôle du relais fermée.",
+      },
       off: "Désactivé",
     },
     tailscale: {

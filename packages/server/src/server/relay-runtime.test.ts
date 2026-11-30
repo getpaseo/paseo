@@ -15,8 +15,9 @@ describe("RelayRuntime", () => {
       return {
         getStatus: () => ({
           controlConnected: true,
+          controlState: "connected" as const,
           lastControlMessageAt: "2026-11-30T00:00:00.000Z",
-          lastError: null,
+          lastErrorCode: null,
         }),
         stop,
       } satisfies RelayTransportController;
@@ -40,8 +41,9 @@ describe("RelayRuntime", () => {
     expect(runtime.getStatus()).toMatchObject({
       enabled: false,
       controlConnected: false,
+      controlState: "off",
       lastControlMessageAt: null,
-      lastError: null,
+      lastErrorCode: null,
     });
     runtime.setEnabled(true);
     runtime.setEnabled(true);
@@ -50,8 +52,9 @@ describe("RelayRuntime", () => {
     expect(runtime.getStatus()).toMatchObject({
       enabled: true,
       controlConnected: true,
+      controlState: "connected",
       lastControlMessageAt: "2026-11-30T00:00:00.000Z",
-      lastError: null,
+      lastErrorCode: null,
     });
 
     runtime.setEnabled(false);
@@ -60,8 +63,9 @@ describe("RelayRuntime", () => {
     expect(runtime.getStatus()).toMatchObject({
       enabled: false,
       controlConnected: false,
+      controlState: "off",
       lastControlMessageAt: null,
-      lastError: null,
+      lastErrorCode: null,
     });
   });
 

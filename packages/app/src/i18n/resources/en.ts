@@ -2031,9 +2031,16 @@ export const en = {
       title: "Relay",
       hint: "No setup, end-to-end encrypted, scan a QR code",
       connected: "Connected",
+      connecting: "Connecting…",
       disconnected: "Disconnected",
       disconnectedHint: "Relay control channel is disconnected. Reconnecting…",
-      disconnectedError: "Relay control disconnected: {{error}}",
+      errors: {
+        readyTimeout: "Relay control connection timed out waiting for ready.",
+        staleTimeout: "Relay control connection timed out.",
+        pingFailed: "Relay control keepalive failed.",
+        socketError: "Relay control connection failed.",
+        socketClosed: "Relay control connection closed.",
+      },
       off: "Off",
     },
     tailscale: {

@@ -1253,6 +1253,47 @@ describe("PluginAgentClientRegistry", () => {
     }
   });
 
+  test("normalizes failed tool_call items emitted by plugins with null error", async () => {
+    const harness = createProviderHarness();
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const client = registry.clients()[harness.registration.id]!;
+    const session = await client.createSession({ provider: client.provider, cwd: "/tmp" });
+    const opened = harness.inputs.find((input) => input.type === "session.open");
+    if (opened?.type !== "session.open") throw new Error("missing session open");
+    try {
+      harness.emit({
+        type: "timeline.item",
+        sessionId: opened.sessionId,
+        item: {
+          type: "tool_call",
+          id: "tool-null-error",
+          callId: "call-null-error",
+          name: "shell",
+          status: "failed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      const items = [];
+      for await (const event of session.streamHistory())
+        if (event.type === "timeline") items.push(event.item);
+      expect(items).toEqual([
+        {
+          type: "tool_call",
+          callId: "call-null-error",
+          name: "shell",
+          status: "failed",
+          error: { message: "Tool call failed" },
+          detail: { type: "unknown", input: null, output: null },
+        },
+      ]);
+    } finally {
+      await session.close();
+      await registry.shutdown();
+    }
+  });
+
   test("detached text deltas preserve split surrogates and history replays one complete message", async () => {
     const harness = createProviderHarness();
     const registry = new PluginAgentClientRegistry(createTestLogger());

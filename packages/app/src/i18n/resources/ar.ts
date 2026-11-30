@@ -2002,9 +2002,16 @@ export const ar: TranslationResources = {
       title: "التتابع",
       hint: "دون إعداد، مشفّر من طرف إلى طرف، امسح رمز QR",
       connected: "متصل",
+      connecting: "جارٍ الاتصال…",
       disconnected: "غير متصل",
       disconnectedHint: "قناة التحكم في التتابع غير متصلة. جارٍ إعادة الاتصال…",
-      disconnectedError: "انقطع اتصال تحكم التتابع: {{error}}",
+      errors: {
+        readyTimeout: "انتهت مهلة انتظار جاهزية اتصال تحكم التتابع.",
+        staleTimeout: "انتهت مهلة اتصال تحكم التتابع.",
+        pingFailed: "فشل نبض التحقق لقناة تحكم التتابع.",
+        socketError: "فشل اتصال تحكم التتابع.",
+        socketClosed: "أُغلق اتصال تحكم التتابع.",
+      },
       off: "متوقف",
     },
     tailscale: {

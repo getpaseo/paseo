@@ -6003,6 +6003,18 @@ export const DaemonTailscaleSetResponseSchema = z.object({
   }),
 });
 
+export const RelayControlStateSchema = z.enum(["off", "connecting", "connected", "disconnected"]);
+export type RelayControlState = z.infer<typeof RelayControlStateSchema>;
+
+export const RelayControlErrorCodeSchema = z.enum([
+  "ready_timeout",
+  "stale_timeout",
+  "ping_failed",
+  "socket_error",
+  "socket_closed",
+]);
+export type RelayControlErrorCode = z.infer<typeof RelayControlErrorCodeSchema>;
+
 export const DaemonGetStatusResponseSchema = z.object({
   type: z.literal("daemon.get_status.response"),
   payload: z
@@ -6024,8 +6036,9 @@ export const DaemonGetStatusResponseSchema = z.object({
           useTls: z.boolean(),
           publicUseTls: z.boolean(),
           controlConnected: z.boolean().optional(),
+          controlState: RelayControlStateSchema.optional(),
           lastControlMessageAt: z.string().nullable().optional(),
-          lastError: z.string().nullable().optional(),
+          lastErrorCode: RelayControlErrorCodeSchema.nullable().optional(),
         })
         .nullable()
         .optional(),

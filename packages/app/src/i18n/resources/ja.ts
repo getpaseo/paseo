@@ -2023,9 +2023,16 @@ export const ja: TranslationResources = {
       title: "リレー",
       hint: "設定不要、エンドツーエンド暗号化、QR コードをスキャン",
       connected: "接続済み",
+      connecting: "接続中…",
       disconnected: "切断",
       disconnectedHint: "リレー制御チャネルが切断されました。再接続中…",
-      disconnectedError: "リレー制御チャネルが切断されました: {{error}}",
+      errors: {
+        readyTimeout: "リレー制御接続の待機がタイムアウトしました。",
+        staleTimeout: "リレー制御接続がタイムアウトしました。",
+        pingFailed: "リレー制御のキープアライブに失敗しました。",
+        socketError: "リレー制御接続に失敗しました。",
+        socketClosed: "リレー制御接続が閉じられました。",
+      },
       off: "オフ",
     },
     tailscale: {

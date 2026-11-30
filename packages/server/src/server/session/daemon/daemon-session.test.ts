@@ -269,8 +269,9 @@ describe("DaemonSession", () => {
           useTls: true,
           publicUseTls: true,
           controlConnected: false,
+          controlState: "disconnected",
           lastControlMessageAt: "2026-11-30T00:00:00.000Z",
-          lastError: "Control socket ready timeout",
+          lastErrorCode: "ready_timeout",
         }),
       },
     });
@@ -295,8 +296,9 @@ describe("DaemonSession", () => {
             useTls: true,
             publicUseTls: true,
             controlConnected: false,
+            controlState: "disconnected",
             lastControlMessageAt: "2026-11-30T00:00:00.000Z",
-            lastError: "Control socket ready timeout",
+            lastErrorCode: "ready_timeout",
           },
           providers: [],
           terminalCleanupUnconfirmed: [],
@@ -432,6 +434,47 @@ describe("DaemonSession", () => {
     expect(message.payload.diagnostic).not.toContain("relay.secret.test:443");
     expect(message.payload.diagnostic).not.toContain("super-secret");
     expect(message.payload.diagnostic).not.toContain("pairing-secret");
+  });
+
+  test("diagnostics reports fixed relay control state and error code without raw errors", async () => {
+    const { subsystem, emitted } = makeSubsystem({
+      serverId: "srv-1",
+      daemonVersion: "1.2.3",
+      daemonRuntimeConfig: {
+        listen: "127.0.0.1:6767",
+        getRelayConfig: () => ({
+          enabled: true,
+          endpoint: "relay.secret.test:443",
+          publicEndpoint: "relay.secret.test:443",
+          useTls: true,
+          publicUseTls: true,
+        }),
+        getRelayStatus: () => ({
+          enabled: true,
+          endpoint: "relay.secret.test:443",
+          publicEndpoint: "relay.secret.test:443",
+          useTls: true,
+          publicUseTls: true,
+          controlConnected: false,
+          controlState: "disconnected",
+          lastControlMessageAt: null,
+          lastErrorCode: "ready_timeout",
+        }),
+      },
+    });
+
+    await subsystem.handleDiagnosticsRequest({ type: "diagnostics.request", requestId: "d-relay" });
+
+    expect(emitted).toHaveLength(1);
+    const message = emitted[0];
+    expect(message.type).toBe("diagnostics.response");
+    if (message.type !== "diagnostics.response") {
+      throw new Error("expected diagnostics response");
+    }
+    expect(message.payload.diagnostic).toContain("Relay control state: disconnected");
+    expect(message.payload.diagnostic).toContain("Relay control connected: false");
+    expect(message.payload.diagnostic).toContain("Relay last error code: ready_timeout");
+    expect(message.payload.diagnostic).not.toContain("relay.secret.test:443");
   });
 
   test("diagnostics includes the PATH and shell visible to the daemon", async () => {

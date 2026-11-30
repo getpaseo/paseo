@@ -72,8 +72,9 @@ export function createRelayRuntime(options: RelayRuntimeOptions): RelayRuntime {
   function getStatus(): RelayRuntimeStatus {
     const transportStatus = transport?.getStatus?.() ?? {
       controlConnected: false,
+      controlState: config.enabled ? ("connecting" as const) : ("off" as const),
       lastControlMessageAt: null,
-      lastError: null,
+      lastErrorCode: null,
     };
     return {
       ...config,

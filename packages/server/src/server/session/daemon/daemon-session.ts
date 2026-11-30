@@ -4,6 +4,8 @@ import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
 import type {
   DaemonClientsSnapshot,
+  RelayControlErrorCode,
+  RelayControlState,
   SessionInboundMessage,
   SessionOutboundMessage,
 } from "../../messages.js";
@@ -49,8 +51,9 @@ export interface DaemonRuntimeConfig {
     publicUseTls: boolean;
     requireProtectedSecurity?: boolean;
     controlConnected?: boolean;
+    controlState?: RelayControlState;
     lastControlMessageAt?: string | null;
-    lastError?: string | null;
+    lastErrorCode?: RelayControlErrorCode | null;
   } | null;
 }
 

@@ -2014,9 +2014,16 @@ export const ko: TranslationResources = {
       title: "릴레이",
       hint: "설정 불필요, 엔드투엔드 암호화, QR 코드를 스캔하세요",
       connected: "연결됨",
+      connecting: "연결 중…",
       disconnected: "연결 끊김",
       disconnectedHint: "릴레이 제어 채널 연결이 끊어졌습니다. 다시 연결 중…",
-      disconnectedError: "릴레이 제어 연결 끊김: {{error}}",
+      errors: {
+        readyTimeout: "릴레이 제어 연결 준비 대기 시간이 초과되었습니다.",
+        staleTimeout: "릴레이 제어 연결 시간이 초과되었습니다.",
+        pingFailed: "릴레이 제어 연결 유지 신호 전송에 실패했습니다.",
+        socketError: "릴레이 제어 연결에 실패했습니다.",
+        socketClosed: "릴레이 제어 연결이 닫혔습니다.",
+      },
       off: "꺼짐",
     },
     tailscale: {
