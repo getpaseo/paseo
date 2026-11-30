@@ -697,7 +697,7 @@ type ProviderToolCallItem = ProviderTimelineIdentity & {
   metadata?: Readonly<Record<string, JsonValue>>;
 } & (
     | { status: "running" | "completed" | "canceled"; error: null }
-    | { status: "failed"; error: JsonValue }
+    | { status: "failed"; error: Exclude<JsonValue, null> }
   );
 
 export type ProviderTimelineItem =
@@ -1434,6 +1434,11 @@ const toolCallDetailSchema: z.ZodType<ProviderToolCallDetail> = z.discriminatedU
   z.object({ type: z.literal("plan"), text: z.string() }).strip(),
   z.object({ type: z.literal("unknown"), input: z.json(), output: z.json() }).strip(),
 ]);
+const nonNullJsonSchema: z.ZodType<Exclude<JsonValue, null>> = z
+  .json()
+  .refine((value): value is Exclude<JsonValue, null> => value !== null, {
+    message: "Failed tool_call error must not be null",
+  });
 const timelineIdentityShape = { id: idSchema, revertToken: z.json().optional() };
 const toolCallBaseShape = {
   ...timelineIdentityShape,
@@ -1464,7 +1469,7 @@ const timelineItemSchema: z.ZodType<ProviderTimelineItem> = z.union([
   z.object({ ...timelineIdentityShape, type: z.literal("reasoning"), text: z.string() }).strip(),
   z.object({ ...toolCallBaseShape, status: z.literal("running"), error: z.null() }).strip(),
   z.object({ ...toolCallBaseShape, status: z.literal("completed"), error: z.null() }).strip(),
-  z.object({ ...toolCallBaseShape, status: z.literal("failed"), error: z.json() }).strip(),
+  z.object({ ...toolCallBaseShape, status: z.literal("failed"), error: nonNullJsonSchema }).strip(),
   z.object({ ...toolCallBaseShape, status: z.literal("canceled"), error: z.null() }).strip(),
   z
     .object({

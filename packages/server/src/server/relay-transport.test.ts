@@ -273,4 +273,60 @@ describe("relay-transport control lifecycle", () => {
     expect(relay.sockets[0]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
     expect(relay.sockets[1]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
   });
+
+  test("exposes live controlConnected, lastControlMessageAt, and lastError across lifecycle transitions", async () => {
+    vi.useFakeTimers();
+    const logger = createMockLogger();
+    const controller = startRelayTransport({
+      logger: logger as unknown as pino.Logger,
+      attachSocket: async () => {},
+      relayEndpoint: "relay.paseo.sh:443",
+      relayUseTls: true,
+      serverId: "srv_test",
+      createWebSocket: relay.createWebSocket,
+    });
+    controllers.push(controller);
+
+    expect(controller.getStatus()).toEqual({
+      controlConnected: false,
+      lastControlMessageAt: null,
+      lastError: null,
+    });
+
+    const firstControl = relay.sockets[0];
+    firstControl.open();
+    expect(controller.getStatus()).toEqual({
+      controlConnected: false,
+      lastControlMessageAt: null,
+      lastError: null,
+    });
+
+    firstControl.message(JSON.stringify({ type: "sync", connectionIds: [] }));
+    const readyStatus = controller.getStatus();
+    expect(readyStatus.controlConnected).toBe(true);
+    expect(readyStatus.lastControlMessageAt).toEqual(expect.any(String));
+    expect(readyStatus.lastError).toBeNull();
+
+    vi.advanceTimersByTime(40_000);
+    expect(controller.getStatus()).toMatchObject({
+      controlConnected: false,
+      lastError: "Control socket stale timeout",
+    });
+
+    vi.advanceTimersByTime(1_000);
+    const reconnected = relay.sockets[1];
+    expect(reconnected).toBeDefined();
+    reconnected.open();
+    reconnected.message(JSON.stringify({ type: "pong" }));
+    expect(controller.getStatus()).toMatchObject({
+      controlConnected: true,
+      lastError: null,
+    });
+
+    await controller.stop();
+    expect(controller.getStatus()).toMatchObject({
+      controlConnected: false,
+      lastError: null,
+    });
+  });
 });

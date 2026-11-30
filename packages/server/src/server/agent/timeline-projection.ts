@@ -109,6 +109,28 @@ function mergeToolCallDetail(existing: ToolCallDetail, incoming: ToolCallDetail)
   return incoming;
 }
 
+export function normalizeAgentTimelineItem<T extends AgentTimelineItem>(item: T): T {
+  if (item.type !== "tool_call") {
+    return item;
+  }
+  if (item.status === "failed") {
+    if (item.error !== null && item.error !== undefined) {
+      return item;
+    }
+    return {
+      ...item,
+      error: { message: "Tool call failed" },
+    };
+  }
+  if (item.error === null) {
+    return item;
+  }
+  return {
+    ...item,
+    error: null,
+  };
+}
+
 /** Fold a later update for the same tool call into the one it follows. */
 export function mergeToolCallItems(
   existing: Extract<AgentTimelineItem, { type: "tool_call" }>,
@@ -127,22 +149,19 @@ export function mergeToolCallItems(
     metadata: mergedMetadata,
   };
 
-  if (incoming.status === "failed") {
-    merged.error = incoming.error;
-  } else if (incoming.status === "completed" || incoming.status === "canceled") {
-    merged.error = null;
-  } else if (incoming.error !== undefined) {
-    merged.error = incoming.error;
-  }
-
-  return merged;
+  return normalizeAgentTimelineItem(merged);
 }
 
 function makeCanonicalEntries(rows: readonly AgentTimelineRow[]): WorkingEntry[] {
   return rows.map((row) => {
-    if ("seqStart" in row) return { ...(row as ProjectedTimelineRow) };
+    const item = normalizeAgentTimelineItem(row.item);
+    if ("seqStart" in row) {
+      return item === row.item
+        ? { ...(row as ProjectedTimelineRow) }
+        : { ...(row as ProjectedTimelineRow), item };
+    }
     return {
-      item: row.item,
+      item,
       timestamp: row.timestamp,
       ...(row.provider ? { provider: row.provider } : {}),
       ...(row.turnId ? { turnId: row.turnId } : {}),

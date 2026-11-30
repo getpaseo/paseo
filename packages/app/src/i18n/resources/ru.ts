@@ -2035,6 +2035,11 @@ export const ru: TranslationResources = {
     relay: {
       title: "Ретранслятор",
       hint: "Без настройки, сквозное шифрование, отсканируйте QR-код",
+      connected: "Подключено",
+      disconnected: "Отключено",
+      disconnectedHint: "Канал управления ретранслятора отключён. Переподключение…",
+      disconnectedError: "Канал управления ретранслятора отключён: {{error}}",
+      off: "Выкл.",
     },
     tailscale: {
       hint: "Прямое подключение через ваш tailnet, по адресу",

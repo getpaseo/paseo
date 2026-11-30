@@ -11,7 +11,11 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-projection.js";
+import {
+  normalizeAgentTimelineItem,
+  type ProjectedTimelineRow,
+  type TimelineRetirement,
+} from "../../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type {
   AgentTimelineBackend,
@@ -752,7 +756,7 @@ export class AgentTimeline {
 function settledOperation(): void {}
 
 function boundEntry(entry: TimelineEntry): TimelineEntry {
-  return { ...entry, item: limitAgentTimelineItemContent(entry.item) };
+  return { ...entry, item: limitAgentTimelineItemContent(normalizeAgentTimelineItem(entry.item)) };
 }
 
 /** Replay proves delivery even when the provider includes Paseo's original client ID. */

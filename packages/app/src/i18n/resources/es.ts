@@ -2051,6 +2051,11 @@ export const es: TranslationResources = {
     relay: {
       title: "Relé",
       hint: "Sin configuración, cifrado de extremo a extremo, escanea un código QR",
+      connected: "Conectado",
+      disconnected: "Desconectado",
+      disconnectedHint: "El canal de control del relé está desconectado. Reconectando…",
+      disconnectedError: "Control del relé desconectado: {{error}}",
+      off: "Desactivado",
     },
     tailscale: {
       hint: "Conexión directa por tu tailnet, introduce una dirección",

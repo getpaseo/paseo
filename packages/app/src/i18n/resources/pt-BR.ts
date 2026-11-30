@@ -2035,6 +2035,11 @@ export const ptBR: TranslationResources = {
     relay: {
       title: "Relay",
       hint: "Sem configuração, criptografia de ponta a ponta, escaneie um código QR",
+      connected: "Conectado",
+      disconnected: "Desconectado",
+      disconnectedHint: "O canal de controle do relay está desconectado. Reconectando…",
+      disconnectedError: "Controle do relay desconectado: {{error}}",
+      off: "Desativado",
     },
     tailscale: {
       hint: "Conexão direta pela sua tailnet, digite um endereço",

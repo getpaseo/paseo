@@ -2049,6 +2049,11 @@ export const fr: TranslationResources = {
     relay: {
       title: "Relais",
       hint: "Aucune configuration, chiffré de bout en bout, scannez un QR code",
+      connected: "Connecté",
+      disconnected: "Déconnecté",
+      disconnectedHint: "Le canal de contrôle du relais est déconnecté. Reconnexion…",
+      disconnectedError: "Contrôle du relais déconnecté : {{error}}",
+      off: "Désactivé",
     },
     tailscale: {
       hint: "Connexion directe via votre tailnet, saisissez une adresse",

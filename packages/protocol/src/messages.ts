@@ -6023,6 +6023,9 @@ export const DaemonGetStatusResponseSchema = z.object({
           publicEndpoint: z.string(),
           useTls: z.boolean(),
           publicUseTls: z.boolean(),
+          controlConnected: z.boolean().optional(),
+          lastControlMessageAt: z.string().nullable().optional(),
+          lastError: z.string().nullable().optional(),
         })
         .nullable()
         .optional(),

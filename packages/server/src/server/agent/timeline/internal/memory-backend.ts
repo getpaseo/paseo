@@ -5,7 +5,11 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import { TimelineProjection, type ProjectedTimelineRow } from "../../timeline-projection.js";
+import {
+  normalizeAgentTimelineItem,
+  TimelineProjection,
+  type ProjectedTimelineRow,
+} from "../../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type {
   AgentTimelineBackend,
@@ -51,7 +55,8 @@ function childKeyPrefix(agentId: string): string {
 }
 
 function cloneRow<T extends AgentTimelineRow>(row: T): T {
-  return { ...row };
+  const item = normalizeAgentTimelineItem(row.item);
+  return item === row.item ? { ...row } : { ...row, item };
 }
 
 /** Volatile backend: history lives in process memory and is lost when the daemon exits. */

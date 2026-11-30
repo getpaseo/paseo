@@ -1980,7 +1980,15 @@ export const zhCN: TranslationResources = {
     waysToConnect: "连接方式",
     docs: "文档",
     docsAccessibility: "打开连接文档",
-    relay: { title: "中继", hint: "无需配置，端到端加密，扫描二维码" },
+    relay: {
+      title: "中继",
+      hint: "无需配置，端到端加密，扫描二维码",
+      connected: "已连接",
+      disconnected: "已断开",
+      disconnectedHint: "中继控制通道已断开，正在重连…",
+      disconnectedError: "中继控制通道已断开：{{error}}",
+      off: "关闭",
+    },
     tailscale: {
       hint: "通过你的 tailnet 直连，输入地址即可",
       unavailable: "此主机未运行 Tailscale",

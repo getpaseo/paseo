@@ -1,8 +1,12 @@
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsDetailRow, SettingsSection } from "@/components/settings";
+import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import { useDaemonDeviceStatus } from "./daemon-device-status";
 import { PairDeviceModal } from "./pair-device-modal";
 import { CONNECTIVITY_DOCS_URL } from "./pair-device-section";
+import { describeRelayRow } from "./relay-status";
 import { TailscaleRow } from "./tailscale-row";
 
 export interface WaysToConnectProps {
@@ -26,6 +30,16 @@ export function WaysToConnect({ serverId, onOpenRelay }: WaysToConnectProps) {
     setPairing(true);
   }, [onOpenRelay]);
   const closePairing = useCallback(() => setPairing(false), []);
+  const client = useHostRuntimeClient(serverId);
+  const connection = useHostRuntimeSnapshot(serverId)?.connectionStatus;
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
+  const { query: statusQuery } = useDaemonDeviceStatus(
+    serverId,
+    client,
+    Boolean(client && connection === "online" && serverInfo?.features?.daemonStatusRpc === true),
+  );
+  const relayRow = describeRelayRow(statusQuery.data?.relay, t);
+
   const docsLink = useMemo(
     () => ({
       href: CONNECTIVITY_DOCS_URL,
@@ -40,7 +54,10 @@ export function WaysToConnect({ serverId, onOpenRelay }: WaysToConnectProps) {
       <SettingsCard>
         <SettingsDetailRow
           label={t("devices.relay.title")}
-          hint={t("devices.relay.hint")}
+          hint={relayRow.hint}
+          hintStatus={relayRow.hintStatus}
+          summary={relayRow.summary}
+          accessibilityLabel={t("devices.relay.title")}
           onPress={openPairing}
           testID="devices-relay"
         />

@@ -143,15 +143,48 @@ function collectProcessEntries(options: DaemonDiagnosticsOptions): DiagnosticEnt
   ];
 }
 
+function collectRelayDiagnosticEntries(
+  relay:
+    | (NonNullable<ReturnType<DaemonRuntimeConfig["getRelayConfig"]>> & {
+        controlConnected?: boolean;
+        lastError?: string | null;
+      })
+    | null,
+): DiagnosticEntry[] {
+  if (!relay) {
+    return [
+      { label: "Relay enabled", value: "false" },
+      { label: "Relay control connected", value: "n/a" },
+      { label: "Relay endpoint configured", value: "false" },
+      { label: "Relay public endpoint configured", value: "false" },
+      { label: "Relay TLS", value: "n/a" },
+      { label: "Relay public TLS", value: "n/a" },
+    ];
+  }
+  const controlConnected =
+    typeof relay.controlConnected === "boolean" ? String(relay.controlConnected) : "n/a";
+  const entries: DiagnosticEntry[] = [
+    { label: "Relay enabled", value: String(relay.enabled) },
+    { label: "Relay control connected", value: controlConnected },
+    { label: "Relay endpoint configured", value: relay.endpoint ? "true" : "false" },
+    { label: "Relay public endpoint configured", value: relay.publicEndpoint ? "true" : "false" },
+    { label: "Relay TLS", value: String(relay.useTls) },
+    { label: "Relay public TLS", value: String(relay.publicUseTls) },
+  ];
+  if (relay.lastError) {
+    entries.push({ label: "Relay last error", value: relay.lastError });
+  }
+  return entries;
+}
+
 function collectRuntimeConfigEntries(options: DaemonDiagnosticsOptions): DiagnosticEntry[] {
-  const relay = options.daemonRuntimeConfig?.getRelayConfig() ?? null;
+  const relay =
+    options.daemonRuntimeConfig?.getRelayStatus?.() ??
+    options.daemonRuntimeConfig?.getRelayConfig() ??
+    null;
   return [
     { label: "Listen", value: formatListenKind(options.daemonRuntimeConfig?.listen ?? null) },
-    { label: "Relay enabled", value: relay ? String(relay.enabled) : "false" },
-    { label: "Relay endpoint configured", value: relay?.endpoint ? "true" : "false" },
-    { label: "Relay public endpoint configured", value: relay?.publicEndpoint ? "true" : "false" },
-    { label: "Relay TLS", value: relay ? String(relay.useTls) : "n/a" },
-    { label: "Relay public TLS", value: relay ? String(relay.publicUseTls) : "n/a" },
+    ...collectRelayDiagnosticEntries(relay),
   ];
 }
 

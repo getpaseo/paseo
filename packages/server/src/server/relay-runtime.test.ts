@@ -12,7 +12,14 @@ describe("RelayRuntime", () => {
       starts.push(options.relayEndpoint);
       const stop = vi.fn(async () => undefined);
       stops.push(stop);
-      return { stop } satisfies RelayTransportController;
+      return {
+        getStatus: () => ({
+          controlConnected: true,
+          lastControlMessageAt: "2026-11-30T00:00:00.000Z",
+          lastError: null,
+        }),
+        stop,
+      } satisfies RelayTransportController;
     };
     const runtime = createRelayRuntime({
       config: {
@@ -30,14 +37,32 @@ describe("RelayRuntime", () => {
     });
 
     expect(starts).toEqual([]);
+    expect(runtime.getStatus()).toMatchObject({
+      enabled: false,
+      controlConnected: false,
+      lastControlMessageAt: null,
+      lastError: null,
+    });
     runtime.setEnabled(true);
     runtime.setEnabled(true);
     expect(starts).toEqual(["relay.example.test:443"]);
     expect(runtime.getConfig().enabled).toBe(true);
+    expect(runtime.getStatus()).toMatchObject({
+      enabled: true,
+      controlConnected: true,
+      lastControlMessageAt: "2026-11-30T00:00:00.000Z",
+      lastError: null,
+    });
 
     runtime.setEnabled(false);
     await vi.waitFor(() => expect(stops[0]).toHaveBeenCalledOnce());
     expect(runtime.getConfig().enabled).toBe(false);
+    expect(runtime.getStatus()).toMatchObject({
+      enabled: false,
+      controlConnected: false,
+      lastControlMessageAt: null,
+      lastError: null,
+    });
   });
 
   test("keeps relay disabled when transport startup fails", () => {

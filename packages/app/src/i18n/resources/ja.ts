@@ -2019,7 +2019,15 @@ export const ja: TranslationResources = {
     waysToConnect: "接続方法",
     docs: "ドキュメント",
     docsAccessibility: "接続のドキュメントを開く",
-    relay: { title: "リレー", hint: "設定不要、エンドツーエンド暗号化、QR コードをスキャン" },
+    relay: {
+      title: "リレー",
+      hint: "設定不要、エンドツーエンド暗号化、QR コードをスキャン",
+      connected: "接続済み",
+      disconnected: "切断",
+      disconnectedHint: "リレー制御チャネルが切断されました。再接続中…",
+      disconnectedError: "リレー制御チャネルが切断されました: {{error}}",
+      off: "オフ",
+    },
     tailscale: {
       hint: "tailnet 経由で直接接続、アドレスを入力",
       unavailable: "このホストで Tailscale が動作していません",

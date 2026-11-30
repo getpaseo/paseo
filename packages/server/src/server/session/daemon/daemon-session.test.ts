@@ -249,6 +249,62 @@ describe("DaemonSession", () => {
     ]);
   });
 
+  test("status reports live relay control status from getRelayStatus when provided", async () => {
+    const { subsystem, emitted } = makeSubsystem({
+      serverId: "srv-1",
+      daemonVersion: "1.2.3",
+      daemonRuntimeConfig: {
+        listen: "127.0.0.1:6767",
+        getRelayConfig: () => ({
+          enabled: true,
+          endpoint: "relay.paseo.sh:443",
+          publicEndpoint: "relay.paseo.sh:443",
+          useTls: true,
+          publicUseTls: true,
+        }),
+        getRelayStatus: () => ({
+          enabled: true,
+          endpoint: "relay.paseo.sh:443",
+          publicEndpoint: "relay.paseo.sh:443",
+          useTls: true,
+          publicUseTls: true,
+          controlConnected: false,
+          lastControlMessageAt: "2026-11-30T00:00:00.000Z",
+          lastError: "Control socket ready timeout",
+        }),
+      },
+    });
+
+    await subsystem.handleGetStatusRequest({ type: "daemon.get_status.request", requestId: "s-3" });
+
+    expect(emitted).toEqual([
+      {
+        type: "daemon.get_status.response",
+        payload: {
+          requestId: "s-3",
+          serverId: "srv-1",
+          version: "1.2.3",
+          pid: process.pid,
+          nodePath: process.execPath,
+          startedAt: null,
+          listen: "127.0.0.1:6767",
+          relay: {
+            enabled: true,
+            endpoint: "relay.paseo.sh:443",
+            publicEndpoint: "relay.paseo.sh:443",
+            useTls: true,
+            publicUseTls: true,
+            controlConnected: false,
+            lastControlMessageAt: "2026-11-30T00:00:00.000Z",
+            lastError: "Control socket ready timeout",
+          },
+          providers: [],
+          terminalCleanupUnconfirmed: [],
+        },
+      },
+    ]);
+  });
+
   test("pairing offer is empty when relay is disabled", async () => {
     const { subsystem, emitted } = makeSubsystem({
       daemonRuntimeConfig: {

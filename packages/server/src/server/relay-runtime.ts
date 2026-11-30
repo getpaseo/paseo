@@ -4,6 +4,7 @@ import {
   startRelayTransport,
   type RelaySocketLike,
   type RelayTransportController,
+  type RelayTransportStatus,
 } from "./relay-transport.js";
 
 export interface RelayRuntimeConfig {
@@ -13,6 +14,8 @@ export interface RelayRuntimeConfig {
   useTls: boolean;
   publicUseTls: boolean;
 }
+
+export interface RelayRuntimeStatus extends RelayRuntimeConfig, RelayTransportStatus {}
 
 interface RelayRuntimeOptions {
   config: RelayRuntimeConfig;
@@ -24,6 +27,7 @@ interface RelayRuntimeOptions {
 
 export interface RelayRuntime {
   getConfig(): RelayRuntimeConfig;
+  getStatus(): RelayRuntimeStatus;
   setEnabled(enabled: boolean): void;
   stop(): Promise<void>;
 }
@@ -65,10 +69,23 @@ export function createRelayRuntime(options: RelayRuntimeOptions): RelayRuntime {
     await current?.stop();
   }
 
+  function getStatus(): RelayRuntimeStatus {
+    const transportStatus = transport?.getStatus?.() ?? {
+      controlConnected: false,
+      lastControlMessageAt: null,
+      lastError: null,
+    };
+    return {
+      ...config,
+      ...transportStatus,
+    };
+  }
+
   if (config.enabled) start();
 
   return {
     getConfig: () => config,
+    getStatus,
     setEnabled,
     stop,
   };

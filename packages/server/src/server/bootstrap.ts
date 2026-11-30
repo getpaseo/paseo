@@ -2055,6 +2055,20 @@ async function assemblePaseoDaemon({
                   requireProtectedSecurity:
                     daemonConfigStore.get().relay?.requireProtectedSecurity === true,
                 }),
+                getRelayStatus: () => ({
+                  ...(relayRuntime?.getStatus() ?? {
+                    enabled: daemonConfigStore.get().relay?.enabled ?? relayEnabled,
+                    endpoint: relayEndpoint,
+                    publicEndpoint: relayPublicEndpoint,
+                    useTls: relayUseTls,
+                    publicUseTls: relayPublicUseTls,
+                    controlConnected: false,
+                    lastControlMessageAt: null,
+                    lastError: null,
+                  }),
+                  requireProtectedSecurity:
+                    daemonConfigStore.get().relay?.requireProtectedSecurity === true,
+                }),
               },
               browserToolsBroker,
               hubRelationships,

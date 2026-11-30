@@ -2027,7 +2027,15 @@ export const en = {
     waysToConnect: "Ways to connect",
     docs: "Docs",
     docsAccessibility: "Open connectivity documentation",
-    relay: { title: "Relay", hint: "No setup, end-to-end encrypted, scan a QR code" },
+    relay: {
+      title: "Relay",
+      hint: "No setup, end-to-end encrypted, scan a QR code",
+      connected: "Connected",
+      disconnected: "Disconnected",
+      disconnectedHint: "Relay control channel is disconnected. Reconnecting…",
+      disconnectedError: "Relay control disconnected: {{error}}",
+      off: "Off",
+    },
     tailscale: {
       hint: "Direct over your tailnet, enter an address",
       unavailable: "Tailscale is not running on this host",

@@ -41,6 +41,17 @@ export interface DaemonRuntimeConfig {
     publicUseTls: boolean;
     requireProtectedSecurity?: boolean;
   } | null;
+  getRelayStatus?: () => {
+    enabled: boolean;
+    endpoint: string;
+    publicEndpoint: string;
+    useTls: boolean;
+    publicUseTls: boolean;
+    requireProtectedSecurity?: boolean;
+    controlConnected?: boolean;
+    lastControlMessageAt?: string | null;
+    lastError?: string | null;
+  } | null;
 }
 
 export interface DaemonSessionHost {
@@ -286,7 +297,10 @@ export class DaemonSession {
           nodePath: process.execPath,
           startedAt: pidInfo?.startedAt ?? null,
           listen: this.daemonRuntimeConfig?.listen ?? null,
-          relay: this.daemonRuntimeConfig?.getRelayConfig() ?? null,
+          relay:
+            this.daemonRuntimeConfig?.getRelayStatus?.() ??
+            this.daemonRuntimeConfig?.getRelayConfig() ??
+            null,
           providers,
           terminalCleanupUnconfirmed,
           ...listenStatus,

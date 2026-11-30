@@ -271,4 +271,38 @@ describe("Provider protocol evolvability", () => {
   it("still rejects a malformed event of a known kind", () => {
     expect(() => parseProviderEvent({ type: "session.turn", sessionId: "session-1" })).toThrow();
   });
+
+  it("rejects a failed tool_call with a null error and accepts non-null errors", () => {
+    const baseTool = {
+      id: "tool-1",
+      type: "tool_call",
+      callId: "call-1",
+      name: "shell",
+      detail: { type: "unknown", input: null, output: null },
+    } as const;
+    expect(
+      ProviderEventSchema.safeParse({
+        type: "timeline.item",
+        sessionId: "session-1",
+        item: { ...baseTool, status: "failed", error: null },
+      }).success,
+    ).toBe(false);
+    expect(() =>
+      parseProviderEvent({
+        type: "timeline.item",
+        sessionId: "session-1",
+        item: { ...baseTool, status: "failed", error: null },
+      }),
+    ).toThrow();
+    expect(
+      parseProviderEvent({
+        type: "timeline.item",
+        sessionId: "session-1",
+        item: { ...baseTool, status: "failed", error: { message: "Tool failed" } },
+      }),
+    ).toMatchObject({
+      type: "timeline.item",
+      item: { status: "failed", error: { message: "Tool failed" } },
+    });
+  });
 });

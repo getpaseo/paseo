@@ -8,7 +8,7 @@ import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "./agent-prompt.js";
-import { TimelineProjection } from "./timeline-projection.js";
+import { normalizeAgentTimelineItem, TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -7492,16 +7492,17 @@ export class AgentManager {
       onRecorded?: () => void;
     },
   ): Promise<void> {
+    const normalizedItem = normalizeAgentTimelineItem(item);
     const event: AgentStreamEvent = {
       type: "timeline",
-      item,
+      item: normalizedItem,
       provider,
       ...(turnId !== undefined ? { turnId } : {}),
     };
     const result = await this.timeline.ingest(
       { agentId },
       {
-        item,
+        item: normalizedItem,
         provider,
         ...(turnId !== undefined ? { turnId } : {}),
         ...(options?.providerMessageId ? { providerMessageId: options.providerMessageId } : {}),
