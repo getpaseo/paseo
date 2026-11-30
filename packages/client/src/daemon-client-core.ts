@@ -1786,6 +1786,8 @@ export class DaemonClientCore {
           // An endpoint security policy close cannot be fixed by retrying.
           const securityFailure = describeEndpointSecurityClose(event);
           if (securityFailure) this.setReconnectEnabled(false);
+          // A transport error may already have scheduled this socket's retry before its close.
+          if (this.reconnectTimeout && !securityFailure && !this.authFailureReasonValue) return;
           const reason = this.authFailureReasonValue
             ? new DaemonAuthenticationError(this.authFailureReasonValue).message
             : (securityFailure ?? describeTransportClose(event));
