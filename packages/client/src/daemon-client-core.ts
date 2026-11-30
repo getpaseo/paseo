@@ -1194,7 +1194,7 @@ function toTimeoutError(error: unknown, label: string, timeoutMs: number): Error
 
 interface ConnectionAttempt {
   startedAt: number;
-  timeout: ReturnType<typeof setTimeout>;
+  timeout: ReturnType<typeof setTimeout> | null;
 }
 
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 1500;
@@ -1674,7 +1674,8 @@ export class DaemonClientCore {
     );
     this.lastServerInfoMessage = null;
     this.authFailureReasonValue = null;
-    const attempt = this.startConnectionAttempt();
+    const attempt: ConnectionAttempt = { startedAt: Date.now(), timeout: null };
+    this.connectionAttempt = attempt;
     this.updateConnectionState(
       { status: "connecting", attempt: this.reconnectAttempt },
       { event: trigger },
@@ -1704,7 +1705,7 @@ export class DaemonClientCore {
         // Load relay E2EE crypto lazily so non-E2EE clients never import @getpaseo/relay.
         const { createRelayE2eeTransportFactory } =
           await import("./daemon-client-relay-e2ee-transport.js");
-        if (!this.shouldReconnect) return;
+        if (this.connectionAttempt !== attempt) return;
         transportFactory = createRelayE2eeTransportFactory({
           baseFactory: transportFactory,
           daemonPublicKeyB64,
@@ -1736,6 +1737,7 @@ export class DaemonClientCore {
         deliver: (frame) => this.handleTransportMessage(frame),
         onActivity: () => this.recordTransportActivity(),
       });
+      this.armHandshakeTimeout(attempt);
       this.transportCleanup = [
         transport.onOpen(() => {
           this.traceInstant("paseo.connection.open");
@@ -7708,27 +7710,23 @@ export class DaemonClientCore {
     this.transportCleanup = [];
   }
 
-  private startConnectionAttempt(): ConnectionAttempt {
+  private armHandshakeTimeout(attempt: ConnectionAttempt): void {
     const timeoutMs = Math.max(1, this.config.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
-    const attempt: ConnectionAttempt = {
-      startedAt: Date.now(),
-      timeout: setTimeout(() => {
-        if (this.connectionAttempt !== attempt) return;
-        this.disposeTransport(1001, "Connection timed out");
-        this.scheduleReconnect({
-          reason: "Connection timed out",
-          event: "CONNECT_TIMEOUT",
-          reasonCode: "connect_timeout",
-        });
-      }, timeoutMs),
-    };
-    this.connectionAttempt = attempt;
-    return attempt;
+    attempt.timeout = setTimeout(() => {
+      if (this.connectionAttempt !== attempt) return;
+      this.disposeTransport(1001, "Connection timed out");
+      this.scheduleReconnect({
+        reason: "Connection timed out",
+        event: "CONNECT_TIMEOUT",
+        reasonCode: "connect_timeout",
+      });
+    }, timeoutMs);
   }
 
   private clearConnectionAttempt(): void {
-    if (!this.connectionAttempt) return;
-    clearTimeout(this.connectionAttempt.timeout);
+    const attempt = this.connectionAttempt;
+    if (!attempt) return;
+    if (attempt.timeout !== null) clearTimeout(attempt.timeout);
     this.connectionAttempt = null;
   }
 

@@ -2949,19 +2949,25 @@ test("foreground replaces a stalled credential lookup and ignores its late resul
   expect(client.getConnectionState()).toEqual({ status: "connected" });
 });
 
-test("connection timeout includes credential lookup", async () => {
+test("ordinary connect gives the socket its full timeout after a slow credential lookup", async () => {
   useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  const credentials: Array<(value: string) => void> = [];
   const client = new DaemonClient({
     url: "ws://test",
     clientId: "credential-lookup-timeout",
     connectTimeoutMs: 4_000,
     reconnect: { enabled: false },
-    localCredential: () => new Promise(() => {}),
+    localCredential: () => new Promise((resolve) => credentials.push(resolve)),
+    transportFactory: () => daemon.transport,
   });
   clients.push(client);
 
-  const connection = client.connect();
-  const outcome = connection.catch((error: unknown) => error);
+  const outcome = client.connect().catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(client.getConnectionState().status).toBe("connecting");
+
+  credentials[0]!("credential");
   await vi.advanceTimersByTimeAsync(3_999);
   expect(client.getConnectionState().status).toBe("connecting");
   await vi.advanceTimersByTimeAsync(1);
