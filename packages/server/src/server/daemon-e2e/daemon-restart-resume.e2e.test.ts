@@ -70,7 +70,7 @@ describe("daemon restart resume", () => {
 // These run in separate OS processes so SIGKILL cannot invoke daemon shutdown hooks.
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { readFile, mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -582,5 +582,56 @@ test("a retried queued message is delivered once across a restart, with its imag
     const delivered = await promptsContaining(root, "RETRIED_NOTE");
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).toContain(imageData);
+  });
+}, 60000);
+
+test("a message the saved timeline holds is not sent again after a crash mid-dispatch", async () => {
+  await withDaemons(async ({ root, start, connect }) => {
+    const first = await start();
+    const client = await connect(first.port);
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: first.cwd,
+      modeId: "full-access",
+    });
+    const text = "DELIVERED_ONCE respond with exactly: OK";
+    await client.sendMessage(agent.id, text, { messageId: "crashed-delivery" });
+    expect((await client.waitForFinish(agent.id, 15000)).status).toBe("idle");
+    await client.close();
+    await stopFixture(first.child, false);
+    // What a daemon leaves when it dies after the provider took a queued message.
+    const queuesDir = path.join(first.paseoHome, "agent-queues");
+    await mkdir(queuesDir, { recursive: true });
+    await writeFile(
+      path.join(queuesDir, `${agent.id}.json`),
+      JSON.stringify({
+        version: 1,
+        nextSeq: 2,
+        items: [
+          {
+            id: "crashed-delivery",
+            recipientId: agent.id,
+            seq: 1,
+            enqueuedAt: new Date().toISOString(),
+            text,
+            attachments: [],
+            source: null,
+            unarchive: true,
+            clearPendingPermissions: false,
+            urgency: null,
+            held: false,
+            state: "dispatching",
+          },
+        ],
+      }),
+    );
+
+    const second = await start();
+    const restarted = await connect(second.port);
+
+    await expect.poll(() => readSavedQueue(second.paseoHome, agent.id), SETTLE).toEqual([]);
+    expect(await promptsContaining(root, "DELIVERED_ONCE")).toHaveLength(1);
+    // Reading the saved timeline opened no provider session.
+    expect((await restarted.fetchAgent(agent.id))?.agent.status).toBe("closed");
   });
 }, 60000);
