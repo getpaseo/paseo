@@ -1224,7 +1224,7 @@ export class ReplicaCache {
   private async deleteInvalidRow(row: ReplicaRow): Promise<void> {
     const invalidEntity = directoryEntityForRow(row);
     if (!invalidEntity) {
-      await this.applyRepair(row.serverId, { upserts: [], deletes: [row] });
+      await this.applyRepair(row.serverId, { upserts: [], deletes: [row] }, [row]);
       return;
     }
 
@@ -1255,7 +1255,7 @@ export class ReplicaCache {
             ]
           : [],
     };
-    await this.applyRepair(row.serverId, changes);
+    await this.applyRepair(row.serverId, changes, [row]);
   }
 
   private async repairInvalidDirectoryRows(
@@ -1278,14 +1278,26 @@ export class ReplicaCache {
             ]
           : [],
     };
-    await this.applyRepair(serverId, changes);
+    await this.applyRepair(serverId, changes, invalidRows);
   }
 
   // A repair is queued behind writes that can evict its host. If one did, the host has no
   // directory left for the repaired checkpoint to describe, so only the deletes still apply.
   // A shared store also rejects the repair when another connection rewrote the directory.
-  private applyRepair(serverId: string, changes: ReplicaRowChanges): Promise<void> {
+  private applyRepair(
+    serverId: string,
+    changes: ReplicaRowChanges,
+    invalidRows: readonly ReplicaRow[],
+  ): Promise<void> {
     return this.queueOperation(async () => {
+      // Queued writes may have replaced the malformed rows under the same keys.
+      const stored = await this.rowStore.read(
+        serverId,
+        [...new Set(invalidRows.map((row) => row.kind))],
+        [...new Set(invalidRows.map((row) => row.id))],
+      );
+      const payloads = new Map(stored.map((row) => [rowKey(row), row.payload]));
+      if (invalidRows.some((row) => payloads.get(rowKey(row)) !== row.payload)) return;
       const applied = this.invalidatedHosts.has(serverId) ? { ...changes, upserts: [] } : changes;
       const accepted = await this.rowStore.apply(applied, { directoryBaselines: new Set() });
       this.applyStoredChanges(accepted ?? applied);
