@@ -380,6 +380,25 @@ test("replays the active branch rooted at a model change without a parent ID", (
   expect(history.userEntries).toEqual([{ id: "u1", text: "after reopening" }]);
 });
 
+test("replays a message that Pi writes without a parent ID after an ID-less title", () => {
+  const userMessage = { role: "user", content: "after reopening" };
+  const rows = [
+    { type: "session", version: 3, id: "session" },
+    {
+      type: "message",
+      id: "old",
+      parentId: null,
+      message: { role: "user", content: "old branch" },
+    },
+    { type: "session_info", name: "Automatic title", autoTitle: true },
+    { type: "message", id: "u1", message: userMessage },
+  ];
+
+  const history = readPiTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+  expect(history.messages).toEqual([userMessage]);
+  expect(history.userEntries).toEqual([{ id: "u1", text: "after reopening" }]);
+});
+
 test("preserves native custom entries and legacy linear messages without inventing native IDs", async () => {
   const custom = {
     type: "custom_message",

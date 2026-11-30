@@ -114,14 +114,20 @@ function activeBranch(records: z.infer<typeof record>[]): z.infer<typeof record>
   type TreeEntry = z.infer<typeof record> & { id: string; parentId: string | null };
   const byId = new Map<string, TreeEntry>();
   let entry: TreeEntry | undefined;
-  for (const row of records) {
+  for (const [index, row] of records.entries()) {
     const { id, parentId } = row;
     // An automatic title without an ID has no position in the message tree.
     if (!id && row.type === "session_info") continue;
-    if (!id || byId.has(id) || (parentId === undefined && row.type !== "model_change")) {
+    const previous = records[index - 1];
+    const followsIdlessTitle = previous?.type === "session_info" && !previous.id;
+    if (
+      !id ||
+      byId.has(id) ||
+      (parentId === undefined && row.type !== "model_change" && !followsIdlessTitle)
+    ) {
       throw new Error("Invalid Pi transcript tree entry");
     }
-    // Pi can resume after an ID-less title and write a model change as a new root.
+    // After an ID-less title, Pi can append the next entry as a new root.
     entry = { ...row, id, parentId: parentId ?? null };
     byId.set(id, entry);
   }
