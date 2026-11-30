@@ -49,3 +49,29 @@ it("uses exact IndexedDB keys for targeted rows instead of scanning the host", a
   get.mockRestore();
   getAll.mockRestore();
 });
+
+it("drops rows stored before payload sizes were indexed, so none escape the budget", async () => {
+  const databaseName = `replica-row-store-unsized-${databaseSequence++}`;
+  await new Promise<void>((resolve, reject) => {
+    // The store's first on-disk shape: rows without a recorded payload size.
+    const request = fakeIndexedDb.open(databaseName, 1);
+    request.addEventListener("upgradeneeded", () => {
+      const rows = request.result.createObjectStore("rows", {
+        keyPath: ["serverId", "kind", "id"],
+      });
+      request.result.createObjectStore("meta").put(1, "schema_version");
+      rows.put({ serverId: "server-a", kind: "timeline", id: "agent-1", payload: "unsized" });
+    });
+    request.addEventListener("success", () => {
+      request.result.close();
+      resolve();
+    });
+    request.addEventListener("error", () => reject(request.error));
+  });
+
+  const store = createIndexedDbReplicaRowStore({ databaseName, schemaVersion: 1 });
+  await store.open();
+
+  expect(await store.readIndex()).toEqual([]);
+  expect(await store.read("server-a", ["timeline"])).toEqual([]);
+});

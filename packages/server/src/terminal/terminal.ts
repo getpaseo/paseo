@@ -1334,9 +1334,11 @@ export async function createTerminal(
     ptyProcess.kill();
   }
 
-  // On Windows, node-pty's kill only closes the pseudoconsole and kills the console's
-  // processes after a helper process it forks reports them. A worker that exits right after
-  // killAndWait drops that kill, and the program keeps running. Kill the tree ourselves.
+  // On Windows, node-pty's kill closes the pseudoconsole at once and kills the console's
+  // processes only after a helper process it forks reports them. Closing the pseudoconsole
+  // closes the output pipe, and node-pty reports that as the program's exit. A worker that
+  // exits right after killAndWait drops the helper's kill, and the program keeps running.
+  // Kill the tree ourselves.
   async function forceKillPtyProcess(): Promise<void> {
     if (process.platform !== "win32") {
       ptyProcess.kill("SIGKILL");
@@ -1379,6 +1381,11 @@ export async function createTerminal(
 
     if (!processExited) {
       try {
+        // On Windows, closing the pseudoconsole can report PTY exit before
+        // the program ends. Kill its process tree before closing the console.
+        if (process.platform === "win32") {
+          await forceKillPtyProcess();
+        }
         killPtyProcess();
       } catch {
         // process may already be gone

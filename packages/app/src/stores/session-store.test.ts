@@ -5,6 +5,7 @@ import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 
 import {
   normalizeWorkspaceDescriptor,
+  selectAgentLoadingWait,
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   selectAgentTimelineState,
@@ -311,6 +312,44 @@ describe("agent timeline state", () => {
       phase: "idle",
       cancellationRequestId: null,
     });
+  });
+});
+
+describe("what a loading agent pane waits on", () => {
+  const session = () => useSessionStore.getState().sessions["test-server"];
+  const wait = (agentId = "agent-1") => selectAgentLoadingWait(session(), agentId);
+
+  it("waits on the cache for an agent until the cached directory is read", () => {
+    initializeTestSession();
+
+    expect(wait()).toEqual({ waitingFor: "agent", source: "cache" });
+  });
+
+  it("waits on the host for an agent the cached directory did not have", () => {
+    initializeTestSession();
+    useSessionStore.getState().markCachedDirectoryRestored("test-server");
+
+    expect(wait()).toEqual({ waitingFor: "agent", source: "host" });
+  });
+
+  it("waits on the history cache for a cached agent once the directory is read", () => {
+    initializeTestSession();
+    useSessionStore
+      .getState()
+      .setAgents("test-server", new Map([["agent-1", createTestAgent("agent-1")]]));
+    useSessionStore.getState().markCachedDirectoryRestored("test-server");
+
+    expect(wait()).toEqual({ waitingFor: "history", source: "cache" });
+  });
+
+  it("waits on the host for history the cache did not have", () => {
+    initializeTestSession();
+    useSessionStore
+      .getState()
+      .setAgents("test-server", new Map([["agent-1", createTestAgent("agent-1")]]));
+    useSessionStore.getState().markCachedTimelineRestored("test-server", "agent-1");
+
+    expect(wait()).toEqual({ waitingFor: "history", source: "host" });
   });
 });
 

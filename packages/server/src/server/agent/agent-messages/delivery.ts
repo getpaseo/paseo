@@ -5,6 +5,7 @@ import {
   type PromptDispatchResult,
 } from "../agent-prompt.js";
 import { randomUUID } from "node:crypto";
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type { AgentPromptInput, AgentPromptContentBlock } from "../agent-sdk-types.js";
 import { envelopeMessage, prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
@@ -19,6 +20,7 @@ interface Message {
   messageId?: string;
   source?: AgentPromptSource;
   prompt: AgentPromptInput;
+  uploadedImages?: readonly UploadedImage[];
   sessionMode?: string;
   unarchive?: boolean;
   clearPendingPermissions?: boolean;
@@ -73,6 +75,7 @@ interface DispatchRequest {
   recipientId: string;
   messageIds: readonly string[];
   prompt: AgentPromptInput;
+  uploadedImages: readonly UploadedImage[];
   activeTurnBehavior: "steer" | "interrupt";
   idleOnly: boolean;
   /**
@@ -88,6 +91,7 @@ interface DispatchRequest {
 interface DirectPrompt {
   recipientId: string;
   prompt: AgentPromptInput;
+  uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
   messageId?: string;
   sessionMode?: string;
@@ -96,6 +100,7 @@ interface DirectPrompt {
 /** The provider prompt a direct prompt became. Unchanged when nothing was queued. */
 interface JoinedPrompt {
   prompt: AgentPromptInput;
+  uploadedImages: readonly UploadedImage[];
   messageId?: string;
   sessionMode?: string;
   unarchive: boolean;
@@ -254,6 +259,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       },
       messageIds: messages.map((message) => message.receipt.messageId),
       prompt: formatBatch(messages),
+      uploadedImages: messages.flatMap((message) => message.uploadedImages ?? []),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
       activeTurnBehavior: messages.some((message) => message.urgency === "interrupt")
         ? "interrupt"
@@ -514,6 +520,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const own = prepareAgentMessage(direct.prompt, direct.source, direct.messageId);
       return {
         prompt: own.prompt,
+        uploadedImages: direct.uploadedImages ?? [],
         messageId: own.messageId,
         sessionMode: direct.sessionMode,
         unarchive: direct.unarchive !== false,
@@ -524,6 +531,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const own = envelopeMessage(direct.prompt, direct.source ?? null, direct.messageId);
     return {
       prompt: combine([...queued.map(envelopeEntry), own.prompt]),
+      uploadedImages: [
+        ...queued.flatMap((message) => message.uploadedImages ?? []),
+        ...(direct.uploadedImages ?? []),
+      ],
       messageId: own.messageId,
       sessionMode:
         direct.sessionMode ?? queued.findLast((message) => message.sessionMode)?.sessionMode,

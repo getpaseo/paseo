@@ -143,8 +143,11 @@ export class PluginRegistry {
           once: true,
         });
         const runtime = this.dependencies.createRuntime(installation, options.audio);
-        const evaluated = runPluginClientBundle(entry.id, entry.clientBundle, runtime, () =>
-          this.publish(),
+        const evaluated = runPluginClientBundle(
+          { serverId, pluginId: entry.id },
+          entry.clientBundle,
+          runtime,
+          () => this.publish(),
         );
         Object.assign(installation, evaluated);
         const paseo = installation.paseo;

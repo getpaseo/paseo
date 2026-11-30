@@ -63,6 +63,11 @@ function extractOutputOptions(options: CommandOptions): OutputOptions {
   };
 }
 
+export function isHumanOutput(options: CommandOptions): boolean {
+  const { format, quiet } = extractOutputOptions(options);
+  return format === "table" && !quiet;
+}
+
 /**
  * Wrap a command handler to automatically render output.
  *

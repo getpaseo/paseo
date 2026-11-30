@@ -1,14 +1,14 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { FlatList, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { AlertTriangle, ChevronDown, ChevronUp, Layers, Pencil } from "lucide-react-native";
+import { AlertTriangle, ChevronDown, Layers } from "lucide-react-native";
 import type { AgentProfilePickerRow } from "@/agent-profiles";
+import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-boundary";
 import {
-  IndependentScrollBoundary,
+  MODEL_PICKER_ROW_HEIGHT,
   ModelBrowserLoadingState,
   ModelBrowserNoProviders,
-  ModelBrowserRow,
   ModelBrowserSectionHeading,
   ModelProviderGlyph,
   ModelSearchNoMatches,
@@ -16,12 +16,14 @@ import {
 } from "@/components/model-browser";
 import {
   CustomizeProviderButton,
+  EditProfilesButton,
   ModelPickerItemRow,
   type ModelPickerActions,
 } from "@/components/model-browser-panes";
 import type { ModelPickerListItem } from "@/components/model-browser-panes-view";
 import { groupProfilesByProviderModel } from "@/components/model-browser-view";
 import {
+  buildMobileProfileListItems,
   createMobileModelPageState,
   projectMobileModelPage,
   reduceMobileModelPage,
@@ -30,41 +32,39 @@ import {
   type MobileModelPageInput,
   type MobileModelPageProjection,
   type MobileModelSection,
-  type MobileProfilesSection,
   type MobileProviderSection,
 } from "@/components/mobile-model-page-view";
 import { SettingsCard } from "@/components/settings";
-import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import {
   FlatList as SheetFlatList,
   ScrollView as SheetScrollView,
 } from "@/components/ui/scroll-view";
+import { useInitialFlatListScroll } from "@/components/ui/scroll-reveal";
 import { SearchField } from "@/components/ui/search-field";
-import { useRevealActiveFlatListRow } from "@/components/ui/scroll-reveal";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { settingsStyles } from "@/styles/settings";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 /**
- * The open accordion section lists its rows in a box of one fixed height, about five rows, that
- * scrolls on its own. Opening another section, unfolding older models or loading never moves the
- * sections below it, so they stay where the thumb left them.
+ * The open accordion section lists its rows in a box capped at about five rows that scrolls on its
+ * own. Opening another section, unfolding older models, or loading never moves the sections below
+ * it, so they stay where the thumb left them.
  */
 export const MOBILE_EXPANDED_PROVIDER_HEIGHT = 220;
 
 /** Theme-free: the sheet scrollers drop a themed contentContainerStyle on web (docs/unistyles.md). */
 const LIST_CONTENT = { paddingBottom: 4 };
 const SHEET_LIST_CARD_LIST = { flexGrow: 0, flexShrink: 1, minHeight: 0 };
-const EXPANDED_A11Y_STATE = { expanded: true };
+const SECTION_HEADER_HEIGHT = 44;
 
 const ThemedAlertTriangle = withUnistyles(AlertTriangle);
 const ThemedChevronDown = withUnistyles(ChevronDown);
-const ThemedChevronUp = withUnistyles(ChevronUp);
 const ThemedLayers = withUnistyles(Layers);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const foregroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const foregroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 // React Native Web blurs the focused input on every scroll in "on-drag" mode.
 const KEYBOARD_DISMISS_MODE = isNative ? "on-drag" : "none";
@@ -86,6 +86,7 @@ export function useMobileModelPage(input: {
   providers: readonly ProviderSelectorProvider[];
   profiles?: readonly AgentProfilePickerRow[] | null;
   canCreateProfile?: boolean;
+  showProfilesSection?: boolean;
   selectedProvider: string;
   selectedModel: string;
 }): MobileModelPage {
@@ -93,12 +94,20 @@ export function useMobileModelPage(input: {
     providers,
     profiles = null,
     canCreateProfile = false,
+    showProfilesSection = true,
     selectedProvider,
     selectedModel,
   } = input;
   const pageInput = useMemo<MobileModelPageInput<AgentProfilePickerRow>>(
-    () => ({ providers, profiles, canCreateProfile, selectedProvider, selectedModel }),
-    [canCreateProfile, profiles, providers, selectedModel, selectedProvider],
+    () => ({
+      providers,
+      profiles,
+      canCreateProfile,
+      showProfilesSection,
+      selectedProvider,
+      selectedModel,
+    }),
+    [canCreateProfile, profiles, providers, selectedModel, selectedProvider, showProfilesSection],
   );
   const inputRef = useRef(pageInput);
   inputRef.current = pageInput;
@@ -150,6 +159,7 @@ export function SheetSearchDock({
         placeholder={placeholder}
         clearAccessibilityLabel={t("providerCatalog.clearSearch")}
         fullWidth
+        variant="card"
         testID={testID}
         clearTestID={testID ? `${testID}-clear` : undefined}
       />
@@ -255,6 +265,21 @@ export function MobileModelPageView({
       ),
     [renderItem],
   );
+  const singleProviderSection =
+    projection.kind === "browse" && !projection.showSectionHeaders
+      ? projection.sections[0]
+      : undefined;
+  const singleProviderHeader = useMemo(
+    () =>
+      singleProviderSection?.kind === "provider" ? (
+        <ProviderSectionHeader
+          section={singleProviderSection}
+          serverId={serverId}
+          collapsible={false}
+        />
+      ) : undefined,
+    [serverId, singleProviderSection],
+  );
 
   if (projection.kind === "noProviders") {
     return (
@@ -288,12 +313,8 @@ export function MobileModelPageView({
     );
   }
   if (!projection.showSectionHeaders) {
-    const section = projection.sections[0];
     return (
-      <View style={styles.page} testID="mobile-model-page">
-        {section?.kind === "provider" ? (
-          <ExpandedProviderHeader section={section} serverId={serverId} />
-        ) : null}
+      <SheetListCard header={singleProviderHeader} testID="mobile-model-page">
         {projection.body ? (
           <SectionBody
             body={projection.body}
@@ -304,7 +325,7 @@ export function MobileModelPageView({
             isRetryingProvider={actions.isRetryingProvider}
           />
         ) : null}
-      </View>
+      </SheetListCard>
     );
   }
   return (
@@ -321,8 +342,8 @@ export function MobileModelPageView({
           <AccordionSectionCard
             key={section.key}
             section={section}
-            body={projection.body}
-            selectedIndex={projection.selectedIndex}
+            body={section.expanded ? projection.body : null}
+            selectedIndex={section.expanded ? projection.selectedIndex : null}
             serverId={serverId}
             actions={actions}
             renderItem={renderItem}
@@ -331,6 +352,92 @@ export function MobileModelPageView({
         ))}
       </View>
     </SheetScrollView>
+  );
+}
+
+/**
+ * The collapsible Profiles card extracted onto Agent settings Home, using the same header and
+ * scrollable list as the Model accordion.
+ */
+export function CollapsibleProfilesCard({
+  profiles,
+  expanded,
+  onToggle,
+  serverId,
+  onApplyProfile,
+  onEditProfiles,
+}: {
+  profiles: readonly AgentProfilePickerRow[];
+  expanded: boolean;
+  onToggle: () => void;
+  serverId: string | null;
+  onApplyProfile?: (profileId: string) => void;
+  onEditProfiles?: () => void;
+}) {
+  const { t } = useTranslation();
+  const items = useMemo(
+    () => buildMobileProfileListItems(profiles, Boolean(onEditProfiles)),
+    [onEditProfiles, profiles],
+  );
+  const actions = useMemo<ModelPickerActions>(
+    () => ({
+      onSelect: noop,
+      onApplyProfile,
+      onEditProfiles,
+      isRetryingProvider: false,
+    }),
+    [onApplyProfile, onEditProfiles],
+  );
+  const emptyLookup = useMemo(() => new Map<string, AgentProfilePickerRow[]>(), []);
+  const renderItem = useCallback(
+    ({ item }: { item: ModelPickerListItem<AgentProfilePickerRow> }) => (
+      <ModelPickerItemRow
+        item={item}
+        active={false}
+        selected={false}
+        inSearch={false}
+        serverId={serverId}
+        profiledLookup={emptyLookup}
+        onToggleFold={noop}
+        onActivate={noop}
+        actions={actions}
+      />
+    ),
+    [actions, emptyLookup, serverId],
+  );
+  const leading = useMemo(
+    () => <ThemedLayers size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />,
+    [],
+  );
+  const trailingAction = useMemo(
+    () => (expanded && onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null),
+    [expanded, onEditProfiles],
+  );
+  const viewportHeight = computeBoundedListHeight(items.length);
+
+  return (
+    <SettingsCard testID="agent-controls-profiles-card">
+      <CollapsibleSectionHeader
+        leading={leading}
+        title={t("modelSelector.profiles")}
+        expanded={expanded}
+        trailing={trailingAction}
+        onToggle={onToggle}
+        testID="agent-controls-profiles"
+      />
+      {expanded && items.length > 0 ? (
+        <IndependentScrollBoundary>
+          <SectionItemList
+            items={items}
+            selectedIndex={null}
+            renderItem={renderItem}
+            fill={false}
+            viewportHeight={viewportHeight}
+            testID="agent-controls-profiles-list"
+          />
+        </IndependentScrollBoundary>
+      ) : null}
+    </SettingsCard>
   );
 }
 
@@ -351,29 +458,27 @@ function AccordionSectionCard({
   renderItem: ModelItemRenderer;
   onToggle: (action: MobileModelPageAction) => void;
 }) {
-  if (!section.expanded) {
-    return (
-      <SettingsCard>
-        {section.kind === "profiles" ? (
-          <CollapsedProfilesRow section={section} onToggle={onToggle} />
-        ) : (
-          <CollapsedProviderRow section={section} serverId={serverId} onToggle={onToggle} />
-        )}
-      </SettingsCard>
-    );
-  }
+  const handleToggle = useCallback(
+    () => onToggle({ kind: "toggleSection", key: section.key }),
+    [onToggle, section.key],
+  );
   return (
     <SettingsCard>
       {section.kind === "profiles" ? (
-        <ExpandedProfilesHeader
-          section={section}
+        <ProfilesSectionHeader
+          expanded={section.expanded}
           onEditProfiles={actions.onEditProfiles}
-          onToggle={onToggle}
+          onToggle={handleToggle}
         />
       ) : (
-        <ExpandedProviderHeader section={section} serverId={serverId} onToggle={onToggle} />
+        <ProviderSectionHeader
+          section={section}
+          serverId={serverId}
+          collapsible
+          onToggle={handleToggle}
+        />
       )}
-      {body ? (
+      {section.expanded && body ? (
         <SectionBody
           body={body}
           selectedIndex={selectedIndex}
@@ -389,12 +494,25 @@ function AccordionSectionCard({
 
 /**
  * An inset card holding one sheet list, on the same rail as the browse sections' cards. It grows
- * with the list, then the list scrolls inside it.
+ * with the list, then the list scrolls inside it while its optional header stays fixed.
  */
-function SheetListCard({ children }: { children: ReactNode }) {
+function SheetListCard({
+  header,
+  children,
+  testID,
+}: {
+  header?: ReactNode;
+  children: ReactNode;
+  testID?: string;
+}) {
   return (
-    <View style={styles.listCardPage}>
-      <SettingsCard shrink>{children}</SettingsCard>
+    <View style={styles.listCardPage} testID={testID}>
+      <View style={[settingsStyles.card, styles.listCard]}>
+        {header ? <View style={styles.listCardHeader}>{header}</View> : null}
+        <View style={[header ? settingsStyles.rowBorder : undefined, styles.listCardBody]}>
+          {children}
+        </View>
+      </View>
     </View>
   );
 }
@@ -409,269 +527,166 @@ function getSearchEntryKey(entry: SearchEntry): string {
   return entry.key;
 }
 
-function useSectionSummary(section: MobileProviderSection): string {
-  const { t } = useTranslation();
-  if (section.folds) {
-    return t("modelSelector.shownOfTotal", { shown: section.shown, total: section.total });
-  }
-  return String(section.total);
+function computeBoundedListHeight(itemCount: number): number {
+  return Math.min(
+    Math.max(itemCount, 1) * MODEL_PICKER_ROW_HEIGHT + LIST_CONTENT.paddingBottom,
+    MOBILE_EXPANDED_PROVIDER_HEIGHT,
+  );
 }
 
-function ExpandedSectionHeader({
+/**
+ * One header component shared across collapsed and expanded states so toggling never shifts the
+ * icon, label, or chevron.
+ */
+function CollapsibleSectionHeader({
   leading,
   title,
-  summary,
+  expanded,
   trailing,
-  onCollapse,
+  onToggle,
   testID,
 }: {
   leading: ReactNode;
   title: string;
-  summary: string | null;
+  expanded: boolean;
   trailing?: ReactNode;
-  onCollapse?: () => void;
+  onToggle?: () => void;
   testID: string;
 }) {
-  const titleContent = (
-    <>
-      <View style={styles.glyph}>{leading}</View>
-      <Text style={styles.expandedTitle} numberOfLines={1}>
-        {title}
-        {summary !== null ? <Text style={styles.summary}>{` · ${summary}`}</Text> : null}
-      </Text>
-    </>
+  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  const webExpandedProps = useMemo(
+    () => (isWeb ? ({ "aria-expanded": expanded } as const) : null),
+    [expanded],
   );
-  if (!onCollapse) {
-    return (
-      <View style={styles.expandedHeader} testID={testID}>
-        <View style={styles.expandedTrigger}>{titleContent}</View>
-        {trailing}
-      </View>
-    );
-  }
   return (
-    <View style={styles.expandedHeader}>
-      <PressHighlight
-        onPress={onCollapse}
-        accessibilityRole="button"
-        accessibilityState={EXPANDED_A11Y_STATE}
-        style={styles.expandedTrigger}
-        testID={testID}
-      >
-        {titleContent}
-      </PressHighlight>
-      <View style={styles.expandedTrailing}>
-        {trailing}
+    <View style={styles.sectionHeader}>
+      {onToggle ? (
         <PressHighlight
-          onPress={onCollapse}
-          hitSlop={8}
+          {...webExpandedProps}
+          onPress={onToggle}
           accessibilityRole="button"
           accessibilityLabel={title}
-          accessibilityState={EXPANDED_A11Y_STATE}
-          style={styles.collapseChevron}
-        >
-          <ThemedChevronUp size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
-        </PressHighlight>
+          accessibilityState={accessibilityState}
+          style={styles.sectionHeaderPress}
+          highlightStyle={styles.sectionHeaderPressed}
+          testID={testID}
+        />
+      ) : null}
+      <View style={[styles.glyph, styles.passThrough]}>{leading}</View>
+      <View style={[styles.sectionTitleWrap, styles.passThrough]}>
+        <Text style={styles.sectionTitle} numberOfLines={1} testID={onToggle ? undefined : testID}>
+          {title}
+        </Text>
+      </View>
+      <View style={[styles.sectionTrailing, styles.boxNone]}>
+        {trailing}
+        {onToggle ? (
+          <View
+            style={[styles.chevronSlot, expanded && styles.chevronExpanded, styles.passThrough]}
+          >
+            <ThemedChevronDown size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
+          </View>
+        ) : null}
       </View>
     </View>
   );
 }
 
-function ExpandedProfilesHeader({
-  section,
+function ProfilesSectionHeader({
+  expanded,
   onEditProfiles,
   onToggle,
 }: {
-  section: MobileProfilesSection;
+  expanded: boolean;
   onEditProfiles?: () => void;
-  onToggle: (action: MobileModelPageAction) => void;
+  onToggle: () => void;
 }) {
   const { t } = useTranslation();
-  const handleCollapse = useCallback(
-    () => onToggle({ kind: "toggleSection", key: section.key }),
-    [onToggle, section.key],
-  );
   const leading = useMemo(
-    () => <ThemedLayers size={ICON_SIZE.sm} uniProps={foregroundMapping} />,
-    [],
-  );
-  const trailing = useMemo(
-    () =>
-      onEditProfiles ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          leftIcon={Pencil}
-          onPress={onEditProfiles}
-          accessibilityLabel={t("modelSelector.editProfilesLabel")}
-          testID="model-profiles-edit"
-        />
-      ) : null,
-    [onEditProfiles, t],
-  );
-  return (
-    <ExpandedSectionHeader
-      leading={leading}
-      title={t("modelSelector.profiles")}
-      summary={String(section.count)}
-      trailing={trailing}
-      onCollapse={handleCollapse}
-      testID="model-profiles-section"
-    />
-  );
-}
-
-function CollapsedProfilesRow({
-  section,
-  onToggle,
-}: {
-  section: MobileProfilesSection;
-  onToggle: (action: MobileModelPageAction) => void;
-}) {
-  const { t } = useTranslation();
-  const handlePress = useCallback(
-    () => onToggle({ kind: "toggleSection", key: section.key }),
-    [onToggle, section.key],
-  );
-  const leadingSlot = useMemo(
     () => <ThemedLayers size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />,
     [],
   );
-  const trailingSlot = useMemo(
-    () => (
-      <View style={styles.collapsedTrailing}>
-        <Text style={styles.summary}>{section.count}</Text>
-        <ThemedChevronDown size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
-      </View>
-    ),
-    [section.count],
-  );
-  return (
-    <ModelBrowserRow
-      label={t("modelSelector.profiles")}
-      leadingSlot={leadingSlot}
-      trailingSlot={trailingSlot}
-      spacing="provider"
-      onPress={handlePress}
-      testID="model-picker-rail-profiles"
-    />
-  );
-}
-
-function ExpandedProviderHeader({
-  section,
-  serverId,
-  onToggle,
-}: {
-  section: MobileProviderSection;
-  serverId: string | null;
-  onToggle?: (action: MobileModelPageAction) => void;
-}) {
-  const summary = useSectionSummary(section);
-  const handleCollapse = useCallback(
-    () => onToggle?.({ kind: "toggleSection", key: section.key }),
-    [onToggle, section.key],
-  );
-  const leading = useMemo(
-    () => (
-      <ModelProviderGlyph
-        provider={section.providerId}
-        serverId={serverId}
-        size={ICON_SIZE.sm}
-        tone="foreground"
-      />
-    ),
-    [section.providerId, serverId],
-  );
   const trailing = useMemo(
-    () =>
-      serverId ? (
-        <CustomizeProviderButton
-          serverId={serverId}
-          providerId={section.providerId}
-          providerLabel={section.label}
-        />
-      ) : null,
-    [section.label, section.providerId, serverId],
+    () => (expanded && onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null),
+    [expanded, onEditProfiles],
   );
   return (
-    <ExpandedSectionHeader
+    <CollapsibleSectionHeader
       leading={leading}
-      title={section.label}
-      summary={section.status === "ready" ? summary : null}
+      title={t("modelSelector.profiles")}
+      expanded={expanded}
       trailing={trailing}
-      onCollapse={onToggle ? handleCollapse : undefined}
-      testID={`model-provider-section-${section.providerId}`}
+      onToggle={onToggle}
+      testID={expanded ? "model-profiles-section" : "model-picker-rail-profiles"}
     />
   );
 }
 
-function CollapsedProviderRow({
+function ProviderSectionHeader({
   section,
   serverId,
+  collapsible,
   onToggle,
 }: {
   section: MobileProviderSection;
   serverId: string | null;
-  onToggle: (action: MobileModelPageAction) => void;
+  collapsible: boolean;
+  onToggle?: () => void;
 }) {
-  const summary = useSectionSummary(section);
-  const handlePress = useCallback(
-    () => onToggle({ kind: "toggleSection", key: section.key }),
-    [onToggle, section.key],
-  );
-  const leadingSlot = useMemo(
+  const leading = useMemo(
     () => (
       <ModelProviderGlyph provider={section.providerId} serverId={serverId} size={ICON_SIZE.sm} />
     ),
     [section.providerId, serverId],
   );
-  const trailingSlot = useMemo(
-    () => (
-      <View style={styles.collapsedTrailing}>
-        <CollapsedStatus section={section} summary={summary} />
-        <ThemedChevronDown size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
-      </View>
-    ),
-    [section, summary],
-  );
+  const trailing = useMemo(() => {
+    if (section.expanded) {
+      return serverId ? (
+        <CustomizeProviderButton
+          serverId={serverId}
+          providerId={section.providerId}
+          providerLabel={section.label}
+        />
+      ) : null;
+    }
+    if (section.status === "loading") {
+      return (
+        <View style={[styles.spinner, styles.passThrough]}>
+          <ThemedLoadingSpinner size="small" uniProps={foregroundMutedMapping} />
+        </View>
+      );
+    }
+    if (section.status === "error") {
+      return (
+        <View style={styles.passThrough}>
+          <ThemedAlertTriangle size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
+        </View>
+      );
+    }
+    return null;
+  }, [section.expanded, section.label, section.providerId, section.status, serverId]);
+
   return (
-    <ModelBrowserRow
-      label={section.label}
-      leadingSlot={leadingSlot}
-      trailingSlot={trailingSlot}
-      spacing="provider"
-      onPress={handlePress}
-      testID={`model-provider-${section.providerId}`}
+    <CollapsibleSectionHeader
+      leading={leading}
+      title={section.label}
+      expanded={section.expanded}
+      trailing={trailing}
+      onToggle={collapsible ? onToggle : undefined}
+      testID={
+        section.expanded
+          ? `model-provider-section-${section.providerId}`
+          : `model-provider-${section.providerId}`
+      }
     />
   );
-}
-
-function CollapsedStatus({
-  section,
-  summary,
-}: {
-  section: MobileProviderSection;
-  summary: string;
-}) {
-  if (section.status === "loading") {
-    return (
-      <View style={styles.spinner}>
-        <ThemedLoadingSpinner size="small" uniProps={foregroundMutedMapping} />
-      </View>
-    );
-  }
-  if (section.status === "error") {
-    return <ThemedAlertTriangle size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />;
-  }
-  return <Text style={styles.summary}>{summary}</Text>;
 }
 
 type ModelItemRenderer = ({
   item,
 }: {
   item: ModelPickerListItem<AgentProfilePickerRow>;
-}) => React.ReactElement;
+}) => ReactElement;
 
 function SectionBody({
   body,
@@ -689,7 +704,7 @@ function SectionBody({
   onRetryProvider: ModelPickerActions["onRetryProvider"];
   isRetryingProvider: boolean;
 }) {
-  const frameStyle = fill ? styles.page : styles.fixedViewport;
+  const frameStyle = fill ? styles.fillState : styles.fixedViewport;
   if (body.kind === "providerLoading") {
     return (
       <View style={[frameStyle, styles.centered]}>
@@ -710,58 +725,91 @@ function SectionBody({
     );
   }
   const listKey = body.kind === "profiles" ? "profiles" : body.providerId;
+  const viewportHeight =
+    body.kind === "profiles"
+      ? computeBoundedListHeight(body.items.length)
+      : MOBILE_EXPANDED_PROVIDER_HEIGHT;
   const list = (
     <SectionItemList
-      // Each section is a new list, which opens at its top or at the selected model.
+      // Each section is a new list, which opens directly at its top or at the selected model.
       key={listKey}
       items={body.items}
       selectedIndex={selectedIndex}
       renderItem={renderItem}
       fill={fill}
+      viewportHeight={viewportHeight}
     />
   );
   // The lone provider's list is the page's only scroller; a fixed box scrolls inside the page's.
   return fill ? list : <IndependentScrollBoundary>{list}</IndependentScrollBoundary>;
 }
 
-/** Opens with the selected model in view, such as an older model behind the opened fold. */
+function getModelItemLayout(
+  _data: ArrayLike<ModelPickerListItem<AgentProfilePickerRow>> | null | undefined,
+  index: number,
+) {
+  return {
+    length: MODEL_PICKER_ROW_HEIGHT,
+    offset: index * MODEL_PICKER_ROW_HEIGHT,
+    index,
+  };
+}
+
+function modelItemOffset(index: number): number {
+  return index * MODEL_PICKER_ROW_HEIGHT;
+}
+
+/** Opens with the selected model already in view via `getItemLayout` + `initialScrollIndex`. */
 function SectionItemList({
   items,
   selectedIndex,
   renderItem,
   fill,
+  viewportHeight,
+  testID = "compact-model-list",
 }: {
   items: ModelPickerListItem<AgentProfilePickerRow>[];
   selectedIndex: number | null;
   renderItem: ModelItemRenderer;
   fill: boolean;
+  viewportHeight: number;
+  testID?: string;
 }) {
   const listRef = useRef<FlatList<ModelPickerListItem<AgentProfilePickerRow>>>(null);
-  // Waits for the first visible rows, so a selection already in view never scrolls the list.
-  const reveal = useRevealActiveFlatListRow({
+  const { initialScrollIndex, contentOffset } = useInitialFlatListScroll({
     listRef,
+    selectedIndex,
     itemCount: items.length,
-    activeIndex: selectedIndex,
-    waitForViewable: true,
+    visibleCount: Math.max(1, Math.floor(viewportHeight / MODEL_PICKER_ROW_HEIGHT)),
+    offsetForIndex: modelItemOffset,
   });
+
+  const boxStyle = useMemo(() => {
+    if (fill) return SHEET_LIST_CARD_LIST;
+    if (viewportHeight === MOBILE_EXPANDED_PROVIDER_HEIGHT) return styles.fixedViewport;
+    return [styles.boundedViewport, inlineUnistylesStyle({ height: viewportHeight })];
+  }, [fill, viewportHeight]);
+
+  // A lone provider's list is the sheet's own scroller, so it must integrate with the bottom sheet
+  // gesture handler (SheetFlatList); an accordion list scrolls independently inside SheetScrollView.
+  const ListComponent = fill ? SheetFlatList : FlatList;
+
   return (
-    <FlatList
+    <ListComponent
       ref={listRef}
       data={items}
       renderItem={renderItem}
       keyExtractor={getItemKey}
-      style={fill ? styles.page : styles.fixedViewport}
+      getItemLayout={getModelItemLayout}
+      initialScrollIndex={initialScrollIndex}
+      contentOffset={contentOffset}
+      style={boxStyle}
       contentContainerStyle={LIST_CONTENT}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode={KEYBOARD_DISMISS_MODE}
       showsVerticalScrollIndicator
-      nestedScrollEnabled
-      onScrollToIndexFailed={reveal.onScrollToIndexFailed}
-      onViewableItemsChanged={reveal.onViewableItemsChanged}
-      viewabilityConfig={reveal.viewabilityConfig}
-      onContentSizeChange={reveal.onContentSizeChange}
-      onLayout={reveal.onLayout}
-      testID="compact-model-list"
+      nestedScrollEnabled={!fill}
+      testID={testID}
     />
   );
 }
@@ -778,67 +826,85 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.spacing[2],
     paddingBottom: theme.spacing[2],
   },
+  listCard: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  listCardHeader: {
+    flexShrink: 0,
+  },
+  listCardBody: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  fillState: {
+    minHeight: MOBILE_EXPANDED_PROVIDER_HEIGHT,
+  },
   sections: {
     paddingHorizontal: theme.spacing[4],
     paddingTop: theme.spacing[2],
     paddingBottom: theme.spacing[4],
     gap: theme.spacing[2],
   },
-  expandedHeader: {
-    minHeight: 44,
-    flexDirection: "row",
-    alignItems: "center",
-    // The model rows' leading rail (ModelBrowserRow), so the section glyph sits above theirs.
-    paddingLeft: isNative ? theme.spacing[6] : theme.spacing[3],
-    paddingRight: isNative ? theme.spacing[6] : theme.spacing[3],
-  },
-  expandedTrigger: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 44,
+  sectionHeader: {
+    height: SECTION_HEADER_HEIGHT,
+    position: "relative",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+    // Matches ModelBrowserRow's leading/trailing rail so icons and chevrons line up cleanly.
+    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
   },
-  expandedTrailing: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
+  sectionHeaderPress: {
+    ...StyleSheet.absoluteFill,
   },
-  collapseChevron: {
-    minWidth: 24,
-    minHeight: 44,
-    alignItems: "center",
-    justifyContent: "center",
+  sectionHeaderPressed: {
+    backgroundColor: theme.colors.surface2,
+  },
+  passThrough: {
+    pointerEvents: "none",
+  },
+  boxNone: {
+    pointerEvents: "box-none",
   },
   glyph: {
     width: 16,
     alignItems: "center",
     justifyContent: "center",
   },
-  expandedTitle: {
+  sectionTitleWrap: {
     flex: 1,
     minWidth: 0,
+  },
+  sectionTitle: {
     fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
+    fontWeight: theme.fontWeight.normal,
     color: theme.colors.foreground,
   },
-  summary: {
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.normal,
-    color: theme.colors.foregroundMuted,
-    fontVariant: ["tabular-nums"],
-  },
-  collapsedTrailing: {
+  sectionTrailing: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  // Optical: matches SettingsRowHeader's chevron overhang so the glyph sits on the trailing rail.
+  chevronSlot: {
+    width: ICON_SIZE.sm,
+    height: ICON_SIZE.sm,
+    marginRight: -theme.spacing[1],
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  chevronExpanded: {
+    transform: [{ rotate: "180deg" }],
   },
   spinner: {
     transform: [{ scale: 0.7 }],
   },
   fixedViewport: {
     height: MOBILE_EXPANDED_PROVIDER_HEIGHT,
+    flexGrow: 0,
+  },
+  boundedViewport: {
     flexGrow: 0,
   },
   centered: {
@@ -849,4 +915,14 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     flexDirection: "row",
   },
+  searchFooter: {
+    // Matches the card inset (`styles.sections` / `styles.listCardPage`) so the search box shares
+    // its outer left and right rails with the provider cards above it.
+    paddingHorizontal: theme.spacing[4],
+  },
 }));
+
+/** Read at render time rather than module scope (docs/unistyles.md). */
+export function getSheetSearchFooterStyle() {
+  return styles.searchFooter;
+}

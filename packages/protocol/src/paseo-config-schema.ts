@@ -10,7 +10,6 @@ export const PaseoServicePortAllocationSchema = z
     // existing servicePorts configurations remain valid without an edit.
     blockSize: z.number().int().min(1).max(1000).optional(),
   })
-  .strict()
   .refine(
     (value) =>
       value.range !== undefined || value.portScript !== undefined || value.blockSize !== undefined,
