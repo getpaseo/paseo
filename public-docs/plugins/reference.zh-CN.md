@@ -1663,7 +1663,7 @@ export default function contribute(client: PluginClientContext) {
 `workspaceId`、只读的 `params`、`revision` 和 `tab`。工作区面板使用空的
 `PluginWorkspacePanelParams`；Agent 面板的 `PluginAgentPanelParams` 包含 `agentId`。
 每次向同一标签页重新发送 params 时，`revision` 都会递增，即使请求与上次相同。
-`tab.id` 是该标签页在[工作区布局](#workspace-layout)中的 ID。它需要 Paseo 0.18.2 或更高版本。
+`tab.id` 是该标签页在[工作区布局](#workspace-layout)中的 ID。它需要 Paseo 0.18.3 或更高版本。
 
 `tab.setModified(boolean)` 标记未保存的更改，并在关闭前询问。`tab.state` 是由面板定义的持久化
 JSON，初始为 `undefined`；`tab.setState(value)` 替换整个值。每个标签页拥有独立状态。
@@ -1753,7 +1753,7 @@ if (busy === null) return null; // Agent 不可用。
 
 插件通过 `PluginWorkspaceLayout` 句柄读取并编排本客户端上某个工作区的窗格和标签页。编排不等于导航：
 任何方法都不会改变用户所在的屏幕。要在编排之后显示该工作区，请在组件中调用
-`navigation.openWorkspace({ workspaceId })`。需要 Paseo 0.18.2 或更高版本。
+`navigation.openWorkspace({ workspaceId })`。需要 Paseo 0.18.3 或更高版本。
 
 | 你所在的位置                                   | 如何获得句柄                                       |
 | ---------------------------------------------- | -------------------------------------------------- |
@@ -2100,7 +2100,7 @@ client.addCommandCenterItem({
 | `openScreen(input)`    | 全部           | 打开此插件注册的某个界面：`{ screenId, params? }`。                             |
 | `workspace`            | 工作区和 Agent | 同步的工作区快照。                                                              |
 | `agent`                | Agent          | 同步的、与之匹配的 Agent 快照。                                                 |
-| `workspaceLayout`      | 工作区和 Agent | `workspace` 的[窗格和标签页](#workspace-layout)。需要 Paseo 0.18.2 或更高版本。 |
+| `workspaceLayout`      | 工作区和 Agent | `workspace` 的[窗格和标签页](#workspace-layout)。需要 Paseo 0.18.3 或更高版本。 |
 
 未知的界面和面板 ID 会明确报错。普通的工作区、Agent、Provider 和 daemon 配置操作请使用 `paseo`。插件特有的文件系统、凭据、厂商或 daemon 本地工作请使用 `rpc`。
 

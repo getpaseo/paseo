@@ -2033,7 +2033,7 @@ Every panel receives `PluginPanelProps<Params>` with `theme`, `host`, `layout`, 
 `workspaceId`, read-only `params`, `revision`, and `tab`. Workspace panels have empty
 `PluginWorkspacePanelParams`; agent panels have `PluginAgentPanelParams` containing `agentId`.
 `revision` increments whenever params are re-sent to the same tab, including an identical request.
-`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.18.2 or
+`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.18.3 or
 later.
 
 `tab.setModified(boolean)` marks unsaved work and asks before closing. `tab.state` is opaque
@@ -2133,7 +2133,7 @@ Paseo owns tab focus, splitting, closing, persistence, query state, the API/RPC 
 A plugin reads and arranges the panes and tabs of a workspace on this client through a
 `PluginWorkspaceLayout` handle. Arranging is not navigating: no method changes the screen the user
 is on. To show the workspace after you arrange it, call `navigation.openWorkspace({ workspaceId })`
-from a component. Requires Paseo 0.18.2 or later.
+from a component. Requires Paseo 0.18.3 or later.
 
 | Where you are                                               | How to get the handle                                  |
 | ----------------------------------------------------------- | ------------------------------------------------------ |
@@ -2550,7 +2550,7 @@ Every callback receives:
 | `openScreen(input)`    | All                 | Opens one of this plugin's registered screens: `{ screenId, params? }`.                 |
 | `workspace`            | Workspace and agent | Synchronous workspace snapshot.                                                         |
 | `agent`                | Agent               | Synchronous matching agent snapshot.                                                    |
-| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.18.2 or later. |
+| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.18.3 or later. |
 
 Unknown screen and panel IDs fail visibly. Use `paseo` for normal workspace, agent, provider, and daemon-config operations. Use `rpc` for plugin-specific filesystem, credential, vendor, or daemon-local work.
 

@@ -277,7 +277,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
    * host. Components use `useWorkspaceLayout`, which returns the same handle.
    */
   workspaceLayout(workspaceId: string): PluginWorkspaceLayout;
-  // COMPAT(pluginOpenPanel): added in v0.18.2, remove after 2027-05-01
+  // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
   /**
    * @deprecated Use `workspaceLayout(workspaceId).open({ panelId }, { placement })`, then
    * `navigation.openWorkspace` when the user is somewhere else.
@@ -404,7 +404,7 @@ export interface PluginWorkspaceCommandContext extends PluginCommandCapabilities
   workspace: PluginWorkspaceSnapshot;
   /** The panes and tabs of `workspace`. */
   workspaceLayout: PluginWorkspaceLayout;
-  // COMPAT(pluginOpenPanel): added in v0.18.2, remove after 2027-05-01
+  // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
   /** @deprecated Use `workspaceLayout.open({ panelId }, { placement })`. */
   openPanel(id: string, options?: PluginOpenPanelOptions): void;
 }
@@ -415,7 +415,7 @@ export interface PluginAgentCommandContext extends PluginCommandCapabilities {
   agent: PluginAgentSnapshot;
   /** The panes and tabs of `workspace`. */
   workspaceLayout: PluginWorkspaceLayout;
-  // COMPAT(pluginOpenPanel): added in v0.18.2, remove after 2027-05-01
+  // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
   /**
    * @deprecated Use `workspaceLayout.open({ panelId }, { placement })`. An agent panel takes
    * `params: { agentId: agent.id }`.
