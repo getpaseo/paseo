@@ -206,6 +206,10 @@ class FakeDaemonClient {
     this.setConnectionState({ status: "connected" });
   }
 
+  subscribeRawMessages(_handler: (message: SessionOutboundMessage) => void): () => void {
+    return () => {};
+  }
+
   subscribeConnectionStatus(listener: (status: ConnectionState) => void): () => void {
     this.listeners.add(listener);
     listener(this.state);
