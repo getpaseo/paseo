@@ -80,7 +80,7 @@ export async function runPruneCommand(
   });
 
   try {
-    // COMPAT(projectPrune): added in v0.18.2, remove gate after 2027-06-01.
+    // COMPAT(projectPrune): added in v0.18.3, remove gate after 2027-06-01.
     if (!client.getLastServerInfoMessage()?.features?.projectPrune) {
       throw {
         code: "DAEMON_UPDATE_REQUIRED",

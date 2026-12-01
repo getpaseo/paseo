@@ -4435,7 +4435,7 @@ export const ServerInfoStatusPayloadSchema = z
         projectRemove: z.boolean().optional(),
         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectAdd: z.boolean().optional(),
-        // COMPAT(projectPrune): added in v0.18.2, remove gate after 2027-06-01.
+        // COMPAT(projectPrune): added in v0.18.3, remove gate after 2027-06-01.
         projectPrune: z.boolean().optional(),
         // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
         worktreeRestore: z.boolean().optional(),
