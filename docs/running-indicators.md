@@ -94,6 +94,11 @@ its value from the frame timestamp instead of replaying a 60 fps recording, so i
 refresh rate and needs no loop restart. `Animated.modulo` and `interpolate` turn the clock into a
 rotation or a translation, all inside the native driver.
 
+The driver ends a decay when its value moves less than 0.1 between two frames, whatever the
+deceleration. Two frames that carry the same millisecond are enough, and then every indicator on the
+clock freezes at once. The clock listens for that end and starts the decay again at the current
+time.
+
 `cycle(periodMs, { steps })` holds the position at each step. The driver still ticks every frame,
 but a view whose transform did not change is not invalidated, so nothing is drawn between steps.
 
