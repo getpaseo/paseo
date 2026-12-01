@@ -255,7 +255,6 @@ const styles = StyleSheet.create((theme) => ({
 const WEB_EXIT_DURATION_MS = 160;
 const WEB_ENTER_DURATION_MS = 160;
 const WEB_ENTER_ANIMATION_NAME = "paseo-modal-enter";
-const ALWAYS_CAN_CLOSE = () => true;
 
 // The desktop card fades in; the dim lands at once, so the screen behind is never seen undimmed
 // while the dialog arrives. A CSS animation runs from the card's first paint, so a dialog that opens
@@ -713,7 +712,7 @@ export function AdaptiveModalSheet({
   showCloseButton = true,
   visible,
   onClose,
-  canClose = ALWAYS_CAN_CLOSE,
+  canClose,
   onDismiss,
   children,
   footer,
@@ -733,9 +732,8 @@ export function AdaptiveModalSheet({
   const isMobile = useIsCompactFormFactor();
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
   const isSheet = isMobile || !isWeb;
-  const isDismissEnabled = canClose();
   const requestClose = useCallback(() => {
-    if (canClose()) onClose();
+    if (canClose?.() !== false) onClose();
   }, [canClose, onClose]);
   // The sheet registers itself; the desktop dialog does not use it.
   useDismissibleOverlay(visible && !isSheet, requestClose);
@@ -757,13 +755,15 @@ export function AdaptiveModalSheet({
     headerBack();
     return true;
   }, [headerBack]);
-  const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
-    visible,
-    isEnabled: isSheet,
-    onClose: requestClose,
-    onBack: handleBack,
-    canClose,
-  });
+  const { sheetRef, handleSheetChange, handleSheetClosed, handleSheetDismiss } =
+    useIsolatedBottomSheetVisibility({
+      visible,
+      isEnabled: isSheet,
+      onClose: requestClose,
+      onBack: handleBack,
+      canClose,
+    });
+  const onClosed = canClose ? handleSheetClosed : undefined;
   const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);
   const [isWebClosing, setIsWebClosing] = useState(false);
   const modalLayer = useGlobalOverlayLayer("modal", visible || shouldRenderWeb);
@@ -848,9 +848,10 @@ export function AdaptiveModalSheet({
         index={0}
         enableDynamicSizing={false}
         onChange={handleSheetChange}
+        onClosed={onClosed}
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
-        enableDismissOnClose={isDismissEnabled}
+        enableDismissOnClose={!canClose}
         enablePanDownToClose
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
@@ -939,8 +940,9 @@ export function AdaptiveModalSheet({
       index={0}
       enableDynamicSizing={false}
       onChange={handleSheetChange}
+      onClosed={onClosed}
       onDismiss={handleDismiss}
-      enableDismissOnClose={isDismissEnabled}
+      enableDismissOnClose={!canClose}
       handleComponent={null}
       backgroundStyle={styles.nativeDialogBackground}
       enablePanDownToClose={false}

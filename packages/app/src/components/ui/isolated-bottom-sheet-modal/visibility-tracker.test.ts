@@ -6,7 +6,7 @@ import {
 } from "./visibility-tracker";
 
 interface FakeBottomSheetEvent {
-  type: "present" | "dismiss" | "snapToIndex";
+  type: "present" | "dismiss" | "close" | "snapToIndex";
   index?: number;
 }
 
@@ -19,6 +19,10 @@ class FakeBottomSheet implements BottomSheetController {
 
   dismiss(): void {
     this.events.push({ type: "dismiss" });
+  }
+
+  close(): void {
+    this.events.push({ type: "close" });
   }
 
   snapToIndex(index: number): void {
@@ -235,17 +239,48 @@ describe("bottom sheet visibility tracker", () => {
     tracker.handleSheetIndexChange(0);
 
     tracker.handleSheetIndexChange(-1);
+    expect(sheet.events).toEqual([{ type: "present" }]);
+    tracker.handleSheetClosed();
     expect(sheet.events).toEqual([{ type: "present" }, { type: "snapToIndex", index: 0 }]);
     expect(backPress.press()).toBe(true);
     expect(sheet.events).toEqual([{ type: "present" }, { type: "snapToIndex", index: 0 }]);
 
     canClose = true;
     expect(backPress.press()).toBe(true);
+    tracker.handleSheetClosed();
     expect(sheet.events).toEqual([
       { type: "present" },
       { type: "snapToIndex", index: 0 },
+      { type: "close" },
       { type: "dismiss" },
     ]);
+  });
+
+  it("restores an interrupted guarded opening when only the close-settled signal fires", () => {
+    const sheet = new FakeBottomSheet();
+    let canClose = false;
+    let closeCount = 0;
+    const tracker = createBottomSheetVisibilityTracker({
+      onClose: () => {
+        closeCount += 1;
+      },
+      canClose: () => canClose,
+    });
+    tracker.attachController(sheet);
+    tracker.syncDesired({ visible: true });
+
+    tracker.handleSheetClosed();
+    expect(sheet.events).toEqual([{ type: "present" }, { type: "snapToIndex", index: 0 }]);
+    expect(closeCount).toBe(0);
+
+    tracker.handleSheetIndexChange(0);
+    canClose = true;
+    tracker.handleSheetClosed();
+    tracker.handleSheetClosed();
+    expect(sheet.events.at(-1)).toEqual({ type: "dismiss" });
+    expect(sheet.events.filter(({ type }) => type === "dismiss")).toHaveLength(1);
+    expect(tracker.handleSheetDismiss()).toBe(true);
+    expect(closeCount).toBe(1);
   });
 
   it("re-presents after a physical dismiss races with a pending operation", () => {
@@ -269,7 +304,7 @@ describe("bottom sheet visibility tracker", () => {
     expect(context.sheet.events).toEqual([
       { type: "present" },
       { type: "present" },
-      { type: "dismiss" },
+      { type: "close" },
     ]);
   });
 

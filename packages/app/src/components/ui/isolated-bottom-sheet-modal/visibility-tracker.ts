@@ -1,6 +1,7 @@
 export interface BottomSheetController {
   present(): void;
   dismiss(): void;
+  close(): void;
   snapToIndex(index: number): void;
 }
 
@@ -29,6 +30,7 @@ export interface BottomSheetVisibilityTracker {
   attachController(controller: BottomSheetController | null): void;
   syncDesired(input: BottomSheetVisibilityInput): void;
   handleSheetIndexChange(index: number): void;
+  handleSheetClosed(): void;
   /** Whether the dismiss was accepted rather than vetoed by the owner. */
   handleSheetDismiss(): boolean;
 }
@@ -38,8 +40,8 @@ type BottomSheetPhase = "closed" | "presenting" | "presented" | "dismissing";
 export function createBottomSheetVisibilityTracker(opts: {
   onClose: () => void;
   backPress?: BackPressSource;
-  /** Whether a user-driven close may complete right now. */
-  canClose?: () => boolean;
+  /** Whether a user-driven close may complete now. Undefined selects automatic dismissal. */
+  canClose?: () => boolean | undefined;
   /**
    * Offered the Back press before the sheet takes it as a close. Returns true when it handled
    * the press itself, such as stepping back a page inside the sheet.
@@ -70,8 +72,9 @@ export function createBottomSheetVisibilityTracker(opts: {
     releaseBackPress =
       opts.backPress?.subscribe(() => {
         if (opts.onBack?.()) return true;
-        if (!canClose()) return true;
-        dismiss();
+        const allowed = opts.canClose?.();
+        if (allowed === true) controller?.close();
+        else if (allowed === undefined) dismiss();
         return true;
       }) ?? null;
   }
@@ -136,13 +139,16 @@ export function createBottomSheetVisibilityTracker(opts: {
         }
         return;
       }
-      if (visible && !canClose()) {
-        controller?.snapToIndex(0);
-        return;
-      }
+      // Guarded sheets decide whether to dismiss from the settled-close signal.
+      if (opts.canClose?.() !== undefined) return;
       if (phase === "presenting" || phase === "presented") {
         setPhase("dismissing");
       }
+    },
+    handleSheetClosed() {
+      if (!controller || !visible || phase === "closed" || phase === "dismissing") return;
+      if (canClose()) dismiss();
+      else controller.snapToIndex(0);
     },
     handleSheetDismiss() {
       // Portal cleanup reports dismissal after the sheet leaves the tree. It is

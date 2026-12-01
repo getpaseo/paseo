@@ -464,6 +464,10 @@ test.describe("Sidebar project grouping", () => {
         .getByTestId(projectUnlinkTestId(getServerId(), crossHostProject.primaryProjectId))
         .click();
       await expect(page.getByText("Verified matches", { exact: true })).toBeVisible();
+      const backdrop = page.getByRole("button", { name: "Bottom sheet backdrop", exact: true });
+      await backdrop.click({ position: { x: 24, y: 24 } });
+      await expect(sheet).toBeHidden();
+      await expect(backdrop).toHaveCount(0);
       await expect(page).toHaveURL(workspaceUrl);
     });
   });

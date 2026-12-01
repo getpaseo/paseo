@@ -29,8 +29,6 @@ import {
 import { runOnJS, useAnimatedReaction, useSharedValue } from "react-native-reanimated";
 import { SheetBackdrop } from "./sheet-backdrop";
 
-const ALWAYS_CAN_CLOSE = () => true;
-
 type GorhomBottomSheetModalMethods = ElementRef<typeof GorhomBottomSheetModal>;
 
 /**
@@ -216,7 +214,7 @@ export function useIsolatedBottomSheetVisibility({
   isEnabled,
   onClose,
   onBack,
-  canClose = ALWAYS_CAN_CLOSE,
+  canClose,
 }: {
   visible: boolean;
   isEnabled?: boolean;
@@ -239,7 +237,7 @@ export function useIsolatedBottomSheetVisibility({
         onClose: () => onCloseRef.current(),
         backPress: systemBackPress,
         onBack: () => onBackRef.current?.() ?? false,
-        canClose: () => canCloseRef.current(),
+        canClose: () => canCloseRef.current?.(),
       }),
     [],
   );
@@ -257,6 +255,7 @@ export function useIsolatedBottomSheetVisibility({
   );
 
   const handleSheetDismiss = useCallback(() => tracker.handleSheetDismiss(), [tracker]);
+  const handleSheetClosed = useCallback(() => tracker.handleSheetClosed(), [tracker]);
 
   useEffect(() => {
     tracker.syncDesired({ visible, isEnabled });
@@ -266,6 +265,7 @@ export function useIsolatedBottomSheetVisibility({
   return {
     sheetRef: setSheetRef,
     handleSheetChange,
+    handleSheetClosed,
     handleSheetDismiss,
   };
 }
