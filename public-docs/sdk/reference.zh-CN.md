@@ -203,6 +203,10 @@ capture 接受可选的 `start`、`end`、`stripAnsi` 和 `requestId`。行范�
 
 `config.patch(patch, requestId?)` 会校验、持久化并返回更新后的配置。这个管理接口用于主机配置，而不是针对单个 Agent 的选择。一次 patch 会影响使用该 daemon 的每个客户端和之后的每个 Agent。
 
+## `client.plugins` {#clientplugins}
+
+`plugins.invoke(pluginId, method, input)` 在已连接的 daemon（包括通过 `hosts.client(serverId)` 获取的远端主机）上调用已注册的插件 RPC。`input` 与返回值均支持 JSON 值或顶层 `Uint8Array` 二进制载荷。
+
 ## `client.hosts` {#clienthosts}
 
 管理连接到所选 daemon 的主机。管理连接的 daemon 和目标主机都必须支持已连接主机功能。

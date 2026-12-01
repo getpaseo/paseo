@@ -582,6 +582,99 @@ export default function contribute(server) {
   expect((await direct.paseo.workspaces.list()).entries).toHaveLength(1);
 });
 
+test("plugins invoke remote plugin RPCs across connected hosts via hosts.client", async () => {
+  const b = await daemon();
+  const a = await daemon();
+  const { paseo, client } = await api(a);
+  const { client: directB } = await api(b);
+  const registration = await paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+  const directory = await online(paseo);
+  const serverId = directory.hosts.find(
+    (host) => host.registrationId === registration.registrationId,
+  )!.serverId!;
+
+  const callerDir = join(a.staticDir, "caller-plugin");
+  const targetDir = join(b.staticDir, "target-plugin");
+  await mkdir(callerDir);
+  await mkdir(targetDir);
+  await writeFile(
+    join(targetDir, "paseo-plugin.json"),
+    JSON.stringify({
+      id: "remote-target",
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(
+    join(targetDir, "index.server.ts"),
+    `
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+const echo = defineRpc({
+  name: "echo",
+  input: z.object({ message: z.string() }),
+  output: z.object({ echoed: z.string() }),
+});
+const flipBytes = defineRpc({
+  name: "flip-bytes",
+  input: z.instanceof(Uint8Array),
+  output: z.instanceof(Uint8Array),
+});
+export default function contribute(server) {
+  server.handle(echo, async (input) => ({ echoed: \`remote:\${input.message}\` }));
+  server.handle(flipBytes, async (input) => Uint8Array.from(input, (byte) => byte ^ 0xff));
+  return () => {};
+}`,
+  );
+  await writeFile(
+    join(callerDir, "paseo-plugin.json"),
+    JSON.stringify({
+      id: "remote-caller",
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(
+    join(callerDir, "index.server.ts"),
+    `
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+const relayInvoke = defineRpc({
+  name: "relay-invoke",
+  input: z.object({ serverId: z.string(), message: z.string() }),
+  output: z.object({ echoed: z.string(), flipped: z.array(z.number()) }),
+});
+export default function contribute(server) {
+  server.handle(relayInvoke, async (input, context) => {
+    const remote = await context.paseo.hosts.client(input.serverId);
+    try {
+      const jsonResult = (await remote.plugins.invoke("remote-target", "echo", {
+        message: input.message,
+      })) as { echoed: string };
+      const binaryResult = (await remote.plugins.invoke(
+        "remote-target",
+        "flip-bytes",
+        new Uint8Array([1, 2, 3]),
+      )) as Uint8Array;
+      return { echoed: jsonResult.echoed, flipped: Array.from(binaryResult) };
+    } finally {
+      await remote.dispose();
+    }
+  });
+  return () => {};
+}`,
+  );
+
+  await directB.patchDaemonConfig({ pluginsEnabled: true });
+  await directB.installDirectoryPlugin(targetDir);
+  await client.patchDaemonConfig({ pluginsEnabled: true });
+  await client.installDirectoryPlugin(callerDir);
+
+  const result = await client.invokePluginRpc("remote-caller", "relay-invoke", {
+    serverId,
+    message: "hello",
+  });
+  expect(result).toEqual({ echoed: "remote:hello", flipped: [254, 253, 252] });
+});
+
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";

@@ -597,6 +597,14 @@ export interface PaseoConfigActions {
   ): Promise<{ requestId: string; config: MutableDaemonConfig }>;
 }
 
+export interface PaseoPluginActions {
+  /**
+   * Invokes a registered plugin RPC on the connected daemon.
+   * Accepts JSON values or a top-level `Uint8Array` binary payload.
+   */
+  invoke: DaemonClient["invokePluginRpc"];
+}
+
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
   dispose(): Promise<void>;
@@ -606,6 +614,7 @@ export interface PaseoApi {
   readonly projects: PaseoProjectActions;
   readonly agents: PaseoAgentActions;
   readonly providers: PaseoProviderActions;
+  readonly plugins: PaseoPluginActions;
   readonly config: PaseoConfigActions;
 }
 
@@ -908,6 +917,9 @@ export function createPaseoApi(
           if (message.type === "providers_snapshot_update") handler(message.payload);
         });
       },
+    },
+    plugins: {
+      invoke: (pluginId, method, input) => daemonClient.invokePluginRpc(pluginId, method, input),
     },
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),

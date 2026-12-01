@@ -269,6 +269,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "dispose",
     "hosts",
     "observeEvents",
+    "plugins",
     "projects",
     "providers",
     "terminals",
@@ -277,6 +278,41 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
   expect("connect" in paseo).toBe(false);
   expect("close" in paseo).toBe(false);
   expect("skills" in paseo.agents).toBe(false);
+});
+
+test("createPaseoApi exposes plugins.invoke and correlates plugin.rpc.invoke responses", async () => {
+  const { client, ws } = await connectClient();
+  const invokePromise = client.plugins.invoke("team-plugin", "ping", { value: 42 });
+  const sent = JSON.parse(String(ws.sent.at(-1))) as {
+    type: string;
+    message: {
+      type: string;
+      requestId: string;
+      pluginId: string;
+      method: string;
+      input: unknown;
+    };
+  };
+  expect(sent).toMatchObject({
+    type: "session",
+    message: {
+      type: "plugin.rpc.invoke.request",
+      pluginId: "team-plugin",
+      method: "ping",
+      input: { value: 42 },
+    },
+  });
+  ws.message(
+    sessionMessage({
+      type: "plugin.rpc.invoke.response",
+      payload: {
+        requestId: sent.message.requestId,
+        output: { ok: true },
+      },
+    }),
+  );
+  await expect(invokePromise).resolves.toEqual({ ok: true });
+  await client.close();
 });
 
 test("agent handles send permission responses for their agent", async () => {

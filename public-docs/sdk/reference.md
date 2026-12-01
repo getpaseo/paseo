@@ -210,6 +210,10 @@ Use `workspace.terminals.create(options?)` and `workspace.terminals.list(options
 
 `config.patch(patch, requestId?)` validates, persists, and returns an updated configuration. Use this administrative surface for host configuration, not per-agent choices. A patch affects every client and future agent using that daemon.
 
+## `client.plugins`
+
+`plugins.invoke(pluginId, method, input)` invokes a registered plugin RPC on the connected daemon (including a remote host acquired through `hosts.client(serverId)`). `input` and the resolved result support JSON values or a top-level `Uint8Array` binary payload.
+
 ## `client.hosts`
 
 Manage hosts connected to the selected daemon. Both the managing daemon and destination must support connected hosts.
