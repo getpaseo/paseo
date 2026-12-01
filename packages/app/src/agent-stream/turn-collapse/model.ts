@@ -104,6 +104,34 @@ function staysVisibleWhenCollapsed(item: StreamItem): boolean {
   return isTurnTrigger(item) || item.kind === "compaction" || item.kind === "provider_switch";
 }
 
+/**
+ * The folded rows that stay in the chat: mid-turn messages, lifecycle events, and the first
+ * reply after each message a person sent mid-turn. Agents answer a steer in passing and keep
+ * working, so that answer is rarely the turn's last message; folding it would hide it above the
+ * question. Replies after delivered notifications stay folded, since they narrate work.
+ */
+function findRowsKeptVisible(folded: readonly StreamItem[]): ReadonlySet<string> {
+  const kept = new Set<string>();
+  // A transformer can split one reply into several cards; keep every card of a kept reply.
+  const keptMessageIds = new Set<string>();
+  let awaitingAnswer = false;
+  for (const item of folded) {
+    if (staysVisibleWhenCollapsed(item)) {
+      kept.add(item.id);
+      if (item.kind === "user_message") awaitingAnswer = true;
+      continue;
+    }
+    if (!getAssistantReply(item)) continue;
+    const messageId = getStreamItemMessageId(item);
+    if (awaitingAnswer) {
+      keptMessageIds.add(messageId);
+      awaitingAnswer = false;
+    }
+    if (keptMessageIds.has(messageId)) kept.add(item.id);
+  }
+  return kept;
+}
+
 function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {
   for (let index = end - 1; index >= start; index -= 1) {
     const item = tail[index]!;
@@ -123,6 +151,7 @@ function findLastReplyIndex(tail: StreamItem[], start: number, end: number): num
 /**
  * Folds each answered turn behind a summary row under its user message: everything the agent
  * did before its last message collapses into that row, and the last message stays in the chat.
+ * Mid-turn messages and the reply that answers each of them stay in the chat too.
  * A turn folds only once it is complete, its user message is loaded, and it sent messages or
  * called tools before its reply. Reasoning is revealed only when the turn opens.
  */
@@ -150,7 +179,11 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     }
     const folded = tail.slice(runStart, replyIndex);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
-    if (!hasWork(tools) && !folded.some((item) => getAssistantReply(item))) {
+    const keptIds = findRowsKeptVisible(folded);
+    if (
+      !hasWork(tools) &&
+      !folded.some((item) => !keptIds.has(item.id) && getAssistantReply(item))
+    ) {
       output.push(...tail.slice(runStart, runEnd));
       return;
     }
@@ -170,15 +203,12 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
         )
       : folded;
     for (const item of revealed) {
-      if (staysVisibleWhenCollapsed(item)) continue;
+      if (keptIds.has(item.id)) continue;
       hostIdByFoldedMessageId.set(getStreamItemMessageId(item), host.id);
       if (expanded) nestedItemIds.add(item.id);
       else hostIdByHiddenRowId.set(item.id, host.id);
     }
-    output.push(
-      summary,
-      ...(expanded ? revealed : folded.filter((item) => staysVisibleWhenCollapsed(item))),
-    );
+    output.push(summary, ...(expanded ? revealed : folded.filter((item) => keptIds.has(item.id))));
     output.push(...tail.slice(replyIndex, runEnd));
   };
 
