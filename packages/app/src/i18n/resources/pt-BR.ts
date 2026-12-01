@@ -742,8 +742,6 @@ export const ptBR: TranslationResources = {
         reconnecting: "Reconectando a {{hostName}}...",
         updateTitle: "Atualize {{hostName}} para navegar por este host",
         updateDescription: "Este host ainda não oferece suporte ao proxy do navegador.",
-        routedTitle: "O proxy do navegador não está disponível para hosts roteados",
-        routedDescription: "Conecte-se diretamente a este host ou navegue localmente.",
         offlineTitle: "{{hostName}} está offline",
         offlineDescription: "Aguarde o host reconectar ou navegue localmente.",
         errorTitle: "Não foi possível conectar o proxy do navegador",

@@ -22,7 +22,11 @@ import {
   type HostAdd,
   type HostUpdate,
 } from "@getpaseo/protocol/hosts";
-import type { DaemonPermission, WSHelloMessage } from "@getpaseo/protocol/messages";
+import {
+  WSTunnelHelloMessageSchema,
+  type DaemonPermission,
+  type WSHelloMessage,
+} from "@getpaseo/protocol/messages";
 import { webSocketProxyAgent } from "../network/index.js";
 
 export class HostError extends Error {
@@ -508,6 +512,17 @@ export class ConnectedHosts {
       send: (data) => {
         const binary = typeof data !== "string";
         if (closed) throw new HostError("host_offline", "Host is offline");
+        if (
+          !helloSent &&
+          !binary &&
+          WSTunnelHelloMessageSchema.safeParse(JSON.parse(data)).success
+        ) {
+          // B redeems the ticket under this link's ceiling. A pinned B's identity when it
+          // accepted the link, so the tunnel's frames pass through without a server_info.
+          helloSent = true;
+          verified = true;
+          clearTimeout(timer);
+        }
         if (!helloSent) {
           if (binary) throw new HostError("invalid_message", "Expected hello");
           const hello = JSON.parse(data as string) as WSHelloMessage;

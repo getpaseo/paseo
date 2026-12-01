@@ -641,28 +641,6 @@ function BrowserProxyStatusPanel({
     );
   }
 
-  if (state.kind === "routed_unsupported") {
-    return (
-      <View style={styles.proxyStatusContainer} testID="browser-proxy-status">
-        <View style={styles.proxyAlertFrame}>
-          <Alert
-            variant="info"
-            title={t("workspace.browser.proxy.routedTitle")}
-            description={t("workspace.browser.proxy.routedDescription")}
-          >
-            <Button
-              variant="outline"
-              onPress={onBrowseLocally}
-              testID="browser-proxy-browse-locally"
-            >
-              {t("workspace.browser.proxy.browseLocally")}
-            </Button>
-          </Alert>
-        </View>
-      </View>
-    );
-  }
-
   if (state.kind === "host_offline") {
     return (
       <View style={styles.proxyStatusContainer} testID="browser-proxy-status">

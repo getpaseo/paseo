@@ -172,7 +172,8 @@ export type BrowserProfileRemoveResult =
   | { ok: true }
   | { ok: false; code: "reserved" | "invalid" | "not_found" | "io" };
 
-export type DesktopBrowserProxyTarget =
+/** A daemon Electron main dials directly to open a network tunnel. */
+export type DesktopBrowserProxyDaemonTarget =
   | {
       type: "directTcp";
       endpoint: string;
@@ -191,6 +192,22 @@ export type DesktopBrowserProxyTarget =
       useTls?: boolean;
       daemonPublicKeyB64: string;
       minimumSecurityMode?: "protected";
+    };
+
+/** The daemon a routed host is reached through, with that daemon's own credentials. */
+export type DesktopBrowserProxyOriginTarget = (
+  | DesktopBrowserProxyDaemonTarget
+  | { type: "directSocket"; path: string }
+  | { type: "directPipe"; path: string }
+) & { password?: string };
+
+export type DesktopBrowserProxyTarget =
+  | DesktopBrowserProxyDaemonTarget
+  | {
+      type: "routed";
+      serverId: string;
+      originServerId: string;
+      origin: DesktopBrowserProxyOriginTarget;
     };
 
 export type DesktopBrowserProxyStatus = "idle" | "connecting" | "ready" | "reconnecting" | "error";

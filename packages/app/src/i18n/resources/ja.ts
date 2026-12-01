@@ -743,8 +743,6 @@ export const ja: TranslationResources = {
         reconnecting: "{{hostName}} に再接続中...",
         updateTitle: "このホスト経由で閲覧するには {{hostName}} を更新してください",
         updateDescription: "このホストはまだブラウザプロキシに対応していません。",
-        routedTitle: "ルーティングされたホストではブラウザプロキシを利用できません",
-        routedDescription: "このホストに直接接続するか、ローカルで閲覧してください。",
         offlineTitle: "{{hostName}} はオフラインです",
         offlineDescription: "ホストの再接続を待つか、ローカルで閲覧してください。",
         errorTitle: "ブラウザプロキシに接続できませんでした",

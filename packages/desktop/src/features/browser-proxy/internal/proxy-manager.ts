@@ -9,11 +9,8 @@ import {
   writeSocks5Reply,
 } from "./socks5.js";
 import { TunnelMuxClient } from "./tunnel-mux.js";
-import {
-  openTunnelWireConnection,
-  type BrowserProxyTarget,
-  type TunnelWireConnection,
-} from "./tunnel-transport.js";
+import { targetsEqual, type BrowserProxyTarget } from "./target.js";
+import { openTunnelWireConnection, type TunnelWireConnection } from "./tunnel-transport.js";
 
 export type BrowserProxyStatus = "idle" | "connecting" | "ready" | "reconnecting" | "error";
 
@@ -86,30 +83,6 @@ interface HostProxyEntry {
 
 function isLoopbackRemoteAddress(address: string | undefined): boolean {
   return address === "127.0.0.1" || address === "::ffff:127.0.0.1";
-}
-
-function targetsEqual(left: BrowserProxyTarget, right: BrowserProxyTarget): boolean {
-  if (left.type !== right.type) return false;
-  if (left.type === "directTcp" && right.type === "directTcp") {
-    return left.endpoint === right.endpoint && (left.useTls ?? false) === (right.useTls ?? false);
-  }
-  if (left.type === "remoteSsh" && right.type === "remoteSsh") {
-    return (
-      left.host === right.host &&
-      left.sshPort === right.sshPort &&
-      left.daemonPort === right.daemonPort
-    );
-  }
-  if (left.type === "relay" && right.type === "relay") {
-    return (
-      left.serverId === right.serverId &&
-      left.relayEndpoint === right.relayEndpoint &&
-      (left.useTls ?? false) === (right.useTls ?? false) &&
-      left.daemonPublicKeyB64 === right.daemonPublicKeyB64 &&
-      left.minimumSecurityMode === right.minimumSecurityMode
-    );
-  }
-  return false;
 }
 
 function formatError(error: unknown): string {

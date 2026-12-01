@@ -738,8 +738,6 @@ export const ko: TranslationResources = {
         reconnecting: "{{hostName}}에 다시 연결 중...",
         updateTitle: "이 호스트를 통해 탐색하려면 {{hostName}}을(를) 업데이트하세요",
         updateDescription: "이 호스트는 아직 브라우저 프록시를 지원하지 않습니다.",
-        routedTitle: "라우팅된 호스트에서는 브라우저 프록시를 사용할 수 없습니다",
-        routedDescription: "이 호스트에 직접 연결하거나 로컬로 탐색하세요.",
         offlineTitle: "{{hostName}}이(가) 오프라인입니다",
         offlineDescription: "호스트가 다시 연결될 때까지 기다리거나 로컬로 탐색하세요.",
         errorTitle: "브라우저 프록시에 연결할 수 없습니다",

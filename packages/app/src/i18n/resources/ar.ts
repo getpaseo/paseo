@@ -737,8 +737,6 @@ export const ar: TranslationResources = {
         reconnecting: "جارٍ إعادة الاتصال بـ {{hostName}}...",
         updateTitle: "حدّث {{hostName}} للتصفح عبر هذا المضيف",
         updateDescription: "لا يدعم هذا المضيف وكيل المتصفح بعد.",
-        routedTitle: "وكيل المتصفح غير متاح للمضيفين الموجَّهين",
-        routedDescription: "اتصل مباشرة بهذا المضيف أو تصفح محلياً.",
         offlineTitle: "{{hostName}} غير متصل",
         offlineDescription: "انتظر إعادة اتصال المضيف أو تصفح محلياً.",
         errorTitle: "تعذر الاتصال بوكيل المتصفح",

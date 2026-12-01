@@ -743,8 +743,6 @@ export const es: TranslationResources = {
         reconnecting: "Reconectando con {{hostName}}...",
         updateTitle: "Actualiza {{hostName}} para navegar a través de este host",
         updateDescription: "Este host todavía no admite el proxy del navegador.",
-        routedTitle: "El proxy del navegador no está disponible para hosts enrutados",
-        routedDescription: "Conéctate directamente a este host o navega localmente.",
         offlineTitle: "{{hostName}} está desconectado",
         offlineDescription: "Espera a que el host se reconecte o navega localmente.",
         errorTitle: "No se pudo conectar el proxy del navegador",

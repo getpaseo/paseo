@@ -743,8 +743,6 @@ export const fr: TranslationResources = {
         reconnecting: "Reconnexion à {{hostName}}...",
         updateTitle: "Mettez à jour {{hostName}} pour naviguer via cet hôte",
         updateDescription: "Cet hôte ne prend pas encore en charge le proxy du navigateur.",
-        routedTitle: "Le proxy du navigateur n’est pas disponible pour les hôtes routés",
-        routedDescription: "Connectez-vous directement à cet hôte ou naviguez en local.",
         offlineTitle: "{{hostName}} est hors ligne",
         offlineDescription: "Attendez la reconnexion de l’hôte ou naviguez en local.",
         errorTitle: "Impossible de connecter le proxy du navigateur",

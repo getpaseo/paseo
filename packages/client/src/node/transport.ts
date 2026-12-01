@@ -14,6 +14,8 @@ import { createSshTunnel, type SshTunnel } from "./ssh-tunnel.js";
 
 export interface HostTransportOptions {
   webSocketAgent?: (url: string) => Agent | undefined;
+  /** Environment for the `ssh` child of ssh:// hosts; defaults to this process's environment. */
+  sshEnv?: NodeJS.ProcessEnv;
 }
 
 /** A factory owns one attempt, including a fresh SSH process and its teardown. */
@@ -56,7 +58,7 @@ export function createHostTransportFactory(
     void (async () => {
       let socketTarget: Extract<HostTarget, { kind: "socket" }>;
       if (target.kind === "ssh") {
-        const tunnel = await createSshTunnel(target.ssh);
+        const tunnel = await createSshTunnel(target.ssh, { env: options.sshEnv });
         sshTunnel = tunnel;
         teardown = () => tunnel.close();
         socketTarget = parseHostTarget(tunnel.endpoint) as Extract<HostTarget, { kind: "socket" }>;

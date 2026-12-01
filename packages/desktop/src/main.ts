@@ -109,6 +109,7 @@ import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
   isDesktopManagedDaemonRunningSync,
+  readDesktopManagedLocalCredential,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -214,7 +215,9 @@ function readActiveBrowserInput(
 
 const browserKeyboard = new BrowserKeyboard(getPaseoBrowserWebviewRegistry());
 browserKeyboard.registerIpc();
-const browserProxy = createElectronBrowserProxyController();
+const browserProxy = createElectronBrowserProxyController({
+  readLocalCredential: readDesktopManagedLocalCredential,
+});
 
 function showBrowserWebviewContextMenu(
   win: BrowserWindow,
