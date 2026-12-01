@@ -50,6 +50,8 @@ interface Message {
   activeTurnBehavior?: AgentMessageBehavior;
   /** The sender's identity for retries of `messageId`. Another value under that id conflicts. */
   fingerprint?: string;
+  /** Digests from prior daemon versions that should still deduplicate rather than conflict. */
+  legacyFingerprints?: readonly string[];
   beforeDispatch?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
 }
@@ -65,7 +67,10 @@ export type DirectSendResult<Result extends PromptDispatchResult> =
   | Result
   | { disposition: "queued"; receipt: AgentMessageReceipt };
 /** What a queued message is. Urgency and the hold change while it waits. */
-type QueuedContent = Omit<EnqueueStoreInput, "urgency" | "held" | "insertBeforeId">;
+type QueuedContent = Omit<
+  EnqueueStoreInput,
+  "urgency" | "held" | "insertBeforeId" | "legacyFingerprints"
+>;
 interface Admitted extends QueuedContent {
   /** claimed: a dispatch has it. It leaves the queue when the provider admits the prompt. */
   state: "queued" | "claimed" | "withdrawn" | "rejected";
@@ -149,6 +154,8 @@ interface DirectPrompt {
   activeTurnBehavior?: QueuedMessageUrgency;
   clearPendingPermissions?: boolean;
   fingerprint?: string;
+  /** Digests from prior daemon versions that should still deduplicate rather than conflict. */
+  legacyFingerprints?: readonly string[];
   unarchive?: boolean;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
   /** It continues the turn the queue is waiting on, so it takes nothing queued with it. */
@@ -993,10 +1000,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   /** The store is called before this first yields (unless attachments are resolved lazily). */
   async function save(
     item: Admitted,
-    insertBeforeId?: string,
-    resolveAttachments?: () => Promise<AgentAttachment[]>,
+    options: {
+      insertBeforeId?: string;
+      resolveAttachments?: () => Promise<AgentAttachment[]>;
+      legacyFingerprints?: readonly string[];
+    } = {},
   ): Promise<void> {
     const { recipientId, id } = item;
+    const { insertBeforeId, resolveAttachments, legacyFingerprints } = options;
     try {
       if (resolveAttachments) {
         item.attachments = [...(await resolveAttachments())];
@@ -1025,6 +1036,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         unarchive: item.unarchive,
         clearPendingPermissions: item.clearPendingPermissions,
         fingerprint: item.fingerprint,
+        fingerprint: item.fingerprint,
+        ...(legacyFingerprints ? { legacyFingerprints } : {}),
         urgency: item.urgency,
         held: item.held,
         ...(storeInsertBeforeId ? { insertBeforeId: storeInsertBeforeId } : {}),
@@ -1206,7 +1219,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     } = {},
   ): Promise<AgentMessageReceipt> {
     if (closed) throw new Error("Agent message delivery is closed");
-    const { recipientId, fingerprint } = message;
+    const { recipientId, fingerprint, legacyFingerprints } = message;
     const { insertBeforeId, resolveAttachments } = options;
     const attachments = [...(message.attachments ?? [])];
     if (!message.text.trim() && !attachments.length && !resolveAttachments) {
@@ -1215,7 +1228,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const id = message.messageId ?? randomUUID();
     const queued = inboxes.get(recipientId)?.messages.find((entry) => entry.id === id);
     if (queued) {
-      if (queued.fingerprint !== fingerprint) throw new Error("agent_request_key_conflict");
+      const matchesFingerprint =
+        queued.fingerprint === fingerprint ||
+        (queued.fingerprint !== undefined &&
+          (legacyFingerprints?.includes(queued.fingerprint) ?? false));
+      if (!matchesFingerprint) throw new Error("agent_request_key_conflict");
       await queued.saved;
       return queued.receipt;
     }
@@ -1242,7 +1259,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     item.onDispatch = message.onDispatch;
     // Admit into memory first so a lazy attachment resolver still preserves exact queue order.
     if (item.state === "queued") admit(item, insertBeforeId);
-    item.saved = save(item, insertBeforeId, resolveAttachments);
+    item.saved = save(item, { insertBeforeId, resolveAttachments, legacyFingerprints });
     item.saved.catch(() => undefined);
     await item.saved;
     announceEnqueued(recipientId, id, source);
@@ -1268,6 +1285,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         clearPendingPermissions: direct.clearPendingPermissions,
         activeTurnBehavior: direct.activeTurnBehavior ?? "interrupt",
         fingerprint: direct.fingerprint,
+        legacyFingerprints: direct.legacyFingerprints,
         onDispatch: direct.onDispatch,
       },
       { insertBeforeId, resolveAttachments: direct.resolveAttachments },
@@ -1316,8 +1334,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           .get(recipientId)
           ?.messages.find((entry) => entry.id === direct.messageId);
         if (existing) {
-          if (existing.fingerprint !== direct.fingerprint)
-            throw new Error("agent_request_key_conflict");
+          const matchesFingerprint =
+            existing.fingerprint === direct.fingerprint ||
+            (existing.fingerprint !== undefined &&
+              (direct.legacyFingerprints?.includes(existing.fingerprint) ?? false));
+          if (!matchesFingerprint) throw new Error("agent_request_key_conflict");
           await existing.saved;
           return { disposition: "queued", receipt: existing.receipt };
         }

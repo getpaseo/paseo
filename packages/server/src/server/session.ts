@@ -10196,7 +10196,17 @@ export class Session {
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
       };
+      // COMPAT(sendAgentMessageFingerprint): added in v0.18.3, remove after 2027-06-01.
+      // Previous daemons included activeTurnBehavior in the receipt and queue fingerprints.
+      const legacyRequests = msg.messageId
+        ? [
+            { ...request, activeTurnBehavior: "interrupt" as const },
+            { ...request, activeTurnBehavior: "steer" as const },
+            { ...request, activeTurnBehavior: "queue" as const },
+          ]
+        : undefined;
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
+      const legacyFingerprints = legacyRequests?.map(fingerprintRequest);
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
@@ -10206,6 +10216,7 @@ export class Session {
           recipientId: agentId,
           messageId: msg.messageId,
           fingerprint,
+          ...(legacyFingerprints ? { legacyFingerprints } : {}),
           text: msg.text,
           attachments: await this.queuedAttachments(msg),
           ...(msg.sourceAgentId
@@ -10275,12 +10286,19 @@ export class Session {
             agentId,
             messageId: msg.messageId,
             request,
+            legacyRequests,
             admit: enqueue,
           });
         else await enqueue();
         await this.agentQueue.flush({ agentId });
       } else if (msg.messageId) {
-        await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
+        await this.messageReceipts.send({
+          agentId,
+          messageId: msg.messageId,
+          request,
+          legacyRequests,
+          send,
+        });
       } else {
         await send(async () => {});
       }

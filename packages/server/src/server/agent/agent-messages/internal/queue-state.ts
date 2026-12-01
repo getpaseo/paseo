@@ -116,7 +116,11 @@ export function enqueueIntoQueue(
 
   const existing = current.items.find((item) => item.id === input.id);
   if (existing) {
-    if (existing.fingerprint !== input.fingerprint) {
+    const matchesFingerprint =
+      existing.fingerprint === input.fingerprint ||
+      (existing.fingerprint !== undefined &&
+        (input.legacyFingerprints?.includes(existing.fingerprint) ?? false));
+    if (!matchesFingerprint) {
       return { nextState: current, changed: false, result: { status: "conflict" } };
     }
     return {

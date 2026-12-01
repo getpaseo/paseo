@@ -41,7 +41,7 @@ import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
-import { MessageReceipts } from "./message-receipts/index.js";
+import { fingerprintRequest, MessageReceipts } from "./message-receipts/index.js";
 import {
   terminalCleanupRecordPath,
   terminalWorkerDirectory,
@@ -6982,6 +6982,39 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
       expect(findByType(messages, "send_agent_message_response")).toMatchObject({
         payload: {
           requestId: "req-3",
+          agentId: "agent-1",
+          accepted: true,
+          error: null,
+        },
+      });
+      expect(dispatched).toHaveLength(1);
+
+      // A receipt persisted by an older daemon (fingerprinted with activeTurnBehavior)
+      // still deduplicates on retry after daemon upgrade without agent_request_key_conflict.
+      const legacyFingerprint = fingerprintRequest({
+        prompt: "Legacy upgrade retry",
+        sourceAgentId: undefined,
+        sourceAgentServerId: undefined,
+        sessionMode: undefined,
+        activeTurnBehavior: "steer",
+      });
+      await messageReceipts.complete({
+        agentId: "agent-1",
+        messageId: "msg-legacy-upgrade",
+        fingerprint: legacyFingerprint,
+      });
+      messages.length = 0;
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-legacy",
+        agentId: "agent-1",
+        text: "Legacy upgrade retry",
+        messageId: "msg-legacy-upgrade",
+        activeTurnBehavior: "interrupt",
+      });
+      expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+        payload: {
+          requestId: "req-legacy",
           agentId: "agent-1",
           accepted: true,
           error: null,

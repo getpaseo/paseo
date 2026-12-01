@@ -13,6 +13,8 @@ interface SendMessageInput {
   agentId: string;
   messageId: string;
   request: unknown;
+  /** Digests from prior daemon versions that should still deduplicate rather than conflict. */
+  legacyRequests?: readonly unknown[];
   /**
    * Delivers the message. It awaits `beforeDispatch` immediately before the provider can receive
    * the message; a failure before that call proves nothing was submitted and leaves no receipt.
@@ -26,6 +28,8 @@ interface AcceptMessageInput {
   agentId: string;
   messageId: string;
   request: unknown;
+  /** Digests from prior daemon versions that should still deduplicate rather than conflict. */
+  legacyRequests?: readonly unknown[];
   /** Saves the message with its new owner. */
   admit: () => Promise<void>;
 }
@@ -51,8 +55,11 @@ export class MessageReceipts {
    */
   accept(input: AcceptMessageInput): Promise<void> {
     const key = receiptKey(input);
+    const legacyFingerprints = (input.legacyRequests ?? []).map(digest);
     return this.exclusive(key, async () => {
-      if (!(await this.isDelivered(key, digest(input.request)))) await input.admit();
+      if (!(await this.isDelivered(key, digest(input.request), legacyFingerprints))) {
+        await input.admit();
+      }
     });
   }
 
@@ -82,10 +89,19 @@ export class MessageReceipts {
     return path.join(this.directory, `${key}.json`);
   }
 
-  private async isDelivered(key: string, fingerprint: string): Promise<boolean> {
+  private async isDelivered(
+    key: string,
+    fingerprint: string,
+    legacyFingerprints: readonly string[] = [],
+  ): Promise<boolean> {
     const existing = await readReceipt(this.file(key));
     if (!existing) return false;
-    if (existing.fingerprint !== fingerprint) throw new Error("agent_request_key_conflict");
+    if (
+      existing.fingerprint !== fingerprint &&
+      !legacyFingerprints.includes(existing.fingerprint)
+    ) {
+      throw new Error("agent_request_key_conflict");
+    }
     if (existing.state === "completed") return true;
     // A provider may have accepted the message before its receipt was committed.
     throw new Error("agent_request_outcome_unknown");
@@ -94,7 +110,8 @@ export class MessageReceipts {
   private async sendOnce(key: string, input: SendMessageInput): Promise<void> {
     const file = this.file(key);
     const fingerprint = digest(input.request);
-    if (await this.isDelivered(key, fingerprint)) return;
+    const legacyFingerprints = (input.legacyRequests ?? []).map(digest);
+    if (await this.isDelivered(key, fingerprint, legacyFingerprints)) return;
     const receipt = { fingerprint, agentId: input.agentId };
     let pending: Promise<void> | null = null;
     const outcome = await input.send(() => {

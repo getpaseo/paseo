@@ -104,3 +104,70 @@ test("a send that defers to the queue does not write a completed receipt until c
   await new MessageReceipts(directory).send(input);
   expect(attempts).toBe(2);
 });
+
+test("legacyRequests preserve deduplication and pending ambiguity across daemon upgrades", async () => {
+  const { requests, directory } = await fixture();
+  let deliveries = 0;
+
+  await requests.send({
+    agentId: "agent",
+    messageId: "legacy-done",
+    request: { prompt: [{ type: "text", text: "hello" }], activeTurnBehavior: "steer" },
+    send: async (beforeDispatch) => {
+      await beforeDispatch();
+      deliveries++;
+    },
+  });
+
+  await new MessageReceipts(directory).send({
+    agentId: "agent",
+    messageId: "legacy-done",
+    request: { prompt: [{ type: "text", text: "hello" }] },
+    legacyRequests: [
+      { prompt: [{ type: "text", text: "hello" }], activeTurnBehavior: "interrupt" },
+      { prompt: [{ type: "text", text: "hello" }], activeTurnBehavior: "steer" },
+      { prompt: [{ type: "text", text: "hello" }], activeTurnBehavior: "queue" },
+    ],
+    send: async (beforeDispatch) => {
+      await beforeDispatch();
+      deliveries++;
+    },
+  });
+  expect(deliveries).toBe(1);
+
+  await expect(
+    requests.send({
+      agentId: "agent",
+      messageId: "legacy-pending",
+      request: { prompt: [{ type: "text", text: "pending" }], activeTurnBehavior: "interrupt" },
+      send: async (beforeDispatch) => {
+        await beforeDispatch();
+        throw new Error("connection lost");
+      },
+    }),
+  ).rejects.toThrow("connection lost");
+
+  await expect(
+    new MessageReceipts(directory).send({
+      agentId: "agent",
+      messageId: "legacy-pending",
+      request: { prompt: [{ type: "text", text: "pending" }] },
+      legacyRequests: [
+        { prompt: [{ type: "text", text: "pending" }], activeTurnBehavior: "interrupt" },
+      ],
+      send: async () => {},
+    }),
+  ).rejects.toThrow("agent_request_outcome_unknown");
+
+  await expect(
+    new MessageReceipts(directory).send({
+      agentId: "agent",
+      messageId: "legacy-done",
+      request: { prompt: [{ type: "text", text: "changed" }] },
+      legacyRequests: [
+        { prompt: [{ type: "text", text: "changed" }], activeTurnBehavior: "steer" },
+      ],
+      send: async () => {},
+    }),
+  ).rejects.toThrow("agent_request_key_conflict");
+});

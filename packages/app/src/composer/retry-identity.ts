@@ -44,6 +44,59 @@ export function isAmbiguousDeliveryError(error: unknown): boolean {
   return error instanceof Error && error.message === "agent_request_outcome_unknown";
 }
 
+/**
+ * Failures that occur before the request leaves the client cannot have resolved
+ * a prior ambiguous attempt on the host.
+ */
+export function isPreSendRetryError(error: unknown): boolean {
+  if (error instanceof DaemonConnectionError && error.outcome !== "unknown") {
+    return true;
+  }
+  if (!(error instanceof Error)) return false;
+  return (
+    error.message === "Daemon client closed" ||
+    error.message === "Upload failed." ||
+    error.message.startsWith("Update the Paseo host ")
+  );
+}
+
+export function reconcileComposerRetryIdentityAfterAttempt(input: {
+  serverId: string;
+  agentId: string;
+  shouldUseAgentRetry: boolean;
+  submitBehavior?: "clear" | "preserve-and-lock";
+  result: "noop" | "queued" | "submitted" | "failed";
+  error?: unknown;
+  clientMessageId: string;
+  fingerprint: string | null;
+  preparedImages?: PreparedImagePayload;
+  matchedRetry: boolean;
+}): void {
+  if (!input.shouldUseAgentRetry || input.result === "noop") return;
+  if (input.result === "submitted" || input.result === "queued") {
+    clearComposerRetryIdentity(input.serverId, input.agentId);
+    return;
+  }
+  if (input.submitBehavior === "preserve-and-lock" || !input.fingerprint) {
+    clearComposerRetryIdentity(input.serverId, input.agentId);
+    return;
+  }
+  if (
+    isAmbiguousDeliveryError(input.error) ||
+    (input.matchedRetry && isPreSendRetryError(input.error))
+  ) {
+    saveComposerRetryIdentity({
+      serverId: input.serverId,
+      agentId: input.agentId,
+      clientMessageId: input.clientMessageId,
+      fingerprint: input.fingerprint,
+      preparedImages: input.preparedImages,
+    });
+    return;
+  }
+  clearComposerRetryIdentity(input.serverId, input.agentId);
+}
+
 export function buildComposerRetryFingerprint(input: {
   text: string;
   attachments: ComposerAttachment[];

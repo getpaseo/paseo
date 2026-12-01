@@ -12,10 +12,8 @@ import type {
   ForgeSearchItem,
   UploadedFileAttachment,
 } from "@getpaseo/protocol/messages";
-import {
-  AgentProviderSwitchError,
-  DaemonConnectionError,
-} from "@getpaseo/client/internal/daemon-client";
+import { isAmbiguousDeliveryError } from "@/composer/retry-identity";
+import { AgentProviderSwitchError } from "@getpaseo/client/internal/daemon-client";
 import type { StagedProviderSwitch } from "@/composer/provider-switch";
 import type {
   AttachmentMetadata,
@@ -262,9 +260,7 @@ function shouldSettleAmbiguousRejection(
   outcome: MessageSubmissionRejectionOutcome,
   error: unknown,
 ): boolean {
-  return (
-    outcome === "accepted" && error instanceof DaemonConnectionError && error.outcome === "unknown"
-  );
+  return outcome === "accepted" && isAmbiguousDeliveryError(error);
 }
 
 export async function dispatchComposerAgentMessage(
@@ -328,10 +324,10 @@ export async function dispatchComposerAgentMessage(
     input.submission.accept(input.agentId, clientMessageId);
   } catch (error) {
     const outcome = input.submission.reject(input.agentId, clientMessageId);
-    if (shouldSettleAmbiguousRejection(outcome, error)) return;
     if (error instanceof AgentProviderSwitchError && error.agent) {
       await input.onProviderSwitchCommitted?.(error.agent);
     }
+    if (shouldSettleAmbiguousRejection(outcome, error)) return;
     throw error;
   }
 }

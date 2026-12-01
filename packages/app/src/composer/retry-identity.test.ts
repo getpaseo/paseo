@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import type { PreparedImagePayload } from "@/attachments/service";
 import {
   buildComposerRetryFingerprint,
   clearComposerRetryIdentity,
   getComposerRetryIdentity,
   isAmbiguousDeliveryError,
+  isPreSendRetryError,
+  reconcileComposerRetryIdentityAfterAttempt,
   resetAllComposerRetryIdentities,
   saveComposerRetryIdentity,
 } from "./retry-identity";
@@ -149,6 +152,140 @@ describe("composer retry identity store", () => {
     expect(getComposerRetryIdentity("srv-2", "agent-a")).toBeUndefined();
 
     clearComposerRetryIdentity("srv-1", "agent-a");
+    expect(getComposerRetryIdentity("srv-1", "agent-a")).toBeUndefined();
+  });
+
+  it("retains a matched retry identity across pre-send disconnect failures until a definite outcome resolves it", () => {
+    const fingerprint = buildComposerRetryFingerprint({
+      text: "deploy once",
+      attachments: [],
+    });
+    const preparedImages: PreparedImagePayload = {
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_1",
+          fileName: "img.png",
+          mimeType: "image/png",
+          size: 42,
+          path: "/uploads/upload_1/img.png",
+          role: "image",
+        },
+      ],
+    };
+
+    reconcileComposerRetryIdentityAfterAttempt({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      shouldUseAgentRetry: true,
+      submitBehavior: "clear",
+      result: "failed",
+      error: new DaemonConnectionError("Lost connection", "DAEMON_CONNECTION_LOST", {
+        serverId: "srv-1",
+        outcome: "unknown",
+      }),
+      clientMessageId: "cmsg-ambiguous",
+      fingerprint,
+      preparedImages,
+      matchedRetry: false,
+    });
+    expect(getComposerRetryIdentity("srv-1", "agent-a")?.clientMessageId).toBe("cmsg-ambiguous");
+
+    for (const preSendError of [
+      new DaemonConnectionError("Transport not connected", "DAEMON_CONNECTION_LOST", {
+        serverId: "srv-1",
+      }),
+      new DaemonConnectionError(
+        "Timed out waiting for connection to send message",
+        "DAEMON_REQUEST_TIMEOUT",
+      ),
+      new Error("Daemon client closed"),
+    ]) {
+      expect(isPreSendRetryError(preSendError)).toBe(true);
+      reconcileComposerRetryIdentityAfterAttempt({
+        serverId: "srv-1",
+        agentId: "agent-a",
+        shouldUseAgentRetry: true,
+        submitBehavior: "clear",
+        result: "failed",
+        error: preSendError,
+        clientMessageId: "cmsg-ambiguous",
+        fingerprint,
+        preparedImages,
+        matchedRetry: true,
+      });
+      expect(getComposerRetryIdentity("srv-1", "agent-a")).toEqual({
+        serverId: "srv-1",
+        agentId: "agent-a",
+        clientMessageId: "cmsg-ambiguous",
+        fingerprint,
+        preparedImages,
+      });
+    }
+
+    reconcileComposerRetryIdentityAfterAttempt({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      shouldUseAgentRetry: true,
+      submitBehavior: "clear",
+      result: "noop",
+      clientMessageId: "cmsg-ambiguous",
+      fingerprint,
+      preparedImages,
+      matchedRetry: true,
+    });
+    expect(getComposerRetryIdentity("srv-1", "agent-a")?.clientMessageId).toBe("cmsg-ambiguous");
+
+    reconcileComposerRetryIdentityAfterAttempt({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      shouldUseAgentRetry: true,
+      submitBehavior: "clear",
+      result: "submitted",
+      clientMessageId: "cmsg-ambiguous",
+      fingerprint,
+      preparedImages,
+      matchedRetry: true,
+    });
+    expect(getComposerRetryIdentity("srv-1", "agent-a")).toBeUndefined();
+  });
+
+  it("does not save a fresh pre-send failure and clears matched retries on definite host rejection", () => {
+    const fingerprint = buildComposerRetryFingerprint({
+      text: "hello",
+      attachments: [],
+    });
+
+    reconcileComposerRetryIdentityAfterAttempt({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      shouldUseAgentRetry: true,
+      submitBehavior: "clear",
+      result: "failed",
+      error: new DaemonConnectionError("Transport not connected", "DAEMON_CONNECTION_LOST"),
+      clientMessageId: "cmsg-fresh",
+      fingerprint,
+      matchedRetry: false,
+    });
+    expect(getComposerRetryIdentity("srv-1", "agent-a")).toBeUndefined();
+
+    saveComposerRetryIdentity({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      clientMessageId: "cmsg-matched",
+      fingerprint,
+    });
+    reconcileComposerRetryIdentityAfterAttempt({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      shouldUseAgentRetry: true,
+      submitBehavior: "clear",
+      result: "failed",
+      error: new Error("Agent not found"),
+      clientMessageId: "cmsg-matched",
+      fingerprint,
+      matchedRetry: true,
+    });
     expect(getComposerRetryIdentity("srv-1", "agent-a")).toBeUndefined();
   });
 });

@@ -151,12 +151,12 @@ import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import {
   buildComposerRetryFingerprint,
   clearComposerRetryIdentity,
   getComposerRetryIdentity,
-  isAmbiguousDeliveryError,
-  saveComposerRetryIdentity,
+  reconcileComposerRetryIdentityAfterAttempt,
 } from "@/composer/retry-identity";
 import { generateMessageId } from "@/types/stream";
 import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
@@ -1767,7 +1767,11 @@ function ComposerContentImpl({
         return;
       }
       if (!sendAgentMessageRef.current) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
+        throw new DaemonConnectionError(
+          t("workspace.terminal.hostDisconnected"),
+          "DAEMON_CONNECTION_LOST",
+          { serverId },
+        );
       }
       await sendAgentMessageRef.current(
         agentIdRef.current,
@@ -1777,7 +1781,7 @@ function ComposerContentImpl({
         retry,
       );
     },
-    [appSettings.sendBehavior, cwd, onMessageSent, t],
+    [appSettings.sendBehavior, cwd, onMessageSent, serverId, t],
   );
 
   useEffect(() => {
@@ -1821,7 +1825,11 @@ function ComposerContentImpl({
       retry?: AgentDispatchRetryOptions,
     ) => {
       if (!client) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
+        throw new DaemonConnectionError(
+          t("workspace.terminal.hostDisconnected"),
+          "DAEMON_CONNECTION_LOST",
+          { serverId },
+        );
       }
       const context = resolveDispatchContext({
         serverId,
@@ -1920,7 +1928,11 @@ function ComposerContentImpl({
       },
     ) => {
       if (!client) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
+        throw new DaemonConnectionError(
+          t("workspace.terminal.hostDisconnected"),
+          "DAEMON_CONNECTION_LOST",
+          { serverId },
+        );
       }
       const targetAgentId = agentIdRef.current;
       await enqueueComposerAgentMessage({
@@ -2015,14 +2027,18 @@ function ComposerContentImpl({
           // transport is disconnected, because the parent decides the failure mode.
           canSubmit: Boolean(sendAgentMessageRef.current || onSubmitMessageRef.current),
           queueMessage: async ({ message: queuedText, attachments: queuedAttachments }) => {
-            clearComposerRetryIdentity(serverId, targetAgentId);
+            if (shouldUseAgentRetry && !matchedRetry) {
+              clearComposerRetryIdentity(serverId, targetAgentId);
+            }
             if (submitBehavior !== "preserve-and-lock") {
               beginSubmit(queuedAttachments);
             }
             await enqueueMessage(queuedText, queuedAttachments, retryOptions);
           },
           submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
-            clearComposerRetryIdentity(serverId, targetAgentId);
+            if (shouldUseAgentRetry && !matchedRetry) {
+              clearComposerRetryIdentity(serverId, targetAgentId);
+            }
             if (submitBehavior !== "preserve-and-lock") {
               beginSubmit(submitAttachments);
             }
@@ -2048,21 +2064,18 @@ function ComposerContentImpl({
           result,
           outgoingAttachments,
         });
-        if (
-          shouldUseAgentRetry &&
-          result === "failed" &&
-          submitBehavior !== "preserve-and-lock" &&
-          retryFingerprint &&
-          isAmbiguousDeliveryError(submitError)
-        ) {
-          saveComposerRetryIdentity({
-            serverId,
-            agentId: targetAgentId,
-            clientMessageId: attemptClientMessageId,
-            fingerprint: retryFingerprint,
-            preparedImages: attemptPreparedImages,
-          });
-        }
+        reconcileComposerRetryIdentityAfterAttempt({
+          serverId,
+          agentId: targetAgentId,
+          shouldUseAgentRetry,
+          submitBehavior,
+          result,
+          error: submitError,
+          clientMessageId: attemptClientMessageId,
+          fingerprint: retryFingerprint,
+          preparedImages: attemptPreparedImages,
+          matchedRetry: Boolean(matchedRetry),
+        });
       } finally {
         isSubmittingRef.current = false;
       }

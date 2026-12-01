@@ -1524,6 +1524,12 @@ test.describe("Agent message submission", () => {
       await expectAttachmentPill(page, "composer-image-attachment-pill");
       await expect(page.getByTestId("composer-error")).toBeVisible({ timeout: 30_000 });
 
+      // Retrying while still disconnected fails pre-send and must keep the retry identity intact.
+      await page.getByRole("textbox", { name: "Message agent..." }).first().press("Enter");
+      await expectComposerDraft(page, prompt);
+      await expectAttachmentPill(page, "composer-image-attachment-pill");
+      await expect(page.getByTestId("composer-error")).toBeVisible({ timeout: 30_000 });
+
       gate.setAgentStreamSuppressed(false);
       gate.restoreFresh();
       await agent.client.waitForFinish(agent.agentId, 30_000);

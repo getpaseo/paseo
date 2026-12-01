@@ -62,6 +62,9 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     held: overrides.held ?? false,
     ...(overrides.fingerprint !== undefined ? { fingerprint: overrides.fingerprint } : {}),
     ...(overrides.insertBeforeId !== undefined ? { insertBeforeId: overrides.insertBeforeId } : {}),
+    ...(overrides.legacyFingerprints !== undefined
+      ? { legacyFingerprints: overrides.legacyFingerprints }
+      : {}),
   };
 }
 
@@ -382,6 +385,19 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
       makeInput({ id: "k1", text: "different", fingerprint: "fp-2" }),
     );
     expect(conflict).toEqual({ status: "conflict" });
+
+    const legacyMatch = await store.enqueue(
+      makeInput({
+        id: "k1",
+        text: "same message with upgraded fingerprint",
+        fingerprint: "fp-2",
+        legacyFingerprints: ["fp-1"],
+      }),
+    );
+    expect(legacyMatch).toEqual({
+      status: "duplicate",
+      record: first.status === "inserted" ? first.record : undefined,
+    });
 
     const undefFirst = await store.enqueue(makeInput({ id: "k2", text: "no-fp" }));
     expect(undefFirst).toMatchObject({ status: "inserted", record: { id: "k2", seq: 2 } });

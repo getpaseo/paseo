@@ -1409,29 +1409,54 @@ describe("dispatchComposerAgentMessage retry and ambiguous failure handling", ()
     expect(retryClient.calls[0]?.options.attachments).toEqual(client.calls[0]?.options.attachments);
   });
 
-  it("settles instead of throwing when an ambiguous DaemonConnectionError occurs after canonical acceptance", async () => {
-    const transportError = new DaemonConnectionError(
-      "No response to send_agent_message_request after 150000ms",
-      "DAEMON_REQUEST_TIMEOUT",
-      { outcome: "unknown", serverId: "srv-1" },
-    );
-    const client = createFakeSendClient({ rejection: transportError });
+  it("settles instead of throwing when an ambiguous DaemonConnectionError or agent_request_outcome_unknown occurs after canonical acceptance", async () => {
+    for (const transportError of [
+      new DaemonConnectionError(
+        "No response to send_agent_message_request after 150000ms",
+        "DAEMON_REQUEST_TIMEOUT",
+        { outcome: "unknown", serverId: "srv-1" },
+      ),
+      new Error("agent_request_outcome_unknown"),
+    ]) {
+      const client = createFakeSendClient({ rejection: transportError });
+      const submission: MessageSubmissionWriter = {
+        begin: () => {},
+        accept: () => {},
+        reject: () => "accepted",
+      };
+
+      await expect(
+        dispatchComposerAgentMessage({
+          client,
+          agentId: "agent",
+          text: "already accepted on stream",
+          attachments: [],
+          uploadImages: passthroughUploadImages,
+          submission,
+        }),
+      ).resolves.toBeUndefined();
+    }
+  });
+
+  it("rethrows agent_request_outcome_unknown when canonical acceptance was not observed", async () => {
+    const serverUnknownError = new Error("agent_request_outcome_unknown");
+    const client = createFakeSendClient({ rejection: serverUnknownError });
     const submission: MessageSubmissionWriter = {
       begin: () => {},
       accept: () => {},
-      reject: () => "accepted",
+      reject: () => "rejected",
     };
 
     await expect(
       dispatchComposerAgentMessage({
         client,
         agentId: "agent",
-        text: "already accepted on stream",
+        text: "still unknown on stream",
         attachments: [],
         uploadImages: passthroughUploadImages,
         submission,
       }),
-    ).resolves.toBeUndefined();
+    ).rejects.toBe(serverUnknownError);
   });
 
   it("deduplicates direct-send retries against MessageReceipts both before and after canonical timeline arrival", async () => {
