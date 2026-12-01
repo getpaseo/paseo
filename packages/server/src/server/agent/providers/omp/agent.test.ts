@@ -42,6 +42,50 @@ const ABORTED_TERMINAL_RESPONSE: OmpAgentMessage = {
   errorMessage: "Interrupted by user",
 };
 
+test("exposes the OMP Fast setting before the first prompt", async () => {
+  const runtime = new FakeOmp();
+  runtime.queueSessionSetup((session) => {
+    session.state = { ...session.state, fastModeEnabled: false, fastModeActive: false };
+  });
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+  const config = { provider: "omp", cwd: process.cwd(), model: "openai-codex/gpt-5.6-sol" };
+
+  const draft = await client.listControls(config);
+  expect(draft).toEqual({
+    controls: [{ type: "toggle", key: "fast_mode", label: "Fast", icon: "zap" }],
+    options: { fast_mode: false },
+  });
+  expect(runtime.recordedLaunches[0]).toMatchObject({ model: config.model, noSession: true });
+  expect(runtime.latestSession().prompts).toEqual([]);
+  expect(runtime.latestSession().closed).toBe(true);
+
+  runtime.queueSessionSetup((session) => {
+    session.fastModeResult = { enabled: true, active: true };
+  });
+  const session = await client.createSession({
+    ...config,
+    providerOptions: { ...draft.options, fast_mode: true },
+  });
+  onTestFinished(() => session.close());
+  expect(runtime.latestSession().setFastModeRequests).toEqual([true]);
+  expect(session.controls).toEqual(draft.controls);
+});
+
+test("keeps the draft Fast control hidden when OMP does not report Fast state", async () => {
+  const runtime = new FakeOmp();
+  runtime.queueSessionSetup((session) => {
+    delete session.state.fastModeEnabled;
+    delete session.state.fastModeActive;
+  });
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+
+  await expect(client.listControls({ provider: "omp", cwd: process.cwd() })).resolves.toEqual({
+    controls: [],
+    options: {},
+  });
+  expect(runtime.latestSession().closed).toBe(true);
+});
+
 test("an idle follow-up is submitted as a prompt so OMP can start a turn", async () => {
   const runtime = new FakeOmp();
   const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
