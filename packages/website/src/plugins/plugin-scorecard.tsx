@@ -12,6 +12,8 @@ import {
 import {
   pluginHealthScore,
   pluginHealthTone,
+  pluginKnownHealthGrade,
+  pluginKnownReviewStatus,
   pluginReviewTone,
   pluginScorecardGlance,
   type PluginHealthSignal,
@@ -34,6 +36,16 @@ const TONE_BAR: Record<PluginMeterTone, string> = {
   warning: "bg-[#db932e]",
   danger: "bg-[#d8847b]",
 };
+
+function healthGradeLabel(grade: string, t: TFunction): string {
+  const known = pluginKnownHealthGrade(grade);
+  return known ? t(`plugins.detail.scorecard.healthGrades.${known}`) : grade;
+}
+
+function reviewStatusLabel(status: string, t: TFunction): string {
+  const known = pluginKnownReviewStatus(status);
+  return known ? t(`plugins.detail.scorecard.reviewStatuses.${known}`) : status;
+}
 
 export function gradeTextClass(tone: PluginMeterTone): string {
   return TONE_TEXT[tone];
@@ -92,7 +104,7 @@ export function ScorecardGlanceCard({
                 {t("plugins.detail.scorecard.health")}
               </span>
               <span className={`font-medium ${gradeTextClass(glance.health.tone)}`}>
-                {t(`plugins.detail.scorecard.healthGrades.${glance.health.grade}`)}
+                {healthGradeLabel(glance.health.grade, t)}
               </span>
             </div>
             <SemaphoreBar score={glance.health.score} tone={glance.health.tone} />
@@ -105,7 +117,7 @@ export function ScorecardGlanceCard({
                 {t("plugins.detail.scorecard.review")}
               </span>
               <span className={`font-medium ${gradeTextClass(glance.review.tone)}`}>
-                {t(`plugins.detail.scorecard.reviewStatuses.${glance.review.status}`)}
+                {reviewStatusLabel(glance.review.status, t)}
               </span>
             </div>
             <SemaphoreBar score={glance.review.score} tone={glance.review.tone} />
@@ -128,7 +140,7 @@ export function ScorecardGlanceCard({
               {t("plugins.detail.scorecard.health")}
             </span>
             <span className={`font-medium ${gradeTextClass(glance.health.tone)}`}>
-              {t(`plugins.detail.scorecard.healthGrades.${glance.health.grade}`)}
+              {healthGradeLabel(glance.health.grade, t)}
             </span>
           </div>
           <SemaphoreBar score={glance.health.score} tone={glance.health.tone} />
@@ -142,7 +154,7 @@ export function ScorecardGlanceCard({
               {t("plugins.detail.scorecard.review")}
             </span>
             <span className={`font-medium ${gradeTextClass(glance.review.tone)}`}>
-              {t(`plugins.detail.scorecard.reviewStatuses.${glance.review.status}`)}
+              {reviewStatusLabel(glance.review.status, t)}
             </span>
           </div>
           <SemaphoreBar score={glance.review.score} tone={glance.review.tone} />
@@ -291,7 +303,7 @@ function ReviewHeader({ review, fallbackDate }: { review: PluginReview; fallback
           {t("plugins.detail.scorecard.review")}
         </h3>
         <span className={`text-sm font-medium ${gradeTextClass(pluginReviewTone(review.status))}`}>
-          {t(`plugins.detail.scorecard.reviewStatuses.${review.status}`)}
+          {reviewStatusLabel(review.status, t)}
         </span>
       </div>
       <div className="flex items-center gap-2 text-xs text-extra-muted-foreground">
@@ -352,7 +364,7 @@ export function PluginScorecard({
             <span
               className={`text-sm font-medium ${gradeTextClass(pluginHealthTone(health.grade))}`}
             >
-              {t(`plugins.detail.scorecard.healthGrades.${health.grade}`)}
+              {healthGradeLabel(health.grade, t)}
             </span>
           </div>
           <p className="mt-1 mb-3.5 text-[13px] text-muted-foreground">{health.summary}</p>

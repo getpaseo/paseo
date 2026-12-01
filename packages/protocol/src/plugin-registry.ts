@@ -52,7 +52,8 @@ export const PluginFundingLinkSchema = z.object({
 export const PluginRequirementsSummarySchema = z.object({
   paseo: z.string().optional(),
 });
-export const PluginHealthGradeSchema = z.enum(["excellent", "good", "fair", "low"]);
+/** Open wire string so future registry grades do not reject listings on older daemons. */
+export const PluginHealthGradeSchema = z.string().min(1);
 export const PluginHealthSignalSchema = z.object({
   /** Well-known keys ("hygiene", "maintenance", "responsiveness", "adoption") localize in clients; unknown keys fall back to `label ?? id`. */
   id: z.string().min(1),
@@ -64,7 +65,8 @@ export const PluginHealthSchema = z.object({
   summary: z.string(),
   signals: z.array(PluginHealthSignalSchema),
 });
-export const PluginReviewStatusSchema = z.enum(["passed", "passed_with_notes", "unreviewed"]);
+/** Open wire string so future registry review statuses do not reject listings on older daemons. */
+export const PluginReviewStatusSchema = z.string().min(1);
 export const PluginReviewItemSchema = z.object({
   id: z.string(),
   label: z.string().optional(),
@@ -215,6 +217,23 @@ export const DEFAULT_PLUGIN_REGISTRY_URL = "https://plugins.paseo.sh";
 
 export type PluginMeterTone = "success" | "warning" | "danger";
 
+export type KnownPluginHealthGrade = "excellent" | "good" | "fair" | "low";
+export type KnownPluginReviewStatus = "passed" | "passed_with_notes" | "unreviewed";
+
+export function pluginKnownHealthGrade(grade: string): KnownPluginHealthGrade | undefined {
+  if (grade === "excellent" || grade === "good" || grade === "fair" || grade === "low") {
+    return grade;
+  }
+  return undefined;
+}
+
+export function pluginKnownReviewStatus(status: string): KnownPluginReviewStatus | undefined {
+  if (status === "passed" || status === "passed_with_notes" || status === "unreviewed") {
+    return status;
+  }
+  return undefined;
+}
+
 export function pluginHealthScore(grade: PluginHealthGrade): 1 | 2 | 3 | 4 {
   switch (grade) {
     case "excellent":
@@ -225,13 +244,15 @@ export function pluginHealthScore(grade: PluginHealthGrade): 1 | 2 | 3 | 4 {
       return 2;
     case "low":
       return 1;
+    default:
+      return 2;
   }
 }
 
 export function pluginHealthTone(grade: PluginHealthGrade): PluginMeterTone {
   if (grade === "excellent" || grade === "good") return "success";
-  if (grade === "fair") return "warning";
-  return "danger";
+  if (grade === "low") return "danger";
+  return "warning";
 }
 
 export function pluginReviewTone(status: PluginReviewStatus): PluginMeterTone {

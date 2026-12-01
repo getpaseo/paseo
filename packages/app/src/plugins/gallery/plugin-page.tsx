@@ -32,6 +32,7 @@ import {
   usePluginEvaluationError,
 } from "@/plugins/registry";
 import { PluginSettingsContent } from "@/plugins/settings";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { usePluginActions, type PluginAction } from "./actions";
 import { pluginErrorText } from "./error-text";
@@ -394,6 +395,7 @@ function PluginTabPanel({
   listing,
   detail,
   reviewPolicyUrl,
+  scorecardsSupported,
   overviewLoading,
   model,
   settings,
@@ -406,21 +408,43 @@ function PluginTabPanel({
   listing: PluginListing;
   detail?: PluginListingDetail;
   reviewPolicyUrl?: string;
+  scorecardsSupported: boolean;
   overviewLoading: boolean;
   model: PluginPageModel;
   settings?: { pluginId: string; screenId: string };
   categoryLabels: readonly string[];
   authorPluginCount: number;
 }) {
+  const { t } = useTranslation();
   if (activeTab === "settings" && settings) {
     return <PluginSettingsContent serverId={serverId} {...settings} />;
   }
   if (activeTab === "scorecard") {
+    if (!scorecardsSupported) {
+      return (
+        <Alert
+          size="sm"
+          variant="info"
+          title={t("settings.plugins.gallery.page.updateHostRequired")}
+        />
+      );
+    }
+    if (overviewLoading && !detail) return <OverviewSkeleton />;
     return (
       <PluginScorecardTab listing={listing} detail={detail} reviewPolicyUrl={reviewPolicyUrl} />
     );
   }
   if (activeTab === "updates") {
+    if (!scorecardsSupported) {
+      return (
+        <Alert
+          size="sm"
+          variant="info"
+          title={t("settings.plugins.gallery.page.updateHostRequired")}
+        />
+      );
+    }
+    if (overviewLoading && !detail) return <OverviewSkeleton />;
     return <PluginUpdatesTab listing={listing} detail={detail} />;
   }
   if (activeTab === "details") {
@@ -575,6 +599,7 @@ function ListedPluginLayout({
   listing,
   detail,
   reviewPolicyUrl,
+  scorecardsSupported,
   overviewLoading,
   model,
   settings,
@@ -594,6 +619,7 @@ function ListedPluginLayout({
   listing: PluginListing;
   detail?: PluginListingDetail;
   reviewPolicyUrl?: string;
+  scorecardsSupported: boolean;
   overviewLoading: boolean;
   model: PluginPageModel;
   settings?: { pluginId: string; screenId: string };
@@ -647,6 +673,7 @@ function ListedPluginLayout({
       listing={listing}
       detail={detail}
       reviewPolicyUrl={reviewPolicyUrl}
+      scorecardsSupported={scorecardsSupported}
       overviewLoading={overviewLoading}
       model={model}
       settings={settings}
@@ -785,6 +812,8 @@ export function PluginPage({
     subject,
   );
   const settings = usePluginPageSettings(serverId, subject, plugin);
+  // COMPAT(pluginRegistryScorecards): added in v0.18.2, remove gate after 2027-06-01.
+  const scorecardsSupported = useHostFeature(serverId, "pluginRegistryScorecards");
   const catalogStatus = usePluginCatalogStatus(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const installOperation = usePluginOperation(serverId, listingId);
@@ -876,6 +905,7 @@ export function PluginPage({
         listing={listing}
         detail={detail.data}
         reviewPolicyUrl={directory?.registry.reviewPolicyUrl}
+        scorecardsSupported={scorecardsSupported}
         overviewLoading={detail.isLoading}
         model={model}
         settings={settings}

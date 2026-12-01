@@ -175,6 +175,23 @@ describe("plugin listings sent to apps", () => {
     expect(detail.links?.[0].label).toBe("Docs");
     expect(detail.funding?.[0].platform).toBe("github");
   });
+
+  it("keeps listings parseable when the registry introduces a new health grade or review status", () => {
+    const index = PluginRegistryIndexSchema.parse({
+      ...LEGACY_INDEX,
+      plugins: [
+        {
+          ...LEGACY_PLUGIN,
+          scorecardSummary: {
+            health: { grade: "stale" },
+            review: { status: "flagged", score: 1, noteCount: 2 },
+          },
+        },
+      ],
+    });
+    expect(index.plugins[0].scorecardSummary?.health?.grade).toBe("stale");
+    expect(index.plugins[0].scorecardSummary?.review?.status).toBe("flagged");
+  });
 });
 
 describe("plugin registry helpers", () => {

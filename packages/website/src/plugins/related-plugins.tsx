@@ -1,3 +1,8 @@
+import {
+  pluginKnownReviewStatus,
+  pluginReviewTone,
+  type PluginMeterTone,
+} from "@getpaseo/protocol/plugin-registry";
 import { useTranslation } from "react-i18next";
 import { useLocale, useLocalizePath } from "~/i18n";
 import { InstallCount } from "./install-count";
@@ -5,11 +10,11 @@ import { pluginHref } from "./links";
 import { PluginTile } from "./plugin-tile";
 import { getAuthor, type Plugin, pluginListing } from "./registry";
 
-const REVIEW_DOT_CLASS = {
-  passed: "bg-[#35c264]",
-  passed_with_notes: "bg-[#db932e]",
-  unreviewed: "bg-[#d8847b]",
-} as const;
+const TONE_DOT_CLASS: Record<PluginMeterTone, string> = {
+  success: "bg-[#35c264]",
+  warning: "bg-[#db932e]",
+  danger: "bg-[#d8847b]",
+};
 
 export function RelatedPlugins({
   plugins,
@@ -42,8 +47,9 @@ export function RelatedPlugins({
           const listing = pluginListing(plugin, locale);
           const author = getAuthor(plugin);
           const count = installs[plugin.id] ?? plugin.installs ?? 0;
-          const reviewStatus = plugin.scorecardSummary?.review?.status ?? "passed";
-          const dotColor = REVIEW_DOT_CLASS[reviewStatus];
+          const reviewStatus = plugin.scorecardSummary?.review?.status;
+          const knownStatus = reviewStatus ? pluginKnownReviewStatus(reviewStatus) : undefined;
+          const dotColor = reviewStatus ? TONE_DOT_CLASS[pluginReviewTone(reviewStatus)] : null;
           return (
             <a
               key={plugin.id}
@@ -63,10 +69,16 @@ export function RelatedPlugins({
                 {listing.description}
               </p>
               <div className="mt-auto flex items-center justify-between pt-1 text-[11.5px] text-extra-muted-foreground">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className={`h-1.5 w-1.5 rounded-full ${dotColor}`} aria-hidden />
-                  {t(`plugins.detail.scorecard.reviewStatuses.${reviewStatus ?? "passed"}`)}
-                </span>
+                {reviewStatus && dotColor ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className={`h-1.5 w-1.5 rounded-full ${dotColor}`} aria-hidden />
+                    {knownStatus
+                      ? t(`plugins.detail.scorecard.reviewStatuses.${knownStatus}`)
+                      : reviewStatus}
+                  </span>
+                ) : (
+                  <span />
+                )}
                 <InstallCount count={count} />
               </div>
             </a>

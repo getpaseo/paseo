@@ -87,6 +87,7 @@ export const pluginGallery = {
         updatesCount: "Updates · {{count}}",
         details: "Details",
       },
+      updateHostRequired: "Update your Paseo host to view plugin scorecards and revision history.",
       scorecard: {
         notice:
           "Automated and AI-assisted review of version {{version}}. A passing review is not a security guarantee.",
@@ -224,6 +225,7 @@ export const pluginGallery = {
         updatesCount: "التحديثات · {{count}}",
         details: "التفاصيل",
       },
+      updateHostRequired: "حدّث مضيف Paseo لعرض بطاقة التقييم وسجل الإصدارات.",
       scorecard: {
         notice:
           "مراجعة آلية وبمساعدة الذكاء الاصطناعي للإصدار {{version}}. اجتياز المراجعة ليس ضمانًا أمنيًا.",
@@ -353,6 +355,8 @@ export const pluginGallery = {
         updatesCount: "Versiones · {{count}}",
         details: "Detalles",
       },
+      updateHostRequired:
+        "Actualiza tu host de Paseo para ver las tarjetas de evaluación y el historial de versiones.",
       scorecard: {
         notice:
           "Revisión automatizada y asistida por IA de la versión {{version}}. Aprobarla no es una garantía de seguridad.",
@@ -487,6 +491,8 @@ export const pluginGallery = {
         updatesCount: "Versions · {{count}}",
         details: "Détails",
       },
+      updateHostRequired:
+        "Mettez à jour votre hôte Paseo pour afficher les fiches d’évaluation et l’historique des versions.",
       scorecard: {
         notice:
           "Revue automatisée et assistée par IA de la version {{version}} . Une revue validée ne constitue pas une garantie de sécurité.",
@@ -629,6 +635,8 @@ export const pluginGallery = {
         updatesCount: "更新履歴 · {{count}}",
         details: "詳細",
       },
+      updateHostRequired:
+        "プラグインのスコアカードと更新履歴を表示するには、Paseo ホストを更新してください。",
       scorecard: {
         notice: "バージョン {{version}} の自動・AI補助レビューです。通過は安全保証ではありません。",
         reviewPolicy: "レビューポリシー",
@@ -756,6 +764,7 @@ export const pluginGallery = {
         updatesCount: "업데이트 · {{count}}",
         details: "세부 정보",
       },
+      updateHostRequired: "플러그인 스코어카드와 버전 기록을 보려면 Paseo 호스트를 업데이트하세요.",
       scorecard: {
         notice:
           "버전 {{version}}의 자동 및 AI 보조 검토 결과입니다. 통과가 보안 보장을 의미하지는 않습니다.",
@@ -885,6 +894,8 @@ export const pluginGallery = {
         updatesCount: "Versões · {{count}}",
         details: "Detalhes",
       },
+      updateHostRequired:
+        "Atualize seu host Paseo para ver os cartões de avaliação e o histórico de versões.",
       scorecard: {
         notice:
           "Revisão automatizada e assistida por IA da versão {{version}}. Aprovação não é garantia de segurança.",
@@ -1023,6 +1034,8 @@ export const pluginGallery = {
         updatesCount: "Версии · {{count}}",
         details: "Подробности",
       },
+      updateHostRequired:
+        "Обновите хост Paseo, чтобы просматривать карточки оценки и историю версий.",
       scorecard: {
         notice:
           "Автоматическая и ИИ-проверка версии {{version}}. Прохождение проверки не является гарантией безопасности.",
@@ -1151,6 +1164,7 @@ export const pluginGallery = {
         updatesCount: "更新记录 · {{count}}",
         details: "详情",
       },
+      updateHostRequired: "更新 Paseo 主机以查看插件评分卡和更新记录。",
       scorecard: {
         notice: "版本 {{version}} 经过自动化与 AI 辅助审核。通过审核不代表安全担保。",
         reviewPolicy: "审核政策",

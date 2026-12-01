@@ -7,6 +7,8 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   pluginHealthScore,
   pluginHealthTone,
+  pluginKnownHealthGrade,
+  pluginKnownReviewStatus,
   pluginReviewTone,
   pluginSafeHttpsUrl,
   pluginScorecardGlance,
@@ -55,6 +57,16 @@ function toneTextStyle(tone: PluginMeterTone) {
   if (tone === "success") return styles.textSuccess;
   if (tone === "warning") return styles.textWarning;
   return styles.textDanger;
+}
+
+function healthGradeLabel(grade: string, t: TFunction): string {
+  const known = pluginKnownHealthGrade(grade);
+  return known ? t(`settings.plugins.gallery.page.scorecard.healthGrades.${known}`) : grade;
+}
+
+function reviewStatusLabel(status: string, t: TFunction): string {
+  const known = pluginKnownReviewStatus(status);
+  return known ? t(`settings.plugins.gallery.page.scorecard.reviewStatuses.${known}`) : status;
 }
 
 function signalLabel(signal: PluginHealthSignal, t: TFunction): string {
@@ -109,7 +121,7 @@ export function ScorecardGlanceCard({
                 {t("settings.plugins.gallery.page.scorecard.health")}
               </Text>
               <Text style={[styles.glanceGrade, toneTextStyle(glance.health.tone)]}>
-                {t(`settings.plugins.gallery.page.scorecard.healthGrades.${glance.health.grade}`)}
+                {healthGradeLabel(glance.health.grade, t)}
               </Text>
             </View>
             <SemaphoreBar score={glance.health.score} tone={glance.health.tone} />
@@ -128,9 +140,7 @@ export function ScorecardGlanceCard({
                 {t("settings.plugins.gallery.page.scorecard.review")}
               </Text>
               <Text style={[styles.glanceGrade, toneTextStyle(glance.review.tone)]}>
-                {t(
-                  `settings.plugins.gallery.page.scorecard.reviewStatuses.${glance.review.status}`,
-                )}
+                {reviewStatusLabel(glance.review.status, t)}
               </Text>
             </View>
             <SemaphoreBar score={glance.review.score} tone={glance.review.tone} />
@@ -155,7 +165,7 @@ export function ScorecardGlanceCard({
               {t("settings.plugins.gallery.page.scorecard.health")}
             </Text>
             <Text style={[styles.glanceGrade, toneTextStyle(glance.health.tone)]}>
-              {t(`settings.plugins.gallery.page.scorecard.healthGrades.${glance.health.grade}`)}
+              {healthGradeLabel(glance.health.grade, t)}
             </Text>
           </View>
           <SemaphoreBar score={glance.health.score} tone={glance.health.tone} />
@@ -168,7 +178,7 @@ export function ScorecardGlanceCard({
               {t("settings.plugins.gallery.page.scorecard.review")}
             </Text>
             <Text style={[styles.glanceGrade, toneTextStyle(glance.review.tone)]}>
-              {t(`settings.plugins.gallery.page.scorecard.reviewStatuses.${glance.review.status}`)}
+              {reviewStatusLabel(glance.review.status, t)}
             </Text>
           </View>
           <SemaphoreBar score={glance.review.score} tone={glance.review.tone} />
@@ -330,7 +340,7 @@ export function PluginScorecardTab({
                 {t("settings.plugins.gallery.page.scorecard.health")}
               </Text>
               <Text style={[styles.sectionGrade, toneTextStyle(pluginHealthTone(health.grade))]}>
-                {t(`settings.plugins.gallery.page.scorecard.healthGrades.${health.grade}`)}
+                {healthGradeLabel(health.grade, t)}
               </Text>
             </View>
             <Text style={styles.sectionSub}>{health.summary}</Text>
@@ -367,7 +377,7 @@ export function PluginScorecardTab({
                   <Text
                     style={[styles.sectionGrade, toneTextStyle(pluginReviewTone(review.status))]}
                   >
-                    {t(`settings.plugins.gallery.page.scorecard.reviewStatuses.${review.status}`)}
+                    {reviewStatusLabel(review.status, t)}
                   </Text>
                 </View>
                 <View style={styles.reviewMeta}>

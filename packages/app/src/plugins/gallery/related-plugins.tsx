@@ -3,7 +3,12 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { PluginListing } from "@getpaseo/protocol/plugin-registry";
+import {
+  pluginKnownReviewStatus,
+  pluginReviewTone,
+  type PluginListing,
+  type PluginMeterTone,
+} from "@getpaseo/protocol/plugin-registry";
 import { SettingsSection } from "@/components/settings";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -11,9 +16,9 @@ import { formatInstallCount, listingAuthor, listingText } from "./listing";
 import { PluginTile } from "./plugin-row";
 import { buildPluginListingRoute } from "./routes";
 
-function statusDotStyle(status: "passed" | "passed_with_notes" | "unreviewed") {
-  if (status === "passed_with_notes") return styles.dotWarning;
-  if (status === "unreviewed") return styles.dotDanger;
+function toneDotStyle(tone: PluginMeterTone) {
+  if (tone === "warning") return styles.dotWarning;
+  if (tone === "danger") return styles.dotDanger;
   return styles.dotSuccess;
 }
 
@@ -29,12 +34,12 @@ function RelatedPluginCard({
   const { t, i18n } = useTranslation();
   const text = listingText(listing, i18n.language);
   const author = listingAuthor(listing);
-  const reviewStatus = listing.scorecardSummary?.review?.status ?? "passed";
+  const reviewStatus = listing.scorecardSummary?.review?.status;
+  const knownStatus = reviewStatus ? pluginKnownReviewStatus(reviewStatus) : undefined;
   const open = useCallback(
     () => router.push(buildPluginListingRoute(serverId, listing.id)),
     [listing.id, serverId],
   );
-  const dotStyle = statusDotStyle(reviewStatus);
 
   return (
     <PressHighlight
@@ -60,12 +65,18 @@ function RelatedPluginCard({
         {text.description}
       </Text>
       <View style={styles.footer}>
-        <View style={styles.status}>
-          <View style={[styles.dot, dotStyle]} />
-          <Text style={styles.statusText}>
-            {t(`settings.plugins.gallery.page.scorecard.reviewStatuses.${reviewStatus}`)}
-          </Text>
-        </View>
+        {reviewStatus ? (
+          <View style={styles.status}>
+            <View style={[styles.dot, toneDotStyle(pluginReviewTone(reviewStatus))]} />
+            <Text style={styles.statusText}>
+              {knownStatus
+                ? t(`settings.plugins.gallery.page.scorecard.reviewStatuses.${knownStatus}`)
+                : reviewStatus}
+            </Text>
+          </View>
+        ) : (
+          <View />
+        )}
         {listing.installs !== undefined ? (
           <Text style={styles.installs}>
             {t("settings.plugins.gallery.installs", {
