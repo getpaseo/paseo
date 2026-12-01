@@ -426,6 +426,7 @@ function RunningScriptPage({
     void openServiceUrl(localLink.url, {
       openInApp: onOpenUrlInBrowserTab,
       serverId: actions.serverId,
+      proxiedUrl: localLink.proxiedUrl,
     });
   }, [actions.serverId, localLink, onOpenUrlInBrowserTab]);
   const handleViewTerminal = useCallback(() => {

@@ -5,6 +5,8 @@ import type { ActiveConnection } from "@/runtime/host-runtime";
 export interface WorkspaceScriptLinkTarget {
   label: string;
   url: string;
+  /** Host-local URL for Electron's browser proxy when the direct route was learned. */
+  proxiedUrl?: string;
 }
 
 function isLoopbackHost(host: string): boolean {
@@ -23,7 +25,7 @@ function buildLocalServiceUrl(
   port: number | null,
 ): string | null {
   if (port === null) return null;
-  if (activeConnection?.type !== "directTcp" || activeConnection.learnedFromConnectionId) {
+  if (activeConnection?.type !== "directTcp") {
     return `http://localhost:${port}`;
   }
   try {
@@ -51,5 +53,15 @@ export function resolveWorkspaceScriptLink(input: {
 
   const url = buildLocalServiceUrl(activeConnection, script.port);
   if (!url) return null;
-  return { label: stripUrlProtocol(url), url };
+  const proxiedUrl =
+    activeConnection?.type === "directTcp" &&
+    activeConnection.learnedFromConnectionId &&
+    script.port !== null
+      ? `http://localhost:${script.port}`
+      : null;
+  return {
+    label: stripUrlProtocol(url),
+    url,
+    ...(proxiedUrl ? { proxiedUrl } : {}),
+  };
 }

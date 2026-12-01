@@ -486,6 +486,7 @@ function ScriptRow({
     void openServiceUrl(localLink.url, {
       openInApp: onOpenUrlInBrowserTab,
       serverId: actions.serverId,
+      proxiedUrl: localLink.proxiedUrl,
     });
   }, [actions.serverId, localLink, closeMenu, onOpenUrlInBrowserTab]);
 
