@@ -2,6 +2,9 @@ import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import {
   normalizeHostPort,
   normalizeLoopbackToLocalhost,
+  parseHostPort,
+  serializeConnectionUri,
+  serializeRelayConnectionUri,
   shouldUseTlsForDefaultHostedRelay,
 } from "@getpaseo/protocol/daemon-endpoints";
 import {
@@ -10,6 +13,7 @@ import {
 } from "@getpaseo/protocol/host-connection-schema";
 import {
   DEFAULT_SSH_DAEMON_PORT,
+  serializeSshTransportUri,
   validatePort,
   validateSshHost,
 } from "@getpaseo/protocol/ssh-transport";
@@ -444,6 +448,45 @@ export function connectionFromListen(listen: string): HostConnection | null {
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * The host connection string (`@getpaseo/protocol/host-target` grammar) that dials
+ * this connection, or null for a routed connection, which has no address of its own.
+ */
+export function hostConnectionUri(connection: HostConnection, serverId: string): string | null {
+  switch (connection.type) {
+    case "directTcp":
+      return serializeConnectionUri({
+        ...parseHostPort(connection.endpoint),
+        useTls: connection.useTls ?? false,
+      });
+    case "directSocket":
+      return `unix://${connection.path}`;
+    case "directPipe":
+      return `pipe://${connection.path}`;
+    case "remoteSsh":
+      return serializeSshTransportUri(connection);
+    case "relay":
+      if (!serverId || !connection.daemonPublicKeyB64) return null;
+      return serializeRelayConnectionUri({
+        offer: {
+          v: 2,
+          serverId,
+          daemonPublicKeyB64: connection.daemonPublicKeyB64,
+          relay: {
+            endpoint: connection.relayEndpoint,
+            useTls:
+              connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+          },
+          ...(connection.minimumSecurityMode
+            ? { minimumSecurityMode: connection.minimumSecurityMode }
+            : {}),
+        },
+      });
+    case "routed":
+      return null;
   }
 }
 
