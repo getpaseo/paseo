@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -99,6 +100,45 @@ test("workspace.create worktree source forwards action=checkout + refName into t
     await daemon.close();
     await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
+}, 180000);
+
+test("archiving the last worktree removes its empty project directory", async () => {
+  const daemon = await createTestPaseoDaemon();
+  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.1.82",
+  });
+  onTestFinished(async () => {
+    await client.close().catch(() => undefined);
+    await daemon.close();
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  await client.connect();
+
+  const first = await client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, action: "branch-off", worktreeSlug: "first" },
+  });
+  const last = await client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, action: "branch-off", worktreeSlug: "last" },
+  });
+  expect(first.error).toBeNull();
+  expect(last.error).toBeNull();
+  assert(first.workspace && last.workspace);
+
+  const firstPath = first.workspace.workspaceDirectory;
+  const lastPath = last.workspace.workspaceDirectory;
+  const projectDirectory = path.dirname(firstPath);
+  expect(path.dirname(lastPath)).toBe(projectDirectory);
+
+  expect((await client.archiveWorkspace(first.workspace.id)).error).toBeNull();
+  expect(existsSync(firstPath)).toBe(false);
+  expect(existsSync(lastPath)).toBe(true);
+
+  expect((await client.archiveWorkspace(last.workspace.id)).error).toBeNull();
+  expect(existsSync(lastPath)).toBe(false);
+  expect(existsSync(projectDirectory)).toBe(false);
+  expect(existsSync(path.dirname(projectDirectory))).toBe(true);
 }, 180000);
 
 test("checkout.worktrees.list returns git worktrees Paseo did not create", async () => {
