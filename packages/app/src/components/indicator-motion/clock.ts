@@ -4,7 +4,7 @@ import { Animated } from "react-native";
 // A decay that never slows is a clock: with a velocity of one unit per millisecond the value is the
 // time since it started. Decay is the one native-driven animation that computes its value from the
 // frame's timestamp instead of replaying a 60 fps recording, so the motion is exact at any refresh
-// rate and never ends or loops.
+// rate and never loops.
 const CLOCK_CONFIG = { velocity: 1, deceleration: 1 - 1e-12, useNativeDriver: true };
 
 // The clock starts on a frame and advances a whole frame at a time, so at 60, 90 and 120 Hz a step
@@ -41,6 +41,16 @@ export interface IndicatorClock {
   run(): () => void;
 }
 
+/** What advances the clock's value until it is stopped. */
+export interface ClockDriver {
+  start(onEnd: (result: { finished: boolean }) => void): void;
+  stop(): void;
+}
+
+function decayForever(elapsedMs: Animated.Value): ClockDriver {
+  return Animated.decay(elapsedMs, CLOCK_CONFIG);
+}
+
 /**
  * `now` is the JS thread's view of the time the clock reads. The native driver starts the clock a
  * frame or two after `run()` is called, so a cycle with its own phase can start a step into its
@@ -49,9 +59,10 @@ export interface IndicatorClock {
 export function createIndicatorClock(
   elapsedMs = new Animated.Value(0, { useNativeDriver: true }),
   now: () => number = () => performance.now(),
+  drive: (elapsedMs: Animated.Value) => ClockDriver = decayForever,
 ): IndicatorClock {
   let runners = 0;
-  let ticking: Animated.CompositeAnimation | null = null;
+  let ticking: ClockDriver | null = null;
   let startedAtMs = 0;
 
   function currentStepStartMs(stepMs: number): number {
@@ -59,6 +70,18 @@ export function createIndicatorClock(
       return 0;
     }
     return Math.floor((now() - startedAtMs) / stepMs) * stepMs;
+  }
+
+  // The driver ends a decay whose value did not move between two frames, and two frames that carry
+  // the same millisecond are enough for that. Nothing tells the indicators, so the clock starts
+  // again where the time is now.
+  function tick() {
+    elapsedMs.setValue(now() - startedAtMs);
+    const driver = drive(elapsedMs);
+    ticking = driver;
+    driver.start(({ finished }) => {
+      if (finished && ticking === driver) tick();
+    });
   }
 
   return {
@@ -76,16 +99,15 @@ export function createIndicatorClock(
     run() {
       runners += 1;
       if (!ticking) {
-        elapsedMs.setValue(0);
         startedAtMs = now();
-        ticking = Animated.decay(elapsedMs, CLOCK_CONFIG);
-        ticking.start();
+        tick();
       }
       return () => {
         runners -= 1;
         if (runners === 0) {
-          ticking?.stop();
+          const stopped = ticking;
           ticking = null;
+          stopped?.stop();
         }
       };
     },
