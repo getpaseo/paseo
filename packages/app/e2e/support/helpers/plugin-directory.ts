@@ -80,17 +80,38 @@ async function createListedPlugin(root: string) {
   git("add", "-A");
   git("commit", "-m", "initial");
   const date = "2026-10-03T00:00:00.000Z";
+  const commit = git("rev-parse", "HEAD");
   return {
     id: LISTING.id,
     name: LISTING.name,
     description: LISTING.description,
+    license: "MIT",
+    requirements: { paseo: ">=0.8.0" },
     categories: ["tools"],
-    author: { github: "acme", name: "Acme" },
-    repository: { url: "https://github.com/acme/directory-example" },
+    author: {
+      github: "acme",
+      name: "Acme",
+      bio: "Building developer workflow plugins for Paseo.",
+      website: "https://acme.dev",
+    },
+    repository: { url: "https://github.com/acme/directory-example", commit },
     artifact: {
       kind: "git",
       remote: pathToFileURL(repository).href,
-      commit: git("rev-parse", "HEAD"),
+      commit,
+    },
+    links: [
+      { label: "Documentation", url: "https://acme.dev/docs", icon: "book" },
+      {
+        label: "Changelog",
+        url: "https://github.com/acme/directory-example/releases",
+        icon: "changelog",
+      },
+    ],
+    funding: [{ platform: "github", url: "https://github.com/sponsors/acme" }],
+    scorecardSummary: {
+      health: { grade: "excellent" },
+      review: { status: "passed", score: 4, noteCount: 0 },
     },
     media: [],
     submittedAt: date,
@@ -101,21 +122,169 @@ async function createListedPlugin(root: string) {
   };
 }
 
+function createRelatedFixtures(date: string) {
+  const specs = [
+    [
+      "acme/pr-radar",
+      "PR Radar",
+      "Monitors pull requests and CI checks across connected hosts.",
+      1400,
+    ],
+    [
+      "acme/commit-diff",
+      "Commit Diff",
+      "Compact commit history and inline file tree diff viewer.",
+      980,
+    ],
+    [
+      "acme/sidebar-plus",
+      "Sidebar Plus",
+      "Groups workspaces into folders with custom status pills.",
+      1120,
+    ],
+    [
+      "acme/linear-sync",
+      "Linear Sync",
+      "Attaches Linear tickets to workspaces from slash commands.",
+      860,
+    ],
+    [
+      "acme/worktree-guard",
+      "Worktree Guard",
+      "Fast-forwards base branches before creating new worktrees.",
+      740,
+    ],
+    [
+      "acme/usage-meter",
+      "Usage Meter",
+      "Shows live token usage and session pacing in the sidebar.",
+      650,
+    ],
+  ] as const;
+  return specs.map(([id, name, description, installs]) => ({
+    id,
+    name,
+    description,
+    license: "MIT",
+    categories: ["tools"],
+    author: { github: "acme", name: "Acme" },
+    repository: { url: `https://github.com/${id}` },
+    artifact: { kind: "git", remote: `https://github.com/${id}.git`, commit: "a".repeat(40) },
+    scorecardSummary: {
+      health: { grade: "good" },
+      review: { status: "passed", score: 4, noteCount: 0 },
+    },
+    media: [],
+    submittedAt: date,
+    reviewedAt: date,
+    updatedAt: date,
+    publishedAt: date,
+    installs,
+  }));
+}
+
 async function startRegistry(listing: Record<string, unknown>) {
+  const date = "2026-10-03T00:00:00.000Z";
+  const commit = (listing.artifact as { commit: string }).commit;
+  const related = createRelatedFixtures(date);
+  const detailDocument = {
+    ...listing,
+    readme: `# ${LISTING.name}\n\n${LISTING.overview}\n\n## Capabilities\n\n- Adds a lightweight review checklist panel to every workspace.\n- Works across Desktop, Web, and Mobile without extra setup.`,
+    health: {
+      grade: "excellent",
+      summary: "This plugin is actively maintained.",
+      signals: [
+        {
+          id: "hygiene",
+          summary: "Overview, MIT license, and Paseo version requirement present.",
+        },
+        {
+          id: "maintenance",
+          summary: "Last commit 2 days ago. 64 commits in the past year.",
+        },
+        {
+          id: "responsiveness",
+          summary: "Closed 94% of 18 issues. 2 active contributors.",
+        },
+        { id: "adoption", summary: "1.2k installations, 86 stars." },
+      ],
+    },
+    review: {
+      status: "passed",
+      score: 4,
+      reviewedAt: date,
+      reviewUrl: "https://github.com/getpaseo/plugins/pull/2410",
+      policyUrl: "https://github.com/getpaseo/plugins/blob/main/REVIEW.md",
+      platforms: ["desktop", "web", "ios", "android"],
+      notes: [],
+      passed: [
+        { id: "integrity", summary: "Artifact matches pinned Git commit hash." },
+        { id: "lockfile", summary: "No external runtime dependencies or install scripts." },
+        { id: "obfuscation", summary: "No obfuscation detected." },
+        { id: "network", summary: "No suspicious network or exfiltration patterns found." },
+      ],
+      capabilities: [
+        {
+          id: "cap.workspace",
+          label: "Workspace panel",
+          summary: "Renders a checklist tab inside Paseo workspaces.",
+          details:
+            "Registers a client workspace panel via @getpaseo/plugin/client in index.client.ts.",
+        },
+        {
+          id: "cap.storage",
+          label: "Plugin settings",
+          summary: "Stores checklist templates in plugin-scoped settings.",
+          details:
+            "Uses registerSettings with Zod schema validation; writes no files outside plugin storage.",
+        },
+      ],
+    },
+    history: [
+      {
+        label: "v1.2.0",
+        kind: "git",
+        commit,
+        tag: "v1.2.0",
+        publishedAt: date,
+        url: "https://github.com/acme/directory-example/releases/tag/v1.2.0",
+        reviewUrl: "https://github.com/getpaseo/plugins/pull/2410",
+      },
+      {
+        label: "v1.1.0",
+        kind: "git",
+        commit: "b".repeat(40),
+        tag: "v1.1.0",
+        publishedAt: "2026-09-20T00:00:00.000Z",
+        url: "https://github.com/acme/directory-example/releases/tag/v1.1.0",
+        reviewUrl: "https://github.com/getpaseo/plugins/pull/2180",
+      },
+      {
+        label: "c81a4f2",
+        kind: "git",
+        commit: "c81a4f2".padEnd(40, "0"),
+        publishedAt: "2026-09-05T00:00:00.000Z",
+        url: `https://github.com/acme/directory-example/commit/${"c81a4f2".padEnd(40, "0")}`,
+      },
+    ],
+  };
   const documents: Record<string, unknown> = {
     "/index.json": {
       schemaVersion: 1,
       registry: { name: "Local", url: "http://127.0.0.1" },
       categories: [{ slug: "tools", label: "Tools" }],
-      plugins: [listing],
+      plugins: [listing, ...related],
       featured: [],
-      generatedAt: "2026-10-03T00:00:00.000Z",
+      generatedAt: date,
     },
-    [`/plugins/${LISTING.id}.json`]: {
-      ...listing,
-      readme: `# ${LISTING.name}\n\n${LISTING.overview}`,
-    },
+    [`/plugins/${LISTING.id}.json`]: detailDocument,
   };
+  for (const item of related) {
+    documents[`/plugins/${item.id}.json`] = {
+      ...item,
+      readme: `# ${item.name}\n\n${item.description}`,
+    };
+  }
   const server = createServer((request, response) => {
     const document = request.url ? documents[request.url] : undefined;
     if (!document) {

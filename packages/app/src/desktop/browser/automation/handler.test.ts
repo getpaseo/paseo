@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { createJSONStorage, type StateStorage } from "zustand/middleware";
-import { mountBrowserAutomationHandler } from "./handler";
+import { mountBrowserAutomationHandler, type BrowserAutomationHandlerOptions } from "./handler";
 import type { DesktopHostBridge } from "@/desktop/host";
 import { useBrowserStore } from "@/desktop/browser/store";
 import { findPaneById } from "@/stores/workspace-layout-actions";
@@ -107,12 +107,14 @@ class FakeResidentBrowser {
     browserId: string;
     workspaceId: string;
     url: string;
+    partition?: string;
   }> = [];
 
   public ensure = (input: {
     browserId: string;
     workspaceId: string;
     url: string;
+    partition?: string;
   }): HTMLElement | null => {
     this.ensuredWebviews.push(input);
     return null;
@@ -129,6 +131,8 @@ class BrowserAutomationHandlerHarness {
     input: {
       serverId?: string;
       host?: DesktopHostBridge | null;
+      readHostBrowserRouting?: BrowserAutomationHandlerOptions["readHostBrowserRouting"];
+      prepareHostBrowserPartition?: BrowserAutomationHandlerOptions["prepareHostBrowserPartition"];
       registrationWaitTimeoutMs?: number;
       registrationPollIntervalMs?: number;
     } = {},
@@ -138,6 +142,12 @@ class BrowserAutomationHandlerHarness {
       ...(input.serverId ? { serverId: input.serverId } : {}),
       getHost: () => (input.host === undefined ? { browser: this.browser } : input.host),
       ensureResidentBrowserWebview: this.resident.ensure,
+      ...(input.readHostBrowserRouting
+        ? { readHostBrowserRouting: input.readHostBrowserRouting }
+        : {}),
+      ...(input.prepareHostBrowserPartition
+        ? { prepareHostBrowserPartition: input.prepareHostBrowserPartition }
+        : {}),
       ...(input.registrationWaitTimeoutMs !== undefined
         ? { registrationWaitTimeoutMs: input.registrationWaitTimeoutMs }
         : {}),
@@ -165,7 +175,7 @@ function browserAutomationRequest(): BrowserAutomationExecuteRequest {
   };
 }
 
-function browserNewTabRequest(): BrowserAutomationExecuteRequest {
+function browserNewTabRequest(input?: { url?: string }): BrowserAutomationExecuteRequest {
   return {
     type: "browser.automation.execute.request",
     requestId: "req-new",
@@ -173,7 +183,7 @@ function browserNewTabRequest(): BrowserAutomationExecuteRequest {
     workspaceId: "wks_workspace_a",
     command: {
       command: "new_tab",
-      args: { url: "https://example.com" },
+      args: { url: input?.url ?? "https://example.com" },
     },
   };
 }
@@ -240,11 +250,14 @@ function currentBrowserTabs() {
   }));
 }
 
-function newTabResultFrom(payload: BrowserAutomationResponsePayload) {
+function newTabResultFrom(
+  payload: BrowserAutomationResponsePayload,
+  expectedUrl = "https://example.com",
+) {
   expect(payload).toMatchObject({
     requestId: "req-new",
     ok: true,
-    result: { command: "new_tab", workspaceId: "wks_workspace_a", url: "https://example.com" },
+    result: { command: "new_tab", workspaceId: "wks_workspace_a", url: expectedUrl },
   });
   if (!payload.ok || payload.result.command !== "new_tab") {
     throw new Error("Expected browser_new_tab success payload");
@@ -276,7 +289,8 @@ useWorkspaceLayoutStore.persist.setOptions({
 });
 
 describe("mountBrowserAutomationHandler", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await useBrowserStore.persist.rehydrate();
     browserAutomationStorage.clear();
     useBrowserStore.setState({ browsersById: {} });
     useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
@@ -299,7 +313,7 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1" });
 
     browser.receive(browserNewTabRequest());
-    await flushAsyncWork();
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
 
     const result = newTabResultFrom(browser.client.payloadAt(0));
     const openedTabs = workspaceBrowserTabs(workspaceKey, result.browserId);
@@ -339,6 +353,22 @@ describe("mountBrowserAutomationHandler", () => {
     ]);
   });
 
+  test("no-URL agent tab opens blank in the default profile", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.mount({ serverId: "server-1" });
+    browser.receive({
+      ...browserNewTabRequest(),
+      command: { command: "new_tab", args: {} },
+    });
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
+    expect(browser.resident.ensuredWebviews[0]).toMatchObject({
+      url: "about:blank",
+    });
+    expect(Object.values(useBrowserStore.getState().browsersById)[0]).toMatchObject({
+      profileSlug: "default",
+    });
+  });
+
   test("browser_new_tab returns a retryable timeout when the resident webview does not register", async () => {
     const browser = new BrowserAutomationHandlerHarness();
     browser.browser.response = emptyListTabsPayload();
@@ -365,6 +395,10 @@ describe("mountBrowserAutomationHandler", () => {
         },
       },
     ]);
+    const failedId = browser.resident.ensuredWebviews[0].browserId;
+    expect(browser.browser.unregisteredWorkspaceBrowsers).toEqual([failedId]);
+    expect(workspaceBrowserTabs("server-1:wks_workspace_a", failedId)).toEqual([]);
+    expect(currentBrowserTabs()).toEqual([]);
     expect(browser.resident.ensuredWebviews).toEqual([
       expect.objectContaining({
         workspaceId: "wks_workspace_a",
@@ -379,8 +413,9 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1" });
 
     browser.receive(browserNewTabRequest());
-    await flushAsyncWork();
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
 
+    expect(currentBrowserTabs()).toEqual([]);
     expect(browser.client.sentResponses).toEqual([
       {
         type: "browser.automation.execute.response",
@@ -402,7 +437,7 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1" });
 
     browser.receive(browserNewTabRequest());
-    await flushAsyncWork();
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
     const result = newTabResultFrom(browser.client.payloadAt(0));
 
     browser.receive(browserResizeRequest(result.browserId));
@@ -431,7 +466,7 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1" });
 
     browser.receive(browserNewTabRequest());
-    await flushAsyncWork();
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
     const result = newTabResultFrom(browser.client.payloadAt(0));
 
     browser.receive(browserResizeRequest(result.browserId, { workspaceId: "wks_workspace_b" }));
@@ -460,7 +495,7 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1" });
 
     browser.receive(browserNewTabRequest());
-    await flushAsyncWork();
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
     const result = newTabResultFrom(browser.client.payloadAt(0));
 
     browser.receive(browserCloseTabRequest(result.browserId));
@@ -482,7 +517,7 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1" });
 
     browser.receive(browserNewTabRequest());
-    await flushAsyncWork();
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
     const result = newTabResultFrom(browser.client.payloadAt(0));
 
     browser.receive(browserCloseTabRequest(result.browserId));
@@ -614,5 +649,71 @@ describe("mountBrowserAutomationHandler", () => {
 
     expect(browser.browser.executedRequests).toEqual([]);
     expect(browser.client.sentResponses).toEqual([]);
+  });
+
+  test("remote agent browser_new_tab prepares the host proxy partition and sets routingMode to host", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    const preparedServers: string[] = [];
+    browser.mount({
+      serverId: "remote-1",
+      readHostBrowserRouting: () => ({
+        kind: "remote",
+        support: "supported",
+        target: "tcp://10.0.0.5:6767",
+      }),
+      prepareHostBrowserPartition: async (serverId) => {
+        preparedServers.push(serverId);
+        return {
+          ok: true,
+          partition: "persist:paseo-browser-host-0123456789abcdef",
+          isRemoteHost: true,
+        };
+      },
+    });
+
+    browser.receive(browserNewTabRequest({ url: "http://localhost:5173" }));
+    await flushAsyncWork();
+
+    const result = newTabResultFrom(browser.client.payloadAt(0), "http://localhost:5173");
+    expect(preparedServers).toEqual(["remote-1"]);
+    expect(useBrowserStore.getState().browsersById[result.browserId]?.routingMode).toBe("host");
+    expect(browser.resident.ensuredWebviews).toEqual([
+      {
+        browserId: result.browserId,
+        workspaceId: "wks_workspace_a",
+        url: "http://localhost:5173",
+        partition: "persist:paseo-browser-host-0123456789abcdef",
+      },
+    ]);
+  });
+
+  test("remote agent browser_new_tab fails closed without creating a webview when host proxy cannot prepare", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.mount({
+      serverId: "remote-old",
+      readHostBrowserRouting: () => ({
+        kind: "remote",
+        support: "daemon_update_required",
+      }),
+      prepareHostBrowserPartition: async () => ({
+        ok: false,
+        reason: "daemon_update_required",
+        message: "Update this host daemon to browse through the host proxy.",
+      }),
+    });
+
+    browser.receive(browserNewTabRequest({ url: "http://localhost:5173" }));
+    await flushAsyncWork();
+
+    expect(browser.resident.ensuredWebviews).toEqual([]);
+    expect(browser.client.payloadAt(0)).toEqual({
+      requestId: "req-new",
+      ok: false,
+      error: {
+        code: "browser_unsupported",
+        message: "Update this host daemon to browse through the host proxy.",
+        retryable: false,
+      },
+    });
   });
 });

@@ -24,7 +24,7 @@ import {
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
-import { encodeImages } from "@/utils/encode-images";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   resolveComposerAttachmentSubmitFormat,
@@ -122,8 +122,8 @@ function failureMessageForCreationMethod(
 function buildCreateAgentOptions({
   composerState,
   text,
+  images,
   attachments,
-  encodedImages,
   workspaceDirectory,
   workspaceId,
   provider,
@@ -132,10 +132,11 @@ function buildCreateAgentOptions({
     effectiveModeId: string;
     effectiveModelId: string | null;
     effectiveThinkingOptionId: string | null;
+    selectedSystemPrompt: string;
   };
   text: string;
+  images?: CreateAgentRequestOptions["images"];
   attachments: NonNullable<CreateAgentRequestOptions["attachments"]>;
-  encodedImages: NonNullable<CreateAgentRequestOptions["images"]> | null;
   workspaceDirectory: string;
   workspaceId: string;
   provider: CreateAgentRequestOptions["provider"];
@@ -149,8 +150,11 @@ function buildCreateAgentOptions({
     ...(composerState.effectiveThinkingOptionId
       ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
       : {}),
+    ...(composerState.selectedSystemPrompt
+      ? { systemPrompt: composerState.selectedSystemPrompt }
+      : {}),
     ...(text.trim() ? { initialPrompt: text.trim() } : {}),
-    ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
+    ...(images && images.length > 0 ? { images } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
   };
 }
@@ -326,14 +330,20 @@ export function WorkspaceSetupDialog() {
             supportsForgeAttachments: supportsForgeSearch,
           }),
         });
-        const encodedImages = await encodeImages(wirePayload.images);
+        const imagePayload =
+          wirePayload.images.length > 0
+            ? await prepareImageAttachmentsForSend({
+                client: withConnectedClient(),
+                images: wirePayload.images,
+              })
+            : {};
         if (!pendingWorkspaceSetup) throw new Error(t("workspaceSetup.errors.pendingRequired"));
         let createdAgent: AgentSnapshotPayload | undefined;
         const { workspaceId: _workspaceId, ...agentInput } = buildCreateAgentOptions({
           composerState,
           text,
-          attachments: wirePayload.attachments,
-          encodedImages: encodedImages ?? null,
+          images: imagePayload.images,
+          attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
           workspaceDirectory: cwd,
           workspaceId: "",
           provider: composerState.selectedProvider,
@@ -383,6 +393,7 @@ export function WorkspaceSetupDialog() {
       navigateAfterCreation,
       serverId,
       ensureWorkspace,
+      withConnectedClient,
       t,
       toast,
       supportsForgeSearch,

@@ -1,10 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { readPiTranscript, type PiTranscript } from "./transcript.js";
-import { createExternalProcessEnv } from "../../../paseo-env.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Logger } from "pino";
 
-import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
+import { createProviderEnv, type ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import {
   JSONL_RPC_NO_TIMEOUT,
   JsonlRpcProcess,
@@ -58,13 +57,17 @@ export class PiCliRuntime implements PiRuntime {
       runtimeSettings: this.options.runtimeSettings,
       session: input,
     });
-    launch.env = createExternalProcessEnv(globalThis.process.env, launch.env ?? {});
+    launch.env = createProviderEnv({
+      baseEnv: globalThis.process.env,
+      overlays: [launch.env],
+    });
     const [command, ...args] = launch.argv;
     const processLaunch: JsonlRpcLaunch = {
       command,
       args,
       cwd: launch.cwd,
       env: launch.env,
+      wrap: launch.wrap,
     };
     const spawn = this.spawnProcess;
     const processOptions = {
@@ -123,16 +126,30 @@ class PiCliRuntimeSession implements PiRuntimeSession {
     message: string,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
   ): Promise<PiPromptAck> {
-    const { id: requestId, promise } = this.options.process.startRequest({
-      type: "prompt",
-      message,
-      ...(images?.length ? { images } : {}),
-    });
+    // Pi answers after extension preflight, which can wait for user input or compaction.
+    const { id: requestId, promise } = this.options.process.startRequest(
+      {
+        type: "prompt",
+        message,
+        ...(images?.length ? { images } : {}),
+        // Pi can be busy with a run it started itself (an extension message, a background
+        // result) before it reports agent_start. It rejects a bare prompt then; followUp queues
+        // the prompt into that run. Pi ignores the option when it is idle.
+        streamingBehavior: "followUp",
+      },
+      JSONL_RPC_NO_TIMEOUT,
+    );
     const data = await promise;
     if (typeof data === "object" && data !== null && !Array.isArray(data)) {
-      const { agentInvoked } = data as Record<string, unknown>;
+      const { agentInvoked, disposition } = data as Record<string, unknown>;
       if (typeof agentInvoked === "boolean") {
         return { requestId, agentInvoked };
+      }
+      if (disposition === "handled") {
+        return { requestId, handledByExtension: true };
+      }
+      if (disposition === "started" || disposition === "queued") {
+        return { requestId, agentInvoked: true };
       }
     }
     return { requestId };

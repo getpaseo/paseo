@@ -18,6 +18,7 @@ import {
   CLI_AUTH_PROBE_TIMEOUT_MS,
   defaultResolveRemoteUrl,
   parseCliJsonOutput,
+  runWithResolvedCliPath,
   ForgeCommandError,
   type ForgeCommandFailureParams,
 } from "./forge-cli-command.js";
@@ -137,6 +138,7 @@ export class TeaCommandError extends ForgeCommandError {
 export interface TeaCommandRunnerOptions {
   cwd: string;
   envOverlay?: Record<string, string>;
+  executablePath?: string;
 }
 
 export interface TeaCommandResult {
@@ -172,6 +174,7 @@ const GiteaPrListItemSchema = z
     url: z.string(),
     title: z.string(),
     body: z.string().optional().default(""),
+    draft: z.union([z.boolean(), z.string()]).optional(),
     mergeable: z.string().optional(),
     base: z.string().optional(),
     head: z.string().optional(),
@@ -272,6 +275,7 @@ const GiteaCurrentPullRequestApiSchema = z
     title: z.string(),
     body: z.string().nullable().optional(),
     state: z.string(),
+    draft: z.boolean().optional(),
     merged: z.boolean().optional(),
     mergeable: z.boolean().nullable().optional(),
     updated_at: z.string().optional(),
@@ -642,11 +646,30 @@ function mapGiteaState(state: string): string {
   return "closed";
 }
 
-function mapGiteaMergeable(item: GiteaPrListItem): PullRequestMergeable {
+const GITEA_WIP_TITLE_PREFIX_RE = /^(?:wip:|\[wip\])/i;
+
+function isGiteaDraftPr(item: GiteaPrListItem): boolean {
+  if (typeof item.draft === "boolean") {
+    return item.draft;
+  }
+  if (typeof item.draft === "string" && item.draft.trim().length > 0) {
+    return parseGiteaBool(item.draft);
+  }
+  // tea does not expose draft status. Use the forge defaults unless it
+  // reports that the pull request is mergeable.
+  return !parseGiteaBool(item.mergeable) && GITEA_WIP_TITLE_PREFIX_RE.test(item.title);
+}
+
+function mapGiteaMergeable(item: GiteaPrListItem, isDraft: boolean): PullRequestMergeable {
   if (item.mergeable === undefined) {
     return "UNKNOWN";
   }
-  return parseGiteaBool(item.mergeable) ? "MERGEABLE" : "CONFLICTING";
+  if (parseGiteaBool(item.mergeable)) {
+    return "MERGEABLE";
+  }
+  // Gitea reports mergeable=false for WIP/Draft PRs even without Git merge conflicts;
+  // avoid misreporting draft PRs as CONFLICTING.
+  return isDraft ? "UNKNOWN" : "CONFLICTING";
 }
 
 function mapGiteaCiStatus(ci: string | undefined): PullRequestChecksStatus {
@@ -840,6 +863,7 @@ function currentPullRequestApiToListItem(item: GiteaCurrentPullRequestApi): Gite
     url: item.html_url,
     title: item.title,
     body: item.body ?? "",
+    ...(item.draft !== undefined ? { draft: item.draft } : {}),
     ...(item.mergeable != null ? { mergeable: String(item.mergeable) } : {}),
     base: item.base.ref,
     head,
@@ -906,6 +930,7 @@ function toGiteaStatusFacts(item: GiteaPrListItem): GiteaStatusFacts {
 function toCurrentPullRequestStatus(item: GiteaPrListItem): CurrentPullRequestStatus {
   const { owner, name } = parseGiteaRepoFromUrl(item.url);
   const state = mapGiteaState(item.state);
+  const isDraft = state === "open" && isGiteaDraftPr(item);
   return {
     number: parseGiteaInt(item.index) ?? undefined,
     ...(owner ? { repoOwner: owner } : {}),
@@ -917,8 +942,9 @@ function toCurrentPullRequestStatus(item: GiteaPrListItem): CurrentPullRequestSt
     baseRefName: item.base ?? "",
     headRefName: stripHeadOwner(item.head),
     ...(item.headSha ? { headSha: item.headSha } : {}),
+    isDraft,
     isMerged: state === "merged",
-    mergeable: mapGiteaMergeable(item),
+    mergeable: mapGiteaMergeable(item, isDraft),
     checks: [],
     checksStatus: mapGiteaCiStatus(item.ci),
     reviewDecision: null,
@@ -1030,7 +1056,7 @@ export async function probeGiteaHost(host: string): Promise<boolean> {
     return false;
   }
   try {
-    const { stdout } = await execCommand("tea", ["login", "list", "-o", "json"], {
+    const { stdout } = await execCommand(teaPath, ["login", "list", "-o", "json"], {
       envOverlay: TEA_ENV,
       timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
     });
@@ -1061,12 +1087,19 @@ export interface DetectGiteaFamilyOptions {
   runTea?: TeaApiRunner;
 }
 
-async function defaultRunTea(args: string[]): Promise<{ stdout: string; stderr: string }> {
-  const { stdout, stderr } = await execCommand("tea", args, {
-    envOverlay: TEA_ENV,
-    timeout: GITEA_SOFTWARE_PROBE_TIMEOUT_MS,
-  });
-  return { stdout, stderr };
+function createDefaultRunTea(): TeaApiRunner {
+  const resolveTea = createCachedCliPathResolver(resolveTeaPath);
+  return async (args: string[]): Promise<{ stdout: string; stderr: string }> => {
+    const teaPath = await resolveTea();
+    if (!teaPath) {
+      throw new TeaCliMissingError();
+    }
+    const { stdout, stderr } = await execCommand(teaPath, args, {
+      envOverlay: TEA_ENV,
+      timeout: GITEA_SOFTWARE_PROBE_TIMEOUT_MS,
+    });
+    return { stdout, stderr };
+  };
 }
 
 const HTTP_STATUS_LINE = /^HTTP\/\d(?:\.\d)?\s+(\d{3})/m;
@@ -1129,7 +1162,7 @@ export async function detectGiteaFamilySoftware(
   host: string,
   options: DetectGiteaFamilyOptions = {},
 ): Promise<GiteaFamilySoftware> {
-  const runTea = options.runTea ?? defaultRunTea;
+  const runTea = options.runTea ?? createDefaultRunTea();
 
   const viaTea = await probeForgejoNamespaceByTea(host, runTea);
   if (viaTea !== null) {
@@ -1208,12 +1241,12 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     args: string[],
     runOptions: TeaCommandRunnerOptions,
   ): Promise<TeaCommandResult> {
-    const teaPath = await resolveTea();
-    if (!teaPath) {
-      throw new TeaCliMissingError();
-    }
     try {
-      return await runner(args, runOptions);
+      return await runWithResolvedCliPath({
+        resolvePath: resolveTea,
+        createMissingError: () => new TeaCliMissingError(),
+        run: (teaPath) => runner(args, { ...runOptions, executablePath: teaPath }),
+      });
     } catch (error) {
       throw teaCliRunner.normalizeError(error, { args: redactTeaArgs(args), cwd: runOptions.cwd });
     }

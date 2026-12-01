@@ -38,6 +38,9 @@ function registry(version: string) {
         openSurface() {},
         composers: () => [],
         async playAudio() {},
+        workspaceLayout: () => {
+          throw new Error("Layouts are not used here");
+        },
         openPanel() {},
         addComposerPill: () => ({ update() {}, remove() {} }),
         addHeaderButton: () => ({ update() {}, remove() {} }),
