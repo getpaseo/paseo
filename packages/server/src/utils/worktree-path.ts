@@ -1,7 +1,7 @@
-import { realpath, lstat } from "node:fs/promises";
+import { realpath, lstat, rmdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
-import { getRelativePathInsideRoot } from "./path.js";
+import { areEquivalentPaths, getRelativePathInsideRoot } from "./path.js";
 
 async function normalizeAbsolute(path: string): Promise<string> {
   try {
@@ -37,6 +37,35 @@ async function pathExists(path: string): Promise<boolean> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
+  }
+}
+
+export async function removeEmptyWorktreeProjectDirectory(options: {
+  worktreePath: string;
+  projectWorktreesRoot: string;
+  worktreesBaseRoot: string;
+}): Promise<void> {
+  const { worktreePath, projectWorktreesRoot, worktreesBaseRoot } = options;
+  try {
+    if (!(await lstat(projectWorktreesRoot)).isDirectory()) return;
+
+    const [projectDirectory, baseDirectory, worktreeParent] = await Promise.all([
+      realpath(projectWorktreesRoot),
+      realpath(worktreesBaseRoot),
+      realpath(dirname(worktreePath)),
+    ]);
+    if (
+      !areEquivalentPaths(projectDirectory, worktreeParent) ||
+      !areEquivalentPaths(dirname(projectDirectory), baseDirectory)
+    )
+      return;
+
+    await rmdir(projectDirectory);
+  } catch (error) {
+    // An occupied or inaccessible parent does not make the completed archive fail.
+    if (!(error instanceof Error && "code" in error && typeof error.code === "string")) {
+      throw error;
+    }
   }
 }
 

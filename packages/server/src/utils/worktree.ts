@@ -62,7 +62,7 @@ import {
   normalizePathForIdentity,
 } from "./path.js";
 import { terminateWithTreeKill } from "./tree-kill.js";
-import { validateWorktreePath } from "./worktree-path.js";
+import { removeEmptyWorktreeProjectDirectory, validateWorktreePath } from "./worktree-path.js";
 import type { PluginWorktreeManagerRuntime } from "../server/plugins/runtime.js";
 
 export { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
@@ -1603,42 +1603,51 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     await assertWorktreeBelongsToRepo(cwd, resolvedWorktree);
   }
 
-  if (await pathExists(resolvedWorktree)) {
-    const removedByPlugin = await prepareAndTryPluginWorktreeRemove({
-      cwd,
-      resolvedWorktree,
-      teardownCwds,
-      worktreeManagers,
-      worktreeManagerPluginId,
-      removeReason,
-      force,
-      untrusted,
-      signal,
-    });
-    if (removedByPlugin) {
-      await pruneWorktreesBestEffort(cwd);
-      return;
-    }
-  }
-
-  if (!force) return removeCleanWorktree(cwd, resolvedWorktree);
-
-  if (cwd) {
-    try {
-      await runGitCommand(["worktree", "remove", resolvedWorktree, "--force"], {
+  const removal = (await pathExists(resolvedWorktree))
+    ? await prepareWorktreeRemoval({
         cwd,
-        timeout: 120_000,
-      });
-    } catch {
-      // `git worktree remove` fails if the admin dir is already gone (e.g. a
-      // prior archive attempt removed it before the working tree could be
-      // fully cleaned up), or if the repo root has moved. Fall through to the
-      // rm retry loop below so the operation stays idempotent.
-    }
+        resolvedWorktree,
+        teardownCwds,
+        worktreeManagers,
+        worktreeManagerPluginId,
+        removeReason,
+        force,
+        untrusted,
+        signal,
+      })
+    : "remove-checkout";
+  if (removal === "removed-by-plugin") {
+    await pruneWorktreesBestEffort(cwd);
+    return;
   }
 
-  await removeDirectoryWithRetries(resolvedWorktree);
-  await pruneWorktreesBestEffort(cwd);
+  if (!force) {
+    await removeCleanWorktree(cwd, resolvedWorktree);
+  } else {
+    if (cwd) {
+      try {
+        await runGitCommand(["worktree", "remove", resolvedWorktree, "--force"], {
+          cwd,
+          timeout: 120_000,
+        });
+      } catch {
+        // Git's admin dir may already be gone; the rm fallback is idempotent.
+      }
+    }
+    await removeDirectoryWithRetries(resolvedWorktree);
+    await pruneWorktreesBestEffort(cwd);
+  }
+
+  if (removal === "prune-project-directory") {
+    await removeEmptyWorktreeProjectDirectory({
+      worktreePath: resolvedWorktree,
+      projectWorktreesRoot: resolvedWorktreesRoot,
+      worktreesBaseRoot: resolvePaseoWorktreesBaseRoot({
+        paseoHome,
+        worktreesRoot: worktreesBaseRoot,
+      }),
+    });
+  }
 }
 
 async function assertCleanWorktree(worktreePath: string): Promise<void> {
@@ -1726,7 +1735,7 @@ async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
   }
 }
 
-async function prepareAndTryPluginWorktreeRemove(options: {
+async function prepareWorktreeRemoval(options: {
   cwd: string | null;
   resolvedWorktree: string;
   teardownCwds?: string[];
@@ -1736,7 +1745,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   force: boolean;
   untrusted: boolean;
   signal?: AbortSignal;
-}): Promise<boolean> {
+}): Promise<"remove-checkout" | "prune-project-directory" | "removed-by-plugin"> {
   const {
     cwd,
     resolvedWorktree,
@@ -1756,11 +1765,15 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   }
   if (!force) await assertCleanWorktree(resolvedWorktree);
 
+  // A legacy archive record can lack the manager ID even when the checkout marker has it.
+  const metadata =
+    worktreeManagerPluginId == null
+      ? await readPaseoWorktreeMetadata(resolvedWorktree).catch(() => undefined)
+      : undefined;
   const effectiveManagerPluginId =
-    worktreeManagerPluginId !== undefined
-      ? worktreeManagerPluginId
-      : ((await readPaseoWorktreeMetadata(resolvedWorktree).catch(() => null))
-          ?.worktreeManagerPluginId ?? null);
+    worktreeManagerPluginId === undefined
+      ? metadata?.worktreeManagerPluginId
+      : worktreeManagerPluginId;
   if (effectiveManagerPluginId) {
     await assertNoNestedLinkedWorktrees(resolvedWorktree);
   }
@@ -1773,9 +1786,14 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       cwd: resolvedWorktree,
     });
   }
-  if (!effectiveManagerPluginId || !worktreeManagers) {
-    return false;
+  if (!effectiveManagerPluginId) {
+    return removeReason === "archive" &&
+      metadata !== undefined &&
+      !metadata?.worktreeManagerPluginId
+      ? "prune-project-directory"
+      : "remove-checkout";
   }
+  if (!worktreeManagers) return "remove-checkout";
   const removedByPlugin = await worktreeManagers.removeWorktree(
     {
       repoRoot: cwd,
@@ -1788,14 +1806,14 @@ async function prepareAndTryPluginWorktreeRemove(options: {
     { preferredPluginId: effectiveManagerPluginId, signal },
   );
   if (removedByPlugin === null) {
-    return false;
+    return "remove-checkout";
   }
   if (await pathExists(resolvedWorktree)) {
     throw new Error(
       `Plugin ${removedByPlugin.pluginId} worktree.remove reported removed, but the directory still exists: ${resolvedWorktree}`,
     );
   }
-  return true;
+  return "removed-by-plugin";
 }
 
 export async function rollbackCreatedPaseoWorktree(
