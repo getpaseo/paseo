@@ -79,30 +79,29 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
   const imageOccurrence = useId();
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
   const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
+  // Without a head, the whole message is the first part.
+  const parts =
+    head.length === 0
+      ? [{ text: props.text, streaming: props.streaming }]
+      : head.map((text) => ({ text, streaming: false }));
+  const stableTail = head.length === 0 ? "" : stabilizeTail(tail);
   // The first part stays mounted from the first streamed frame to the completed message, so
-  // completion and every boundary move re-render it instead of replacing it. Sealed head parts
-  // keep their text, so they do not render again.
-  if (head.length === 0) {
-    return (
-      <MarkdownBlockStack>
-        <Part key={0} {...props} imageOccurrence={imageOccurrence} />
-      </MarkdownBlockStack>
-    );
-  }
-  const stableTail = stabilizeTail(tail);
-  // A part is keyed by where it starts in the message, which never changes while it streams.
+  // completion and every boundary move re-render it instead of replacing it. That needs the same
+  // children shape in every render: the parts, then the tail slot. Sealed head parts keep their
+  // text, so they do not render again. A part is keyed by where it starts in the message, which
+  // never changes while it streams.
   let partStart = 0;
   return (
     <MarkdownBlockStack>
-      {head.map((part) => {
+      {parts.map((part) => {
         const start = partStart;
-        partStart += part.length;
+        partStart += part.text.length;
         return (
           <Part
             key={start}
             {...props}
-            text={part}
-            streaming={false}
+            text={part.text}
+            streaming={part.streaming}
             imageOccurrence={imageOccurrence}
           />
         );
