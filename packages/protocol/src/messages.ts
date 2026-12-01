@@ -1205,6 +1205,12 @@ export const ProjectRemoveRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const ProjectPruneRequestSchema = z.object({
+  type: z.literal("project.prune.request"),
+  dryRun: z.boolean().optional(),
+  requestId: z.string(),
+});
+
 export const WorkspaceTitleSetRequestSchema = z.object({
   type: z.literal("workspace.title.set.request"),
   workspaceId: z.string(),
@@ -2553,6 +2559,32 @@ export const ProjectRemoveResponseSchema = z.object({
   payload: ProjectRemoveResponsePayloadSchema,
 });
 
+export const ProjectPruneEntrySchema = z.object({
+  projectId: z.string(),
+  rootPath: z.string(),
+});
+
+export const ProjectPruneSkippedEntrySchema = z.object({
+  projectId: z.string(),
+  rootPath: z.string(),
+  // Open string so a newer daemon can add reasons. See ProjectPruneSkipReason.
+  reason: z.string(),
+});
+
+export const ProjectPruneResponsePayloadSchema = z.object({
+  requestId: z.string(),
+  accepted: z.boolean(),
+  removed: z.array(ProjectPruneEntrySchema),
+  wouldRemove: z.array(ProjectPruneEntrySchema),
+  skipped: z.array(ProjectPruneSkippedEntrySchema),
+  error: z.string().nullable(),
+});
+
+export const ProjectPruneResponseSchema = z.object({
+  type: z.literal("project.prune.response"),
+  payload: ProjectPruneResponsePayloadSchema,
+});
+
 export const WorkspaceTitleSetResponsePayloadSchema = z.object({
   requestId: z.string(),
   workspaceId: z.string(),
@@ -3867,6 +3899,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectRenameRequestSchema,
   ProjectIconSetRequestSchema,
   ProjectRemoveRequestSchema,
+  ProjectPruneRequestSchema,
   WorkspaceTitleSetRequestSchema,
   AgentMetadataUpdateRequestSchema,
   WorkspaceMetadataUpdateRequestSchema,
@@ -4402,6 +4435,8 @@ export const ServerInfoStatusPayloadSchema = z
         projectRemove: z.boolean().optional(),
         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectAdd: z.boolean().optional(),
+        // COMPAT(projectPrune): added in v0.18.2, remove gate after 2027-06-01.
+        projectPrune: z.boolean().optional(),
         // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
         worktreeRestore: z.boolean().optional(),
         // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
@@ -8347,6 +8382,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectRenameResponseSchema,
   ProjectIconSetResponseSchema,
   ProjectRemoveResponseSchema,
+  ProjectPruneResponseSchema,
   WorkspaceTitleSetResponseSchema,
   AgentMetadataUpdateResponseSchema,
   WorkspaceMetadataUpdateResponseSchema,
@@ -8574,6 +8610,13 @@ export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessa
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
 export type ProjectIconSetResponse = z.infer<typeof ProjectIconSetResponseSchema>;
 export type ProjectRemoveResponse = z.infer<typeof ProjectRemoveResponseSchema>;
+export type ProjectPruneResponsePayload = z.infer<typeof ProjectPruneResponsePayloadSchema>;
+export type ProjectPruneSkipReason =
+  | "has_workspaces"
+  | "inaccessible"
+  | "home_directory"
+  | "removable_volume"
+  | "changed";
 export type WorkspaceTitleSetResponse = z.infer<typeof WorkspaceTitleSetResponseSchema>;
 export type WorkspaceTitleSetResponsePayload = z.infer<
   typeof WorkspaceTitleSetResponsePayloadSchema

@@ -142,6 +142,8 @@ export interface ProjectMutation {
 
 export interface ProjectRegistry {
   initialize(): Promise<void>;
+  /** True when the registry file exists but could not be read, so records are incomplete. */
+  hasLoadError?(): boolean;
   existsOnDisk(): Promise<boolean>;
   list(): Promise<PersistedProjectRecord[]>;
   get(projectId: string): Promise<PersistedProjectRecord | null>;
@@ -159,12 +161,23 @@ export interface ProjectRegistry {
   ): Promise<PersistedProjectRecord | null>;
   archive(projectId: string, archivedAt: string): Promise<void>;
   remove(projectId: string): Promise<void>;
+  /**
+   * Removes the record only if `canRemove` approves it both before and after the
+   * removal; a late refusal restores it. Root allocation waits meanwhile, so
+   * `canRemove` and mutation listeners must not allocate or remove by predicate.
+   */
+  removeIf?(
+    projectId: string,
+    canRemove: (project: PersistedProjectRecord) => Promise<boolean>,
+  ): Promise<boolean>;
   /** Central lifecycle seam for daemon-global project observers. */
   subscribeToMutations?(listener: (mutation: ProjectMutation) => void | Promise<void>): () => void;
 }
 
 export interface WorkspaceRegistry {
   initialize(): Promise<void>;
+  /** True when the registry file exists but could not be read, so records are incomplete. */
+  hasLoadError?(): boolean;
   existsOnDisk(): Promise<boolean>;
   listAll(): Promise<PersistedWorkspaceRecord[]>;
   listActive(): Promise<PersistedWorkspaceRecord[]>;
@@ -216,6 +229,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   private readonly getId: (record: TRecord) => string;
   private readonly activeIds = new Set<string>();
   private loaded = false;
+  private loadFailed = false;
   private readonly cache = new Map<string, TRecord>();
   private mutationQueue: Promise<void> = Promise.resolve();
   private mutationsBlockedUntilRestart = false;
@@ -250,6 +264,10 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     } catch {
       return false;
     }
+  }
+
+  hasLoadError(): boolean {
+    return this.loadFailed;
   }
 
   async listAll(): Promise<TRecord[]> {
@@ -323,6 +341,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT") {
+        this.loadFailed = true;
         this.logger.error({ err: error, filePath: this.filePath }, "Failed to load registry file");
       }
     }
@@ -440,6 +459,31 @@ export class FileBackedProjectRegistry
     this.projectIdFactory = options?.projectIdFactory ?? generateProjectId;
   }
 
+  private async holdAllocation(): Promise<() => void> {
+    const previous = this.allocationQueue;
+    let release!: () => void;
+    this.allocationQueue = new Promise<void>((resolve) => (release = resolve));
+    await previous;
+    return release;
+  }
+
+  async removeIf(
+    projectId: string,
+    canRemove: (project: PersistedProjectRecord) => Promise<boolean>,
+  ): Promise<boolean> {
+    const release = await this.holdAllocation();
+    try {
+      const project = await this.get(projectId);
+      if (!project || !(await canRemove(project))) return false;
+      await this.remove(projectId);
+      if (await canRemove(project)) return true;
+      await this.upsert(project);
+      return false;
+    } finally {
+      release();
+    }
+  }
+
   async getOrCreateActiveByRoot(input: {
     rootPath: string;
     kind: PersistedProjectKind;
@@ -447,10 +491,7 @@ export class FileBackedProjectRegistry
     projectKey?: string;
     timestamp: string;
   }): Promise<PersistedProjectRecord> {
-    const previous = this.allocationQueue;
-    let release!: () => void;
-    this.allocationQueue = new Promise<void>((resolve) => (release = resolve));
-    await previous;
+    const release = await this.holdAllocation();
     try {
       const active = (await this.list())
         .filter(

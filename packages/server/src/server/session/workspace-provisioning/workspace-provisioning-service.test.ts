@@ -1,11 +1,19 @@
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { getCheckoutStatus } from "../../../utils/checkout-git.js";
+import { getCheckoutIdentity, getCheckoutStatus } from "../../../utils/checkout-git.js";
 import {
   setPaseoWorktreeBaseRef,
   writePaseoWorktreeMetadata,
@@ -808,6 +816,20 @@ test("createWorkspaceForDirectory refreshes an explicit project's stale Git kind
   });
 });
 
+test("a project pruned while its workspace is being created is restored", async () => {
+  const cwd = path.join(tmpDir, "pruned-meanwhile");
+  const first = await provisioning.createWorkspaceForDirectory(cwd);
+  const upsert = workspaceRegistry.upsert.bind(workspaceRegistry);
+  workspaceRegistry.upsert = async (record, context) => {
+    await projectRegistry.remove(record.projectId);
+    await upsert(record, context);
+  };
+
+  const second = await provisioning.createWorkspaceForDirectory(cwd, null, first.projectId);
+
+  expect((await projectRegistry.get(second.projectId))?.rootPath).toBe(cwd);
+});
+
 test("createWorkspaceForDirectory classifies unknown and archived explicit projects", async () => {
   await expect(
     provisioning.createWorkspaceForDirectory(path.join(tmpDir, "directory"), null, "missing"),
@@ -1483,5 +1505,164 @@ describe("checkout approval state on open and unarchive", () => {
 
     expect(workspaceRegistry.isPublicationDeferred(record.workspaceId)).toBe(false);
     expect(publishedIds).toEqual([record.workspaceId]);
+  });
+});
+
+describe("linked Git worktree project grouping", () => {
+  function git(cwd: string, ...args: string[]): void {
+    execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
+      cwd,
+      stdio: "pipe",
+    });
+  }
+
+  function createRepository(name: string, ...initArgs: string[]): string {
+    const repo = path.join(realpathSync(tmpDir), name);
+    mkdirSync(path.join(repo, "packages", "app"), { recursive: true });
+    git(repo, "init", "-b", "main", ...initArgs);
+    git(repo, "config", "user.email", "test@getpaseo.local");
+    git(repo, "config", "user.name", "Paseo Test");
+    writeFileSync(path.join(repo, "packages", "app", "index.ts"), "export {};\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "init");
+    return repo;
+  }
+
+  function addWorktree(repo: string, name: string): string {
+    const worktree = path.join(path.dirname(repo), name);
+    git(repo, "worktree", "add", "-b", name, worktree, "main");
+    return worktree;
+  }
+
+  function createRealCheckoutProvisioning(): WorkspaceProvisioningService {
+    return createWorkspaceProvisioningService({
+      unarchiveWorkspaceAgents: async () => {},
+      workspaceRegistry,
+      projectRegistry,
+      logger,
+      isDirectory,
+      workspaceGitService: createNoopWorkspaceGitService({
+        getCheckout: async (cwd: string) => {
+          const identity = await getCheckoutIdentity(cwd, { logger });
+          return checkoutLiteFromGitSnapshot(
+            cwd,
+            identity.isGit
+              ? identity
+              : {
+                  isGit: false,
+                  currentBranch: null,
+                  remoteUrl: null,
+                  repoRoot: null,
+                  isPaseoOwnedWorktree: false,
+                  mainRepoRoot: null,
+                },
+          );
+        },
+      }),
+    });
+  }
+
+  test("a workspace in a linked worktree joins the main repository project", async () => {
+    const repo = createRepository("repo");
+    const worktree = addWorktree(repo, "repo-feature-wt");
+    const service = createRealCheckoutProvisioning();
+
+    const workspace = await service.createWorkspaceForDirectory(worktree);
+
+    const projects = await projectRegistry.list();
+    expect(projects.map((project) => project.rootPath)).toEqual([repo]);
+    expect(workspace.projectId).toBe(projects[0]?.projectId);
+    expect(workspace.cwd).toBe(worktree);
+    expect(workspace.worktreeRoot).toBe(worktree);
+    expect(workspace.kind).toBe("worktree");
+    expect(workspace.isPaseoOwnedWorktree).toBe(false);
+  });
+
+  test("adding a linked worktree reuses the main repository project", async () => {
+    const repo = createRepository("repo");
+    const worktree = addWorktree(repo, "repo-feature-wt");
+    const service = createRealCheckoutProvisioning();
+    const parent = await service.findOrCreateProjectForDirectory(repo);
+
+    const added = await service.findOrCreateProjectForDirectory(worktree);
+
+    expect(added.projectId).toBe(parent.projectId);
+    expect(await projectRegistry.list()).toHaveLength(1);
+  });
+
+  test("a subdirectory of a linked worktree joins the same subdirectory project", async () => {
+    const repo = createRepository("repo");
+    const worktree = addWorktree(repo, "repo-feature-wt");
+    const service = createRealCheckoutProvisioning();
+    const selected = path.join(worktree, "packages", "app");
+
+    const workspace = await service.createWorkspaceForDirectory(selected);
+
+    const project = await projectRegistry.get(workspace.projectId);
+    expect(project?.rootPath).toBe(path.join(repo, "packages", "app"));
+    expect(workspace.cwd).toBe(selected);
+  });
+
+  test("a subdirectory missing from the main checkout keeps its own project", async () => {
+    const repo = createRepository("repo");
+    const worktree = addWorktree(repo, "repo-feature-wt");
+    const selected = path.join(worktree, "branch-only");
+    mkdirSync(selected);
+    const service = createRealCheckoutProvisioning();
+
+    const project = await service.findOrCreateProjectForDirectory(selected);
+
+    expect(project.rootPath).toBe(selected);
+  });
+
+  test("a project already added at the worktree root is kept", async () => {
+    const repo = createRepository("repo");
+    const worktree = addWorktree(repo, "repo-feature-wt");
+    const own = await projectRegistry.getOrCreateActiveByRoot({
+      rootPath: worktree,
+      kind: "git",
+      displayName: "repo-feature-wt",
+      timestamp: new Date().toISOString(),
+    });
+    const service = createRealCheckoutProvisioning();
+
+    const workspace = await service.createWorkspaceForDirectory(worktree);
+
+    expect(workspace.projectId).toBe(own.projectId);
+    expect(await projectRegistry.list()).toHaveLength(1);
+  });
+
+  test("a repository with a separate Git directory keeps its own project", async () => {
+    const gitDir = path.join(realpathSync(tmpDir), "separate.git");
+    const repo = createRepository("standalone", `--separate-git-dir=${gitDir}`);
+    const service = createRealCheckoutProvisioning();
+
+    const project = await service.findOrCreateProjectForDirectory(repo);
+
+    expect(project.rootPath).toBe(repo);
+  });
+
+  test("a worktree of a bare repository keeps its own project", async () => {
+    const source = createRepository("source");
+    const bare = path.join(realpathSync(tmpDir), "bare.git");
+    git(path.dirname(source), "clone", "--bare", source, bare);
+    const first = addWorktree(bare, "bare-first-wt");
+    const second = addWorktree(bare, "bare-second-wt");
+    const service = createRealCheckoutProvisioning();
+
+    expect((await service.findOrCreateProjectForDirectory(first)).rootPath).toBe(first);
+    expect((await service.findOrCreateProjectForDirectory(second)).rootPath).toBe(second);
+  });
+
+  test("a submodule keeps its own project", async () => {
+    const library = createRepository("library");
+    const repo = createRepository("host");
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", library, "vendor");
+    const submodule = path.join(repo, "vendor");
+    const service = createRealCheckoutProvisioning();
+
+    const project = await service.findOrCreateProjectForDirectory(submodule);
+
+    expect(project.rootPath).toBe(submodule);
   });
 });

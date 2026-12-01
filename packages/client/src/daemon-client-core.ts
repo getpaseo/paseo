@@ -67,6 +67,7 @@ import type {
   AgentStreamEventPayload,
   AgentSnapshotPayload,
   ProjectPlacementPayload,
+  ProjectPruneResponsePayload,
   AgentPermissionResolvedMessage,
   CreateAgentRequestMessage,
   CreatePaseoWorktreeRequest,
@@ -3973,6 +3974,27 @@ export class DaemonClientCore {
       throw new Error(payload.error ?? "removeProject rejected");
     }
     return { removedWorkspaceIds: payload.removedWorkspaceIds };
+  }
+
+  /** Removes Project records whose directory is gone and that no workspace refers to. */
+  async pruneProjects(
+    options: { dryRun?: boolean; requestId?: string } = {},
+  ): Promise<Pick<ProjectPruneResponsePayload, "removed" | "wouldRemove" | "skipped">> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.prune.response">({
+      requestId: options.requestId,
+      message: {
+        type: "project.prune.request",
+        dryRun: options.dryRun ?? false,
+      },
+    });
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "pruneProjects rejected");
+    }
+    return {
+      removed: payload.removed,
+      wouldRemove: payload.wouldRemove,
+      skipped: payload.skipped,
+    };
   }
 
   /** Top-level keys replace; `null` removes the key. Resolves to the agent's metadata afterwards. */

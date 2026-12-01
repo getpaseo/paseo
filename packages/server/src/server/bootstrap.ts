@@ -129,6 +129,7 @@ import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
 import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "./agent/provider-refresh-schedule.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
+import { pruneDeadProjects } from "./project-pruning.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
 import {
   FileBackedProjectRegistry,
@@ -1153,6 +1154,16 @@ async function assemblePaseoDaemon({
   await workspaceReconciliation.start();
   void workspaceReconciliation.reconcileNow().catch((error) => {
     logger.warn({ err: error }, "Initial workspace reconciliation failed");
+  });
+  // Never awaited: a slow or hung filesystem must not delay daemon startup.
+  void pruneDeadProjects({
+    dryRun: false,
+    projectRegistry,
+    workspaceRegistry,
+    paseoHome: config.paseoHome,
+    logger,
+  }).catch((error) => {
+    logger.warn({ err: error }, "Startup project pruning failed");
   });
   const checkoutDiffManager = new CheckoutDiffManager({
     logger,
