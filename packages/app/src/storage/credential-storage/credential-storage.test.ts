@@ -3,6 +3,7 @@ import { createCredentialStorage } from "./internal/credential-storage";
 
 class MemoryStore {
   readonly values: Map<string, string>;
+  refuseReads = false;
   refuseWrites = false;
 
   constructor(entries: Record<string, string> = {}) {
@@ -10,6 +11,7 @@ class MemoryStore {
   }
 
   async getItem(key: string): Promise<string | null> {
+    if (this.refuseReads) throw new Error("vault unavailable");
     return this.values.get(key) ?? null;
   }
 
@@ -88,6 +90,21 @@ describe("credential storage", () => {
     expect(await nextLaunch.getItem(KEY)).toBe("legacy");
     expect(vault.values.get(KEY)).toBe("legacy");
     expect(plainStorage.values.has(KEY)).toBe(false);
+  });
+
+  it("keeps a plain value readable while the vault cannot be read", async () => {
+    const { vault, plainStorage, storage } = setup({ plain: { [KEY]: "legacy" } });
+    vault.refuseReads = true;
+
+    expect(await storage.getItem(KEY)).toBe("legacy");
+    expect(plainStorage.values.get(KEY)).toBe("legacy");
+  });
+
+  it("fails a read the vault refuses when plain storage has no value", async () => {
+    const { vault, storage } = setup();
+    vault.refuseReads = true;
+
+    await expect(storage.getItem(KEY)).rejects.toThrow("vault unavailable");
   });
 
   it("fails a write the vault refuses instead of writing to plain storage", async () => {
