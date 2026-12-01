@@ -5,13 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { formatAgentMessage, parseAgentMessage } from "../agent-messages/envelope.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "../agent-messages/index.js";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import { buildStoredAgentPayload } from "../agent-projections.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import {
   createFinishSubscriptions,
   createJsonFinishSubscriptionStore,
+  type FinishMessages,
   type FinishObservation,
   type FinishSubscription,
   type FinishSubscriptions,
@@ -61,18 +65,18 @@ class Observation implements FinishObservation {
     return this.permission.promise;
   }
 }
-class Delivery implements AgentMessageDelivery {
+class Delivery implements FinishMessages {
   prompts: string[] = [];
   /** Prompts as the recipient's provider receives them, inside their envelope. */
   enqueued: string[] = [];
   acknowledgments: Array<ReturnType<typeof deferred<"steered">>> = [];
-  enqueue(message: Parameters<AgentMessageDelivery["enqueue"]>[0]) {
-    this.prompts.push(String(message.prompt));
+  async enqueue(message: Parameters<FinishMessages["enqueue"]>[0]) {
+    this.prompts.push(message.text);
     this.enqueued.push(
       formatAgentMessage({
         id: "notification",
         source: message.source ?? null,
-        text: String(message.prompt),
+        text: message.text,
       }),
     );
     const acknowledgment = deferred<"steered">();
@@ -80,10 +84,17 @@ class Delivery implements AgentMessageDelivery {
     return {
       status: "queued" as const,
       messageId: "notification",
+      activeTurnBehavior: "queue" as const,
+      guidance: "",
       dispatched: acknowledgment.promise,
     };
   }
-  async close() {}
+  dispatchOf() {
+    return undefined;
+  }
+  hasPending() {
+    return false;
+  }
   async waitForDispatch() {}
 }
 const homes: string[] = [];
@@ -807,4 +818,74 @@ describe("a child that ends its turn with work pending", () => {
     state.delivery.acknowledgments[1]!.resolve("steered");
     await expect.poll(async () => (await state.store.list()).length).toBe(0);
   });
+});
+
+test("withdrawing a queued message after a restart cancels its completion notice", async () => {
+  const first = await scenario();
+  await first.service.register({ ...intent, messageId: "queued-prompt" });
+  await first.service.close();
+
+  const second = await scenario(first.home);
+  await until(() => second.observation.waits.length === 1);
+  await second.service.withdraw("queued-prompt");
+
+  expect(await second.store.list()).toEqual([]);
+  expect(second.observation.waits[0]!.signal.aborted).toBe(true);
+  expect(second.service.hasPendingForCaller("parent")).toBe(false);
+  expect(second.delivery.prompts).toEqual([]);
+});
+
+test("daemon-level agentMessages.withdraw cancels a pending FinishSubscription via onWithdrawn", async () => {
+  const home = await mkdtemp(join(tmpdir(), "finish-withdraw-"));
+  homes.push(home);
+  const store = createJsonFinishSubscriptionStore(home);
+  const observation = new Observation();
+  const agentMessages = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    dispatch: async () => "turn_started",
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const finishSubscriptions = createFinishSubscriptions({
+    store,
+    messages: () => agentMessages,
+    callerIsActive: async () => true,
+    serverId: "server-1",
+    logger: createTestLogger(),
+    retryDelayMs: 1,
+    open: (record, signal) => observation.open(record, signal),
+    pendingWork: (record) => observation.pendingWork(record),
+  });
+  services.push(finishSubscriptions);
+  const unsubscribeWithdrawn = agentMessages.onWithdrawn(({ id }) =>
+    finishSubscriptions.withdraw(id),
+  );
+
+  try {
+    await finishSubscriptions.start();
+    const messageId = "queued-child-msg";
+    await finishSubscriptions.register({ ...intent, messageId }, true);
+    await agentMessages.enqueue({
+      recipientId: intent.childAgentId,
+      messageId,
+      text: "Investigate failure",
+      source: { kind: "agent-message", agentId: intent.callerAgentId, title: "Parent" },
+      activeTurnBehavior: "queue",
+    });
+
+    expect(await store.list()).toHaveLength(1);
+    expect(finishSubscriptions.hasPendingForCaller(intent.callerAgentId)).toBe(true);
+
+    const withdrawn = await agentMessages.withdraw(intent.childAgentId, messageId);
+    expect(withdrawn.status).toBe("withdrawn");
+
+    await expect.poll(async () => (await store.list()).length).toBe(0);
+    expect(finishSubscriptions.hasPendingForCaller(intent.callerAgentId)).toBe(false);
+    expect(observation.waits).toEqual([]);
+  } finally {
+    unsubscribeWithdrawn();
+    await agentMessages.close();
+  }
 });

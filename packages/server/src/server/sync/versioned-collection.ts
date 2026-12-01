@@ -8,12 +8,22 @@ export interface VersionedRemoval {
   seq: number;
 }
 
-export interface CollectionRead<T> {
+export type CollectionSnapshotReason = "no_cursor" | "cursor_expired";
+
+/** Callers may name extra snapshot reasons, such as a changed epoch they detected themselves. */
+export interface CollectionRead<T, TReason extends string = never> {
   mode: "changes" | "snapshot";
-  reason?: "no_cursor" | "generation_changed" | "cursor_expired";
+  reason?: TReason | CollectionSnapshotReason;
   headSeq: number;
   values: VersionedValue<T>[];
   removals: VersionedRemoval[];
+}
+
+/** What one `replaceAll` changed, so callers can publish it without scanning again. */
+export interface CollectionChanges<T> {
+  upserts: VersionedValue<T>[];
+  removals: VersionedRemoval[];
+  headSeq: number;
 }
 
 export type PublishedChange<T> =
@@ -30,7 +40,7 @@ interface VersionedCollectionOptions<T> {
   maxTombstones?: number;
 }
 
-/** Owns latest-state sequencing for one directory entity type. */
+/** Owns latest-state sequencing for one keyed collection: values, tombstones and a head sequence. */
 export class VersionedCollection<T> {
   private readonly valuesById = new Map<string, StoredValue<T>>();
   private readonly tombstonesById = new Map<string, number>();
@@ -77,21 +87,27 @@ export class VersionedCollection<T> {
     return { kind: "remove", seq, id };
   }
 
-  replaceAll(values: Iterable<T>): void {
+  replaceAll(values: Iterable<T>): CollectionChanges<T> {
     const retainedIds = new Set<string>();
+    const upserts: VersionedValue<T>[] = [];
+    const removals: VersionedRemoval[] = [];
     for (const value of values) {
       const id = this.getId(value);
       retainedIds.add(id);
-      this.replace(value);
+      const change = this.replace(value);
+      if (change) upserts.push({ seq: change.seq, value: change.value });
     }
-    for (const id of this.valuesById.keys()) {
-      if (!retainedIds.has(id)) this.remove(id);
+    for (const id of Array.from(this.valuesById.keys())) {
+      if (retainedIds.has(id)) continue;
+      const change = this.remove(id);
+      if (change) removals.push({ id: change.id, seq: change.seq });
     }
+    return { upserts, removals, headSeq: this.headSeq };
   }
 
-  readSnapshot(
-    reason: "no_cursor" | "generation_changed" | "cursor_expired" = "no_cursor",
-  ): CollectionRead<T> {
+  readSnapshot<TReason extends string = never>(
+    reason: NoInfer<TReason> | CollectionSnapshotReason = "no_cursor",
+  ): CollectionRead<T, TReason> {
     return {
       mode: "snapshot",
       reason,

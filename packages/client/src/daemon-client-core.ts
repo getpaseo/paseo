@@ -27,7 +27,18 @@ import {
   type TimelineSubscription,
 } from "./connection/index.js";
 import { CreationClient } from "./creation/index.js";
-import type { CreationSnapshot } from "@getpaseo/protocol/messages";
+import type { CreationSnapshot, QueuedAgentMessagePayload } from "@getpaseo/protocol/messages";
+import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
+import {
+  type CollectionState,
+  SyncedStoreRegistry,
+  type SyncBackoff,
+  type SyncPersistence,
+  type SyncRequestOptions,
+  type SyncResponse,
+  SyncRpcError,
+  type SyncStore,
+} from "./sync/index.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { z } from "zod";
 import type { SessionEventSubscription, WSOutboundMessage } from "@getpaseo/protocol/messages";
@@ -44,6 +55,7 @@ import type {
   RestartRequestedStatusPayloadSchema,
   ShutdownRequestedStatusPayloadSchema,
   DaemonUpdateResponseSchema,
+  ActiveTurnBehavior,
   AgentActiveTurnBehavior,
   ServerInfoStatusPayload,
   TerminalDefaultColors,
@@ -497,6 +509,10 @@ export interface DaemonClientConfig {
    * processes a wakeup per client every 10 s.
    */
   livenessHeartbeat?: boolean;
+  /** Keeps synced resource state between subscriptions. Defaults to 64 entries in memory. */
+  syncPersistence?: SyncPersistence;
+  /** Retry delays after a synced resource fails. Defaults to 1 s doubling up to 30 s. */
+  syncBackoff?: Partial<SyncBackoff>;
 }
 
 export interface DaemonClientTrace {
@@ -510,6 +526,7 @@ export interface AgentMessageReceipt {
   deliveryStatus?: "queued";
   activeTurnBehavior?: AgentActiveTurnBehavior;
   guidance?: string;
+  messageId?: string;
 }
 
 export interface SendMessageOptions {
@@ -536,6 +553,14 @@ export interface SwitchAgentProviderOptions {
   messageId?: string;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentProviderSwitchRequest["attachments"];
+  /** Wait in the host's message queue and switch after the running turn ends. */
+  activeTurnBehavior?: "queue";
+}
+
+export interface SwitchAgentProviderResult {
+  agent?: AgentSnapshotPayload;
+  /** Set when the host queued the switch instead of running it. */
+  deliveryStatus?: "queued";
 }
 
 export class AgentProviderSwitchError extends Error {
@@ -1139,6 +1164,20 @@ type CorrelatedResponsePayload<TType extends CorrelatedResponseType> =
 export type AgentBackgroundWorkListPayload =
   CorrelatedResponsePayload<"agent.background_work.list.response">;
 export type AgentBackgroundWorkItem = AgentBackgroundWorkListPayload["items"][number];
+export type AgentQueueItem = QueuedAgentMessagePayload;
+export interface AgentQueueListResult {
+  held: boolean;
+  items: AgentQueueItem[];
+}
+export type AgentQueueStore = SyncStore<CollectionState<AgentQueueItem, { held: boolean }>>;
+export type AgentQueueWithdrawPayload = CorrelatedResponsePayload<"agent.queue.withdraw.response">;
+export type AgentQueueWithdrawResult =
+  | { withdrawn: true; item: AgentQueueItem }
+  | { withdrawn: false; reason: "not_found" | "already_dispatching" };
+export type AgentQueuePromotePayload = CorrelatedResponsePayload<"agent.queue.promote.response">;
+export type AgentQueuePromoteResult =
+  | { promoted: true }
+  | { promoted: false; reason: "not_found" | "already_dispatching" };
 
 type PluginCatalogResponseEntry =
   CorrelatedResponsePayload<"plugin.catalog.get.response">["plugins"][number];
@@ -1517,6 +1556,14 @@ export class DaemonClientCore {
     },
     failed: (error) => this.logger.error({ err: error }, "Subscription failed"),
   });
+  private readonly syncStores: SyncedStoreRegistry;
+  /**
+   * A synced resource partition. Collections fold themselves; streams take a reducer. The store is
+   * inert until subscribed and shares one host subscription with every store of the same key.
+   */
+  readonly sync: SyncedStoreRegistry["store"];
+  /** The current state of a synced resource partition, without keeping a subscription. */
+  readonly readSync: SyncedStoreRegistry["read"];
   private transport: DaemonTransport | null = null;
   private chunkedTransport: ChunkedTransport | null = null;
   private helloAuth: HelloAuth;
@@ -1594,6 +1641,23 @@ export class DaemonClientCore {
 
   constructor(private config: DaemonClientConfig) {
     this.codec = config.protocolCodec ?? leanProtocolCodec;
+    this.syncStores = new SyncedStoreRegistry({
+      host: {
+        // Synced resources are generic over their message names; their wire schemas validate them.
+        request: (message, responseType, options) =>
+          this.sendCorrelatedSessionRequest({
+            requestId: options?.requestId,
+            timeout: options?.timeout,
+            message: message as unknown as SessionInboundMessage,
+            responseType: responseType as CorrelatedResponseType,
+          }) as unknown as Promise<SyncResponse>,
+        observe: (request) => this.observeSync(request),
+      },
+      persistence: config.syncPersistence,
+      backoff: config.syncBackoff,
+    });
+    this.sync = this.syncStores.store.bind(this.syncStores);
+    this.readSync = this.syncStores.read.bind(this.syncStores);
     this.logger = config.logger ?? consoleLogger;
     this.relaySecurityFloorValue = config.e2ee?.minimumMode;
     this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
@@ -1908,6 +1972,7 @@ export class DaemonClientCore {
     this.providerSnapshotUpdates.clear();
     this.clearWaiters(new Error("Daemon client closed"));
     await this.diffStreams.close();
+    this.syncStores.clear();
     await this.owned.close();
     this.creations.close();
     this.rejectPendingSendQueue(new Error("Daemon client closed"));
@@ -4290,6 +4355,101 @@ export class DaemonClientCore {
     }
   }
 
+  async listAgentQueue(
+    agentId: string,
+    options: SyncRequestOptions = {},
+  ): Promise<AgentQueueListResult> {
+    this.assertAgentMessageQueueSupported();
+    const { items, meta } = await this.readSync(AgentQueueCollection, { agentId }, options);
+    return { held: meta.held, items: [...items] };
+  }
+
+  /** The agent's queue, kept current while subscribed. */
+  agentQueue(agentId: string): AgentQueueStore {
+    this.assertAgentMessageQueueSupported();
+    return this.sync(AgentQueueCollection, { agentId });
+  }
+
+  // A failed subscription request that is not a host answer means the connection is unusable.
+  private observeSync<T extends { subscriptionId: string }>(
+    request: (accept: (value: T) => void) => Promise<T>,
+  ): OwnedSubscription<T> {
+    let resetSource = false;
+    return this.owned.observe(
+      async (accept) => {
+        resetSource = false;
+        try {
+          return await request(accept);
+        } catch (error) {
+          resetSource =
+            !(error instanceof DaemonRpcError) &&
+            !(error instanceof SyncRpcError) &&
+            this.isConnected;
+          throw error;
+        }
+      },
+      undefined,
+      () => {
+        if (resetSource) {
+          this.disposeTransport(1001, "Subscription request failed");
+          this.scheduleReconnect({ reason: "Subscription request failed" });
+        }
+      },
+    );
+  }
+
+  async withdrawAgentQueueItem(
+    agentId: string,
+    messageId: string,
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<AgentQueueWithdrawResult> {
+    this.assertAgentMessageQueueSupported();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.queue.withdraw.response">({
+        requestId: options.requestId,
+        timeout: options.timeout,
+        message: { type: "agent.queue.withdraw.request", agentId, messageId },
+      });
+    if (payload.error) throw new Error(payload.error);
+    if (payload.withdrawn) {
+      if (!payload.item) throw new Error("Missing withdrawn queue item.");
+      return { withdrawn: true, item: payload.item };
+    }
+    if (!payload.reason) throw new Error("Missing queue withdraw failure reason.");
+    return { withdrawn: false, reason: payload.reason };
+  }
+
+  async promoteAgentQueueItem(
+    agentId: string,
+    messageId: string,
+    activeTurnBehavior: ActiveTurnBehavior,
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<AgentQueuePromoteResult> {
+    this.assertAgentMessageQueueSupported();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.queue.promote.response">({
+        requestId: options.requestId,
+        timeout: options.timeout,
+        message: {
+          type: "agent.queue.promote.request",
+          agentId,
+          messageId,
+          activeTurnBehavior,
+        },
+      });
+    if (payload.error) throw new Error(payload.error);
+    if (payload.promoted) return { promoted: true };
+    if (!payload.reason) throw new Error("Missing queue promote failure reason.");
+    return { promoted: false, reason: payload.reason };
+  }
+
+  private assertAgentMessageQueueSupported(): void {
+    // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
+    if (this.lastServerInfoMessage?.features?.agentMessageQueue !== true) {
+      throw new Error("Update the host to view or manage an agent's message queue.");
+    }
+  }
+
   async fetchProviderSubagentTimeline(
     parentAgentId: string,
     subagentId: string,
@@ -4452,16 +4612,19 @@ export class DaemonClientCore {
       ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
       ...(payload.activeTurnBehavior ? { activeTurnBehavior: payload.activeTurnBehavior } : {}),
       ...(payload.guidance ? { guidance: payload.guidance } : {}),
+      ...(payload.messageId ? { messageId: payload.messageId } : {}),
     };
   }
 
   async switchAgentProvider(
     agentId: string,
     options: SwitchAgentProviderOptions,
-  ): Promise<{ agent?: AgentSnapshotPayload }> {
+  ): Promise<SwitchAgentProviderResult> {
     if (this.lastServerInfoMessage?.features?.providerSwitching !== true) {
       throw new Error("Update the Paseo host to switch providers in an existing chat.");
     }
+    // An older host drops the field and switches right away, so require the queue.
+    if (options.activeTurnBehavior === "queue") this.assertAgentMessageQueueSupported();
     const requestId = this.createRequestId();
     const messageId = options.messageId ?? crypto.randomUUID();
     const message = this.codec.parseInbound({
@@ -4481,6 +4644,7 @@ export class DaemonClientCore {
       messageId,
       images: options.images,
       attachments: options.attachments,
+      ...(options.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
     });
     const payload: AgentProviderSwitchResponseMessage["payload"] = await this.sendRequest({
       requestId,
@@ -4502,7 +4666,10 @@ export class DaemonClientCore {
         payload.agent,
       );
     }
-    return payload.agent ? { agent: payload.agent } : {};
+    return {
+      ...(payload.agent ? { agent: payload.agent } : {}),
+      ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
+    };
   }
 
   /** The behavior to put on the wire for this host. */
@@ -7860,6 +8027,7 @@ export class DaemonClientCore {
     this.chunkedTransport?.close();
     this.chunkedTransport = null;
     this.owned.disconnected();
+    this.syncStores.disconnected();
     this.diffStreams.disconnected();
     this.providerSnapshotUpdates.clear();
     this.stopLivenessHeartbeat();
@@ -8283,6 +8451,7 @@ export class DaemonClientCore {
     }
 
     this.owned.disconnected();
+    this.syncStores.disconnected();
     this.diffStreams.disconnected();
     this.providerSnapshotUpdates.clear();
 
@@ -8467,6 +8636,7 @@ export class DaemonClientCore {
             ...DEFAULT_CLIENT_CAPABILITIES,
             ...this.config.capabilities,
           });
+          this.syncStores.connected();
           this.creations.reconnect();
           this.flushPendingSendQueue();
           this.resolveConnect();

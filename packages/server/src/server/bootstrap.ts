@@ -9,6 +9,8 @@ import {
   createFinishObservation,
   createJsonFinishSubscriptionStore,
 } from "./agent/finish-subscriptions/index.js";
+import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import type { AgentQueueBackend } from "./session/agent-queue-source.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
@@ -1109,6 +1111,7 @@ async function assemblePaseoDaemon({
         agentStorage,
         logger,
         unarchive: false,
+        resumesTurn: true,
       });
     },
     report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
@@ -1548,6 +1551,10 @@ async function assemblePaseoDaemon({
   });
 
   agentManager.setAgentArchivedCallback(async (agentId) => {
+    await wsServer?.agentMessages
+      .clearRecipient(agentId)
+      .catch((err) => logger.warn({ err, agentId }, "Could not clear archived agent's queue"));
+    wsServer?.agentQueue.evict({ agentId });
     await changeRequestWatches
       .archive(agentId)
       .catch((err) =>
@@ -1600,6 +1607,26 @@ async function assemblePaseoDaemon({
       },
     }),
   });
+
+  /** A deleted agent's queue goes with it, and a withdrawn message has no completion to report. */
+  function connectAgentMessageLifecycle(
+    agentMessages: AgentMessageDelivery,
+    agentQueue: AgentQueueBackend,
+  ): void {
+    agentManager.subscribe(
+      (event) => {
+        if (event.type !== "agent_removed") return;
+        void agentMessages
+          .clearRecipient(event.agentId)
+          .catch((err) =>
+            logger.warn({ err, agentId: event.agentId }, "Could not clear deleted agent's queue"),
+          );
+        agentQueue.evict({ agentId: event.agentId });
+      },
+      { replayState: false, includeInternal: true },
+    );
+    agentMessages.onWithdrawn(({ id }) => finishSubscriptions.withdraw(id));
+  }
 
   const idleRuntimeCleanup = createIdleRuntimeCleanup({
     enabled: daemonConfigStore.get().idleRuntimeCleanup !== false,
@@ -2032,6 +2059,12 @@ async function assemblePaseoDaemon({
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             providerSnapshotManager.settlePluginProviders();
+            connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue);
+            // Queues are restored before anything can prompt an agent or observe it as finished.
+            await wsServer.agentMessages.start({
+              waitForResume: (agentId) =>
+                restartRecovery.waitForResume(agentId, new AbortController().signal),
+            });
             restartRecovery.resumePending();
             await finishSubscriptions.start();
             await changeRequestWatches.start();
@@ -2135,7 +2168,14 @@ async function assemblePaseoDaemon({
       wsServer?.prepareForShutdown();
       await changeRequestWatches.close();
       await finishSubscriptions.close();
-      await wsServer?.agentMessages.close();
+      // Queued messages stay saved. Only a dispatch already in flight is given time to commit.
+      await withTimeout({
+        promise: wsServer?.agentMessages.close() ?? Promise.resolve(),
+        timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
+        label: "finish agent message dispatches",
+      }).catch((error) =>
+        logger.warn({ err: error }, "Agent message dispatches did not finish before shutdown"),
+      );
       agentManager.prepareForShutdown();
       await restartRecovery.captureRunningAgents();
       await closeAllAgents(logger, agentManager);

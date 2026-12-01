@@ -34,6 +34,9 @@ export class AgentTurnBusyError extends Error {}
 /** The turn a steer targeted ended or changed before the provider took the steer. */
 export class AgentTurnChangedError extends Error {}
 
+/** The provider took a queued prompt and then refused to start a turn with it. */
+export class AgentTurnStartRejectedError extends Error {}
+
 export interface StartAgentRunOptions {
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
@@ -338,6 +341,8 @@ export interface SendPromptToAgentParams {
 /** A prompt that does not wait its turn. Messages queued for the agent go with it. */
 export interface SendDirectPromptParams extends SendPromptToAgentParams {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
+  /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
+  resumesTurn?: boolean;
 }
 
 export interface StartCreatedAgentInitialPromptParams {
@@ -399,6 +404,23 @@ export async function waitForAgentRunStartWithTimeout(
   }
 }
 
+/**
+ * The start wait for a queued prompt. A refused start means the prompt was not delivered; a
+ * timed out one stays an abort, since the provider may still run it.
+ */
+export async function waitForQueuedRunStart(
+  agentManager: Pick<AgentManager, "getAgent">,
+  agentId: string,
+  started: Promise<void>,
+): Promise<void> {
+  try {
+    await waitForAgentRunStartWithTimeout(agentManager, agentId, started);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name === "AbortError") throw error;
+    throw new AgentTurnStartRejectedError(error.message, { cause: error });
+  }
+}
+
 function createStartAbortError(reason: unknown): Error {
   let message = "wait_for_agent_start aborted";
   if (typeof reason === "string") message = reason;
@@ -435,7 +457,7 @@ async function resolvePromptSource(
 export async function sendPromptToAgent(
   params: SendDirectPromptParams,
 ): Promise<PromptDispatchResult> {
-  const { agentMessages, source, messageId, ...send } = params;
+  const { agentMessages, source, messageId, resumesTurn, ...send } = params;
   return agentMessages.sendDirect(
     {
       recipientId: params.agentId,
@@ -445,6 +467,7 @@ export async function sendPromptToAgent(
       messageId,
       sessionMode: params.sessionMode,
       unarchive: params.unarchive,
+      resumesTurn,
     },
     (joined) =>
       sendPreparedPromptToAgent({
