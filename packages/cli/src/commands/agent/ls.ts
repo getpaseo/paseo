@@ -15,7 +15,7 @@ export function addLsOptions(cmd: Command): Command {
     .description("List agents. By default excludes archived agents.")
     .option("-a, --all", "Include archived and background agents")
     .option("-g, --global", "List agents across all directories")
-    .option("--background", "Include background workspace agents")
+    .option("--background", "Include background agents and agents in background workspaces")
     .option(
       "--label <key=value>",
       "Filter by label (can be used multiple times)",
@@ -25,8 +25,11 @@ export function addLsOptions(cmd: Command): Command {
     .option("--thinking <id>", "Filter by thinking option ID");
 }
 
-/** Agent list item for display */
-export interface AgentListItem {
+/** Agent list item for structured output and table display. */
+export interface AgentListItem extends Pick<
+  AgentSnapshotPayload,
+  "createdAt" | "updatedAt" | "lastUserMessageAt" | "archivedAt" | "backgroundWork"
+> {
   id: string;
   shortId: string;
   name: string;
@@ -35,6 +38,9 @@ export interface AgentListItem {
   status: string;
   cwd: string;
   created: string;
+  background: boolean;
+  labels: Record<string, string>;
+  workspaceId: string | null;
 }
 
 /** Helper to get relative time string */
@@ -89,6 +95,15 @@ export const agentLsSchema: OutputSchema<AgentListItem> = {
   ],
 };
 
+/** Inclusive listings mark background agents so they read apart from visible ones. */
+const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
+  ...agentLsSchema,
+  columns: [
+    ...agentLsSchema.columns,
+    { header: "BACKGROUND", field: (item) => (item.background ? "yes" : "-"), width: 10 },
+  ],
+};
+
 /** Transform agent snapshot to AgentListItem */
 function toListItem(agent: AgentSnapshotPayload): AgentListItem {
   const model = normalizeModelId(agent.runtimeInfo?.model) ?? normalizeModelId(agent.model);
@@ -101,6 +116,14 @@ function toListItem(agent: AgentSnapshotPayload): AgentListItem {
     status: agent.status,
     cwd: shortenPath(agent.cwd),
     created: relativeTime(agent.createdAt),
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+    lastUserMessageAt: agent.lastUserMessageAt,
+    archivedAt: agent.archivedAt,
+    backgroundWork: agent.backgroundWork,
+    background: agent.background === true,
+    labels: agent.labels,
+    workspaceId: agent.workspaceId ?? null,
   };
 }
 
@@ -259,7 +282,7 @@ export async function listAgents(
     return {
       type: "list",
       data: items,
-      schema: agentLsSchema,
+      schema: options.all || options.background ? agentLsInclusiveSchema : agentLsSchema,
     };
   } catch (err) {
     await client.close().catch(() => {});

@@ -3,6 +3,7 @@ import { buildAgentForkContextAttachment, curateAgentActivity } from "./activity
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
+import { AgentTimeline } from "./timeline/index.js";
 
 function toolCallItem(params: {
   callId: string;
@@ -37,6 +38,32 @@ function row(seq: number, item: AgentTimelineItem): AgentTimelineRow {
     timestamp: `2026-06-28T00:00:${String(seq).padStart(2, "0")}.000Z`,
     item,
   };
+}
+
+/** Rows as the daemon hands them to a fork: projected by the timeline store. */
+async function storeTimeline(items: readonly AgentTimelineItem[]) {
+  const store = new AgentTimeline();
+  const scope = { agentId: "agent-1" };
+  await store.create(scope);
+  await store.append(
+    scope,
+    items.map((item) => ({ item })),
+  );
+  return await store.fetch(scope, { limit: 0 });
+}
+
+function backgroundTaskItem(input: { status: "running" | "completed"; log: string }) {
+  return toolCallItem({
+    callId: "background-task",
+    name: "Task",
+    status: input.status,
+    detail: {
+      type: "sub_agent",
+      subAgentType: "Explore",
+      description: "Audit the migrations",
+      log: input.log,
+    },
+  });
 }
 
 describe("curateAgentActivity", () => {
@@ -94,10 +121,38 @@ describe("curateAgentActivity", () => {
         { kind: "agent-notification", agentId: "agt_child", event: "finished" },
         "Child is done.",
       ),
+      delivered(
+        {
+          kind: "agent-notification",
+          agentId: "agt_child",
+          title: "Child",
+          event: "permission-required",
+        },
+        "Child needs approval.",
+      ),
+      // A row an older daemon persisted with notification metadata.
+      {
+        type: "tool_call",
+        callId: "legacy",
+        name: "agent_message",
+        status: "completed",
+        error: null,
+        agentMessage: { event: "errored", sender: { id: "agt_old" }, text: "Old failure." },
+        detail: { type: "plain_text", text: "Old failure.", icon: "bot" },
+      },
     ];
 
     expect(curateAgentActivity(timeline)).toBe(
-      "[Message received] CI lead\nTake ownership.\nRead the handoff.\n[Agent finished] agt_child\nChild is done.",
+      [
+        "[Message received] CI lead",
+        "Take ownership.\nRead the handoff.",
+        "[Agent finished] agt_child",
+        "Child is done.",
+        "[Agent needs permission] Child",
+        "Child needs approval.",
+        "[Agent errored] agt_old",
+        "Old failure.",
+      ].join("\n"),
     );
   });
 
@@ -213,6 +268,20 @@ second line'`,
     expect(result).toBe('[paseo__create_agent] {"cwd":"/tmp/repo","initialPrompt":"do the thing"}');
   });
 
+  it("summarizes a typed row by its detail when its name looks external", () => {
+    const timeline: AgentTimelineItem[] = [
+      toolCallItem({
+        callId: "hermes-terminal",
+        name: 'terminal: echo "whoami: $(whoami)" + 1 command',
+        detail: { type: "shell", command: 'echo "whoami: $(whoami)" && uname -s' },
+      }),
+    ];
+
+    const result = curateAgentActivity(timeline);
+
+    expect(result).toBe('[Shell] echo "whoami: $(whoami)" && uname -s');
+  });
+
   it("collapses repeated tool updates by callId", () => {
     const timeline: AgentTimelineItem[] = [
       toolCallItem({
@@ -247,7 +316,7 @@ second line'`,
     ]);
   });
 
-  it("keeps nested sub-agent logs beside the sub-agent that produced them", () => {
+  it("lists each sub-agent as its launch marker", () => {
     const timeline: AgentTimelineItem[] = [
       { type: "assistant_message", text: "Before first child." },
       toolCallItem({
@@ -257,7 +326,7 @@ second line'`,
           type: "sub_agent",
           subAgentType: "Child one",
           description: "First investigation",
-          log: "[Assistant] First child result.",
+          log: "",
         },
       }),
       { type: "assistant_message", text: "Between children." },
@@ -268,7 +337,7 @@ second line'`,
           type: "sub_agent",
           subAgentType: "Child two",
           description: "Second investigation",
-          log: "[Assistant] Second child result.",
+          log: "",
         },
       }),
       { type: "assistant_message", text: "After second child." },
@@ -279,10 +348,8 @@ second line'`,
     expect(result.split("\n")).toEqual([
       "[Assistant] Before first child.",
       "[Child one] First investigation",
-      "[Assistant] First child result.",
       "[Assistant] Between children.",
       "[Child two] Second investigation",
-      "[Assistant] Second child result.",
       "[Assistant] After second child.",
     ]);
   });
@@ -416,44 +483,76 @@ second line'`,
     expect(result.attachment.text).toContain("[Assistant] Done.");
   });
 
-  it("rejects a checkpoint whose projected tool state changed later", () => {
-    expect(() =>
-      buildAgentForkContextAttachment({
-        boundaryMessageId: "assistant-1",
-        rows: [
-          row(1, { type: "user_message", text: "Run it", messageId: "user-1" }),
-          row(
-            2,
-            toolCallItem({
-              callId: "terminal-1",
-              name: "terminal",
-              status: "running",
-              detail: {
-                type: "plain_text",
-                label: "before boundary",
-              },
-            }),
-          ),
-          row(3, {
-            type: "assistant_message",
-            text: "Partial result.",
-            messageId: "assistant-1",
-          }),
-          row(
-            4,
-            toolCallItem({
-              callId: "terminal-1",
-              name: "terminal",
-              status: "completed",
-              detail: {
-                type: "plain_text",
-                label: "after boundary",
-              },
-            }),
-          ),
-        ],
-      }),
-    ).toThrow("Fork from a later completed response");
+  it("forks at a response that background work outlives, by message id", async () => {
+    const { rows } = await storeTimeline([
+      { type: "user_message", text: "Audit in the background", messageId: "user-1" },
+      backgroundTaskItem({ status: "running", log: "scanning" }),
+      { type: "assistant_message", text: "Audit started.", messageId: "assistant-1" },
+      backgroundTaskItem({ status: "completed", log: "FINAL REPORT after the response" }),
+      { type: "user_message", text: "Any findings?", messageId: "user-2" },
+    ]);
+    expect(rows[1]).toMatchObject({ seqStart: 2, seqEnd: 4 });
+
+    const result = buildAgentForkContextAttachment({ boundaryMessageId: "assistant-1", rows });
+
+    expect(result.itemCount).toBe(3);
+    expect(result.boundaryMessageId).toBe("assistant-1");
+    expect(result.attachment.text).toContain(
+      "[User] Audit in the background\n[Explore] Audit the migrations\n[Assistant] Audit started.\n",
+    );
+    expect(result.attachment.text).not.toContain("FINAL REPORT");
+    expect(result.attachment.text).not.toContain("Any findings?");
+  });
+
+  it("forks at a response that background work outlives, by timeline cursor", async () => {
+    const { epoch, rows } = await storeTimeline([
+      { type: "user_message", text: "Audit in the background", messageId: "user-1" },
+      backgroundTaskItem({ status: "running", log: "scanning" }),
+      { type: "assistant_message", text: "Audit started." },
+      backgroundTaskItem({ status: "completed", log: "FINAL REPORT after the response" }),
+      { type: "assistant_message", text: "The audit finished." },
+    ]);
+
+    const result = buildAgentForkContextAttachment({
+      cursorBoundary: { timelineEpoch: epoch, cursor: { epoch, seq: 3 } },
+      rows,
+    });
+
+    expect(result.boundaryCursor).toEqual({ epoch, seq: 3 });
+    expect(result.itemCount).toBe(3);
+    expect(result.attachment.text).toContain(
+      "[User] Audit in the background\n[Explore] Audit the migrations\n[Assistant] Audit started.\n",
+    );
+    expect(result.attachment.text).not.toContain("FINAL REPORT");
+    expect(result.attachment.text).not.toContain("The audit finished.");
+  });
+
+  it("forks from a checkpoint when a plugin card was updated after it", () => {
+    const card = (seq: number, turns: number) =>
+      row(seq, {
+        type: "plugin",
+        id: "memory-receipt",
+        pluginId: "memorise",
+        kind: "memory-receipt",
+        version: 1,
+        data: { turns },
+      });
+    const result = buildAgentForkContextAttachment({
+      boundaryMessageId: "assistant-1",
+      rows: [
+        row(1, { type: "user_message", text: "First question", messageId: "user-1" }),
+        card(2, 1),
+        row(3, { type: "assistant_message", text: "First answer.", messageId: "assistant-1" }),
+        row(4, { type: "user_message", text: "Second question", messageId: "user-2" }),
+        row(5, { type: "assistant_message", text: "Second answer.", messageId: "assistant-2" }),
+        card(6, 2),
+      ],
+    });
+
+    expect(result.attachment.text).toContain("[User] First question");
+    expect(result.attachment.text).toContain("[Assistant] First answer.");
+    expect(result.attachment.text).not.toContain("Second question");
+    expect(result.attachment.text).not.toContain("memory-receipt");
   });
 
   it("selects a synthetic assistant error by its timeline cursor", () => {

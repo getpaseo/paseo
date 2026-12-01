@@ -1,3 +1,5 @@
+import { commandRunHook } from "./command-run-hook.js";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { Logger } from "pino";
 import { basename } from "node:path";
 import {
@@ -17,7 +19,6 @@ import {
   getWorktreeSetupProgressResults,
 } from "./worktree-bootstrap.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
-import type { ServiceProxySubsystem } from "./service-proxy.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import {
   getWorktreeSetupCommands,
@@ -57,12 +58,12 @@ interface CreatePaseoWorktreeInBackgroundDependencies {
   emit: EmitSessionMessage;
   sessionLogger: Logger;
   terminalManager: TerminalManager | null;
-  serviceProxy: ServiceProxySubsystem | null;
   scriptRuntimeStore: WorkspaceScriptRuntimeStore | null;
   getDaemonTcpPort: (() => number | null) | null;
   getDaemonTcpHost: (() => string | null) | null;
-  serviceProxyPublicBaseUrl?: string | null;
   onScriptsChanged: ((workspaceId: string, workspaceDirectory: string) => void) | null;
+  /** Plugins' lifecycle, for `command.run.before` on setup commands. */
+  lifecycle: Pick<PluginLifecycle, "before"> | null;
 }
 
 interface CreatePaseoWorktreeWorkflowDependencies extends CreatePaseoWorktreeInBackgroundDependencies {
@@ -214,6 +215,7 @@ export async function handlePaseoWorktreeArchiveRequest(
       branchName: msg.branchName,
       workspaceId: msg.workspaceId,
       scope: msg.scope,
+      force: msg.force,
     });
     if (!result.ok) {
       dependencies.emit({
@@ -236,6 +238,8 @@ export async function handlePaseoWorktreeArchiveRequest(
       payload: {
         success: true,
         removedAgents: result.removedAgents,
+        removedDirectory: result.removedDirectory,
+        directoryLeftBehind: result.directoryLeftBehind,
         error: null,
         requestId,
       },
@@ -338,27 +342,6 @@ export async function handleCreatePaseoWorktreeRequest(
   }
 }
 
-function logWorktreeIncludeSkips(
-  logger: Logger,
-  createdWorktree: Pick<
-    CreatePaseoWorktreeResult,
-    "created" | "worktree" | "worktreeIncludeSummary"
-  >,
-): void {
-  if (!createdWorktree.created || !createdWorktree.worktreeIncludeSummary?.skipped.length) {
-    return;
-  }
-
-  logger.warn(
-    {
-      materialized: createdWorktree.worktreeIncludeSummary.materialized,
-      skipped: createdWorktree.worktreeIncludeSummary.skipped,
-      worktreePath: createdWorktree.worktree.worktreePath,
-    },
-    "Worktree include completed with skipped entries",
-  );
-}
-
 export async function createPaseoWorktreeWorkflow(
   dependencies: CreatePaseoWorktreeWorkflowDependencies,
   input: CreatePaseoWorktreeInput,
@@ -379,8 +362,6 @@ export async function createPaseoWorktreeWorkflow(
   );
   const slug = basename(createdWorktree.worktree.worktreePath);
   const workspace = createdWorktree.workspace;
-
-  logWorktreeIncludeSkips(dependencies.sessionLogger, createdWorktree);
 
   try {
     await dependencies.assertWorkspaceAutomationAllowed?.(workspace.workspaceId);
@@ -577,7 +558,7 @@ export async function runWorktreeSetupInBackground(
         emitSetupProgress("completed", null);
       } else {
         const workspaceCwd = options.workspaceCwd ?? worktree.worktreePath;
-        const setupCommands = getWorktreeSetupCommands(workspaceCwd);
+        const setupCommands = await getWorktreeSetupCommands(workspaceCwd);
         const runtimeEnv = await resolveWorktreeRuntimeEnv({
           worktreePath: worktree.worktreePath,
           branchName: worktree.branchName,
@@ -600,6 +581,11 @@ export async function runWorktreeSetupInBackground(
               applyWorktreeSetupProgressEvent(progressAccumulator, event);
               emitSetupProgress("running", null);
             },
+            prepareCommand: commandRunHook(dependencies.lifecycle, {
+              workspaceId,
+              cwd: workspaceCwd,
+              purpose: "setup",
+            }),
           });
           emitSetupProgress("completed", null);
         }
