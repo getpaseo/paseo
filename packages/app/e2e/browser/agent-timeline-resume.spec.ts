@@ -202,7 +202,7 @@ test.describe("Agent timeline resume", () => {
         await waitForDisplayOnlyTimelineCache(page, agent);
 
         const requests = rememberTimelineRequestCounts(gate, agent.agentId);
-        await reopenWithTimelineTailUnanswered(page, gate, agent);
+        await reopenWithTimelineTailUnanswered({ page, gate, agentId: agent.agentId });
         await expectTimelinePromptVisible(page, agent.newestPrompt);
         gate.releaseHeldTimelineResponses();
         await expectCleanLoadingSurfaces(page, gate, requests);

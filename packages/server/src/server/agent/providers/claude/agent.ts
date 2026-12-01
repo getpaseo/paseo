@@ -7124,7 +7124,11 @@ async function readClaudeReplayParentFacts(
       resolveLaunchToolCallId,
     );
     for (const notificationOutcome of notificationOutcomes) {
-      recordClaudeReplayOutcome(outcomes, latestResumeByTaskId, notificationOutcome);
+      recordClaudeReplayOutcome({
+        outcomes,
+        latestResumeByTaskId,
+        notification: notificationOutcome,
+      });
     }
     const content = toObjectRecord(entry.message)?.content;
     if (!Array.isArray(content)) continue;
@@ -7170,11 +7174,15 @@ type ClaudeReplayNotificationOutcome = ClaudeReplayOutcome & {
   restartTaskId?: string;
 };
 
-function recordClaudeReplayOutcome(
-  outcomes: Map<string, ClaudeReplayOutcome>,
-  latestResumeByTaskId: ReadonlyMap<string, string>,
-  notification: ClaudeReplayNotificationOutcome,
-): void {
+function recordClaudeReplayOutcome({
+  outcomes,
+  latestResumeByTaskId,
+  notification,
+}: {
+  outcomes: Map<string, ClaudeReplayOutcome>;
+  latestResumeByTaskId: ReadonlyMap<string, string>;
+  notification: ClaudeReplayNotificationOutcome;
+}): void {
   const { toolCallId, status, resumeToolCallId, restartTaskId } = notification;
   const previous = outcomes.get(toolCallId);
   // Claude infers this stop when it cannot find delivery of a completion. A queued

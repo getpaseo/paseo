@@ -176,12 +176,16 @@ export async function reopenWithFreshnessCheckUnanswered(
 }
 
 /** Reopens display-only history with the tail held until the app shows the outstanding update. */
-export async function reopenWithTimelineTailUnanswered(
-  page: Page,
-  gate: DaemonWebSocketGate,
-  agent: LongTimelineAgent,
-): Promise<void> {
-  gate.holdTimelineResponses(agent.agentId);
+export async function reopenWithTimelineTailUnanswered({
+  page,
+  gate,
+  agentId,
+}: {
+  page: Page;
+  gate: DaemonWebSocketGate;
+  agentId: string;
+}): Promise<void> {
+  gate.holdTimelineResponses(agentId);
   await page.reload();
   await gate.waitForHeldTimelineResponse();
   await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toBeVisible();
