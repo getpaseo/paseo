@@ -665,12 +665,26 @@ export class ProviderSnapshotManager {
   }
 
   async listProviders(input: ProviderSnapshotReadOptions = {}): Promise<ProviderSnapshotEntry[]> {
+    return this.readProviders(input);
+  }
+
+  async getProvider(input: ProviderSnapshotProviderOptions): Promise<ProviderSnapshotEntry> {
+    const [entry] = await this.readProviders({ ...input, providers: [input.provider] }, true);
+    if (!entry) {
+      throw new Error(`Provider ${input.provider} is not configured`);
+    }
+    return entry;
+  }
+
+  private async readProviders(
+    input: ProviderSnapshotReadOptions,
+    retryError = false,
+  ): Promise<ProviderSnapshotEntry[]> {
     const target = resolveProviderSnapshotTarget(input.cwd);
     if (input.wait) {
       const providers = this.resolveRefreshProviders(input.providers);
-      // An explicit workspace request can recover after a local provider problem is fixed.
       await this.warmUp(target, providers, {
-        retryError: target.catalogScope.scope === "workspace",
+        retryError: retryError && target.catalogScope.scope === "workspace",
       });
     }
     const providerFilter = input.providers ? new Set(input.providers) : null;
@@ -679,16 +693,6 @@ export class ProviderSnapshotManager {
       : this.getSnapshotForTarget(target, input.providers);
     const entries = snapshot.records.map(({ entry }) => entry);
     return providerFilter ? entries.filter((entry) => providerFilter.has(entry.provider)) : entries;
-  }
-
-  async getProvider(input: ProviderSnapshotProviderOptions): Promise<ProviderSnapshotEntry> {
-    const entry = (await this.listProviders({ ...input, providers: [input.provider] })).find(
-      (candidate) => candidate.provider === input.provider,
-    );
-    if (!entry) {
-      throw new Error(`Provider ${input.provider} is not configured`);
-    }
-    return entry;
   }
 
   async validateAgentConfiguration(

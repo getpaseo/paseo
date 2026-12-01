@@ -1517,6 +1517,16 @@ describe("ProviderSnapshotManager public surface", () => {
 
     try {
       await expect(manager.resolveCreateConfig(input)).rejects.toThrow("Duplicate extension tool");
+      const entries = await manager.listProviders({ cwd: input.cwd, wait: true });
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          provider: "pi",
+          status: "error",
+          error: "Duplicate extension tool",
+        }),
+      );
+      expect(probes).toBe(1);
+
       extensionConflict = false;
       await manager.warmUpSnapshotForCwd({ cwd: input.cwd, providers: [input.provider] });
       expect(probes).toBe(1);
