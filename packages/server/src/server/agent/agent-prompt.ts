@@ -34,6 +34,9 @@ export class AgentTurnBusyError extends Error {}
 /** The turn a steer targeted ended or changed before the provider took the steer. */
 export class AgentTurnChangedError extends Error {}
 
+/** The provider took a queued prompt and then refused to start a turn with it. */
+export class AgentTurnStartRejectedError extends Error {}
+
 export interface StartAgentRunOptions {
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
@@ -338,6 +341,8 @@ export interface SendPromptToAgentParams {
 /** A prompt that does not wait its turn. Messages queued for the agent go with it. */
 export interface SendDirectPromptParams extends SendPromptToAgentParams {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
+  /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
+  resumesTurn?: boolean;
 }
 
 export interface StartCreatedAgentInitialPromptParams {
@@ -354,17 +359,10 @@ export interface StartCreatedAgentInitialPromptParams {
 
 /**
  * Outer bound on a run reaching "started" after dispatch.
- *
- * This wraps provider startup, so it MUST stay larger than the slowest provider's own
- * startup budget — otherwise it aborts a start the provider was still allowed to be
- * working on, and the provider's budget can never apply. OpenCode is the slowest today:
- * up to 30s for the server to boot (OPENCODE_SERVER_STARTUP_TIMEOUT_MS) and then a
- * session.create on the same budget, so this is deliberately set well above 30s.
- *
- * Not derived from the provider constant on purpose: this module is provider-agnostic
- * and must not depend on a specific provider's internals.
+ * Leave time for preparation and Codex's 90-second turn/start request.
+ * DaemonClient.sendAgentMessage waits longer so it can receive this error.
  */
-const AGENT_RUN_START_TIMEOUT_MS = 60_000;
+const AGENT_RUN_START_TIMEOUT_MS = 120_000;
 
 export async function waitForAgentRunStartWithTimeout(
   agentManager: Pick<AgentManager, "getAgent">,
@@ -396,6 +394,23 @@ export async function waitForAgentRunStartWithTimeout(
   } finally {
     clearTimeout(startTimeout);
     if (onAbort) abortSignal.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
+ * The start wait for a queued prompt. A refused start means the prompt was not delivered; a
+ * timed out one stays an abort, since the provider may still run it.
+ */
+export async function waitForQueuedRunStart(
+  agentManager: Pick<AgentManager, "getAgent">,
+  agentId: string,
+  started: Promise<void>,
+): Promise<void> {
+  try {
+    await waitForAgentRunStartWithTimeout(agentManager, agentId, started);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name === "AbortError") throw error;
+    throw new AgentTurnStartRejectedError(error.message, { cause: error });
   }
 }
 
@@ -435,7 +450,7 @@ async function resolvePromptSource(
 export async function sendPromptToAgent(
   params: SendDirectPromptParams,
 ): Promise<PromptDispatchResult> {
-  const { agentMessages, source, messageId, ...send } = params;
+  const { agentMessages, source, messageId, resumesTurn, ...send } = params;
   return agentMessages.sendDirect(
     {
       recipientId: params.agentId,
@@ -445,6 +460,7 @@ export async function sendPromptToAgent(
       messageId,
       sessionMode: params.sessionMode,
       unarchive: params.unarchive,
+      resumesTurn,
     },
     (joined) =>
       sendPreparedPromptToAgent({

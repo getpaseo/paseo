@@ -235,30 +235,21 @@ are available as `PASEO_SCRIPTNAME`, `PASEO_WORKSPACE_ID`, `PASEO_BRANCH_NAME`, 
 the same block. Paseo trusts the external allocator, so the returned port may already be in use, for
 example by a service Paseo will attach to.
 
-### Reverse proxy
+### Public tunnels
 
-Every service is reachable through the daemon at a deterministic hostname:
-
-```
-http://<script>--<branch>--<project>.localhost:<daemon-port>
-
-# on the default branch, the branch label is dropped:
-http://<script>--<project>.localhost:<daemon-port>
-```
-
-`*.localhost` resolves to `127.0.0.1` on modern systems, so these URLs work out of the box. The proxy supports WebSocket upgrades.
+Every running service listens on its allocated `http://localhost:<port>`. To share a running service over HTTPS, open the workspace **Scripts** menu, select **Tunnel**, and pick a registered tunnel provider such as Cloudflare Tunnel or Tailscale Funnel. Paseo tears down the tunnel when you stop or restart the service, when the process exits, or when you archive the workspace.
 
 ### Service-to-service
 
-Services launched from the same workspace see each other's ports and proxy URLs. Given `web` and `api` above, each process gets:
+Services launched from the same workspace see each other's local ports and URLs. Given `web` and `api` above, each process gets:
 
 ```
 PASEO_PORT=3000                         # this service's port
-PASEO_URL=http://web--my-app.localhost:6767  # this service's proxy URL
+PASEO_URL=http://localhost:3000         # this service's local URL
 PASEO_SERVICE_API_PORT=51732
-PASEO_SERVICE_API_URL=http://api--my-app.localhost:6767
+PASEO_SERVICE_API_URL=http://localhost:51732
 PASEO_SERVICE_WEB_PORT=3000
-PASEO_SERVICE_WEB_URL=http://web--my-app.localhost:6767
+PASEO_SERVICE_WEB_URL=http://localhost:3000
 ```
 
 Script names are upper-cased and non-alphanumerics become `_`. Point your frontend at `$PASEO_SERVICE_API_URL` instead of hard-coding a port.

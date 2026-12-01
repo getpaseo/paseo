@@ -132,7 +132,7 @@ import { useWorkspace } from "@/stores/session-store-hooks";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { useWorkspaceArchiveUndoRunning } from "@/workspace/archive-undo";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { createWorkspaceBrowser } from "@/desktop/browser/store";
+import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import { getDesktopHost } from "@/desktop/host";
 import { buildProviderCommand } from "@/utils/provider-command-templates";
 import { generateDraftId } from "@/stores/draft-keys";
@@ -499,7 +499,6 @@ function parsePaneDirection(actionId: string): PaneDirection | null {
 interface RenderWorkspaceContentInput {
   isMissingWorkspaceDirectory: boolean;
   activeTabDescriptor: WorkspaceTabDescriptor | null;
-  hostName: string;
   hasHydratedWorkspaceLayoutStore: boolean;
   hasHydratedAgents: boolean;
   hasLoadedTerminals: boolean;
@@ -519,7 +518,6 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
   const {
     isMissingWorkspaceDirectory,
     activeTabDescriptor,
-    hostName,
     hasHydratedWorkspaceLayoutStore,
     hasHydratedAgents,
     hasLoadedTerminals,
@@ -544,10 +542,10 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
   // The saved tabs come from local storage. Without them, the tabs wait on the host's agents
   // and terminals.
   if (!activeTabDescriptor && !hasHydratedWorkspaceLayoutStore) {
-    return <WorkspaceLoading waitingFor="cache" hostName={hostName} />;
+    return <WorkspaceLoading waitingFor="cache" />;
   }
   if (!activeTabDescriptor && (!hasHydratedAgents || !hasLoadedTerminals)) {
-    return <WorkspaceLoading waitingFor="workspace" hostName={hostName} />;
+    return <WorkspaceLoading waitingFor="workspace" />;
   }
   if (!activeTabDescriptor) {
     return (
@@ -1807,11 +1805,18 @@ function WorkspaceScreenContent({
   );
 
   const handleOpenUrlInBrowserTab = useCallback(
-    (url: string) => {
+    (url: string, request?: { sourceBrowserId?: string }) => {
       if (!persistenceKey || !getIsElectron()) {
         return;
       }
-      const { browserId } = createWorkspaceBrowser({ initialUrl: url });
+      const sourceRecord = request?.sourceBrowserId
+        ? getBrowserRecord(request.sourceBrowserId)
+        : null;
+      const { browserId } = createWorkspaceBrowser({
+        initialUrl: url,
+        profileSlug: sourceRecord?.profileSlug,
+        ...(sourceRecord?.routingMode ? { routingMode: sourceRecord.routingMode } : {}),
+      });
       openWorkspaceTabFocused(
         persistenceKey,
         { kind: "browser", browserId },
@@ -2768,7 +2773,6 @@ function WorkspaceScreenContent({
   const content = renderWorkspaceContent({
     isMissingWorkspaceDirectory,
     activeTabDescriptor,
-    hostName,
     hasHydratedWorkspaceLayoutStore,
     hasHydratedAgents,
     hasLoadedTerminals: terminalsQuery.isSuccess,

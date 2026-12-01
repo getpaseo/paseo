@@ -270,6 +270,7 @@ async function resolveSessionCreateAgent(
   return {
     config: sessionConfig,
     createOptions: {
+      approveProjectResources: true,
       labels: input.labels,
       metadata: input.metadata,
       initialPrompt: trimmedPrompt,

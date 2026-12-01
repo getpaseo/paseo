@@ -1,3 +1,4 @@
+import { INDICATOR_STEP_MS, getIndicatorSteps } from "@/components/indicator-motion/steps";
 import type { StyleProp, TextStyle } from "react-native";
 
 /** Where a piece of text sits on the label row, as the row's layout reported it. */
@@ -34,12 +35,24 @@ export interface ShimmerSweep {
   toX: number;
 }
 
-/** Longer labels take longer to cross, within limits, so the highlight's speed reads the same. */
-export function getShimmerDurationMs(label: string, secondaryLabel: string | undefined): number {
+/** One pass of the highlight, in time: `steps` positions over `durationMs`. */
+export interface ShimmerCycle {
+  durationMs: number;
+  steps: number;
+}
+
+/**
+ * Longer labels take longer to cross, within limits, so the highlight's speed reads the same.
+ *
+ * The highlight moves on the indicators' step grid, so a pass is a whole number of steps: the one
+ * closest to the smooth pass, which changes its length by at most half a step.
+ */
+export function getShimmerCycle(label: string, secondaryLabel: string | undefined): ShimmerCycle {
   const characters = label.trim().length + (secondaryLabel?.trim().length ?? 0);
   const shortLabelAdjustment = characters <= 12 ? 0.25 : 0;
   const seconds = Math.max(1, Math.min(2.3, 1.25 + characters * 0.008 - shortLabelAdjustment));
-  return seconds * 1000;
+  const steps = getIndicatorSteps(seconds * 1000);
+  return { durationMs: steps * INDICATOR_STEP_MS, steps };
 }
 
 /** Sweeps the text itself: in from just left of the label, out at the end of the last text. */

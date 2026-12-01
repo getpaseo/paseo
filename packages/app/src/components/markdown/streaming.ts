@@ -1,32 +1,104 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
-import type { Nodes } from "mdast";
+import type { Nodes, Root } from "mdast";
 
-// A later definition can resolve even a currently plain-text shortcut reference.
-// Keep its entire containing block, and all definitions, in the shared tail.
-// HTML normalization likewise needs the complete enclosing source.
-function needsDocumentContext(node: Nodes): boolean {
-  if (node.type === "html" || node.type === "definition") return true;
-  if (node.type === "linkReference" || node.type === "imageReference") return true;
-  if (node.type === "text" && node.value.includes("[")) return true;
-  return "children" in node && node.children.some(needsDocumentContext);
+export {
+  createStreamingMarkdownStabilizer,
+  PENDING_MARKDOWN_LINK,
+  stabilizeStreamingMarkdown,
+} from "./streaming-stabilize";
+
+export interface StreamingMarkdownSplit {
+  /**
+   * Closed blocks, which render the same whatever arrives later. Only the last part grows; a part
+   * that reached `HEAD_PART_LENGTH` never changes again.
+   */
+  head: string[];
+  /** The last block and the unfinished line. */
+  tail: string;
 }
 
-/** The last parsed block and unfinished line are mutable; earlier blocks are closed. */
-export function splitStreamingMarkdown(text: string, streaming: boolean) {
-  if (!streaming) return { head: text, tail: "" };
-  const completeLines = text.slice(0, text.lastIndexOf("\n") + 1);
-  const tree = fromMarkdown(completeLines, {
+// Each completed block re-renders the head part it lands in. Sealing parts at this length keeps
+// that work bounded as the reply grows, with a few views for a long reply.
+const HEAD_PART_LENGTH = 2000;
+
+export type StreamingMarkdownParser = (completeLines: string) => Root;
+
+const parseBlocks: StreamingMarkdownParser = (completeLines) =>
+  fromMarkdown(completeLines, {
     extensions: [gfmTable()],
     mdastExtensions: [gfmTableFromMarkdown()],
   });
+
+// HTML normalization needs the complete enclosing source, so HTML and every block after it
+// stay in the tail.
+function needsDocumentContext(node: Nodes): boolean {
+  if (node.type === "html") return true;
+  return "children" in node && node.children.some(needsDocumentContext);
+}
+
+// A definition can turn `[label]` anywhere in the message into a link, including in blocks that
+// already closed. mdast only creates a reference for a label that is defined.
+function hasDefinition(node: Nodes): boolean {
+  if (node.type === "definition") return true;
+  return "children" in node && node.children.some(hasDefinition);
+}
+
+/**
+ * Splits one growing message into head parts that stay fixed and a tail that changes with each
+ * reveal frame. Create one per streaming message.
+ *
+ * Only completed lines can close a block, so the boundary moves when a line completes. Blocks
+ * before the boundary are closed and need no document context, so each line parses only the
+ * source after the boundary, and the work per line stays bounded by the last block. A message with
+ * a link definition renders as one document, the way it will when it completes.
+ */
+export function createStreamingMarkdownSplitter(
+  parse: StreamingMarkdownParser = parseBlocks,
+): (text: string) => StreamingMarkdownSplit {
+  let completeLines = "";
   let boundary = 0;
-  for (let index = 0; index < tree.children.length - 1; index++) {
-    if (needsDocumentContext(tree.children[index])) break;
-    // mdast starts some nodes after their indentation; the next parser needs it too.
-    const nextStart = tree.children[index + 1].position!.start.offset!;
-    boundary = text.lastIndexOf("\n", nextStart - 1) + 1;
+  let partStarts = [0];
+  let hasDefinitions = false;
+
+  function advance(lines: string) {
+    if (lines === completeLines) return;
+    if (!lines.startsWith(completeLines)) {
+      // Not an append: nothing settled so far is known to hold.
+      boundary = 0;
+      partStarts = [0];
+      hasDefinitions = false;
+    }
+    completeLines = lines;
+    if (hasDefinitions) return;
+    const open = lines.slice(boundary);
+    const tree = parse(open);
+    if (tree.children.some(hasDefinition)) {
+      hasDefinitions = true;
+      boundary = 0;
+      partStarts = [0];
+      return;
+    }
+    let settled = 0;
+    for (let index = 0; index < tree.children.length - 1; index++) {
+      if (needsDocumentContext(tree.children[index])) break;
+      // mdast starts some nodes after their indentation; the next parser needs it too.
+      const nextStart = tree.children[index + 1].position!.start.offset!;
+      settled = open.lastIndexOf("\n", nextStart - 1) + 1;
+    }
+    if (settled === 0) return;
+    if (boundary - partStarts[partStarts.length - 1] >= HEAD_PART_LENGTH) partStarts.push(boundary);
+    boundary += settled;
   }
-  return { head: text.slice(0, boundary), tail: text.slice(boundary) };
+
+  return (text) => {
+    advance(text.slice(0, text.lastIndexOf("\n") + 1));
+    if (boundary === 0) return { head: [], tail: text };
+    const ends = [...partStarts.slice(1), boundary];
+    return {
+      head: partStarts.map((start, index) => text.slice(start, ends[index])),
+      tail: text.slice(boundary),
+    };
+  };
 }

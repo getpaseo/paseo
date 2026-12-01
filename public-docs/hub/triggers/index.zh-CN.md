@@ -91,24 +91,24 @@ Hub 会在每段提示词中附带 `executionId`。在持续运行的 Agent 上�
 
 ## 事件 {#events}
 
-| `on`                                   | 触发时机                                        |
-| -------------------------------------- | ----------------------------------------------- |
-| `github.issue_created`                 | 创建了 GitHub issue。                           |
-| `github.pull_request_created`          | 创建了 GitHub Pull Request。                    |
-| `github.pull_request_ready_for_review` | 草稿 Pull Request 被标记为可审查。              |
-| `github.pull_request_synchronized`     | 向打开的 Pull Request 推送了新提交。            |
-| `github.issue_comment_created`         | GitHub issue 上发表了评论。                     |
-| `github.pull_request_comment_created`  | Pull Request 上发表了对话评论。                 |
-| `github.issue_label_added`             | 为 GitHub issue 添加了标签。                    |
-| `github.pull_request_label_added`      | 为 Pull Request 添加了标签。                    |
-| `linear.comment_created`               | Linear issue 上发表了评论。                     |
-| `linear.issue_assigned`                | Linear issue 被分配或重新分配。                 |
-| `linear.issue_entered_scope`           | Linear issue 在范围内创建或进入范围。           |
-| `slack.mention`                        | 机器人在 Slack 频道或讨论串中被提及。           |
-| `discord.mention`                      | 机器人在 Discord 频道或讨论串中被提及。         |
-| `schedule.tick`                        | 按你的时区触发周期性日历定时任务。              |
-| `webhook.received`                     | 触发器的 webhook 端点收到已认证的 HTTP `POST`。 |
-| `manual.run`                           | 通过 Hub API 发起了一次运行。                   |
+| `on`                                   | 触发时机                                         |
+| -------------------------------------- | ------------------------------------------------ |
+| `github.issue_created`                 | 创建了 GitHub issue。                            |
+| `github.pull_request_created`          | 创建了 GitHub Pull Request。                     |
+| `github.pull_request_ready_for_review` | 草稿 Pull Request 被标记为可审查。               |
+| `github.pull_request_synchronized`     | 向打开的 Pull Request 推送了新提交。             |
+| `github.issue_comment_created`         | GitHub issue 上发表了评论。                      |
+| `github.pull_request_comment_created`  | Pull Request 上发表了对话评论。                  |
+| `github.issue_label_added`             | 为 GitHub issue 添加了标签。                     |
+| `github.pull_request_label_added`      | 为 Pull Request 添加了标签。                     |
+| `linear.comment_created`               | Linear issue 上发表了评论。                      |
+| `linear.issue_assigned`                | Linear issue 被分配或重新分配。                  |
+| `linear.issue_entered_scope`           | Linear issue 在范围内创建或进入范围。            |
+| `slack.mention`                        | 机器人在 Slack 频道或讨论串中被提及。            |
+| `discord.mention`                      | 机器人在 Discord 频道或讨论串中被提及。          |
+| `schedule.tick`                        | 按你的时区触发周期性日历定时任务。               |
+| `webhook.received`                     | 触发器的 webhook 端点收到已认证的 HTTP `POST`。  |
+| `manual.run`                           | 通过 `paseo hub run` 或 Hub API 发起了一次运行。 |
 
 各触发器来源的详细指南：
 
