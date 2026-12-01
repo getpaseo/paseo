@@ -1,19 +1,27 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem, useDropdownMenuClose } from "@/components/ui/dropdown-menu";
 import { Alert } from "@/components/ui/alert";
 import { liveUpdateFollow } from "./native.android";
 import { sameTarget, type FollowTarget } from "./model";
 
-export function LiveUpdateMenuItem(target: FollowTarget) {
+export function LiveUpdateMenuItem({
+  onComplete,
+  ...target
+}: FollowTarget & { onComplete?: () => void }) {
   const { t } = useTranslation();
+  const closeMenu = useDropdownMenuClose();
   const snapshot = useSyncExternalStore(liveUpdateFollow.subscribe, liveUpdateFollow.getSnapshot);
   const following = sameTarget(snapshot.target, target);
   const pending = following && snapshot.pending;
-  const select = useCallback(() => {
-    if (following) void liveUpdateFollow.stop();
-    else void liveUpdateFollow.start(target);
-  }, [following, target]);
+  const select = useCallback(async () => {
+    if (following) await liveUpdateFollow.stop();
+    else await liveUpdateFollow.start(target);
+    if (!liveUpdateFollow.getSnapshot().error) {
+      closeMenu();
+      onComplete?.();
+    }
+  }, [following, target, closeMenu, onComplete]);
   return (
     <>
       <DropdownMenuItem

@@ -251,9 +251,13 @@ function MobileWorkspaceTabOption({
   const agentMenu = useMemo(
     () =>
       tab.target.kind === "agent" ? (
-        <LiveUpdateMenuItem serverId={normalizedServerId} agentId={tab.target.agentId} />
+        <LiveUpdateMenuItem
+          serverId={normalizedServerId}
+          agentId={tab.target.agentId}
+          onComplete={onDismissSwitcher}
+        />
       ) : null,
-    [tab.target, normalizedServerId],
+    [tab.target, normalizedServerId, onDismissSwitcher],
   );
   const trailingAccessory = useMemo(
     () => (
