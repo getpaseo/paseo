@@ -117,42 +117,46 @@ afterEach(() => {
 describe("runWorkspaceArchiveAttempt", () => {
   it("shows the archive as pending while it waits for the host's answer", async () => {
     getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
-    const hostAnswer = deferred<boolean>();
-    const archive = vi.fn(async () => {});
+    const hostAnswer = deferred<{ force: boolean } | null>();
+    const archiveRequests: Array<{ force: boolean } | undefined> = [];
 
     const attempt = runWorkspaceArchiveAttempt({
       workspace: target(),
       confirm: () => hostAnswer.promise,
-      archive,
+      archive: async (options) => {
+        archiveRequests.push(options);
+      },
     });
 
     expect(isWorkspaceArchiveAttemptPending(target())).toBe(true);
-    expect(archive).not.toHaveBeenCalled();
+    expect(archiveRequests).toEqual([]);
 
-    hostAnswer.resolve(true);
+    hostAnswer.resolve({ force: true });
     await attempt;
 
-    expect(archive).toHaveBeenCalledOnce();
+    expect(archiveRequests).toEqual([{ force: true }]);
     expect(isWorkspaceArchiveAttemptPending(target())).toBe(false);
   });
 
   it("stops showing the archive as pending when you cancel the warning", async () => {
     getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
-    const archive = vi.fn(async () => {});
+    const archiveRequests: Array<{ force: boolean } | undefined> = [];
 
     await runWorkspaceArchiveAttempt({
       workspace: target(),
-      confirm: async () => false,
-      archive,
+      confirm: async () => null,
+      archive: async (options) => {
+        archiveRequests.push(options);
+      },
     });
 
-    expect(archive).not.toHaveBeenCalled();
+    expect(archiveRequests).toEqual([]);
     expect(isWorkspaceArchiveAttemptPending(target())).toBe(false);
   });
 
   it("tells subscribers when the pending state starts and ends", async () => {
     getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
-    const hostAnswer = deferred<boolean>();
+    const hostAnswer = deferred<{ force: boolean } | null>();
     const seen: boolean[] = [];
     const unsubscribe = subscribeWorkspaceArchiveAttempts(() => {
       seen.push(isWorkspaceArchiveAttemptPending(target()));
@@ -163,7 +167,7 @@ describe("runWorkspaceArchiveAttempt", () => {
       confirm: () => hostAnswer.promise,
       archive: async () => {},
     });
-    hostAnswer.resolve(true);
+    hostAnswer.resolve({ force: true });
     await attempt;
     unsubscribe();
 
@@ -172,7 +176,7 @@ describe("runWorkspaceArchiveAttempt", () => {
 
   it("keeps other workspaces idle while one archive is pending", async () => {
     getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
-    const hostAnswer = deferred<boolean>();
+    const hostAnswer = deferred<{ force: boolean } | null>();
 
     const attempt = runWorkspaceArchiveAttempt({
       workspace: target(),
@@ -183,7 +187,7 @@ describe("runWorkspaceArchiveAttempt", () => {
     expect(isWorkspaceArchiveAttemptPending(target({ workspaceId: "workspace-2" }))).toBe(false);
     expect(isWorkspaceArchiveAttemptPending(target({ serverId: SECOND_SERVER_ID }))).toBe(false);
 
-    hostAnswer.resolve(false);
+    hostAnswer.resolve(null);
     await attempt;
   });
 });
