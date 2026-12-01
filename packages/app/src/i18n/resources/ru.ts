@@ -1559,8 +1559,8 @@ export const ru: TranslationResources = {
       status: {
         title: "Статус",
         builtInOnly: "Здесь показан только встроенный демон настольного приложения.",
-        running: "работает",
-        notRunning: "не работает",
+        running: "Работает",
+        notRunning: "Не работает",
         pid: "PID {{pid}}",
       },
       management: {

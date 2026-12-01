@@ -1568,8 +1568,8 @@ export const en = {
       status: {
         title: "Status",
         builtInOnly: "Only the built-in desktop daemon is shown here",
-        running: "running",
-        notRunning: "not running",
+        running: "Running",
+        notRunning: "Not running",
         pid: "PID {{pid}}",
       },
       management: {

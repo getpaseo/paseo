@@ -1575,8 +1575,8 @@ export const es: TranslationResources = {
       status: {
         title: "Estado",
         builtInOnly: "Aquí solo se muestra el demonio de escritorio integrado.",
-        running: "correr",
-        notRunning: "no corriendo",
+        running: "En ejecución",
+        notRunning: "Detenido",
         pid: "PID{{pid}}",
       },
       management: {

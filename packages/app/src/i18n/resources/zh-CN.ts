@@ -1527,8 +1527,8 @@ export const zhCN: TranslationResources = {
       status: {
         title: "状态",
         builtInOnly: "这里只显示内置桌面 daemon",
-        running: "running",
-        notRunning: "not running",
+        running: "Running",
+        notRunning: "Not running",
         pid: "PID {{pid}}",
       },
       management: {

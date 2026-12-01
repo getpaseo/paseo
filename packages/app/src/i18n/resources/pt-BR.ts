@@ -1565,8 +1565,8 @@ export const ptBR: TranslationResources = {
       status: {
         title: "Status",
         builtInOnly: "Apenas o daemon desktop integrado é exibido aqui",
-        running: "em execução",
-        notRunning: "não está em execução",
+        running: "Em execução",
+        notRunning: "Não está em execução",
         pid: "PID {{pid}}",
       },
       management: {

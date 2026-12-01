@@ -795,7 +795,7 @@ describe("translation resources", () => {
     expect(en.desktop.daemon.status.builtInOnly).toBe(
       "Only the built-in desktop daemon is shown here",
     );
-    expect(en.desktop.daemon.status.notRunning).toBe("not running");
+    expect(en.desktop.daemon.status.notRunning).toBe("Not running");
     expect(en.desktop.daemon.status.pid).toBe("PID {{pid}}");
     expect(en.desktop.daemon.management.pauseTitle).toBe("Pause built-in daemon");
     expect(en.desktop.daemon.management.pauseAndStop).toBe("Pause and stop");

@@ -1568,8 +1568,8 @@ export const fr: TranslationResources = {
       status: {
         title: "Statut",
         builtInOnly: "Seul le daemon intégré à l’application de bureau est affiché ici",
-        running: "en cours d’exécution",
-        notRunning: "arrêté",
+        running: "En cours d’exécution",
+        notRunning: "Arrêté",
         pid: "PID {{pid}}",
       },
       management: {

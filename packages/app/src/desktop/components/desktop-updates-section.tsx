@@ -194,10 +194,10 @@ function DaemonCliStatusModal({
 }
 
 interface DaemonInfoCardProps {
-  daemonStatusStateText: string;
-  daemonStatusDetailText: string;
+  daemonStatusText: string;
   lifecycleButtonLabel: string;
   isDaemonRunning: boolean;
+  isLifecyclePending: boolean;
   handleStartDaemon: () => void;
   handleStopDaemon: () => void;
   isDaemonManagementPaused: boolean;
@@ -219,10 +219,10 @@ interface DaemonInfoCardProps {
 function DaemonInfoCard(props: DaemonInfoCardProps) {
   const { t } = useTranslation();
   const {
-    daemonStatusStateText,
-    daemonStatusDetailText,
+    daemonStatusText,
     lifecycleButtonLabel,
     isDaemonRunning,
+    isLifecyclePending,
     handleStartDaemon,
     handleStopDaemon,
     isDaemonManagementPaused,
@@ -246,20 +246,16 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
       <View style={settingsStyles.row}>
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.status.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.status.builtInOnly")}</Text>
+          <Text style={settingsStyles.rowHint}>{daemonStatusText}</Text>
         </View>
-        <View style={styles.statusValueGroup}>
-          <Text style={styles.valueText}>{daemonStatusStateText}</Text>
-          <Text style={styles.valueSubtext}>{daemonStatusDetailText}</Text>
-          <Button
-            variant={isDaemonRunning ? "outline" : "default"}
-            size="sm"
-            onPress={isDaemonRunning ? handleStopDaemon : handleStartDaemon}
-            testID="daemon-status-lifecycle-button"
-          >
-            {lifecycleButtonLabel}
-          </Button>
-        </View>
+        <Button
+          variant="outline"
+          onPress={isDaemonRunning ? handleStopDaemon : handleStartDaemon}
+          disabled={isLifecyclePending}
+          testID="daemon-status-lifecycle-button"
+        >
+          {lifecycleButtonLabel}
+        </Button>
       </View>
       <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
         <View style={settingsStyles.rowContent}>
@@ -353,16 +349,13 @@ export function LocalDaemonSection() {
   const daemonVersion = daemonStatus?.version ?? null;
 
   const daemonVersionMismatch = isVersionMismatch(appVersion, daemonVersion);
-  const daemonStatusStateText =
-    statusError ??
-    (daemonStatus?.status === "running"
-      ? t("desktop.daemon.status.running")
-      : t("desktop.daemon.status.notRunning"));
-  const daemonStatusDetailText = t("desktop.daemon.status.pid", {
-    pid: daemonStatus?.pid ? daemonStatus.pid : "—",
-  });
   const isDaemonManagementPaused = !daemonSettings.manageBuiltInDaemon;
   const isDaemonRunning = daemonStatus?.status === "running";
+  const daemonStatusText =
+    statusError ??
+    (isDaemonRunning && daemonStatus?.pid
+      ? `${t("desktop.daemon.status.running")} · ${t("desktop.daemon.status.pid", { pid: daemonStatus.pid })}`
+      : t(isDaemonRunning ? "desktop.daemon.status.running" : "desktop.daemon.status.notRunning"));
 
   const handleStartDaemon = useCallback(() => {
     void startDaemon();
@@ -436,6 +429,7 @@ export function LocalDaemonSection() {
   return (
     <SettingsSection
       title={t("desktop.daemon.title")}
+      info={t("desktop.daemon.status.builtInOnly")}
       link={advancedSettingsLink}
       testID="host-page-daemon-lifecycle-card"
     >
@@ -446,10 +440,10 @@ export function LocalDaemonSection() {
       ) : (
         <>
           <DaemonInfoCard
-            daemonStatusStateText={daemonStatusStateText}
-            daemonStatusDetailText={daemonStatusDetailText}
+            daemonStatusText={daemonStatusText}
             lifecycleButtonLabel={lifecycleButtonLabel}
             isDaemonRunning={isDaemonRunning}
+            isLifecyclePending={isStarting || isStopping}
             handleStartDaemon={handleStartDaemon}
             handleStopDaemon={handleStopDaemon}
             isDaemonManagementPaused={isDaemonManagementPaused}
@@ -505,18 +499,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: theme.spacing[6],
-  },
-  statusValueGroup: {
-    alignItems: "flex-end",
-    gap: 2,
-  },
-  valueText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-  },
-  valueSubtext: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
   },
   warningCard: {
     marginTop: theme.spacing[3],
