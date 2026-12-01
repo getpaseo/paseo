@@ -19,6 +19,7 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native";
 import * as Linking from "expo-linking";
+import { addNetworkStateListener } from "expo-network";
 import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import {
   createContext,
@@ -86,6 +87,7 @@ import {
   resolveStartupNavigationReady,
   startHostRuntimeBootstrap,
   bindHostRuntimeAppState,
+  bindHostRuntimeNetworkState,
   type StartupBlocker,
 } from "@/navigation/host-runtime-bootstrap";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
@@ -282,6 +284,12 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const store = getHostRuntimeStore();
     return bindHostRuntimeAppState(store, AppState);
+  }, []);
+
+  useEffect(() => {
+    if (isNative) {
+      return bindHostRuntimeNetworkState(getHostRuntimeStore(), AppState, addNetworkStateListener);
+    }
   }, []);
 
   const [isWaitingForHost, setIsWaitingForHost] = useState(true);
