@@ -136,14 +136,18 @@ export class PluginRegistry {
           themes: [],
           timelineTransformers: [],
           timelineRenderers: [],
+          notificationOpenHandlers: [],
         };
         const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
         installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {
           once: true,
         });
         const runtime = this.dependencies.createRuntime(installation, options.audio);
-        const evaluated = runPluginClientBundle(entry.id, entry.clientBundle, runtime, () =>
-          this.publish(),
+        const evaluated = runPluginClientBundle(
+          { serverId, pluginId: entry.id },
+          entry.clientBundle,
+          runtime,
+          () => this.publish(),
         );
         Object.assign(installation, evaluated);
         const paseo = installation.paseo;

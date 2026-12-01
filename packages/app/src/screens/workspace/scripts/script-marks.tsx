@@ -4,7 +4,6 @@ import { Globe, SquareTerminal } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
-import type { WorkspaceScriptLinkKind } from "@/utils/workspace-script-links";
 import { scriptStatus, scriptToneColorMapping } from "./script-status";
 
 const ThemedGlobe = withUnistyles(Globe);
@@ -37,23 +36,6 @@ export function ExitCodeBadge({ code }: { code: number }): ReactElement {
       <Text style={exitTextStyle}>{t("workspace.scripts.states.exitCode", { code })}</Text>
     </View>
   );
-}
-
-/** The label of a URL route, as the user picks between them. */
-export function routeLabelKey(
-  kind: WorkspaceScriptLinkKind,
-):
-  | "workspace.scripts.routes.public"
-  | "workspace.scripts.routes.paseo"
-  | "workspace.scripts.routes.direct" {
-  switch (kind) {
-    case "public":
-      return "workspace.scripts.routes.public";
-    case "paseo":
-      return "workspace.scripts.routes.paseo";
-    case "direct":
-      return "workspace.scripts.routes.direct";
-  }
 }
 
 const styles = StyleSheet.create((theme) => ({

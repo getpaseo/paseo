@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { discover, fetchUsage } from "./usage.js";
+import { discover, discoverSession, fetchUsage } from "./usage.js";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
 
 function mockFetch(handlers: Map<string, () => Response>): typeof fetch {
@@ -208,6 +208,35 @@ it.each([
   },
 );
 
+it("clamps negative remaining counts and percentages when premium quota is exceeded", async () => {
+  const report = await fetchPremiumQuota({
+    entitlement: 20000,
+    remaining: -6,
+    percent_remaining: -0.03,
+    unlimited: false,
+  });
+  expect(report).toMatchObject({
+    status: "available",
+    planLabel: "individual",
+    windows: [
+      {
+        id: "premium_interactions",
+        label: "Premium requests",
+        usedPct: 100,
+        remainingPct: 0,
+        resetsAt: "2026-12-01T00:00:00.000Z",
+      },
+    ],
+    details: expect.arrayContaining([
+      {
+        id: "premium_remaining",
+        label: "Premium requests remaining",
+        value: "0 / 20000",
+      },
+    ]),
+  });
+});
+
 it.each([
   undefined,
   null,
@@ -258,3 +287,36 @@ async function fetchPremiumQuota(
     rmSync(directory, { recursive: true, force: true });
   }
 }
+
+describe("session discovery", () => {
+  it.each(["github-copilot/gpt-4o", "github-copilot-enterprise/gpt-4o"])(
+    "discovers Copilot accounts for OpenCode model %s",
+    async (model) => {
+      const dir = mkdtempSync(join(tmpdir(), "copilot-session-"));
+      const previous = process.env["COPILOT_TOKEN"];
+      try {
+        process.env["COPILOT_TOKEN"] = "session-copilot-token";
+        expect(
+          await discoverSession({
+            kind: "session",
+            provider: "opencode",
+            model,
+            env: { HOME: dir, COPILOT_TOKEN: "session-copilot-token" },
+          }),
+        ).toEqual([{ key: "default", input: { store: "env", locator: "COPILOT_TOKEN" } }]);
+        expect(
+          await discoverSession({
+            kind: "session",
+            provider: "opencode",
+            model: "openai/gpt-5.4",
+            env: { HOME: dir, COPILOT_TOKEN: "session-copilot-token" },
+          }),
+        ).toEqual([]);
+      } finally {
+        if (previous === undefined) delete process.env["COPILOT_TOKEN"];
+        else process.env["COPILOT_TOKEN"] = previous;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});

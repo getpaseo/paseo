@@ -57,7 +57,15 @@ export type UsageReport =
       details?: UsageDetail[];
     }
   | { status: "unavailable"; problem: UsageProblem }
-  | { status: "error"; error: string };
+  | {
+      status: "error";
+      error: string;
+      /**
+       * ISO time when fetching again can succeed, such as when a vendor's rate limit ends. Paseo
+       * does not call `fetch` for this account before then, except when the user selects Refresh.
+       */
+      retryAt?: string;
+    };
 
 export interface UsageAccount {
   /** Stable across token rotation; [A-Za-z0-9._-]{1,128}. Never a credential or raw email. */
@@ -65,6 +73,8 @@ export interface UsageAccount {
   label?: string;
   /** Harness owning this login, e.g. Codex, OpenCode, Pi or OMP. */
   harness?: string;
+  /** Provider ID associated with this login, used as a hint for default visibility. */
+  provider?: string;
   /** Store locator, opaque to the daemon. */
   input: JsonValue;
 }
@@ -87,7 +97,16 @@ export interface UsageSourceRegistration {
   icon?: string;
   /** Provider whose resolved launch is needed for discovery. */
   provider?: string;
+  /** Provider IDs associated with this source, used as a hint for default visibility. */
+  providers?: readonly string[];
   input: ZodType;
+  /**
+   * When Paseo calls `fetch`. "automatic" (the default) fetches when a client lists usage and
+   * refreshes the result every few minutes. "manual" fetches only when the user selects Refresh:
+   * lists show the last result, or a prompt to refresh before the first one, and a failure is
+   * not retried. Use it when each fetch costs the user something, such as a vendor's quota check.
+   */
+  refresh?: "automatic" | "manual";
   /** Accounts for this scope only. The same key in any scope identifies the same account. */
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   /** Re-reads the login store; never writes it. */
