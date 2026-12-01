@@ -580,12 +580,23 @@ export type ActiveTurnSteerDispatchResult =
   | { status: "inactive" | "steered" }
   | { status: "replaced"; iterator: AsyncGenerator<AgentStreamEvent> };
 
+interface PromptAdmission {
+  agentId: string;
+  sessionId: string;
+  turnId: string;
+  messageIds: readonly string[];
+  wakeFromTurnIds?: readonly string[];
+}
+
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
+  /** Trusted dispatcher identities for every member of a provider prompt. */
+  admittedMessageIds?: readonly string[];
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
+  admittedMessageIds?: readonly string[];
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
 }
@@ -600,13 +611,13 @@ function stripSteerOptions(
 
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, ...providerOptions } = options;
+  const { uploadedImages: _, admittedMessageIds: _ids, ...providerOptions } = options;
   return providerOptions;
 }
 
 function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, ...providerOptions } = options;
+  const { uploadedImages: _, admittedMessageIds: _ids, ...providerOptions } = options;
   return providerOptions;
 }
 
@@ -817,7 +828,9 @@ function attachManagedTurnIdentity(
     }
     case "turn_completed":
     case "turn_failed":
-    case "turn_canceled": {
+    case "turn_canceled":
+    case "permission_requested":
+    case "permission_resolved": {
       const turnId = agent.activeForegroundTurnId ?? agent.activeTurnId ?? undefined;
       return turnId ? { event: { ...event, turnId }, turnId } : { event, turnId };
     }
@@ -4830,6 +4843,7 @@ export class AgentManager {
         return;
       }
       const { turnId, effectivePrompt } = startedTurn;
+      await this.recordPromptAdmission(agent, turnId, options);
 
       if (isReplacement) {
         agent.pendingReplacement = false;
@@ -5024,6 +5038,7 @@ export class AgentManager {
         expectedTurnId,
       });
       if (admission.status === "accepted") {
+        await this.recordPromptAdmission(agent, expectedTurnId, options);
         await this.recordAcceptedSteer(
           agent,
           prompt,
@@ -5060,11 +5075,14 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
+          if (promptStart?.admit?.() === false)
+            throw new AgentTurnChangedError("Queued steer was stopped before admission");
           const admission = await agent.session.steerActiveTurn!(prompt, {
             ...toProviderSteerOptions(options),
             expectedTurnId,
           });
           if (admission.status === "accepted") {
+            await this.recordPromptAdmission(agent, expectedTurnId, options);
             await this.recordAcceptedSteer(
               agent,
               prompt,
@@ -5802,10 +5820,57 @@ export class AgentManager {
     });
   }
 
-  async getLastAssistantMessage(agentId: string): Promise<string | null> {
+  private onPromptAdmission?: (admission: PromptAdmission) => Promise<void>;
+
+  setPromptAdmissionListener(listener: (admission: PromptAdmission) => Promise<void>): void {
+    this.onPromptAdmission = listener;
+  }
+
+  getPromptTurn(agentId: string) {
+    const agent = this.agents.get(agentId);
+    const turnId = agent?.activeForegroundTurnId ?? agent?.activeTurnId;
+    const sessionId = agent?.persistence?.sessionId;
+    return turnId && sessionId ? { turnId, sessionId } : undefined;
+  }
+
+  private async recordPromptAdmission(
+    agent: ActiveManagedAgent,
+    turnId: string,
+    options?: AgentPromptSubmissionOptions,
+  ) {
+    this.refreshSessionPersistence(agent);
+    const sessionId = agent.persistence?.sessionId;
+    const messageIds = options?.admittedMessageIds;
+    if (sessionId && messageIds?.length)
+      await this.onPromptAdmission?.({ agentId: agent.id, sessionId, turnId, messageIds });
+  }
+
+  private async recordProviderWake(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "turn_started" }>,
+  ): Promise<void> {
+    if (event.wakeFromTurnIds?.length && event.turnId) {
+      this.refreshSessionPersistence(agent);
+      const sessionId = agent.persistence?.sessionId;
+      if (sessionId)
+        await this.onPromptAdmission?.({
+          agentId: agent.id,
+          sessionId,
+          turnId: event.turnId,
+          messageIds: [],
+          wakeFromTurnIds: event.wakeFromTurnIds,
+        });
+    }
+  }
+
+  async getLastAssistantMessage(agentId: string, turnId?: string): Promise<string | null> {
     const scope: TimelineScope = { agentId };
     if (!(await this.timeline.describe(scope))) {
       return null;
+    }
+    if (turnId) {
+      const rows = await this.timeline.readRows(scope);
+      return lastAssistantMessageText(rows.filter((row) => row.turnId === turnId));
     }
     return await this.timeline.lastAssistantMessage(scope);
   }
@@ -6987,6 +7052,8 @@ export class AgentManager {
     const { agent, options, eventTurnId, terminalDisposition } = params;
     const event = withTurnMetrics(params);
     try {
+      if (event.type === "turn_started" && !options?.fromHistory)
+        await this.recordProviderWake(agent, event);
       await this.dispatchStreamEventByType({ ...params, event });
       if (event.type === "turn_completed" && event.metrics && terminalDisposition !== "stale") {
         await this.timeline.stampTurnMetrics({ agentId: agent.id }, event.metrics, {

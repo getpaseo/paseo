@@ -69,9 +69,11 @@ class Delivery implements FinishMessages {
   prompts: string[] = [];
   /** Prompts as the recipient's provider receives them, inside their envelope. */
   enqueued: string[] = [];
+  ids: Array<string | undefined> = [];
   acknowledgments: Array<ReturnType<typeof deferred<"steered">>> = [];
   async enqueue(message: Parameters<FinishMessages["enqueue"]>[0]) {
     this.prompts.push(message.text);
+    this.ids.push(message.messageId);
     this.enqueued.push(
       formatAgentMessage({
         id: "notification",
@@ -108,6 +110,7 @@ async function scenario(
   removalFailures = 0,
   retryDelayMs = 1,
   followLimitMs?: number,
+  currentTurn?: (agentId: string) => { sessionId: string; turnId: string } | undefined,
 ) {
   const home = directory ?? (await mkdtemp(join(tmpdir(), "finish-recovery-")));
   if (!directory) homes.push(home);
@@ -130,6 +133,7 @@ async function scenario(
     messages: () => delivery,
     open: observation.open.bind(observation),
     pendingWork: observation.pendingWork.bind(observation),
+    currentTurn,
     callerIsActive: async () => active,
     serverId: "origin",
     logger: createTestLogger(),
@@ -247,9 +251,11 @@ test("shutdown before dispatch acknowledgment leaves intent for recovery", async
   await state.service.close();
   state.delivery.acknowledgments[0]!.resolve("steered");
   const restarted = await scenario(state.home);
-  await until(() => restarted.observation.waits.length === 1);
-  restarted.observation.waits[0]!.result.resolve(outcome());
   await until(() => restarted.delivery.prompts.length === 1);
+  expect(restarted.delivery.prompts).toEqual(state.delivery.prompts);
+  expect(restarted.delivery.ids).toEqual(state.delivery.ids);
+  restarted.delivery.acknowledgments[0]!.resolve("steered");
+  await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
 });
 
 test("remote recovery before three failed observations still reports child completion", async () => {
@@ -687,7 +693,7 @@ describe("a child that ends its turn with work pending", () => {
     });
     await until(() => restarted.delivery.prompts.length === 1);
     expect(restarted.delivery.prompts[0]).toContain("finished.");
-    expect(restarted.delivery.prompts[0]).toContain("FINAL");
+    expect(restarted.delivery.prompts[0]).not.toContain("FINAL");
     expect(restarted.delivery.prompts[0]).not.toContain(STILL_WORKING);
   });
 
@@ -759,7 +765,7 @@ describe("a child that ends its turn with work pending", () => {
     wait(state, "sub").result.resolve(outcome("idle", "sub", "Sub result"));
     await until(() => state.delivery.prompts.length === 2);
     expect(state.delivery.prompts[1]).toContain("Agent helper (Child) finished.");
-    expect(state.delivery.prompts[1]).toContain("Waiting for my helper");
+    expect(state.delivery.prompts[1]).not.toContain("Waiting for my helper");
     expect(state.delivery.prompts[1]).not.toContain(STILL_WORKING);
     expect(state.delivery.prompts.join("\n")).not.toContain("Sub result");
   });
@@ -888,4 +894,137 @@ test("daemon-level agentMessages.withdraw cancels a pending FinishSubscription v
     unsubscribeWithdrawn();
     await agentMessages.close();
   }
+});
+
+test("a tracked assignment ignores an unrelated finish and returns its admitted turn", async () => {
+  const s = await scenario();
+  const registration = await s.service.register(
+    { ...intent, messageId: "assignment", trackAdmission: true },
+    true,
+  );
+  await s.service.recordAdmission({
+    agentId: "child",
+    messageIds: ["unrelated", "assignment"],
+    sessionId: "session",
+    turnId: "accepted",
+  });
+  registration.accept();
+  await until(() => s.observation.waits.length === 1);
+  s.observation.waits[0]!.result.resolve({
+    ...outcome("idle", "child", "stale turn"),
+    sessionId: "session",
+    turnId: "unrelated",
+  });
+  await until(() => s.observation.waits.length === 2);
+  expect(s.delivery.prompts).toHaveLength(0);
+  s.observation.waits[1]!.result.resolve({
+    ...outcome("idle", "child", "accepted turn"),
+    sessionId: "session",
+    turnId: "accepted",
+  });
+  await until(() => s.delivery.prompts.length === 1);
+  expect(s.delivery.prompts[0]).toContain("accepted turn");
+  expect(s.delivery.prompts[0]).not.toContain("stale turn");
+});
+
+test("only a linked return can advance a followed assignment, and a return receipt binds once", async () => {
+  const ownerTurn = { sessionId: "middle-session", turnId: "middle-work" };
+  const s = await scenario(undefined, 0, 1, undefined, (agentId) =>
+    agentId === "middle" ? ownerTurn : undefined,
+  );
+  const parent = await s.service.register(
+    {
+      callerAgentId: "root",
+      childAgentId: "middle",
+      messageId: "first",
+      trackAdmission: true,
+    },
+    true,
+  );
+  await s.service.recordAdmission({ agentId: "middle", messageIds: ["first"], ...ownerTurn });
+  parent.accept();
+  const nested = await s.service.register(
+    {
+      callerAgentId: "middle",
+      childAgentId: "leaf",
+      messageId: "nested",
+      trackAdmission: true,
+    },
+    true,
+  );
+  const leafTurn = { sessionId: "leaf-session", turnId: "leaf-work" };
+  await s.service.recordAdmission({ agentId: "leaf", messageIds: ["nested"], ...leafTurn });
+  nested.accept();
+
+  await until(
+    () =>
+      s.observation.waitsFor("middle").length === 1 && s.observation.waitsFor("leaf").length === 1,
+  );
+  s.observation.waitsFor("middle")[0]!.result.resolve({
+    ...outcome("idle", "middle", "middle first result"),
+    ...ownerTurn,
+  });
+  await until(() => s.delivery.prompts.length === 1);
+  s.delivery.acknowledgments[0]!.resolve("steered");
+
+  s.observation.waitsFor("leaf")[0]!.result.resolve({
+    ...outcome("idle", "leaf", "leaf result"),
+    ...leafTurn,
+  });
+  await until(() => s.delivery.ids.length === 2);
+  const receipt = s.delivery.ids[1]!;
+  const link = { agentId: "middle", messageIds: [receipt], sessionId: ownerTurn.sessionId };
+  await s.service.recordAdmission({ ...link, turnId: "linked-return" });
+  await s.service.recordAdmission({ ...link, turnId: "replayed-return" });
+  s.delivery.acknowledgments[1]!.resolve("steered");
+  await expect.poll(async () => (await s.store.list()).length).toBe(1);
+
+  await until(() => s.observation.waitsFor("middle").length === 2);
+  // The genuine turn is already admitted and still owed while a duplicate wake finishes.
+  s.observation.waitsFor("middle")[1]!.result.resolve({
+    ...outcome("idle", "middle", "duplicate return"),
+    sessionId: ownerTurn.sessionId,
+    turnId: "replayed-return",
+  });
+  await until(() => s.observation.waitsFor("middle").length === 3);
+  expect(s.delivery.prompts).toHaveLength(2);
+  s.observation.waitsFor("middle")[2]!.result.resolve({
+    ...outcome("idle", "middle", "integrated result"),
+    sessionId: ownerTurn.sessionId,
+    turnId: "linked-return",
+  });
+  await until(() => s.delivery.prompts.length === 3);
+  expect(s.delivery.prompts[2]).toContain("integrated result");
+});
+
+test("delegation ancestry excludes backward links without excluding siblings", async () => {
+  const turns = new Map<string, { sessionId: string; turnId: string }>();
+  const s = await scenario(undefined, 0, 1, undefined, (agentId) => turns.get(agentId));
+  async function assign(callerAgentId: string, childAgentId: string, messageId: string) {
+    const registration = await s.service.register(
+      {
+        callerAgentId,
+        childAgentId,
+        messageId,
+        trackAdmission: true,
+      },
+      true,
+    );
+    const turn = { sessionId: childAgentId, turnId: messageId };
+    await s.service.recordAdmission({ agentId: childAgentId, messageIds: [messageId], ...turn });
+    registration.accept();
+    turns.set(childAgentId, turn);
+  }
+
+  await assign("a", "b", "a-b");
+  await assign("b", "c", "b-c");
+  await assign("b", "d", "b-d");
+  await assign("c", "a", "c-a");
+  await assign("c", "b", "c-b");
+  const records = new Map((await s.store.list()).map((record) => [record.messageId, record]));
+  const parent = records.get("a-b")!;
+  expect(records.get("b-c")?.links).toEqual([{ assignmentId: parent.id, path: ["a", "b", "c"] }]);
+  expect(records.get("b-d")?.links).toEqual([{ assignmentId: parent.id, path: ["a", "b", "d"] }]);
+  expect(records.get("c-a")?.links).toEqual([]);
+  expect(records.get("c-b")?.links).toEqual([]);
 });

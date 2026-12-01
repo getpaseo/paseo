@@ -28,7 +28,7 @@ import {
 } from "./session/workspace-base-branch/service.js";
 import type { CreationSnapshot } from "@getpaseo/protocol/messages";
 import { CreationService } from "./creation/index.js";
-import { MessageReceipts } from "./message-receipts/index.js";
+import { fingerprintRequest, MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage, Server as HTTPServer } from "http";
 import { join } from "path";
@@ -623,6 +623,27 @@ export class VoiceAssistantWebSocketServer {
   private readonly agentStorage: AgentStorage;
   private readonly messageReceipts: MessageReceipts;
   readonly agentMessages: AgentMessageDelivery;
+
+  /** Persisted finish outbox replay shares the queue's recipient delivery receipts. */
+  async enqueueFinishNotification(
+    message: Parameters<AgentMessageDelivery["enqueue"]>[0] & { messageId: string },
+  ): Promise<void> {
+    let receipt: Awaited<ReturnType<AgentMessageDelivery["enqueue"]>> | undefined;
+    // Permission receipts can be owed by multiple subscriptions to the same recipient.
+    const identity = ["finish-notice", message.messageId];
+    await this.messageReceipts.accept({
+      agentId: message.recipientId,
+      messageId: message.messageId,
+      request: identity,
+      admit: async () => {
+        receipt = await this.agentMessages.enqueue({
+          ...message,
+          fingerprint: fingerprintRequest(identity),
+        });
+      },
+    });
+    await receipt?.dispatched;
+  }
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
   readonly agentQueue: AgentQueueBackend;
   private readonly creationService: CreationService;
@@ -861,7 +882,10 @@ export class VoiceAssistantWebSocketServer {
           : await sendPreparedPromptToAgent({
               ...send,
               sessionMode: batch.sessionMode,
-              runOptions: { clientMessageId: batch.messageIds[0] },
+              runOptions: {
+                clientMessageId: batch.messageIds[0],
+                admittedMessageIds: batch.messageIds,
+              },
             });
         if (dispatch.disposition === "turn_started")
           await waitForQueuedRunStart(agentManager, batch.recipientId, dispatch.started);

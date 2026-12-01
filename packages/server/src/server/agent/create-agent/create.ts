@@ -194,20 +194,7 @@ export async function createAgentCommand(
   if (input.kind === "mcp") {
     input.onCreated?.({ agentId: snapshot.id, createdWorktree: resolved.createdWorktree ?? null });
   }
-  const notification =
-    input.kind === "mcp" &&
-    input.notifyOnFinish &&
-    input.callerAgentId &&
-    resolved.prompt !== undefined
-      ? await requireFinishSubscriptions(dependencies).register(
-          {
-            childAgentId: snapshot.id,
-            callerAgentId: input.callerAgentId,
-            requireParentOwnership: !(input.detached ?? false),
-          },
-          true,
-        )
-      : undefined;
+  const notification = await registerInitialFinish(dependencies, input, resolved, snapshot.id);
 
   if (resolved.prompt !== undefined) {
     const sendResult = await sendInitialPrompt(dependencies, resolved, snapshot).catch(
@@ -216,7 +203,8 @@ export async function createAgentCommand(
         throw error;
       },
     );
-    notification?.accept();
+    if (sendResult.started) notification?.accept();
+    else await notification?.reject();
     initialPromptStarted = sendResult.started;
     liveSnapshot = sendResult.liveSnapshot;
     initialPromptError = sendResult.error ?? null;
@@ -229,6 +217,33 @@ export async function createAgentCommand(
     initialPromptError,
     ...(resolved.createdWorktree ? { createdWorktree: resolved.createdWorktree } : {}),
   };
+}
+
+async function registerInitialFinish(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+  resolved: ResolvedCreateAgent,
+  childAgentId: string,
+) {
+  if (
+    input.kind !== "mcp" ||
+    !input.notifyOnFinish ||
+    !input.callerAgentId ||
+    resolved.prompt === undefined
+  )
+    return undefined;
+  const messageId = resolveClientMessageId(undefined);
+  resolved.runOptions = { ...resolved.runOptions, clientMessageId: messageId };
+  return requireFinishSubscriptions(dependencies).register(
+    {
+      childAgentId,
+      callerAgentId: input.callerAgentId,
+      messageId,
+      trackAdmission: true,
+      requireParentOwnership: !input.detached,
+    },
+    true,
+  );
 }
 
 async function resolveSessionCreateAgent(
@@ -473,7 +488,12 @@ async function sendInitialPrompt(
       prompt,
       ...(resolved.uploadedImages ? { uploadedImages: resolved.uploadedImages } : {}),
       source: resolved.source,
-      runOptions: resolved.runOptions,
+      runOptions: {
+        ...resolved.runOptions,
+        admittedMessageIds: resolved.runOptions?.clientMessageId
+          ? [resolved.runOptions.clientMessageId]
+          : undefined,
+      },
       logger: resolved.promptLogger ?? dependencies.logger,
     });
     return { started: true, liveSnapshot };

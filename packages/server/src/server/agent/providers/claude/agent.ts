@@ -2646,6 +2646,8 @@ class ClaudeAgentSession implements AgentSession {
    * a turn in itself. See observeNotificationTurn.
    */
   private notificationTurnId: string | null = null;
+  private readonly taskOriginTurns = new Map<string, string>();
+  private readonly notificationOrigins = new Set<string>();
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private readonly timelineAssembler = new TimelineAssembler();
   private readonly taskState = new ClaudeTaskState();
@@ -2887,6 +2889,7 @@ class ClaudeAgentSession implements AgentSession {
     const turnId = this.createTurnId("foreground");
     this.activeForegroundTurnId = turnId;
     this.notificationTurnId = null;
+    this.notificationOrigins.clear();
     this.foregroundHasVisibleActivity = false;
     this.activeTurnHasAssistantText = false;
     this.withheldErrorReply = [];
@@ -4663,7 +4666,13 @@ class ClaudeAgentSession implements AgentSession {
     this.activeForegroundInput = this.input;
     this.activeTurnHasAssistantText = false;
     this.contextUsage.beginTurn();
-    this.notifySubscribers({ type: "turn_started", provider: "claude" });
+    const wakeFromTurnIds = [...this.notificationOrigins];
+    this.notificationOrigins.clear();
+    this.notifySubscribers({
+      type: "turn_started",
+      provider: "claude",
+      ...(wakeFromTurnIds.length ? { wakeFromTurnIds } : {}),
+    });
     this.syncTurnState("autonomous turn started");
   }
 
@@ -4908,13 +4917,32 @@ class ClaudeAgentSession implements AgentSession {
    * started reports to that subagent, so its notification starts no main-session turn.
    */
   private observeNotificationTurn(message: SDKMessage): void {
-    if (this.activeForegroundTurnId || this.autonomousTurn) return;
-    if (message.type === "system" && message.subtype === "task_notification") {
-      if (this.taskProtocolSource.resolveTaskOwner(message.task_id, message.tool_use_id)) return;
-      this.notificationTurnId = this.createTurnId("autonomous");
-    } else if (readClaudeCommandLifecycle(message)?.state === "started") {
-      this.notificationTurnId = null;
+    const turnId = this.activeForegroundTurnId ?? this.autonomousTurn?.id;
+    if (turnId && message.type === "system") {
+      if (message.subtype === "task_started") this.rememberTaskOrigin(message.task_id, turnId);
+      else if (message.subtype === "background_tasks_changed")
+        for (const task of message.tasks) this.rememberTaskOrigin(task.task_id, turnId);
     }
+    if (message.type === "system" && message.subtype === "task_notification") {
+      const origin = this.taskOriginTurns.get(message.task_id);
+      this.taskOriginTurns.delete(message.task_id);
+      if (turnId || this.taskProtocolSource.resolveTaskOwner(message.task_id, message.tool_use_id))
+        return;
+      this.notificationTurnId ??= this.createTurnId("autonomous");
+      if (origin) this.notificationOrigins.add(origin);
+    } else if (!turnId && readClaudeCommandLifecycle(message)?.state === "started") {
+      this.notificationTurnId = null;
+      this.notificationOrigins.clear();
+    }
+  }
+
+  private rememberTaskOrigin(taskId: string, turnId: string): void {
+    if (this.taskOriginTurns.has(taskId)) return;
+    if (this.taskOriginTurns.size >= 100) {
+      const oldest = this.taskOriginTurns.keys().next();
+      if (!oldest.done) this.taskOriginTurns.delete(oldest.value);
+    }
+    this.taskOriginTurns.set(taskId, turnId);
   }
 
   /**

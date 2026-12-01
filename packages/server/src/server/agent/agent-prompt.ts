@@ -6,7 +6,7 @@ import {
 import type { Logger } from "pino";
 
 import type { UploadedImage } from "@getpaseo/protocol/agent-types";
-import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
+import type { AgentPromptInput } from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
@@ -46,7 +46,7 @@ export interface StartAgentRunOptions {
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
   replaceRunning?: boolean;
   activeTurnBehavior?: ActiveTurnBehavior;
-  runOptions?: AgentRunOptions;
+  runOptions?: AgentPromptSubmissionOptions;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Ask the provider to deny permissions blocking this steer. */
@@ -56,7 +56,7 @@ export interface StartAgentRunOptions {
 }
 
 function toSubmissionOptions(
-  runOptions: AgentRunOptions | undefined,
+  runOptions: AgentPromptSubmissionOptions | undefined,
   uploadedImages: readonly UploadedImage[] | undefined,
 ): AgentPromptSubmissionOptions | undefined {
   if (!uploadedImages || uploadedImages.length === 0) {
@@ -324,7 +324,7 @@ export interface SendPromptToAgentParams {
   source?: AgentPromptSource;
   messageId?: string;
   activeTurnBehavior?: ActiveTurnBehavior;
-  runOptions?: AgentRunOptions;
+  runOptions?: AgentPromptSubmissionOptions;
   /** Optional mode to set on the agent before the run starts. */
   sessionMode?: string;
   /**
@@ -353,7 +353,7 @@ export interface StartCreatedAgentInitialPromptParams {
   prompt: AgentPromptInput | null;
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
-  runOptions?: AgentRunOptions;
+  runOptions?: AgentPromptSubmissionOptions;
   logger: Logger;
 }
 
@@ -469,9 +469,11 @@ export async function sendPromptToAgent(
         uploadedImages: joined.uploadedImages,
         sessionMode: joined.sessionMode,
         unarchive: joined.unarchive,
-        runOptions: joined.messageId
-          ? { ...send.runOptions, clientMessageId: joined.messageId }
-          : send.runOptions,
+        runOptions: {
+          ...send.runOptions,
+          clientMessageId: joined.messageId ?? send.runOptions?.clientMessageId,
+          admittedMessageIds: joined.riderIds,
+        },
       }),
   );
 }

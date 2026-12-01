@@ -74,6 +74,7 @@ export interface HostObservation {
       snapshot: AgentSnapshotPayload | null,
       event?: AgentStreamEvent,
       lastMessage?: string | null,
+      sessionId?: string,
     ) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,

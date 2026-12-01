@@ -204,53 +204,34 @@ completed send receipt is written after dispatch, and a different request under 
 conflicts. Completion waits cover queued admission within their original timeout and cancellation
 scope, and return at permission checkpoints and when the queue is held.
 
-Finish notification intent has a separate daemon-owned lifetime. The finish-subscriptions module
-persists caller, child, host, and ownership policy through an injectable store; its JSON adapter uses
-`$PASEO_HOME/finish-subscriptions.json`. Registration must commit before creation or queued-prompt
-acknowledgment promises a notification. A pending replacement retains its predecessor until dispatch
-accepts; rejected dispatch removes only the candidate. The record keeps the prompt's `messageId`, so
-withdrawing that message removes the subscription, also after a restart. Recovery coalesces
-registrations for the same caller, child, and host into one watch.
+Finish notification intent is persisted separately from the agent and its queue. For a local
+assignment, the daemon saves intent before it promises a callback and binds the input to its
+provider session and turn when the provider accepts it. A held prompt waits for admission.
+Withdrawing a queued prompt or rejecting its candidate leaves previously admitted work in place.
+Parent-owned creation subscriptions stop on detachment. A caller that has been archived or
+deleted cannot receive callbacks.
 
-Bootstrap restores these watches after repairing stale running records to `closed` and before opening
-ingress. Reading a closed child's result does not load its provider. A finish notification reports that
-the child has settled (see below); the parent decides whether its task is complete. A child chosen for restart
-recovery is observed only after its resume was sent, so the parent never hears that it was closed
-in between. A subscription whose prompt is still queued stays pending until that prompt is
-dispatched, so a held follow-up reports nothing. Archived or deleted parents suppress delivery;
-parent-owned creation watches also stop
-reporting after detachment.
+The first attributable result reaches the caller even while the child has work pending. A
+subsequent result can follow a linked delegated result or a provider-confirmed background wake.
+A queued message, a wait transition, and an unrelated turn can affect when the assignment settles.
+Only a result with assignment provenance can produce another result notice. The daemon follows
+linked delegation paths without revisiting a session on the same path. Independent sibling
+assignments can each return a result. When the work drains, the daemon can send a settlement
+notice even if no further turn runs. The follow deadline remains 24 hours from the first
+pending-work result, including across daemon recovery.
 
-Intent remains stored until the parent's notification dispatch is acknowledged. Dispatch failure
-retries the captured notification; it does not change the child's reported outcome. Remote host loss
-follows the [connected-host observation policy](connected-hosts.md#delegating-agents). Shutdown stops
-observation and retains outstanding intent. A final or permission notice has an id derived from its
-subscription, so observing the same outcome again while the notice is queued adds nothing. A crash
-after successful dispatch but before removal commits can repeat the notification. This is an
-at-least-once wakeup, without turn attribution or exactly-once delivery.
+A permission notice is a checkpoint and includes the child and request IDs. The caller can
+answer it and still receive the subsequent result, error, cancellation, or closure. A child's
+closure ends outstanding assignments. The caller decides whether the result satisfies the task.
 
-A turn end is not always a settled child. A child can end its turn with work that will start its next
-turn by itself: a running turn, queued messages, a pending provider wake-up
-(`AgentSession.hasPendingWakeup`: Claude background tasks, task notifications, and one-shot
-wake-ups), or the child's own outstanding finish subscriptions as a caller. Heartbeats, recurring
-crons, change-request watches, and other daemon background items never count: they are external
-triggers, not work the caller is waiting for.
-
-Every turn end reports `finished` at once. When work is still pending, the notice names it and the
-subscription follows the child: each later turn end reports `finished` again, and the child settling
-with nothing pending sends a final `finished` and removes the subscription, even when the work
-drains without another turn. Reporting at once keeps a long-lived task, such as a dev server, from
-leaving the caller without the child's reply. Following is what lets the caller hear the reply a
-background task wakes up later ([#6346](https://github.com/getpaseo/paseo/issues/6346)). A work change
-that leaves work pending sends nothing. Errors, permission requests, and closes report as they
-happen. `followingSince` is stored when following starts, so a restart keeps following instead of
-waiting for another turn end. After 24 hours of following, the caller gets a final `finished` with
-the child's last reply and the subscription ends. Remote children and providers without the probe
-report their first turn end as a settled `finished`.
-
-Permission requests are notification checkpoints, not the end of that subscription. The caller is notified again after a permission response when the child finishes, errors, or requests another permission.
-The permission notification includes the normalized request plus the child and request IDs, so the caller can inspect it and respond without fetching agent status.
-A watched child that closes before its finish event also notifies the caller so delegated work cannot disappear silently during archive or workspace teardown.
+The daemon persists each pending notice's payload and identity before enqueue. A replay uses
+the same identity and the recipient's durable delivery receipt, including after queue removal.
+When provider admission is ambiguous and recovery has no receipt or history evidence, the
+same notice can reach the recipient again. Bootstrap restores the queue before the subscriptions
+and waits for any selected restart resume before observing its initial state. Older subscriptions
+without admission provenance reconcile a bounded outcome. Connected hosts retain their initial
+outcome and permission checkpoints through the existing
+[host observation policy](connected-hosts.md#delegating-agents).
 
 ## Provider-managed child agents
 

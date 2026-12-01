@@ -1587,6 +1587,11 @@ async function assemblePaseoDaemon({
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");
       return wsServer.agentMessages;
     },
+    currentTurn: (agentId) => agentManager.getPromptTurn(agentId),
+    enqueueNotice: (message) => {
+      if (!wsServer) throw new Error("Daemon is not accepting finish notices");
+      return wsServer.enqueueFinishNotification(message);
+    },
     callerIsActive: async (agentId) => {
       const record = await agentStorage.get(agentId);
       return record ? !record.archivedAt : Boolean(agentManager.getAgent(agentId));
@@ -1627,6 +1632,8 @@ async function assemblePaseoDaemon({
     );
     agentMessages.onWithdrawn(({ id }) => finishSubscriptions.withdraw(id));
   }
+
+  agentManager.setPromptAdmissionListener((input) => finishSubscriptions.recordAdmission(input));
 
   const idleRuntimeCleanup = createIdleRuntimeCleanup({
     enabled: daemonConfigStore.get().idleRuntimeCleanup !== false,

@@ -136,6 +136,7 @@ interface DirectPrompt {
 }
 /** The provider prompt a direct prompt became. Unchanged when nothing was queued. */
 interface JoinedPrompt {
+  riderIds?: readonly string[];
   prompt: AgentPromptInput;
   uploadedImages: readonly UploadedImage[];
   messageId?: string;
@@ -482,23 +483,22 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   ): Promise<void> {
     if (!messages.length) return;
     const ids = idsOf(messages);
-    // The record goes only after the delivery is recorded elsewhere, so a retry finds one of them.
-    const removed = write(
-      recordDelivered(messages).then(() => store.remove(recipientId, ids)),
-      recipientId,
-      ids,
-    );
+    // Never send this batch again after provider admission. Keep the persisted dispatch until
+    // its receipts commit, even if shutdown arrives while the receipt store is unavailable.
+    for (const message of messages) message.state = "claimed";
+    for (;;) {
+      try {
+        for (const message of messages) await dependencies.onDelivered?.(message);
+        break;
+      } catch (error) {
+        report(error, recipientId, ids);
+        if (closed) return;
+        await new Promise<void>((resolve) => schedule(QUIET_MS, resolve));
+      }
+    }
+    const removed = write(store.remove(recipientId, ids), recipientId, ids);
     for (const message of messages) claim(message, disposition);
     await removed;
-  }
-
-  async function recordDelivered(messages: Admitted[]): Promise<void> {
-    for (const message of messages)
-      try {
-        await dependencies.onDelivered?.(message);
-      } catch (error) {
-        report(error, message.recipientId, [message.id]);
-      }
   }
 
   /** These can never be delivered. They leave the queue so later messages are not stuck. */
@@ -858,6 +858,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const own = envelopeMessage(direct.prompt, direct.source ?? null, direct.messageId);
     const queued = messagesOf(riders);
     return {
+      riderIds: idsOf(queued),
       prompt: combine([...riders.map(envelopeEntry), own.prompt]),
       uploadedImages: [...uploadedImagesOf(riders), ...(direct.uploadedImages ?? [])],
       messageId: own.messageId,

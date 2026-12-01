@@ -5,7 +5,7 @@ import { buildStoredAgentPayload, toAgentPayload } from "../../agent-projections
 import { serializeSnapshotWithMetadata } from "../../mcp-shared.js";
 import { createHostObservationResolver, type ToolHosts } from "../../host-operations/index.js";
 import { openFinishObservation } from "./observation-stream.js";
-import type { AgentStreamEvent } from "../../agent-sdk-types.js";
+import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../../agent-sdk-types.js";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { FinishMessages, FinishObservation, PendingWork } from "../index.js";
 
@@ -62,9 +62,18 @@ export function createFinishObservation(input: {
         const stored = await agentStorage.get(agentId);
         let updates = Promise.resolve();
         const publish = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => {
+          const sessionId = agentManager.getAgent(agentId)?.persistence?.sessionId;
           updates = updates
             .then(async () =>
-              handler(snapshot, event, await agentManager.getLastAssistantMessage(agentId)),
+              handler(
+                snapshot,
+                event,
+                await agentManager.getLastAssistantMessage(
+                  agentId,
+                  event && getAgentStreamEventTurnId(event),
+                ),
+                sessionId,
+              ),
             )
             .catch(onError);
         };
@@ -98,21 +107,6 @@ export function createFinishObservation(input: {
           },
           { agentId, replayState: false },
         );
-        const current = agentManager.getAgent(agentId);
-        if (current)
-          publish(toAgentPayload(current, { title: stored?.title }), {
-            type: "turn_started",
-            provider: current.provider,
-          });
-        // An agent with messages still queued has not settled: its next turn is on the way.
-        else if (!input.messages().hasPending(agentId))
-          publish(
-            stored
-              ? buildStoredAgentPayload(stored, [stored.provider], (provider, own) =>
-                  agentManager.effectiveOptionsFor(provider, own),
-                )
-              : null,
-          );
         const stop = () => unsubscribe();
         signal.addEventListener("abort", stop, { once: true });
         return async () => {
@@ -123,7 +117,29 @@ export function createFinishObservation(input: {
     },
   });
   return {
-    open: (record, signal) => openFinishObservation(resolver, record, signal),
+    open: (record, signal) =>
+      openFinishObservation(
+        resolver,
+        record,
+        signal,
+        record.trackAdmission
+          ? async (result) => {
+              const turn = record.turn;
+              if (!turn || result.status !== "idle") return result;
+              const live = agentManager.getAgent(record.childAgentId);
+              const stored = !live && (await agentStorage.get(record.childAgentId));
+              const sessionId = live
+                ? live.persistence?.sessionId
+                : stored && stored.persistence?.sessionId;
+              if (sessionId !== turn.sessionId) return result;
+              const lastMessage = await agentManager.getLastAssistantMessage(
+                record.childAgentId,
+                turn.turnId,
+              );
+              return { ...result, ...turn, lastMessage };
+            }
+          : undefined,
+      ),
     pendingWork(record) {
       // Only this daemon can tell what will wake its own agents.
       if (record.serverId && record.serverId !== input.serverId) return [];

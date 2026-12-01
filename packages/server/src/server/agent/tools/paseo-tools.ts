@@ -2133,7 +2133,10 @@ function createToolCatalog(
                 throw new Error("Finish subscriptions are not configured");
               return options
                 .finishSubscriptions()
-                .register({ childAgentId: agentId, callerAgentId, messageId }, true);
+                .register(
+                  { childAgentId: agentId, callerAgentId, messageId, trackAdmission: true },
+                  true,
+                );
             })()
           : undefined;
       function confirmDispatch(_disposition: PromptDispatchDisposition): void {

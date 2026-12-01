@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
+import { MessageReceipts, fingerprintRequest } from "../../message-receipts/index.js";
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
 import {
@@ -23,6 +24,11 @@ async function createHome(): Promise<string> {
 
 interface DaemonOptions {
   running?: boolean;
+  onDelivered?: (message: {
+    recipientId: string;
+    id: string;
+    fingerprint?: string;
+  }) => Promise<void>;
   /** The provider takes the prompt and the daemon dies before hearing back. */
   neverAnswers?: boolean;
   refuseStart?: () => boolean;
@@ -85,6 +91,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
       return () => stopListeners.delete(listener);
     },
     recipientStatus: async (recipientId) => options.status?.[recipientId] ?? "active",
+    onDelivered: options.onDelivered,
     readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
@@ -442,4 +449,45 @@ test("a message that cannot be read is dropped instead of blocking the ones behi
   expect(daemon.ids()).toEqual([["fine"]]);
   expect(await daemon.saved("parent")).toEqual([]);
   await daemon.delivery.close();
+});
+
+test("a finish receipt persists before retirement and prevents replay after queue removal", async () => {
+  const home = await createHome();
+  const messageId = "finish-receipt";
+  const request = { recipientId: "parent", messageId, text: "Finished the assignment" };
+  const receipts = new MessageReceipts(join(home, "receipts"));
+  let failures = 1;
+  const first = openDaemon(home, {
+    onDelivered: async ({ recipientId, id, fingerprint }) => {
+      if (failures-- > 0) throw new Error("Receipt storage is temporarily unavailable");
+      await receipts.complete({ agentId: recipientId, messageId: id, fingerprint: fingerprint! });
+    },
+  });
+  const receipt = await first.delivery.enqueue({
+    ...request,
+    source: peer,
+    fingerprint: fingerprintRequest(request),
+  });
+  await first.tick();
+  expect(first.ids()).toEqual([[messageId]]);
+  expect(await first.saved("parent")).toEqual([
+    { id: messageId, state: "dispatching", held: false },
+  ]);
+  await first.tick();
+  await receipt.dispatched;
+  expect(first.ids()).toEqual([[messageId]]);
+  expect(await first.saved("parent")).toEqual([]);
+  await first.delivery.close();
+
+  const restarted = new MessageReceipts(join(home, "receipts"));
+  let admitted = false;
+  await restarted.accept({
+    agentId: "parent",
+    messageId,
+    request,
+    admit: async () => {
+      admitted = true;
+    },
+  });
+  expect(admitted).toBe(false);
 });

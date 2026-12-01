@@ -141,9 +141,14 @@ Schedules have the full list/inspect/update/pause/resume/run-once/log/delete sur
 
 ## Waiting
 
-When you create or prompt a subagent, `notifyOnFinish` defaults to `true` and reports completion, errors, or permission requests, including across hosts.
-Finish your turn and wait for that notification instead of polling.
-If you want an explicit reply with `send_agent_prompt`, have the sender check `list_hosts` for the recipient’s server before setting `notifyOnFinish: false`.
+Agent-scoped creation and prompts default to `notifyOnFinish: true`. Use one finish route
+for an assignment. Finish your turn and wait for the callback. A result can include pending
+work. Treat queue, wait, and settlement-only updates as status. A permission request is a
+checkpoint you can act on while the assignment is open.
+
+For a direct acknowledgment or status message, verify the recipient's host with `list_hosts`
+and set `notifyOnFinish: false`. This preserves the existing finish route. A worker reporting
+through that route can put its result in its final answer.
 
 ## CLI semantics
 

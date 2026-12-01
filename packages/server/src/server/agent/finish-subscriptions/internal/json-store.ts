@@ -4,6 +4,8 @@ import { z } from "zod";
 import { writeJsonFileAtomic } from "../../../atomic-file.js";
 import type { FinishSubscription, FinishSubscriptionStore } from "../index.js";
 
+const turnSchema = z.object({ sessionId: z.string(), turnId: z.string() });
+
 const recordsSchema = z.array(
   z.object({
     id: z.string().min(1),
@@ -13,6 +15,22 @@ const recordsSchema = z.array(
     requireParentOwnership: z.boolean().optional(),
     followingSince: z.iso.datetime().optional(),
     messageId: z.string().min(1).optional(),
+    trackAdmission: z.boolean().optional(),
+    turn: turnSchema.optional(),
+    links: z.array(z.object({ assignmentId: z.string(), path: z.array(z.string()) })).optional(),
+    returns: z.record(z.string(), turnSchema).optional(),
+    reported: z.array(z.string()).optional(),
+    retired: z.boolean().optional(),
+    outbox: z
+      .object({
+        id: z.string(),
+        text: z.string(),
+        title: z.string(),
+        result: z.boolean().optional(),
+        done: z.boolean().optional(),
+        event: z.enum(["finished", "permission-required", "errored", "closed"]),
+      })
+      .optional(),
   }),
 );
 

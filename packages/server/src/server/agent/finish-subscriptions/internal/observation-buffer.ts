@@ -1,6 +1,10 @@
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 
 export type FinishObservationResult = WaitForFinishResult & {
+  initial?: true;
+  turnId?: string;
+  sessionId?: string;
+  rechecked?: true;
   reason?: "was canceled" | "host unreachable" | "host removed";
   /** The idle child's background work changed without a turn ending. */
   workChanged?: true;
@@ -12,7 +16,8 @@ export function createObservationBuffer(signal: AbortSignal) {
   const permissions = new Map<string, FinishObservationResult>();
   const resolvedBeforeInitial = new Set<string>();
   let initialPending = true;
-  let terminal: FinishObservationResult | undefined;
+  const terminals: FinishObservationResult[] = [];
+  let workChange: FinishObservationResult | undefined;
   /** A turn end arrived from the stream; the initial wait can only repeat it. */
   let ended = false;
   let failure: unknown;
@@ -27,9 +32,17 @@ export function createObservationBuffer(signal: AbortSignal) {
     if (result.status === "permission") {
       for (const request of result.final?.pendingPermissions ?? [])
         if (!delivered.has(request.id)) permissions.set(request.id, result);
-    } else if (!result.workChanged || !terminal || terminal.workChanged) {
-      terminal = result;
-      if (!result.workChanged) ended = true;
+    } else if (result.workChanged) {
+      workChange = result;
+    } else {
+      if (
+        !result.turnId ||
+        !terminals.some(
+          (item) => item.turnId === result.turnId && item.sessionId === result.sessionId,
+        )
+      )
+        terminals.push(result);
+      ended = true;
     }
     wake?.();
   }
@@ -47,7 +60,7 @@ export function createObservationBuffer(signal: AbortSignal) {
         result.final?.status !== "running" &&
         result.final?.status !== "initializing"
       )
-        push(result);
+        push({ ...result, initial: true });
       resolvedBeforeInitial.clear();
     },
     push,
@@ -71,9 +84,11 @@ export function createObservationBuffer(signal: AbortSignal) {
           }
           return first[1];
         }
-        if (terminal) {
-          const result = terminal;
-          terminal = undefined;
+        const terminal = terminals.shift();
+        if (terminal) return terminal;
+        if (workChange) {
+          const result = workChange;
+          workChange = undefined;
           return result;
         }
         if (failure) throw failure;

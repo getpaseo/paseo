@@ -1,5 +1,5 @@
 import { setTimeout as pause } from "node:timers/promises";
-import type { FinishSubscription, FinishSubscriptionStore, PendingWork } from "../index.js";
+import type { FinishSubscription, PendingWork } from "../index.js";
 import type { FinishObservationResult } from "./observation-buffer.js";
 import type { FinishNotificationReason } from "./notification.js";
 
@@ -28,21 +28,16 @@ const KEEP_WATCHING: Decision = { done: false };
 interface Options {
   /** The watch's coalesced records; any one already following makes the watch follow. */
   records: readonly FinishSubscription[];
-  store: Pick<FinishSubscriptionStore, "put">;
+  persistFollowing(followingSince: string): Promise<void>;
+  isAttributed(outcome: FinishObservationResult): boolean;
+  boundedLegacy: boolean;
   limitMs: number;
   /** Work that will start the child's next turn by itself, read when a turn ends. */
-  pendingWork(): readonly PendingWork[];
+  pendingWork(outcome: FinishObservationResult): readonly PendingWork[];
   reasonFor(result: FinishObservationResult): FinishNotificationReason;
 }
 
-/**
- * Separates "the turn ended" from "the child has stopped". A watch waits for its prompt's turn.
- * Each turn end reports `finished` at once. When work that will start the child's next turn is
- * still pending, the notice names that work and the watch follows the child: later turn ends
- * report again, and the child settling with nothing pending, even without another turn, sends the
- * final `finished` and ends the watch. When the follow limit passes first, the caller gets a final
- * `finished` with the child's last reply.
- */
+/** Reports attributable results while work can still wake the assignment. */
 export function createFollowing(options: Options) {
   let since = options.records
     .map((record) => record.followingSince)
@@ -57,14 +52,24 @@ export function createFollowing(options: Options) {
   function recheckOutcome(): FinishObservationResult | undefined {
     stale = false;
     if (latest?.status !== "idle") return undefined;
-    return { ...latest, workChanged: true };
+    return { ...latest, workChanged: true, rechecked: true };
   }
 
   async function follow(): Promise<void> {
     const followingSince = new Date().toISOString();
     // A restart keeps following instead of waiting for another turn end.
-    for (const record of options.records) await options.store.put({ ...record, followingSince });
+    await options.persistFollowing(followingSince);
     since = followingSince;
+  }
+
+  function terminal(
+    reason: FinishNotificationReason,
+    outcome: FinishObservationResult,
+    attributed: boolean,
+  ): Decision {
+    if (reason === "needs permission") return { notice: { reason, result: outcome }, done: false };
+    if (!attributed && (reason === "errored" || reason === "was canceled")) return KEEP_WATCHING;
+    return { notice: { reason, result: outcome }, done: true };
   }
 
   return {
@@ -107,19 +112,30 @@ export function createFollowing(options: Options) {
     async decide(outcome: FollowOutcome): Promise<Decision> {
       if (outcome === FOLLOW_LIMIT)
         return { notice: { reason: "finished", result: latest, followLimit: true }, done: true };
-      latest = outcome;
       const reason = options.reasonFor(outcome);
-      // A permission request is a checkpoint; the caller still hears how the child ends.
-      if (reason !== "finished")
-        return { notice: { reason, result: outcome }, done: reason !== "needs permission" };
-      // Before the prompt's turn ends, a work change says nothing about its outcome.
-      if (outcome.workChanged && !since) return KEEP_WATCHING;
-      const pendingWork = options.pendingWork();
-      if (!pendingWork.length) return { notice: { reason, result: outcome }, done: true };
-      if (!since) await follow();
-      // Work that changed but is still pending brings no new reply.
-      if (outcome.workChanged) return KEEP_WATCHING;
-      return { notice: { reason, result: outcome, pendingWork }, done: false };
+      const attributed = options.isAttributed(outcome);
+      if (reason !== "finished") {
+        if (reason === "needs permission") latest = outcome;
+        return terminal(reason, outcome, attributed);
+      }
+      const isResult = attributed && !outcome.workChanged;
+      if (!since && !isResult) return KEEP_WATCHING;
+      const pendingWork = options.pendingWork(outcome);
+      if (isResult && !(since && options.boundedLegacy)) {
+        latest = outcome;
+        if (!pendingWork.length) return { notice: { reason, result: outcome }, done: true };
+        if (!since) await follow();
+        return { notice: { reason, result: outcome, pendingWork }, done: false };
+      }
+      if (since && !pendingWork.length)
+        return {
+          notice: {
+            reason,
+            result: { ...(latest ?? outcome), lastMessage: null, workChanged: true },
+          },
+          done: true,
+        };
+      return KEEP_WATCHING;
     },
   };
 }

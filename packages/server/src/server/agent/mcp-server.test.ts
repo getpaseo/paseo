@@ -923,6 +923,7 @@ async function createAgentMcpServer(
         },
       },
       messages: () => messages,
+      currentTurn: (id) => options.agentManager.getPromptTurn?.(id),
       callerIsActive: async (id) => !(await options.agentStorage.get(id))?.archivedAt,
       serverId: options.serverId ?? "self",
       logger: options.logger,
@@ -937,7 +938,12 @@ async function createAgentMcpServer(
         },
       }),
     });
-  if (!existingSubscriptions) subscriptionServices.push(subscriptions);
+  if (!existingSubscriptions) {
+    subscriptionServices.push(subscriptions);
+    options.agentManager.setPromptAdmissionListener?.((input) =>
+      subscriptions.recordAdmission(input),
+    );
+  }
   const server = await createAgentMcpServerWithDependencies({
     agentMessages: () => messages,
     finishSubscriptions: () => subscriptions,
@@ -3839,11 +3845,11 @@ class HeldTurnAgentSession implements AgentSession {
   }
 
   /** The provider wakes the session without a prompt, the way a background task completion does. */
-  startAutonomousTurn(): void {
+  startAutonomousTurn(wakeFromTurnIds?: string[]): void {
     if (this.activeTurnId) throw new Error("A turn is already running");
     const turnId = `autonomous-${randomUUID()}`;
     this.activeTurnId = turnId;
-    this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+    this.pushEvent({ type: "turn_started", provider: this.provider, turnId, wakeFromTurnIds });
   }
 
   tryHandleOutOfBand(prompt: AgentPromptInput) {
@@ -4353,7 +4359,9 @@ describe("send_agent_prompt MCP tool", () => {
         expect(client.sessions[0]!.prompts).toHaveLength(0);
         session.finishTurn();
         await vi.waitFor(() => expect(session.prompts).toHaveLength(2));
-        expect(client.sessions[0]!.prompts).toHaveLength(0);
+        await vi.waitFor(() =>
+          expect(client.sessions[0]!.prompts).toHaveLength(Number(priorNotification)),
+        );
         release();
         // A refused turn start keeps the message and holds it, which ends the wait.
         await dispatch;
@@ -4363,17 +4371,20 @@ describe("send_agent_prompt MCP tool", () => {
             : { items: [] },
         );
         if (rejected) {
-          // The sender's report waits until the held message reaches the child.
-          expect(client.sessions[0]!.prompts).toHaveLength(0);
+          // The new assignment stays pending while its own input is held.
+          expect(client.sessions[0]!.prompts).toHaveLength(Number(priorNotification));
           await sendMcpAndAwaitDispatch(mcpClient, server, {
             agentId: child.id,
             prompt: "Recovery",
             notifyOnFinish: false,
           });
         }
-        await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(1), {
-          timeout: 5000,
-        });
+        await vi.waitFor(
+          () => expect(client.sessions[0]!.prompts).toHaveLength(1 + Number(priorNotification)),
+          {
+            timeout: 5000,
+          },
+        );
         expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
           source: { kind: "agent-notification", agentId: child.id, event: "finished" },
         });
@@ -4429,7 +4440,11 @@ describe("send_agent_prompt MCP tool", () => {
         await send({
           agentId: child.id,
           prompt: "Original work",
-          notifyOnFinish: true,
+          notifyOnFinish: false,
+        });
+        await serverSubscriptions.get(server)!.register({
+          childAgentId: child.id,
+          callerAgentId: parent.id,
         });
         let firstResolve!: (result: PromptDispatchDisposition | false) => void;
         let secondResolve!: (result: PromptDispatchDisposition | false) => void;
@@ -5481,6 +5496,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       const child = await createChild(server, "Builder");
       child.session.pendingWakeup = true;
       child.session.publishBackgroundWork([{ id: "build", description: "npm run build" }]);
+      const origin = agentManager.getPromptTurn(child.id)!.turnId;
       child.session.finishTurn("WAITING for the build");
       // The task can run for as long as the child lives, so the parent hears this turn now.
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
@@ -5490,7 +5506,7 @@ describe("finish notifications for a child that ends its turn with work pending"
 
       // Claude publishes the empty roster before the turn its task notification starts.
       child.session.publishBackgroundWork([]);
-      child.session.startAutonomousTurn();
+      child.session.startAutonomousTurn([origin]);
       await vi.waitFor(() => expect(agentManager.getAgent(child.id)?.lifecycle).toBe("running"));
       child.session.pendingWakeup = false;
       child.session.finishTurn("FINAL: done");
@@ -5530,7 +5546,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.publishBackgroundWork([]);
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
       expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) finished.`);
-      expect(parentPrompts()[1]).toContain("Started the dev server");
+      expect(parentPrompts()[1]).not.toContain("Started the dev server");
       expect(parentPrompts()[1]).not.toContain("It still has");
 
       // The subscription ended there: a later turn reports nothing.
@@ -5611,11 +5627,12 @@ describe("finish notifications for a child that ends its turn with work pending"
     try {
       const child = await createChild(server, "Planner");
       child.session.pendingWakeup = true;
+      const origin = agentManager.getPromptTurn(child.id)!.turnId;
       child.session.finishTurn("Waiting for research");
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
       expect(parentPrompts()[0]).toContain("Waiting for research");
 
-      child.session.startAutonomousTurn();
+      child.session.startAutonomousTurn([origin]);
       child.session.pendingWakeup = false;
       child.session.requestPermission("plan-approval");
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));

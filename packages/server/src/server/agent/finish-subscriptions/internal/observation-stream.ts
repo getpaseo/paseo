@@ -1,8 +1,8 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import type { AgentStreamEvent } from "../../agent-sdk-types.js";
+import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../../agent-sdk-types.js";
 import type { HostObservation } from "../../host-operations/index.js";
 import type { FinishSubscription, FinishObservationSession } from "../index.js";
-import { createObservationBuffer } from "./observation-buffer.js";
+import { createObservationBuffer, type FinishObservationResult } from "./observation-buffer.js";
 
 interface ObservationScope {
   use<T>(
@@ -23,6 +23,7 @@ function observeState(
   snapshot: AgentSnapshotPayload | null,
   event?: AgentStreamEvent,
   lastMessage: string | null = null,
+  sessionId?: string,
 ): void {
   if (!snapshot) {
     buffer.push({ status: "idle", final: null, lastMessage: null, error: null });
@@ -33,6 +34,7 @@ function observeState(
     return;
   }
   if (event?.type === "turn_started") return;
+  const turnId = event && getAgentStreamEventTurnId(event);
   if (event?.type === "background_work") {
     // An idle child's work can settle without another turn.
     if (snapshot.status === "idle")
@@ -44,6 +46,8 @@ function observeState(
       status: "permission",
       final: { ...snapshot, pendingPermissions: [event.request] },
       lastMessage,
+      sessionId,
+      turnId,
       error: null,
     });
   } else if (isTerminal(snapshot, event)) {
@@ -51,6 +55,8 @@ function observeState(
       status: snapshot.status === "error" ? "error" : "idle",
       final: snapshot,
       lastMessage,
+      sessionId,
+      turnId,
       error: snapshot.lastError ?? null,
       ...(event?.type === "turn_canceled" ? { reason: "was canceled" as const } : {}),
     });
@@ -62,6 +68,7 @@ export async function openFinishObservation(
   resolver: ObservationScope,
   record: FinishSubscription,
   signal: AbortSignal,
+  reconcile?: (result: FinishObservationResult) => Promise<FinishObservationResult>,
 ): Promise<FinishObservationSession> {
   signal.throwIfAborted();
   const controller = new AbortController();
@@ -79,7 +86,8 @@ export async function openFinishObservation(
       async (host) => {
         const release = await host.observe(
           record.childAgentId,
-          (snapshot, event, lastMessage) => observeState(buffer, snapshot, event, lastMessage),
+          (snapshot, event, lastMessage, sessionId) =>
+            observeState(buffer, snapshot, event, lastMessage, sessionId),
           lifetime,
           (error) => buffer.fail(error),
         );
@@ -88,8 +96,8 @@ export async function openFinishObservation(
         // Continuous observation buffers checkpoints and terminal events throughout delivery.
         void host
           .wait(record.childAgentId, lifetime)
-          .then((result) => {
-            buffer.pushInitial(result);
+          .then(async (result) => {
+            buffer.pushInitial(reconcile ? await reconcile(result) : result);
             return undefined;
           })
           .catch((error) => buffer.fail(error));
