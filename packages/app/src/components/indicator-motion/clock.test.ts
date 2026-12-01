@@ -35,8 +35,9 @@ function frames(hz: number, count: number): number[] {
   return Array.from({ length: count }, (_, frame) => (frame * 1000) / hz);
 }
 
-// A driver that advances nothing by itself, so the test decides when it ends.
+// A driver that advances nothing by itself, so the test decides when each span ends.
 function heldDriver() {
+  const spansFromMs: number[] = [];
   let onEnd: ((result: { finished: boolean }) => void) | null = null;
   function end(finished: boolean) {
     const ended = onEnd;
@@ -50,10 +51,14 @@ function heldDriver() {
     stop: () => end(false),
   };
   return {
-    drive: () => driver,
-    /** What the native driver does when two frames carry the same timestamp. */
+    drive(_elapsedMs: Animated.Value, fromMs: number) {
+      spansFromMs.push(fromMs);
+      return driver;
+    },
+    /** What the native driver reports when it has counted a whole span. */
     finish: () => end(true),
     running: () => onEnd !== null,
+    spansFromMs,
   };
 }
 
@@ -143,35 +148,37 @@ describe("indicator clock", () => {
     expect(read(shimmer)).toBe(0);
   });
 
-  test("a clock the driver ends under a running indicator starts again at the current time", () => {
+  test("a span that ends under a running indicator is followed by one from the current time", () => {
     let nowMs = 0;
     const elapsedMs = new Animated.Value(0);
     const driver = heldDriver();
     const clock = createIndicatorClock(elapsedMs, () => nowMs, driver.drive);
     const stop = clock.run();
 
-    nowMs = 37_650;
+    // The JS thread hears about the end a few milliseconds after it.
+    nowMs = 600_012;
     driver.finish();
 
     expect(driver.running()).toBe(true);
-    expect(read(elapsedMs)).toBe(37_650);
+    expect(driver.spansFromMs).toEqual([0, 600_012]);
+    expect(read(elapsedMs)).toBe(600_012);
 
     stop();
     expect(driver.running()).toBe(false);
   });
 
-  test("a clock that starts again keeps a cycle with its own phase on its first step", () => {
+  test("a cycle with its own phase starts at its first step in a later span too", () => {
     let nowMs = 0;
     const elapsedMs = new Animated.Value(0);
     const driver = heldDriver();
     const clock = createIndicatorClock(elapsedMs, () => nowMs, driver.drive);
     const stop = clock.run();
 
-    nowMs = 37_650;
+    nowMs = 600_012;
     driver.finish();
-    nowMs = 40_000;
+    nowMs = 640_000;
     const shimmer = clock.cycle(41 * STEP_MS, { steps: 41, phase: "own" });
-    elapsedMs.setValue(40_000);
+    elapsedMs.setValue(640_000);
     stop();
 
     expect(read(shimmer)).toBeLessThan(STEP_MS);

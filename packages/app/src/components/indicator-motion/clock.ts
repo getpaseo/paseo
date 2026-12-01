@@ -1,11 +1,17 @@
 import { useEffect } from "react";
-import { Animated } from "react-native";
+import { Animated, Easing } from "react-native";
 
-// A decay that never slows is a clock: with a velocity of one unit per millisecond the value is the
-// time since it started. Decay is the one native-driven animation that computes its value from the
-// frame's timestamp instead of replaying a 60 fps recording, so the motion is exact at any refresh
-// rate and never loops.
-const CLOCK_CONFIG = { velocity: 1, deceleration: 1 - 1e-12, useNativeDriver: true };
+// The clock counts time in spans this long: a linear timing of one unit per millisecond, which the
+// native driver reads off the frame's timestamp. Only the end of a span comes back to the JS
+// thread, which starts the next one.
+//
+// A decay that never slows would count without spans, but the driver ends a decay whose value did
+// not move between two frames, and two frames that carry the same millisecond are enough. A timing
+// has no such check.
+//
+// The timing is sent to the driver as one value for every 60th of a second, so a longer span costs
+// more each time the clock starts.
+const SPAN_MS = 10 * 60 * 1000;
 
 // The clock starts on a frame and advances a whole frame at a time, so at 60, 90 and 120 Hz a step
 // that is a whole number of frames long would turn over exactly on a frame, and rounding would
@@ -41,14 +47,19 @@ export interface IndicatorClock {
   run(): () => void;
 }
 
-/** What advances the clock's value until it is stopped. */
+/** What advances the clock's value through one span, or until it is stopped. */
 export interface ClockDriver {
   start(onEnd: (result: { finished: boolean }) => void): void;
   stop(): void;
 }
 
-function decayForever(elapsedMs: Animated.Value): ClockDriver {
-  return Animated.decay(elapsedMs, CLOCK_CONFIG);
+function countSpan(elapsedMs: Animated.Value, fromMs: number): ClockDriver {
+  return Animated.timing(elapsedMs, {
+    toValue: fromMs + SPAN_MS,
+    duration: SPAN_MS,
+    easing: Easing.linear,
+    useNativeDriver: true,
+  });
 }
 
 /**
@@ -59,7 +70,7 @@ function decayForever(elapsedMs: Animated.Value): ClockDriver {
 export function createIndicatorClock(
   elapsedMs = new Animated.Value(0, { useNativeDriver: true }),
   now: () => number = () => performance.now(),
-  drive: (elapsedMs: Animated.Value) => ClockDriver = decayForever,
+  drive: (elapsedMs: Animated.Value, fromMs: number) => ClockDriver = countSpan,
 ): IndicatorClock {
   let runners = 0;
   let ticking: ClockDriver | null = null;
@@ -72,12 +83,12 @@ export function createIndicatorClock(
     return Math.floor((now() - startedAtMs) / stepMs) * stepMs;
   }
 
-  // The driver ends a decay whose value did not move between two frames, and two frames that carry
-  // the same millisecond are enough for that. Nothing tells the indicators, so the clock starts
-  // again where the time is now.
+  // Each span starts where the time is now, so the clock never drifts from it and a cycle keeps its
+  // place from one span to the next.
   function tick() {
-    elapsedMs.setValue(now() - startedAtMs);
-    const driver = drive(elapsedMs);
+    const fromMs = now() - startedAtMs;
+    elapsedMs.setValue(fromMs);
+    const driver = drive(elapsedMs, fromMs);
     ticking = driver;
     driver.start(({ finished }) => {
       if (finished && ticking === driver) tick();

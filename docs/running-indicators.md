@@ -88,16 +88,23 @@ For a transition that is fine. For an indicator that runs for an hour it was 22â
 the UI thread of an Android emulator.
 
 React Native's own `Animated` with `useNativeDriver: true` updates the view from the native driver
-and commits nothing. `clock.ts` builds a clock out of it: a decay that never slows, at one unit per
-millisecond, is the time since it started. Decay is the one native-driven animation that computes
-its value from the frame timestamp instead of replaying a 60 fps recording, so it is exact at any
-refresh rate and needs no loop restart. `Animated.modulo` and `interpolate` turn the clock into a
-rotation or a translation, all inside the native driver.
+and commits nothing. `clock.ts` builds a clock out of it: a linear timing at one unit per
+millisecond is the time since the clock started. `Animated.modulo` and `interpolate` turn the clock
+into a rotation or a translation, all inside the native driver.
 
-The driver ends a decay when its value moves less than 0.1 between two frames, whatever the
-deceleration. Two frames that carry the same millisecond are enough, and then every indicator on the
-clock freezes at once. The clock listens for that end and starts the decay again at the current
+The timing counts in spans of ten minutes. The end of a span is the one event that reaches the JS
+thread, which starts the next span at the current time. The clock therefore keeps to the wall clock,
+and a cycle keeps its place from one span to the next.
+
+Do not drive the clock with a decay. A decay that never slows counts time without spans, but the
+driver ends a decay when its value moves less than 0.1 between two frames, whatever the
+deceleration. Two frames that carry the same millisecond are enough, and then every indicator on
+the clock freezes. Starting the decay again from the JS thread shows as a pause and a jump each
 time.
+
+Android replays a timing as 60 positions a second at any refresh rate, and iOS interpolates between
+them. Every cycle on the clock is stepped at 30 positions a second, so this does not show. A cycle
+without steps would move 60 times a second on a 120 Hz Android display.
 
 `cycle(periodMs, { steps })` holds the position at each step. The driver still ticks every frame,
 but a view whose transform did not change is not invalidated, so nothing is drawn between steps.
