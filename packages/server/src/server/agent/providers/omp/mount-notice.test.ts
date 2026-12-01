@@ -324,7 +324,13 @@ describe("OMP xd:// mount notices", () => {
 class DaemonTimelineHarness {
   readonly omp = new FakeOmp();
   readonly manager = new AgentManager({
-    clients: { omp: new OmpAgentClient({ logger: createTestLogger(), runtime: this.omp }) },
+    clients: {
+      omp: new OmpAgentClient({
+        logger: createTestLogger(),
+        runtime: this.omp,
+        runtimeSettings: { command: { mode: "replace", argv: [process.execPath] } },
+      }),
+    },
     logger: createTestLogger(),
   });
   readonly live: Array<{
@@ -348,7 +354,6 @@ class DaemonTimelineHarness {
   /** What the agent loader does when a chat opens an agent the daemon has not loaded. */
   async load(handle: AgentPersistenceHandle): Promise<void> {
     await this.manager.resumeAgentFromPersistence(handle, undefined, this.agentId);
-    await this.manager.hydrateTimelineFromProvider(this.agentId);
   }
 
   async announce(event: OmpRuntimeEvent | string): Promise<void> {
@@ -360,12 +365,12 @@ class DaemonTimelineHarness {
     await this.manager.appendTimelineItem(this.agentId, { type: "user_message", text });
   }
 
-  fetchAll() {
-    return this.manager.fetchTimeline(this.agentId, { direction: "tail", limit: 0 });
+  async fetchAll() {
+    return await this.manager.fetchTimeline(this.agentId, { direction: "tail", limit: 0 });
   }
 
-  fetchedNotifications(): string[] {
-    return notifications(this.fetchAll().rows.map((row) => row.item));
+  async fetchedNotifications(): Promise<string[]> {
+    return notifications((await this.fetchAll()).rows.map((row) => row.item));
   }
 }
 
@@ -377,8 +382,8 @@ describe("OMP mount notices in the daemon timeline", () => {
     await daemon.prompt("first prompt");
     const handle = daemon.manager.getAgent(AGENT_ID)?.persistence;
     if (!handle) throw new Error("OMP agent has no persistence handle");
-    const epoch = daemon.fetchAll().epoch;
-    const historyRows = daemon.fetchAll().rows.length - 2;
+    const epoch = (await daemon.fetchAll()).epoch;
+    const historyRows = (await daemon.fetchAll()).rows.length - 2;
 
     await daemon.manager.closeAgent(AGENT_ID);
     await daemon.load(handle);
@@ -387,7 +392,7 @@ describe("OMP mount notices in the daemon timeline", () => {
     await daemon.prompt("second prompt");
     await daemon.manager.flush();
 
-    const fetched = daemon.fetchAll();
+    const fetched = await daemon.fetchAll();
     expect(daemon.omp.recordedLaunches.at(-1)?.session).toBe(handle.nativeHandle);
     expect(fetched.epoch).toBe(epoch);
     expect(fetched.rows.slice(historyRows).map((row) => row.item)).toEqual([
@@ -408,7 +413,7 @@ describe("OMP mount notices in the daemon timeline", () => {
     expect(fetched.hasOlder).toBe(false);
     expect(fetched.hasNewer).toBe(false);
 
-    const afterFirstPrompt = daemon.manager.fetchTimeline(AGENT_ID, {
+    const afterFirstPrompt = await daemon.manager.fetchTimeline(AGENT_ID, {
       direction: "after",
       cursor: { epoch, seq: historyRows + 2 },
       limit: 0,
@@ -424,13 +429,12 @@ describe("OMP mount notices in the daemon timeline", () => {
     const handle = persistenceHandle(await writeSessionFile());
     await daemon.manager.resumeAgentFromPersistence(handle, undefined, AGENT_ID);
     await daemon.announce(BROWSER_AND_LINEAR);
-    await daemon.manager.hydrateTimelineFromProvider(AGENT_ID);
 
     await daemon.manager.closeAgent(AGENT_ID);
     await daemon.load(handle);
     await daemon.announce(BROWSER_AND_LINEAR);
 
-    expect(daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
   test("a conversation rewind starts a projection that shows the mount set once", async () => {
@@ -438,36 +442,34 @@ describe("OMP mount notices in the daemon timeline", () => {
     const handle = persistenceHandle(await writeSessionFile());
     await daemon.load(handle);
     await daemon.announce(BROWSER_AND_LINEAR);
-    const userMessage = daemon
-      .fetchAll()
-      .rows.map((row) => row.item)
+    const userMessage = (await daemon.fetchAll()).rows
+      .map((row) => row.item)
       .find((item) => item.type === "user_message");
     if (userMessage?.type !== "user_message" || !userMessage.messageId) {
       throw new Error("History has no user message to rewind to");
     }
 
     await daemon.manager.rewind(AGENT_ID, userMessage.messageId, "conversation");
-    expect(daemon.fetchedNotifications()).toEqual([]);
+    expect(await daemon.fetchedNotifications()).toEqual([]);
     await daemon.manager.closeAgent(AGENT_ID);
     await daemon.load(handle);
     await daemon.announce(BROWSER_AND_LINEAR);
 
-    expect(daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
-  test("reloading from disk starts a projection that shows the mount set once", async () => {
+  test("reloading keeps the durable projection and suppresses repeated mount sets", async () => {
     const daemon = new DaemonTimelineHarness(AGENT_ID);
     await daemon.load(persistenceHandle(await writeSessionFile()));
     await daemon.announce(BROWSER_AND_LINEAR);
-    const epoch = daemon.fetchAll().epoch;
+    const epoch = (await daemon.fetchAll()).epoch;
 
     await daemon.manager.reloadAgentSession(AGENT_ID, undefined, { rehydrateFromDisk: true });
-    await daemon.manager.hydrateTimelineFromProvider(AGENT_ID);
     await daemon.announce(BROWSER_AND_LINEAR);
     await daemon.manager.reloadAgentSession(AGENT_ID);
     await daemon.announce(BROWSER_AND_LINEAR);
 
-    expect(daemon.fetchAll().epoch).not.toBe(epoch);
-    expect(daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+    expect((await daemon.fetchAll()).epoch).toBe(epoch);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 });
