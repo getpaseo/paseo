@@ -467,6 +467,48 @@ describe("local project links", () => {
     ).toMatchObject({ repository: "github.com/acme/app", subdirectory: "packages/web" });
   });
 
+  test.each(["/repo/app", "/repo/other"])(
+    "checks non-Git observations at %s against the selected root",
+    (observedRoot) => {
+      const descriptor = project({ id: "prj", root: "/repo/app" });
+      const staleChild = workspace({
+        id: "stale-child",
+        projectId: descriptor.projectId,
+        projectRoot: descriptor.projectRootPath,
+        workspaceDirectory: "/repo/app/child",
+        worktreeRoot: "/repo/app",
+        remote: "https://github.com/acme/app.git",
+      });
+      const nonGit: WorkspaceDescriptor = {
+        ...staleChild,
+        id: "updated",
+        workspaceDirectory: observedRoot,
+        gitRuntime: undefined,
+        project: {
+          projectKey: "legacy-key",
+          projectName: "acme/app",
+          checkout: {
+            cwd: observedRoot,
+            isGit: false,
+            currentBranch: null,
+            remoteUrl: null,
+            worktreeRoot: null,
+            isPaseoOwnedWorktree: false,
+            mainRepoRoot: null,
+          },
+        },
+      };
+
+      const resolved = resolveProjectGitIdentity({
+        project: descriptor,
+        workspaces: [staleChild, nonGit],
+      });
+      expect(resolved?.repository ?? null).toBe(
+        observedRoot === "/repo/app" ? null : "github.com/acme/app",
+      );
+    },
+  );
+
   test("suggests only exact cross-host matches that automatic grouping missed", () => {
     const placements = buildProjectLinkPlacements({ hosts: hosts() });
     expect(buildProjectLinkSuggestions({ placements, links: [] })).toEqual([

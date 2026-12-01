@@ -104,6 +104,7 @@ export function resolveProjectGitIdentity(input: {
   workspaces: Iterable<WorkspaceDescriptor>;
 }): ProjectGitIdentity | null {
   let resolved: ProjectGitIdentity | null = null;
+  const { projectRootPath } = input.project;
 
   for (const workspace of input.workspaces) {
     if (workspace.projectId !== input.project.projectId) continue;
@@ -113,16 +114,18 @@ export function resolveProjectGitIdentity(input: {
     // after the supported daemon floor guarantees workspaceMultiplicity (2027-11-23).
     if (workspace.workspaceKind === "checkout") continue;
     const checkout = workspace.project?.checkout;
+    if (!checkout) continue;
+    const atSelectedRoot = pathsReferToSameLocation(checkout.cwd, projectRootPath);
+    if (!checkout.isGit) {
+      if (atSelectedRoot) return null;
+      continue;
+    }
     const remoteUrl = workspace.gitRuntime?.remoteUrl;
-    if (!checkout?.isGit || remoteUrl === undefined) continue;
-    const projectRootPath = input.project.projectRootPath;
+    if (remoteUrl === undefined) continue;
     // A workspace can own an independent nested project, and a linked worktree can
     // override origin. Only accept Git facts observed at the selected project or
     // within its exact checkout. mainRepoRoot alone establishes shared Git storage.
-    if (
-      !pathsReferToSameLocation(checkout.cwd, projectRootPath) &&
-      !pathsReferToSameLocation(checkout.worktreeRoot, projectRootPath)
-    ) {
+    if (!atSelectedRoot && !pathsReferToSameLocation(checkout.worktreeRoot, projectRootPath)) {
       continue;
     }
 
