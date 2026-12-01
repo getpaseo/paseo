@@ -15,6 +15,7 @@ import {
   listDiskHostBrowserProxyPartitions,
   listPaseoBrowserProfileGuests,
   PASEO_BROWSER_PROFILE_PARTITION,
+  pruneOrphanedBrowserProfilePartitions,
   readHostBrowserProxyPartitions,
   readLegacyPaseoBrowserIds,
 } from "./browser-profile.js";
@@ -132,15 +133,19 @@ describe("getPaseoBrowserProfileSessions", () => {
     expect(sessions.fromPartition).toHaveBeenCalledWith("persist:paseo-profile-work");
 
     sessions.fromPartition.mockClear();
-    const defaultOnly = getPaseoBrowserProfileSessions(sessions, directories, { slug: "default" });
-    expect(defaultOnly).toHaveLength(2);
+    const hostPartition = getHostBrowserProxyPartition("remote-host-1");
+    const defaultWithHost = getPaseoBrowserProfileSessions(sessions, directories, {
+      slug: "default",
+      hostPartitions: [hostPartition],
+    });
+    expect(defaultWithHost).toHaveLength(3);
     expect(sessions.fromPartition.mock.calls.map(([p]) => p)).toEqual([
       PASEO_BROWSER_PROFILE_PARTITION,
       "persist:paseo-browser-11111111-1111-4111-8111-111111111111",
+      hostPartition,
     ]);
 
     sessions.fromPartition.mockClear();
-    const hostPartition = getHostBrowserProxyPartition("remote-host-1");
     const liveSession = createFakeSession();
     const all = getPaseoBrowserProfileSessions(sessions, directories, {
       hostPartitions: [hostPartition],
@@ -231,6 +236,15 @@ describe("partition directory discovery", () => {
         ["paseo-profile-work", hostDir, "unrelated"].sort(),
       );
       expect(listDiskHostBrowserProxyPartitions(directory)).toEqual([`persist:${hostDir}`]);
+
+      await mkdir(path.join(directory, "Partitions", "paseo-profile-orphaned"), {
+        recursive: true,
+      });
+      const pruned = await pruneOrphanedBrowserProfilePartitions(directory, new Set(["work"]));
+      expect(pruned).toEqual(["orphaned"]);
+      expect((await listBrowserPartitionDirectories(directory)).sort()).toEqual(
+        ["paseo-profile-work", hostDir, "unrelated"].sort(),
+      );
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

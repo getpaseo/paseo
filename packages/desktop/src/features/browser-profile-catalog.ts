@@ -80,6 +80,9 @@ function pickNextColor(existing: readonly BrowserProfileCatalogEntry[]): Browser
 export function createBrowserProfileCatalog(userData: string) {
   const file = path.join(userData, "browser-profiles.json");
   let writer = Promise.resolve();
+  // Slugs removed in this process run keep a cached Electron session in memory; never reuse them
+  // until the app restarts and prunes their partition folders cleanly.
+  const retiredSlugs = new Set<string>();
 
   async function list(): Promise<BrowserProfileCatalogEntry[]> {
     try {
@@ -125,7 +128,7 @@ export function createBrowserProfileCatalog(userData: string) {
     const base = foldedSlug(name) || `profile-${randomUUID().slice(0, 8)}`;
     if (!isNamedBrowserProfileSlug(base)) return { ok: false, code: "reserved" };
     let slug = base;
-    for (let n = 2; profiles.some((row) => row.slug === slug); n++) {
+    for (let n = 2; retiredSlugs.has(slug) || profiles.some((row) => row.slug === slug); n++) {
       const suffix = `-${n}`;
       slug = base.slice(0, 48 - suffix.length).replace(/-+$/, "") + suffix;
     }
@@ -174,6 +177,7 @@ export function createBrowserProfileCatalog(userData: string) {
     if (next.length === profiles.length) return { ok: false, code: "not_found" };
     const saved = await persist(next);
     if (!saved) return { ok: false, code: "io" };
+    retiredSlugs.add(slug);
     return { ok: true };
   }
 

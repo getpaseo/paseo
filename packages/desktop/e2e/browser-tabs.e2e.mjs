@@ -95,6 +95,28 @@ async function waitForPort(port, label, processInfo) {
   throw new Error(`Timed out waiting for ${label} on port ${port}`);
 }
 
+async function waitForPortClosed(port, label) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const connected = await new Promise((resolve) => {
+      const socket = net.createConnection({ host: "127.0.0.1", port });
+      socket.setTimeout(500);
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("timeout", () => {
+        socket.destroy();
+        resolve(false);
+      });
+      socket.once("error", () => resolve(false));
+    });
+    if (!connected) return;
+    await delay(150);
+  }
+  throw new Error(`Timed out waiting for ${label} on port ${port} to close`);
+}
+
 function writeJson(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
@@ -1526,6 +1548,7 @@ async function main() {
                 timeout: 30000,
               })
               .toBe(true);
+            await waitForPortClosed(expoPort, "Expo dev server");
             const { page: reopened } = await launchDesktop();
             // With the plugin fixture's second host, the launcher's open-project request
             // can show a host chooser over the restored workspace.

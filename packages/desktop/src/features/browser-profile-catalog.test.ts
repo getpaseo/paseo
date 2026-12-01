@@ -92,6 +92,11 @@ test("supports explicit colors, rename preserving slug, and removal while protec
   expect(await createBrowserProfileCatalog(directory).list()).toEqual([
     { slug: "work", name: "staging admin", color: "pink" },
   ]);
+
+  // Recreating a removed profile name in the same run allocates a fresh slug so it never reuses
+  // an in-memory Electron session whose partition directory was deleted.
+  const recreated = await created(catalog.create({ name: "Customer" }));
+  expect(recreated.slug).toBe("customer-2");
 });
 
 test("reports typed errors for rejected creates and unreadable catalog", async () => {

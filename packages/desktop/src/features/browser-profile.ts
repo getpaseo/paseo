@@ -87,6 +87,22 @@ export async function deleteBrowserProfilePartitionDirectory(
   await rm(partitionDir, { recursive: true, force: true });
 }
 
+export async function pruneOrphanedBrowserProfilePartitions(
+  userData: string,
+  activeSlugs: ReadonlySet<string>,
+): Promise<string[]> {
+  const directories = await listBrowserPartitionDirectories(userData);
+  const removed: string[] = [];
+  for (const name of directories) {
+    if (!isNamedProfileDirectory(name)) continue;
+    const slug = name.slice(PASEO_BROWSER_NAMED_PROFILE_PREFIX.length);
+    if (activeSlugs.has(slug)) continue;
+    await deleteBrowserProfilePartitionDirectory(userData, slug);
+    removed.push(slug);
+  }
+  return removed;
+}
+
 const PASEO_BROWSER_STORAGE_TYPES = [
   "cookies",
   "filesystem",
@@ -218,10 +234,15 @@ export function getPaseoBrowserProfileSessions<S extends BrowserProfileSession>(
   const result = new Set<S>([sessions.fromPartition(PASEO_BROWSER_PROFILE_PARTITION)]);
 
   if (options.slug === "default") {
-    // Clearing Default also sweeps legacy per-tab partitions on disk.
+    // Clearing Default also sweeps legacy per-tab partitions and remote host-proxy partitions.
     for (const name of directories) {
       if (isLegacyDirectory(name)) {
         result.add(sessions.fromPartition(`persist:${name}`));
+      }
+    }
+    for (const partition of options.hostPartitions ?? []) {
+      if (isHostBrowserProxyPartition(partition)) {
+        result.add(sessions.fromPartition(partition));
       }
     }
     return [...result];

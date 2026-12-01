@@ -90,6 +90,7 @@ import {
   listBrowserPartitionDirectories,
   listDiskHostBrowserProxyPartitions,
   listPaseoBrowserProfileGuests,
+  pruneOrphanedBrowserProfilePartitions,
   readHostBrowserProxyPartitions,
   readLegacyPaseoBrowserIds,
 } from "./features/browser-profile.js";
@@ -1062,6 +1063,15 @@ async function bootstrap(): Promise<void> {
   }
 
   await app.whenReady();
+  try {
+    const profiles = await profileCatalog.list();
+    await pruneOrphanedBrowserProfilePartitions(
+      app.getPath("userData"),
+      new Set(profiles.map((entry) => entry.slug)),
+    );
+  } catch (error) {
+    log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
+  }
   void startAppUpdatePacing();
 
   const appDistDir = getAppDistDir();
