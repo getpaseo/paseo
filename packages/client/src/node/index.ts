@@ -4,6 +4,8 @@ export { parseHostTarget } from "@getpaseo/protocol/host-target";
 export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";
 export { createSshTunnel, resolveSshFailureDetail } from "./ssh-tunnel.js";
 export { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
+export type { HostTransportSpec } from "@getpaseo/protocol/host-target";
+export type { DaemonTransport } from "../daemon-client-transport-types.js";
 export { createLeanHostClient } from "./lean.js";
 
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
@@ -13,7 +15,7 @@ import { createHostTransportFactory, type HostTransportOptions } from "./transpo
 
 export function createHostClient(
   connection: string,
-  config: Omit<DaemonClientConfig, "url"> & HostTransportOptions,
+  config: Omit<DaemonClientConfig, "url"> & Pick<HostTransportOptions, "webSocketAgent" | "sshEnv">,
   budget?: HostTransportBudget,
 ): DaemonClient {
   const target = parseHostTarget(connection);

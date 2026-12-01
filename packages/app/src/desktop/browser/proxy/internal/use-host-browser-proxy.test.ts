@@ -99,7 +99,7 @@ describe("resolveBrowserProxyPaneState", () => {
     const supportedRouting = {
       kind: "remote" as const,
       support: "supported" as const,
-      target: { type: "directTcp" as const, endpoint: "10.0.0.5:6767" },
+      target: "tcp://10.0.0.5:6767",
     };
 
     expect(
@@ -182,12 +182,7 @@ describe("resolveBrowserProxyPaneState", () => {
   });
 
   describe("routed hosts", () => {
-    const routedTarget = {
-      type: "routed" as const,
-      serverId: "srv-dev",
-      originServerId: "srv-mac",
-      origin: { type: "directSocket" as const, path: "/tmp/paseo.sock" },
-    };
+    const routedTarget = { via: "unix:///tmp/paseo.sock", serverId: "srv-dev" };
     const input = {
       effectiveRoutingMode: "host" as const,
       localPartition: "persist:paseo-browser",

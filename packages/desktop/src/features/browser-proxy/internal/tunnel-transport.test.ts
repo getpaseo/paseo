@@ -8,6 +8,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { createHostChannelTransport, createHostClient } from "@getpaseo/client/node";
 import { createPaseoApi } from "@getpaseo/client";
+import { serializeRelayConnectionUri } from "@getpaseo/protocol/daemon-endpoints";
+import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   decodeNetworkTunnelFrame,
@@ -23,7 +25,6 @@ import { hashDaemonPassword } from "../../../../../server/src/server/auth.js";
 import { loadOrCreateDaemonKeyPair } from "../../../../../server/src/server/daemon-keypair.js";
 import { readLocalCredential } from "../../../../../server/src/server/local-credential.js";
 import { createBrowserProxyManager, type BrowserProxySessionLike } from "./proxy-manager.js";
-import type { BrowserProxyTarget } from "./target.js";
 import {
   openTunnelWireConnection,
   TunnelHandshakeError,
@@ -95,13 +96,7 @@ async function routedPair(options: { originPassword?: string } = {}) {
       await routed.close();
     }
   };
-  return {
-    a,
-    b,
-    serverId,
-    originServerId: origin.getLastServerInfoMessage()!.serverId,
-    mintTicket,
-  };
+  return { a, b, serverId, mintTicket };
 }
 
 async function httpTarget(body: string): Promise<number> {
@@ -115,7 +110,7 @@ async function httpTarget(body: string): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-async function open(target: BrowserProxyTarget, ticket: string, options = {}) {
+async function open(target: HostTransportSpec, ticket: string, options = {}) {
   const wire = await openTunnelWireConnection({ target, ticket, ...options });
   cleanup.push(() => wire.close());
   return wire;
@@ -259,10 +254,7 @@ describe("openTunnelWireConnection", () => {
   test("direct TCP: tunnel_hello reaches the daemon and carries HTTP", async () => {
     const port = await httpTarget("direct ok");
     const b = await daemon();
-    const wire = await open(
-      { type: "directTcp", endpoint: `127.0.0.1:${b.port}` },
-      await ticketFor(b),
-    );
+    const wire = await open(`tcp://127.0.0.1:${b.port}`, await ticketFor(b));
     expect(wire.ready.maxFramePayloadBytes).toBe(64 * 1024);
     expect(await httpGetThroughWire(wire, port)).toMatch(/^HTTP\/1\.1 200 OK[\s\S]*direct ok$/);
   });
@@ -279,14 +271,15 @@ describe("openTunnelWireConnection", () => {
     await relay.controlReady;
     const { publicKeyB64 } = await loadOrCreateDaemonKeyPair(b.paseoHome);
     const wire = await open(
-      {
-        type: "relay",
-        serverId: b.daemon.getServerId(),
-        relayEndpoint: relay.endpoint,
-        useTls: false,
-        daemonPublicKeyB64: publicKeyB64,
-        minimumSecurityMode: "protected",
-      },
+      serializeRelayConnectionUri({
+        offer: {
+          v: 2,
+          serverId: b.daemon.getServerId(),
+          daemonPublicKeyB64: publicKeyB64,
+          relay: { endpoint: relay.endpoint, useTls: false },
+          minimumSecurityMode: "protected",
+        },
+      }),
       await ticketFor(b),
     );
     expect(await httpGetThroughWire(wire, port)).toMatch(/relay ok$/);
@@ -298,10 +291,7 @@ describe("openTunnelWireConnection", () => {
       await fakeSshOnPath();
       const port = await httpTarget("ssh ok");
       const b = await daemon();
-      const wire = await open(
-        { type: "remoteSsh", host: "fake-ssh.test", daemonPort: b.port },
-        await ticketFor(b),
-      );
+      const wire = await open(`ssh://fake-ssh.test?daemonPort=${b.port}`, await ticketFor(b));
       expect(await httpGetThroughWire(wire, port)).toMatch(/ssh ok$/);
     },
   );
@@ -311,14 +301,9 @@ describe("openTunnelWireConnection", () => {
     const pair = await routedPair({ originPassword: "origin-secret" });
     const wire = await open(
       {
-        type: "routed",
+        via: `tcp://127.0.0.1:${pair.a.port}`,
         serverId: pair.serverId,
-        originServerId: pair.originServerId,
-        origin: {
-          type: "directTcp",
-          endpoint: `127.0.0.1:${pair.a.port}`,
-          password: "origin-secret",
-        },
+        originPassword: "origin-secret",
       },
       await pair.mintTicket(),
     );
@@ -330,12 +315,7 @@ describe("openTunnelWireConnection", () => {
     const pair = await routedPair({ originPassword: "origin-secret" });
     const asked: string[] = [];
     const wire = await open(
-      {
-        type: "routed",
-        serverId: pair.serverId,
-        originServerId: pair.originServerId,
-        origin: { type: "directTcp", endpoint: `127.0.0.1:${pair.a.port}` },
-      },
+      { via: `tcp://127.0.0.1:${pair.a.port}`, serverId: pair.serverId },
       await pair.mintTicket(),
       {
         localCredential: (listen: string) => {
@@ -350,15 +330,10 @@ describe("openTunnelWireConnection", () => {
 
   test("routed: an invalid ticket rejects with tunnel_error and releases the origin session", async () => {
     const pair = await routedPair();
-    const target: BrowserProxyTarget = {
-      type: "routed",
-      serverId: pair.serverId,
-      originServerId: pair.originServerId,
-      origin: { type: "directTcp", endpoint: `127.0.0.1:${pair.a.port}` },
-    };
+    const target = { via: `tcp://127.0.0.1:${pair.a.port}`, serverId: pair.serverId };
     const forwarder = await cuttableForwarder(pair.a.port);
     const rejected = await openTunnelWireConnection({
-      target: { ...target, origin: { type: "directTcp", endpoint: forwarder.endpoint } },
+      target: { ...target, via: `tcp://${forwarder.endpoint}` },
       ticket: "not-a-valid-ticket",
     }).catch((error: unknown) => error);
     expect(rejected).toBeInstanceOf(TunnelHandshakeError);
@@ -375,10 +350,7 @@ describe("openTunnelWireConnection", () => {
     const started = Date.now();
     await expect(
       openTunnelWireConnection({
-        target: {
-          type: "directTcp",
-          endpoint: `127.0.0.1:${(silent.address() as AddressInfo).port}`,
-        },
+        target: `tcp://127.0.0.1:${(silent.address() as AddressInfo).port}`,
         ticket: "ticket",
         timeoutMs: 300,
       }),
@@ -394,7 +366,7 @@ describe("openTunnelWireConnection", () => {
     await closeServer(closed);
     await expect(
       openTunnelWireConnection({
-        target: { type: "directTcp", endpoint: `127.0.0.1:${port}` },
+        target: `tcp://127.0.0.1:${port}`,
         ticket: "ticket",
         timeoutMs: 2_000,
       }),
@@ -461,12 +433,7 @@ test("a routed browser proxy serves B's localhost through A over SOCKS5 and reco
 
   const ready = await manager.ensureHostProxy({
     serverId: pair.serverId,
-    target: {
-      type: "routed",
-      serverId: pair.serverId,
-      originServerId: pair.originServerId,
-      origin: { type: "directTcp", endpoint: forwarder.endpoint },
-    },
+    target: { via: `tcp://${forwarder.endpoint}`, serverId: pair.serverId },
   });
   expect(ready).toMatchObject({ status: "ready", socksPort: expect.any(Number) });
   expect(await socks5HttpGet(ready.socksPort!, "localhost", port)).toMatch(/served by B$/);

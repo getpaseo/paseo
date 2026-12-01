@@ -2929,11 +2929,12 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    // A routed channel also carries the physical host link's authority ceiling.
-    const linkCeiling = pending.admission?.permissions ?? null;
+    // A socket admitted before its first frame (a routed host channel or a Hub
+    // socket) also carries the authority ceiling it was admitted with.
+    const admittedCeiling = pending.admission?.permissions ?? null;
     if (
       !redeemed.permissions.includes("workspace.write") ||
-      (linkCeiling && !linkCeiling.includes("workspace.write"))
+      (admittedCeiling && !admittedCeiling.includes("workspace.write"))
     ) {
       pending.connectionLogger.warn(
         { principalId: redeemed.principalId },

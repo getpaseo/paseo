@@ -68,7 +68,7 @@ describe("classifyHostBrowserRouting", () => {
   const relayConn: HostConnection = {
     id: "relay:relay.paseo.sh",
     type: "relay",
-    relayEndpoint: "relay.paseo.sh",
+    relayEndpoint: "relay.paseo.sh:443",
     useTls: true,
     daemonPublicKeyB64: "AAAA",
     minimumSecurityMode: "protected",
@@ -121,24 +121,14 @@ describe("classifyHostBrowserRouting", () => {
     ).toEqual({
       kind: "remote",
       support: "supported",
-      target: { type: "directTcp", endpoint: "10.0.0.5:6767" },
+      target: "tcp://10.0.0.5:6767",
     });
 
-    expect(extractBrowserProxyTarget("remote-ssh", remoteSsh)).toEqual({
-      type: "remoteSsh",
-      host: "devbox",
-      sshPort: 2222,
-      daemonPort: 6767,
-    });
+    expect(extractBrowserProxyTarget("remote-ssh", remoteSsh)).toBe("ssh://devbox:2222");
 
-    expect(extractBrowserProxyTarget("remote-relay", relayConn)).toEqual({
-      type: "relay",
-      serverId: "remote-relay",
-      relayEndpoint: "relay.paseo.sh",
-      useTls: true,
-      daemonPublicKeyB64: "AAAA",
-      minimumSecurityMode: "protected",
-    });
+    expect(extractBrowserProxyTarget("remote-relay", relayConn)).toBe(
+      "relay://relay.paseo.sh:443/remote-relay?key=AAAA&ssl=true&security=protected",
+    );
   });
 
   it("fails closed for old daemons, connecting hosts, and offline remote hosts", () => {
@@ -187,7 +177,7 @@ describe("classifyHostBrowserRouting", () => {
     const supportedRemote = {
       kind: "remote" as const,
       support: "supported" as const,
-      target: { type: "directTcp" as const, endpoint: "10.0.0.5:6767" },
+      target: "tcp://10.0.0.5:6767",
     };
     const oldRemote = { kind: "remote" as const, support: "daemon_update_required" as const };
     const local = { kind: "local" as const };
@@ -256,12 +246,7 @@ describe("classifyHostBrowserRouting for routed hosts", () => {
     expect(classify({}, localSocketOrigin)).toEqual({
       kind: "remote",
       support: "supported",
-      target: {
-        type: "routed",
-        serverId: "srv-b",
-        originServerId: "srv-a",
-        origin: { type: "directSocket", path: "/tmp/paseo.sock" },
-      },
+      target: { via: "unix:///tmp/paseo.sock", serverId: "srv-b" },
     });
   });
 
@@ -278,7 +263,7 @@ describe("classifyHostBrowserRouting for routed hosts", () => {
     };
     expect(classify({}, origin)).toMatchObject({
       support: "supported",
-      target: { type: "routed", origin: { type: "directTcp", endpoint: "127.0.0.1:6767" } },
+      target: { via: "tcp://127.0.0.1:6767", serverId: "srv-b" },
     });
   });
 
@@ -298,21 +283,12 @@ describe("classifyHostBrowserRouting for routed hosts", () => {
         remote({ id: "tcp", type: "directTcp", endpoint: "a.example:6767", useTls: true }),
       ),
     ).toMatchObject({
-      target: {
-        origin: {
-          type: "directTcp",
-          endpoint: "a.example:6767",
-          useTls: true,
-          password: "origin-secret",
-        },
-      },
+      target: { via: "tcp://a.example:6767?ssl=true", originPassword: "origin-secret" },
     });
     expect(
       classify({}, remote({ id: "ssh", type: "remoteSsh", host: "me@a", sshPort: 2222 })),
     ).toMatchObject({
-      target: {
-        origin: { type: "remoteSsh", host: "me@a", sshPort: 2222, password: "origin-secret" },
-      },
+      target: { via: "ssh://me@a:2222", originPassword: "origin-secret" },
     });
     expect(
       classify(
@@ -326,13 +302,8 @@ describe("classifyHostBrowserRouting for routed hosts", () => {
       ),
     ).toMatchObject({
       target: {
-        origin: {
-          type: "relay",
-          serverId: "srv-a",
-          relayEndpoint: "relay.paseo.sh:443",
-          daemonPublicKeyB64: "AAAA",
-          password: "origin-secret",
-        },
+        via: "relay://relay.paseo.sh:443/srv-a?key=AAAA&ssl=true",
+        originPassword: "origin-secret",
       },
     });
   });

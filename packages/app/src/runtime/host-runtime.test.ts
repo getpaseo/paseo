@@ -48,9 +48,13 @@ it("requests the managed connection credential through desktop main without a we
     requests.push(listen);
     return token;
   };
-  expect(await readDesktopManagedLocalCredential(connection, invoke)).toBe("local-token");
+  expect(
+    await readDesktopManagedLocalCredential({ serverId: "srv-local", connection }, invoke),
+  ).toBe("local-token");
   token = "rotated-token";
-  expect(await readDesktopManagedLocalCredential(connection, invoke)).toBe("rotated-token");
+  expect(
+    await readDesktopManagedLocalCredential({ serverId: "srv-local", connection }, invoke),
+  ).toBe("rotated-token");
   expect(requests).toEqual(["localhost:6767", "localhost:6767"]);
 });
 
@@ -5541,10 +5545,13 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host: probeHost, connection }) => {
           expect(probeHost.password).toBeUndefined();
-          const credential = await readDesktopManagedLocalCredential(connection, async (listen) => {
-            credentialRequests.push(listen);
-            return listen === "localhost:6799" ? "local-token" : null;
-          });
+          const credential = await readDesktopManagedLocalCredential(
+            { serverId: probeHost.serverId, connection },
+            async (listen) => {
+              credentialRequests.push(listen);
+              return listen === "localhost:6799" ? "local-token" : null;
+            },
+          );
           expect(credential).toBe("local-token");
           return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,

@@ -1,16 +1,12 @@
 import { parseHostPort } from "@getpaseo/protocol/daemon-endpoints";
-import type {
-  DesktopBrowserProxyDaemonTarget,
-  DesktopBrowserProxyOriginTarget,
-  DesktopBrowserProxyTarget,
-} from "@/desktop/host";
+import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 import type {
   ActiveConnection,
   HostRuntimeConnectionStatus,
   HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import type { DaemonServerInfo } from "@/stores/session-store";
-import type { HostConnection, HostProfile } from "@/types/host-connection";
+import { hostConnectionUri, type HostConnection, type HostProfile } from "@/types/host-connection";
 
 const IPV4_LOOPBACK_PATTERN = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
@@ -59,53 +55,18 @@ export function isLocalHostConnection(connection: HostConnection | ActiveConnect
   return false;
 }
 
-function daemonTargetOf(
-  serverId: string,
-  connection: HostConnection,
-): DesktopBrowserProxyDaemonTarget | null {
-  if (connection.type === "directTcp") {
-    return {
-      type: "directTcp",
-      endpoint: connection.endpoint,
-      ...(connection.useTls !== undefined ? { useTls: connection.useTls } : {}),
-    };
-  }
-  if (connection.type === "remoteSsh") {
-    return {
-      type: "remoteSsh",
-      host: connection.host,
-      ...(connection.sshPort !== undefined ? { sshPort: connection.sshPort } : {}),
-      ...(connection.daemonPort !== undefined ? { daemonPort: connection.daemonPort } : {}),
-    };
-  }
-  if (connection.type === "relay") {
-    return {
-      type: "relay",
-      serverId,
-      relayEndpoint: connection.relayEndpoint,
-      ...(connection.useTls !== undefined ? { useTls: connection.useTls } : {}),
-      daemonPublicKeyB64: connection.daemonPublicKeyB64,
-      ...(connection.minimumSecurityMode === "protected"
-        ? { minimumSecurityMode: "protected" }
-        : {}),
-    };
-  }
-  return null;
-}
-
+/** The connection Electron main dials to tunnel to this host, or null when it is local. */
 export function extractBrowserProxyTarget(
   serverId: string,
   connection: HostConnection,
-): DesktopBrowserProxyDaemonTarget | null {
-  if (connection.type === "directTcp" && isLoopbackDirectTcpEndpoint(connection.endpoint)) {
-    return null;
-  }
-  return daemonTargetOf(serverId, connection);
+): string | null {
+  if (isLocalHostConnection(connection)) return null;
+  return hostConnectionUri(connection, serverId);
 }
 
 export type HostBrowserRouting =
   | { kind: "local" }
-  | { kind: "remote"; support: "supported"; target: DesktopBrowserProxyTarget }
+  | { kind: "remote"; support: "supported"; target: HostTransportSpec }
   | { kind: "remote"; support: "daemon_update_required" }
   | { kind: "remote"; support: "host_connecting" }
   | { kind: "remote"; support: "host_offline" };
@@ -193,20 +154,14 @@ function unavailableWhileDisconnected(host: BrowserRoutingHost): UnsupportedRout
   return null;
 }
 
-/** How Electron main reaches the origin daemon: the origin's active connection and password. */
-function originTargetOf(origin: BrowserRoutingHost): DesktopBrowserProxyOriginTarget | null {
+/** The origin daemon's active connection, which Electron main dials to reach a routed host. */
+function originConnectionOf(origin: BrowserRoutingHost): string | null {
   const connection = findMatchingHostConnection(
     origin.connections,
     origin.activeConnectionId,
     origin.activeConnection,
   );
-  if (!connection) return null;
-  const credentials = origin.password ? { password: origin.password } : {};
-  if (connection.type === "directSocket" || connection.type === "directPipe") {
-    return { type: connection.type, path: connection.path, ...credentials };
-  }
-  const daemon = daemonTargetOf(origin.serverId, connection);
-  return daemon ? { ...daemon, ...credentials } : null;
+  return connection ? hostConnectionUri(connection, origin.serverId) : null;
 }
 
 function classifyRoutedHost(
@@ -232,18 +187,17 @@ function classifyRoutedHost(
     return { kind: "remote", support: "daemon_update_required" };
   }
 
-  const originTarget = originTargetOf(origin);
-  if (!originTarget) {
+  const via = originConnectionOf(origin);
+  if (!via) {
     return { kind: "remote", support: "host_offline" };
   }
   return {
     kind: "remote",
     support: "supported",
     target: {
-      type: "routed",
+      via,
       serverId: host.serverId,
-      originServerId,
-      origin: originTarget,
+      ...(origin.password ? { originPassword: origin.password } : {}),
     },
   };
 }
