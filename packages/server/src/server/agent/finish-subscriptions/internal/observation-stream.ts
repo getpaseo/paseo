@@ -1,6 +1,5 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import type { AgentStreamEvent } from "../../agent-sdk-types.js";
-import type { HostObservation } from "../../host-operations/index.js";
+import type { HostObservation, HostObservationEvent } from "../../host-operations/index.js";
 import type { FinishSubscription, FinishObservationSession } from "../index.js";
 import { createObservationBuffer } from "./observation-buffer.js";
 
@@ -11,7 +10,7 @@ interface ObservationScope {
     signal?: AbortSignal,
   ): Promise<T>;
 }
-function isTerminal(snapshot: AgentSnapshotPayload, event?: AgentStreamEvent): boolean {
+function isTerminal(snapshot: AgentSnapshotPayload, event?: HostObservationEvent): boolean {
   if (snapshot.status === "closed" || snapshot.status === "error") return true;
   return (
     snapshot.status === "idle" &&
@@ -21,7 +20,7 @@ function isTerminal(snapshot: AgentSnapshotPayload, event?: AgentStreamEvent): b
 function observeState(
   buffer: ReturnType<typeof createObservationBuffer>,
   snapshot: AgentSnapshotPayload | null,
-  event?: AgentStreamEvent,
+  event?: HostObservationEvent,
   lastMessage: string | null = null,
 ): void {
   if (!snapshot) {
@@ -33,7 +32,7 @@ function observeState(
     return;
   }
   if (event?.type === "turn_started") return;
-  if (event?.type === "background_work") {
+  if (event?.type === "work_changed") {
     // An idle child's work can settle without another turn.
     if (snapshot.status === "idle")
       buffer.push({ status: "idle", final: snapshot, lastMessage, error: null, workChanged: true });

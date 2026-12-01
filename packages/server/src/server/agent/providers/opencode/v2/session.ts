@@ -553,6 +553,9 @@ export class OpenCodeV2Session implements AgentSession {
   steerActiveTurn(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult> {
     return this.turns.steerActiveTurn(prompt, options);
   }
+  hasPendingWakeup(): boolean {
+    return this.children.hasRunning() || Boolean(this.background.snapshot()?.items?.length);
+  }
   stopBackgroundWork(id: string) {
     return this.background.stopItem(id);
   }
