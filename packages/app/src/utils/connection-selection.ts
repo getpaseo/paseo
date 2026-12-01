@@ -31,6 +31,7 @@ export function selectBestConnection(input: SelectBestConnectionInput): string |
 
   let bestConnectionId: string | null = null;
   let bestLatency: number | null = null;
+  let bestIsRouted = false;
 
   for (const candidate of candidates) {
     const latencyMs = getAvailableLatency({
@@ -40,9 +41,15 @@ export function selectBestConnection(input: SelectBestConnectionInput): string |
     if (latencyMs === null) {
       continue;
     }
-    if (bestLatency === null || latencyMs < bestLatency) {
+    const isRouted = candidate.connection.type === "routed";
+    if (
+      bestLatency === null ||
+      (bestIsRouted && !isRouted) ||
+      (bestIsRouted === isRouted && latencyMs < bestLatency)
+    ) {
       bestConnectionId = candidate.connectionId;
       bestLatency = latencyMs;
+      bestIsRouted = isRouted;
     }
   }
 

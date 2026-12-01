@@ -5,12 +5,12 @@ import {
   startHostRuntimeBootstrap,
 } from "@/navigation/host-runtime-bootstrap";
 import type {
-  DaemonClient,
   ConnectionState,
   FetchAgentsEntry,
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
-import { DaemonAuthenticationError } from "@getpaseo/client/internal/daemon-client";
+import { DaemonAuthenticationError, DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -285,6 +285,76 @@ class FakeDaemonClient {
     for (const listener of this.listeners) {
       listener(next);
     }
+  }
+}
+
+class RoutedTestOrigin extends FakeDaemonClient {
+  private onRouteMessage: ((message: SessionOutboundMessage) => void) | null = null;
+  public silent = false;
+  public pings = 0;
+
+  async openHostRoute(): Promise<string> {
+    return "test-route";
+  }
+
+  closeHostRoute(): void {}
+
+  cancelHostRoute(): void {}
+
+  subscribeHostFrames(): () => void {
+    return () => {};
+  }
+
+  override subscribeRawMessages(handler: (message: SessionOutboundMessage) => void): () => void {
+    this.onRouteMessage = handler;
+    return () => {
+      if (this.onRouteMessage === handler) this.onRouteMessage = null;
+    };
+  }
+
+  async sendHostFrame(routeId: string, data: string | Uint8Array): Promise<void> {
+    if (typeof data !== "string") return;
+    const message = JSON.parse(data);
+    if (message.type === "ping") this.pings += 1;
+    if (this.silent) return;
+    let response: object;
+    if (message.type === "hello") {
+      response = {
+        type: "session",
+        message: {
+          type: "status",
+          payload: {
+            status: "server_info",
+            serverId: "srv_test",
+            hostname: null,
+            version: null,
+          },
+        },
+      };
+    } else if (message.type === "ping") {
+      response = { type: "pong" };
+    } else {
+      return;
+    }
+    this.onRouteMessage?.({
+      type: "hosts.route.frame",
+      payload: { subscriptionId: routeId, data: JSON.stringify(response), binary: false },
+    });
+  }
+
+  createRoutedClient(): DaemonClient {
+    this.setConnectionState({ status: "connected" });
+    return new DaemonClient({
+      url: "ws://route.test/ws",
+      clientId: "routed-fallback",
+      transportFactory: createHostChannelTransport(
+        this as unknown as DaemonClient,
+        "srv_test",
+        "routed-fallback",
+        null,
+      ),
+      reconnect: { enabled: false },
+    });
   }
 }
 
@@ -1117,6 +1187,148 @@ describe("HostRuntimeController", () => {
       latencyMs: 42,
     });
     expect(activeClient.latencyMeasurements()).toEqual([]);
+  });
+
+  describe("routed fallback", () => {
+    const direct: HostConnection = {
+      id: "direct:lan:6767",
+      type: "directTcp",
+      endpoint: "lan:6767",
+    };
+    const route: HostConnection = {
+      id: "via:srv_parent",
+      type: "routed",
+      originServerId: "srv_parent",
+    };
+
+    it("keeps a working direct connection when the route wins every latency comparison", async () => {
+      useHostRuntimeClock();
+      const active = makeConnectedProbeClient(150);
+      active.heartbeatReportsRtt(150);
+      const controller = new HostRuntimeController({
+        host: makeHost({ connections: [direct, route] }),
+        deps: makeDeps({ [direct.id]: 150, [route.id]: 5 }, []),
+      });
+
+      try {
+        await controller.start({
+          autoProbe: false,
+          initialConnection: {
+            connectionId: direct.id,
+            existingClient: active as unknown as DaemonClient,
+          },
+        });
+        for (let index = 0; index < 3; index += 1) {
+          await vi.advanceTimersByTimeAsync(120_000);
+          await controller.runProbeCycleNow();
+        }
+        expect(controller.getSnapshot().activeConnectionId).toBe(direct.id);
+        expect(controller.getSnapshot().connectionStatus).toBe("online");
+        expect(active.isDisposed()).toBe(false);
+      } finally {
+        await controller.stop();
+      }
+    });
+
+    it("waits for the direct admission before using an already connected route at startup", async () => {
+      useHostRuntimeClock();
+      const directAdmission = createDeferred<void>();
+      const deps = makeDeps({ [direct.id]: 150, [route.id]: 5 }, []);
+      const controller = new HostRuntimeController({
+        host: makeHost({ connections: [route, direct] }),
+        deps: {
+          ...deps,
+          connectToDaemon: async (input) => {
+            if (input.connection.id === direct.id) await directAdmission.promise;
+            return deps.connectToDaemon(input);
+          },
+        },
+      });
+      const starting = controller.start({ autoProbe: false });
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        directAdmission.resolve();
+        await starting;
+        expect(controller.getSnapshot().activeConnectionId).toBe(direct.id);
+        expect(controller.getSnapshot().connectionStatus).toBe("online");
+      } finally {
+        directAdmission.resolve();
+        await starting;
+        await controller.stop();
+      }
+    });
+
+    it.each(["hangs", "disconnects"] as const)(
+      "retries a previously unavailable direct connection when the origin %s",
+      async (failure) => {
+        useHostRuntimeClock();
+        const origin = new RoutedTestOrigin();
+        const routedClient = origin.createRoutedClient();
+        const latencies: Record<string, number | Error> = {
+          [direct.id]: new Error("direct unavailable"),
+        };
+        const controller = new HostRuntimeController({
+          host: makeHost({ connections: [route, direct] }),
+          deps: makeDeps(latencies, []),
+        });
+        try {
+          await routedClient.connect();
+          await controller.start({
+            autoProbe: false,
+            initialConnection: { connectionId: route.id, existingClient: routedClient },
+          });
+          expect(controller.getSnapshot().probeByConnectionId.get(direct.id)?.status).toBe(
+            "unavailable",
+          );
+          latencies[direct.id] = 100;
+          if (failure === "hangs") {
+            origin.silent = true;
+            await vi.advanceTimersByTimeAsync(50_001);
+            expect(origin.getConnectionState().status).toBe("connected");
+            expect(origin.pings).toBe(2);
+          } else {
+            origin.setConnectionState({ status: "disconnected", reason: "origin link lost" });
+            await vi.advanceTimersByTimeAsync(0);
+          }
+          expect(controller.getSnapshot().probeByConnectionId.get(route.id)?.status).toBe(
+            "unavailable",
+          );
+          expect(controller.getSnapshot().activeConnectionId).toBe(direct.id);
+          expect(controller.getSnapshot().connectionStatus).toBe("online");
+        } finally {
+          await controller.stop();
+          await routedClient.close();
+        }
+      },
+    );
+
+    it("returns to a recovered direct connection on the next probe even when it is slower", async () => {
+      useHostRuntimeClock();
+      const active = makeConnectedProbeClient(5);
+      active.heartbeatReportsRtt(5);
+      const latencies: Record<string, number | Error> = {
+        [direct.id]: new Error("direct unavailable"),
+        [route.id]: 5,
+      };
+      const controller = new HostRuntimeController({
+        host: makeHost({ connections: [direct, route] }),
+        deps: makeDeps(latencies, []),
+      });
+      try {
+        await controller.start({
+          initialConnection: {
+            connectionId: route.id,
+            existingClient: active as unknown as DaemonClient,
+          },
+        });
+        latencies[direct.id] = 150;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(controller.getSnapshot().activeConnectionId).toBe(direct.id);
+        expect(controller.getSnapshot().connectionStatus).toBe("online");
+      } finally {
+        await controller.stop();
+      }
+    });
   });
 
   it("measures active latency on demand when an online host has no sample yet", async () => {
