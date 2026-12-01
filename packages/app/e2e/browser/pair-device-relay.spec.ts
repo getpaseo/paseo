@@ -45,7 +45,7 @@ test("lists connected clients with scopes and navigates Pair a device → Relay 
     clientId: "cid_e2e_phone_viewer",
     clientType: "mobile",
     appVersion: "0.18.1",
-    clientInfo: { name: "Test Phone", platform: "ios", kind: "mobile" },
+    clientInfo: { name: "Test Phone", platform: "ios" },
     sessionPermissions: ["daemon.read", "workspace.read"],
     reconnect: { enabled: false },
   });

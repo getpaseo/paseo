@@ -4,11 +4,10 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { TFunction } from "i18next";
 import type {
-  ConnectedClientKind,
-  ConnectedClientSummary,
-  ConnectedClientTransport,
   DaemonClientsSnapshot,
-  InboundDaemonSummary,
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+  WSClientType,
 } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/messages";
 import type { HostDirectory, HostSummary } from "@getpaseo/protocol/hosts";
@@ -97,7 +96,11 @@ function formatDurationLabel(isoTimestamp: string | null | undefined, t: TFuncti
   return t("devices.time.daysAgo", { count: duration.count });
 }
 
-function formatTransportLabel(transport: ConnectedClientTransport, t: TFunction): string {
+function formatTransportLabel(
+  transport: DaemonSessionTransport,
+  viaHostName: string | null,
+  t: TFunction,
+): string {
   switch (transport) {
     case "local_ipc":
     case "local":
@@ -108,79 +111,79 @@ function formatTransportLabel(transport: ConnectedClientTransport, t: TFunction)
       return t("devices.transport.relay");
     case "hub":
       return t("devices.transport.hub");
+    case "via":
+      return viaHostName
+        ? t("devices.transport.via", { host: viaHostName })
+        : t("devices.transport.viaHost");
     case "direct":
       return t("devices.transport.direct");
   }
 }
 
 function formatClientPlatformLabel(
-  kind: ConnectedClientKind,
+  clientType: WSClientType,
   platform: string | null,
   t: TFunction,
 ): string {
   if (platform === "ios") return "iOS";
   if (platform === "android") return "Android";
-  if (kind === "desktop") return t("devices.kind.desktop");
-  if (kind === "web") return t("devices.kind.web");
-  if (kind === "mobile") return t("devices.kind.mobile");
-  if (kind === "hub") return t("devices.kind.hub");
-  if (kind === "cli") return "CLI";
-  if (kind === "mcp") return "MCP";
-  if (kind === "plugin") return t("devices.kind.plugin");
-  return t("devices.kind.client");
-}
-
-function formatClientTitle(client: ConnectedClientSummary, t: TFunction): string {
-  if (client.isCurrentSession) return t("devices.connected.thisDevice");
-  if (client.name) return client.name;
-  return formatClientPlatformLabel(client.kind, client.platform, t);
-}
-
-function formatHubHost(hubOrigin: string | null | undefined): string | null {
-  if (!hubOrigin) return null;
-  try {
-    return new URL(hubOrigin).host;
-  } catch {
-    return hubOrigin;
+  if (platform === "macos" || platform === "linux" || platform === "windows") {
+    return t("devices.kind.desktop");
   }
+  if (clientType === "browser" || platform === "web") return t("devices.kind.web");
+  if (clientType === "mobile") return t("devices.kind.mobile");
+  if (clientType === "hub") return t("devices.kind.hub");
+  if (clientType === "cli") return "CLI";
+  return "MCP";
 }
 
-function formatClientHint(client: ConnectedClientSummary, t: TFunction): string {
-  const parts: string[] = [formatTransportLabel(client.transport, t)];
-  if (client.kind === "hub") {
-    const host = formatHubHost(client.hubOrigin);
-    if (host) parts.push(host);
-  } else {
-    const platform = formatClientPlatformLabel(client.kind, client.platform, t);
-    parts.push(client.appVersion ? `${platform} ${client.appVersion}` : platform);
-  }
-  return parts.join(" · ");
+function formatSessionTitle(session: DaemonSessionSummary, t: TFunction): string {
+  if (session.isCurrentSession) return t("devices.connected.thisDevice");
+  if (session.name) return session.name;
+  return formatClientPlatformLabel(session.clientType, session.platform, t);
 }
 
-function ConnectedClientRow({ client }: { client: ConnectedClientSummary }) {
+function formatSessionHint(
+  session: DaemonSessionSummary,
+  viaHostName: string | null,
+  t: TFunction,
+): string {
+  const transport = formatTransportLabel(session.transport, viaHostName, t);
+  const platform = formatClientPlatformLabel(session.clientType, session.platform, t);
+  const detail = session.appVersion ? `${platform} ${session.appVersion}` : platform;
+  return detail === transport ? transport : `${transport} · ${detail}`;
+}
+
+function ConnectedClientRow({
+  session,
+  viaHostName,
+}: {
+  session: DaemonSessionSummary;
+  viaHostName: string | null;
+}) {
   const { t } = useTranslation();
-  const tone: StatusDotTone = client.socketCount > 0 ? "online" : "warning";
-  const connectedLabel = formatDurationLabel(client.connectedAt, t);
+  const tone: StatusDotTone = session.socketCount > 0 ? "online" : "warning";
+  const connectedLabel = formatDurationLabel(session.connectedAt, t);
   const trailing = useMemo(
-    () => <ScopePill permissions={client.permissions} t={t} />,
-    [client.permissions, t],
+    () => <ScopePill permissions={session.permissions} t={t} />,
+    [session.permissions, t],
   );
 
   return (
     <SettingsCollapsibleRow
-      label={formatClientTitle(client, t)}
+      label={formatSessionTitle(session, t)}
       leading={STATUS_DOTS[tone]}
-      hint={formatClientHint(client, t)}
+      hint={formatSessionHint(session, viaHostName, t)}
       trailing={trailing}
-      testID={`devices-client-${client.sessionId}`}
+      testID={`devices-client-${session.sessionId}`}
     >
-      <PermissionPillsRow permissions={client.permissions} t={t} />
+      <PermissionPillsRow permissions={session.permissions} t={t} />
       {connectedLabel ? (
         <SettingsRow label={t("devices.details.connected")}>
           <Text style={styles.nestedValue}>{connectedLabel}</Text>
         </SettingsRow>
       ) : null}
-      {client.socketCount === 0 ? (
+      {session.socketCount === 0 ? (
         <SettingsRow label={t("devices.details.status")}>
           <Text style={styles.nestedValue}>{t("devices.status.reconnecting")}</Text>
         </SettingsRow>
@@ -189,14 +192,20 @@ function ConnectedClientRow({ client }: { client: ConnectedClientSummary }) {
   );
 }
 
-function InboundDaemonRow({ daemon }: { daemon: InboundDaemonSummary }) {
+function InboundDaemonRow({
+  daemon,
+  routedSessions,
+}: {
+  daemon: DaemonSessionSummary;
+  routedSessions: readonly DaemonSessionSummary[];
+}) {
   const { t } = useTranslation();
   const tone: StatusDotTone = daemon.socketCount > 0 ? "online" : "warning";
-  const label = daemon.name ?? daemon.peerServerId ?? t("devices.hosts.unnamed");
-  const transport = formatTransportLabel(daemon.transport, t);
+  const label = daemon.name ?? t("devices.hosts.unnamed");
+  const transport = formatTransportLabel(daemon.transport, null, t);
   const hintParts = [t("devices.hosts.inbound"), transport];
-  if (daemon.routedSessions.length > 0) {
-    hintParts.push(t("devices.hosts.routedCount", { count: daemon.routedSessions.length }));
+  if (routedSessions.length > 0) {
+    hintParts.push(t("devices.hosts.routedCount", { count: routedSessions.length }));
   }
   const connectedLabel = formatDurationLabel(daemon.connectedAt, t);
   const trailing = useMemo(
@@ -213,10 +222,10 @@ function InboundDaemonRow({ daemon }: { daemon: InboundDaemonSummary }) {
       testID={`devices-inbound-host-${daemon.sessionId}`}
     >
       <PermissionPillsRow permissions={daemon.permissions} t={t} />
-      {daemon.routedSessions.map((routed) => (
+      {routedSessions.map((routed) => (
         <SettingsRow
           key={routed.sessionId}
-          label={routed.name ?? formatClientPlatformLabel(routed.kind, null, t)}
+          label={formatSessionTitle(routed, t)}
           hint={t("devices.hosts.routedSession")}
         >
           <ScopePill permissions={routed.permissions} t={t} />
@@ -340,8 +349,7 @@ function useConnectedClients(serverId: string, enabled: boolean): ConnectedClien
       update: (message) => {
         if (message.type === "daemon.clients.changed") {
           apply({
-            clients: message.payload.clients,
-            inboundDaemons: message.payload.inboundDaemons,
+            sessions: message.payload.sessions,
           });
         }
       },
@@ -403,18 +411,24 @@ function useOutboundHosts(serverId: string, enabled: boolean): HostDirectory | n
   return directory;
 }
 
+const EMPTY_SESSIONS: readonly DaemonSessionSummary[] = [];
+
 function ConnectedClientsCardBody({
   isOnline,
   hasServerInfo,
   supportsConnectedClients,
   canViewClients,
   clientsState,
+  connectedClients,
+  hostNameBySessionId,
 }: {
   isOnline: boolean;
   hasServerInfo: boolean;
   supportsConnectedClients: boolean;
   canViewClients: boolean;
   clientsState: ConnectedClientsLoadState;
+  connectedClients: readonly DaemonSessionSummary[];
+  hostNameBySessionId: ReadonlyMap<string, string | null>;
 }) {
   const { t } = useTranslation();
   const updateLink = useMemo(
@@ -453,13 +467,19 @@ function ConnectedClientsCardBody({
   if (clientsState.status === "error") {
     return <SettingsRow label={t("devices.connected.errorTitle")} error={clientsState.message} />;
   }
-  if (clientsState.snapshot.clients.length === 0) {
+  if (connectedClients.length === 0) {
     return <SettingsRow label={t("devices.connected.empty")} />;
   }
   return (
     <>
-      {clientsState.snapshot.clients.map((entry) => (
-        <ConnectedClientRow key={entry.sessionId} client={entry} />
+      {connectedClients.map((entry) => (
+        <ConnectedClientRow
+          key={entry.sessionId}
+          session={entry}
+          viaHostName={
+            entry.viaSessionId ? (hostNameBySessionId.get(entry.viaSessionId) ?? null) : null
+          }
+        />
       ))}
     </>
   );
@@ -483,8 +503,31 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
   );
   const outboundDirectory = useOutboundHosts(serverId, isOnline && supportsConnectedHosts);
 
-  const inboundDaemons =
-    clientsState.status === "ready" ? clientsState.snapshot.inboundDaemons : [];
+  const sessions =
+    clientsState.status === "ready" ? clientsState.snapshot.sessions : EMPTY_SESSIONS;
+  const inboundDaemons = useMemo(
+    () => sessions.filter((entry) => entry.servesHostLink === true),
+    [sessions],
+  );
+  const connectedClients = useMemo(
+    () => sessions.filter((entry) => !entry.servesHostLink),
+    [sessions],
+  );
+  const hostNameBySessionId = useMemo(
+    () => new Map(inboundDaemons.map((daemon) => [daemon.sessionId, daemon.name])),
+    [inboundDaemons],
+  );
+  const routedByHostSessionId = useMemo(() => {
+    const grouped = new Map<string, DaemonSessionSummary[]>();
+    for (const entry of sessions) {
+      if (!entry.viaSessionId) continue;
+      const list = grouped.get(entry.viaSessionId);
+      if (list) list.push(entry);
+      else grouped.set(entry.viaSessionId, [entry]);
+    }
+    return grouped;
+  }, [sessions]);
+
   const outboundHosts = outboundDirectory?.hosts ?? [];
   const hasConnectedHosts = inboundDaemons.length > 0 || outboundHosts.length > 0;
 
@@ -498,6 +541,8 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
             supportsConnectedClients={supportsConnectedClients}
             canViewClients={canViewClients}
             clientsState={clientsState}
+            connectedClients={connectedClients}
+            hostNameBySessionId={hostNameBySessionId}
           />
         </SettingsCard>
       </SettingsSection>
@@ -506,7 +551,11 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
         <SettingsSection title={t("devices.hosts.title")}>
           <SettingsCard testID="devices-connected-hosts-card">
             {inboundDaemons.map((daemon) => (
-              <InboundDaemonRow key={daemon.sessionId} daemon={daemon} />
+              <InboundDaemonRow
+                key={daemon.sessionId}
+                daemon={daemon}
+                routedSessions={routedByHostSessionId.get(daemon.sessionId) ?? EMPTY_SESSIONS}
+              />
             ))}
             {outboundHosts.map((host) => (
               <OutboundHostRow key={host.registrationId} host={host} />

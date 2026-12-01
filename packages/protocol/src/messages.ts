@@ -7,6 +7,7 @@ import {
 } from "./daemon-permissions.js";
 import {
   HelloClientInfoSchema,
+  WSClientTypeSchema,
   DaemonClientsListRequestSchema,
   DaemonClientsListResponseSchema,
   DaemonClientsChangedSchema,
@@ -8974,7 +8975,7 @@ export const WSHelloMessageSchema = z.object({
     .object({ serverId: z.string().min(1).max(256), sourceId: z.string().min(1).max(1024) })
     .optional(),
   clientId: z.string().min(1),
-  clientType: z.enum(["mobile", "browser", "cli", "mcp", "hub"]),
+  clientType: WSClientTypeSchema,
   protocolVersion: z.number().int(),
   auth: z
     .discriminatedUnion("kind", [

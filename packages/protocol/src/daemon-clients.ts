@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { DaemonPermissionSchema } from "./daemon-permissions.js";
 
+export const WSClientTypeSchema = z.enum(["mobile", "browser", "cli", "mcp", "hub"]);
+export type WSClientType = z.infer<typeof WSClientTypeSchema>;
+
 export const HelloClientPlatformSchema = z.enum([
   "macos",
   "linux",
@@ -12,87 +15,42 @@ export const HelloClientPlatformSchema = z.enum([
 ]);
 export type HelloClientPlatform = z.infer<typeof HelloClientPlatformSchema>;
 
-export const HelloClientKindSchema = z.enum([
-  "desktop",
-  "mobile",
-  "web",
-  "cli",
-  "mcp",
-  "hub",
-  "daemon",
-  "plugin",
-]);
-export type HelloClientKind = z.infer<typeof HelloClientKindSchema>;
-
 export const HelloClientInfoSchema = z.object({
   name: z.string().max(128).optional(),
   platform: HelloClientPlatformSchema.optional(),
-  kind: HelloClientKindSchema.optional(),
-  peerServerId: z.string().max(256).optional(),
 });
 export type HelloClientInfo = z.infer<typeof HelloClientInfoSchema>;
 
-export const ConnectedClientKindSchema = z.enum([
-  "desktop",
-  "mobile",
-  "web",
-  "cli",
-  "mcp",
-  "hub",
-  "plugin",
-  "unknown",
-]);
-export type ConnectedClientKind = z.infer<typeof ConnectedClientKindSchema>;
-
-export const ConnectedClientTransportSchema = z.enum([
+export const DaemonSessionTransportSchema = z.enum([
   "local_ipc",
   "local",
   "tailscale",
   "direct",
   "relay",
+  "via",
   "hub",
 ]);
-export type ConnectedClientTransport = z.infer<typeof ConnectedClientTransportSchema>;
+export type DaemonSessionTransport = z.infer<typeof DaemonSessionTransportSchema>;
 
-export const ConnectedClientSummarySchema = z.object({
+export const DaemonSessionSummarySchema = z.object({
   sessionId: z.string(),
+  principalId: z.string(),
   isCurrentSession: z.boolean(),
-  kind: ConnectedClientKindSchema,
   name: z.string().nullable(),
   platform: z.string().nullable(),
+  clientType: WSClientTypeSchema,
   appVersion: z.string().nullable(),
-  transport: ConnectedClientTransportSchema,
-  hubOrigin: z.string().nullable().optional(),
+  transport: DaemonSessionTransportSchema,
+  viaSessionId: z.string().optional(),
+  servesHostLink: z.boolean().optional(),
   permissions: z.array(DaemonPermissionSchema),
   connectedAt: z.string(),
   socketCount: z.number().int().nonnegative(),
 });
-export type ConnectedClientSummary = z.infer<typeof ConnectedClientSummarySchema>;
-
-export const RoutedClientSummarySchema = z.object({
-  sessionId: z.string(),
-  name: z.string().nullable(),
-  kind: ConnectedClientKindSchema,
-  permissions: z.array(DaemonPermissionSchema),
-});
-export type RoutedClientSummary = z.infer<typeof RoutedClientSummarySchema>;
-
-export const InboundDaemonSummarySchema = z.object({
-  sessionId: z.string(),
-  peerServerId: z.string().nullable(),
-  name: z.string().nullable(),
-  appVersion: z.string().nullable(),
-  transport: ConnectedClientTransportSchema,
-  permissions: z.array(DaemonPermissionSchema),
-  connectedAt: z.string(),
-  socketCount: z.number().int().nonnegative(),
-  routedSessions: z.array(RoutedClientSummarySchema),
-});
-export type InboundDaemonSummary = z.infer<typeof InboundDaemonSummarySchema>;
+export type DaemonSessionSummary = z.infer<typeof DaemonSessionSummarySchema>;
 
 export const DaemonClientsSnapshotSchema = z.object({
-  clients: z.array(ConnectedClientSummarySchema),
-  inboundDaemons: z.array(InboundDaemonSummarySchema),
+  sessions: z.array(DaemonSessionSummarySchema),
 });
 export type DaemonClientsSnapshot = z.infer<typeof DaemonClientsSnapshotSchema>;
 
@@ -108,8 +66,7 @@ export const DaemonClientsListResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     subscriptionId: z.string().optional(),
-    clients: z.array(ConnectedClientSummarySchema),
-    inboundDaemons: z.array(InboundDaemonSummarySchema),
+    sessions: z.array(DaemonSessionSummarySchema),
   }),
 });
 
@@ -117,8 +74,7 @@ export const DaemonClientsChangedSchema = z.object({
   type: z.literal("daemon.clients.changed"),
   payload: z.object({
     subscriptionId: z.string(),
-    clients: z.array(ConnectedClientSummarySchema),
-    inboundDaemons: z.array(InboundDaemonSummarySchema),
+    sessions: z.array(DaemonSessionSummarySchema),
   }),
 });
 

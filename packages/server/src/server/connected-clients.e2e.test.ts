@@ -17,22 +17,26 @@ async function startDaemon(): Promise<TestPaseoDaemon> {
   return instance;
 }
 
-function findClientSocketCount(
+function findSessionSocketCount(
   snapshots: readonly DaemonClientsSnapshot[],
   name: string,
 ): number | undefined {
-  return snapshots.at(-1)?.clients.find((entry) => entry.name === name)?.socketCount;
+  return snapshots.at(-1)?.sessions.find((entry) => entry.name === name)?.socketCount;
+}
+
+function countViaSessions(snapshot: DaemonClientsSnapshot): number {
+  return snapshot.sessions.filter((entry) => entry.transport === "via").length;
 }
 
 describe("daemon.clients.list", () => {
-  test("lists and observes live clients with clientInfo, scopes, and access.manage enforcement", async () => {
+  test("lists and observes live sessions with clientInfo, principalId, scopes, and access.manage enforcement", async () => {
     const host = await startDaemon();
 
     const owner = createHostClient(`127.0.0.1:${host.port}`, {
       clientId: "cid_desktop_owner",
       clientType: "mobile",
       appVersion: "0.18.1",
-      clientInfo: { name: "Mo's MacBook Pro", platform: "macos", kind: "desktop" },
+      clientInfo: { name: "Mo's MacBook Pro", platform: "macos" },
       reconnect: { enabled: false },
     });
     await owner.connect();
@@ -47,8 +51,7 @@ describe("daemon.clients.list", () => {
       update: (message) => {
         if (message.type === "daemon.clients.changed") {
           observed.push({
-            clients: message.payload.clients,
-            inboundDaemons: message.payload.inboundDaemons,
+            sessions: message.payload.sessions,
           });
         }
       },
@@ -59,11 +62,12 @@ describe("daemon.clients.list", () => {
     });
 
     const initial = await subscription.ready;
-    expect(initial.clients).toHaveLength(1);
-    expect(initial.clients[0]).toMatchObject({
+    expect(initial.sessions).toHaveLength(1);
+    expect(initial.sessions[0]).toMatchObject({
       isCurrentSession: true,
+      principalId: "owner",
       name: "Mo's MacBook Pro",
-      kind: "desktop",
+      clientType: "mobile",
       platform: "macos",
       appVersion: "0.18.1",
       transport: "local",
@@ -75,21 +79,22 @@ describe("daemon.clients.list", () => {
       clientId: "cid_phone_viewer",
       clientType: "mobile",
       appVersion: "0.18.1",
-      clientInfo: { name: "Mo's iPhone", platform: "ios", kind: "mobile" },
+      clientInfo: { name: "Mo's iPhone", platform: "ios" },
       sessionPermissions: ["daemon.read", "workspace.read"],
       reconnect: { enabled: false },
     });
     await viewer.connect();
     cleanup.push(() => viewer.close());
 
-    await expect.poll(() => observed.at(-1)?.clients.length ?? 0, { timeout: 5000 }).toBe(2);
+    await expect.poll(() => observed.at(-1)?.sessions.length ?? 0, { timeout: 5000 }).toBe(2);
 
     const latest = observed.at(-1)!;
-    const phone = latest.clients.find((entry) => entry.name === "Mo's iPhone");
+    const phone = latest.sessions.find((entry) => entry.name === "Mo's iPhone");
     expect(phone).toMatchObject({
       isCurrentSession: false,
+      principalId: "owner",
       name: "Mo's iPhone",
-      kind: "mobile",
+      clientType: "mobile",
       platform: "ios",
       permissions: ["daemon.read", "workspace.read"],
       socketCount: 1,
@@ -101,18 +106,18 @@ describe("daemon.clients.list", () => {
     // Closing the second client drops its live socketCount to 0 (reconnect grace) and notifies observers.
     await viewer.close();
     await expect
-      .poll(() => findClientSocketCount(observed, "Mo's iPhone"), { timeout: 5000 })
+      .poll(() => findSessionSocketCount(observed, "Mo's iPhone"), { timeout: 5000 })
       .toBe(0);
   });
 
-  test("reports outbound host scopes/version on A and inbound daemon + routed sessions on B", async () => {
+  test("reports outbound host scopes/version on A and flat servesHostLink + via sessions on B", async () => {
     const a = await startDaemon();
     const b = await startDaemon();
 
     const clientA = createHostClient(`127.0.0.1:${a.port}`, {
       clientId: "cid_a_owner",
       clientType: "mobile",
-      clientInfo: { name: "Laptop", platform: "macos", kind: "desktop" },
+      clientInfo: { name: "Laptop", platform: "macos" },
       reconnect: { enabled: false },
     });
     await clientA.connect();
@@ -125,7 +130,7 @@ describe("daemon.clients.list", () => {
     const clientB = createHostClient(`127.0.0.1:${b.port}`, {
       clientId: "cid_b_owner",
       clientType: "mobile",
-      clientInfo: { name: "Server UI", platform: "linux", kind: "desktop" },
+      clientInfo: { name: "Server UI", platform: "linux" },
       reconnect: { enabled: false },
     });
     await clientB.connect();
@@ -152,30 +157,35 @@ describe("daemon.clients.list", () => {
     expect(outboundHost?.permissions?.length).toBeGreaterThan(0);
     expect(outboundHost?.connectedAt).toBeTruthy();
 
-    // Open a routed client from A to B so B observes both the inbound daemon link and its routed session.
-    const serverIdA = clientA.getLastServerInfoMessage()!.serverId;
+    // Open a routed client from A to B so B observes both A (servesHostLink) and the via session.
     const serverIdB = clientB.getLastServerInfoMessage()!.serverId;
     const remoteB = await paseoA.hosts.client(serverIdB);
     cleanup.push(() => remoteB.dispose());
 
     await expect
       .poll(
-        async () => {
-          const snapshot = await clientB.listConnectedClients();
-          return snapshot.inboundDaemons[0]?.routedSessions.length ?? 0;
-        },
+        async () => countViaSessions(await clientB.listConnectedClients({ includeInternal: true })),
         { timeout: 10000 },
       )
       .toBe(1);
 
-    const snapshotB = await clientB.listConnectedClients();
-    expect(snapshotB.inboundDaemons).toHaveLength(1);
-    expect(snapshotB.inboundDaemons[0]).toMatchObject({
-      peerServerId: serverIdA,
+    const defaultSnapshotB = await clientB.listConnectedClients();
+    const hostLinkSession = defaultSnapshotB.sessions.find((entry) => entry.servesHostLink);
+    expect(hostLinkSession).toMatchObject({
+      principalId: "owner",
+      servesHostLink: true,
       transport: "local",
       socketCount: 1,
     });
-    expect(snapshotB.inboundDaemons[0]?.permissions.length).toBeGreaterThan(0);
-    expect(snapshotB.inboundDaemons[0]?.routedSessions).toHaveLength(1);
+    expect(hostLinkSession?.permissions.length).toBeGreaterThan(0);
+
+    const fullSnapshotB = await clientB.listConnectedClients({ includeInternal: true });
+    const routedSession = fullSnapshotB.sessions.find((entry) => entry.transport === "via");
+    expect(routedSession).toMatchObject({
+      principalId: "owner",
+      transport: "via",
+      viaSessionId: hostLinkSession!.sessionId,
+      socketCount: 1,
+    });
   });
 });

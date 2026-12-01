@@ -81,9 +81,6 @@ export class DaemonLinkEndpoint {
       onChannelsChanged?: () => void;
     },
   ) {}
-  listChannelSockets(): VirtualHostSocket[] {
-    return [...this.channels.values()].map((channel) => channel.socket);
-  }
   private notifyChannelsChanged(): void {
     this.parent.onChannelsChanged?.();
   }

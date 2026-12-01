@@ -274,8 +274,6 @@ export class ConnectedHosts {
       ...(this.self.version ? { appVersion: this.self.version } : {}),
       clientInfo: {
         name: this.self.label,
-        kind: "daemon",
-        peerServerId: this.self.serverId,
       },
     });
     const live: Live = {

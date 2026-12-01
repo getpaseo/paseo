@@ -7,15 +7,12 @@ import { createHostActions, type PaseoHostActions } from "./hosts/index.js";
 export type { PaseoHostActions } from "./hosts/index.js";
 export type { HostAdd, HostUpdate, HostSummary, HostDirectory } from "@getpaseo/protocol/hosts";
 export type {
-  ConnectedClientKind,
-  ConnectedClientSummary,
-  ConnectedClientTransport,
   DaemonClientsSnapshot,
+  DaemonSessionSummary,
+  DaemonSessionTransport,
   HelloClientInfo,
-  HelloClientKind,
   HelloClientPlatform,
-  InboundDaemonSummary,
-  RoutedClientSummary,
+  WSClientType,
 } from "@getpaseo/protocol/daemon-clients";
 import type { OwnedSubscription } from "./connection/index.js";
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";

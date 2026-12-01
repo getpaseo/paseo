@@ -1,13 +1,10 @@
 import type {
-  ConnectedClientKind,
-  ConnectedClientSummary,
-  ConnectedClientTransport,
   DaemonClientsSnapshot,
   DaemonPermission,
+  DaemonSessionSummary,
+  DaemonSessionTransport,
   HelloClientInfo,
-  InboundDaemonSummary,
-  RoutedClientSummary,
-  WSHelloMessage,
+  WSClientType,
 } from "@getpaseo/protocol/messages";
 
 export interface ConnectedClientIdentity {
@@ -15,13 +12,12 @@ export interface ConnectedClientIdentity {
   peer: "loopback" | "local_ipc" | "external";
   userAgent?: string;
   localEndpoint?: string;
-  hubDaemonId?: string;
 }
 
 export interface ConnectedClientRecord {
   sessionId: string;
-  clientId: string;
-  clientType: WSHelloMessage["clientType"];
+  principalId: string;
+  clientType: WSClientType;
   clientInfo: HelloClientInfo | null;
   appVersion: string | null;
   permissions: readonly DaemonPermission[];
@@ -30,54 +26,15 @@ export interface ConnectedClientRecord {
   isCurrentSession: boolean;
   isEphemeralPlugin: boolean;
   pluginId: string | null;
-  isRouted: boolean;
+  viaSessionId: string | null;
+  /** True when this session currently owns an active `DaemonLinkEndpoint`. */
+  servesHostLink: boolean;
   identity: ConnectedClientIdentity | null;
-  hubOrigin: string | null;
-  /** Routed child sessions currently multiplexed over this record's physical daemon link. */
-  routedChildren: readonly ConnectedClientRecord[];
-  /** True when this physical connection owns an active `DaemonLinkEndpoint`. */
-  hasHostLink: boolean;
 }
 
 export interface BuildConnectedClientsOptions {
   includeInternal?: boolean;
   isTailscaleEndpoint?: (localEndpoint: string) => boolean;
-}
-
-const HOST_LINK_CLIENT_ID_PREFIX = "host-link-";
-
-function parsePeerServerIdFromClientId(clientId: string): string | null {
-  if (!clientId.startsWith(HOST_LINK_CLIENT_ID_PREFIX)) return null;
-  const rest = clientId.slice(HOST_LINK_CLIENT_ID_PREFIX.length);
-  const marker = rest.lastIndexOf("-hst_");
-  if (marker > 0) return rest.slice(0, marker);
-  return null;
-}
-
-function isInboundDaemonRecord(record: ConnectedClientRecord): boolean {
-  if (record.isRouted) return false;
-  if (record.clientInfo?.kind === "daemon") return true;
-  if (record.hasHostLink) return true;
-  return record.clientId.startsWith(HOST_LINK_CLIENT_ID_PREFIX);
-}
-
-function resolveClientKind(record: ConnectedClientRecord): ConnectedClientKind {
-  if (record.isEphemeralPlugin) return "plugin";
-  const infoKind = record.clientInfo?.kind;
-  if (infoKind && infoKind !== "daemon") return infoKind;
-  if (record.identity?.transport === "hub" || record.clientType === "hub") return "hub";
-  switch (record.clientType) {
-    case "mobile":
-      return "mobile";
-    case "browser":
-      return "web";
-    case "cli":
-      return "cli";
-    case "mcp":
-      return "mcp";
-    default:
-      return "unknown";
-  }
 }
 
 function parseBrowserName(userAgent: string | undefined): string | null {
@@ -89,22 +46,21 @@ function parseBrowserName(userAgent: string | undefined): string | null {
   return null;
 }
 
-function resolveClientName(
-  record: ConnectedClientRecord,
-  kind: ConnectedClientKind,
-): string | null {
+function resolveSessionName(record: ConnectedClientRecord): string | null {
   const explicit = record.clientInfo?.name?.trim();
   if (explicit) return explicit;
   if (record.pluginId) return record.pluginId;
-  if (kind === "hub") return "Paseo Hub";
-  if (kind === "web") return parseBrowserName(record.identity?.userAgent);
+  if (record.clientType === "hub") return "Paseo Hub";
+  if (record.clientType === "browser") return parseBrowserName(record.identity?.userAgent);
   return null;
 }
 
 function resolveTransport(
-  identity: ConnectedClientIdentity | null,
+  record: ConnectedClientRecord,
   isTailscaleEndpoint?: (localEndpoint: string) => boolean,
-): ConnectedClientTransport {
+): DaemonSessionTransport {
+  if (record.viaSessionId) return "via";
+  const identity = record.identity;
   if (!identity) return "direct";
   if (identity.transport === "relay") return "relay";
   if (identity.transport === "hub") return "hub";
@@ -116,71 +72,34 @@ function resolveTransport(
   return "direct";
 }
 
-function isInternalClient(record: ConnectedClientRecord, kind: ConnectedClientKind): boolean {
-  if (record.isEphemeralPlugin || kind === "plugin") return true;
-  return kind === "cli" || kind === "mcp";
+function isInternalSession(record: ConnectedClientRecord): boolean {
+  return record.isEphemeralPlugin || record.clientType === "cli" || record.clientType === "mcp";
 }
 
-function toRoutedSummary(record: ConnectedClientRecord): RoutedClientSummary {
-  const kind = resolveClientKind(record);
-  return {
-    sessionId: record.sessionId,
-    name: resolveClientName(record, kind),
-    kind,
-    permissions: [...record.permissions],
-  };
-}
-
-function toInboundDaemonSummary(
+function toSessionSummary(
   record: ConnectedClientRecord,
   isTailscaleEndpoint?: (localEndpoint: string) => boolean,
-): InboundDaemonSummary {
-  const transport = resolveTransport(record.identity, isTailscaleEndpoint);
-  const peerServerId =
-    record.clientInfo?.peerServerId?.trim() ||
-    parsePeerServerIdFromClientId(record.clientId) ||
-    null;
-  const routedSessions = [...record.routedChildren]
-    .sort((a, b) => a.connectedAt.localeCompare(b.connectedAt))
-    .map(toRoutedSummary);
+): DaemonSessionSummary {
+  const transport = resolveTransport(record, isTailscaleEndpoint);
   return {
     sessionId: record.sessionId,
-    peerServerId,
-    name: record.clientInfo?.name?.trim() || null,
-    appVersion: record.appVersion,
-    transport,
-    permissions: [...record.permissions],
-    connectedAt: record.connectedAt,
-    socketCount: record.socketCount,
-    routedSessions,
-  };
-}
-
-function toConnectedClientSummary(
-  record: ConnectedClientRecord,
-  kind: ConnectedClientKind,
-  isTailscaleEndpoint?: (localEndpoint: string) => boolean,
-): ConnectedClientSummary {
-  const transport = resolveTransport(record.identity, isTailscaleEndpoint);
-  return {
-    sessionId: record.sessionId,
+    principalId: record.principalId,
     isCurrentSession: record.isCurrentSession,
-    kind,
-    name: resolveClientName(record, kind),
+    name: resolveSessionName(record),
     platform: record.clientInfo?.platform ?? null,
+    clientType: record.clientType,
     appVersion: record.appVersion,
     transport,
-    ...(transport === "hub" && record.hubOrigin ? { hubOrigin: record.hubOrigin } : {}),
+    ...(record.viaSessionId ? { viaSessionId: record.viaSessionId } : {}),
+    ...(record.servesHostLink ? { servesHostLink: true } : {}),
     permissions: [...record.permissions],
     connectedAt: record.connectedAt,
     socketCount: record.socketCount,
   };
 }
 
-function compareByLiveThenTime(
-  a: { socketCount: number; connectedAt: string },
-  b: { socketCount: number; connectedAt: string },
-): number {
+function compareSessions(a: DaemonSessionSummary, b: DaemonSessionSummary): number {
+  if (a.isCurrentSession !== b.isCurrentSession) return a.isCurrentSession ? -1 : 1;
   const aLive = a.socketCount > 0 ? 1 : 0;
   const bLive = b.socketCount > 0 ? 1 : 0;
   if (aLive !== bLive) return bLive - aLive;
@@ -192,33 +111,24 @@ export function buildConnectedClientsSnapshot(
   options: BuildConnectedClientsOptions = {},
 ): DaemonClientsSnapshot {
   const includeInternal = options.includeInternal === true;
-  const clients: ConnectedClientSummary[] = [];
-  const inboundDaemons: InboundDaemonSummary[] = [];
+  const sessions: DaemonSessionSummary[] = [];
 
   for (const record of records) {
-    if (record.isRouted) continue;
-
-    if (isInboundDaemonRecord(record)) {
-      inboundDaemons.push(toInboundDaemonSummary(record, options.isTailscaleEndpoint));
+    if (
+      !includeInternal &&
+      !record.isCurrentSession &&
+      !record.servesHostLink &&
+      isInternalSession(record)
+    ) {
       continue;
     }
 
-    const kind = resolveClientKind(record);
-    if (!includeInternal && !record.isCurrentSession && isInternalClient(record, kind)) {
-      continue;
-    }
-
-    clients.push(toConnectedClientSummary(record, kind, options.isTailscaleEndpoint));
+    sessions.push(toSessionSummary(record, options.isTailscaleEndpoint));
   }
 
-  clients.sort((a, b) => {
-    if (a.isCurrentSession !== b.isCurrentSession) return a.isCurrentSession ? -1 : 1;
-    return compareByLiveThenTime(a, b);
-  });
+  sessions.sort(compareSessions);
 
-  inboundDaemons.sort(compareByLiveThenTime);
-
-  return { clients, inboundDaemons };
+  return { sessions };
 }
 
 export function createConnectedClientsNotifier(debounceMs = 100): {

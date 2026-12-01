@@ -2089,6 +2089,8 @@ export const ptBR: TranslationResources = {
       tailscale: "Tailscale",
       relay: "Relay",
       hub: "Hub",
+      via: "Via {{host}}",
+      viaHost: "Via host",
       direct: "Direto",
     },
     kind: {

@@ -2102,6 +2102,8 @@ export const fr: TranslationResources = {
       tailscale: "Tailscale",
       relay: "Relais",
       hub: "Hub",
+      via: "Via {{host}}",
+      viaHost: "Via un hôte",
       direct: "Direct",
     },
     kind: {

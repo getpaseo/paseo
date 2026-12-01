@@ -215,8 +215,7 @@ export class DaemonSession {
   ): Promise<void> {
     const readSnapshot = (): DaemonClientsSnapshot =>
       this.listConnectedClients?.({ includeInternal: msg.includeInternal === true }) ?? {
-        clients: [],
-        inboundDaemons: [],
+        sessions: [],
       };
     if (!msg.observe || !this.observeConnectedClients) {
       const snapshot = readSnapshot();
@@ -224,8 +223,7 @@ export class DaemonSession {
         type: "daemon.clients.list.response",
         payload: {
           requestId: msg.requestId,
-          clients: snapshot.clients,
-          inboundDaemons: snapshot.inboundDaemons,
+          sessions: snapshot.sessions,
         },
       });
       return;
@@ -239,8 +237,7 @@ export class DaemonSession {
           type: "daemon.clients.changed",
           payload: {
             subscriptionId: owner.id,
-            clients: snapshot.clients,
-            inboundDaemons: snapshot.inboundDaemons,
+            sessions: snapshot.sessions,
           },
         });
       });
@@ -250,8 +247,7 @@ export class DaemonSession {
         payload: {
           requestId: msg.requestId,
           subscriptionId: owner.id,
-          clients: snapshot.clients,
-          inboundDaemons: snapshot.inboundDaemons,
+          sessions: snapshot.sessions,
         },
       });
     } catch (error) {

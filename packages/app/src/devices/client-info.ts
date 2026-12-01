@@ -29,7 +29,6 @@ export function resolveAppClientIdentity(): {
     return {
       clientType: "mobile",
       clientInfo: {
-        kind: "desktop",
         platform: mapDesktopPlatform(desktop?.platform),
         ...(label ? { name: label.slice(0, 128) } : {}),
       },
@@ -41,7 +40,6 @@ export function resolveAppClientIdentity(): {
   return {
     clientType: "browser",
     clientInfo: {
-      kind: "web",
       platform: "web",
       ...(browserName ? { name: browserName } : {}),
     },

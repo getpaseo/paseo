@@ -16,7 +16,6 @@ export function resolveAppClientIdentity(): {
   return {
     clientType: "mobile",
     clientInfo: {
-      kind: "mobile",
       platform: mapNativePlatform(Platform.OS),
       ...(deviceName ? { name: deviceName.slice(0, 128) } : {}),
     },

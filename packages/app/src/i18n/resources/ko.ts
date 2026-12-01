@@ -2063,6 +2063,8 @@ export const ko: TranslationResources = {
       tailscale: "Tailscale",
       relay: "릴레이",
       hub: "Hub",
+      via: "{{host}} 경유",
+      viaHost: "호스트 경유",
       direct: "직접 연결",
     },
     kind: {

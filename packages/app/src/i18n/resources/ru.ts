@@ -2088,6 +2088,8 @@ export const ru: TranslationResources = {
       tailscale: "Tailscale",
       relay: "Ретранслятор",
       hub: "Hub",
+      via: "Через {{host}}",
+      viaHost: "Через хост",
       direct: "Напрямую",
     },
     kind: {

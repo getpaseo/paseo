@@ -2077,7 +2077,7 @@ export class DaemonClientCore {
       },
       responseType: "daemon.clients.list.response",
     });
-    return { clients: result.clients, inboundDaemons: result.inboundDaemons };
+    return { sessions: result.sessions };
   }
   observeConnectedClients(options?: {
     includeInternal?: boolean;
@@ -2093,8 +2093,7 @@ export class DaemonClientCore {
       });
       if (!result.subscriptionId) throw new Error("Host omitted subscription identity");
       const snapshot = {
-        clients: result.clients,
-        inboundDaemons: result.inboundDaemons,
+        sessions: result.sessions,
         subscriptionId: result.subscriptionId,
       };
       accept(snapshot);

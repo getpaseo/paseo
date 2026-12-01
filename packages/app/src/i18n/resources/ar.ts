@@ -2051,6 +2051,8 @@ export const ar: TranslationResources = {
       tailscale: "Tailscale",
       relay: "التتابع",
       hub: "Hub",
+      via: "عبر {{host}}",
+      viaHost: "عبر مضيف",
       direct: "مباشر",
     },
     kind: {

@@ -511,6 +511,7 @@ interface SessionConnectionBase {
   appVersion: string | null;
   clientCapabilities: Record<string, unknown> | null;
   connectedAt: string;
+  viaSessionId: string | null;
   lastIdentity: ConnectedClientIdentity | null;
   connectionLogger: pino.Logger;
   sockets: Set<WebSocketLike>;
@@ -624,6 +625,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly pendingConnections: Map<WebSocketLike, PendingConnection> = new Map();
   private readonly sessions: Map<WebSocketLike, SessionConnection> = new Map();
   private readonly socketLocalEndpoints = new WeakMap<object, string>();
+  private readonly socketViaSessionIds = new WeakMap<WebSocketLike, string>();
   private readonly socketIdentities: Map<WebSocketLike, WebSocketConnectionIdentity> = new Map();
   private readonly externalSessionsByKey: Map<string, ReconnectableSessionConnection> = new Map();
   private readonly pluginSocketIds = new WeakMap<WebSocketLike, string>();
@@ -1810,6 +1812,7 @@ export class VoiceAssistantWebSocketServer {
       appVersion,
       clientCapabilities,
       connectedAt: new Date().toISOString(),
+      viaSessionId: this.socketViaSessionIds.get(ws) ?? null,
       lastIdentity: this.toConnectedClientIdentity(ws, identity),
       connectionLogger,
       sockets: new Set([ws]),
@@ -1953,7 +1956,6 @@ export class VoiceAssistantWebSocketServer {
       peer: identity.peer,
       ...(identity.userAgent ? { userAgent: identity.userAgent } : {}),
       ...(localEndpoint ? { localEndpoint } : {}),
-      ...(identity.hubDaemonId ? { hubDaemonId: identity.hubDaemonId } : {}),
     };
   }
 
@@ -1965,24 +1967,24 @@ export class VoiceAssistantWebSocketServer {
       ...this.sessions.values(),
       ...this.externalSessionsByKey.values(),
     ]);
-    const hubOrigin = this.hubRelationships?.status().hubOrigin ?? null;
 
-    const toRecord = (
-      connection: SessionConnection,
-      routedChildren: readonly ConnectedClientRecord[],
-      hasHostLink: boolean,
-    ): ConnectedClientRecord => {
+    const records: ConnectedClientRecord[] = [];
+    for (const connection of allConnections) {
+      let servesHostLink = false;
       let identity = connection.lastIdentity;
+      let liveViaSessionId: string | null = null;
       for (const socket of connection.sockets) {
-        const current = this.toConnectedClientIdentity(socket, this.socketIdentities.get(socket));
-        if (current) {
-          identity = current;
-          break;
+        if (this.hostLinks.has(socket)) servesHostLink = true;
+        if (!liveViaSessionId) {
+          liveViaSessionId = this.socketViaSessionIds.get(socket) ?? null;
         }
+        const current = this.toConnectedClientIdentity(socket, this.socketIdentities.get(socket));
+        if (current) identity = current;
       }
-      return {
+      const viaSessionId = connection.sockets.size > 0 ? liveViaSessionId : connection.viaSessionId;
+      records.push({
         sessionId: connection.session.getSessionId(),
-        clientId: connection.clientId,
+        principalId: connection.principalId,
         clientType: connection.clientType,
         clientInfo: connection.clientInfo,
         appVersion: connection.appVersion,
@@ -1992,29 +1994,10 @@ export class VoiceAssistantWebSocketServer {
         isCurrentSession: callerSession !== null && connection.session === callerSession,
         isEphemeralPlugin: connection.lifecycle === "ephemeral-plugin",
         pluginId: connection.lifecycle === "ephemeral-plugin" ? connection.pluginId : null,
-        isRouted: connection.session.isRouted(),
+        viaSessionId,
+        servesHostLink,
         identity,
-        hubOrigin: connection.principalId.startsWith("hub:") ? hubOrigin : null,
-        routedChildren,
-        hasHostLink,
-      };
-    };
-
-    const records: ConnectedClientRecord[] = [];
-    for (const connection of allConnections) {
-      let hasHostLink = false;
-      const childConnections = new Set<SessionConnection>();
-      for (const socket of connection.sockets) {
-        const link = this.hostLinks.get(socket);
-        if (!link) continue;
-        hasHostLink = true;
-        for (const childSocket of link.listChannelSockets()) {
-          const child = this.sessions.get(childSocket);
-          if (child) childConnections.add(child);
-        }
-      }
-      const routedChildren = [...childConnections].map((child) => toRecord(child, [], false));
-      records.push(toRecord(connection, routedChildren, hasHostLink));
+      });
     }
 
     return buildConnectedClientsSnapshot(records, {
@@ -2237,6 +2220,7 @@ export class VoiceAssistantWebSocketServer {
     existing.permissionCeiling = message.sessionPermissions;
     existing.clientType = message.clientType;
     if (message.clientInfo) existing.clientInfo = message.clientInfo;
+    existing.viaSessionId = this.socketViaSessionIds.get(ws) ?? null;
     existing.lastIdentity = this.toConnectedClientIdentity(ws, pending.identity);
     existing.session.setPermissions(pending.admission!.permissions);
     existing.session.setRouted(message.routed === true);
@@ -3099,11 +3083,13 @@ export class VoiceAssistantWebSocketServer {
         routed: () => connection.session.isRouted(),
         bufferedAmount: () => this.socketBufferedAmount(ws),
         delivery: connection.session.delivery,
-        admit: (socket, permissions) =>
-          this.attachSocket(socket, undefined, undefined, false, {
+        admit: (socket, permissions) => {
+          this.socketViaSessionIds.set(socket, connection.session.getSessionId());
+          return this.attachSocket(socket, undefined, undefined, false, {
             principalId: connection.principalId,
             permissions,
-          }),
+          });
+        },
         onChannelsChanged: () => this.connectedClientsNotifier.notify(),
       });
       this.hostLinks.set(ws, link);

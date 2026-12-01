@@ -2072,6 +2072,8 @@ export const ja: TranslationResources = {
       tailscale: "Tailscale",
       relay: "リレー",
       hub: "Hub",
+      via: "{{host}} 経由",
+      viaHost: "ホスト経由",
       direct: "ダイレクト",
     },
     kind: {

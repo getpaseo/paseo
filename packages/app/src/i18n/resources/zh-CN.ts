@@ -2033,6 +2033,8 @@ export const zhCN: TranslationResources = {
       tailscale: "Tailscale",
       relay: "中继",
       hub: "Hub",
+      via: "经由 {{host}}",
+      viaHost: "经由主机",
       direct: "直连",
     },
     kind: {
