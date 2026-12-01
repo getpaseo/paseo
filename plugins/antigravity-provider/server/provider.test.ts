@@ -1435,3 +1435,90 @@ it("marks a turn failed when agy streams a silent agent executor error and resol
     await connection.close();
   }
 });
+
+it.each([
+  {
+    scenario: "an error frame without its leading newline",
+    chunks: ["⚠ agent executor error: execution failed"],
+    stopReason: "end_turn",
+    expected: { state: "failed", error: { message: "agent executor error: execution failed" } },
+  },
+  {
+    scenario: "a trailing error frame split across chunks",
+    chunks: ["Checking files.", "\n⚠ agent executor ", "error: execution failed\n"],
+    stopReason: "end_turn",
+    expected: { state: "failed", error: { message: "agent executor error: execution failed" } },
+  },
+  {
+    scenario: "a quoted error that starts its own chunk mid-line",
+    chunks: ["The log said ", "⚠ agent executor error: example only"],
+    stopReason: "end_turn",
+    expected: { state: "completed" },
+  },
+  {
+    scenario: "a reply after the error frame",
+    chunks: ["\n⚠ agent executor error: execution failed\n", "Recovered."],
+    stopReason: "end_turn",
+    expected: { state: "completed" },
+  },
+  {
+    scenario: "a cancelled prompt",
+    chunks: ["\n⚠ agent executor error: execution failed\n"],
+    stopReason: "cancelled",
+    expected: { state: "canceled" },
+  },
+])("settles a prompt with $scenario", async ({ chunks, stopReason, expected }) => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") {
+        send({ id, result: { protocolVersion: 1 } });
+      } else if (method === "session/new") {
+        send({ id, result: { sessionId: "native", configOptions: [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }] }] } });
+        send({ method: "session/update", params: { sessionId: "native", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      } else if (method === "session/prompt") {
+        for (const text of ${JSON.stringify(chunks)}) {
+          send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+        }
+        send({ id, result: { stopReason: ${JSON.stringify(stopReason)} } });
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "frame",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect.poll(() => events.some((event) => event.type === "session.ready")).toBe(true);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "frame",
+      prompt: {
+        clientMessageId: "prompt",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "go" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find((event) => event.type === "session.turn" && event.state !== "started"),
+      )
+      .toMatchObject(expected);
+  } finally {
+    await connection.close();
+  }
+});

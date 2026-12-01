@@ -17,28 +17,13 @@ const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
 
-// agy 1.5.17 formats internal executor failures as "\n⚠ agent executor error: ...\n"
-// (or "\n⚠ failed to construct executor: ...\n") in an agent_message_chunk and settles
-// session/prompt with stopReason: "end_turn".
+// agy reports an internal executor failure as assistant text framed "\n⚠ <message>\n" and still
+// ends the turn with end_turn (seen on agy 1.5.17 to 1.5.19). The framed form may follow a reply;
+// without the leading newline it only counts when it is the whole message, so quotes stay replies.
+const trailingExecutorError =
+  /\n⚠ ((?:agent executor error|failed to construct executor): [^\r\n]+)\n$/;
 const standaloneExecutorError =
-  /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor):\s*[^\r\n]+)$/i;
-const chunkExecutorError =
-  /^\n?⚠\ufe0f?\s*((?:agent executor error|failed to construct executor):\s*[^\r\n]+)\n?$/i;
-
-function extractSilentExecutorError(
-  lastAssistantMessage: string | undefined,
-  lastAssistantChunk: string | undefined,
-): string | null {
-  if (lastAssistantMessage) {
-    const standalone = standaloneExecutorError.exec(lastAssistantMessage.trim());
-    if (standalone?.[1]) return standalone[1].trim();
-  }
-  if (lastAssistantChunk) {
-    const chunk = chunkExecutorError.exec(lastAssistantChunk);
-    if (chunk?.[1]) return chunk[1].trim();
-  }
-  return null;
-}
+  /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/;
 
 // agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
 const builtInCommands = new Set([
@@ -58,10 +43,12 @@ const antigravity: AcpTransformer = {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
-  turnEnd({ stopReason, lastAssistantMessage, lastAssistantChunk }) {
-    if (stopReason !== "end_turn") return null;
-    const message = extractSilentExecutorError(lastAssistantMessage, lastAssistantChunk);
-    return message ? { state: "failed", error: { message } } : null;
+  turnEnd({ stopReason, lastAssistantMessage }) {
+    if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
+    const match =
+      trailingExecutorError.exec(lastAssistantMessage) ??
+      standaloneExecutorError.exec(lastAssistantMessage);
+    return match ? { state: "failed", error: { message: match[1] } } : null;
   },
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.

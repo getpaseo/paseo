@@ -568,7 +568,7 @@ type PendingPermission = PendingToolPermission | PendingElicitation;
 type DeferredTurnOutcome =
   | { type: "complete"; terminalizeTools: boolean }
   | { type: "cancel" }
-  | { type: "fail"; error: { message: string } };
+  | { type: "fail"; error: ProviderError };
 
 interface DeferredTurnState {
   timer: ReturnType<typeof setTimeout> | null;
@@ -589,7 +589,6 @@ interface ActivePrompt {
   replyState: DeferredReplyState;
   deferred: DeferredTurnState | null;
   lastAssistantMessage?: string;
-  lastAssistantChunk?: string;
 }
 
 const DEFAULT_DEFERRED_SETTLE_DELAY_MS = 500;
@@ -1777,11 +1776,9 @@ class AcpRuntime {
       const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
       this.messages.set(id, text);
-      if (update.sessionUpdate === "agent_message_chunk") {
-        this.recordTurnAssistantText(text, update.content.text);
-      } else {
-        this.recordTurnAssistantText();
-      }
+      this.recordLastAssistantMessage(
+        update.sessionUpdate === "agent_message_chunk" ? text : undefined,
+      );
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
@@ -1798,16 +1795,14 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      if (update.sessionUpdate === "tool_call") {
-        this.fallbackChunkIds.clear();
-        this.recordTurnAssistantText();
-      }
+      if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
+      this.recordLastAssistantMessage(undefined);
       this.reduceToolCall(update, wireSeq);
       return;
     }
     if (update.sessionUpdate === "plan") {
       this.fallbackChunkIds.clear();
-      this.recordTurnAssistantText();
+      this.recordLastAssistantMessage(undefined);
     }
     this.reduceStateUpdate(update, wireSeq);
   }
@@ -2130,7 +2125,7 @@ class AcpRuntime {
   private finishPromptTurn(
     turnId: string,
     state: "completed" | "failed" | "canceled",
-    error?: { message: string },
+    error?: ProviderError,
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
     this.fallbackChunkIds.clear();
@@ -2211,7 +2206,6 @@ class AcpRuntime {
         this.fallbackChunkIds.clear();
         active.lastPromptResponseWireSeq = null;
         active.lastAssistantMessage = undefined;
-        active.lastAssistantChunk = undefined;
         if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
         const response = await this.call(
           this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
@@ -2219,7 +2213,7 @@ class AcpRuntime {
         await this.drainNotifications();
         if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
         if (response.usage) this.recordTurnUsage(active.turnId, response.usage);
-        this.settleSteerResponse(active, response.stopReason);
+        this.settleSteerResponse(active, input.prompt.clientMessageId, response.stopReason);
       } catch (error) {
         await this.drainNotifications();
         if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
@@ -2229,16 +2223,7 @@ class AcpRuntime {
             error: { message: describeError(error) },
           });
         } else {
-          this.emit({
-            type: "session.notice",
-            sessionId: this.options.boundarySessionId,
-            notice: {
-              id: `acp:steer-error:${input.prompt.clientMessageId}`,
-              severity: "error",
-              title: "Follow-up prompt failed",
-              description: describeError(error),
-            },
-          });
+          this.emitSteerFailure(input.prompt.clientMessageId, describeError(error));
         }
       } finally {
         if (active.lastPromptResponseWireSeq === null) {
@@ -2414,20 +2399,42 @@ class AcpRuntime {
     });
   }
 
-  private recordTurnAssistantText(message?: string, chunk?: string): void {
+  private recordLastAssistantMessage(message: string | undefined): void {
     if (this.replayWindow !== null || !this.activePrompt) return;
     this.activePrompt.lastAssistantMessage = message;
-    this.activePrompt.lastAssistantChunk = chunk;
   }
 
-  private settleSteerResponse(active: ActivePrompt, stopReason: string): void {
+  private emitSteerFailure(clientMessageId: string, description: string): void {
+    this.emit({
+      type: "session.notice",
+      sessionId: this.options.boundarySessionId,
+      notice: {
+        id: `acp:steer-error:${clientMessageId}`,
+        severity: "error",
+        title: "Follow-up prompt failed",
+        description,
+      },
+    });
+  }
+
+  private settleSteerResponse(
+    active: ActivePrompt,
+    clientMessageId: string,
+    stopReason: string,
+  ): void {
     if (stopReason === "cancelled") {
       this.finishDeferredTurn(active, { type: "cancel" });
       return;
     }
     const turnFailure = this.evaluateTurnEnd(active, stopReason);
     if (turnFailure) {
-      this.finishDeferredTurn(active, { type: "fail", error: turnFailure.error });
+      // Steers Paseo already accepted are still queued behind this one. Report this reply and
+      // let the last one settle the turn.
+      if (active.wirePromptsInFlight > 1) {
+        this.emitSteerFailure(clientMessageId, turnFailure.error.message);
+      } else {
+        this.finishDeferredTurn(active, { type: "fail", error: turnFailure.error });
+      }
       return;
     }
     if (stopReason !== "end_turn" && active.wirePromptsInFlight === 1) {
@@ -2438,12 +2445,11 @@ class AcpRuntime {
   private evaluateTurnEnd(
     active: ActivePrompt,
     stopReason: string,
-  ): { state: "failed"; error: { message: string } } | null {
+  ): { state: "failed"; error: ProviderError } | null {
     const context: AcpTurnEndContext = {
       sessionId: this.options.boundarySessionId,
       stopReason,
       lastAssistantMessage: active.lastAssistantMessage,
-      lastAssistantChunk: active.lastAssistantChunk,
     };
     for (const transformer of this.transformers) {
       const outcome = transformer.turnEnd?.(context);
