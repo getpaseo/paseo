@@ -251,7 +251,10 @@ describe("paseo config file substrate", () => {
     try {
       const read = readPaseoConfigForEdit(tempDir);
       vi.advanceTimersByTime(5_000);
-      await expect(read).rejects.toThrow("Timed out reading paseo.json. Reload to try again.");
+      await expect(read).resolves.toEqual({
+        ok: false,
+        error: { code: "project_config_read_timeout" },
+      });
     } finally {
       vi.useRealTimers();
     }

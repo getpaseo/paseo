@@ -3469,6 +3469,8 @@ export const ja: TranslationResources = {
         missingTitle: "このホストにはこのプロジェクトがありません",
         missingSingleHost: "選択したホストにはこのプロジェクトの記録がありません。",
         transportTitle: "paseo.jsonを読み込めませんでした",
+        readTimeout:
+          "paseo.json の読み取りがタイムアウトしました。再読み込みしてもう一度お試しください。",
         transportFallback: "ホストが応答しませんでした。",
         failedTitle: "paseo.jsonを読み込めませんでした",
         failedDescription: "再読み込みして再試行してください。",

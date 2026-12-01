@@ -157,8 +157,14 @@ const errorCalloutTestId: Record<ErrorKind, string> = {
   read_failed: "read-failed-callout",
 };
 
-export async function expectProjectSettingsError(page: Page, kind: ErrorKind): Promise<void> {
-  await expect(page.getByTestId(errorCalloutTestId[kind])).toBeVisible({ timeout: 15_000 });
+export async function expectProjectSettingsError(
+  page: Page,
+  kind: ErrorKind,
+  description?: string,
+): Promise<void> {
+  const callout = page.getByTestId(errorCalloutTestId[kind]);
+  await expect(callout).toBeVisible({ timeout: 15_000 });
+  if (description) await expect(callout).toContainText(description);
 }
 
 export async function expectNoProjectSettingsError(
@@ -286,6 +292,7 @@ export async function unblockPaseoConfigWrites(repoPath: string): Promise<void> 
 // rpc_error shape the daemon emits for failed async session requests.
 export async function installReadTransportFailure(
   page: Page,
+  failure: { code: string; error: string },
 ): Promise<{ allowRecovery: () => void }> {
   let shouldFailReads = true;
 
@@ -305,8 +312,7 @@ export async function installReadTransportFailure(
                 payload: {
                   requestId,
                   requestType: "read_project_config_request",
-                  error: "Test read transport failure.",
-                  code: "transport",
+                  ...failure,
                 },
               },
             }),

@@ -26,7 +26,7 @@ export const MAX_PASEO_CONFIG_BYTES = 256 * 1024;
 
 export type ReadPaseoConfigForEditResult =
   | { ok: true; config: PaseoConfigRaw | null; revision: PaseoConfigRevision | null }
-  | { ok: false; error: ProjectConfigRpcError };
+  | { ok: false; error: ProjectConfigRpcError | { code: "project_config_read_timeout" } };
 export type ReadPaseoConfigResult =
   | { ok: true; config: PaseoConfig | null }
   | { ok: false; configPath: string; error: unknown };
@@ -346,9 +346,8 @@ export async function readPaseoConfigForEdit(
   try {
     return (await projectConfig.read(repoRoot)).edit;
   } catch (error) {
-    // The session dispatcher correlates failed reads with the client's retryable RPC error.
     if (error instanceof ProjectConfigReadTimeoutError) {
-      throw new Error("Timed out reading paseo.json. Reload to try again.", { cause: error });
+      return { ok: false, error: { code: "project_config_read_timeout" } };
     }
     return { ok: false, error: { code: "invalid_project_config" } };
   }
