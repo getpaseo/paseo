@@ -680,7 +680,8 @@ When the vendor says when to ask again, such as a rate limit's `Retry-After`, re
 older versions ignore the field. Paseo then does not call `fetch()` for that account before
 `retryAt`, except when the user selects **Refresh**. If the vendor must not be called early even on
 Refresh, keep the wait in your source and answer from it. Put the reason in `error` and leave the
-time out: the card adds the time left until `retryAt` and counts it down.
+time out: the Usage card counts down to `retryAt`, and `paseo usage` prints it. Clients older than
+0.18.3 show only `error`.
 
 Built-in session routes:
 
