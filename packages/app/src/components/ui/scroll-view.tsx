@@ -7,11 +7,13 @@ import {
 } from "react-native";
 import { BottomSheetScrollView, BottomSheetFlatList } from "@gorhom/bottom-sheet";
 import {
+  GestureDetector,
   ScrollView as GestureScrollView,
   FlatList as GestureFlatList,
   type NativeViewGestureHandlerProps,
 } from "react-native-gesture-handler";
 import { isNative } from "@/constants/platform";
+import { usePanelAwareHorizontalScrollGesture } from "@/mobile-panels/gestures";
 import { useAttachSheetContentDrag, useIsInsideBottomSheet } from "./bottom-sheet-scope";
 import { withContentDrag } from "./content-drag";
 
@@ -28,7 +30,10 @@ const HorizontalFlatList = GestureFlatList as unknown as <Item>(
 export const ScrollView = forwardRef<NativeScrollView, ScrollViewProps>(
   function ScrollView(props, ref) {
     const inSheet = useIsInsideBottomSheet();
-    if (!inSheet) return <PageScrollView {...props} ref={ref} />;
+    if (!inSheet) {
+      const PageScroll = props.horizontal && isNative ? HorizontalPageScrollView : PageScrollView;
+      return <PageScroll {...props} ref={ref} />;
+    }
     if (props.horizontal) {
       return isNative ? (
         <GestureScrollView {...props} ref={ref} disallowInterruption />
@@ -41,6 +46,21 @@ export const ScrollView = forwardRef<NativeScrollView, ScrollViewProps>(
 );
 
 const PageScrollView = withContentDrag<ScrollViewProps, NativeScrollView>(NativeScrollView);
+
+const PanelAwareScrollView = forwardRef<NativeScrollView, ScrollViewProps>(
+  function PanelAwareScrollView(props, ref) {
+    const gesture = usePanelAwareHorizontalScrollGesture(props.scrollEnabled !== false);
+    return (
+      <GestureDetector gesture={gesture}>
+        <NativeScrollView {...props} ref={ref} />
+      </GestureDetector>
+    );
+  },
+);
+
+const HorizontalPageScrollView = withContentDrag<ScrollViewProps, NativeScrollView>(
+  PanelAwareScrollView,
+);
 
 const SheetScrollView = withContentDrag<ScrollViewProps, NativeScrollView>(
   SheetScroll,

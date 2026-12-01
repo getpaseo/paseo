@@ -12,14 +12,15 @@ import { useMobilePanelsRuntime } from "./provider";
 import { resolveMobilePanelGestureIntent } from "./gesture-intent";
 
 /** A horizontal surface takes the current touch before either panel opens. */
-export function usePanelAwareHorizontalScrollGesture() {
+export function usePanelAwareHorizontalScrollGesture(enabled = true) {
   const { leftOpenGestureRef, rightOpenGestureRef } = useMobilePanelsRuntime();
   return useMemo(
     () =>
       Gesture.Native()
+        .enabled(enabled)
         .blocksExternalGesture(leftOpenGestureRef, rightOpenGestureRef)
         .disallowInterruption(true),
-    [leftOpenGestureRef, rightOpenGestureRef],
+    [enabled, leftOpenGestureRef, rightOpenGestureRef],
   );
 }
 
