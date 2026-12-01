@@ -73,6 +73,20 @@ describe("resolveWorkspaceScriptLink", () => {
     });
   });
 
+  it("keeps learned direct route service links on the daemon's loopback interface", () => {
+    expect(
+      resolveLink({
+        type: "directTcp",
+        endpoint: "100.100.1.5:6767",
+        display: "100.100.1.5:6767",
+        learnedFromConnectionId: "relay:relay.paseo.sh:443",
+      }),
+    ).toEqual({
+      label: "localhost:3000",
+      url: "http://localhost:3000",
+    });
+  });
+
   it("ignores legacy *.localhost proxy URLs and returns localhost:<port>", () => {
     expect(
       resolveLink(null, {

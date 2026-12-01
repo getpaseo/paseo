@@ -138,7 +138,12 @@ export type ConnectionLinkImport =
 
 export type ActiveConnection =
   | { type: "routed"; endpoint: string; display: string }
-  | { type: "directTcp"; endpoint: string; display: string }
+  | {
+      type: "directTcp";
+      endpoint: string;
+      display: string;
+      learnedFromConnectionId?: string;
+    }
   | { type: "directSocket"; endpoint: string; display: "socket" }
   | { type: "directPipe"; endpoint: string; display: "pipe" }
   | { type: "remoteSsh"; endpoint: string; display: string }
@@ -308,6 +313,9 @@ function toActiveConnection(connection: HostConnection): ActiveConnection {
       type: "directTcp",
       endpoint: connection.endpoint,
       display: connection.endpoint,
+      ...(connection.learnedFromConnectionId
+        ? { learnedFromConnectionId: connection.learnedFromConnectionId }
+        : {}),
     };
   }
   return {

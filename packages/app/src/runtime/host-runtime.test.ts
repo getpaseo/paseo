@@ -1026,6 +1026,36 @@ describe("HostRuntimeController", () => {
     expect(controller.getSnapshot().agentDirectoryStatus).toBe("initial_loading");
   });
 
+  it("exposes learned-route provenance on the active connection", async () => {
+    const learned: HostConnection = {
+      id: "direct:100.100.1.5:6767",
+      type: "directTcp",
+      endpoint: "100.100.1.5:6767",
+      learnedFromConnectionId: relayPrimary.id,
+      daemonPublicKeyB64: "pk_test",
+    };
+    const controller = new HostRuntimeController({
+      host: makeHost({ connections: [relayPrimary, learned] }),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          throw new Error("probe unavailable");
+        },
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+
+    await controller.activateConnection({ connectionId: learned.id });
+
+    expect(controller.getSnapshot().activeConnection).toEqual({
+      type: "directTcp",
+      endpoint: learned.endpoint,
+      display: learned.endpoint,
+      learnedFromConnectionId: relayPrimary.id,
+    });
+    await controller.stop();
+  });
+
   it("passes resolved client id into created active clients", async () => {
     const host = makeHost({
       connections: [

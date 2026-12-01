@@ -23,7 +23,7 @@ function buildLocalServiceUrl(
   port: number | null,
 ): string | null {
   if (port === null) return null;
-  if (activeConnection?.type !== "directTcp") {
+  if (activeConnection?.type !== "directTcp" || activeConnection.learnedFromConnectionId) {
     return `http://localhost:${port}`;
   }
   try {
