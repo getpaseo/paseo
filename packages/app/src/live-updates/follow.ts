@@ -145,6 +145,17 @@ export function createLiveUpdateFollow(ports: FollowPorts) {
     accept,
     getId: () => currentId,
     stopped,
+    waitForStop(id: string): Promise<void> {
+      if (currentId !== id) return Promise.resolve();
+      return new Promise((resolve) => {
+        const listener = () => {
+          if (currentId === id) return;
+          listeners.delete(listener);
+          resolve();
+        };
+        listeners.add(listener);
+      });
+    },
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener);

@@ -1,6 +1,6 @@
 import { NativeModule, requireNativeModule } from "expo";
 import * as Notifications from "expo-notifications";
-import { AppState } from "react-native";
+import { AppRegistry, AppState } from "react-native";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildAgentDeepLink } from "@getpaseo/protocol/agent-deep-link";
 import { queryClient } from "@/data/query-client";
@@ -70,6 +70,15 @@ export const liveUpdateFollow = createLiveUpdateFollow({
   endedMessage: () => i18n.t("liveUpdates.ended"),
   disabledMessage: () => i18n.t("liveUpdates.disabled"),
 });
+
+// Android pauses React Native timers after Home, including request timeouts and
+// reconnect backoff. Keep those timers available only for the native follow lifetime.
+AppRegistry.registerHeadlessTask(
+  "PaseoLiveUpdates",
+  () =>
+    ({ id }: { id: string }) =>
+      liveUpdateFollow.waitForStop(id),
+);
 
 // Owned for the JS module lifetime, not by a menu that unmounts when it closes.
 native.addListener("onTick", ({ id }) => {

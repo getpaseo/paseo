@@ -202,4 +202,37 @@ describe("follow a task in Android Live Updates", () => {
     await expect(follow.start(target)).resolves.toBeUndefined();
     expect(follow.getSnapshot().error).toContain("Permission denied");
   });
+
+  it.each(["stop", "native", "replace"] as const)(
+    "releases the background JS task on %s without ending a newer follow",
+    async (action) => {
+      const { follow } = setup();
+      await follow.start(target);
+      const id = follow.getId()!;
+      const finished = vi.fn();
+      const task = follow.waitForStop(id).then(finished);
+      await follow.tick(id);
+      expect(finished).not.toHaveBeenCalled();
+      if (action === "stop") await follow.stop();
+      if (action === "native") follow.stopped(id, "expired");
+      if (action === "replace") await follow.start({ ...target, agentId: "other" });
+      await task;
+      expect(finished).toHaveBeenCalledOnce();
+      await expect(follow.waitForStop(id)).resolves.toBeUndefined();
+      if (action === "replace") expect(follow.getSnapshot().target?.agentId).toBe("other");
+    },
+  );
+
+  it("releases a background task when its native start rejects", async () => {
+    const { follow, ports } = setup();
+    const tasks: Promise<void>[] = [];
+    ports.start.mockImplementation(async ({ id }) => {
+      const finished = follow.waitForStop(id);
+      tasks.push(finished);
+      throw new Error("Service unavailable");
+    });
+    await follow.start(target);
+    await expect(Promise.all(tasks)).resolves.toEqual([undefined]);
+    expect(follow.getSnapshot().error).toContain("Service unavailable");
+  });
 });

@@ -81,6 +81,14 @@ test.describe("Workspace session rename (compact tab switcher)", () => {
 
       const renameItem = page.getByTestId(`${menuBase}-rename`);
       await expect(renameItem).toBeVisible({ timeout: 10_000 });
+      await expect
+        .poll(async () => {
+          const bounds = await renameItem.boundingBox();
+          return bounds ? bounds.y + bounds.height : Number.POSITIVE_INFINITY;
+        })
+        .toBeLessThanOrEqual(MOBILE_VIEWPORT.height);
+      await expect(page.getByTestId(`follow-task-${session.agentId}`)).toHaveCount(0);
+      await captureScreen(page, testInfo, "compact-agent-actions-web");
       await renameItem.click();
 
       const modalPrefix = `workspace-tab-rename-modal-agent-${session.agentId}`;

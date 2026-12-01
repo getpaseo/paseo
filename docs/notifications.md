@@ -37,7 +37,9 @@ decline promotion show an ongoing notification. Verify the collapsed island on
 the target device: an expanded card or drawer notification does not prove it works.
 See Android's [Live Updates requirements](https://developer.android.com/develop/ui/views/notifications/live-update).
 
-Following owns a foreground service only while the selected task is active.
+Following owns a foreground service and a Headless JS task only while the selected
+task is active. The JS task keeps React Native request timeouts and reconnect
+timers running after Home; native events alone do not keep those timers running.
 It reuses the existing host client, so it cannot guarantee network access during
 Doze or an OEM background restriction. A native freshness deadline removes
 promotion after 30 seconds without confirmed status and ends following after
