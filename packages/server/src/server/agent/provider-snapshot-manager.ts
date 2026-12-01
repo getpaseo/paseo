@@ -1,6 +1,7 @@
 import { normalizeAgentModelCatalog, type ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -409,11 +410,31 @@ export class ProviderSnapshotManager {
     }
     // Refresh each known workspace target: provider keys hit the freshly populated global
     // catalogue above, while target-scoped providers discover again in their own context.
+    const cwds = await this.pruneMissingWorkspaceTargets();
     await Promise.all(
-      [...this.targets.keys()]
-        .filter((cwd) => cwd !== homeCwd)
-        .map((cwd) => this.warmUp(createWorkspaceSnapshotTarget(cwd), providers)),
+      cwds.map((cwd) => this.warmUp(createWorkspaceSnapshotTarget(cwd), providers)),
     );
+  }
+
+  /**
+   * Forgets workspace targets whose directory is gone (archived or deleted worktrees) and returns
+   * the rest. Probing a missing cwd can only run into the provider's ready timeout, and those
+   * probes share each provider's discovery limiter with the agents being created. A client that
+   * asks about the cwd again registers it again.
+   */
+  private async pruneMissingWorkspaceTargets(): Promise<string[]> {
+    const cwds = [...this.targets.keys()].filter((cwd) => !isGlobalProviderSnapshotKey(cwd));
+    const isMissing = await Promise.all(cwds.map(directoryIsMissing));
+    const live: string[] = [];
+    cwds.forEach((cwd, index) => {
+      if (!isMissing[index]) {
+        live.push(cwd);
+        return;
+      }
+      this.targets.delete(cwd);
+      this.catalogs.delete(targetCatalogKey(cwd));
+    });
+    return live;
   }
 
   async warmUpSnapshotForCwd(options: ProviderSnapshotWarmUpOptions): Promise<void> {
@@ -1223,9 +1244,10 @@ export class ProviderSnapshotManager {
             `Timed out resolving ${provider} catalogue key`,
           )
         : await Promise.resolve(undefined);
-      key = JSON.stringify(
-        sharedKey === undefined ? ["target", snapshotCwd] : ["provider", sharedKey],
-      );
+      key =
+        sharedKey === undefined
+          ? targetCatalogKey(snapshotCwd)
+          : JSON.stringify(["provider", sharedKey]);
     } catch (error) {
       if (currentBinding() !== binding) return currentBinding()?.promise;
       binding.refresh = undefined;
@@ -1621,6 +1643,22 @@ export function resolveSnapshotCwd(cwd?: string | null): string {
     resolved = `${resolved}\\`;
   }
   return resolved;
+}
+
+async function directoryIsMissing(cwd: string): Promise<boolean> {
+  try {
+    await stat(cwd);
+    return false;
+  } catch (error) {
+    // Anything else (permissions, I/O) leaves the decision to the provider's own probe.
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
+/** Catalogue key for a provider without a shared cache key; pruning evicts by the same key. */
+function targetCatalogKey(cwd: string): string {
+  return JSON.stringify(["target", cwd]);
 }
 
 function resolveProviderSnapshotTarget(cwd?: string | null): ProviderSnapshotTarget {
