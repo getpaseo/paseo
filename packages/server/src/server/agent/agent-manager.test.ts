@@ -4284,8 +4284,17 @@ test("gates project-resource approval by trusted workspaceId across session boun
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-project-trust-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
 
+  class ProjectTrustSession extends TestAgentSession {
+    override describePersistence(): AgentPersistenceHandle {
+      return { provider: "pi", sessionId: this.id };
+    }
+  }
+
   class ProjectTrustCaptureClient extends TestAgentClient {
-    constructor() { super("pi"); }
+    constructor() {
+      super("pi");
+    }
+
     readonly launchContexts: AgentLaunchContext[] = [];
 
     override async createSession(
@@ -4293,7 +4302,7 @@ test("gates project-resource approval by trusted workspaceId across session boun
       launchContext?: AgentLaunchContext,
     ): Promise<AgentSession> {
       this.launchContexts.push(launchContext ?? {});
-      return new TestAgentSession(config);
+      return new ProjectTrustSession(config);
     }
 
     override async resumeSession(
@@ -4302,7 +4311,7 @@ test("gates project-resource approval by trusted workspaceId across session boun
       launchContext?: AgentLaunchContext,
     ): Promise<AgentSession> {
       this.launchContexts.push(launchContext ?? {});
-      return new TestAgentSession({
+      return new ProjectTrustSession({
         provider: this.provider,
         cwd: config?.cwd ?? (handle.metadata?.cwd as string) ?? process.cwd(),
       });
@@ -4314,7 +4323,7 @@ test("gates project-resource approval by trusted workspaceId across session boun
     ) {
       this.launchContexts.push(context.launchContext ?? {});
       return {
-        session: new TestAgentSession(context.config),
+        session: new ProjectTrustSession(context.config),
         config: context.storedConfig,
         persistence: {
           provider: this.provider,
@@ -4366,6 +4375,13 @@ test("gates project-resource approval by trusted workspaceId across session boun
   });
   expect(client.launchContexts[4]?.approveProjectResources).toBeUndefined();
 
+  const firstSessionId = "00000000-0000-4000-8000-000000000495";
+  const record = (await storage.get(trusted.id))!;
+  await storage.upsert({ ...record, id: firstSessionId, persistence: null });
+  const firstSession = await manager.createAgentFromRecord(firstSessionId);
+  expect(client.launchContexts[5]?.approveProjectResources).toBe(true);
+  await firstSession.session.close();
+
   await trusted.session.close();
   await untrusted.session.close();
   await resumed.session.close();
@@ -4379,7 +4395,7 @@ test("propagates workspace-trust resolution failures instead of launching unappr
   const storage = new AgentStorage(join(workdir, "agents"), logger);
 
   const manager = new AgentManager({
-    clients: { codex: new TestAgentClient() },
+    clients: { pi: new TestAgentClient("pi") },
     registry: storage,
     resolveWorkspaceProjectResourceApproval: async () => {
       throw new Error("workspace registry unavailable");
@@ -4388,7 +4404,7 @@ test("propagates workspace-trust resolution failures instead of launching unappr
   });
 
   await expect(
-    manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    manager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
       workspaceId: "some-workspace",
       approveProjectResources: true,
     }),

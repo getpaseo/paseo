@@ -16,17 +16,14 @@ import type {
   AgentSession,
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
-import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createDaemonTestContext } from "../test-utils/daemon-test-context.js";
 
 test("loads archived records for history and active records with the interactive default", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "agent-loading-purpose-"));
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
-  const baseClient = createTestAgentClients().pi;
-  if (!baseClient) {
-    throw new Error("expected Pi test client");
-  }
+  const baseClient = createTestAgentClient("pi");
 
   const resumeOptions: Array<AgentResumeSessionOptions | undefined> = [];
   const launchContexts: AgentLaunchContext[] = [];

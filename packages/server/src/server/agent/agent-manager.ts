@@ -312,6 +312,8 @@ interface ResumeAgentOptions {
   owner?: AgentOwner;
   background?: boolean;
   attention?: AttentionState;
+  internal?: boolean;
+  approveProjectResources?: boolean;
 }
 
 interface PluginToolCall {
@@ -531,20 +533,6 @@ export interface CreateAgentOptions {
   background?: boolean;
 }
 
-export interface ResumeAgentOptions {
-  metadata?: AgentMetadata;
-  background?: boolean;
-  attention?: AttentionState;
-  createdAt?: Date;
-  updatedAt?: Date;
-  lastUserMessageAt?: Date | null;
-  labels?: Record<string, string>;
-  workspaceId?: string;
-  owner?: AgentOwner;
-  internal?: boolean;
-  approveProjectResources?: boolean;
-}
-
 export interface AgentManagerOptions {
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
@@ -564,7 +552,7 @@ export interface AgentManagerOptions {
   hasActiveVoiceTools?: (agentId: string) => boolean;
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
   /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
-  resolveWorkspaceProjectResourceApproval?: (workspaceId: string) => Promise<boolean>;
+  resolveWorkspaceProjectResourceApproval?: (workspaceId: string, cwd: string) => Promise<boolean>;
   appendSystemPrompt?: string;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
@@ -1113,6 +1101,7 @@ function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
     owner: storedRecord.owner,
     background: storedRecord.background,
     attention: extractAttention(storedRecord),
+    approveProjectResources: !storedRecord.archivedAt,
   };
 }
 
@@ -2062,6 +2051,7 @@ export class AgentManager {
           config,
           resolvedAgentId,
           {
+            approveProjectResources: !record.archivedAt,
             labels: record.labels,
             metadata: record.metadata,
             workspaceId: record.workspaceId,
@@ -2269,7 +2259,7 @@ export class AgentManager {
         background: options?.background,
         ...agentEntityData(record ?? options),
         approveProjectResources: options?.approveProjectResources === true,
-        internal: record?.internal === true || options?.internal === true,
+        internal: (record ?? options)?.internal,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -2645,6 +2635,7 @@ export class AgentManager {
       toResumeConfigFromStored(storedRecord),
       agentId,
       {
+        approveProjectResources: !storedRecord.archivedAt,
         labels: storedRecord.labels,
         metadata: storedRecord.metadata,
         workspaceId: storedRecord.workspaceId,
@@ -2841,6 +2832,8 @@ export class AgentManager {
           background: source.background,
           labels: source.labels,
           metadata: source.metadata,
+          approveProjectResources: true,
+          internal: source.internal,
         },
       );
       const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -8123,17 +8116,31 @@ export class AgentManager {
       },
     };
     await this.attachLaunchPaseoTools(context, agentId, client, paseoToolPolicy);
+    await this.attachProjectResourceApproval(context, client, cwd, opening);
+    return context;
+  }
+
+  private async attachProjectResourceApproval(
+    context: AgentLaunchContext,
+    client: AgentClient,
+    cwd: string,
+    opening?: {
+      purpose: PluginSessionOpenRequest["purpose"];
+      workspaceId?: string | null;
+      approveProjectResources?: boolean;
+      internal?: boolean;
+    },
+  ): Promise<void> {
     if (
       client.provider === "pi" &&
       opening?.purpose === "interactive" &&
       opening.approveProjectResources === true &&
       opening.internal !== true &&
       opening.workspaceId &&
-      (await this.isWorkspaceTrustedForProjectResources(opening.workspaceId))
+      (await this.resolveWorkspaceProjectResourceApproval?.(opening.workspaceId, cwd))
     ) {
       context.approveProjectResources = true;
     }
-    return context;
   }
 
   private async attachLaunchPaseoTools(
@@ -8161,13 +8168,6 @@ export class AgentManager {
       });
       if (useNativeTools) context.paseoTools = catalog;
     }
-  }
-
-  private async isWorkspaceTrustedForProjectResources(workspaceId: string): Promise<boolean> {
-    if (!this.resolveWorkspaceProjectResourceApproval) {
-      return false;
-    }
-    return await this.resolveWorkspaceProjectResourceApproval(workspaceId);
   }
 
   private resolveProviderLaunchConfig(
