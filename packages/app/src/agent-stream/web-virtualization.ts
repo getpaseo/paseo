@@ -70,6 +70,10 @@ export function estimateStreamItemHeight({
     case "thought":
     case "turn_summary":
       return COLLAPSED_TOOL_SEQUENCE_ROW_HEIGHT_ESTIMATE;
+    case "plugin":
+      // Common plugin rows (route badges, collapsed thought/tool cards, hidden markers) are mostly
+      // compact single-line rows, so reuse 40px to avoid large overestimation shrinkage.
+      return COLLAPSED_TOOL_SEQUENCE_ROW_HEIGHT_ESTIMATE;
     case "todo_list":
       return 144;
     case "notification":

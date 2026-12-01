@@ -2555,9 +2555,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             await runGhJson(
               [
                 "api",
-                `${repoPath}/check-runs/${checkRunId}/annotations`,
-                "-f",
-                `per_page=${CHECK_ANNOTATION_PAGE_MAX}`,
+                `${repoPath}/check-runs/${checkRunId}/annotations?per_page=${CHECK_ANNOTATION_PAGE_MAX}`,
               ],
               {
                 cwd: input.cwd,
@@ -2575,9 +2573,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
               await runGhJson(
                 [
                   "api",
-                  `${repoPath}/actions/runs/${workflowRunId}/jobs`,
-                  "-f",
-                  `per_page=${ACTIONS_JOB_PAGE_MAX}`,
+                  `${repoPath}/actions/runs/${workflowRunId}/jobs?per_page=${ACTIONS_JOB_PAGE_MAX}`,
                 ],
                 {
                   cwd: input.cwd,
@@ -2597,15 +2593,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
                 run,
                 cache: checkLogTailCache,
               });
-              truncated ||= log.logTruncated;
+              truncated ||= log?.logTruncated ?? false;
               failedJobs.push({
                 jobId: job.jobId,
                 name: job.name,
                 status: job.status,
                 conclusion: job.conclusion,
                 url: job.url,
-                logTail: log.logTail,
-                logTruncated: log.logTruncated,
+                ...log,
               });
             }
           }
@@ -2805,12 +2800,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         args,
         { cwd: input.cwd },
         z.object({
-          url: z.string(),
+          html_url: z.string(),
           number: z.number(),
         }),
         "{}",
       );
-      return parsed;
+      return { url: parsed.html_url, number: parsed.number };
     },
 
     async mergePullRequest(input) {
@@ -4267,7 +4262,7 @@ async function getCachedCheckLogTail(input: {
   job: CheckFailedJob & { completedAt?: string };
   run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   cache: Map<string, { logTail: string; logTruncated: boolean }>;
-}): Promise<{ logTail: string; logTruncated: boolean }> {
+}): Promise<{ logTail: string; logTruncated: boolean } | undefined> {
   const key = `${input.job.jobId}:${input.job.completedAt ?? ""}`;
   const cached = input.cache.get(key);
   if (cached) {
@@ -4276,11 +4271,13 @@ async function getCachedCheckLogTail(input: {
     return cached;
   }
 
-  const capped = capCheckLogTail(
-    await input.run(["api", `${input.repoPath}/actions/jobs/${input.job.jobId}/logs`], {
-      cwd: input.cwd,
-    }),
-  );
+  const log = await input
+    .run(["api", `${input.repoPath}/actions/jobs/${input.job.jobId}/logs`], { cwd: input.cwd })
+    .catch(() => undefined);
+  if (log === undefined) {
+    return undefined;
+  }
+  const capped = capCheckLogTail(log);
   input.cache.set(key, capped);
   while (input.cache.size > CHECK_LOG_TAIL_CACHE_MAX_ENTRIES) {
     const oldestKey = input.cache.keys().next().value;

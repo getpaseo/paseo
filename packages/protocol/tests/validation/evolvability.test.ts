@@ -198,6 +198,61 @@ describe("unknown list variants degrade to one skipped element", () => {
       },
     });
   });
+
+  it("skips a queued message item with an unknown sender variant and keeps the update", () => {
+    const knownItem = {
+      id: "msg-1",
+      seq: 1,
+      enqueuedAt: "2026-11-30T08:00:00.000Z",
+      text: "Check logs",
+      sender: { kind: "user" },
+      held: false,
+      state: "queued",
+    };
+    const futureItem = {
+      id: "msg-2",
+      seq: 2,
+      enqueuedAt: "2026-11-30T08:00:01.000Z",
+      text: "Future trigger",
+      sender: { kind: "future_trigger", source: "cron" },
+      held: false,
+      state: "queued",
+    };
+    const envelope = session({
+      type: "agent.queue.update",
+      payload: {
+        epoch: "epoch-1",
+        prevSeq: 1,
+        seq: 3,
+        event: {
+          upserts: [
+            { seq: 2, value: knownItem },
+            { seq: 3, value: futureItem },
+          ],
+          removals: [],
+        },
+      },
+    });
+
+    const generated = validateWSOutboundMessage(envelope);
+    const zod = safeParseSkippingUnknownVariants(WSOutboundMessageSchema, envelope);
+
+    expect(generated).toMatchObject({
+      success: true,
+      data: {
+        message: {
+          payload: {
+            epoch: "epoch-1",
+            prevSeq: 1,
+            seq: 3,
+            event: { upserts: [{ seq: 2, value: knownItem }], removals: [] },
+          },
+        },
+      },
+    });
+    expect(zod.success).toBe(true);
+    expect(zod.success && zod.data).toEqual(generated.success && generated.data);
+  });
 });
 
 describe("what still fails", () => {

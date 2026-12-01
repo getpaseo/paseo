@@ -59,9 +59,14 @@ describe("submitAgentInput", () => {
     expect(clearDraft).toHaveBeenCalledWith("sent");
   });
 
-  it.each(["failed", "submitted"] as const)(
-    "preserves edits made while a send is pending (%s)",
-    async (outcome) => {
+  it.each([
+    { delivery: "send", outcome: "failed" },
+    { delivery: "send", outcome: "submitted" },
+    { delivery: "queue", outcome: "failed" },
+    { delivery: "queue", outcome: "queued" },
+  ] as const)(
+    "preserves edits made while a $delivery is pending ($outcome)",
+    async ({ delivery, outcome }) => {
       let revision = 0;
       let text = "first message";
       let attachments = ["first.txt"];
@@ -77,9 +82,9 @@ describe("submitAgentInput", () => {
       const result = submitAgentInput({
         message: text,
         attachments,
-        isAgentRunning: false,
+        isAgentRunning: delivery === "queue",
         canSubmit: true,
-        queueMessage: vi.fn(),
+        queueMessage: () => deferred.promise,
         submitMessage: () => deferred.promise,
         clearDraft: () => {
           setUserInput("");
@@ -146,41 +151,71 @@ describe("submitAgentInput", () => {
     expect(clearDraft).toHaveBeenCalledWith("sent");
   });
 
-  it("queues while the agent is running and clears the composer immediately", async () => {
-    const queueMessage = vi.fn();
-    const submitMessage = vi.fn();
-    const clearDraft = vi.fn();
-    const setUserInput = vi.fn();
-    const setAttachments = vi.fn();
-    const setSendError = vi.fn();
-    const setIsProcessing = vi.fn();
-
-    await expect(
+  function queueingComposer(queueMessage: () => Promise<void>) {
+    const composer = {
+      text: "  queued message  ",
+      attachments: [{ id: "img-1" }],
+      error: null as string | null,
+      draft: "active",
+      isProcessing: false,
+    };
+    const sent: string[] = [];
+    const submit = () =>
       submitAgentInput({
-        message: "  queued message  ",
-        attachments: [{ id: "img-1" }],
+        message: composer.text,
+        attachments: composer.attachments,
         isAgentRunning: true,
         canSubmit: true,
         queueMessage,
-        submitMessage,
-        clearDraft,
-        setUserInput,
-        setAttachments,
-        setSendError,
-        setIsProcessing,
-      }),
-    ).resolves.toBe("queued");
+        submitMessage: async ({ message }) => {
+          sent.push(message);
+        },
+        clearDraft: (lifecycle) => {
+          composer.draft = lifecycle;
+        },
+        setUserInput: (text) => {
+          composer.text = text;
+        },
+        setAttachments: (attachments) => {
+          composer.attachments = attachments;
+        },
+        setSendError: (message) => {
+          composer.error = message;
+        },
+        setIsProcessing: (isProcessing) => {
+          composer.isProcessing = isProcessing;
+        },
+      });
+    return { composer, sent, submit };
+  }
 
-    expect(queueMessage).toHaveBeenCalledWith({
-      message: "queued message",
-      attachments: [{ id: "img-1" }],
+  it("queues while the agent is running and stays busy until the host accepts", async () => {
+    const accepted = createDeferredPromise<void>();
+    const { composer, sent, submit } = queueingComposer(() => accepted.promise);
+
+    const result = submit();
+
+    expect(composer).toMatchObject({ text: "", attachments: [], isProcessing: true });
+    accepted.resolve();
+    await expect(result).resolves.toBe("queued");
+    expect(composer).toMatchObject({ draft: "sent", isProcessing: false, error: null });
+    expect(sent).toEqual([]);
+  });
+
+  it("restores the composer when the host does not accept a queued message", async () => {
+    const { composer, submit } = queueingComposer(async () => {
+      throw new Error("Host disconnected");
     });
-    expect(submitMessage).not.toHaveBeenCalled();
-    expect(setUserInput).toHaveBeenCalledWith("");
-    expect(setAttachments).toHaveBeenCalledWith([]);
-    expect(setSendError).not.toHaveBeenCalled();
-    expect(setIsProcessing).not.toHaveBeenCalled();
-    expect(clearDraft).not.toHaveBeenCalled();
+
+    await expect(submit()).resolves.toBe("failed");
+
+    expect(composer).toEqual({
+      text: "queued message",
+      attachments: [{ id: "img-1" }],
+      error: "Host disconnected",
+      draft: "active",
+      isProcessing: false,
+    });
   });
 
   it("restores the composer when submit fails", async () => {

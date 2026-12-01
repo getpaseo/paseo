@@ -1,9 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
+  PluginListingDetailSchema,
   PluginListingIndexSchema,
   PluginRegistryIndexSchema,
   PublishedPluginDetailSchema,
+  pluginAuthorCount,
+  pluginFundingLinks,
+  pluginHealthScore,
+  pluginHealthTone,
   pluginMediaKind,
+  pluginReleasesUrl,
+  pluginReportBugUrl,
+  pluginReviewNoteCount,
+  pluginReviewTone,
+  pluginRevisionBadge,
+  pluginRevisionDestinationKind,
+  pluginRevisions,
+  pluginSafeHttpsUrl,
+  pluginSafeLinks,
+  pluginScorecardGlance,
+  selectRelatedPlugins,
 } from "./plugin-registry.js";
 
 describe("plugin media kind", () => {
@@ -92,5 +108,216 @@ describe("plugin listings sent to apps", () => {
       plugins: [LEGACY_PLUGIN, future],
     });
     expect(index.plugins.map((plugin) => plugin.artifact.kind)).toEqual(["git", "oci"]);
+  });
+
+  it("parses scorecard, history, author enrichment, links, funding, and requirements optionally", () => {
+    const detail = PluginListingDetailSchema.parse({
+      ...LEGACY_PLUGIN,
+      requirements: { paseo: ">=0.8.0" },
+      author: {
+        github: "acme",
+        name: "Acme",
+        bio: "Builds developer plugins.",
+        website: "https://acme.dev",
+      },
+      links: [{ label: "Docs", url: "https://acme.dev/docs", icon: "book" }],
+      funding: [{ platform: "github", url: "https://github.com/sponsors/acme" }],
+      scorecardSummary: {
+        health: { grade: "excellent" },
+        review: { status: "passed", score: 4, noteCount: 0 },
+      },
+      readme: "# Acme theme",
+      health: {
+        grade: "excellent",
+        summary: "Actively maintained.",
+        signals: [
+          { id: "hygiene", summary: "Overview, icon, and license present." },
+          { id: "maintenance", summary: "Updated 4 days ago." },
+          { id: "responsiveness", summary: "90% of issues closed." },
+          { id: "adoption", summary: "1.4k installs." },
+          { id: "custom-check", label: "Custom signal", summary: "Falls through cleanly." },
+        ],
+      },
+      review: {
+        status: "passed",
+        score: 4,
+        reviewedAt: "2026-11-27T00:00:00.000Z",
+        reviewUrl: "https://github.com/getpaseo/plugins/pull/100",
+        policyUrl: "https://example.com/review-policy",
+        platforms: ["desktop", "web", "ios", "android"],
+        notes: [],
+        passed: [{ id: "integrity", summary: "Pinned artifact verified." }],
+        capabilities: [
+          {
+            id: "cap.multi-host",
+            label: "Multi-host access",
+            summary: "Reads workspaces across connected hosts.",
+            details: "Calls getPaseoClient(serverId) in src/client/store.ts.",
+          },
+        ],
+      },
+      history: [
+        {
+          label: "v1.0.0",
+          kind: "git",
+          commit: "a".repeat(40),
+          tag: "v1.0.0",
+          publishedAt: "2026-11-27T00:00:00.000Z",
+          url: "https://github.com/acme/theme/releases/tag/v1.0.0",
+          reviewUrl: "https://github.com/getpaseo/plugins/pull/100",
+        },
+      ],
+    });
+    expect(detail.health?.grade).toBe("excellent");
+    expect(detail.health?.signals).toHaveLength(5);
+    expect(detail.review?.capabilities).toHaveLength(1);
+    expect(detail.history).toHaveLength(1);
+    expect(detail.links?.[0].label).toBe("Docs");
+    expect(detail.funding?.[0].platform).toBe("github");
+  });
+
+  it("keeps listings parseable when the registry introduces a new health grade or review status", () => {
+    const index = PluginRegistryIndexSchema.parse({
+      ...LEGACY_INDEX,
+      plugins: [
+        {
+          ...LEGACY_PLUGIN,
+          scorecardSummary: {
+            health: { grade: "stale" },
+            review: { status: "flagged", score: 1, noteCount: 2 },
+          },
+        },
+      ],
+    });
+    expect(index.plugins[0].scorecardSummary?.health?.grade).toBe("stale");
+    expect(index.plugins[0].scorecardSummary?.review?.status).toBe("flagged");
+  });
+});
+
+describe("plugin registry helpers", () => {
+  it("allows only https URLs for safe links", () => {
+    expect(pluginSafeHttpsUrl("https://example.com/docs")).toBe("https://example.com/docs");
+    expect(pluginSafeHttpsUrl("http://example.com")).toBeUndefined();
+    expect(pluginSafeHttpsUrl("javascript:alert(1)")).toBeUndefined();
+    expect(pluginSafeHttpsUrl(undefined)).toBeUndefined();
+  });
+
+  it("keeps all valid https action links and funding links without arbitrary caps", () => {
+    const links = Array.from({ length: 7 }, (_, i) => ({
+      label: `Link ${i + 1}`,
+      url: `https://example.com/${i + 1}`,
+    }));
+    expect(
+      pluginSafeLinks({
+        links: [...links, { label: "Bad", url: "javascript:alert(1)" }],
+      }),
+    ).toHaveLength(7);
+
+    expect(
+      pluginFundingLinks({
+        funding: [
+          { platform: "github", url: "https://github.com/sponsors/acme" },
+          { platform: "opencollective", url: "https://opencollective.com/acme", label: "OC" },
+          { platform: "bad", url: "http://insecure.example.com" },
+        ],
+      }),
+    ).toHaveLength(2);
+  });
+
+  it("never fabricates a passing review when scorecard data is absent", () => {
+    expect(pluginScorecardGlance({})).toEqual({});
+    expect(pluginReviewNoteCount({})).toBe(0);
+
+    const glance = pluginScorecardGlance(
+      { scorecardSummary: { health: { grade: "good" } } },
+      {
+        review: {
+          status: "passed_with_notes",
+          score: 3,
+          notes: [{ id: "n1", summary: "Caveat" }],
+          passed: [],
+          capabilities: [],
+        },
+      },
+    );
+    expect(glance).toEqual({
+      health: { grade: "good", score: 3, tone: "success" },
+      review: { status: "passed_with_notes", score: 3, tone: "warning" },
+    });
+    expect(
+      pluginReviewNoteCount(
+        { scorecardSummary: { review: { status: "passed", score: 4, noteCount: 0 } } },
+        {
+          review: {
+            status: "passed_with_notes",
+            score: 3,
+            notes: [{ id: "n1", summary: "Caveat" }],
+            passed: [],
+            capabilities: [],
+          },
+        },
+      ),
+    ).toBe(1);
+    expect(pluginHealthScore("low")).toBe(1);
+    expect(pluginHealthTone("fair")).toBe("warning");
+    expect(pluginReviewTone("unreviewed")).toBe("danger");
+  });
+
+  it("derives GitHub issue and release URLs and classifies revisions from fields", () => {
+    expect(pluginReportBugUrl("https://github.com/acme/monorepo/tree/HEAD/packages/theme")).toBe(
+      "https://github.com/acme/monorepo/issues/new",
+    );
+    expect(pluginReleasesUrl("https://github.com/acme/monorepo/tree/HEAD/packages/theme")).toBe(
+      "https://github.com/acme/monorepo/releases",
+    );
+    expect(pluginReportBugUrl("https://gitlab.com/acme/theme")).toBeUndefined();
+    expect(pluginReleasesUrl("https://gitlab.com/acme/theme")).toBeUndefined();
+
+    expect(pluginRevisionDestinationKind({ kind: "npm" })).toBe("npm");
+    expect(
+      pluginRevisionDestinationKind({ kind: "git", tag: "v1.0.0", commit: "a".repeat(40) }),
+    ).toBe("release");
+    expect(pluginRevisionDestinationKind({ kind: "git", commit: "a".repeat(40) })).toBe("commit");
+    expect(pluginRevisionDestinationKind({ kind: "oci" })).toBe("source");
+    expect(pluginRevisionBadge({ kind: "git", tag: "v1.0.0", commit: "1234567890" })).toBe(
+      "git · 1234567",
+    );
+    expect(pluginRevisionBadge({ kind: "npm" })).toBe("npm");
+    expect(
+      pluginAuthorCount([{ id: "alice/a" }, { id: "alice/b" }, { id: "bob/c" }], "alice"),
+    ).toBe(2);
+  });
+
+  it("ranks related plugins by shared categories, then author, then installs", () => {
+    const current = { id: "alice/radar", categories: ["git", "sidebar"], installs: 500 };
+    const candidates = [
+      current,
+      { id: "bob/theme", categories: ["themes"], installs: 5000 },
+      { id: "alice/other", categories: ["themes"], installs: 10 },
+      { id: "carol/git-ui", categories: ["git", "sidebar"], installs: 200 },
+      { id: "dave/git-only", categories: ["git"], installs: 900 },
+    ];
+    expect(selectRelatedPlugins(candidates, current, 3).map((p) => p.id)).toEqual([
+      "carol/git-ui",
+      "dave/git-only",
+      "alice/other",
+    ]);
+  });
+
+  it("falls back to current artifact pin when revision history is omitted", () => {
+    const gitRevisions = pluginRevisions({
+      artifact: { kind: "git", commit: "0123456789abcdef0123456789abcdef01234567" },
+      repository: { url: "https://github.com/acme/theme" },
+      updatedAt: "2026-11-27T00:00:00.000Z",
+    });
+    expect(gitRevisions).toEqual([
+      {
+        label: "0123456",
+        kind: "git",
+        commit: "0123456789abcdef0123456789abcdef01234567",
+        publishedAt: "2026-11-27T00:00:00.000Z",
+        url: "https://github.com/acme/theme/commit/0123456789abcdef0123456789abcdef01234567",
+      },
+    ]);
   });
 });
