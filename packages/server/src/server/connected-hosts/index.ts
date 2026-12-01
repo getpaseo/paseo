@@ -275,6 +275,7 @@ export class ConnectedHosts {
       clientInfo: {
         name: this.self.label,
       },
+      hostLink: true,
     });
     const live: Live = {
       client,

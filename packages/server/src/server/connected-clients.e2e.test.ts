@@ -28,6 +28,10 @@ function countViaSessions(snapshot: DaemonClientsSnapshot): number {
   return snapshot.sessions.filter((entry) => entry.transport === "via").length;
 }
 
+function findHostLinkSession(snapshot: DaemonClientsSnapshot) {
+  return snapshot.sessions.find((entry) => entry.servesHostLink);
+}
+
 describe("daemon.clients.list", () => {
   test("lists and observes live sessions with clientInfo, principalId, scopes, and access.manage enforcement", async () => {
     const host = await startDaemon();
@@ -157,6 +161,22 @@ describe("daemon.clients.list", () => {
     expect(outboundHost?.permissions?.length).toBeGreaterThan(0);
     expect(outboundHost?.connectedAt).toBeTruthy();
 
+    // Even before any routed client opens, B's default snapshot immediately lists the idle inbound host link.
+    await expect
+      .poll(
+        async () => findHostLinkSession(await clientB.listConnectedClients())?.socketCount ?? 0,
+        { timeout: 10000 },
+      )
+      .toBe(1);
+    const idleHostLink = findHostLinkSession(await clientB.listConnectedClients());
+    expect(idleHostLink).toMatchObject({
+      principalId: "owner",
+      servesHostLink: true,
+      transport: "local",
+      socketCount: 1,
+    });
+    expect(idleHostLink?.permissions.length).toBeGreaterThan(0);
+
     // Open a routed client from A to B so B observes both A (servesHostLink) and the via session.
     const serverIdB = clientB.getLastServerInfoMessage()!.serverId;
     const remoteB = await paseoA.hosts.client(serverIdB);
@@ -169,23 +189,21 @@ describe("daemon.clients.list", () => {
       )
       .toBe(1);
 
-    const defaultSnapshotB = await clientB.listConnectedClients();
-    const hostLinkSession = defaultSnapshotB.sessions.find((entry) => entry.servesHostLink);
-    expect(hostLinkSession).toMatchObject({
-      principalId: "owner",
-      servesHostLink: true,
-      transport: "local",
-      socketCount: 1,
-    });
-    expect(hostLinkSession?.permissions.length).toBeGreaterThan(0);
-
     const fullSnapshotB = await clientB.listConnectedClients({ includeInternal: true });
     const routedSession = fullSnapshotB.sessions.find((entry) => entry.transport === "via");
     expect(routedSession).toMatchObject({
       principalId: "owner",
       transport: "via",
-      viaSessionId: hostLinkSession!.sessionId,
+      viaSessionId: idleHostLink!.sessionId,
       socketCount: 1,
     });
+
+    // Disconnecting A keeps its session in reconnect grace (socketCount: 0) with servesHostLink intact.
+    await paseoA.hosts.update(outboundHost!.registrationId, { enabled: false });
+    await expect
+      .poll(async () => findHostLinkSession(await clientB.listConnectedClients())?.socketCount, {
+        timeout: 10000,
+      })
+      .toBe(0);
   });
 });

@@ -8971,6 +8971,7 @@ export const WSHelloMessageSchema = z.object({
   type: z.literal("hello"),
   sessionPermissions: z.array(DaemonPermissionSchema).optional(),
   routed: z.boolean().optional(),
+  hostLink: z.boolean().optional(),
   producer: z
     .object({ serverId: z.string().min(1).max(256), sourceId: z.string().min(1).max(1024) })
     .optional(),

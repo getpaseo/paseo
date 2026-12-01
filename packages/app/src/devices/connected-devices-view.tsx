@@ -241,6 +241,11 @@ function InboundDaemonRow({
           <Text style={styles.nestedValue}>{connectedLabel}</Text>
         </SettingsRow>
       ) : null}
+      {daemon.socketCount === 0 ? (
+        <SettingsRow label={t("devices.details.status")}>
+          <Text style={styles.nestedValue}>{t("devices.status.reconnecting")}</Text>
+        </SettingsRow>
+      ) : null}
     </SettingsCollapsibleRow>
   );
 }

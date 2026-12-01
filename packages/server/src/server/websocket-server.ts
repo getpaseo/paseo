@@ -512,6 +512,7 @@ interface SessionConnectionBase {
   clientCapabilities: Record<string, unknown> | null;
   connectedAt: string;
   viaSessionId: string | null;
+  servesHostLink: boolean;
   lastIdentity: ConnectedClientIdentity | null;
   connectionLogger: pino.Logger;
   sockets: Set<WebSocketLike>;
@@ -1719,6 +1720,7 @@ export class VoiceAssistantWebSocketServer {
     clientId: string;
     clientType: WSHelloMessage["clientType"];
     clientInfo: NonNullable<WSHelloMessage["clientInfo"]> | null;
+    servesHostLink: boolean;
     appVersion: string | null;
     clientCapabilities: Record<string, unknown> | null;
     connectionLogger: pino.Logger;
@@ -1731,6 +1733,7 @@ export class VoiceAssistantWebSocketServer {
       clientId,
       clientType,
       clientInfo,
+      servesHostLink,
       appVersion,
       clientCapabilities,
       connectionLogger,
@@ -1809,6 +1812,7 @@ export class VoiceAssistantWebSocketServer {
       clientId,
       clientType,
       clientInfo,
+      servesHostLink,
       appVersion,
       clientCapabilities,
       connectedAt: new Date().toISOString(),
@@ -1970,7 +1974,7 @@ export class VoiceAssistantWebSocketServer {
 
     const records: ConnectedClientRecord[] = [];
     for (const connection of allConnections) {
-      let servesHostLink = false;
+      let servesHostLink = connection.servesHostLink;
       let identity = connection.lastIdentity;
       let liveViaSessionId: string | null = null;
       for (const socket of connection.sockets) {
@@ -2088,6 +2092,7 @@ export class VoiceAssistantWebSocketServer {
       clientId,
       clientType: message.clientType,
       clientInfo: message.clientInfo ?? null,
+      servesHostLink: message.hostLink === true,
       appVersion: message.appVersion ?? null,
       clientCapabilities: message.capabilities ?? null,
       connectionLogger,
@@ -2220,6 +2225,7 @@ export class VoiceAssistantWebSocketServer {
     existing.permissionCeiling = message.sessionPermissions;
     existing.clientType = message.clientType;
     if (message.clientInfo) existing.clientInfo = message.clientInfo;
+    if (message.hostLink) existing.servesHostLink = true;
     existing.viaSessionId = this.socketViaSessionIds.get(ws) ?? null;
     existing.lastIdentity = this.toConnectedClientIdentity(ws, pending.identity);
     existing.session.setPermissions(pending.admission!.permissions);
@@ -3093,6 +3099,7 @@ export class VoiceAssistantWebSocketServer {
         onChannelsChanged: () => this.connectedClientsNotifier.notify(),
       });
       this.hostLinks.set(ws, link);
+      connection.servesHostLink = true;
       this.connectedClientsNotifier.notify();
     }
     return link;
