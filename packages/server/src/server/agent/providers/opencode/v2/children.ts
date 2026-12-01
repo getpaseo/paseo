@@ -32,7 +32,7 @@ interface Child {
   parentID: string;
   timeline: V2Timeline;
   history: SessionMessageInfo[];
-  signature?: string;
+  presentation?: Extract<ProviderSubagentInputEvent, { type: "upsert" }>;
 }
 export class SessionChildren {
   private readonly children = new Map<string, Child>();
@@ -44,6 +44,9 @@ export class SessionChildren {
   private draining: Promise<void> | null = null;
   private closed = false;
   constructor(private readonly options: ChildrenOptions) {}
+  hasRunning(): boolean {
+    return [...this.children.values()].some((child) => child.presentation?.status === "running");
+  }
   close() {
     this.closed = true;
     this.clearFlushTimer();
@@ -234,9 +237,8 @@ export class SessionChildren {
       cwd: info.location.directory,
       timestamp: new Date(info.time.updated).toISOString(),
     };
-    const signature = JSON.stringify(presentation);
-    if (child.signature !== signature) {
-      child.signature = signature;
+    if (JSON.stringify(child.presentation) !== JSON.stringify(presentation)) {
+      child.presentation = presentation;
       this.options.emit({ type: "provider_subagent", provider: "opencode", event: presentation });
     }
     const synced = await syncTailMessages(this.options.client(), info.id, child.history);

@@ -4,9 +4,12 @@ import type { AgentStorage } from "../../agent-storage.js";
 import type { AgentMessageDelivery } from "../../agent-messages/index.js";
 import { buildStoredAgentPayload, toAgentPayload } from "../../agent-projections.js";
 import { serializeSnapshotWithMetadata } from "../../mcp-shared.js";
-import { createHostObservationResolver, type ToolHosts } from "../../host-operations/index.js";
+import {
+  createHostObservationResolver,
+  type HostObservationEvent,
+  type ToolHosts,
+} from "../../host-operations/index.js";
 import { openFinishObservation } from "./observation-stream.js";
-import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { FinishObservation, PendingWork } from "../index.js";
 
@@ -62,7 +65,7 @@ export function createFinishObservation(input: {
         await input.waitForResume(agentId, signal);
         const stored = await agentStorage.get(agentId);
         let updates = Promise.resolve();
-        const publish = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => {
+        const publish = (snapshot: AgentSnapshotPayload | null, event?: HostObservationEvent) => {
           updates = updates
             .then(async () =>
               handler(snapshot, event, await agentManager.getLastAssistantMessage(agentId)),
@@ -74,13 +77,14 @@ export function createFinishObservation(input: {
           (event) => {
             if (event.type === "agent_state" && event.agent.lifecycle !== "idle")
               publish(toAgentPayload(event.agent, { title: stored?.title }));
-            else if (event.type === "background_work") {
+            else if (
+              event.type === "background_work" ||
+              (event.type === "provider_subagent" && event.event.type !== "timeline")
+            ) {
               const current = agentManager.getAgent(agentId);
-              if (current)
+              if (current?.lifecycle === "idle")
                 publish(toAgentPayload(current, { title: stored?.title }), {
-                  type: "background_work",
-                  provider: current.provider,
-                  items: event.items,
+                  type: "work_changed",
                 });
             } else if (
               event.type === "agent_stream" &&

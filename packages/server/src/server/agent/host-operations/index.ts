@@ -66,13 +66,15 @@ export class HostObservationError extends Error {
     this.name = "HostObservationError";
   }
 }
+export type HostObservationEvent = AgentStreamEvent | { type: "work_changed" };
+
 export interface HostObservation {
   wait(agentId: string, signal: AbortSignal): Promise<WaitForFinishResult>;
   observe(
     agentId: string,
     handler: (
       snapshot: AgentSnapshotPayload | null,
-      event?: AgentStreamEvent,
+      event?: HostObservationEvent,
       lastMessage?: string | null,
     ) => void,
     signal: AbortSignal,
