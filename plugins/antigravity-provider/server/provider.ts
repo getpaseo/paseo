@@ -169,6 +169,8 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
     : "SSH session: no\nSign-in: can differ from agy over SSH";
 }
 
+const subagentToolCallId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
+
 export function createAntigravityProvider(): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
@@ -181,6 +183,7 @@ export function createAntigravityProvider(): ProviderRegistration {
       perModelThinkingOptions: true,
       waitForInitialCommands: true,
       loadReplayQuietPeriodMs: 200,
+      includeToolCall: (toolCall) => !subagentToolCallId.test(toolCall.id),
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {
         keepsTurnOpen(toolCall) {

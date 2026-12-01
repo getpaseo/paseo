@@ -1796,7 +1796,6 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
       this.reduceToolCall(update, wireSeq);
       return;
     }
@@ -2006,6 +2005,9 @@ class AcpRuntime {
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
     const { source, presentation: snapshot } = this.presentToolCall(update);
+    const includeToolCall = this.options.options.acpOptions?.includeToolCall;
+    if (includeToolCall && !includeToolCall(snapshot)) return;
+    if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
     this.toolCalls.set(snapshot.id, { source, presentation: snapshot });
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
     if (this.replayWindow === null) {
