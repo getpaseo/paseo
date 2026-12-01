@@ -347,6 +347,50 @@ describe("AgentDirectoryReplica", () => {
     expect(useSessionStore.getState().sessions[serverId]?.agents.has("agent")).toBe(true);
     store.clearSession(serverId);
   });
+  it("changes pending permissions only when an update changes the agent's permissions", () => {
+    const serverId = "agent-replica-pending-permissions";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
+    const pendingPermissions = () =>
+      useSessionStore.getState().sessions[serverId]?.pendingPermissions;
+    const request = {
+      id: "permission-1",
+      provider: "codex" as const,
+      name: "shell",
+      kind: "tool" as const,
+      input: { command: "ls" },
+    };
+    const project = entry(payload("agent")).project;
+    replica.commitSnapshot([entry({ ...payload("agent"), pendingPermissions: [request] })], []);
+    const before = pendingPermissions();
+
+    replica.applyDelta({
+      kind: "upsert",
+      agent: {
+        ...payload("agent"),
+        pendingPermissions: [{ ...request, input: { command: "ls" } }],
+        updatedAt: "2026-07-17T00:02:00.000Z",
+        lastUsage: { inputTokens: 10, outputTokens: 20 },
+      },
+      project,
+    });
+    const afterUsage = pendingPermissions();
+    replica.applyDelta({
+      kind: "upsert",
+      agent: { ...payload("agent"), updatedAt: "2026-07-17T00:03:00.000Z" },
+      project,
+    });
+    const afterResolve = pendingPermissions();
+
+    expect(afterUsage).toBe(before);
+    expect([...(afterUsage?.values() ?? [])]).toEqual([
+      { key: "agent:permission-1", agentId: "agent", request },
+    ]);
+    expect(afterResolve?.size).toBe(0);
+    store.clearSession(serverId);
+  });
+
   it("keeps unchanged agent fields when an update changes only the status", () => {
     const serverId = "agent-replica-unchanged-fields";
     const store = useSessionStore.getState();
