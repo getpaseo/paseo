@@ -31,11 +31,11 @@ window at 60 or 120 frames a second for as long as an agent runs, with nothing e
 
 So an indicator moves in steps, and the step count is its frame rate:
 
-| Indicator         | Positions                           | Frames a second |
-| ----------------- | ----------------------------------- | --------------- |
-| Loader            | 6 per 950 ms                        | 6               |
-| Status ring       | 27 per 900 ms (`STATUS_RING_STEPS`) | 30              |
-| Tool-call shimmer | every display frame                 | 60 or 120       |
+| Indicator         | Positions                                              | Frames a second |
+| ----------------- | ------------------------------------------------------ | --------------- |
+| Loader            | 6 per 950 ms                                           | 6               |
+| Status ring       | 27 per 900 ms (`STATUS_RING_STEPS`)                    | 30              |
+| Tool-call shimmer | 30 to 69 per pass, by label length (`getShimmerCycle`) | 30              |
 
 The ring is the one that matters most: it is on screen in the sidebar and the tab bar whenever any
 agent runs, including while you read an idle chat. Its steps are positions the smooth turn passes
@@ -44,8 +44,18 @@ on an Android emulator with one ring on screen, the app used 12–15% of a core 
 8–10% with 27 steps, and 6–7% with either 18 or 12, because the native driver's own tick is what is
 left.
 
-Two indicators only share frames when their steps turn over at the same instants. The shimmer still
-moves every frame, so a chat with a running tool call in view draws at the display's rate.
+Two indicators only share frames when their steps turn over at the same instants. So the ring and
+the shimmer move on one grid of steps, `INDICATOR_STEP_MS` in `indicator-motion/steps.ts`: one step
+every 1000/30 ms, counted from one origin. A chat with a running tool call in view then draws 30
+frames a second for both. A shimmer whose steps fell between the ring's would hold the window at 60.
+
+- The shimmer's pass is a whole number of steps, the one closest to its smooth length. The pass
+  changes by at most half a step, 17 ms in 1 to 2.3 seconds.
+- Each shimmer still starts its own pass when it appears, so the highlight enters from the left.
+  The pass starts at the beginning of the current step, not at mount.
+- The loader's steps are 158 ms long and are not on the grid. Measured in Chromium, a running turn
+  draws about 36 frames a second: 30 for the ring and the shimmer, the rest for the loader and the
+  elapsed counter.
 
 ## Web
 
@@ -66,7 +76,8 @@ Two more reasons the stylesheet route does not work here:
 
 Indicators that must move together use `phase: "shared"`, which starts the loop at the document
 timeline's origin instead of at mount. Every ring and every loader is then at the same point of its
-cycle wherever and whenever it mounted. A stepped animation sets its easing on the keyframes:
+cycle wherever and whenever it mounted. `phase: "own"` starts the loop at the beginning of the
+current grid step, so its steps still turn over with the shared loops. A stepped animation sets its easing on the keyframes:
 `step-end` to hold each keyframe until the next, `steps(n)` to cross between two keyframes in `n`
 even steps. The compositor then draws a frame when a step changes and none in between.
 
@@ -83,8 +94,15 @@ its value from the frame timestamp instead of replaying a 60 fps recording, so i
 refresh rate and needs no loop restart. `Animated.modulo` and `interpolate` turn the clock into a
 rotation or a translation, all inside the native driver.
 
-`cycle(periodMs, steps)` holds the position at each step. The driver still ticks every frame, but a
-view whose transform did not change is not invalidated, so nothing is drawn between steps.
+`cycle(periodMs, { steps })` holds the position at each step. The driver still ticks every frame,
+but a view whose transform did not change is not invalidated, so nothing is drawn between steps.
+
+The native clock starts on the frame where the driver picks it up, so two clocks started at
+different times turn their steps over on different frames. That is why the shimmer rides
+`sharedIndicatorClock`, the rings' clock, with `phase: "own"`: its pass starts at the clock's
+current step. The JS thread works out that step from the time it started the clock. The driver
+starts the clock a frame or two later, so a pass can start one step early or late. The band starts
+one band width outside the label, so this does not show.
 
 The loader changes six times per cycle, so it does not ride the frame clock. `step-ticker.ts` wakes
 the JS thread once per step, aligned to wall-clock step boundaries, and publishes the step into a
@@ -99,7 +117,8 @@ Do not apply Unistyles dynamic styles to these `Animated.View`s; see
 `e2e/browser/running-indicators.spec.ts` holds the web budgets: animation-frame callbacks, style
 recalculations, paints and main-thread commits per second on a quiet running turn, React renders of
 the indicator components, the loader's and the ring's cadence, the frames a ring draws beside an
-idle chat, reduced motion, and a hidden tab. Run it with
+idle chat and beside a running tool call, whether the shimmer moves only on the ring's frames,
+reduced motion, and a hidden tab. Run it with
 `PASEO_RUNNING_INDICATORS_FRAMES=1` to also save reference frames of every indicator at fixed
 points of its cycle, for a pixel comparison across a change.
 

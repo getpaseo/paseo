@@ -3,8 +3,8 @@ import { Animated, StyleSheet, Text, View } from "react-native";
 import MaskedView from "@react-native-masked-view/masked-view";
 import Svg, { Defs, Rect, Stop, LinearGradient as SvgLinearGradient } from "react-native-svg";
 import { useIndicatorMotion } from "@/components/indicator-motion";
-import { createIndicatorClock, useRunningClock } from "@/components/indicator-motion/clock";
-import { type LabelShimmerProps, getRowSweep, getShimmerDurationMs } from "./sweep";
+import { sharedIndicatorClock, useRunningClock } from "@/components/indicator-motion/clock";
+import { type LabelShimmerProps, getRowSweep, getShimmerCycle } from "./sweep";
 
 export { useLabelMeasurements } from "./measurements";
 
@@ -48,8 +48,9 @@ const styles = StyleSheet.create({
 
 /**
  * Native label shimmer: a gradient band slides behind a mask cut in the shape of the label. The
- * native animation driver moves the band; see `indicator-motion/clock.ts`. Each shimmer has its own
- * clock so the highlight enters from the left when the label appears.
+ * native animation driver moves the band; see `indicator-motion/clock.ts`. The band rides the
+ * shared clock, so its steps turn over on the same frames as the status rings', and starts its own
+ * pass so the highlight enters from the left when it starts moving.
  */
 export const LabelShimmer = memo(function LabelShimmer({
   label,
@@ -61,33 +62,35 @@ export const LabelShimmer = memo(function LabelShimmer({
   const { rowSize } = measurements;
   const measured = rowSize.width > 0 && rowSize.height > 0;
   const moving = useIndicatorMotion() && measured;
-  const [clock] = useState(createIndicatorClock);
   const [gradientId] = useState(
     () => `shimmer-gradient-${Math.random().toString(36).substring(2, 9)}`,
   );
-  useRunningClock(clock, moving);
+  useRunningClock(sharedIndicatorClock, moving);
 
-  const durationMs = getShimmerDurationMs(label, secondaryLabel);
+  const { durationMs, steps } = getShimmerCycle(label, secondaryLabel);
   const { peakWidth, fromX, toX } = getRowSweep(rowSize.width);
   const { width, height } = rowSize;
 
   const trackStyle = useMemo(() => [styles.track, { width, height }], [height, width]);
+  // Built again each time the band starts moving, so each start begins a new pass.
   const bandStyle = useMemo(
-    () => [
-      styles.band,
-      { width: peakWidth, height },
-      {
-        transform: [
-          {
-            translateX: clock.cycle(durationMs).interpolate({
-              inputRange: [0, durationMs],
-              outputRange: [fromX, toX],
-            }),
-          },
-        ],
-      },
-    ],
-    [clock, durationMs, fromX, height, peakWidth, toX],
+    () =>
+      moving
+        ? [
+            styles.band,
+            { width: peakWidth, height },
+            {
+              transform: [
+                {
+                  translateX: sharedIndicatorClock
+                    .cycle(durationMs, { steps, phase: "own" })
+                    .interpolate({ inputRange: [0, durationMs], outputRange: [fromX, toX] }),
+                },
+              ],
+            },
+          ]
+        : null,
+    [durationMs, fromX, height, moving, peakWidth, steps, toX],
   );
   const maskElement = useMemo(
     () => (

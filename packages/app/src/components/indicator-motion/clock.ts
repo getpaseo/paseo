@@ -20,37 +20,64 @@ const STEP_LEAD = 1 / 8;
  * does not render, and no shadow tree is committed — which is what a Reanimated shared value costs
  * on every frame it changes.
  */
-export interface IndicatorClock {
+export interface CycleOptions {
   /**
-   * Where a cycle of `periodMs` currently is, as milliseconds into the cycle.
-   *
-   * With `steps`, the position holds at each of that many even steps instead of advancing every
-   * frame. A view bound to a held position is not redrawn until the step turns over.
+   * Hold the position at each of this many even steps instead of advancing it every frame. A view
+   * bound to a held position is not redrawn until the step turns over.
    */
-  cycle(periodMs: number, steps?: number): Animated.AnimatedInterpolation<number>;
+  steps?: number;
+  /**
+   * `shared`, the default, counts the cycle from the clock's start, so every cycle of the same
+   * length is at the same point. `own` starts the cycle at the clock's latest step, so it begins at
+   * its first position; it still turns over with every other cycle of the same step length.
+   */
+  phase?: "shared" | "own";
+}
+
+export interface IndicatorClock {
+  /** Where a cycle of `periodMs` currently is, as milliseconds into the cycle. */
+  cycle(periodMs: number, options?: CycleOptions): Animated.AnimatedInterpolation<number>;
   /** Runs the clock until the returned function is called. It restarts from zero when idle. */
   run(): () => void;
 }
 
+/**
+ * `now` is the JS thread's view of the time the clock reads. The native driver starts the clock a
+ * frame or two after `run()` is called, so a cycle with its own phase can start a step into its
+ * pass, or a step before it; the run-in before the first position hides either.
+ */
 export function createIndicatorClock(
   elapsedMs = new Animated.Value(0, { useNativeDriver: true }),
+  now: () => number = () => performance.now(),
 ): IndicatorClock {
   let runners = 0;
   let ticking: Animated.CompositeAnimation | null = null;
+  let startedAtMs = 0;
+
+  function currentStepStartMs(stepMs: number): number {
+    if (!ticking) {
+      return 0;
+    }
+    return Math.floor((now() - startedAtMs) / stepMs) * stepMs;
+  }
 
   return {
-    cycle(periodMs, steps) {
+    cycle(periodMs, { steps, phase = "shared" } = {}) {
+      const stepMs = steps ? periodMs / steps : 0;
+      const lead = stepMs * STEP_LEAD;
+      // Shift by a whole number of steps, forwards, so the position never goes negative.
+      const shift = phase === "own" ? periodMs - (currentStepStartMs(stepMs || 1) % periodMs) : 0;
+      const position = Animated.modulo(Animated.add(elapsedMs, lead + shift), periodMs);
       if (!steps) {
-        return Animated.modulo(elapsedMs, periodMs);
+        return position;
       }
-      const stepMs = periodMs / steps;
-      const position = Animated.modulo(Animated.add(elapsedMs, stepMs * STEP_LEAD), periodMs);
       return Animated.subtract(position, Animated.modulo(position, stepMs));
     },
     run() {
       runners += 1;
       if (!ticking) {
         elapsedMs.setValue(0);
+        startedAtMs = now();
         ticking = Animated.decay(elapsedMs, CLOCK_CONFIG);
         ticking.start();
       }

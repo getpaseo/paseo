@@ -12,10 +12,12 @@ import { STATUS_RING_PERIOD_MS, STATUS_RING_STEPS } from "@/components/status-ri
 
 // One rotation for every ring in the app, so a row that appears mid-flight lands in step with the
 // rings already turning.
-const rotation = sharedIndicatorClock.cycle(STATUS_RING_PERIOD_MS, STATUS_RING_STEPS).interpolate({
-  inputRange: [0, STATUS_RING_PERIOD_MS],
-  outputRange: ["0deg", "360deg"],
-});
+const rotation = sharedIndicatorClock
+  .cycle(STATUS_RING_PERIOD_MS, { steps: STATUS_RING_STEPS })
+  .interpolate({
+    inputRange: [0, STATUS_RING_PERIOD_MS],
+    outputRange: ["0deg", "360deg"],
+  });
 const turning = { transform: [{ rotate: rotation }] };
 
 /** Native running indicator. The native animation driver turns the quarter; see `clock.ts`. */
