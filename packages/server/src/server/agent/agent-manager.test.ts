@@ -67,7 +67,7 @@ import type {
   ResolveAgentDefaultModeInput,
 } from "./agent-sdk-types.js";
 import type { PaseoToolCatalog } from "./tools/types.js";
-import type { ProviderDefinition } from "./provider-registry.js";
+import { buildProviderRegistry, type ProviderDefinition } from "./provider-registry.js";
 import { mergeProviderOptions } from "./provider-options.js";
 
 import { OpenCodeV2AgentClient } from "./providers/opencode/v2/agent.js";
@@ -4278,6 +4278,186 @@ test("createAgent and resume give the agent its workspace id", async () => {
   await manager.closeAgent(snapshot.id);
   await manager.resumeAgentFromPersistence(handle, { cwd: workdir }, snapshot.id);
   expect(client.resumeLaunchContext?.env).toEqual(expectedEnv);
+});
+
+test("gates project-resource approval by trusted workspaceId across session boundaries", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-project-trust-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+
+  class ProjectTrustSession extends TestAgentSession {
+    override describePersistence(): AgentPersistenceHandle {
+      return { provider: "pi", sessionId: this.id };
+    }
+  }
+
+  class ProjectTrustCaptureClient extends TestAgentClient {
+    constructor() {
+      super("pi");
+    }
+
+    readonly launchContexts: AgentLaunchContext[] = [];
+
+    override async createSession(
+      config: AgentSessionConfig,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      this.launchContexts.push(launchContext ?? {});
+      return new ProjectTrustSession(config);
+    }
+
+    override async resumeSession(
+      handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      this.launchContexts.push(launchContext ?? {});
+      return new ProjectTrustSession({
+        provider: this.provider,
+        cwd: config?.cwd ?? (handle.metadata?.cwd as string) ?? process.cwd(),
+      });
+    }
+
+    override async importSession(
+      input: ImportProviderSessionInput,
+      context: ImportProviderSessionContext,
+    ) {
+      this.launchContexts.push(context.launchContext ?? {});
+      return {
+        session: new ProjectTrustSession(context.config),
+        config: context.storedConfig,
+        persistence: {
+          provider: this.provider,
+          sessionId: input.providerHandleId,
+          nativeHandle: input.providerHandleId,
+        },
+        timeline: [],
+      };
+    }
+  }
+
+  const client = new ProjectTrustCaptureClient();
+  const manager = new AgentManager({
+    clients: { pi: client },
+    registry: storage,
+    resolveWorkspaceProjectResourceApproval: async (workspaceId) => workspaceId === "trusted",
+    logger,
+  });
+
+  const trusted = await manager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
+    workspaceId: "trusted",
+    approveProjectResources: true,
+  });
+  const untrusted = await manager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
+    workspaceId: "untrusted",
+    approveProjectResources: true,
+  });
+
+  expect(client.launchContexts[0]?.approveProjectResources).toBe(true);
+  expect(client.launchContexts[1]?.approveProjectResources).toBeUndefined();
+  expect(trusted.config).not.toHaveProperty("approveProjectResources");
+
+  const resumed = await manager.resumeAgentFromPersistence(
+    trusted.persistence!,
+    undefined,
+    undefined,
+    { workspaceId: "trusted", approveProjectResources: true },
+  );
+  expect(client.launchContexts[2]?.approveProjectResources).toBe(true);
+
+  const reloaded = await manager.reloadAgentSession(untrusted.id);
+  expect(client.launchContexts[3]?.approveProjectResources).toBeUndefined();
+
+  const imported = await manager.importProviderSession({
+    provider: "pi",
+    providerHandleId: "imported-untrusted",
+    cwd: workdir,
+    workspaceId: "untrusted",
+  });
+  expect(client.launchContexts[4]?.approveProjectResources).toBeUndefined();
+
+  const firstSessionId = "00000000-0000-4000-8000-000000000495";
+  const record = (await storage.get(trusted.id))!;
+  await storage.upsert({ ...record, id: firstSessionId, persistence: null });
+  const firstSession = await manager.createAgentFromRecord(firstSessionId);
+  expect(client.launchContexts[5]?.approveProjectResources).toBe(true);
+  await firstSession.session.close();
+
+  await trusted.session.close();
+  await untrusted.session.close();
+  await resumed.session.close();
+  await reloaded.session.close();
+  await imported.session.close();
+  rmSync(workdir, { recursive: true, force: true });
+});
+
+test("starts a configured Pi provider with project resources in a trusted workspace", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "derived-pi-project-trust-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const cli = join(cwd, "pi-cli.cjs");
+  writeFileSync(
+    cli,
+    `const { createInterface } = require("node:readline");
+const state = {
+  sessionId: "test-session",
+  thinkingLevel: "off",
+  isStreaming: false,
+  isCompacting: false,
+  messageCount: 0,
+  pendingMessageCount: 0,
+};
+const commands = process.argv.includes("--approve")
+  ? [{ name: "skill:project", source: "skill" }]
+  : [];
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, type } = JSON.parse(line);
+  const data = type === "get_state" ? state : { commands };
+  console.log(JSON.stringify({ id, type: "response", command: type, success: true, data }));
+});`,
+  );
+  const providers = buildProviderRegistry(logger, {
+    providerOverrides: {
+      "project-pi": { extends: "pi", label: "Project Pi", command: [process.execPath, cli] },
+    },
+  });
+  const manager = new AgentManager({
+    clients: { "project-pi": providers["project-pi"]!.createClient(logger) },
+    resolveWorkspaceProjectResourceApproval: async (id) => id === "trusted",
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "project-pi", cwd }, undefined, {
+    workspaceId: "trusted",
+    approveProjectResources: true,
+  });
+  try {
+    await expect(agent.session.listCommands!()).resolves.toContainEqual(
+      expect.objectContaining({ name: "skill:project" }),
+    );
+  } finally {
+    await manager.closeAgent(agent.id);
+  }
+});
+
+test("propagates workspace-trust resolution failures instead of launching unapproved", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-project-trust-error-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+
+  const manager = new AgentManager({
+    clients: { pi: new TestAgentClient("pi") },
+    registry: storage,
+    resolveWorkspaceProjectResourceApproval: async () => {
+      throw new Error("workspace registry unavailable");
+    },
+    logger,
+  });
+
+  await expect(
+    manager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
+      workspaceId: "some-workspace",
+      approveProjectResources: true,
+    }),
+  ).rejects.toThrow("workspace registry unavailable");
+
+  rmSync(workdir, { recursive: true, force: true });
 });
 
 test("createAgent passes persistSession to provider create options", async () => {

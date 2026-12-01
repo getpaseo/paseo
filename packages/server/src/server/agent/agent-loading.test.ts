@@ -16,26 +16,28 @@ import type {
   AgentSession,
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
-import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createDaemonTestContext } from "../test-utils/daemon-test-context.js";
 
 test("loads archived records for history and active records with the interactive default", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "agent-loading-purpose-"));
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
-  const baseClient = createTestAgentClients().codex;
-  if (!baseClient) {
-    throw new Error("expected Codex test client");
-  }
+  const baseClient = createTestAgentClient("pi");
 
   const resumeOptions: Array<AgentResumeSessionOptions | undefined> = [];
+  const launchContexts: AgentLaunchContext[] = [];
+  const resolvedWorkspaceIds: string[] = [];
   const client: AgentClient = {
     provider: baseClient.provider,
     capabilities: baseClient.capabilities,
     createSession: async (
       config: AgentSessionConfig,
       launchContext?: AgentLaunchContext,
-    ): Promise<AgentSession> => await baseClient.createSession(config, launchContext),
+    ): Promise<AgentSession> => {
+      launchContexts.push(launchContext ?? {});
+      return await baseClient.createSession(config, launchContext);
+    },
     resumeSession: async (
       handle: AgentPersistenceHandle,
       overrides?: Partial<AgentSessionConfig>,
@@ -43,14 +45,19 @@ test("loads archived records for history and active records with the interactive
       options?: AgentResumeSessionOptions,
     ): Promise<AgentSession> => {
       resumeOptions.push(options);
+      launchContexts.push(launchContext ?? {});
       return await baseClient.resumeSession(handle, overrides, launchContext);
     },
     fetchCatalog: async (options) => await baseClient.fetchCatalog(options),
     isAvailable: async () => await baseClient.isAvailable(),
   };
   const manager = new AgentManager({
-    clients: { codex: client },
+    clients: { pi: client },
     registry: storage,
+    resolveWorkspaceProjectResourceApproval: async (workspaceId) => {
+      resolvedWorkspaceIds.push(workspaceId);
+      return workspaceId === "workspace-active";
+    },
     logger,
   });
 
@@ -58,12 +65,12 @@ test("loads archived records for history and active records with the interactive
   const activeId = "00000000-0000-4000-8000-000000000302";
 
   try {
-    const archived = await manager.createAgent({ provider: "codex", cwd: root }, archivedId, {
+    const archived = await manager.createAgent({ provider: "pi", cwd: root }, archivedId, {
       workspaceId: "workspace-archived",
     });
     await manager.archiveAgent(archived.id);
 
-    const active = await manager.createAgent({ provider: "codex", cwd: root }, activeId, {
+    const active = await manager.createAgent({ provider: "pi", cwd: root }, activeId, {
       workspaceId: "workspace-active",
     });
     await manager.closeAgent(active.id);
@@ -72,6 +79,9 @@ test("loads archived records for history and active records with the interactive
     await ensureAgentLoaded(active.id, { agentManager: manager, agentStorage: storage, logger });
 
     expect(resumeOptions).toEqual([{ purpose: "history" }, { purpose: "interactive" }]);
+    expect(resolvedWorkspaceIds).toEqual(["workspace-active"]);
+    expect(launchContexts[2]?.approveProjectResources).toBeUndefined();
+    expect(launchContexts[3]?.approveProjectResources).toBe(true);
   } finally {
     await Promise.all([
       manager.closeAgent(archivedId).catch(() => undefined),
