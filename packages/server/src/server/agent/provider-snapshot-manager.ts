@@ -669,7 +669,10 @@ export class ProviderSnapshotManager {
   }
 
   async getProvider(input: ProviderSnapshotProviderOptions): Promise<ProviderSnapshotEntry> {
-    const [entry] = await this.readProviders({ ...input, providers: [input.provider] }, true);
+    const [entry] = await this.readProviders(
+      { ...input, providers: [input.provider] },
+      { retryError: true },
+    );
     if (!entry) {
       throw new Error(`Provider ${input.provider} is not configured`);
     }
@@ -678,7 +681,7 @@ export class ProviderSnapshotManager {
 
   private async readProviders(
     input: ProviderSnapshotReadOptions,
-    retryError = false,
+    { retryError = false }: { retryError?: boolean } = {},
   ): Promise<ProviderSnapshotEntry[]> {
     const target = resolveProviderSnapshotTarget(input.cwd);
     if (input.wait) {
