@@ -11,12 +11,9 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
-import {
-  getCliDaemonStatus,
-  shouldUseDesktopDaemon,
-  confirmAndStopDesktopDaemon,
-} from "@/desktop/daemon/desktop-daemon";
+import { getCliDaemonStatus, shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { useBuiltInDaemonManagement } from "@/desktop/hooks/use-built-in-daemon-management";
+import { useManualDaemonLifecycle } from "@/desktop/hooks/use-manual-daemon-lifecycle";
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings, type DesktopSettings } from "@/desktop/settings/desktop-settings";
 import { resolveAppVersion } from "@/utils/app-version";
@@ -197,8 +194,12 @@ function DaemonCliStatusModal({
 }
 
 interface DaemonInfoCardProps {
-  daemonStatusStateText: string;
-  daemonStatusDetailText: string;
+  daemonStatusText: string;
+  lifecycleButtonLabel: string;
+  isDaemonRunning: boolean;
+  isLifecyclePending: boolean;
+  handleStartDaemon: () => void;
+  handleStopDaemon: () => void;
   isDaemonManagementPaused: boolean;
   copyIcon: ReactElement;
   fileTextIcon: ReactElement;
@@ -218,8 +219,12 @@ interface DaemonInfoCardProps {
 function DaemonInfoCard(props: DaemonInfoCardProps) {
   const { t } = useTranslation();
   const {
-    daemonStatusStateText,
-    daemonStatusDetailText,
+    daemonStatusText,
+    lifecycleButtonLabel,
+    isDaemonRunning,
+    isLifecyclePending,
+    handleStartDaemon,
+    handleStopDaemon,
     isDaemonManagementPaused,
     copyIcon,
     fileTextIcon,
@@ -241,12 +246,16 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
       <View style={settingsStyles.row}>
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.status.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.status.builtInOnly")}</Text>
+          <Text style={settingsStyles.rowHint}>{daemonStatusText}</Text>
         </View>
-        <View style={styles.statusValueGroup}>
-          <Text style={styles.valueText}>{daemonStatusStateText}</Text>
-          <Text style={styles.valueSubtext}>{daemonStatusDetailText}</Text>
-        </View>
+        <Button
+          variant="outline"
+          onPress={isDaemonRunning ? handleStopDaemon : handleStartDaemon}
+          disabled={isLifecyclePending}
+          testID="daemon-status-lifecycle-button"
+        >
+          {lifecycleButtonLabel}
+        </Button>
       </View>
       <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
         <View style={settingsStyles.rowContent}>
@@ -325,40 +334,50 @@ export function LocalDaemonSection() {
     [updateSettings],
   );
   const { data, isLoading, error: statusError, setStatus, refetch } = useDaemonStatus();
+  const {
+    isStarting,
+    isStopping,
+    start: startDaemon,
+    stop: stopDaemon,
+  } = useManualDaemonLifecycle({
+    setStatus,
+    refreshStatus: refetch,
+  });
 
   const daemonStatus = data?.status ?? null;
   const daemonLogs = data?.logs ?? null;
   const daemonVersion = daemonStatus?.version ?? null;
-  const [isStopping, setIsStopping] = useState(false);
-  const handleStop = useCallback(() => {
-    setIsStopping(true);
-    void confirmAndStopDesktopDaemon()
-      .then((status) => {
-        if (status) setStatus(status);
-        return undefined;
-      })
-      .catch((error) => Alert.alert(t("desktop.daemon.lifecycle.stopFailed"), String(error)))
-      .finally(() => setIsStopping(false));
-  }, [setStatus, t]);
 
   const daemonVersionMismatch = isVersionMismatch(appVersion, daemonVersion);
-  const daemonStatusStateText =
-    statusError ??
-    (daemonStatus?.status === "running"
-      ? t("desktop.daemon.status.running")
-      : t("desktop.daemon.status.notRunning"));
-  const daemonStatusDetailText = t("desktop.daemon.status.pid", {
-    pid: daemonStatus?.pid ? daemonStatus.pid : "—",
-  });
   const isDaemonManagementPaused = !daemonSettings.manageBuiltInDaemon;
+  const isDaemonRunning = daemonStatus?.status === "running";
+  const daemonStatusText =
+    statusError ??
+    (isDaemonRunning && daemonStatus?.pid
+      ? `${t("desktop.daemon.status.running")} · ${t("desktop.daemon.status.pid", { pid: daemonStatus.pid })}`
+      : t(isDaemonRunning ? "desktop.daemon.status.running" : "desktop.daemon.status.notRunning"));
+
+  const handleStartDaemon = useCallback(() => {
+    void startDaemon();
+  }, [startDaemon]);
+  const handleStopDaemon = useCallback(() => {
+    stopDaemon();
+  }, [stopDaemon]);
+  const lifecycleButtonLabel = useMemo(() => {
+    if (isDaemonRunning) {
+      return isStopping
+        ? t("desktop.daemon.lifecycle.stopping")
+        : t("desktop.daemon.lifecycle.stop");
+    }
+    return isStarting
+      ? t("desktop.daemon.lifecycle.starting")
+      : t("desktop.daemon.lifecycle.start");
+  }, [isDaemonRunning, isStarting, isStopping, t]);
 
   const { isUpdating: isUpdatingDaemonManagement, toggle: handleToggleDaemonManagement } =
     useBuiltInDaemonManagement({
-      daemonStatus,
       settings: daemonSettings,
       updateSettings: updateDaemonSettings,
-      setStatus,
-      refreshStatus: refetch,
     });
   const { isUpdatingKeepRunningAfterQuit, handleToggleKeepRunningAfterQuit } =
     useKeepRunningAfterQuitToggle({
@@ -410,6 +429,7 @@ export function LocalDaemonSection() {
   return (
     <SettingsSection
       title={t("desktop.daemon.title")}
+      info={t("desktop.daemon.status.builtInOnly")}
       link={advancedSettingsLink}
       testID="host-page-daemon-lifecycle-card"
     >
@@ -420,8 +440,12 @@ export function LocalDaemonSection() {
       ) : (
         <>
           <DaemonInfoCard
-            daemonStatusStateText={daemonStatusStateText}
-            daemonStatusDetailText={daemonStatusDetailText}
+            daemonStatusText={daemonStatusText}
+            lifecycleButtonLabel={lifecycleButtonLabel}
+            isDaemonRunning={isDaemonRunning}
+            isLifecyclePending={isStarting || isStopping}
+            handleStartDaemon={handleStartDaemon}
+            handleStopDaemon={handleStopDaemon}
             isDaemonManagementPaused={isDaemonManagementPaused}
             copyIcon={copyIcon}
             fileTextIcon={fileTextIcon}
@@ -437,26 +461,6 @@ export function LocalDaemonSection() {
             handleRunCliStatus={handleRunCliStatus}
             isLoadingCliStatus={isLoadingCliStatus}
           />
-
-          {daemonStatus?.pid ? (
-            <View style={settingsStyles.card}>
-              <View style={settingsStyles.row}>
-                <View style={settingsStyles.rowContent}>
-                  <Text style={settingsStyles.rowTitle}>
-                    {daemonStatus.ownedByDesktop
-                      ? t("desktop.daemon.lifecycle.owned")
-                      : t("desktop.daemon.lifecycle.attached")}
-                  </Text>
-                  <Text style={settingsStyles.rowHint}>{daemonStatus.home}</Text>
-                </View>
-                <Button variant="outline" onPress={handleStop} disabled={isStopping}>
-                  {isStopping
-                    ? t("desktop.daemon.lifecycle.stopping")
-                    : t("desktop.daemon.lifecycle.stop")}
-                </Button>
-              </View>
-            </View>
-          ) : null}
 
           {daemonVersionMismatch ? (
             <View style={styles.warningCard}>
@@ -495,18 +499,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: theme.spacing[6],
-  },
-  statusValueGroup: {
-    alignItems: "flex-end",
-    gap: 2,
-  },
-  valueText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-  },
-  valueSubtext: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
   },
   warningCard: {
     marginTop: theme.spacing[3],
