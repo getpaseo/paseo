@@ -1329,9 +1329,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   async startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<StartTurnResult> {
-    if (this.runtimeExit === "stopped") {
-      throw new StaleProviderSessionError(this.state.sessionId, "after its process was stopped");
-    }
+    this.requireSessionAfterStop();
     if (this.runtimeExit === "unexpected") {
       throw new Error("Pi process exited. Reload agent before sending another message.");
     }
@@ -1816,6 +1814,12 @@ export class PiRpcAgentSession implements AgentSession {
     return null;
   }
 
+  private requireSessionAfterStop(): void {
+    if (this.runtimeExit === "stopped") {
+      throw new StaleProviderSessionError(this.state.sessionId, "after its process was stopped");
+    }
+  }
+
   async setModel(modelId: string | null): Promise<{ model: string | null }> {
     const parsedReference = parseModelReference(modelId);
     if (!parsedReference) {
@@ -1825,6 +1829,7 @@ export class PiRpcAgentSession implements AgentSession {
       throw new Error(`Pi model id must include a provider: ${modelId}`);
     }
 
+    this.requireSessionAfterStop();
     const model = await this.runtimeSession.setModel(parsedReference.provider, parsedReference.id);
     await this.refreshState();
     this.config.model = `${model.provider}/${model.id}`;
@@ -1832,6 +1837,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void> {
+    this.requireSessionAfterStop();
     const thinkingLevel = normalizePiThinkingOption(thinkingOptionId) ?? DEFAULT_PI_THINKING_LEVEL;
     await this.runtimeSession.setThinkingLevel(thinkingLevel);
     await this.refreshState();

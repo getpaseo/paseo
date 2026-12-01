@@ -290,7 +290,7 @@ class PiCliRuntimeSession implements PiRuntimeSession {
   }
 
   private requestStopWork(command: PiRpcCommand, canRetire?: () => boolean): Promise<void> {
-    return this.options.process.requestStopWork(command, undefined, canRetire);
+    return this.options.process.requestStopWork(command, { canRetire });
   }
 
   private async waitForCompletion(command: PiRpcCommand): Promise<void> {

@@ -212,8 +212,13 @@ export class JsonlRpcProcess {
    */
   async requestStopWork(
     command: { type: string; [key: string]: unknown },
-    timeoutMs = STOP_WORK_TIMEOUT_MS,
-    canRetire: () => boolean = () => true,
+    {
+      canRetire,
+      timeoutMs = canRetire ? STOP_WORK_TIMEOUT_MS : undefined,
+    }: {
+      canRetire?: () => boolean;
+      timeoutMs?: number;
+    } = {},
   ): Promise<void> {
     if (this.exited) {
       return;
@@ -225,7 +230,7 @@ export class JsonlRpcProcess {
       }
       await this.request(command, timeoutMs);
     } catch (error) {
-      if (error instanceof JsonlRpcRequestTimeout && !this.exited && canRetire()) {
+      if (error instanceof JsonlRpcRequestTimeout && !this.exited && canRetire?.()) {
         await this.retireAfterStopTimeout();
         return;
       }
@@ -276,18 +281,23 @@ export class JsonlRpcProcess {
   }
 
   private async terminate(): Promise<void> {
-    try {
-      this.child.stdin.end();
-    } catch {
-      // Ignore cleanup races.
+    if (!this.stopTimedOut) {
+      try {
+        this.child.stdin.end();
+      } catch {
+        // Ignore cleanup races.
+      }
     }
     const result = await terminateWithTreeKill(this.child, {
+      // A soft signal or EOF can let the launcher exit before its tool processes.
+      // Force the timed-out tree while those processes are still discoverable.
+      gracefulSignal: this.stopTimedOut ? "SIGKILL" : "SIGTERM",
       gracefulTimeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
       forceTimeoutMs: FORCE_SHUTDOWN_TIMEOUT_MS,
       onForceSignal: () => {
         this.options.logger.warn(
           { timeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS },
-          `${this.diagnosticName} process did not exit after SIGTERM; sending SIGKILL`,
+          `${this.diagnosticName} process did not exit after the first signal; sending SIGKILL`,
         );
       },
     });

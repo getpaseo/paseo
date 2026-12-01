@@ -343,7 +343,7 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
   }
 
   private requestStopWork(command: OmpRpcCommand, canRetire?: () => boolean): Promise<void> {
-    return this.process.requestStopWork(OmpRpcCommandSchema.parse(command), undefined, canRetire);
+    return this.process.requestStopWork(OmpRpcCommandSchema.parse(command), { canRetire });
   }
 
   private emit(event: OmpRuntimeEvent): void {

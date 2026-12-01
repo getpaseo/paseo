@@ -27,6 +27,24 @@ function runtimePids(cwd: string): number[] {
     });
 }
 
+async function waitForRunningTool(client: DaemonClient, agentId: string): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const timeline = await client.fetchAgentTimeline(agentId, {
+      direction: "tail",
+      limit: 0,
+      projection: "canonical",
+    });
+    if (
+      timeline.entries.some(({ item }) => item.type === "tool_call" && item.status === "running")
+    ) {
+      return;
+    }
+    await delay(250);
+  }
+  throw new Error("Provider did not start a tool within 60 seconds");
+}
+
 test.skipIf(process.platform !== "linux").each(["pi", "omp"] as const)(
   "Stop retires an unresponsive %s process and resumes the conversation",
   async (provider) => {
@@ -64,21 +82,7 @@ test.skipIf(process.platform !== "linux").each(["pi", "omp"] as const)(
         agent.id,
         "Use your shell tool to run: sleep 90. Run this command now.",
       );
-      const deadline = Date.now() + 60_000;
-      let activeTool = false;
-      while (Date.now() < deadline) {
-        const timeline = await client.fetchAgentTimeline(agent.id, {
-          direction: "tail",
-          limit: 0,
-          projection: "canonical",
-        });
-        activeTool = timeline.entries.some(
-          ({ item }) => item.type === "tool_call" && item.status === "running",
-        );
-        if (activeTool) break;
-        await delay(250);
-      }
-      expect(activeTool).toBe(true);
+      await waitForRunningTool(client, agent.id);
       const pids = runtimePids(cwd);
       expect(pids).toHaveLength(1);
       const [pid] = pids;
