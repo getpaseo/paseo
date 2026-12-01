@@ -18336,18 +18336,16 @@ test("archiveAgent still rejects unknown agent ids", async () => {
 
 test.each([
   {
-    type: "thread_started",
-    provider: "codex",
-    sessionId: randomUUID(),
+    event: { type: "thread_started", provider: "codex", sessionId: randomUUID() },
+    expectedUsage: undefined,
   },
   {
-    type: "usage_updated",
-    provider: "codex",
-    usage: { contextWindowUsedTokens: 175 },
+    event: { type: "usage_updated", provider: "codex", usage: { contextWindowUsedTokens: 175 } },
+    expectedUsage: { contextWindowUsedTokens: 175 },
   },
-] satisfies AgentStreamEvent[])(
-  "reopening a Codex agent preserves last activity on $type",
-  async (event) => {
+] satisfies Array<{ event: AgentStreamEvent; expectedUsage: ManagedAgent["lastUsage"] }>)(
+  "reopening a Codex agent preserves last activity on $event.type",
+  async ({ event, expectedUsage }) => {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-resume-updated-at-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const initialSession = new TestAgentSession({ provider: "codex", cwd: workdir });
@@ -18397,9 +18395,7 @@ test.each([
         updatedAt: historicalActivity,
         lastActivityAt: historicalActivity,
       });
-      if (event.type === "usage_updated") {
-        expect(reopened.lastUsage).toEqual(event.usage);
-      }
+      expect(reopened.lastUsage).toEqual(expectedUsage);
 
       await manager.runAgent(agentId, "Continue this conversation");
       expect(manager.getAgent(agentId)?.updatedAt.getTime()).toBeGreaterThan(

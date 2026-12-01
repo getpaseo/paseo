@@ -840,10 +840,13 @@ function attachManagedTurnIdentity(
   }
 }
 
-function streamEventRecordsActivity(
-  event: AgentStreamEvent,
-  lifecycle: ActiveManagedAgent["lifecycle"],
-): boolean {
+function streamEventRecordsActivity({
+  event,
+  lifecycle,
+}: {
+  event: AgentStreamEvent;
+  lifecycle: ActiveManagedAgent["lifecycle"];
+}): boolean {
   // A reopened runtime can announce its thread and replay its token count without a turn.
   return (
     event.type !== "thread_started" && (event.type !== "usage_updated" || lifecycle === "running")
@@ -6914,7 +6917,7 @@ export class AgentManager {
     }
 
     if (!options?.fromHistory) {
-      if (streamEventRecordsActivity(event, agent.lifecycle)) {
+      if (streamEventRecordsActivity({ event, lifecycle: agent.lifecycle })) {
         this.touchUpdatedAt(agent);
       }
       if (this.agentStreamCoalescer.handle(agent.id, event)) {
