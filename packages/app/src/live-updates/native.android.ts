@@ -7,7 +7,12 @@ import { queryClient } from "@/data/query-client";
 import { getCurrentNotificationPreferences } from "@/contexts/session-notifications";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { i18n } from "@/i18n/i18next";
-import { createLiveUpdateFollow, type FollowNotification } from "./follow";
+import {
+  createLiveUpdateFollow,
+  FollowError,
+  getFollowErrorKey,
+  type FollowNotification,
+} from "./follow";
 
 interface NativeNotification {
   id: string;
@@ -50,25 +55,28 @@ function notification(input: FollowNotification): NativeNotification {
 }
 
 export const liveUpdateFollow = createLiveUpdateFollow({
+  async prepare() {
+    let permission = await Notifications.getPermissionsAsync();
+    if (!permission.granted) permission = await Notifications.requestPermissionsAsync();
+    if (!permission.granted) throw new FollowError("permission");
+  },
   async fetchAgent(target) {
     const client = getHostRuntimeStore().getClient(target.serverId);
-    if (!client) throw new Error(i18n.t("common.errors.daemonClientDisconnected"));
+    if (!client) throw new FollowError("disconnected");
     const result = await client.fetchAgent({ agentId: target.agentId, timeout: 8_000 });
     return result?.agent ?? null;
   },
   async start(input) {
-    let permission = await Notifications.getPermissionsAsync();
-    if (!permission.granted) permission = await Notifications.requestPermissionsAsync();
-    if (!permission.granted) throw new Error(i18n.t("liveUpdates.permission"));
     if (liveUpdateFollow.getId() !== input.id) return;
     await native.start(notification(input));
   },
   update: (input) => native.update(notification(input)),
   stop: (id) => native.stop(id),
   allowed: () => getCurrentNotificationPreferences(queryClient).enabled,
-  errorMessage: (error) => (error instanceof Error ? error.message : i18n.t("liveUpdates.failed")),
-  endedMessage: () => i18n.t("liveUpdates.ended"),
-  disabledMessage: () => i18n.t("liveUpdates.disabled"),
+  errorMessage: (error) => {
+    console.warn("[LiveUpdates] Follow operation failed", error);
+    return i18n.t(getFollowErrorKey(error));
+  },
 });
 
 // Android pauses React Native timers after Home, including request timeouts and

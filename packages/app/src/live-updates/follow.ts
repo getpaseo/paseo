@@ -1,6 +1,24 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { getFollowStatus, type FollowTarget, type FollowStatus } from "./model";
 
+const errorKeys = {
+  permission: "liveUpdates.permission",
+  disconnected: "common.errors.daemonClientDisconnected",
+  ended: "liveUpdates.ended",
+  disabled: "liveUpdates.disabled",
+} as const;
+
+export class FollowError extends Error {
+  constructor(readonly reason: keyof typeof errorKeys) {
+    super(`Live Updates: ${reason}`);
+    this.name = "FollowError";
+  }
+}
+
+export function getFollowErrorKey(error: unknown) {
+  return error instanceof FollowError ? errorKeys[error.reason] : "liveUpdates.failed";
+}
+
 export interface FollowSnapshot {
   target: FollowTarget | null;
   pending: boolean;
@@ -15,14 +33,13 @@ export interface FollowNotification {
 }
 
 export interface FollowPorts {
+  prepare: () => Promise<void>;
   fetchAgent: (target: FollowTarget) => Promise<AgentSnapshotPayload | null>;
   start: (notification: FollowNotification) => Promise<void>;
   update: (notification: FollowNotification) => Promise<void>;
   stop: (id: string) => Promise<void>;
   allowed: () => boolean;
   errorMessage: (error: unknown) => string;
-  endedMessage: () => string;
-  disabledMessage: () => string;
 }
 
 /** One user-selected task, with obsolete requests fenced off before touching native state. */
@@ -68,13 +85,18 @@ export function createLiveUpdateFollow(ports: FollowPorts) {
     try {
       if (previousId) await ports.stop(previousId);
       if (currentId !== id) return;
-      if (!ports.allowed()) throw new Error(ports.disabledMessage());
+      if (!ports.allowed()) throw new FollowError("disabled");
+      // Permission dialogs can stay open while the task finishes. Fetch only
+      // after preparation, so starting never republishes a pre-dialog snapshot.
+      await ports.prepare();
+      if (currentId !== id) return;
+      if (!ports.allowed()) throw new FollowError("disabled");
       const agent = await ports.fetchAgent(target);
       if (currentId !== id) return;
-      if (!agent) throw new Error(ports.endedMessage());
+      if (!agent) throw new FollowError("ended");
       const status = getFollowStatus(agent);
-      if (status === "ended") throw new Error(ports.endedMessage());
-      if (!ports.allowed()) throw new Error(ports.disabledMessage());
+      if (status === "ended") throw new FollowError("ended");
+      if (!ports.allowed()) throw new FollowError("disabled");
       await ports.start({ id, target, agent, status });
       if (currentId !== id) {
         await stopNative(id);

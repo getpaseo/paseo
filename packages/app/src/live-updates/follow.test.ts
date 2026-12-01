@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AgentSnapshotPayloadSchema, type AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { createLiveUpdateFollow } from "./follow";
+import { createLiveUpdateFollow, FollowError, getFollowErrorKey } from "./follow";
 
 function agent(overrides: Partial<AgentSnapshotPayload> = {}): AgentSnapshotPayload {
   return AgentSnapshotPayloadSchema.parse({
@@ -32,14 +32,13 @@ function agent(overrides: Partial<AgentSnapshotPayload> = {}): AgentSnapshotPayl
 
 function setup() {
   const ports = {
+    prepare: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     fetchAgent: vi.fn<() => Promise<AgentSnapshotPayload | null>>().mockResolvedValue(agent()),
     start: vi.fn().mockResolvedValue(undefined),
     update: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
     allowed: () => true,
     errorMessage: (error: unknown) => String(error),
-    endedMessage: () => "Task ended",
-    disabledMessage: () => "Notifications disabled",
   };
   return { ports, follow: createLiveUpdateFollow(ports) };
 }
@@ -73,7 +72,7 @@ describe("follow a task in Android Live Updates", () => {
     ports.fetchAgent.mockResolvedValue(snapshot);
     await follow.start(target);
     expect(ports.start).not.toHaveBeenCalled();
-    expect(follow.getSnapshot().error).toContain("Task ended");
+    expect(follow.getSnapshot().error).toContain("ended");
   });
 
   it("continues following background work after the foreground turn ends", async () => {
@@ -93,8 +92,13 @@ describe("follow a task in Android Live Updates", () => {
   it("does not resurrect a dismissed notification when a request finishes", async () => {
     const { ports, follow } = setup();
     const response = Promise.withResolvers<AgentSnapshotPayload>();
-    ports.fetchAgent.mockReturnValue(response.promise);
+    const fetching = Promise.withResolvers<void>();
+    ports.fetchAgent.mockImplementation(() => {
+      fetching.resolve();
+      return response.promise;
+    });
     const starting = follow.start(target);
+    await fetching.promise;
     await follow.stop();
     response.resolve(agent());
     await starting;
@@ -179,7 +183,7 @@ describe("follow a task in Android Live Updates", () => {
     await follow.tick(follow.getId()!);
     expect(follow.getSnapshot().target).toBeNull();
     await follow.start(target);
-    expect(follow.getSnapshot().error).toContain("Notifications disabled");
+    expect(follow.getSnapshot().error).toContain("disabled");
   });
 
   it("reports native update and stop failures without rejecting event callbacks", async () => {
@@ -203,25 +207,76 @@ describe("follow a task in Android Live Updates", () => {
     expect(follow.getSnapshot().error).toContain("Permission denied");
   });
 
-  it.each(["stop", "native", "replace"] as const)(
-    "releases the background JS task on %s without ending a newer follow",
-    async (action) => {
-      const { follow } = setup();
-      await follow.start(target);
-      const id = follow.getId()!;
-      const finished = vi.fn();
-      const task = follow.waitForStop(id).then(finished);
-      await follow.tick(id);
-      expect(finished).not.toHaveBeenCalled();
-      if (action === "stop") await follow.stop();
-      if (action === "native") follow.stopped(id, "expired");
-      if (action === "replace") await follow.start({ ...target, agentId: "other" });
-      await task;
-      expect(finished).toHaveBeenCalledOnce();
-      await expect(follow.waitForStop(id)).resolves.toBeUndefined();
-      if (action === "replace") expect(follow.getSnapshot().target?.agentId).toBe("other");
-    },
-  );
+  it("keeps the background JS task active until explicit stop", async () => {
+    const { follow } = setup();
+    await follow.start(target);
+    const id = follow.getId()!;
+    const finished = vi.fn();
+    const task = follow.waitForStop(id).then(finished);
+    await follow.tick(id);
+    expect(finished).not.toHaveBeenCalled();
+    await follow.stop();
+    await task;
+    expect(finished).toHaveBeenCalledOnce();
+    await expect(follow.waitForStop(id)).resolves.toBeUndefined();
+  });
+
+  it("releases the background JS task when native following expires", async () => {
+    const { follow } = setup();
+    await follow.start(target);
+    const id = follow.getId()!;
+    const task = follow.waitForStop(id);
+    follow.stopped(id, "expired");
+    await expect(task).resolves.toBeUndefined();
+    expect(follow.getSnapshot().target).toBeNull();
+  });
+
+  it("releases the old background task without ending the replacement", async () => {
+    const { follow } = setup();
+    await follow.start(target);
+    const task = follow.waitForStop(follow.getId()!);
+    const replacement = { ...target, agentId: "other" };
+    await follow.start(replacement);
+    await expect(task).resolves.toBeUndefined();
+    expect(follow.getSnapshot().target).toEqual(replacement);
+  });
+
+  it("fetches status after permission is granted and does not post a completed task", async () => {
+    const { follow, ports } = setup();
+    const permission = Promise.withResolvers<void>();
+    ports.prepare.mockReturnValueOnce(permission.promise);
+    const starting = follow.start(target);
+    expect(ports.fetchAgent).not.toHaveBeenCalled();
+    ports.fetchAgent.mockResolvedValue(agent({ status: "idle" }));
+    permission.resolve();
+    await starting;
+    expect(ports.fetchAgent).toHaveBeenCalledOnce();
+    expect(ports.start).not.toHaveBeenCalled();
+    expect(follow.getSnapshot().error).toContain("ended");
+  });
+
+  it("does not fetch or start when following is canceled during permission preparation", async () => {
+    const { follow, ports } = setup();
+    const permission = Promise.withResolvers<void>();
+    ports.prepare.mockReturnValueOnce(permission.promise);
+    const starting = follow.start(target);
+    await follow.stop();
+    permission.resolve();
+    await starting;
+    expect(ports.fetchAgent).not.toHaveBeenCalled();
+    expect(ports.start).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [new FollowError("permission"), "liveUpdates.permission"],
+    [new FollowError("disconnected"), "common.errors.daemonClientDisconnected"],
+    [new FollowError("ended"), "liveUpdates.ended"],
+    [new FollowError("disabled"), "liveUpdates.disabled"],
+    [new Error("Internal transport failure details"), "liveUpdates.failed"],
+    [{ message: "Native bridge exception details" }, "liveUpdates.failed"],
+  ])("maps %s to approved UI copy", (error, key) => {
+    expect(getFollowErrorKey(error)).toBe(key);
+  });
 
   it("releases a background task when its native start rejects", async () => {
     const { follow, ports } = setup();
