@@ -1474,8 +1474,14 @@ export class ACPAgentClient implements AgentClient {
         if (descriptor) sessions.push(descriptor);
       }
       cursor = page.nextCursor ?? null;
-      if (!cursor || processExit.aborted) break;
-      if (scanned >= scanLimit || sessions.length >= resultLimit) break;
+      if (!cursor || scanned >= scanLimit || sessions.length >= resultLimit) break;
+      if (processExit.aborted) {
+        signal.throwIfAborted();
+        throw new Error(
+          `ACP session listing is incomplete. Could not read the next page: ${toDiagnosticErrorMessage(processExit.reason)}`,
+          { cause: processExit.reason },
+        );
+      }
     }
 
     signal.throwIfAborted();
