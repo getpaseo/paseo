@@ -28,7 +28,7 @@ export const MAX_PASEO_CONFIG_BYTES = 256 * 1024;
 
 export type ReadPaseoConfigForEditResult =
   | { ok: true; config: PaseoConfigRaw | null; revision: PaseoConfigRevision | null }
-  | { ok: false; error: ProjectConfigRpcError };
+  | { ok: false; error: ProjectConfigRpcError | { code: "project_config_read_timeout" } };
 export type ReadPaseoConfigResult =
   | { ok: true; config: PaseoConfig | null }
   | { ok: false; configPath: string; error: unknown };
@@ -319,7 +319,7 @@ export class ProjectConfigStore {
       return (await this.readFresh(repoRoot)).edit;
     } catch (error) {
       if (error instanceof ProjectConfigReadTimeoutError) {
-        throw new Error("Timed out reading paseo.json. Reload to try again.");
+        return { ok: false, error: { code: "project_config_read_timeout" } };
       }
       return { ok: false, error: { code: "invalid_project_config" } };
     }
