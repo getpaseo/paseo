@@ -318,7 +318,9 @@ export class ProjectConfigStore {
     try {
       return (await this.readFresh(repoRoot)).edit;
     } catch (error) {
-      if (error instanceof ProjectConfigReadTimeoutError) throw error;
+      if (error instanceof ProjectConfigReadTimeoutError) {
+        throw new Error("Timed out reading paseo.json. Reload to try again.");
+      }
       return { ok: false, error: { code: "invalid_project_config" } };
     }
   }
@@ -570,7 +572,7 @@ export class ProjectConfigStore {
   private async readFresh(repoRoot: string): Promise<Snapshot> {
     const checked = await this.check({ root: resolve(repoRoot), kind: "read" });
     if (checked === UNAVAILABLE) {
-      throw new ProjectConfigReadTimeoutError("Timed out reading paseo.json. Reload to try again.");
+      throw new ProjectConfigReadTimeoutError("Project config unavailable");
     }
     return checked;
   }
