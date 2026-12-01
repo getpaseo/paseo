@@ -67,6 +67,23 @@ export {
   type NotificationPreferences,
   type NotificationPreferencesInput,
 } from "./notification-preferences.js";
+import { ClientNotificationFilterWireSchema } from "./notification-filters.js";
+export {
+  ClientNotificationFilterWireSchema,
+  DEFAULT_CLIENT_NOTIFICATION_FILTER,
+  NotificationMetadataMatcherSchema,
+  NotificationMetadataValueSchema,
+  cloneClientNotificationFilter,
+  getNotificationPresenceGroupKey,
+  isDefaultClientNotificationFilter,
+  matchesClientNotificationFilter,
+  normalizeClientNotificationFilter,
+  type ClientNotificationFilter,
+  type ClientNotificationFilterInput,
+  type NotificationEntityFilterContext,
+  type NotificationMetadataMatcher,
+  type NotificationMetadataValue,
+} from "./notification-filters.js";
 import { z } from "zod";
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
@@ -3437,6 +3454,35 @@ export const PushUnregisterResponseSchema = z.object({
   }),
 });
 
+export const NotificationsFilterGetRequestSchema = z.object({
+  type: z.literal("notifications.filter.get.request"),
+  requestId: z.string(),
+});
+
+export const NotificationsFilterGetResponseSchema = z.object({
+  type: z.literal("notifications.filter.get.response"),
+  payload: z.object({
+    requestId: z.string(),
+    clientId: z.string().nullable(),
+    filter: ClientNotificationFilterWireSchema,
+  }),
+});
+
+export const NotificationsFilterSetRequestSchema = z.object({
+  type: z.literal("notifications.filter.set.request"),
+  filter: ClientNotificationFilterWireSchema,
+  requestId: z.string(),
+});
+
+export const NotificationsFilterSetResponseSchema = z.object({
+  type: z.literal("notifications.filter.set.response"),
+  payload: z.object({
+    requestId: z.string(),
+    clientId: z.string().nullable(),
+    filter: ClientNotificationFilterWireSchema,
+  }),
+});
+
 // ============================================================================
 // Terminal Messages
 // ============================================================================
@@ -3936,6 +3982,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ListCommandsRequestSchema,
   RegisterPushTokenMessageSchema,
   PushUnregisterRequestSchema,
+  NotificationsFilterGetRequestSchema,
+  NotificationsFilterSetRequestSchema,
   ListTerminalsRequestSchema,
   SubscribeTerminalsRequestSchema,
   UnsubscribeTerminalsRequestSchema,
@@ -4224,6 +4272,8 @@ export const ServerInfoStatusPayloadSchema = z
         pushTokenRevocation: z.boolean().optional(),
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
         pushNotificationPreferences: z.boolean().optional(),
+        // COMPAT(clientNotificationFilters): added in v0.18.2, remove gate after 2027-06-01.
+        clientNotificationFilters: z.boolean().optional(),
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
         plugins: z.boolean().optional(),
         // COMPAT(pluginManagement): added in v0.4.0, remove gate after 2027-08-14.
@@ -8064,6 +8114,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   StatusMessageSchema,
   PongMessageSchema,
   PushUnregisterResponseSchema,
+  NotificationsFilterGetResponseSchema,
+  NotificationsFilterSetResponseSchema,
   RpcErrorMessageSchema,
   ArtifactMessageSchema,
   AgentUpdateMessageSchema,
@@ -8746,6 +8798,10 @@ export type ListCommandsResponse = z.infer<typeof ListCommandsResponseSchema>;
 export type RegisterPushTokenMessage = z.infer<typeof RegisterPushTokenMessageSchema>;
 export type PushUnregisterRequest = z.infer<typeof PushUnregisterRequestSchema>;
 export type PushUnregisterResponse = z.infer<typeof PushUnregisterResponseSchema>;
+export type NotificationsFilterGetRequest = z.infer<typeof NotificationsFilterGetRequestSchema>;
+export type NotificationsFilterGetResponse = z.infer<typeof NotificationsFilterGetResponseSchema>;
+export type NotificationsFilterSetRequest = z.infer<typeof NotificationsFilterSetRequestSchema>;
+export type NotificationsFilterSetResponse = z.infer<typeof NotificationsFilterSetResponseSchema>;
 
 // Terminal message types
 export type ListTerminalsRequest = z.infer<typeof ListTerminalsRequestSchema>;

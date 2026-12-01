@@ -186,4 +186,80 @@ describe("PushTokenStore persistence", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test("persists and updates bound clientId via renewToken and bindClientId", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-token-client-"));
+    const tokenPath = path.join(home, "push-tokens.json");
+    const now = Date.parse("2026-08-10T00:00:00.000Z");
+    const leaseMs = 48 * 60 * 60 * 1000;
+
+    try {
+      const store = new PushTokenStore(createLogger(), tokenPath, () => now, leaseMs);
+      store.renewToken("ExponentPushToken[device-1]", undefined, "client-a");
+      expect(store.getActiveSubscriptions()).toEqual([
+        {
+          token: "ExponentPushToken[device-1]",
+          expiresAt: now + leaseMs,
+          clientId: "client-a",
+        },
+      ]);
+
+      store.bindClientId("ExponentPushToken[device-1]", "client-b");
+      const reloaded = new PushTokenStore(createLogger(), tokenPath, () => now, leaseMs);
+      expect(reloaded.getActiveSubscriptions()).toEqual([
+        {
+          token: "ExponentPushToken[device-1]",
+          expiresAt: now + leaseMs,
+          clientId: "client-b",
+        },
+      ]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("rebinds clientId during half-lease renewToken updates and ignores blank clientIds", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-token-rebind-"));
+    const tokenPath = path.join(home, "push-tokens.json");
+    let now = Date.parse("2026-08-10T00:00:00.000Z");
+    const leaseMs = 48 * 60 * 60 * 1000;
+    let writeCount = 0;
+
+    try {
+      const store = new PushTokenStore(
+        createLogger(),
+        tokenPath,
+        () => now,
+        leaseMs,
+        (filePath, payload) => {
+          writeCount += 1;
+          writeFileSync(filePath, payload);
+        },
+      );
+
+      store.renewToken("ExponentPushToken[device-1]", undefined, "client-a");
+      expect(writeCount).toBe(1);
+
+      // Blank clientId does not clobber the existing binding or force an extra write.
+      now += 1_000;
+      store.renewToken("ExponentPushToken[device-1]", undefined, "   ");
+      expect(writeCount).toBe(1);
+      expect(store.getActiveSubscriptions()[0]?.clientId).toBe("client-a");
+
+      // Rebinding to a new clientId inside the half-lease window persists immediately.
+      now += 1_000;
+      store.renewToken("ExponentPushToken[device-1]", undefined, "client-b");
+      expect(writeCount).toBe(2);
+      const reloaded = new PushTokenStore(createLogger(), tokenPath, () => now, leaseMs);
+      expect(reloaded.getActiveSubscriptions()).toEqual([
+        {
+          token: "ExponentPushToken[device-1]",
+          expiresAt: now + leaseMs,
+          clientId: "client-b",
+        },
+      ]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

@@ -109,7 +109,7 @@ async function connectClient(
   });
 
   const connectPromise = client.connect();
-  const ws = FakeWebSocket.instances[0];
+  const ws = FakeWebSocket.instances.at(-1)!;
   ws.open();
   const hello = parseSentFrame(ws.sent.at(-1));
   expect(hello).toMatchObject({
@@ -268,6 +268,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "config",
     "dispose",
     "hosts",
+    "notifications",
     "observeEvents",
     "projects",
     "providers",
@@ -277,6 +278,88 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
   expect("connect" in paseo).toBe(false);
   expect("close" in paseo).toBe(false);
   expect("skills" in paseo.agents).toBe(false);
+});
+
+test("notifications.getFilter and setFilter gate on clientNotificationFilters and normalize responses", async () => {
+  const unsupported = await connectClient({ ownedSubscriptions: true });
+  await expect(unsupported.client.notifications.getFilter()).rejects.toThrow("Update the host");
+  await expect(
+    unsupported.client.notifications.setFilter({ mode: "selected", matchers: [] }),
+  ).rejects.toThrow("Update the host");
+  await unsupported.client.close();
+
+  const { client, ws } = await connectClient({
+    ownedSubscriptions: true,
+    clientNotificationFilters: true,
+  });
+  const setPromise = client.notifications.setFilter(
+    {
+      mode: "selected",
+      matchers: [{ key: "plugin.owner", path: ["id"], values: ["alice"] }],
+      includeMissing: false,
+    },
+    "custom-set-req",
+  );
+  const sentSet = JSON.parse(String(ws.sent.at(-1))) as {
+    type: string;
+    message: { type: string; requestId: string; filter: unknown };
+  };
+  expect(sentSet.message).toMatchObject({
+    type: "notifications.filter.set.request",
+    requestId: "custom-set-req",
+    filter: {
+      mode: "selected",
+      matchers: [{ key: "plugin.owner", path: ["id"], values: ["alice"] }],
+      includeMissing: false,
+    },
+  });
+  ws.message(
+    sessionMessage({
+      type: "notifications.filter.set.response",
+      payload: {
+        requestId: sentSet.message.requestId,
+        clientId: "client-1",
+        filter: {
+          mode: "selected",
+          matchers: [{ key: "plugin.owner", path: ["id"], values: ["alice"] }],
+          includeMissing: false,
+        },
+      },
+    }),
+  );
+  await expect(setPromise).resolves.toEqual({
+    clientId: "client-1",
+    filter: {
+      mode: "selected",
+      matchers: [{ key: "plugin.owner", path: ["id"], values: ["alice"] }],
+      includeMissing: false,
+    },
+  });
+
+  const getPromise = client.notifications.getFilter("custom-get-req");
+  const sentGet = JSON.parse(String(ws.sent.at(-1))) as {
+    type: string;
+    message: { type: string; requestId: string };
+  };
+  expect(sentGet.message).toEqual({
+    type: "notifications.filter.get.request",
+    requestId: "custom-get-req",
+  });
+  ws.message(
+    sessionMessage({
+      type: "notifications.filter.get.response",
+      payload: {
+        requestId: sentGet.message.requestId,
+        clientId: "client-1",
+        filter: {},
+      },
+    }),
+  );
+  await expect(getPromise).resolves.toEqual({
+    clientId: "client-1",
+    filter: { mode: "all", matchers: [], includeMissing: false },
+  });
+  await client.close();
 });
 
 test("agent handles send permission responses for their agent", async () => {

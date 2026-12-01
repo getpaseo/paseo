@@ -45,6 +45,7 @@ import {
 } from "../terminal/terminal-worker-record.js";
 import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
+import { ClientNotificationFilterStore } from "./notification-filter-store.js";
 import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import type { AgentManagerEvent } from "./agent/agent-manager.js";
@@ -350,6 +351,7 @@ interface SessionForTestOptions {
   daemonRuntimeConfig?: SessionOptions["daemonRuntimeConfig"];
   downloadTokenStore?: SessionOptions["downloadTokenStore"];
   pushNotifications?: SessionOptions["pushNotifications"];
+  notificationFilterStore?: SessionOptions["notificationFilterStore"];
   messages?: unknown[];
   targetedMessages?: Array<{ source: object; message: SessionOutboundMessage }>;
   binaryMessages?: Uint8Array[];
@@ -414,6 +416,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     logger,
     downloadTokenStore: options.downloadTokenStore ?? asDownloadTokenStore(),
     pushNotifications: options.pushNotifications ?? asPushNotifications(),
+    notificationFilterStore: options.notificationFilterStore,
     paseoHome: options.paseoHome ?? "/tmp/paseo-home",
     agentManager: asAgentManager({
       listAgents: vi.fn(() => []),
@@ -2221,6 +2224,105 @@ test("push token revocation only acknowledges durable removal", async () => {
       code: "handler_error",
     },
   });
+});
+
+test("push token registration passes clientId to pushNotifications.renew", async () => {
+  const renewed: Array<{ token: string; preferences: unknown; clientId: string | undefined }> = [];
+  const session = createSessionForTest({
+    clientId: "device-alpha",
+    pushNotifications: asPushNotifications({
+      renew: (token: string, preferences?: unknown, clientId?: string) =>
+        renewed.push({ token, preferences, clientId }),
+    }),
+  });
+
+  await session.handleMessage({
+    type: "register_push_token",
+    token: "ExponentPushToken[alpha]",
+  });
+
+  expect(renewed).toEqual([
+    {
+      token: "ExponentPushToken[alpha]",
+      preferences: undefined,
+      clientId: "device-alpha",
+    },
+  ]);
+});
+
+test("notifications.filter.get.request and set.request persist per-client filters and bind push tokens", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "paseo-session-notif-filter-"));
+  try {
+    const messages: SessionOutboundMessage[] = [];
+    const bound: Array<{ token: string; clientId: string }> = [];
+    const store = new ClientNotificationFilterStore(
+      pino({ level: "silent" }),
+      join(tmpDir, "notification-filters.json"),
+    );
+    await store.ensureLoaded();
+
+    const session = createSessionForTest({
+      clientId: "client-alice",
+      messages,
+      notificationFilterStore: store,
+      pushNotifications: asPushNotifications({
+        renew: () => {},
+        bindClientId: (token: string, clientId: string) => {
+          bound.push({ token, clientId });
+        },
+      }),
+    });
+
+    await session.handleMessage({
+      type: "register_push_token",
+      token: "ExponentPushToken[alice]",
+    });
+
+    await session.handleMessage({
+      type: "notifications.filter.get.request",
+      requestId: "filter-get-1",
+    });
+
+    expect(findByType(messages, "notifications.filter.get.response")).toEqual({
+      type: "notifications.filter.get.response",
+      payload: {
+        requestId: "filter-get-1",
+        clientId: "client-alice",
+        filter: {
+          mode: "all",
+          matchers: [],
+          includeMissing: false,
+        },
+      },
+    });
+
+    messages.length = 0;
+    await session.handleMessage({
+      type: "notifications.filter.set.request",
+      requestId: "filter-set-1",
+      filter: {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["alice", "alice"] }],
+        includeMissing: false,
+      },
+    });
+
+    expect(findByType(messages, "notifications.filter.set.response")).toEqual({
+      type: "notifications.filter.set.response",
+      payload: {
+        requestId: "filter-set-1",
+        clientId: "client-alice",
+        filter: {
+          mode: "selected",
+          matchers: [{ key: "owner", values: ["alice"] }],
+          includeMissing: false,
+        },
+      },
+    });
+    expect(bound).toEqual([{ token: "ExponentPushToken[alice]", clientId: "client-alice" }]);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 describe("daemon status + pairing RPC", () => {

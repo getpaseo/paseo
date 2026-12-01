@@ -210,6 +210,13 @@ Use `workspace.terminals.create(options?)` and `workspace.terminals.list(options
 
 `config.patch(patch, requestId?)` validates, persists, and returns an updated configuration. Use this administrative surface for host configuration, not per-agent choices. A patch affects every client and future agent using that daemon.
 
+## `client.notifications`
+
+Read or replace the per-client entity metadata notification filter stored on the daemon (requires `server_info.features.clientNotificationFilters`).
+
+- `notifications.getFilter(requestId?)` returns `{ clientId, filter }`.
+- `notifications.setFilter(filter, requestId?)` validates, normalizes, persists, and returns the saved `{ clientId, filter }` for the current `clientId`. Use `mode: "selected"` with `matchers` (`{ key, path?: string[], values }`) and `includeMissing` to scope daemon in-app notifications and bound push tokens to a subset of entities.
+
 ## `client.hosts`
 
 Manage hosts connected to the selected daemon. Both the managing daemon and destination must support connected hosts.

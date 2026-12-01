@@ -203,6 +203,13 @@ capture 接受可选的 `start`、`end`、`stripAnsi` 和 `requestId`。行范�
 
 `config.patch(patch, requestId?)` 会校验、持久化并返回更新后的配置。这个管理接口用于主机配置，而不是针对单个 Agent 的选择。一次 patch 会影响使用该 daemon 的每个客户端和之后的每个 Agent。
 
+## `client.notifications` {#clientnotifications}
+
+读取或替换 daemon 上持久化保存的当前客户端实体元数据通知过滤器（需要 `server_info.features.clientNotificationFilters`）。
+
+- `notifications.getFilter(requestId?)` 返回 `{ clientId, filter }`。
+- `notifications.setFilter(filter, requestId?)` 会校验、规范化并持久化当前 `clientId` 的过滤规则，并返回保存后的 `{ clientId, filter }`。可通过 `mode: "selected"` 搭配 `matchers`（`{ key, path?: string[], values }`）及 `includeMissing` 将 daemon 站内通知与绑定的推送 Token 限定到特定实体子集。
+
 ## `client.hosts` {#clienthosts}
 
 管理连接到所选 daemon 的主机。管理连接的 daemon 和目标主机都必须支持已连接主机功能。

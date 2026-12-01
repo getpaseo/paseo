@@ -22,8 +22,16 @@ ownership and workspace recovery. Per-device two-knob notification preferences
 (`@getpaseo/protocol/notification-preferences`) sync with mobile push tokens via
 `register_push_token` (gated on `server_info.features.pushNotificationPreferences`)
 so the daemon filters Expo pushes per token, while desktop and web clients filter
-in-app OS notifications locally before calling `sendOsNotification`. Notification
-generation and presence remain daemon concerns.
+in-app OS notifications locally before calling `sendOsNotification`.
+
+Per-client entity metadata filters (`@getpaseo/protocol/notification-filters`, gated
+on `server_info.features.clientNotificationFilters`) filter both in-app
+`shouldNotify` delivery and Expo pushes on the daemon via
+`notifications.filter.get.request` and `notifications.filter.set.request`. Push
+token registration binds each token to `clientId` so presence suppression and
+unread-finish deduplication stay isolated per filter group, and entity-scoped
+notifications evaluate workspace metadata before falling back to agent metadata.
+Notification generation and presence remain daemon concerns.
 
 ## Native delivery
 

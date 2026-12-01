@@ -11,6 +11,16 @@ export type { OwnedSubscription, SubscriptionObserver } from "./connection/index
 import type { DaemonClientConfig } from "./daemon-client.js";
 import type { AgentPermissionResponse, JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
+  ClientNotificationFilter,
+  ClientNotificationFilterInput,
+} from "@getpaseo/protocol/notification-filters";
+export type {
+  ClientNotificationFilter,
+  ClientNotificationFilterInput,
+  NotificationMetadataMatcher,
+  NotificationMetadataValue,
+} from "@getpaseo/protocol/notification-filters";
+import type {
   AgentSnapshotPayload,
   CreationSnapshot,
   CreateAgentRequestMessage,
@@ -597,6 +607,16 @@ export interface PaseoConfigActions {
   ): Promise<{ requestId: string; config: MutableDaemonConfig }>;
 }
 
+export interface PaseoNotificationActions {
+  getFilter(
+    requestId?: string,
+  ): Promise<{ clientId: string | null; filter: ClientNotificationFilter }>;
+  setFilter(
+    filter: ClientNotificationFilterInput,
+    requestId?: string,
+  ): Promise<{ clientId: string | null; filter: ClientNotificationFilter }>;
+}
+
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
   dispose(): Promise<void>;
@@ -606,6 +626,7 @@ export interface PaseoApi {
   readonly projects: PaseoProjectActions;
   readonly agents: PaseoAgentActions;
   readonly providers: PaseoProviderActions;
+  readonly notifications: PaseoNotificationActions;
   readonly config: PaseoConfigActions;
 }
 
@@ -908,6 +929,10 @@ export function createPaseoApi(
           if (message.type === "providers_snapshot_update") handler(message.payload);
         });
       },
+    },
+    notifications: {
+      getFilter: (requestId) => daemonClient.getNotificationFilter(requestId),
+      setFilter: (filter, requestId) => daemonClient.setNotificationFilter(filter, requestId),
     },
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),

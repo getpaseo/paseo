@@ -161,4 +161,34 @@ describe("push notifications", () => {
     );
     expect(deliveries).toEqual([["ExponentPushToken[phone-a]"], ["ExponentPushToken[phone-b]"]]);
   });
+
+  test("applies per-subscription filterSubscription predicate and exposes clientId", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-filter-"));
+    homes.push(home);
+    const deliveries: string[][] = [];
+    const pushNotifications = createPushNotifications({
+      logger: createLogger(),
+      filePath: path.join(home, "push-tokens.json"),
+      now: () => Date.parse("2026-08-10T00:00:00.000Z"),
+      deliver: async (tokens) => deliveries.push(tokens),
+    });
+
+    pushNotifications.renew(
+      "ExponentPushToken[phone-a]",
+      DEFAULT_NOTIFICATION_PREFERENCES,
+      "client-a",
+    );
+    pushNotifications.renew(
+      "ExponentPushToken[phone-b]",
+      DEFAULT_NOTIFICATION_PREFERENCES,
+      "client-b",
+    );
+
+    await pushNotifications.send(
+      { title: "Permission requested", body: "Approve" },
+      { kind: "agent", reason: "permission" },
+      { filterSubscription: (sub) => sub.clientId === "client-b" },
+    );
+    expect(deliveries).toEqual([["ExponentPushToken[phone-b]"]]);
+  });
 });

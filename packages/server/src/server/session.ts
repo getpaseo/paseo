@@ -114,6 +114,7 @@ import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-uti
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { applyRecordPatch } from "./record-patch.js";
+import type { ClientNotificationFilterStore } from "./notification-filter-store.js";
 import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import {
@@ -550,6 +551,7 @@ export interface SessionOptions {
     expiresAtMs: number;
   };
   pushNotifications: PushNotifications;
+  notificationFilterStore?: ClientNotificationFilterStore;
   paseoHome: string;
   worktreesRoot?: string;
   agentManager: AgentManager;
@@ -898,6 +900,7 @@ export class Session {
   private workspaceBaseBranch: WorkspaceBaseBranchService | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
+  private readonly notificationFilterStore: ClientNotificationFilterStore | undefined;
   private readonly pluginRuntime: SessionOptions["pluginRuntime"];
   // What worktree setup and teardown commands run through: the plugins' hooks, or none.
   private get commandLifecycle(): NonNullable<SessionOptions["pluginRuntime"]> | null {
@@ -1058,6 +1061,7 @@ export class Session {
     this.onWorkspaceArchiveUpdate = options.publishWorkspaceArchiveUpdates;
     this.onWorkspaceRecovered = onWorkspaceRecovered ?? null;
     this.pushNotifications = pushNotifications;
+    this.notificationFilterStore = options.notificationFilterStore;
     this.paseoHome = paseoHome;
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
@@ -3874,6 +3878,40 @@ export class Session {
           payload: { requestId: msg.requestId },
         });
         return;
+      case "notifications.filter.get.request": {
+        if (!this.notificationFilterStore) {
+          throw new Error("Notification filters are not configured on this daemon");
+        }
+        const filter = await this.notificationFilterStore.getAsync(this.clientId);
+        this.emit({
+          type: "notifications.filter.get.response",
+          payload: {
+            requestId: msg.requestId,
+            clientId: this.clientId,
+            filter,
+          },
+        });
+        return;
+      }
+      case "notifications.filter.set.request": {
+        if (!this.notificationFilterStore) {
+          throw new Error("Notification filters are not configured on this daemon");
+        }
+        const filter = await this.notificationFilterStore.set(this.clientId, msg.filter);
+        const pushToken = this.currentClientMetadata().pushToken;
+        if (pushToken) {
+          this.pushNotifications.bindClientId?.(pushToken, this.clientId);
+        }
+        this.emit({
+          type: "notifications.filter.set.response",
+          payload: {
+            requestId: msg.requestId,
+            clientId: this.clientId,
+            filter,
+          },
+        });
+        return;
+      }
       case "network.tunnel.create_ticket.request": {
         if (!this.createNetworkTunnelTicket) {
           throw new Error("Network tunnel is not available on this session");
@@ -5874,7 +5912,7 @@ export class Session {
       void this.clearFocusedTerminalAttention(focusedTerminalId);
     }
     if (metadata.pushToken) {
-      this.pushNotifications.renew(metadata.pushToken);
+      this.pushNotifications.renew(metadata.pushToken, undefined, this.clientId);
     }
   }
 
@@ -5898,7 +5936,7 @@ export class Session {
     preferences?: Parameters<PushNotifications["renew"]>[1],
   ): void {
     this.currentClientMetadata().pushToken = token;
-    this.pushNotifications.renew(token, preferences);
+    this.pushNotifications.renew(token, preferences, this.clientId);
     this.sessionLogger.info("Registered push token");
   }
 

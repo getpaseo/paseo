@@ -2056,6 +2056,7 @@ async function assemblePaseoDaemon({
               config.pushNotifications,
               tunnelManager,
             );
+            await wsServer.ensureNotificationFiltersLoaded();
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             providerSnapshotManager.settlePluginProviders();

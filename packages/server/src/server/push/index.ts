@@ -8,9 +8,9 @@ import {
 } from "@getpaseo/protocol/notification-preferences";
 
 import { PushService, type PushPayload } from "./push-service.js";
-import { PushTokenStore } from "./token-store.js";
+import { PushTokenStore, type PushTokenSubscription } from "./token-store.js";
 
-export type { PushPayload };
+export type { PushPayload, PushTokenSubscription };
 
 const PUSH_TOKEN_LEASE_MS = 48 * 60 * 60 * 1000;
 
@@ -32,10 +32,16 @@ const LEGACY_PUSH_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   },
 };
 
+export interface PushSendOptions {
+  filterSubscription?: (subscription: PushTokenSubscription) => boolean;
+}
+
 export interface PushNotifications {
-  renew(token: string, preferences?: NotificationPreferencesInput): void;
+  renew(token: string, preferences?: NotificationPreferencesInput, clientId?: string): void;
+  bindClientId?(token: string, clientId: string): void;
+  getActiveSubscriptions?(): PushTokenSubscription[];
   revoke(token: string): void;
-  send(payload: PushPayload, kind?: NotificationKind): Promise<void>;
+  send(payload: PushPayload, kind?: NotificationKind, options?: PushSendOptions): Promise<void>;
 }
 
 export type PushNotificationSender = Pick<PushNotifications, "send">;
@@ -57,13 +63,19 @@ export function createPushNotifications(options: {
     ((tokens: string[], payload: PushPayload) => service.sendPush(tokens, payload));
 
   return {
-    renew(token, preferences) {
-      store.renewToken(token, preferences);
+    renew(token, preferences, clientId) {
+      store.renewToken(token, preferences, clientId);
+    },
+    bindClientId(token, clientId) {
+      store.bindClientId(token, clientId);
+    },
+    getActiveSubscriptions() {
+      return store.getActiveSubscriptions();
     },
     revoke(token) {
       store.revokeToken(token);
     },
-    async send(payload, kind) {
+    async send(payload, kind, sendOptions) {
       const subscriptions = store.getActiveSubscriptions();
       const tokens = subscriptions
         .filter((entry) => {
@@ -71,7 +83,13 @@ export function createPushNotifications(options: {
             entry.preferences !== undefined
               ? normalizeNotificationPreferences(entry.preferences)
               : LEGACY_PUSH_NOTIFICATION_PREFERENCES;
-          return kind ? shouldDeliverNotification(preferences, kind) : preferences.enabled;
+          const matchesKind = kind
+            ? shouldDeliverNotification(preferences, kind)
+            : preferences.enabled;
+          if (!matchesKind) {
+            return false;
+          }
+          return sendOptions?.filterSubscription ? sendOptions.filterSubscription(entry) : true;
         })
         .map((entry) => entry.token);
       options.logger.info(

@@ -36,6 +36,11 @@ import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
 import type { AgentAttentionNotificationPayload } from "@getpaseo/protocol/agent-attention-notification";
 import type { NotificationPreferences } from "@getpaseo/protocol/notification-preferences";
+import {
+  normalizeClientNotificationFilter,
+  type ClientNotificationFilter,
+  type ClientNotificationFilterInput,
+} from "@getpaseo/protocol/notification-filters";
 import { MAX_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import type {
   AgentRefreshedStatusPayloadSchema,
@@ -2674,6 +2679,52 @@ export class DaemonClientCore {
       responseType: "push.unregister.response",
       timeout: PUSH_TOKEN_REVOCATION_TIMEOUT_MS,
     });
+  }
+
+  private requireClientNotificationFilters(): void {
+    // COMPAT(clientNotificationFilters): added in v0.18.2, remove gate after 2027-06-01.
+    if (this.lastServerInfoMessage?.features?.clientNotificationFilters !== true) {
+      throw new Error("Update the host to use notification filters.");
+    }
+  }
+
+  async getNotificationFilter(requestId?: string): Promise<{
+    clientId: string | null;
+    filter: ClientNotificationFilter;
+  }> {
+    this.requireClientNotificationFilters();
+    const resolvedRequestId = this.createRequestId(requestId);
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId: resolvedRequestId,
+      message: { type: "notifications.filter.get.request", requestId: resolvedRequestId },
+      responseType: "notifications.filter.get.response",
+    });
+    return {
+      clientId: payload.clientId,
+      filter: normalizeClientNotificationFilter(payload.filter),
+    };
+  }
+
+  async setNotificationFilter(
+    filter: ClientNotificationFilterInput,
+    requestId?: string,
+  ): Promise<{ clientId: string | null; filter: ClientNotificationFilter }> {
+    this.requireClientNotificationFilters();
+    const resolvedRequestId = this.createRequestId(requestId);
+    const normalized = normalizeClientNotificationFilter(filter);
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId: resolvedRequestId,
+      message: {
+        type: "notifications.filter.set.request",
+        requestId: resolvedRequestId,
+        filter: normalized,
+      },
+      responseType: "notifications.filter.set.response",
+    });
+    return {
+      clientId: payload.clientId,
+      filter: normalizeClientNotificationFilter(payload.filter),
+    };
   }
 
   async ping(params?: { requestId?: string; timeoutMs?: number }): Promise<{

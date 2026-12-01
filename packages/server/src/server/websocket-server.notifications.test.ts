@@ -22,7 +22,10 @@ import {
   createPushNotifications,
   type PushNotificationSender,
   type PushPayload,
+  type PushSendOptions,
+  type PushTokenSubscription,
 } from "./push/index.js";
+import type { WorkspaceRegistry } from "./workspace-registry.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 
 const WORKSPACE_ID = "workspace-1";
@@ -64,6 +67,14 @@ interface WebSocketServerInternals {
     preview?: string;
     providerId?: string;
     timestamp?: string;
+    attentionTimestamp?: Date | null;
+  }): Promise<void>;
+  broadcastTerminalAttention(params: {
+    terminalId: string;
+    cwd: string;
+    workspaceId?: string;
+    terminalName: string;
+    reason: "needs_input" | "finished";
   }): Promise<void>;
 }
 
@@ -88,17 +99,33 @@ function createWorkspaceAutoNameStub(): WorkspaceAutoName {
 
 class RecordingPushNotificationSender implements PushNotificationSender {
   readonly sent: PushPayload[] = [];
-  readonly sentWithKind: Array<{ payload: PushPayload; kind?: NotificationKind }> = [];
+  readonly sentWithKind: Array<{
+    payload: PushPayload;
+    kind?: NotificationKind;
+    options?: PushSendOptions;
+  }> = [];
+  activeSubscriptions: PushTokenSubscription[] = [];
 
-  async send(payload: PushPayload, kind?: NotificationKind): Promise<void> {
+  async send(
+    payload: PushPayload,
+    kind?: NotificationKind,
+    options?: PushSendOptions,
+  ): Promise<void> {
     this.sent.push(payload);
-    this.sentWithKind.push({ payload, kind });
+    this.sentWithKind.push({ payload, kind, options });
+  }
+
+  getActiveSubscriptions(): PushTokenSubscription[] {
+    return this.activeSubscriptions;
   }
 }
 
 function createServer(
   agentManagerOverrides?: Record<string, unknown>,
   customPushSender?: PushNotificationSender,
+  workspaceRegistryOverrides?: Partial<WorkspaceRegistry>,
+  paseoHome?: string,
+  agentStorageOverrides?: Record<string, unknown>,
 ) {
   const pushNotifications = new RecordingPushNotificationSender();
   const sender = customPushSender ?? pushNotifications;
@@ -129,9 +156,9 @@ function createServer(
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    createStub<AgentStorage>({}),
+    createStub<AgentStorage>(agentStorageOverrides ?? {}),
     createStub<DownloadTokenStore>({}),
-    "/tmp/paseo-test",
+    paseoHome ?? "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
     { allowedOrigins: new Set() },
@@ -144,7 +171,9 @@ function createServer(
     "1.2.3-test",
     undefined,
     undefined,
-    undefined,
+    workspaceRegistryOverrides
+      ? createStub<WorkspaceRegistry>(workspaceRegistryOverrides)
+      : undefined,
     createStub<ScheduleService>({}),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
@@ -186,6 +215,7 @@ function createSessionWithActivity(
   activity: {
     deviceType: "web" | "mobile";
     focusedAgentId: string | null;
+    focusedTerminalId?: string | null;
     lastActivityAt: Date;
     appVisible: boolean;
     appVisibilityChangedAt?: Date;
@@ -193,10 +223,19 @@ function createSessionWithActivity(
   subscribed = true,
 ) {
   return {
-    getClientActivity: vi.fn(() => activity),
+    getClientActivity: vi.fn(() =>
+      activity
+        ? {
+            focusedTerminalId: null,
+            ...activity,
+          }
+        : null,
+    ),
     supports: () => false,
     supportsForSource: () => false,
+    wantsSourceEvent: () => true,
     subscribesToAgent: vi.fn(async () => subscribed),
+    subscribesToTerminalDirectory: vi.fn(async () => subscribed),
   };
 }
 
@@ -205,11 +244,12 @@ function connectClient(
   activity: {
     deviceType: "web" | "mobile";
     focusedAgentId: string | null;
+    focusedTerminalId?: string | null;
     lastActivityAt: Date;
     appVisible: boolean;
     appVisibilityChangedAt?: Date;
   } | null,
-  options: { subscribed?: boolean } = {},
+  options: { subscribed?: boolean; clientId?: string } = {},
 ) {
   const ws = createOpenSocket();
   const delivery = new SessionDelivery(() => {});
@@ -221,7 +261,7 @@ function connectClient(
       delivery,
       wantsSourceNotification: () => true,
     },
-    clientId: "client-test",
+    clientId: options.clientId ?? "client-test",
     appVersion: null,
     connectionLogger: createLogger(),
     sockets: new Set([ws]),
@@ -506,5 +546,483 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     await broadcast();
     await broadcast();
     expect(pushNotifications.sent).toHaveLength(1);
+  });
+
+  it("filters in-app notifications and push subscriptions per client using workspace then agent metadata", async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "paseo-ws-notif-filters-"));
+    try {
+      const sender = new RecordingPushNotificationSender();
+      sender.activeSubscriptions = [
+        {
+          token: "ExponentPushToken[alice-mobile]",
+          clientId: "client-alice",
+          expiresAt: 1_900_000_000_000,
+        },
+        {
+          token: "ExponentPushToken[bob-mobile]",
+          clientId: "client-bob",
+          expiresAt: 1_900_000_000_000,
+        },
+        { token: "ExponentPushToken[anon-mobile]", expiresAt: 1_900_000_000_000 },
+      ];
+      const agents = new Map<string, Record<string, unknown>>([
+        [
+          "agent-alice",
+          {
+            workspaceId: "ws-alice",
+            pendingPermissions: new Map(),
+            metadata: { owner: "bob" },
+          },
+        ],
+        [
+          "agent-fallback",
+          {
+            workspaceId: "ws-plain",
+            pendingPermissions: new Map(),
+            metadata: { nested: { owner: "bob" } },
+          },
+        ],
+      ]);
+      const workspaces = new Map<string, Record<string, unknown>>([
+        ["ws-alice", { id: "ws-alice", metadata: { owner: "alice" } }],
+        ["ws-plain", { id: "ws-plain" }],
+      ]);
+
+      const { server } = createServer(
+        {
+          getAgent: vi.fn((id: string) => agents.get(id)),
+        },
+        sender,
+        {
+          get: vi.fn(async (id: string) => workspaces.get(id) as never),
+        },
+        tempDir,
+      );
+      await server.ensureNotificationFiltersLoaded();
+      await server.getNotificationFilterStore().set("client-alice", {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["alice"] }],
+        includeMissing: false,
+      });
+      await server.getNotificationFilterStore().set("client-bob", {
+        mode: "selected",
+        matchers: [
+          { key: "owner", values: ["bob"] },
+          { key: "nested", path: ["owner"], values: ["bob"] },
+        ],
+        includeMissing: false,
+      });
+
+      const aliceActivity = {
+        deviceType: "web" as const,
+        appVisible: true,
+        focusedAgentId: null as string | null,
+        lastActivityAt: new Date(),
+      };
+      const bobActivity = {
+        deviceType: "web" as const,
+        appVisible: true,
+        focusedAgentId: null as string | null,
+        lastActivityAt: new Date(),
+      };
+      const presentAlice = connectClient(server, aliceActivity, { clientId: "client-alice" });
+      const presentBob = connectClient(server, bobActivity, { clientId: "client-bob" });
+
+      // Workspace metadata ("alice") overrides agent metadata ("bob") for matching key "owner".
+      // Present client-alice receives in-app shouldNotify=true while client-bob gets false;
+      // anonymous default group ("all") is away so its push subscription receives the push.
+      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+        agentId: "agent-alice",
+        provider: "claude",
+        reason: "finished",
+        attentionTimestamp: new Date(10_000),
+      });
+
+      expect(readAttentionRequiredMessage(presentAlice).shouldNotify).toBe(true);
+      expect(readAttentionRequiredMessage(presentBob).shouldNotify).toBe(false);
+      expect(sender.sentWithKind).toHaveLength(1);
+      const aliceFilterFn = sender.sentWithKind[0]?.options?.filterSubscription;
+      expect(aliceFilterFn?.(sender.activeSubscriptions[0]!)).toBe(false);
+      expect(aliceFilterFn?.(sender.activeSubscriptions[1]!)).toBe(false);
+      expect(aliceFilterFn?.(sender.activeSubscriptions[2]!)).toBe(true);
+
+      // Step away so matching groups push rather than routing in-app; agent metadata nested path
+      // now matches client-bob, while includeMissing=false rejects client-alice.
+      aliceActivity.appVisible = false;
+      aliceActivity.lastActivityAt = new Date(Date.now() - 600_000);
+      bobActivity.appVisible = false;
+      bobActivity.lastActivityAt = new Date(Date.now() - 600_000);
+      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+        agentId: "agent-fallback",
+        provider: "claude",
+        reason: "finished",
+        attentionTimestamp: new Date(20_000),
+      });
+
+      const aliceSecond = JSON.parse(presentAlice.send.mock.calls[1]?.[0] as string);
+      const bobSecond = JSON.parse(presentBob.send.mock.calls[1]?.[0] as string);
+      expect(aliceSecond.message.payload.event.shouldNotify).toBe(false);
+      expect(bobSecond.message.payload.event.shouldNotify).toBe(false);
+      expect(sender.sentWithKind).toHaveLength(2);
+      const bobFilterFn = sender.sentWithKind[1]?.options?.filterSubscription;
+      expect(bobFilterFn?.(sender.activeSubscriptions[0]!)).toBe(false);
+      expect(bobFilterFn?.(sender.activeSubscriptions[1]!)).toBe(true);
+      expect(bobFilterFn?.(sender.activeSubscriptions[2]!)).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates client presence suppression and unread-finish dedup across filter groups", async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "paseo-ws-notif-groups-"));
+    try {
+      const sender = new RecordingPushNotificationSender();
+      sender.activeSubscriptions = [
+        { token: "ExponentPushToken[bob]", clientId: "client-bob", expiresAt: 1_900_000_000_000 },
+        { token: "ExponentPushToken[all]", clientId: "client-all", expiresAt: 1_900_000_000_000 },
+      ];
+      const agents = new Map<string, Record<string, unknown>>([
+        ["agent-bob", { workspaceId: "ws-bob", pendingPermissions: new Map() }],
+      ]);
+      const workspaces = new Map<string, Record<string, unknown>>([
+        ["ws-bob", { id: "ws-bob", metadata: { owner: "bob" } }],
+      ]);
+
+      const { server } = createServer(
+        { getAgent: vi.fn((id: string) => agents.get(id)) },
+        sender,
+        { get: vi.fn(async (id: string) => workspaces.get(id) as never) },
+        tempDir,
+      );
+      await server.ensureNotificationFiltersLoaded();
+      await server.getNotificationFilterStore().set("client-alice", {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["alice"] }],
+        includeMissing: false,
+      });
+      await server.getNotificationFilterStore().set("client-bob", {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["bob"] }],
+        includeMissing: false,
+      });
+
+      // Active client-alice is using the desktop app, which would suppress pushes in a single global group.
+      connectClient(
+        server,
+        {
+          deviceType: "web",
+          appVisible: true,
+          focusedAgentId: "agent-alice",
+          lastActivityAt: new Date(),
+        },
+        { clientId: "client-alice" },
+      );
+
+      // Client-bob has the agent on screen during the first finish; client-all is offline (push token only).
+      const bobActivity = {
+        deviceType: "web" as const,
+        appVisible: true,
+        focusedAgentId: "agent-bob" as string | null,
+        lastActivityAt: new Date(),
+      };
+      connectClient(server, bobActivity, { clientId: "client-bob" });
+
+      const unreadFinish = new Date(30_000);
+      const broadcast = () =>
+        asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+          agentId: "agent-bob",
+          provider: "claude",
+          reason: "finished",
+          attentionTimestamp: unreadFinish,
+        });
+
+      // Group "all" is away so it receives the push; client-alice's active web session must not suppress it.
+      // Meanwhile group "bob" has the agent focused, so "bob" does NOT record unread-finish dedup yet.
+      await broadcast();
+      expect(sender.sentWithKind).toHaveLength(1);
+      const firstFilter = sender.sentWithKind[0]?.options?.filterSubscription;
+      expect(firstFilter?.(sender.activeSubscriptions[0]!)).toBe(false);
+      expect(firstFilter?.(sender.activeSubscriptions[1]!)).toBe(true);
+
+      // Now client-bob steps away: group "bob" notifies once, while group "all" remains deduplicated.
+      bobActivity.appVisible = false;
+      bobActivity.focusedAgentId = null;
+      bobActivity.lastActivityAt = new Date(Date.now() - 600_000);
+      await broadcast();
+      await broadcast();
+
+      expect(sender.sentWithKind).toHaveLength(2);
+      const secondFilter = sender.sentWithKind[1]?.options?.filterSubscription;
+      expect(secondFilter?.(sender.activeSubscriptions[0]!)).toBe(true);
+      expect(secondFilter?.(sender.activeSubscriptions[1]!)).toBe(false);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("applies metadata filters to terminal attention and isolates presence within filter groups", async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "paseo-ws-notif-terminal-"));
+    try {
+      const sender = new RecordingPushNotificationSender();
+      sender.activeSubscriptions = [
+        {
+          token: "ExponentPushToken[alice-mobile]",
+          clientId: "client-alice-mobile",
+          expiresAt: 1_900_000_000_000,
+        },
+        { token: "ExponentPushToken[bob]", clientId: "client-bob", expiresAt: 1_900_000_000_000 },
+      ];
+      const workspaces = new Map<string, Record<string, unknown>>([
+        ["ws-alice", { id: "ws-alice", metadata: { owner: "alice" } }],
+      ]);
+
+      const { server } = createServer(
+        undefined,
+        sender,
+        { get: vi.fn(async (id: string) => workspaces.get(id) as never) },
+        tempDir,
+      );
+      await server.ensureNotificationFiltersLoaded();
+      const aliceFilter = {
+        mode: "selected" as const,
+        matchers: [{ key: "owner", values: ["alice"] }],
+        includeMissing: false,
+      };
+      await server.getNotificationFilterStore().set("client-alice", aliceFilter);
+      await server.getNotificationFilterStore().set("client-alice-mobile", aliceFilter);
+      await server.getNotificationFilterStore().set("client-bob", {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["bob"] }],
+        includeMissing: false,
+      });
+
+      const aliceActivity = {
+        deviceType: "web" as const,
+        appVisible: true,
+        focusedAgentId: null,
+        lastActivityAt: new Date(),
+      };
+      const bobActivity = {
+        deviceType: "web" as const,
+        appVisible: true,
+        focusedAgentId: null,
+        lastActivityAt: new Date(),
+      };
+      const aliceWs = connectClient(server, aliceActivity, { clientId: "client-alice" });
+      const bobWs = connectClient(server, bobActivity, { clientId: "client-bob" });
+
+      await asInternals<WebSocketServerInternals>(server).broadcastTerminalAttention({
+        terminalId: "term-1",
+        cwd: "/tmp/repo",
+        workspaceId: "ws-alice",
+        terminalName: "build",
+        reason: "needs_input",
+      });
+
+      const aliceTermMsg = JSON.parse(aliceWs.send.mock.calls[0]?.[0] as string);
+      const bobTermMsg = JSON.parse(bobWs.send.mock.calls[0]?.[0] as string);
+      expect(aliceTermMsg.message.type).toBe("terminal_attention_required");
+      expect(aliceTermMsg.message.payload.shouldNotify).toBe(true);
+      expect(bobTermMsg.message.payload.shouldNotify).toBe(false);
+      // Both client-alice and client-alice-mobile share one normalized filter group, so active web
+      // presence in that group suppresses mobile push for client-alice-mobile too.
+      expect(sender.sentWithKind).toHaveLength(0);
+
+      aliceActivity.appVisible = false;
+      aliceActivity.lastActivityAt = new Date(Date.now() - 600_000);
+      bobActivity.appVisible = false;
+      bobActivity.lastActivityAt = new Date(Date.now() - 600_000);
+
+      await asInternals<WebSocketServerInternals>(server).broadcastTerminalAttention({
+        terminalId: "term-2",
+        cwd: "/tmp/repo",
+        workspaceId: "ws-alice",
+        terminalName: "test",
+        reason: "finished",
+      });
+      expect(sender.sentWithKind).toHaveLength(1);
+      const terminalPushFilter = sender.sentWithKind[0]?.options?.filterSubscription;
+      expect(terminalPushFilter?.(sender.activeSubscriptions[0]!)).toBe(true);
+      expect(terminalPushFilter?.(sender.activeSubscriptions[1]!)).toBe(false);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("filters workspace-scoped plugin notifications while leaving unscoped plugin notifications unfiltered", async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "paseo-ws-notif-plugin-"));
+    try {
+      const sender = new RecordingPushNotificationSender();
+      sender.activeSubscriptions = [
+        {
+          token: "ExponentPushToken[alice]",
+          clientId: "client-alice",
+          expiresAt: 1_900_000_000_000,
+        },
+        { token: "ExponentPushToken[bob]", clientId: "client-bob", expiresAt: 1_900_000_000_000 },
+      ];
+      const workspaces = new Map<string, Record<string, unknown>>([
+        ["ws-alice", { id: "ws-alice", metadata: { owner: "alice" } }],
+      ]);
+
+      const { server } = createServer(
+        undefined,
+        sender,
+        { get: vi.fn(async (id: string) => workspaces.get(id) as never) },
+        tempDir,
+      );
+      await server.ensureNotificationFiltersLoaded();
+      await server.getNotificationFilterStore().set("client-alice", {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["alice"] }],
+        includeMissing: false,
+      });
+      await server.getNotificationFilterStore().set("client-bob", {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["bob"] }],
+        includeMissing: false,
+      });
+
+      await server.sendPluginNotification({
+        pluginId: "demo-plugin",
+        notificationId: "notif-scoped",
+        title: "Build done",
+        body: "Workspace alice",
+        open: { type: "workspace", workspaceId: "ws-alice" },
+      });
+
+      expect(sender.sentWithKind).toHaveLength(1);
+      const scopedFilter = sender.sentWithKind[0]?.options?.filterSubscription;
+      expect(scopedFilter?.(sender.activeSubscriptions[0]!)).toBe(true);
+      expect(scopedFilter?.(sender.activeSubscriptions[1]!)).toBe(false);
+
+      await server.sendPluginNotification({
+        pluginId: "demo-plugin",
+        notificationId: "notif-global",
+        title: "Plugin alert",
+        body: "Global screen",
+        open: { type: "screen", route: "settings" },
+      });
+
+      expect(sender.sentWithKind).toHaveLength(2);
+      const globalFilter = sender.sentWithKind[1]?.options?.filterSubscription;
+      expect(globalFilter?.(sender.activeSubscriptions[0]!)).toBe(true);
+      expect(globalFilter?.(sender.activeSubscriptions[1]!)).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves stored offline agent metadata for agent-targeted plugin notifications", async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "paseo-ws-notif-stored-agent-"));
+    try {
+      const sender = new RecordingPushNotificationSender();
+      sender.activeSubscriptions = [
+        {
+          token: "ExponentPushToken[alice]",
+          clientId: "client-alice",
+          expiresAt: 1_900_000_000_000,
+        },
+        { token: "ExponentPushToken[bob]", clientId: "client-bob", expiresAt: 1_900_000_000_000 },
+      ];
+
+      const { server } = createServer(
+        { getAgent: vi.fn(() => undefined) },
+        sender,
+        { get: vi.fn(async () => undefined) },
+        tempDir,
+        {
+          get: vi.fn(async (id: string) =>
+            id === "offline-agent"
+              ? { id, workspaceId: "ws-offline", metadata: { owner: "alice" } }
+              : undefined,
+          ),
+        },
+      );
+      await server.ensureNotificationFiltersLoaded();
+      await server.getNotificationFilterStore().set("client-alice", {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["alice"] }],
+        includeMissing: false,
+      });
+      await server.getNotificationFilterStore().set("client-bob", {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["bob"] }],
+        includeMissing: false,
+      });
+
+      await server.sendPluginNotification({
+        pluginId: "demo-plugin",
+        notificationId: "notif-offline-agent",
+        title: "Offline job done",
+        body: "Agent alice",
+        open: { type: "agent", agentId: "offline-agent" },
+      });
+
+      expect(sender.sentWithKind).toHaveLength(1);
+      const filterFn = sender.sentWithKind[0]?.options?.filterSubscription;
+      expect(filterFn?.(sender.activeSubscriptions[0]!)).toBe(true);
+      expect(filterFn?.(sender.activeSubscriptions[1]!)).toBe(false);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("re-resolves entity metadata when a client filter activates mid-broadcast", async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "paseo-ws-notif-toctou-"));
+    try {
+      const sender = new RecordingPushNotificationSender();
+      let resolveAssistantMessage!: () => void;
+      const assistantMessageGate = new Promise<null>((resolve) => {
+        resolveAssistantMessage = () => resolve(null);
+      });
+      const { server } = createServer(
+        {
+          getAgent: vi.fn(() => ({
+            workspaceId: "ws-alice",
+            pendingPermissions: new Map(),
+          })),
+          getLastAssistantMessage: vi.fn(() => assistantMessageGate),
+        },
+        sender,
+        {
+          get: vi.fn(async () => ({ id: "ws-alice", metadata: { owner: "alice" } }) as never),
+        },
+        tempDir,
+      );
+      await server.ensureNotificationFiltersLoaded();
+
+      const presentAlice = connectClient(
+        server,
+        {
+          deviceType: "web",
+          appVisible: true,
+          focusedAgentId: null,
+          lastActivityAt: new Date(),
+        },
+        { clientId: "client-alice" },
+      );
+
+      const broadcastPromise = asInternals<WebSocketServerInternals>(
+        server,
+      ).broadcastAgentAttention({
+        agentId: "agent-alice",
+        provider: "claude",
+        reason: "finished",
+        attentionTimestamp: new Date(40_000),
+      });
+
+      await server.getNotificationFilterStore().set("client-alice", {
+        mode: "selected",
+        matchers: [{ key: "owner", values: ["alice"] }],
+        includeMissing: false,
+      });
+      resolveAssistantMessage();
+      await broadcastPromise;
+
+      expect(readAttentionRequiredMessage(presentAlice).shouldNotify).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

@@ -12,11 +12,13 @@ export interface PushTokenSubscription {
   token: string;
   expiresAt: number;
   preferences?: NotificationPreferences;
+  clientId?: string;
 }
 
 interface StoredSubscriptionEntry {
   expiresAt: number;
   preferences?: NotificationPreferences;
+  clientId?: string;
 }
 
 function areNotificationPreferencesEqual(
@@ -46,6 +48,7 @@ function parsePersistedSubscription(value: unknown): [string, StoredSubscription
     token?: unknown;
     expiresAt?: unknown;
     preferences?: unknown;
+    clientId?: unknown;
   };
   if (typeof candidate.token !== "string" || typeof candidate.expiresAt !== "string") {
     return null;
@@ -59,11 +62,16 @@ function parsePersistedSubscription(value: unknown): [string, StoredSubscription
     candidate.preferences && typeof candidate.preferences === "object"
       ? normalizeNotificationPreferences(candidate.preferences)
       : undefined;
+  const clientId =
+    typeof candidate.clientId === "string" && candidate.clientId.trim().length > 0
+      ? candidate.clientId.trim()
+      : undefined;
   return [
     token,
     {
       expiresAt,
       ...(preferences !== undefined ? { preferences } : {}),
+      ...(clientId !== undefined ? { clientId } : {}),
     },
   ];
 }
@@ -96,7 +104,7 @@ export class PushTokenStore {
     this.loadFromDisk();
   }
 
-  renewToken(token: string, preferences?: NotificationPreferencesInput): void {
+  renewToken(token: string, preferences?: NotificationPreferencesInput, clientId?: string): void {
     const normalized = token.trim();
     if (!normalized) return;
     const now = this.now();
@@ -107,11 +115,17 @@ export class PushTokenStore {
     const preferencesChanged =
       normalizedPreferences !== undefined &&
       !areNotificationPreferencesEqual(current?.preferences, normalizedPreferences);
+    const normalizedClientId =
+      typeof clientId === "string" && clientId.trim().length > 0 ? clientId.trim() : undefined;
+    const nextClientId = normalizedClientId ?? current?.clientId;
+    const clientIdChanged =
+      normalizedClientId !== undefined && current?.clientId !== normalizedClientId;
 
     if (
       current !== undefined &&
       current.expiresAt - now > this.leaseMs / 2 &&
-      !preferencesChanged
+      !preferencesChanged &&
+      !clientIdChanged
     ) {
       return;
     }
@@ -119,10 +133,27 @@ export class PushTokenStore {
     next.set(normalized, {
       expiresAt: now + this.leaseMs,
       ...(nextPreferences !== undefined ? { preferences: nextPreferences } : {}),
+      ...(nextClientId !== undefined ? { clientId: nextClientId } : {}),
     });
     this.persist(next);
     this.subscriptions = next;
     this.logger.debug({ total: this.subscriptions.size }, "Renewed token");
+  }
+
+  bindClientId(token: string, clientId: string): void {
+    const normalizedToken = token.trim();
+    const normalizedClientId = clientId.trim();
+    if (!normalizedToken || !normalizedClientId) return;
+    const current = this.subscriptions.get(normalizedToken);
+    if (!current || current.clientId === normalizedClientId) return;
+    const next = new Map(this.subscriptions);
+    next.set(normalizedToken, {
+      ...current,
+      clientId: normalizedClientId,
+    });
+    this.persist(next);
+    this.subscriptions = next;
+    this.logger.debug({ total: this.subscriptions.size }, "Bound clientId to push token");
   }
 
   revokeToken(token: string): void {
@@ -157,6 +188,7 @@ export class PushTokenStore {
       token,
       expiresAt: entry.expiresAt,
       ...(entry.preferences !== undefined ? { preferences: entry.preferences } : {}),
+      ...(entry.clientId !== undefined ? { clientId: entry.clientId } : {}),
     }));
   }
 
@@ -217,6 +249,7 @@ export class PushTokenStore {
               token,
               expiresAt: new Date(entry.expiresAt).toISOString(),
               ...(entry.preferences !== undefined ? { preferences: entry.preferences } : {}),
+              ...(entry.clientId !== undefined ? { clientId: entry.clientId } : {}),
             })),
           },
           null,

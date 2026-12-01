@@ -711,8 +711,33 @@ describe("push notification preferences protocol compatibility", () => {
       serverId: "srv-1",
       features: {
         pushNotificationPreferences: true,
+        clientNotificationFilters: true,
       },
     });
     expect(parsed.features?.pushNotificationPreferences).toBe(true);
+    expect(parsed.features?.clientNotificationFilters).toBe(true);
+  });
+
+  test("parses notifications.filter get/set requests and responses", () => {
+    const setRequest = SessionInboundMessageSchema.parse({
+      type: "notifications.filter.set.request",
+      requestId: "req-filter-1",
+      filter: {
+        mode: "selected",
+        matchers: [{ key: "plugin.owner", path: ["id"], values: ["alice"] }],
+        includeMissing: false,
+      },
+    });
+    expect(setRequest.type).toBe("notifications.filter.set.request");
+
+    const getResponse = SessionOutboundMessageSchema.parse({
+      type: "notifications.filter.get.response",
+      payload: {
+        requestId: "req-filter-2",
+        clientId: "client-1",
+        filter: { mode: "all" },
+      },
+    });
+    expect(getResponse.type).toBe("notifications.filter.get.response");
   });
 });
