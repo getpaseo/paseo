@@ -14,6 +14,110 @@ function thought(text: string, status: "loading" | "ready" = "loading"): StreamI
 }
 
 describe("plugin timeline projection", () => {
+  it("exposes attachment presence and canonical uploaded images on user messages without leaking local storage keys", () => {
+    const base = {
+      kind: "user_message" as const,
+      text: "Inspect this",
+      messageId: "msg-1",
+      clientMessageId: "msg-1",
+      timestamp: new Date("2026-01-01T00:00:00.000Z"),
+    };
+    const textOnly: StreamItem = { ...base, id: "u-text" };
+    const localImage: StreamItem = {
+      ...base,
+      id: "u-local",
+      images: [
+        {
+          id: "att-local",
+          mimeType: "image/png",
+          storageType: "desktop-file",
+          storageKey: "/private/local/att-local.png",
+          createdAt: 1,
+        },
+      ],
+    };
+    const uploadedImage: StreamItem = {
+      ...base,
+      id: "u-uploaded",
+      images: [
+        {
+          id: "up-1",
+          fileName: "shot.png",
+          mimeType: "image/png",
+          size: 128,
+          path: "/home/.paseo/uploads/up-1.png",
+          storageType: "daemon-upload",
+        },
+      ],
+    };
+    const fileAttachment: StreamItem = {
+      ...base,
+      id: "u-file",
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "file-1",
+          fileName: "notes.txt",
+          mimeType: "text/plain",
+          size: 12,
+          path: "/home/.paseo/uploads/file-1.txt",
+        },
+      ],
+    };
+
+    const seen: unknown[] = [];
+    const transform: TimelineItemTransform = ({ item, sourceId }) => {
+      if (item.type !== "user_message") return undefined;
+      seen.push(item);
+      if (item.hasAttachments) return undefined;
+      return [
+        {
+          type: "plugin" as const,
+          id: `${sourceId}/0`,
+          pluginId: "user-card",
+          kind: "card",
+          version: 1,
+          data: { text: item.text },
+        },
+      ];
+    };
+
+    const rows = projectPluginTimelineItems(
+      [textOnly, localImage, uploadedImage, fileAttachment],
+      transform,
+    );
+
+    const expectedIdentity = {
+      type: "user_message",
+      text: "Inspect this",
+      messageId: "msg-1",
+      clientMessageId: "msg-1",
+    };
+    expect(seen[0]).toEqual(expectedIdentity);
+    expect(seen[1]).toEqual({ ...expectedIdentity, hasAttachments: true });
+    expect(seen[2]).toEqual({
+      ...expectedIdentity,
+      hasAttachments: true,
+      images: [
+        {
+          id: "up-1",
+          fileName: "shot.png",
+          mimeType: "image/png",
+          size: 128,
+          path: "/home/.paseo/uploads/up-1.png",
+        },
+      ],
+    });
+    expect(Object.isFrozen((seen[2] as { images: unknown[] }).images)).toBe(true);
+    expect(seen[3]).toEqual({ ...expectedIdentity, hasAttachments: true });
+
+    // Text-only message becomes a plugin card; attachment-bearing rows stay native.
+    expect(rows[0]).toMatchObject({ kind: "plugin", itemKind: "card" });
+    expect(rows[1]).toBe(localImage);
+    expect(rows[2]).toBe(uploadedImage);
+    expect(rows[3]).toBe(fileAttachment);
+  });
+
   it.each(["message", "finished", "errored", "permission-required", "closed"] as const)(
     "preserves immutable agent-message provenance for %s cards",
     (event) => {

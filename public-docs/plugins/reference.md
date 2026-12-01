@@ -1698,6 +1698,12 @@ return `undefined` until recognizable if the first text is insufficient to ident
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
+For `user_message` items, `item.hasAttachments` is `true` when the user attached images or files,
+and `item.images` lists daemon-uploaded image metadata (`id`, `fileName`, `mimeType`, `size`, `path`)
+when available. Client-local attachment storage keys are not exposed. Return `undefined` when
+`item.hasAttachments` is true if your renderer does not draw attachments, so Paseo keeps the native
+message row with its image thumbnails and file attachments.
+
 A tool-call item can carry provider-specific values in `item.metadata`, typed as
 `Record<string, unknown>`. Check that a key exists and has the type you expect before you use it.
 
