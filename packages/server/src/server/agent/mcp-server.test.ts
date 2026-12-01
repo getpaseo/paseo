@@ -940,8 +940,9 @@ async function createAgentMcpServer(
     });
   if (!existingSubscriptions) {
     subscriptionServices.push(subscriptions);
-    options.agentManager.setPromptAdmissionListener?.((input) =>
-      subscriptions.recordAdmission(input),
+    options.agentManager.setPromptAdmissionListener?.(
+      (input) => subscriptions.recordAdmission(input),
+      (agentId, messageIds) => subscriptions.recordCommand(agentId, messageIds),
     );
   }
   const server = await createAgentMcpServerWithDependencies({
@@ -4759,7 +4760,6 @@ describe("send_agent_prompt MCP tool", () => {
             source: { kind: "agent-message", agentId: parent.id },
             text: "Ongoing task",
           });
-          expect(parentClient.sessions[0]!.prompts).toHaveLength(0);
           childClient.sessions[0]!.finishTurn("Ongoing task done");
           await serverDeliveries
             .get(server)!
@@ -4767,6 +4767,7 @@ describe("send_agent_prompt MCP tool", () => {
           await vi.waitFor(() => {
             expect(parentClient.sessions[0]!.prompts).toHaveLength(1);
             expect(parentClient.sessions[0]!.prompts[0]).toContain("finished.");
+            expect(parentClient.sessions[0]!.prompts[0]).not.toContain("Ongoing task done");
           });
         } else {
           childClient.sessions[0]!.rejectNextTurnStart(new Error("Requested turn could not start"));

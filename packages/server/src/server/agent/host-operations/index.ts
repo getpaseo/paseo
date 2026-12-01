@@ -75,7 +75,7 @@ export interface HostObservation {
       event?: AgentStreamEvent,
       lastMessage?: string | null,
       sessionId?: string,
-    ) => void,
+    ) => void | Promise<void>,
     signal: AbortSignal,
     onError: (error: unknown) => void,
   ): Promise<() => Promise<void>>;

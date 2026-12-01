@@ -4918,11 +4918,8 @@ class ClaudeAgentSession implements AgentSession {
    */
   private observeNotificationTurn(message: SDKMessage): void {
     const turnId = this.activeForegroundTurnId ?? this.autonomousTurn?.id;
-    if (turnId && message.type === "system") {
-      if (message.subtype === "task_started") this.rememberTaskOrigin(message.task_id, turnId);
-      else if (message.subtype === "background_tasks_changed")
-        for (const task of message.tasks) this.rememberTaskOrigin(task.task_id, turnId);
-    }
+    if (turnId && message.type === "system" && message.subtype === "task_started")
+      this.rememberTaskOrigin(message.task_id, turnId);
     if (message.type === "system" && message.subtype === "task_notification") {
       const origin = this.taskOriginTurns.get(message.task_id);
       this.taskOriginTurns.delete(message.task_id);

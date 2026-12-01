@@ -62,7 +62,7 @@ export function createFinishObservation(input: {
         const stored = await agentStorage.get(agentId);
         let updates = Promise.resolve();
         const publish = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => {
-          const sessionId = agentManager.getAgent(agentId)?.persistence?.sessionId;
+          const sessionId = agentManager.getAdmissionSessionId?.(agentId);
           updates = updates
             .then(async () =>
               handler(
@@ -117,26 +117,27 @@ export function createFinishObservation(input: {
     },
   });
   return {
-    open: (record, signal) =>
+    open: (record, signal, remember) =>
       openFinishObservation(
         resolver,
         record,
         signal,
         record.trackAdmission
-          ? async (result) => {
-              const turn = record.turn;
-              if (!turn || result.status !== "idle") return result;
-              const live = agentManager.getAgent(record.childAgentId);
-              const stored = !live && (await agentStorage.get(record.childAgentId));
-              const sessionId = live
-                ? live.persistence?.sessionId
-                : stored && stored.persistence?.sessionId;
-              if (sessionId !== turn.sessionId) return result;
-              const lastMessage = await agentManager.getLastAssistantMessage(
-                record.childAgentId,
-                turn.turnId,
-              );
-              return { ...result, ...turn, lastMessage };
+          ? {
+              remember,
+              reconcile(result) {
+                if (result.status !== "permission") return result;
+                const turn = agentManager.getPromptTurn(record.childAgentId);
+                const current = agentManager.getAgent(record.childAgentId);
+                const requests = result.final?.pendingPermissions.filter((request) =>
+                  current?.pendingPermissions.has(request.id),
+                );
+                return {
+                  ...result,
+                  ...turn,
+                  final: result.final && { ...result.final, pendingPermissions: requests ?? [] },
+                };
+              },
             }
           : undefined,
       ),

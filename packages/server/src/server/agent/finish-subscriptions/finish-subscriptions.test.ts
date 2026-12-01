@@ -1028,3 +1028,29 @@ test("delegation ancestry excludes backward links without excluding siblings", a
   expect(records.get("c-a")?.links).toEqual([]);
   expect(records.get("c-b")?.links).toEqual([]);
 });
+
+test("recovers a recorded linked outcome before consulting an unrelated idle snapshot", async () => {
+  const first = await scenario();
+  const admission = { sessionId: "session", turnId: "first" };
+  await first.service.register({ ...intent, messageId: "assignment", trackAdmission: true }, true);
+  await first.service.recordAdmission({
+    ...admission,
+    agentId: "child",
+    messageIds: ["assignment"],
+  });
+  const [record] = await first.store.list();
+  await first.service.close();
+
+  const returned = { sessionId: "session", turnId: "linked" };
+  await first.store.put({
+    ...record!,
+    followingSince: new Date().toISOString(),
+    returns: { receipt: { ...returned, paths: [["parent", "child", "worker"]] } },
+    outcomes: [{ ...outcome("idle", "child", "Recovered linked result"), ...returned }],
+  });
+  const recovered = await scenario(first.home);
+  await until(() => recovered.delivery.prompts.length === 1);
+  expect(recovered.delivery.prompts[0]).toContain("Recovered linked result");
+  recovered.delivery.acknowledgments[0]!.resolve("steered");
+  await expect.poll(async () => (await recovered.store.list()).length).toBe(0);
+});

@@ -933,11 +933,13 @@ export class OmpAgentSession implements AgentSession {
     options,
     streamingBehavior,
     announceTurn = false,
+    onTurnAdmitted,
   }: {
     prompt: AgentPromptInput;
     options?: AgentRunOptions;
     streamingBehavior?: "steer" | "followUp";
     announceTurn?: boolean;
+    onTurnAdmitted?: (turnId: string) => Promise<void>;
   }): Promise<StartTurnResult> {
     if (this.activeTurnId) {
       throw new Error("An OMP turn is already active");
@@ -964,6 +966,7 @@ export class OmpAgentSession implements AgentSession {
     this.activeNoTurnPromptText = payload.text;
     this.usagePoller.startTurn();
     if (announceTurn) {
+      await onTurnAdmitted?.(turnId);
       this.outOfBandTurnStartAnnounced = true;
       this.emit({ type: "turn_started", provider: this.provider, turnId });
     }
@@ -1453,7 +1456,7 @@ export class OmpAgentSession implements AgentSession {
 
   tryHandleOutOfBand(
     prompt: AgentPromptInput,
-  ): { run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void> } | null {
+  ): ReturnType<NonNullable<AgentSession["tryHandleOutOfBand"]>> {
     if (typeof prompt !== "string") {
       return null;
     }
@@ -1484,11 +1487,20 @@ export class OmpAgentSession implements AgentSession {
       }
       const streamingBehavior = commandName === "steer" ? "steer" : "followUp";
       return {
-        run: async () => {
-          if (!this.activeTurnId && !this.activeTurnStarted) {
-            await this.startPrompt({ prompt: message, streamingBehavior, announceTurn: true });
+        mayAdmitTurn: true,
+        run: async ({ onTurnAdmitted }) => {
+          const active = this.activeTurnId;
+          if (!active && !this.activeTurnStarted) {
+            await this.startPrompt({
+              prompt: message,
+              streamingBehavior,
+              announceTurn: true,
+              onTurnAdmitted,
+            });
           } else {
             await this.runtimeSession.prompt({ message, streamingBehavior });
+            if (active && active === this.activeTurnId && streamingBehavior === "steer")
+              await onTurnAdmitted?.(active);
           }
         },
       };

@@ -1633,7 +1633,10 @@ async function assemblePaseoDaemon({
     agentMessages.onWithdrawn(({ id }) => finishSubscriptions.withdraw(id));
   }
 
-  agentManager.setPromptAdmissionListener((input) => finishSubscriptions.recordAdmission(input));
+  agentManager.setPromptAdmissionListener(
+    (input) => finishSubscriptions.recordAdmission(input),
+    (agentId, messageIds) => finishSubscriptions.recordCommand(agentId, messageIds),
+  );
 
   const idleRuntimeCleanup = createIdleRuntimeCleanup({
     enabled: daemonConfigStore.get().idleRuntimeCleanup !== false,

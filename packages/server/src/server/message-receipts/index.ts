@@ -54,6 +54,15 @@ export class MessageReceipts {
     });
   }
 
+  /** Checks a saved queue item before recovery considers replaying its provider dispatch. */
+  wasDelivered(input: {
+    agentId: string;
+    messageId: string;
+    fingerprint: string;
+  }): Promise<boolean> {
+    return this.isDelivered(receiptKey(input), input.fingerprint);
+  }
+
   /** Records the delivery of an accepted message, so a client's retry reads as done. */
   complete(input: { agentId: string; messageId: string; fingerprint: string }): Promise<void> {
     const { agentId, fingerprint } = input;

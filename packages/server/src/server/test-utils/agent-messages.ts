@@ -26,6 +26,7 @@ export function createTestAgentMessages(params: {
         request.prompt,
         {
           clientMessageId: request.messageIds[0],
+          admittedMessageIds: request.messageIds,
           ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
         },
         onAccepted,

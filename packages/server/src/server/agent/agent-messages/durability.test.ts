@@ -24,6 +24,11 @@ async function createHome(): Promise<string> {
 
 interface DaemonOptions {
   running?: boolean;
+  wasDelivered?: (message: {
+    recipientId: string;
+    id: string;
+    fingerprint?: string;
+  }) => Promise<boolean>;
   onDelivered?: (message: {
     recipientId: string;
     id: string;
@@ -92,6 +97,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     },
     recipientStatus: async (recipientId) => options.status?.[recipientId] ?? "active",
     onDelivered: options.onDelivered,
+    wasDelivered: options.wasDelivered,
     readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
@@ -490,4 +496,32 @@ test("a finish receipt persists before retirement and prevents replay after queu
     },
   });
   expect(admitted).toBe(false);
+});
+
+test("startup never resends a dispatching callback with a committed delivery receipt", async () => {
+  const home = await createHome();
+  const messageId = "already-consumed";
+  const recipientId = "parent";
+  const fingerprint = "finish";
+  const first = openDaemon(home, { neverAnswers: true });
+  await queue(first.delivery, messageId, { recipientId, fingerprint });
+  await first.tick();
+  expect(first.ids()).toEqual([[messageId]]);
+  expect(await first.saved(recipientId)).toMatchObject([{ id: messageId, state: "dispatching" }]);
+
+  const receipts = new MessageReceipts(join(home, "receipts"));
+  await receipts.complete({ agentId: recipientId, messageId, fingerprint });
+  const second = openDaemon(home, {
+    wasDelivered: (message) =>
+      receipts.wasDelivered({
+        agentId: message.recipientId,
+        messageId: message.id,
+        fingerprint: message.fingerprint!,
+      }),
+  });
+  await second.delivery.start();
+  await second.tick();
+  expect(second.ids()).toEqual([]);
+  expect(await second.saved(recipientId)).toEqual([]);
+  await second.delivery.close();
 });

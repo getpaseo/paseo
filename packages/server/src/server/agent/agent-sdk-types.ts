@@ -934,9 +934,16 @@ export interface AgentSession {
    * (if any) is left untouched, so this is how mid-turn side-effect commands
    * (e.g. /goal pause) reach the provider without canceling the running turn.
    */
-  tryHandleOutOfBand?(prompt: AgentPromptInput): {
-    run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
-  } | null;
+  tryHandleOutOfBand?(prompt: AgentPromptInput): AgentOutOfBandHandler | null;
+}
+
+export interface AgentOutOfBandHandler {
+  /** The provider can associate the command with a specific turn before delivery completes. */
+  mayAdmitTurn?: boolean;
+  run(ctx: {
+    emit: (event: AgentStreamEvent) => void;
+    onTurnAdmitted?: (turnId: string) => Promise<void>;
+  }): Promise<void>;
 }
 
 export type FetchCatalogOptions = { providerOptions?: ProviderOptions } & (

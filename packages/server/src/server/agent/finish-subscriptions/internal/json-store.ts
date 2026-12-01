@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/messages";
 import { writeJsonFileAtomic } from "../../../atomic-file.js";
 import type { FinishSubscription, FinishSubscriptionStore } from "../index.js";
 
@@ -16,9 +17,25 @@ const recordsSchema = z.array(
     followingSince: z.iso.datetime().optional(),
     messageId: z.string().min(1).optional(),
     trackAdmission: z.boolean().optional(),
+    commandAccepted: z.boolean().optional(),
     turn: turnSchema.optional(),
     links: z.array(z.object({ assignmentId: z.string(), path: z.array(z.string()) })).optional(),
-    returns: z.record(z.string(), turnSchema).optional(),
+    returns: z
+      .record(z.string(), turnSchema.extend({ paths: z.array(z.array(z.string())) }))
+      .optional(),
+    outcomes: z
+      .array(
+        z.object({
+          status: z.enum(["idle", "error"]),
+          final: AgentSnapshotPayloadSchema.nullable(),
+          sessionId: z.string().optional(),
+          turnId: z.string().optional(),
+          lastMessage: z.string().nullable(),
+          error: z.string().nullable(),
+          reason: z.literal("was canceled").optional(),
+        }),
+      )
+      .optional(),
     reported: z.array(z.string()).optional(),
     retired: z.boolean().optional(),
     outbox: z
@@ -26,7 +43,7 @@ const recordsSchema = z.array(
         id: z.string(),
         text: z.string(),
         title: z.string(),
-        result: z.boolean().optional(),
+        paths: z.array(z.array(z.string())).optional(),
         done: z.boolean().optional(),
         event: z.enum(["finished", "permission-required", "errored", "closed"]),
       })

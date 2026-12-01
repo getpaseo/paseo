@@ -27,12 +27,15 @@ interface StoredNotice {
   title: string;
   event: NoticeEvent;
   done?: boolean;
-  result?: boolean;
+  paths?: string[][];
 }
 
 interface AdmittedTurn {
   sessionId: string;
   turnId: string;
+}
+interface LinkedTurn extends AdmittedTurn {
+  paths: string[][];
 }
 interface LinkedAssignment {
   assignmentId: string;
@@ -54,9 +57,11 @@ export interface FinishSubscription {
   /** The agent message whose completion this reports. Withdrawing it ends the subscription. */
   messageId?: string;
   trackAdmission?: boolean;
+  commandAccepted?: boolean;
   turn?: AdmittedTurn;
   links?: LinkedAssignment[];
-  returns?: Record<string, AdmittedTurn>;
+  returns?: Record<string, LinkedTurn>;
+  outcomes?: FinishObservationResult[];
   reported?: string[];
   outbox?: StoredNotice;
   retired?: boolean;
@@ -81,7 +86,11 @@ export type FinishMessages = Pick<
   "dispatchOf" | "enqueue" | "hasPending" | "waitForDispatch"
 >;
 export interface FinishObservation {
-  open(subscription: FinishSubscription, signal: AbortSignal): Promise<FinishObservationSession>;
+  open(
+    subscription: FinishSubscription,
+    signal: AbortSignal,
+    remember?: (outcome: FinishObservationResult) => Promise<void>,
+  ): Promise<FinishObservationSession>;
   /** The child's own pending work. Empty when its host cannot tell, as for remote children. */
   pendingWork(subscription: FinishSubscription): readonly PendingWork[];
 }
@@ -116,6 +125,7 @@ export interface FinishSubscriptions {
   ): Promise<void>;
   /** Pending notification intent, including registration, recovery and unacknowledged delivery. */
   hasPendingForCaller(agentId: string): boolean;
+  recordCommand(agentId: string, messageIds: readonly string[]): Promise<void>;
   register(
     input: Omit<FinishSubscription, "id">,
     pendingDispatch?: boolean,
@@ -130,6 +140,7 @@ interface Watch {
   decision: Promise<boolean>;
   decide(accepted: boolean): void;
   pending: boolean;
+  restored?: boolean;
   task?: Promise<void>;
   observation?: Promise<FinishObservationSession>;
   /** Decides a followed child's state again; see `createFollowing`. */
@@ -156,17 +167,24 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     );
     return result;
   }
-  function attach(records: FinishSubscription[], pending: boolean): Watch {
+  function attach(records: FinishSubscription[], pending: boolean, restored = false): Watch {
     let decide!: Watch["decide"];
     const decision = new Promise<boolean>((resolve) => {
       decide = resolve;
     });
-    const watch: Watch = { records, controller: new AbortController(), pending, decision, decide };
+    const watch: Watch = {
+      records,
+      controller: new AbortController(),
+      pending,
+      decision,
+      decide,
+      restored,
+    };
     const group = watches.get(key(records[0]!)) ?? new Set<Watch>();
     group.add(watch);
     watches.set(key(records[0]!), group);
     if (pending && records[0]?.trackAdmission) {
-      watch.observation = deps.open(records[0], watch.controller.signal);
+      watch.observation = openObservation(records[0], watch.controller.signal);
       void watch.observation.catch(() => undefined);
     }
     if (!pending) decide(true);
@@ -249,7 +267,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       (record) => !record.trackAdmission && !record.outbox && !record.retired,
     );
     if (legacy.length) attach(legacy, false);
-    for (const record of accepted) if (!legacy.includes(record)) attach([record], false);
+    for (const record of accepted) if (!legacy.includes(record)) attach([record], false, true);
     for (const { record, dispatched } of queued) {
       const registration = attachPending(record);
       void dispatched
@@ -270,6 +288,23 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       if (!signal.aborted) throw error;
     }
   }
+  const stopping = new AbortController();
+  async function retryAdmission(
+    action: () => Promise<void>,
+    signal = stopping.signal,
+  ): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      try {
+        await action();
+        return;
+      } catch (error) {
+        if (attempt === 0) deps.logger.warn({ err: error }, "Retrying durable finish admission");
+        await delay(signal, attempt);
+      }
+    }
+  }
+
   async function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
     let abort!: () => void;
     const cancellation = new Promise<never>((_resolve, reject) => {
@@ -326,20 +361,32 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       Object.values(record.returns ?? {}).some((seen) => sameTurn(turn, seen))
     );
   }
+  function pathsForTurn(record: FinishSubscription, turn: AdmittedTurn): string[][] {
+    const paths = Object.values(record.returns ?? {})
+      .filter((seen) => sameTurn(turn, seen))
+      .flatMap((seen) => seen.paths);
+    if (sameTurn(turn, record.turn))
+      paths.push(
+        ...(record.links?.map((link) => link.path) ?? [
+          [record.callerAgentId, record.childAgentId],
+        ]),
+      );
+    return paths;
+  }
+
   function assignmentLinks(input: Omit<FinishSubscription, "id">): LinkedAssignment[] | undefined {
     if (!input.trackAdmission || input.serverId) return undefined;
     const turn = deps.currentTurn?.(input.callerAgentId);
     if (!turn) return undefined;
-    return delegationsForChild(input.callerAgentId)
-      .filter((parent) => ownsTurn(parent, turn))
-      .flatMap((parent) => {
-        const paths = parent.links?.length
-          ? parent.links.map((link) => link.path)
-          : [[parent.callerAgentId, parent.childAgentId]];
-        return paths
-          .filter((path) => path.length < 16 && !path.includes(input.childAgentId))
-          .map((path) => ({ assignmentId: parent.id, path: [...path, input.childAgentId] }));
-      });
+    const parents = delegationsForChild(input.callerAgentId).filter((parent) =>
+      ownsTurn(parent, turn),
+    );
+    if (!parents.length) return undefined;
+    return parents.flatMap((parent) =>
+      pathsForTurn(parent, turn)
+        .filter((path) => path.length < 16 && !path.includes(input.childAgentId))
+        .map((path) => ({ assignmentId: parent.id, path: [...path, input.childAgentId] })),
+    );
   }
   function delegationsForChild(agentId: string): FinishSubscription[] {
     return [...watches.values()].flatMap((group) =>
@@ -381,6 +428,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     await serialize(() =>
       save(record, {
         outbox: undefined,
+        outcomes: record.outcomes?.filter((item) => getResultReceipt(record, item) !== notice.id),
         reported: [...(record.reported ?? []), notice.id],
         retired: notice.done || undefined,
       }),
@@ -393,6 +441,34 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (!result?.turnId || result.workChanged) return undefined;
     return `${record.id}:result:${result.sessionId ?? ""}:${result.turnId}`;
   }
+  function matchesOutcome(record: FinishSubscription, outcome: FinishObservationResult) {
+    return Boolean(
+      outcome.sessionId &&
+      outcome.turnId &&
+      ownsTurn(record, {
+        sessionId: outcome.sessionId,
+        turnId: outcome.turnId,
+      }),
+    );
+  }
+
+  function openObservation(record: FinishSubscription, signal: AbortSignal) {
+    const remember = async (outcome: FinishObservationResult) => {
+      const id = getResultReceipt(record, outcome);
+      if (!id || !matchesOutcome(record, outcome)) return;
+      await retryAdmission(
+        () =>
+          serialize(async () => {
+            if (signal.aborted || record.reported?.includes(id)) return;
+            if (record.outcomes?.some((item) => getResultReceipt(record, item) === id)) return;
+            await save(record, { outcomes: [...(record.outcomes ?? []), outcome] });
+          }),
+        signal,
+      );
+    };
+    return deps.open(record, signal, record.trackAdmission ? remember : undefined);
+  }
+
   async function deliver(
     record: FinishSubscription,
     notice: Notice,
@@ -415,11 +491,14 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
             id,
             title,
             done,
-            result:
-              notice.reason === "finished" &&
-              notice.result?.turnId !== undefined &&
-              !notice.result.workChanged &&
-              !notice.followLimit,
+            paths:
+              result?.sessionId &&
+              result.turnId &&
+              reason === "finished" &&
+              !result.workChanged &&
+              !notice.followLimit
+                ? pathsForTurn(record, { sessionId: result.sessionId, turnId: result.turnId })
+                : undefined,
             event: finishNotificationEvents[reason],
             text: formatFinishNotificationBody({
               childAgentId: record.childAgentId,
@@ -516,16 +595,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       records: watch.records,
       limitMs: deps.followLimitMs ?? DEFAULT_FOLLOW_LIMIT_MS,
       pendingWork: (outcome) => pendingWork(record, outcome),
-      isAttributed: (outcome) =>
-        !record.trackAdmission ||
-        Boolean(
-          outcome.sessionId &&
-          outcome.turnId &&
-          ownsTurn(record, {
-            sessionId: outcome.sessionId,
-            turnId: outcome.turnId,
-          }),
-        ),
+      isAttributed: (outcome) => !record.trackAdmission || matchesOutcome(record, outcome),
       boundedLegacy: Boolean(!record.serverId && !record.trackAdmission && deps.currentTurn),
       persistFollowing: (followingSince) =>
         serialize(async () => {
@@ -543,7 +613,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     let warned = false;
     async function observeNext(): Promise<FollowOutcome | undefined> {
       try {
-        observation ??= await (watch.observation ?? deps.open(record, signal));
+        observation ??= await (watch.observation ?? openObservation(record, signal));
         watch.observation = undefined;
         nextObservation ??= abortable(observation.next(), signal);
         const result = await following.next(nextObservation, signal);
@@ -578,28 +648,46 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       });
       return true;
     }
+    function decideTracked(outcome: FinishObservationResult): Decision | undefined {
+      const id = getResultReceipt(record, outcome);
+      if (id && outcome.status !== "permission" && record.reported?.includes(id))
+        return { done: false };
+      if (!outcome.initial) return undefined;
+      if (!record.turn) return { done: false };
+      if (watch.restored && !record.followingSince && outcome.final?.status === "idle")
+        return {
+          notice: { reason: "is unavailable", result: { ...outcome, lastMessage: null } },
+          done: true,
+        };
+    }
     async function decide(outcome: FollowOutcome): Promise<Decision | "suppressed"> {
-      // A queued follow-up cannot start until the current permission is answered.
-      // Its pending registration must not hold the running turn's checkpoint.
-      if (
-        !record.trackAdmission &&
-        (outcome === FOLLOW_LIMIT || outcome.status !== "permission" || watch.pending)
-      )
+      // An unrelated legacy candidate cannot hold the active permission checkpoint.
+      if (!record.trackAdmission && (outcome === FOLLOW_LIMIT || outcome.status !== "permission"))
         await decisions(group);
       signal.throwIfAborted();
-      if (outcome !== FOLLOW_LIMIT && outcome.initial && record.trackAdmission && !record.turn)
-        return { done: false };
       if (await suppressed(ownership, outcome === FOLLOW_LIMIT ? undefined : outcome))
         return "suppressed";
-      return following.decide(outcome);
+      if (outcome === FOLLOW_LIMIT || !record.trackAdmission) return following.decide(outcome);
+      const tracked = decideTracked(outcome);
+      if (tracked) return tracked;
+      return following.decide(
+        matchesOutcome(record, outcome) ? outcome : { ...outcome, lastMessage: null },
+      );
     }
     /** Handles one outcome. Returns true once the subscription has ended. */
     async function step(): Promise<boolean> {
       if (await suppressed(ownership)) return end(false);
       await dispatchNotice(record, signal);
       if (record.retired) return end(true);
+      if (record.trackAdmission && !record.turn && !record.commandAccepted && watch.restored) {
+        return end(false);
+      }
+      if (record.commandAccepted) {
+        await deliver(record, { reason: "finished", result: null }, true, signal);
+        return end(true);
+      }
       if (!current) {
-        const outcome = await observeNext();
+        const outcome = record.outcomes?.[0] ?? (await observeNext());
         if (!outcome) {
           await delay(signal, retries++);
           return false;
@@ -650,8 +738,8 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     }
   }
 
-  async function trackReturn(record: FinishSubscription, receiptId: string, turn: AdmittedTurn) {
-    if (record.returns?.[receiptId]) return;
+  async function trackReturn(record: FinishSubscription, receiptId: string, turn: LinkedTurn) {
+    if (record.returns?.[receiptId] || !turn.paths.length) return;
     await save(record, { returns: { ...record.returns, [receiptId]: turn } });
   }
 
@@ -666,18 +754,42 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     const inputs = new Set(messageIds);
     const assignments = delegationsForChild(agentId);
     for (const record of assignments) {
-      if (record.trackAdmission && record.messageId && inputs.has(record.messageId) && !record.turn)
+      if (
+        record.trackAdmission &&
+        record.messageId &&
+        inputs.has(record.messageId) &&
+        !record.turn
+      ) {
         await save(record, { turn });
-      if (wakeFromTurnIds?.some((origin) => ownsTurn(record, { sessionId, turnId: origin })))
-        await trackReturn(record, `wake:${sessionId}:${turnId}`, turn);
+        acknowledgeTracked(record);
+      }
+      if (wakeFromTurnIds?.length) {
+        const paths = wakeFromTurnIds.flatMap((origin) =>
+          pathsForTurn(record, { sessionId, turnId: origin }),
+        );
+        await trackReturn(record, `wake:${sessionId}:${turnId}`, { ...turn, paths });
+      }
     }
     for (const child of delegations(agentId)) {
       const receipt = child.outbox;
-      if (!receipt?.result || !inputs.has(receipt.id)) continue;
+      if (!receipt?.paths?.length || !inputs.has(receipt.id)) continue;
       for (const parent of assignments) {
-        if (child.links?.some((link) => link.assignmentId === parent.id))
-          await trackReturn(parent, receipt.id, turn);
+        const links = child.links?.filter((link) => link.assignmentId === parent.id) ?? [];
+        const paths = receipt.paths.filter((path) =>
+          links.some((link) => link.path.every((agent, index) => path[index] === agent)),
+        );
+        await trackReturn(parent, receipt.id, { ...turn, paths });
       }
+    }
+  }
+
+  function acknowledgeTracked(record: FinishSubscription): void {
+    const group = watches.get(key(record));
+    for (const watch of group ?? []) {
+      if (!watch.records.includes(record)) continue;
+      watch.pending = false;
+      watch.decide(true);
+      break;
     }
   }
 
@@ -685,8 +797,27 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     hasPendingForCaller(agentId) {
       return recovering || delegates(agentId);
     },
+    recordCommand: (agentId, messageIds) =>
+      retryAdmission(() =>
+        serialize(async () => {
+          for (const record of delegationsForChild(agentId)) {
+            if (
+              !record.trackAdmission ||
+              !record.messageId ||
+              !messageIds.includes(record.messageId)
+            )
+              continue;
+            if (!record.commandAccepted) await save(record, { commandAccepted: true });
+            acknowledgeTracked(record);
+          }
+        }),
+      ),
     recordAdmission: ({ agentId, messageIds, sessionId, turnId, wakeFromTurnIds }) =>
-      serialize(() => recordAdmission({ agentId, messageIds, sessionId, turnId, wakeFromTurnIds })),
+      retryAdmission(() =>
+        serialize(() =>
+          recordAdmission({ agentId, messageIds, sessionId, turnId, wakeFromTurnIds }),
+        ),
+      ),
     start: () =>
       serialize(async () => {
         const groups = new Map<string, FinishSubscription[]>();
@@ -751,6 +882,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       }),
     async close() {
       closed = true;
+      stopping.abort();
       await mutations;
       for (const group of watches.values())
         for (const watch of group) {

@@ -4428,6 +4428,10 @@ export class AgentManager {
       });
       this.emitState(agent);
     }
+    const messageIds = options?.admittedMessageIds;
+    const rememberCommand = () =>
+      messageIds?.length ? this.onOutOfBandAdmission?.(agent.id, messageIds) : undefined;
+    if (!handler.mayAdmitTurn) await rememberCommand();
     const scope: TimelineScope = { agentId: agent.id };
     const dispatch = (event: AgentStreamEvent): void => {
       // Persist timeline items so they show up in fetchAgentTimeline; broadcast
@@ -4452,9 +4456,16 @@ export class AgentManager {
       })();
       this.trackTimelineWrite(agent.id, publish);
     };
-    void this.runForegroundMutation(agentId, async () => {
+    const operation = this.runForegroundMutation(agentId, async () => {
+      let bound = false;
       try {
-        await handler.run({ emit: dispatch });
+        await handler.run({
+          emit: dispatch,
+          onTurnAdmitted: async (turnId) => {
+            bound = true;
+            await this.recordPromptAdmission(agent, turnId, options);
+          },
+        });
       } catch (error) {
         const text = error instanceof Error ? error.message : "Out-of-band command failed";
         dispatch({
@@ -4463,7 +4474,9 @@ export class AgentManager {
           item: { type: "assistant_message", text: `[Error] ${text}` },
         });
       }
+      if (handler.mayAdmitTurn && !bound) await rememberCommand();
     });
+    if (handler.mayAdmitTurn) await operation;
     return true;
   }
 
@@ -5820,16 +5833,34 @@ export class AgentManager {
     });
   }
 
+  private readonly admissionSessions = new WeakMap<AgentSession, string>();
+  private onOutOfBandAdmission?: (agentId: string, messageIds: readonly string[]) => Promise<void>;
   private onPromptAdmission?: (admission: PromptAdmission) => Promise<void>;
 
-  setPromptAdmissionListener(listener: (admission: PromptAdmission) => Promise<void>): void {
+  setPromptAdmissionListener(
+    listener: (admission: PromptAdmission) => Promise<void>,
+    commandListener?: (agentId: string, messageIds: readonly string[]) => Promise<void>,
+  ): void {
     this.onPromptAdmission = listener;
+    this.onOutOfBandAdmission = commandListener;
+  }
+
+  getAdmissionSessionId(agentId: string): string | undefined {
+    const agent = this.agents.get(agentId);
+    if (!agent) return undefined;
+    const existing = this.admissionSessions.get(agent.session);
+    if (existing) return existing;
+    // A fresh provider may mint its public session id after accepting the first prompt.
+    // Bind the entire runtime to one identity across that announcement.
+    const id = agent.persistence?.sessionId ?? randomUUID();
+    this.admissionSessions.set(agent.session, id);
+    return id;
   }
 
   getPromptTurn(agentId: string) {
     const agent = this.agents.get(agentId);
     const turnId = agent?.activeForegroundTurnId ?? agent?.activeTurnId;
-    const sessionId = agent?.persistence?.sessionId;
+    const sessionId = this.getAdmissionSessionId(agentId);
     return turnId && sessionId ? { turnId, sessionId } : undefined;
   }
 
@@ -5838,8 +5869,7 @@ export class AgentManager {
     turnId: string,
     options?: AgentPromptSubmissionOptions,
   ) {
-    this.refreshSessionPersistence(agent);
-    const sessionId = agent.persistence?.sessionId;
+    const sessionId = this.getAdmissionSessionId(agent.id);
     const messageIds = options?.admittedMessageIds;
     if (sessionId && messageIds?.length)
       await this.onPromptAdmission?.({ agentId: agent.id, sessionId, turnId, messageIds });
@@ -5850,8 +5880,7 @@ export class AgentManager {
     event: Extract<AgentStreamEvent, { type: "turn_started" }>,
   ): Promise<void> {
     if (event.wakeFromTurnIds?.length && event.turnId) {
-      this.refreshSessionPersistence(agent);
-      const sessionId = agent.persistence?.sessionId;
+      const sessionId = this.getAdmissionSessionId(agent.id);
       if (sessionId)
         await this.onPromptAdmission?.({
           agentId: agent.id,

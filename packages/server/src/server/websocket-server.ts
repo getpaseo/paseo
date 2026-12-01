@@ -828,6 +828,15 @@ export class VoiceAssistantWebSocketServer {
         });
         return agentManager.getTimeline(agentId);
       },
+      wasDelivered: async ({ recipientId, id, fingerprint }) =>
+        Boolean(
+          fingerprint &&
+          (await this.messageReceipts.wasDelivered({
+            agentId: recipientId,
+            messageId: id,
+            fingerprint,
+          })),
+        ),
       onDelivered: async ({ recipientId, id, fingerprint }) => {
         if (fingerprint)
           await this.messageReceipts.complete({
@@ -842,6 +851,7 @@ export class VoiceAssistantWebSocketServer {
           request.prompt,
           {
             clientMessageId: request.messageIds[0],
+            admittedMessageIds: request.messageIds,
             ...(request.uploadedImages.length > 0
               ? { uploadedImages: request.uploadedImages }
               : {}),
@@ -887,8 +897,15 @@ export class VoiceAssistantWebSocketServer {
                 admittedMessageIds: batch.messageIds,
               },
             });
-        if (dispatch.disposition === "turn_started")
-          await waitForQueuedRunStart(agentManager, batch.recipientId, dispatch.started);
+        if (dispatch.disposition === "turn_started") {
+          try {
+            await waitForQueuedRunStart(agentManager, batch.recipientId, dispatch.started);
+          } catch (error) {
+            if (!(error instanceof Error) || error.name !== "AbortError") throw error;
+            // Keep ownership of the saved dispatch while the provider's real start is unresolved.
+            await dispatch.started;
+          }
+        }
         return dispatch.disposition;
       },
       awaitStart: (agentId, started) =>

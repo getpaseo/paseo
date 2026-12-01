@@ -67,7 +67,8 @@ export function createFollowing(options: Options) {
     outcome: FinishObservationResult,
     attributed: boolean,
   ): Decision {
-    if (reason === "needs permission") return { notice: { reason, result: outcome }, done: false };
+    if (reason === "needs permission")
+      return attributed ? { notice: { reason, result: outcome }, done: false } : KEEP_WATCHING;
     if (!attributed && (reason === "errored" || reason === "was canceled")) return KEEP_WATCHING;
     return { notice: { reason, result: outcome }, done: true };
   }
@@ -115,7 +116,6 @@ export function createFollowing(options: Options) {
       const reason = options.reasonFor(outcome);
       const attributed = options.isAttributed(outcome);
       if (reason !== "finished") {
-        if (reason === "needs permission") latest = outcome;
         return terminal(reason, outcome, attributed);
       }
       const isResult = attributed && !outcome.workChanged;

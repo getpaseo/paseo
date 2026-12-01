@@ -154,6 +154,9 @@ interface Dependencies {
   recipientStatus?: (recipientId: string) => Promise<"active" | "archived" | "deleted">;
   /** The recipient's history, to tell which interrupted dispatches already reached it. */
   readHistory?: (recipientId: string) => Promise<readonly AgentTimelineItem[]>;
+  wasDelivered?: (
+    message: Pick<EnqueueStoreInput, "recipientId" | "id" | "fingerprint">,
+  ) => Promise<boolean>;
   /** A message reached its recipient. Resolves before the message leaves the store. */
   onDelivered?: (
     message: Pick<EnqueueStoreInput, "recipientId" | "id" | "fingerprint">,
@@ -930,6 +933,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
     const queued = interrupted.filter(isQueued);
     const submitted = findSubmitted(history, queued);
+    for (const message of queued) {
+      if (!submitted.has(message.id) && (await dependencies.wasDelivered?.(message)))
+        submitted.add(message.id);
+    }
     await complete(
       recipientId,
       queued.filter((message) => submitted.has(message.id)),

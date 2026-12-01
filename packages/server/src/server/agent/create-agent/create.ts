@@ -199,12 +199,12 @@ export async function createAgentCommand(
   if (resolved.prompt !== undefined) {
     const sendResult = await sendInitialPrompt(dependencies, resolved, snapshot).catch(
       async (error) => {
-        await notification?.reject();
+        if (!isAmbiguousStart(error)) await notification?.reject();
         throw error;
       },
     );
     if (sendResult.started) notification?.accept();
-    else await notification?.reject();
+    else if (!isAmbiguousStart(sendResult.error)) await notification?.reject();
     initialPromptStarted = sendResult.started;
     liveSnapshot = sendResult.liveSnapshot;
     initialPromptError = sendResult.error ?? null;
@@ -217,6 +217,10 @@ export async function createAgentCommand(
     initialPromptError,
     ...(resolved.createdWorktree ? { createdWorktree: resolved.createdWorktree } : {}),
   };
+}
+
+function isAmbiguousStart(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
 }
 
 async function registerInitialFinish(

@@ -24,7 +24,8 @@ function observeState(
   event?: AgentStreamEvent,
   lastMessage: string | null = null,
   sessionId?: string,
-): void {
+  remember?: (outcome: FinishObservationResult) => Promise<void>,
+): void | Promise<void> {
   if (!snapshot) {
     buffer.push({ status: "idle", final: null, lastMessage: null, error: null });
     return;
@@ -51,7 +52,7 @@ function observeState(
       error: null,
     });
   } else if (isTerminal(snapshot, event)) {
-    buffer.push({
+    const result: FinishObservationResult = {
       status: snapshot.status === "error" ? "error" : "idle",
       final: snapshot,
       lastMessage,
@@ -59,7 +60,9 @@ function observeState(
       turnId,
       error: snapshot.lastError ?? null,
       ...(event?.type === "turn_canceled" ? { reason: "was canceled" as const } : {}),
-    });
+    };
+    if (remember && turnId) return remember(result).then(() => buffer.push(result));
+    buffer.push(result);
   }
 }
 
@@ -68,7 +71,10 @@ export async function openFinishObservation(
   resolver: ObservationScope,
   record: FinishSubscription,
   signal: AbortSignal,
-  reconcile?: (result: FinishObservationResult) => Promise<FinishObservationResult>,
+  local?: {
+    reconcile(result: FinishObservationResult): FinishObservationResult;
+    remember?: (outcome: FinishObservationResult) => Promise<void>;
+  },
 ): Promise<FinishObservationSession> {
   signal.throwIfAborted();
   const controller = new AbortController();
@@ -87,7 +93,7 @@ export async function openFinishObservation(
         const release = await host.observe(
           record.childAgentId,
           (snapshot, event, lastMessage, sessionId) =>
-            observeState(buffer, snapshot, event, lastMessage, sessionId),
+            observeState(buffer, snapshot, event, lastMessage, sessionId, local?.remember),
           lifetime,
           (error) => buffer.fail(error),
         );
@@ -96,8 +102,8 @@ export async function openFinishObservation(
         // Continuous observation buffers checkpoints and terminal events throughout delivery.
         void host
           .wait(record.childAgentId, lifetime)
-          .then(async (result) => {
-            buffer.pushInitial(reconcile ? await reconcile(result) : result);
+          .then((result) => {
+            buffer.pushInitial(local ? local.reconcile(result) : result);
             return undefined;
           })
           .catch((error) => buffer.fail(error));
