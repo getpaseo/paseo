@@ -15,6 +15,8 @@ import {
   type TunnelManager,
 } from "./tunnels/index.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
+import type { ExternalMcp } from "./external-mcp/index.js";
+import { ExternalMcpSession } from "./external-mcp/session.js";
 import {
   createWorkspaceBaseBranchService,
   type WorkspaceBaseBranchService,
@@ -552,6 +554,7 @@ type AgentMcpTransportFactory = () => Promise<unknown>;
 export interface SessionOptions {
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
+  externalMcp?: ExternalMcp;
   sourceId?: string;
   routed?: boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
@@ -857,6 +860,7 @@ const pendingAgentRefreshes = new WeakMap<
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
+  private readonly externalMcpSession: ExternalMcpSession | null;
   private routed = false;
   isRouted(): boolean {
     return this.routed;
@@ -1089,6 +1093,7 @@ export class Session {
     this.hostSourceId = hostSource(options);
     this.connectedHostSession = createHostSession(options, this);
     this.tunnelSession = createTunnelSession(options, this);
+    this.externalMcpSession = createExternalMcpSession(options, this);
     this.onMessage = onMessage;
     this.onMessageToSource = onMessageToSource
       ? (source, message) => this.observeSourceSend(() => onMessageToSource(source, message))
@@ -2992,7 +2997,11 @@ export class Session {
   }
 
   private dispatchDomainSessionMessage(msg: SessionInboundMessage): Promise<void> | undefined {
-    return this.connectedHostSession?.dispatch(msg) ?? this.tunnelSession?.dispatch(msg);
+    return (
+      this.connectedHostSession?.dispatch(msg) ??
+      this.tunnelSession?.dispatch(msg) ??
+      this.externalMcpSession?.dispatch(msg)
+    );
   }
 
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
@@ -11022,6 +11031,19 @@ function createTunnelSession(options: SessionOptions, session: Session): TunnelS
   if (!options.tunnelManager) return null;
   return new TunnelSession(options.tunnelManager, session.delivery, (message) =>
     session.publish(message),
+  );
+}
+
+function createExternalMcpSession(
+  options: SessionOptions,
+  session: Session,
+): ExternalMcpSession | null {
+  if (!options.externalMcp) return null;
+  return new ExternalMcpSession(
+    options.externalMcp,
+    session.delivery,
+    (message) => session.publish(message),
+    () => session.getPermissions(),
   );
 }
 

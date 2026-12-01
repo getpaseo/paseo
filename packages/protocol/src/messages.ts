@@ -47,6 +47,25 @@ import {
 } from "./tunnels.js";
 export * from "./tunnels.js";
 import {
+  ExternalMcpAccessChangedSchema,
+  ExternalMcpAccessListRequestSchema,
+  ExternalMcpAccessListResponseSchema,
+  ExternalMcpApprovalCodesCreateRequestSchema,
+  ExternalMcpApprovalCodesCreateResponseSchema,
+  ExternalMcpApprovalsDecideRequestSchema,
+  ExternalMcpApprovalsDecideResponseSchema,
+  ExternalMcpConfigureRequestSchema,
+  ExternalMcpConfigureResponseSchema,
+  ExternalMcpCredentialsRevokeRequestSchema,
+  ExternalMcpCredentialsRevokeResponseSchema,
+  ExternalMcpGetStatusRequestSchema,
+  ExternalMcpGetStatusResponseSchema,
+  ExternalMcpStatusChangedSchema,
+  ExternalMcpTokensCreateRequestSchema,
+  ExternalMcpTokensCreateResponseSchema,
+} from "./external-mcp.js";
+export * from "./external-mcp.js";
+import {
   PluginRegistryIdSchema,
   PluginRegistryIdentitySchema,
   PluginListingDetailSchema,
@@ -3940,6 +3959,13 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   TunnelExposuresListRequestSchema,
   TunnelExposureOpenRequestSchema,
   TunnelExposureCloseRequestSchema,
+  ExternalMcpGetStatusRequestSchema,
+  ExternalMcpConfigureRequestSchema,
+  ExternalMcpAccessListRequestSchema,
+  ExternalMcpTokensCreateRequestSchema,
+  ExternalMcpCredentialsRevokeRequestSchema,
+  ExternalMcpApprovalsDecideRequestSchema,
+  ExternalMcpApprovalCodesCreateRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
 
   BrowserHostRegisterRequestSchema,
@@ -4470,6 +4496,8 @@ export const ServerInfoStatusPayloadSchema = z
         pluginNotifications: z.boolean().optional(),
         // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
         tunnelProviders: z.boolean().optional(),
+        // COMPAT(externalMcp): added in v0.19.0, remove gate after 2027-06-01.
+        externalMcp: z.boolean().optional(),
         // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
         // Daemons with tunnelProviders but not this flag neither report a script's tunnel
         // nor close it when the service stops.
@@ -8384,6 +8412,15 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   TunnelExposureChangedSchema,
   TunnelExposureOpenResponseSchema,
   TunnelExposureCloseResponseSchema,
+  ExternalMcpGetStatusResponseSchema,
+  ExternalMcpStatusChangedSchema,
+  ExternalMcpConfigureResponseSchema,
+  ExternalMcpAccessListResponseSchema,
+  ExternalMcpAccessChangedSchema,
+  ExternalMcpTokensCreateResponseSchema,
+  ExternalMcpCredentialsRevokeResponseSchema,
+  ExternalMcpApprovalsDecideResponseSchema,
+  ExternalMcpApprovalCodesCreateResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
 
   BrowserHostRegisterResponseSchema,

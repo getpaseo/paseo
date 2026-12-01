@@ -287,6 +287,37 @@
             }
           },
           "additionalProperties": false
+        },
+        "externalMcp": {
+          "description": "External MCP: an MCP server on its own listener, with OAuth sign-in, for apps outside Paseo.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "listenHost": {
+              "description": "Interface the External MCP listener binds. Defaults to 127.0.0.1. Use 0.0.0.0 or an interface address to expose it directly. This never exposes the daemon's own port.",
+              "type": "string",
+              "minLength": 1
+            },
+            "port": {
+              "description": "External MCP listener port. Defaults to 6770.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "tunnelProviderId": {
+              "description": "Tunnel provider that adds a public HTTPS URL for the listener.",
+              "type": "string",
+              "minLength": 1
+            },
+            "publicUrl": {
+              "description": "Your own URL for a reverse proxy or domain in front of the listener.",
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

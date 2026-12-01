@@ -1,7 +1,11 @@
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
-import type { AgentActiveTurnBehavior, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentActiveTurnBehavior,
+  AgentSnapshotPayload,
+  DaemonPermission,
+} from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
@@ -14,7 +18,6 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
-import { OWNER_PERMISSIONS } from "../../authorization/index.js";
 import type { ConnectedHosts } from "../../connected-hosts/index.js";
 import { resolveRequiredProviderModel } from "../mcp-shared.js";
 import {
@@ -100,8 +103,15 @@ export interface ToolHosts {
   ): Promise<T>;
 }
 
-/** Daemon MCP has the daemon's authority, bounded by the destination's admission of its link. */
-export function createToolHosts(hosts: ConnectedHosts): ToolHosts {
+/**
+ * Routes MCP tool calls to connected hosts with the caller's authority. The destination then
+ * bounds it further by its admission of the link. Agent MCP holds every permission; External MCP
+ * passes the permissions of the app's credential.
+ */
+export function createToolHosts(
+  hosts: ConnectedHosts,
+  permissions: readonly DaemonPermission[],
+): ToolHosts {
   return {
     directory: () => hosts.list(),
     async use(serverId, action, signal) {
@@ -120,7 +130,7 @@ export function createToolHosts(hosts: ConnectedHosts): ToolHosts {
             scopeId: randomUUID(),
             sourceId: "mcp",
             originSessionId: "mcp",
-            permissions: OWNER_PERMISSIONS,
+            permissions,
             signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal,
             frame: (data) => {
               for (const listener of messages) listener(data, typeof data !== "string");

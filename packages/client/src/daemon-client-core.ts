@@ -19,6 +19,12 @@ import {
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
+import type {
+  DaemonPermission,
+  ExternalMcpAccess,
+  ExternalMcpCredential,
+  ExternalMcpStatus,
+} from "@getpaseo/protocol/messages";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
@@ -6745,6 +6751,138 @@ export class DaemonClientCore {
       requestId,
       message: { type: "tunnel.providers.list.request" },
     });
+  }
+
+  // ============================================================================
+  // External MCP
+  // ============================================================================
+
+  private requireExternalMcp(): void {
+    if (!this.isConnected) {
+      throw this.unavailableError();
+    }
+    // COMPAT(externalMcp): added in v0.19.0, remove gate after 2027-06-01.
+    if (this.getLastServerInfoMessage()?.features?.externalMcp !== true) {
+      throw Object.assign(new Error("Update the daemon to connect outside apps over MCP"), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  async getExternalMcpStatus(): Promise<ExternalMcpStatus> {
+    this.requireExternalMcp();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "external_mcp.get_status.request" },
+        responseType: "external_mcp.get_status.response",
+      })
+    ).status;
+  }
+
+  observeExternalMcpStatus(): OwnedSubscription<{ status: ExternalMcpStatus }> {
+    this.requireExternalMcp();
+    return this.owned.observe(async (accept) => {
+      const result = await this.sendCorrelatedSessionRequest({
+        message: { type: "external_mcp.get_status.request", observe: true },
+        responseType: "external_mcp.get_status.response",
+      });
+      if (!result.subscriptionId) throw new Error("Host omitted subscription identity");
+      const snapshot = { status: result.status, subscriptionId: result.subscriptionId };
+      accept(snapshot);
+      return snapshot;
+    });
+  }
+
+  /** Changes only the fields given. `null` clears the tunnel provider or public URL. */
+  async configureExternalMcp(patch: {
+    enabled?: boolean;
+    listenHost?: string;
+    port?: number;
+    tunnelProviderId?: string | null;
+    publicUrl?: string | null;
+  }): Promise<ExternalMcpStatus> {
+    this.requireExternalMcp();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "external_mcp.configure.request", ...patch },
+        responseType: "external_mcp.configure.response",
+      })
+    ).status;
+  }
+
+  async listExternalMcpAccess(): Promise<ExternalMcpAccess> {
+    this.requireExternalMcp();
+    const { credentials, approvals } = await this.sendCorrelatedSessionRequest({
+      message: { type: "external_mcp.access.list.request" },
+      responseType: "external_mcp.access.list.response",
+    });
+    return { credentials, approvals };
+  }
+
+  observeExternalMcpAccess(): OwnedSubscription<ExternalMcpAccess> {
+    this.requireExternalMcp();
+    return this.owned.observe(async (accept) => {
+      const result = await this.sendCorrelatedSessionRequest({
+        message: { type: "external_mcp.access.list.request", observe: true },
+        responseType: "external_mcp.access.list.response",
+      });
+      if (!result.subscriptionId) throw new Error("Host omitted subscription identity");
+      const snapshot = {
+        credentials: result.credentials,
+        approvals: result.approvals,
+        subscriptionId: result.subscriptionId,
+      };
+      accept(snapshot);
+      return snapshot;
+    });
+  }
+
+  /** Creates a static bearer token. The token is returned once; the daemon keeps only a hash. */
+  async createExternalMcpToken(input: {
+    label: string;
+    permissions: DaemonPermission[];
+    expiresAt?: string;
+  }): Promise<{ credential: ExternalMcpCredential; token: string }> {
+    this.requireExternalMcp();
+    const { credential, token } = await this.sendCorrelatedSessionRequest({
+      message: { type: "external_mcp.tokens.create.request", ...input },
+      responseType: "external_mcp.tokens.create.response",
+    });
+    return { credential, token };
+  }
+
+  async revokeExternalMcpCredential(credentialId: string): Promise<boolean> {
+    this.requireExternalMcp();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "external_mcp.credentials.revoke.request", credentialId },
+        responseType: "external_mcp.credentials.revoke.response",
+      })
+    ).revoked;
+  }
+
+  async decideExternalMcpApproval(
+    input:
+      | { approvalId: string; decision: "approve"; permissions: DaemonPermission[] }
+      | { approvalId: string; decision: "deny" },
+  ): Promise<void> {
+    this.requireExternalMcp();
+    await this.sendCorrelatedSessionRequest({
+      message: { type: "external_mcp.approvals.decide.request", ...input },
+      responseType: "external_mcp.approvals.decide.response",
+    });
+  }
+
+  /** A one-time code that approves a sign-in from the browser, for when no Paseo app is at hand. */
+  async createExternalMcpApprovalCode(
+    permissions: DaemonPermission[],
+  ): Promise<{ code: string; expiresAt: string }> {
+    this.requireExternalMcp();
+    const { code, expiresAt } = await this.sendCorrelatedSessionRequest({
+      message: { type: "external_mcp.approval_codes.create.request", permissions },
+      responseType: "external_mcp.approval_codes.create.response",
+    });
+    return { code, expiresAt };
   }
 
   async requestProjectIcon(
