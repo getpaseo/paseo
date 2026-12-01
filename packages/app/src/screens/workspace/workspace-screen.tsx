@@ -1825,11 +1825,18 @@ function WorkspaceScreenContent({
   );
 
   const handleOpenUrlInBrowserTab = useCallback(
-    (url: string) => {
+    (url: string, request?: { sourceBrowserId?: string }) => {
       if (!persistenceKey || !getIsElectron()) {
         return;
       }
-      const { browserId } = createWorkspaceBrowser({ initialUrl: url });
+      const sourceRecord = request?.sourceBrowserId
+        ? useBrowserStore.getState().browsersById[request.sourceBrowserId]
+        : undefined;
+      const { browserId } = createWorkspaceBrowser({
+        initialUrl: url,
+        profileSlug: sourceRecord?.profileSlug,
+        ...(sourceRecord?.routingMode ? { routingMode: sourceRecord.routingMode } : {}),
+      });
       openWorkspaceTabFocused(
         persistenceKey,
         { kind: "browser", browserId },

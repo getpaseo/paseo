@@ -54,6 +54,8 @@ describe("createBrowserRecord", () => {
     expect(record).toEqual({
       browserId: "b1",
       url: "http://localhost:8081",
+      profileSlug: "default",
+      phase: "in-flight",
       title: "",
       isLoading: false,
       canGoBack: false,
@@ -208,4 +210,40 @@ describe("normalizeBrowserIndexState", () => {
     const rehydrated = normalizeBrowserIndexState(persisted);
     expect(rehydrated.browsersById.b1?.routingMode).toBe("local");
   });
+});
+
+it("retains tab phase across persistence and rejects profile changes after navigation begins", () => {
+  const record = createBrowserRecord({ browserId: "blank", initialUrl: undefined, now: 0 });
+  let state = applyBrowserPatch(withRecords([record]), "blank", { profileSlug: "work" });
+  for (const phase of ["pristine", "in-flight", "locked"] as const) {
+    state = applyBrowserPatch(state, "blank", { phase });
+    state = normalizeBrowserIndexState(sanitizeBrowsersForPersist(state));
+    expect(state.browsersById.blank).toMatchObject({
+      url: "about:blank",
+      profileSlug: "work",
+      phase,
+    });
+    if (phase !== "pristine") {
+      expect(applyBrowserPatch(state, "blank", { profileSlug: "other" })).toBe(state);
+    }
+  }
+  expect(applyBrowserPatch(state, "blank", { phase: "pristine" })).toBe(state);
+});
+
+it("restores legacy blank records locked on default and normalizes invalid profile slugs", () => {
+  const {
+    profileSlug: _profileSlug,
+    phase: _phase,
+    ...legacy
+  } = createBrowserRecord({ browserId: "a", initialUrl: undefined, now: 0 });
+  const { browsersById } = normalizeBrowserIndexState({
+    browsersById: {
+      a: legacy,
+      b: { ...legacy, browserId: "b", profileSlug: "work" },
+      c: { ...legacy, browserId: "c", profileSlug: "Invalid Slug" },
+    },
+  });
+  expect(browsersById.a).toMatchObject({ phase: "locked", profileSlug: "default" });
+  expect(browsersById.b).toMatchObject({ phase: "locked", profileSlug: "work" });
+  expect(browsersById.c).toMatchObject({ phase: "locked", profileSlug: "default" });
 });

@@ -18,6 +18,7 @@ import {
   createWorkspaceBrowser,
   getBrowserRecord,
   useBrowserStore,
+  waitForBrowserHydration,
 } from "@/desktop/browser/store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
@@ -311,16 +312,25 @@ async function closeBrowserTabForRequest(params: {
     });
   }
 
-  useWorkspaceLayoutStore.getState().closeTab(workspaceTab.workspaceKey, workspaceTab.tabId);
-  useBrowserStore.getState().removeBrowser(browserId);
-  removeResidentBrowserWebview(browserId);
-  await browserHost?.unregisterWorkspaceBrowser?.(browserId);
+  await discardBrowserTab(workspaceTab.workspaceKey, workspaceTab.tabId, browserId, browserHost);
 
   return {
     requestId: request.requestId,
     ok: true,
     result: { command: "close_tab", browserId },
   };
+}
+
+async function discardBrowserTab(
+  workspaceKey: string,
+  tabId: string | null,
+  browserId: string,
+  browserHost: DesktopHostBridge["browser"] | undefined,
+) {
+  if (tabId) useWorkspaceLayoutStore.getState().closeTab(workspaceKey, tabId);
+  useBrowserStore.getState().removeBrowser(browserId);
+  removeResidentBrowserWebview(browserId);
+  await browserHost?.unregisterWorkspaceBrowser?.(browserId);
 }
 
 function findWorkspaceBrowserTab(input: {
@@ -382,6 +392,15 @@ async function openBrowserTabForRequest(params: {
     });
   }
 
+  const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
+  if (!workspaceKey) {
+    return browserAutomationFailure({
+      requestId: request.requestId,
+      code: "browser_unsupported",
+      message: "Cannot create a browser tab without a workspace context.",
+    });
+  }
+
   const hostRouting = readHostBrowserRouting(serverId);
   let targetPartition: string | undefined;
   let routingMode: "host" | "local" | undefined;
@@ -398,42 +417,42 @@ async function openBrowserTabForRequest(params: {
     routingMode = "host";
   }
 
-  const url = command.args.url ?? "https://example.com";
+  await waitForBrowserHydration();
+  const url = command.args.url ?? "about:blank";
   const { browserId, url: normalizedUrl } = createWorkspaceBrowser({
     initialUrl: url,
     routingMode,
   });
-  const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
-  if (!workspaceKey) {
-    return browserAutomationFailure({
-      requestId: request.requestId,
-      code: "browser_unsupported",
-      message: "Cannot create a browser tab without a workspace context.",
-    });
-  }
-  useWorkspaceLayoutStore.getState().openTab({
+  const tabId = useWorkspaceLayoutStore.getState().openTab({
     workspaceKey,
     target: { kind: "browser", browserId },
     intent: "background",
   });
 
   if (browserHost?.executeAutomationCommand) {
-    ensureResidentBrowserWebview({
-      browserId,
-      workspaceId,
-      url: normalizedUrl,
-      ...(targetPartition ? { partition: targetPartition } : {}),
-    });
-    const registered = await waitForBrowserRegistration({
-      request,
-      browserId,
-      workspaceId,
-      executeAutomationCommand: browserHost.executeAutomationCommand,
-      ...(registrationWaitTimeoutMs !== undefined ? { timeoutMs: registrationWaitTimeoutMs } : {}),
-      ...(registrationPollIntervalMs !== undefined
-        ? { pollIntervalMs: registrationPollIntervalMs }
-        : {}),
-    });
+    let registered = false;
+    try {
+      ensureResidentBrowserWebview({
+        browserId,
+        workspaceId,
+        url: normalizedUrl,
+        ...(targetPartition ? { partition: targetPartition } : {}),
+      });
+      registered = await waitForBrowserRegistration({
+        request,
+        browserId,
+        workspaceId,
+        executeAutomationCommand: browserHost.executeAutomationCommand,
+        ...(registrationWaitTimeoutMs !== undefined
+          ? { timeoutMs: registrationWaitTimeoutMs }
+          : {}),
+        ...(registrationPollIntervalMs !== undefined
+          ? { pollIntervalMs: registrationPollIntervalMs }
+          : {}),
+      });
+    } finally {
+      if (!registered) await discardBrowserTab(workspaceKey, tabId, browserId, browserHost);
+    }
     if (!registered) {
       return browserAutomationFailure({
         requestId: request.requestId,
