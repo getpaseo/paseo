@@ -59,6 +59,11 @@ export interface AcpOptions {
   /** Global discovery returns an empty catalog without spawning a process or opening a session. */
   workspaceOnlyCatalog?: boolean;
   /**
+   * Reuse one initialized ACP process/connection across catalog discovery, session listing,
+   * and open sessions that share the same launch environment and wrap.
+   */
+  multiplexSessions?: boolean;
+  /**
    * For an agent that lists thinking options only for the selected model: discovery selects each
    * model in turn and records the thinking options the agent lists for it, or none.
    */
