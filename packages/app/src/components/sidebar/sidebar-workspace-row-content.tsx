@@ -59,7 +59,7 @@ export function SidebarWorkspaceRowFrame({
   isDragging = false,
   isEditingTitle = false,
   isSelectionMode = false,
-  isArchiving = false,
+  showArchiveIndicator = false,
   children,
 }: {
   workspace: SidebarWorkspaceEntry;
@@ -68,7 +68,7 @@ export function SidebarWorkspaceRowFrame({
   isEditingTitle?: boolean;
   /** Hover cards would cover neighbouring rows while the user clicks through a selection. */
   isSelectionMode?: boolean;
-  isArchiving?: boolean;
+  showArchiveIndicator?: boolean;
   children: (input: {
     isHovered: boolean;
     contextMenuOpen: boolean;
@@ -96,7 +96,7 @@ export function SidebarWorkspaceRowFrame({
       workspace={workspace}
       prHint={workspace.prHint}
       isDragging={isDragging}
-      disabled={contextMenuOpen || isEditingTitle || isSelectionMode || isArchiving}
+      disabled={contextMenuOpen || isEditingTitle || isSelectionMode || showArchiveIndicator}
     >
       {children({
         isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
@@ -118,7 +118,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isHovered,
   isLoading,
   isCreating = false,
-  isArchiving = false,
+  showArchiveIndicator = false,
   isSelectionMode = false,
   isBulkSelected = false,
   shortcutNumber = null,
@@ -139,7 +139,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isLoading: boolean;
   isCreating?: boolean;
   /** Dims the row's status, title, and metadata while keeping the trailing spinner crisp. */
-  isArchiving?: boolean;
+  showArchiveIndicator?: boolean;
   isSelectionMode?: boolean;
   isBulkSelected?: boolean;
   shortcutNumber?: number | null;
@@ -162,17 +162,17 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
       styles.workspaceBranchText,
       (isHovered || isBulkSelected) && styles.workspaceBranchTextHovered,
       isCreating && styles.workspaceBranchTextCreating,
-      isArchiving && styles.workspaceBranchTextArchiving,
+      showArchiveIndicator && styles.workspaceBranchTextArchiving,
     ],
-    [isHovered, isBulkSelected, isCreating, isArchiving],
+    [isHovered, isBulkSelected, isCreating, showArchiveIndicator],
   );
   const leadingWrapperStyle = useMemo(
-    () => [styles.leadingVisualWrapper, isArchiving && styles.archivingDimmed],
-    [isArchiving],
+    () => [styles.leadingVisualWrapper, showArchiveIndicator && styles.archivingDimmed],
+    [showArchiveIndicator],
   );
   const metaWrapperStyle = useMemo(
-    () => (isArchiving ? styles.archivingDimmed : undefined),
-    [isArchiving],
+    () => (showArchiveIndicator ? styles.archivingDimmed : undefined),
+    [showArchiveIndicator],
   );
 
   let leadingVisual: ReactNode;
@@ -444,7 +444,7 @@ export function resolveTrailingActionVisibility({
   isTouchPlatform,
   showShortcut,
   isSelectionMode = false,
-  isArchiving = false,
+  showArchiveIndicator = false,
 }: {
   workspace: SidebarWorkspaceEntry;
   trailing: SidebarWorkspaceTrailing;
@@ -453,7 +453,7 @@ export function resolveTrailingActionVisibility({
   isTouchPlatform: boolean;
   showShortcut: boolean;
   isSelectionMode?: boolean;
-  isArchiving?: boolean;
+  showArchiveIndicator?: boolean;
 }): {
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
@@ -474,7 +474,7 @@ export function resolveTrailingActionVisibility({
   // title column never changes width.
   const reserveSlotWidth = hasContent || (allowRowActions && isTouchPlatform);
 
-  if (isArchiving) {
+  if (showArchiveIndicator) {
     return {
       trailingPresentation: hasContent ? "hidden" : "absent",
       showKebab: false,
@@ -547,7 +547,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
   scrimBackdrop,
   workspaceKey,
   onArchiveButtonPress,
-  isArchiving = false,
+  showArchiveIndicator = false,
   children,
 }: {
   visible: boolean;
@@ -560,11 +560,11 @@ export function SidebarWorkspaceTrailingActionOverlay({
    */
   onArchiveButtonPress?: () => void;
   /** Replaces hover actions with a neutral spinner in the same trailing slot. */
-  isArchiving?: boolean;
+  showArchiveIndicator?: boolean;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  if (isArchiving) {
+  if (showArchiveIndicator) {
     return (
       <>
         {scrimBackdrop ? (

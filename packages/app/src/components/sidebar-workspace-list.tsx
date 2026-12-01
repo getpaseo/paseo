@@ -682,7 +682,7 @@ function WorkspaceRowRightGroup({
     isTouchPlatform,
     showShortcut,
     isSelectionMode,
-    isArchiving: showArchiveIndicator,
+    showArchiveIndicator,
   });
   const kebab = useOpenKebabMenuVisibility(showKebabInSlot);
 
@@ -705,7 +705,7 @@ function WorkspaceRowRightGroup({
             scrimBackdrop={showScrim ? backdrop : undefined}
             workspaceKey={workspace.workspaceKey}
             onArchiveButtonPress={showArchiveButton ? onArchive : undefined}
-            isArchiving={showArchivingSpinner}
+            showArchiveIndicator={showArchivingSpinner}
           >
             {onArchive ? (
               <SidebarWorkspaceMenu
@@ -1146,7 +1146,7 @@ function WorkspaceRowInner({
       isDragging={isDragging}
       isEditingTitle={isEditingTitle}
       isSelectionMode={isSelectionMode}
-      isArchiving={showArchiveIndicator}
+      showArchiveIndicator={showArchiveIndicator}
     >
       {({ isHovered, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
         const isDesktop = !isTouchPlatform;
@@ -1216,7 +1216,7 @@ function WorkspaceRowInner({
                 isHovered={isHovered}
                 isLoading={isCreating}
                 isCreating={isCreating}
-                isArchiving={showArchiveIndicator}
+                showArchiveIndicator={showArchiveIndicator}
                 isSelectionMode={isSelectionMode}
                 isBulkSelected={isBulkSelected}
                 shortcutNumber={shortcutNumber}
