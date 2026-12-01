@@ -405,6 +405,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       limitMs: deps.followLimitMs ?? DEFAULT_FOLLOW_LIMIT_MS,
       pendingWork: () => pendingWork(record),
       reportedToCaller: () => watch.reportTracker.isReported(),
+      onTurnCompleted: () => watch.reportTracker.onActivity({ type: "turn_completed" }),
       reasonFor,
     });
     watch.recheck = following.recheck;

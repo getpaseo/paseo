@@ -47,13 +47,16 @@ function terminalOutcome(
   reportTracker?: ObservationReportTracker,
 ) {
   const cleanCompletion = snapshot.status === "idle" && event?.type === "turn_completed";
+  const reportedToCaller =
+    reportTracker && cleanCompletion ? reportTracker.isReported() : undefined;
+  if (cleanCompletion) reportTracker?.onActivity({ type: "turn_completed" });
   return {
     status: snapshot.status === "error" ? ("error" as const) : ("idle" as const),
     final: snapshot,
     lastMessage,
     error: snapshot.lastError ?? null,
     ...(event?.type === "turn_canceled" ? { reason: "was canceled" as const } : {}),
-    ...(reportTracker && cleanCompletion ? { reportedToCaller: reportTracker.isReported() } : {}),
+    ...(reportedToCaller !== undefined ? { reportedToCaller } : {}),
   };
 }
 function observeState(

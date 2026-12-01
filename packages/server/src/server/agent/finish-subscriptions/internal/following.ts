@@ -34,6 +34,8 @@ interface Options {
   pendingWork(): readonly PendingWork[];
   /** Fallback when an outcome did not carry its own stream-captured report snapshot. */
   reportedToCaller?: () => boolean;
+  /** Called once a turn completes so a subsequent turn_started resets per-turn report state. */
+  onTurnCompleted?: () => void;
   reasonFor(result: FinishObservationResult): FinishNotificationReason;
 }
 
@@ -117,6 +119,7 @@ export function createFollowing(options: Options) {
       // Before the prompt's turn ends, a work change says nothing about its outcome.
       if (outcome.workChanged && !since) return KEEP_WATCHING;
       const reported = outcome.reportedToCaller ?? options.reportedToCaller?.() ?? false;
+      if (!outcome.workChanged) options.onTurnCompleted?.();
       const pendingWork = options.pendingWork();
       if (!pendingWork.length)
         return reported ? { done: true } : { notice: { reason, result: outcome }, done: true };

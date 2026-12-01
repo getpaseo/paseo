@@ -1036,6 +1036,8 @@ describe("suppressing redundant finished notices after an explicit child report"
       text: "Remote report",
       source: { kind: "agent-message", agentId: "remote-child", serverId: "remote-host" },
     });
+    // Turn 1's own turn_started arriving late over the observation stream must not clear the report.
+    tracker.onActivity({ type: "turn_started" });
     tracker.onActivity({ type: "tool_call", callId: "old-read", name: "Read", status: "running" });
     tracker.onActivity({
       type: "tool_call",

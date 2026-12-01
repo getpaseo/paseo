@@ -6,6 +6,7 @@ import type { ToolCallTimelineItem } from "../../agent-sdk-types.js";
 
 export type FinishActivityEvent =
   | { type: "turn_started" }
+  | { type: "turn_completed" }
   | {
       type: "tool_call";
       callId: string;
@@ -42,6 +43,10 @@ export function isSendAgentPromptTool(name: string): boolean {
 export function createReportTracker(options: { remote: boolean }): ReportTracker {
   let reported = false;
   let workedAfterReport = false;
+  // A watch starts for turn 1; only a turn_started after a completed turn begins a later turn.
+  // Ignoring turn 1's own turn_started prevents a late remote observation frame from clearing a
+  // report that already arrived over the send route.
+  let turnEnded = false;
   // On a remote child, the send_agent_message RPC can reach the caller's host slightly before
   // earlier tool_call frames drain on the observation WebSocket. Once the matching send tool
   // arrives on the stream, anything before it is discarded and later tools still clear the mark.
@@ -56,7 +61,13 @@ export function createReportTracker(options: { remote: boolean }): ReportTracker
       awaitingSendTool = options.remote && activeSendCalls.size === 0;
     },
     onActivity(event) {
+      if (event.type === "turn_completed") {
+        turnEnded = true;
+        return;
+      }
       if (event.type === "turn_started") {
+        if (!turnEnded) return;
+        turnEnded = false;
         reported = false;
         workedAfterReport = false;
         awaitingSendTool = false;
