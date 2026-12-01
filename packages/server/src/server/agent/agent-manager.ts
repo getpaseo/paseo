@@ -560,6 +560,7 @@ export interface AgentManagerOptions {
   mcpBaseUrl?: string;
   mcpAuthToken?: string;
   pluginSessions?: PluginSessionsRuntime;
+  waitForPluginProviders?: () => Promise<void>;
   paseoToolsEnabled?: boolean;
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
   hasActiveVoiceTools?: (agentId: string) => boolean;
@@ -1257,6 +1258,7 @@ export class AgentManager {
   private mcpBaseUrl: string | null;
   private readonly mcpAuthToken: string | null;
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
+  private readonly waitForPluginProvidersCallback: (() => Promise<void>) | undefined;
   private paseoToolsEnabled = true;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private hasActiveVoiceTools: (agentId: string) => boolean = () => false;
@@ -1279,6 +1281,7 @@ export class AgentManager {
   constructor(options: AgentManagerOptions) {
     this.pluginLifecycle = options.pluginLifecycle;
     this.pluginSessions = options.pluginSessions;
+    this.waitForPluginProvidersCallback = options.waitForPluginProviders;
     this.timeline = options.timeline ?? new AgentTimeline();
     this.providerSubagents = new ProviderSubagentStore(this.timeline);
     this.idFactory = options.idFactory ?? (() => randomUUID());
@@ -1363,6 +1366,10 @@ export class AgentManager {
 
   getRegisteredProviderIds(): AgentProvider[] {
     return Array.from(this.clients.keys());
+  }
+
+  async waitForPluginProviders(): Promise<void> {
+    await this.waitForPluginProvidersCallback?.();
   }
 
   setAgentAttentionCallback(callback: AgentAttentionCallback): void {

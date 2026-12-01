@@ -128,7 +128,9 @@ export class PluginService {
     string,
     { kind: "disable" | "remove"; completion: Promise<void> }
   >();
-  private started = false;
+  private builtinsStarted = false;
+  private configuredStarted = false;
+  private configuredStartup: Promise<void> = Promise.resolve();
   private readonly settingsListeners = new Set<(pluginId: string, settingsId: string) => void>();
 
   constructor(
@@ -299,8 +301,13 @@ export class PluginService {
   }
 
   async start(): Promise<void> {
-    if (this.started) return;
-    this.started = true;
+    await this.startBuiltins();
+    await this.startConfiguredPlugins();
+  }
+
+  async startBuiltins(): Promise<void> {
+    if (this.builtinsStarted) return;
+    this.builtinsStarted = true;
     const config = this.configStore.get();
     this.globalStartsBlocked = config.pluginsEnabled !== true;
     await this.builtinPlugins.load(async (plugin) => {
@@ -313,23 +320,35 @@ export class PluginService {
         this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");
       }
     });
-    if (config.pluginsEnabled === true) {
-      let earlierPublished: Promise<unknown> = Promise.resolve();
-      await Promise.all(
-        Object.entries(config.plugins ?? {})
-          .filter(([, source]) => source.enabled !== false)
-          .map(async ([pluginId]) => {
-            const publishTurn = earlierPublished;
-            const starting = this.startConfigured(pluginId, publishTurn);
-            earlierPublished = Promise.all([publishTurn, starting]);
-            await starting;
-            this.notify(pluginId);
-          }),
-      );
-    }
     this.configStore.onFieldChange("pluginsEnabled", (value) => {
       this.handleGlobalSwitch(value === true);
     });
+  }
+
+  startConfiguredPlugins(): Promise<void> {
+    if (this.configuredStarted) return this.configuredStartup;
+    this.configuredStarted = true;
+    const config = this.configStore.get();
+    if (config.pluginsEnabled !== true || this.globalStartsBlocked) {
+      return this.configuredStartup;
+    }
+    let earlierPublished: Promise<unknown> = Promise.resolve();
+    this.configuredStartup = Promise.all(
+      Object.entries(config.plugins ?? {})
+        .filter(([, source]) => source.enabled !== false)
+        .map(async ([pluginId]) => {
+          const publishTurn = earlierPublished;
+          const starting = this.startConfigured(pluginId, publishTurn);
+          earlierPublished = Promise.all([publishTurn, starting]);
+          await starting;
+          this.notify(pluginId);
+        }),
+    ).then(() => undefined);
+    return this.configuredStartup;
+  }
+
+  waitForConfiguredPlugins(): Promise<void> {
+    return this.configuredStartup;
   }
 
   async listPlugins(): Promise<PluginListItem[]> {
@@ -647,6 +666,7 @@ export class PluginService {
     const stopping = this.stopAll();
     await this.enqueue(async () => {
       await stopping;
+      await this.configuredStartup.catch(() => undefined);
       await this.stopAll();
     });
   }
@@ -711,6 +731,10 @@ export class PluginService {
   ): Promise<void> {
     await this.runtime.startPlugin(pluginId, sourcePath, () => this.canPublish(pluginId));
     await publishTurn;
+    if (!this.canPublish(pluginId)) {
+      await this.runtime.stopPluginById(pluginId);
+      return;
+    }
     try {
       await this.publishProviderRegistrations(pluginId, sourcePath);
       this.publishUsageSources(pluginId);

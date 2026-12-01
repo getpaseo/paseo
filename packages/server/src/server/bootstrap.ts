@@ -457,6 +457,7 @@ export interface PaseoDaemon {
 
 export interface PaseoDaemonDependencies {
   builtinPlugins?: BuiltinPluginLoader;
+  pluginRuntimePort?: NonNullable<ConstructorParameters<typeof PluginService>[3]>["runtime"];
   lazyTerminalWorker?: boolean;
   speechService?: SpeechService;
   getTailscaleNetwork?: () => TailscaleNetwork;
@@ -715,6 +716,7 @@ async function assemblePaseoDaemon({
       defaultUrl: config.pluginRegistryUrl,
     }),
     builtinPlugins: resolveBuiltinPluginLoader(dependencies),
+    runtime: dependencies.pluginRuntimePort,
     settingsDirectory: path.join(config.paseoHome, "plugin-settings"),
   });
 
@@ -1053,6 +1055,7 @@ async function assemblePaseoDaemon({
   const agentManager = new AgentManager({
     pluginLifecycle: pluginRuntime,
     pluginSessions: pluginRuntime,
+    waitForPluginProviders: () => pluginRuntime.waitForConfiguredPlugins(),
     clients: initialAgentManagerState.clients,
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
@@ -2057,8 +2060,7 @@ async function assemblePaseoDaemon({
               tunnelManager,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
-            await pluginRuntime.start();
-            providerSnapshotManager.settlePluginProviders();
+            await pluginRuntime.startBuiltins();
             connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue);
             // Queues are restored before anything can prompt an agent or observe it as finished.
             await wsServer.agentMessages.start({
@@ -2125,6 +2127,18 @@ async function assemblePaseoDaemon({
       // model loading doesn't block the server from accepting connections.
       speechService.start();
       scriptHealthMonitor.start();
+      // Start user-configured plugins after accepting connections so slow plugin
+      // compilation or subprocess startup does not block the UI or relay.
+      const configuredPluginsStartup = pluginRuntime.startConfiguredPlugins();
+      void (async () => {
+        try {
+          await configuredPluginsStartup;
+        } catch (error) {
+          logger.error({ err: error }, "Failed to start configured plugins");
+        } finally {
+          providerSnapshotManager.settlePluginProviders();
+        }
+      })();
     } catch (error) {
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);

@@ -24,7 +24,12 @@ export type AgentLoaderManager = Pick<
   AgentManager,
   "createAgentFromRecord" | "getAgent" | "getRegisteredProviderIds" | "resumeAgentFromPersistence"
 > &
-  Partial<Pick<AgentManager, "waitForAgentClose" | "reconcilePendingProviderSwitch">>;
+  Partial<
+    Pick<
+      AgentManager,
+      "waitForAgentClose" | "reconcilePendingProviderSwitch" | "waitForPluginProviders"
+    >
+  >;
 
 export interface EnsureAgentLoadedDeps {
   agentManager: AgentLoaderManager;
@@ -72,7 +77,11 @@ async function requireLoadableRecord(
   if (!record) {
     throw new AgentNotFoundError(agentId);
   }
-  const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
+  let validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
+  if (!isStoredAgentProviderAvailable(record, validProviders) && !deps.validProviders) {
+    await deps.agentManager.waitForPluginProviders?.();
+    validProviders = deps.agentManager.getRegisteredProviderIds();
+  }
   if (!isStoredAgentProviderAvailable(record, validProviders)) {
     throw new Error(`Agent ${agentId} references unavailable provider '${record.provider}'`);
   }
