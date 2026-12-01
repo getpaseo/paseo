@@ -579,8 +579,9 @@ interface WorkspaceGitTarget {
 
 interface RetainedWorkspaceSnapshot {
   generation: number;
-  snapshot: WorkspaceGitRuntimeSnapshot;
+  snapshot: WorkspaceGitRuntimeSnapshot | null;
   publishedForgeStatus: PublishedForgeStatus | null;
+  explicitPrRefreshError: string | null;
 }
 
 type RepoFetchState =
@@ -949,7 +950,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const published = cached.publishedForgeStatus;
     const forge = published?.forge ?? null;
     const updatedAtMs = published?.updatedAtMs ?? null;
-    const error = getWorkspacePrStatusReadError(target, published);
+    const error = getWorkspacePrStatusReadError(cached, target);
     const authState = published?.authState ?? null;
     return {
       state: getWorkspacePrStatusState(error, updatedAtMs, authState),
@@ -989,7 +990,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const target = this.ensureWorkspaceTarget(cwd);
     const retainAfterRefresh = !existing || target.releaseTimer !== null;
     if (retainAfterRefresh) this.cancelWorkspaceRelease(target);
-    target.explicitPrRefreshError = null;
     this.explicitPrRefreshCount += 1;
     const work = this.getSnapshot(cwd, {
       force: true,
@@ -1006,10 +1006,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           const error = this.readPrStatus(cwd).error;
           return error ? { outcome: "failed", error } : { outcome: "completed", error: null };
         },
-        (error: unknown) => {
-          target.explicitPrRefreshError = error instanceof Error ? error.message : String(error);
-          return { outcome: "failed", error: target.explicitPrRefreshError };
-        },
+        (error: unknown) => ({
+          outcome: "failed",
+          error: this.recordExplicitPrRefreshError(target, error),
+        }),
       )
       .finally(() => {
         this.explicitPrRefreshCount -= 1;
@@ -1029,11 +1029,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       work,
       PR_STATUS_REFRESH_TIMEOUT_MS,
       "Workspace PR status refresh timed out.",
-    ).catch((error: Error) => {
-      target.explicitPrRefreshError = error.message;
-      return { outcome: "timed_out", error: error.message };
-    });
+    ).catch((error: Error) => ({
+      outcome: "timed_out",
+      error: this.recordExplicitPrRefreshError(target, error),
+    }));
     return target.explicitPrRefresh;
+  }
+
+  private recordExplicitPrRefreshError(target: WorkspaceGitTarget, error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error);
+    target.explicitPrRefreshError = message;
+    if (target.closed) this.retainSnapshot(target, null);
+    return message;
   }
 
   async getSnapshot(
@@ -1058,7 +1065,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     if (!request.force && !target.folderMissing) {
       const retained = this.retainedSnapshots.get(cwd);
-      if (retained) {
+      if (retained?.snapshot) {
         this.scheduleBackgroundRevalidation(target, request);
         return retained.snapshot;
       }
@@ -1579,12 +1586,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       publishedForgeStatus: retained?.publishedForgeStatus ?? null,
       explicitPrRefresh: null,
       explicitPrRefreshCompletedAtMs: null,
-      explicitPrRefreshError: null,
+      explicitPrRefreshError: retained?.explicitPrRefreshError ?? null,
       latestSnapshot: null,
       latestSnapshotLoadedAtMs: null,
       latestFacts: null,
       factsPromise: null,
-      latestFingerprint: retained ? JSON.stringify(retained.snapshot) : null,
+      latestFingerprint: retained?.snapshot ? JSON.stringify(retained.snapshot) : null,
       lastShellOutAtMs: null,
       repoGitRoot: null,
       observationSetupPromise: null,
@@ -1600,7 +1607,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private scheduleInitialWorkspaceRefresh(target: WorkspaceGitTarget): void {
-    const hasRetainedSnapshot = this.retainedSnapshots.has(target.cwd);
+    const hasRetainedSnapshot = Boolean(this.retainedSnapshots.peek(target.cwd)?.snapshot);
     queueMicrotask(() => {
       if (!this.isActiveObservedWorkspaceTarget(target) || target.latestSnapshot) {
         return;
@@ -3504,6 +3511,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           }
           this.rememberForgePrStatusSnapshot(
             target,
+            pollKey,
             buildForgeSnapshotFromStatus(status, resolution.forge),
           );
         },
@@ -3579,7 +3587,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         if (!closed && this.isActiveObservedWorkspaceTarget(target)) {
           latestStatus = status;
           consecutiveErrors = 0;
-          this.rememberForgePrStatusSnapshot(target, buildForgeSnapshotFromStatus(status, forge));
+          this.rememberForgePrStatusSnapshot(
+            target,
+            pollKey,
+            buildForgeSnapshotFromStatus(status, forge),
+          );
         }
       } catch (error) {
         if (!closed && this.isActiveObservedWorkspaceTarget(target)) {
@@ -4132,12 +4144,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       checkoutStatus.remoteUrl,
     );
 
-    if (previousForgePrStatusPollKey !== this.getForgePrStatusPollKey(target)) {
-      target.latestForge = buildForgeUnavailableSnapshot();
-      target.latestForgeLoadedAtMs = null;
-      target.latestForgeFallbackError = null;
-    }
+    this.syncForgeSnapshotIdentity(target, previousForgePrStatusPollKey);
     return facts;
+  }
+
+  private syncForgeSnapshotIdentity(
+    target: WorkspaceGitTarget,
+    previousPollKey: string | null,
+  ): void {
+    const pollKey = this.getForgePrStatusPollKey(target);
+    const git = target.latestGit;
+    const missingLookupTarget =
+      target.latestForge === null && (!git?.currentBranch || !git.remoteUrl);
+    if (previousPollKey === pollKey && !missingLookupTarget) return;
+
+    target.latestForge = buildForgeUnavailableSnapshot();
+    target.latestForgeLoadedAtMs = pollKey === null ? target.latestGitLoadedAtMs : null;
+    target.latestForgeFallbackError = null;
   }
 
   private hasRemoteChangedSinceForgeRefresh(target: WorkspaceGitTarget): boolean {
@@ -4244,11 +4267,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     });
   }
 
+  private isCurrentForgePrStatusPoll(target: WorkspaceGitTarget, pollKey: string): boolean {
+    return (
+      target.forgePrStatusPollKey === pollKey && this.getForgePrStatusPollKey(target) === pollKey
+    );
+  }
+
   private rememberForgePrStatusSnapshot(
     target: WorkspaceGitTarget,
+    pollKey: string,
     github: WorkspaceGitRuntimeSnapshot["forge"],
   ): void {
-    if (target.closed || this.workspaceTargets.get(target.cwd) !== target) {
+    if (!this.isCurrentForgePrStatusPoll(target, pollKey)) {
       return;
     }
 
@@ -4360,12 +4390,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     forge: string,
     error: unknown,
   ): void {
-    if (
-      target.forgePrStatusPollKey !== pollKey ||
-      this.getForgePrStatusPollKey(target) !== pollKey
-    ) {
-      return;
-    }
+    if (!this.isCurrentForgePrStatusPoll(target, pollKey)) return;
 
     const message = error instanceof Error ? error.message : String(error);
     const published = target.publishedForgeStatus;
@@ -4387,7 +4412,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   // Only the newest target for a cwd may retain its snapshot, so a slow refresh from an older
   // target never replaces facts a later target already read.
-  private retainSnapshot(target: WorkspaceGitTarget, snapshot: WorkspaceGitRuntimeSnapshot): void {
+  private retainSnapshot(
+    target: WorkspaceGitTarget,
+    snapshot: WorkspaceGitRuntimeSnapshot | null,
+  ): void {
     if (this.disposed || target.folderMissing) {
       return;
     }
@@ -4399,11 +4427,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     ) {
       return;
     }
-    this.publishForgeStatus(target, snapshot);
+    if (snapshot && snapshot !== target.latestSnapshot) {
+      this.publishForgeStatus(target, snapshot);
+    }
     this.retainedSnapshots.set(target.cwd, {
       generation: target.generation,
-      snapshot,
+      snapshot: snapshot ?? retained?.snapshot ?? null,
       publishedForgeStatus: target.publishedForgeStatus,
+      explicitPrRefreshError: target.explicitPrRefreshError,
     });
   }
 
@@ -4822,7 +4853,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private removeWorkspaceTarget(target: WorkspaceGitTarget): void {
-    if (target.latestSnapshot && !target.folderMissing) {
+    if (target.latestSnapshot || target.explicitPrRefreshError !== null) {
       this.retainSnapshot(target, target.latestSnapshot);
     }
     this.detachWorkspaceFromRepoTarget(target);
@@ -5037,11 +5068,11 @@ function getWorkspacePrStatusState(
 }
 
 function getWorkspacePrStatusReadError(
+  cached: Pick<WorkspaceGitTarget, "explicitPrRefreshError" | "publishedForgeStatus">,
   target: WorkspaceGitTarget | undefined,
-  published: PublishedForgeStatus | null,
 ): string | null {
   if (target?.folderMissing) return "Workspace directory is unavailable.";
-  return target?.explicitPrRefreshError ?? published?.error ?? null;
+  return cached.explicitPrRefreshError ?? cached.publishedForgeStatus?.error ?? null;
 }
 
 function isWorkspacePrStatusRefreshing(target: WorkspaceGitTarget | undefined): boolean {
