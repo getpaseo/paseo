@@ -14,13 +14,36 @@ value.
 
 `components/indicator-motion` owns the two pieces every indicator shares:
 
-- `useIndicatorMotion()` decides whether an indicator may move: not under reduced motion, not in a
-  retained panel that is not showing, not while the app is in the background. An indicator that may
-  not move draws its resting frame and runs nothing. Ask this hook; do not read reduced motion or
-  visibility yourself.
+- `useIndicatorMotion()` says what an indicator does now. Ask this hook; do not read reduced motion
+  or visibility yourself.
+  - `moving`: it runs.
+  - `held`: nobody can see it, in a retained panel that is not showing or in an app in the
+    background. It runs nothing and keeps its place.
+  - `resting`: the system asks for reduced motion. It draws its resting frame and runs nothing.
 - The driver: `loop.web.ts` on web, `clock.ts` on native.
 
 Animate only `transform` and `opacity`. Anything else is painted on the main thread every frame.
+
+## Hidden panels
+
+A phone's sidebar slides into view before its panel counts as showing: the panel's active signal
+changes when the slide settles, never during it (see [mobile-panels.md](mobile-panels.md)). An
+indicator that changes what it draws on that signal changes it in front of the user. A held ring
+that drew its resting position jumped to the running position at the end of every slide.
+
+So on native a held indicator stays bound to its clock and stops running it:
+
+- The clock and the loader's ticker count the time they have run, and hold it while nothing runs
+  them. They are never set back to zero or to the wall clock.
+- While another panel runs the clock, a held view follows it. Measured on an Android emulator with
+  six held rings behind a running chat, the app drew the same frames a second as with the rings
+  unbound, and CPU on each thread differed by less than it does between two runs.
+- While nothing runs the clock, a held view costs nothing: behind an idle chat the app draws no
+  frames.
+- One commit can stop the last moving indicator and start another, as when the sidebar replaces the
+  chat. The clock stops after the commit, so it counts through that without a restart.
+
+Web does not do this: a held indicator on web cancels its loop and draws its resting frame.
 
 ## Frames
 
@@ -88,16 +111,27 @@ For a transition that is fine. For an indicator that runs for an hour it was 22â
 the UI thread of an Android emulator.
 
 React Native's own `Animated` with `useNativeDriver: true` updates the view from the native driver
-and commits nothing. `clock.ts` builds a clock out of it: a decay that never slows, at one unit per
-millisecond, is the time since it started. Decay is the one native-driven animation that computes
-its value from the frame timestamp instead of replaying a 60 fps recording, so it is exact at any
-refresh rate and needs no loop restart. `Animated.modulo` and `interpolate` turn the clock into a
-rotation or a translation, all inside the native driver.
+and commits nothing. `clock.ts` builds a clock out of it: a linear timing at one unit per
+millisecond is the time since the clock started. `Animated.modulo` and `interpolate` turn the clock
+into a rotation or a translation, all inside the native driver.
 
-The driver ends a decay when its value moves less than 0.1 between two frames, whatever the
-deceleration. Two frames that carry the same millisecond are enough, and then every indicator on the
-clock freezes at once. The clock listens for that end and starts the decay again at the current
+The timing counts in spans of ten minutes. The end of a span is the one event that reaches the JS
+thread, which starts the next span where that one ended, so a cycle keeps its place from one span to
+the next.
+
+The native driver owns the clock's value. The JS thread starts and stops the counting and never
+sets the value, so a stopped clock keeps the value its views show. When the clock stops, the driver
+reports the value it stopped at, and the next start counts on from it.
+
+Do not drive the clock with a decay. A decay that never slows counts time without spans, but the
+driver ends a decay when its value moves less than 0.1 between two frames, whatever the
+deceleration. Two frames that carry the same millisecond are enough, and then every indicator on
+the clock freezes. Starting the decay again from the JS thread shows as a pause and a jump each
 time.
+
+Android replays a timing as 60 positions a second at any refresh rate, and iOS interpolates between
+them. Every cycle on the clock is stepped at 30 positions a second, so this does not show. A cycle
+without steps would move 60 times a second on a 120 Hz Android display.
 
 `cycle(periodMs, { steps })` holds the position at each step. The driver still ticks every frame,
 but a view whose transform did not change is not invalidated, so nothing is drawn between steps.
@@ -105,14 +139,15 @@ but a view whose transform did not change is not invalidated, so nothing is draw
 The native clock starts on the frame where the driver picks it up, so two clocks started at
 different times turn their steps over on different frames. That is why the shimmer rides
 `sharedIndicatorClock`, the rings' clock, with `phase: "own"`: its pass starts at the clock's
-current step. The JS thread works out that step from the time it started the clock. The driver
+current step. The JS thread works out that step from the time it started the clock and the value
+the clock started from. The driver
 starts the clock a frame or two later, so a pass can start one step early or late. The band starts
 one band width outside the label, so this does not show.
 
 The loader changes six times per cycle, so it does not ride the frame clock. `step-ticker.ts` wakes
-the JS thread once per step, aligned to wall-clock step boundaries, and publishes the step into a
-native `Animated.Value`. A wake-up that arrives late publishes the step that is current by then, so
-the loader never drifts and every loader shows the same step.
+the JS thread once per step and publishes the step into a native `Animated.Value`. A wake-up that
+arrives late publishes the step that is current by then, so the loader never drifts. Every loader
+reads the one value, so they all show the same step.
 
 Do not apply Unistyles dynamic styles to these `Animated.View`s; see
 [unistyles.md](unistyles.md#reanimated-animatedview--dynamic-styles-crashes).
