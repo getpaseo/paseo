@@ -72,6 +72,11 @@ matches:
 </MenuSurface>
 ```
 
+A row that cannot be drawn as a `MenuItem`, such as the compact Tunnel sub-row in the Scripts
+menu, takes the same anchor, hover intent and navigation from `useMenuSubTrigger` and draws its
+own look. Put the anchor on a `View` that spans the surface. A narrower anchor adds its inset to
+the flyout's overlap.
+
 Pages are data rather than nested children because the popover renders them as _siblings_ of the
 root surface — a flyout nested inside the root's box would be clipped by its `overflow: hidden`.
 Declaring them separately is what lets one model drive both presentations.
@@ -126,6 +131,11 @@ A flyout **overlaps its parent by 5pt** rather than sitting beside it. With a ga
 of backdrop between the two that belongs to neither surface, and every pixel of it is a chance to
 dismiss the menu you are reaching for. Overlapping deletes the strip; don't reintroduce the gap
 and try to cover it with a longer timer.
+
+A flyout opens on the right of its row. If the right side has no room and the left has more, it
+opens on the left, so a menu at the right edge of the window is not covered by its own flyout. It
+chooses its side once, when it is first placed. Content that arrives later does not move it out
+from under the pointer.
 
 On top of that, a flyout opens after the pointer rests ~90ms, closes ~260ms after it leaves, and
 cancels its own pending close while the pointer is inside it. The grace still matters because the

@@ -3408,6 +3408,47 @@ export class DaemonClientCore {
     });
   }
 
+  private requireWorkspaceScriptTunnels(): void {
+    if (!this.isConnected) {
+      throw this.unavailableError();
+    }
+    // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
+    if (this.getLastServerInfoMessage()?.features?.workspaceScriptTunnels !== true) {
+      throw Object.assign(new Error("Update the daemon to open tunnels for workspace services"), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  async openWorkspaceScriptTunnel(
+    input: { workspaceId: string; scriptName: string; providerId: string },
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "workspace.script.tunnel.open.response" }>["payload"]
+  > {
+    this.requireWorkspaceScriptTunnels();
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      timeout: 35_000,
+      message: { type: "workspace.script.tunnel.open.request", ...input },
+      responseType: "workspace.script.tunnel.open.response",
+    });
+  }
+
+  async closeWorkspaceScriptTunnel(
+    input: { workspaceId: string; scriptName: string },
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "workspace.script.tunnel.close.response" }>["payload"]
+  > {
+    this.requireWorkspaceScriptTunnels();
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "workspace.script.tunnel.close.request", ...input },
+      responseType: "workspace.script.tunnel.close.response",
+    });
+  }
+
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
@@ -6220,6 +6261,30 @@ export class DaemonClientCore {
     return this.sendNamespacedCorrelatedSessionRequest<"network.tunnel.create_ticket.response">({
       requestId,
       message: { type: "network.tunnel.create_ticket.request" },
+    });
+  }
+
+  private requireTunnelProviders(): void {
+    if (!this.isConnected) {
+      throw this.unavailableError();
+    }
+    // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
+    if (this.getLastServerInfoMessage()?.features?.tunnelProviders !== true) {
+      throw Object.assign(new Error("Update the daemon to use tunnel providers"), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  async listTunnelProviders(
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "tunnel.providers.list.response" }>["payload"]
+  > {
+    this.requireTunnelProviders();
+    return this.sendNamespacedCorrelatedSessionRequest<"tunnel.providers.list.response">({
+      requestId,
+      message: { type: "tunnel.providers.list.request" },
     });
   }
 

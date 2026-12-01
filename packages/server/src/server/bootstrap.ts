@@ -28,7 +28,6 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { createBranchChangeRouteHandler } from "./script-route-branch-handler.js";
 
 import {
   createDaemonListeners,
@@ -186,7 +185,6 @@ import type {
   ProviderOverride,
 } from "./agent/provider-launch-config.js";
 import { type PersistedConfig } from "./persisted-config.js";
-import { createServiceProxySubsystem, type ServiceProxySubsystem } from "./service-proxy.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { ScriptHealthMonitor } from "./script-health-monitor.js";
 import { createScriptStatusEmitter } from "./script-status-projection.js";
@@ -235,7 +233,11 @@ import {
 } from "./hub/relationship-remote.js";
 import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { PluginService } from "./plugins/index.js";
-import { TunnelManager } from "./tunnels/index.js";
+import {
+  closeWorkspaceServiceTunnels,
+  parseServiceTunnelExposureId,
+  TunnelManager,
+} from "./tunnels/index.js";
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
 
@@ -394,10 +396,7 @@ export interface PaseoDaemonConfig {
   relayPublicEndpoint?: string;
   relayUseTls?: boolean;
   relayPublicUseTls?: boolean;
-  serviceProxy?: {
-    publicBaseUrl: string | null;
-    standaloneListen: string | null;
-  };
+  deprecatedConfigWarnings?: string[];
   webUi?: {
     enabled: boolean;
     distDir: string | null;
@@ -444,7 +443,6 @@ export interface PaseoDaemon {
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   terminalManager: TerminalManager;
-  serviceProxy: ServiceProxySubsystem;
   tunnelManager: TunnelManager;
   scriptRuntimeStore: WorkspaceScriptRuntimeStore;
   browserToolsBroker: BrowserToolsBroker;
@@ -605,6 +603,9 @@ export async function createPaseoDaemon(
   const hostMachineKindReady = primeHostMachineKind();
   configureGitProcessPolicy(config.git ?? resolveGitProcessPolicy({ env: process.env }));
   const logger = rootLogger.child({ module: "bootstrap" });
+  for (const warning of config.deprecatedConfigWarnings ?? []) {
+    logger.warn(warning);
+  }
   const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
   await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
     logger.warn(
@@ -764,13 +765,6 @@ async function assemblePaseoDaemon({
   );
   applyTerminalAgentHookSetting({ store: daemonConfigStore, logger });
 
-  const serviceProxyPublicBaseUrl = config.serviceProxy?.publicBaseUrl
-    ? config.serviceProxy.publicBaseUrl
-    : null;
-  const serviceProxy = createServiceProxySubsystem({
-    logger,
-    publicBaseUrl: serviceProxyPublicBaseUrl,
-  });
   const scriptRuntimeStore = new WorkspaceScriptRuntimeStore();
   const workspaceSetupRuntime = new WorkspaceSetupRuntime();
   const workspaceArchiveOperations = new WorkspaceArchiveOperations();
@@ -783,35 +777,31 @@ async function assemblePaseoDaemon({
     appBaseUrl = typeof value === "string" ? value : "https://app.paseo.sh";
   });
   let wsServer: VoiceAssistantWebSocketServer | null = null;
-  let serviceProxyListenTarget: ListenTarget | null = null;
-  const scriptHealthMonitor = new ScriptHealthMonitor({
-    serviceProxy,
-    onChange: createScriptStatusEmitter({
-      sessions: () =>
-        wsServer?.listSessions().map((session) => ({
-          emit: (message) => session.emitServerMessage(message),
-        })) ?? [],
-      serviceProxy,
-      runtimeStore: scriptRuntimeStore,
-      daemonPort: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.port : null),
-      resolveWorkspaceDirectory: async (workspaceId) =>
-        (await workspaceRegistry?.get(workspaceId))?.cwd ?? null,
-      logger,
-      serviceProxyPublicBaseUrl,
-    }),
-  });
-  const handleBranchChange = createBranchChangeRouteHandler({
-    serviceProxy,
-    onRoutesChanged: (workspaceId) => {
-      scriptHealthMonitor.invalidateWorkspace(workspaceId);
-    },
+  let scriptHealthMonitor!: ScriptHealthMonitor;
+  const emitScriptStatus = createScriptStatusEmitter({
+    sessions: () =>
+      wsServer?.listSessions().map((session) => ({
+        emit: (message) => session.emitServerMessage(message),
+      })) ?? [],
+    runtimeStore: scriptRuntimeStore,
+    tunnelManager,
+    resolveWorkspaceDirectory: async (workspaceId) =>
+      (await workspaceRegistry?.get(workspaceId))?.cwd ?? null,
+    resolveHealth: (workspaceId, scriptName) =>
+      scriptHealthMonitor.getHealthForScript(workspaceId, scriptName),
     logger,
   });
-
-  // Service proxy classifies service hosts before daemon auth/route fallthrough.
-  // Registered service hosts proxy directly; known service namespaces without a
-  // route return 404 and never reach daemon APIs.
-  app.use(serviceProxy.middleware());
+  scriptHealthMonitor = new ScriptHealthMonitor({
+    runtimeStore: scriptRuntimeStore,
+    onChange: emitScriptStatus,
+  });
+  const unsubscribeServiceTunnelStatus = tunnelManager.subscribe((event) => {
+    if (event.type !== "exposure.changed") return;
+    const parsed = parseServiceTunnelExposureId(event.exposure.id);
+    if (parsed) {
+      void emitScriptStatus(parsed.workspaceId);
+    }
+  });
 
   // Host allowlist / DNS rebinding protection (vite-like semantics).
   // Validate the accepted connection so extra TCP listeners also enforce the allowlist.
@@ -867,10 +857,9 @@ async function assemblePaseoDaemon({
   // Local, harmless, and token-gated; deliberately skips daemon auth.
   app.post("/api/terminal-activity", express.json(), handleTerminalActivityRequest);
 
-  // Serve the bundled browser web UI when enabled. Mounted after service-proxy
-  // classification and host/CORS handling, but before daemon bearer auth, so
-  // static app files load without the daemon password while API/WebSocket calls
-  // remain protected.
+  // Serve the bundled browser web UI when enabled. Mounted after host/CORS
+  // handling, but before daemon bearer auth, so static app files load without
+  // the daemon password while API/WebSocket calls remain protected.
   mountWebUi(app, config, logger);
 
   let localCredential: string | null = null;
@@ -971,16 +960,6 @@ async function assemblePaseoDaemon({
     getTailscaleNetwork: dependencies.getTailscaleNetwork,
   });
   daemonConfigStore.attachListeners(listeners);
-
-  // Script proxy WebSocket upgrade handler — must be registered before the
-  // VoiceAssistantWebSocketServer attaches its own "upgrade" listener so that
-  // script-bound upgrades are forwarded first. The handler is a no-op for
-  // requests that don't match a registered script route.
-  httpServer.on("upgrade", serviceProxy.upgradeHandler({ passthroughUnknown: true }));
-
-  if (config.serviceProxy?.standaloneListen) {
-    serviceProxyListenTarget = parseListenString(config.serviceProxy.standaloneListen);
-  }
 
   const agentStorage = new AgentStorage(config.agentStoragePath, logger);
   const projectRegistry = new FileBackedProjectRegistry(
@@ -1148,6 +1127,7 @@ async function assemblePaseoDaemon({
   await workspaceLabelService.initialize();
   logger.info({ elapsed: elapsed() }, "Workspace registries bootstrapped");
   const teardownArchivedWorkspaceRuntime = (workspaceId: string): void => {
+    void closeWorkspaceServiceTunnels(tunnelManager, workspaceId);
     scriptRuntimeStore.removeForWorkspace(workspaceId);
     releaseWorkspaceServicePortPlan(workspaceId);
   };
@@ -1342,11 +1322,9 @@ async function assemblePaseoDaemon({
         emit: emitExternalSessionMessage,
         sessionLogger: logger,
         terminalManager,
-        serviceProxy,
         scriptRuntimeStore,
         getDaemonTcpPort: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.port : null),
         getDaemonTcpHost: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.host : null),
-        serviceProxyPublicBaseUrl,
         onScriptsChanged: null,
       },
       input,
@@ -1684,16 +1662,14 @@ async function assemblePaseoDaemon({
       return workspace;
     },
     workspaceScripts: createWorkspaceScriptsService({
-      serviceProxy,
       scriptRuntimeStore,
       terminalManager,
+      tunnelManager,
       workspaceRegistry,
-      projectRegistry,
       workspaceRuntimeStore,
-      getDaemonTcpPort: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.port : null),
       getDaemonTcpHost: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.host : null),
-      serviceProxyPublicBaseUrl,
-      resolveScriptHealth: (hostname) => scriptHealthMonitor.getHealthForHostname(hostname),
+      resolveScriptHealth: (workspaceId, scriptName) =>
+        scriptHealthMonitor.getHealthForScript(workspaceId, scriptName),
       logger,
       emit: (message) => wsServer?.broadcast(wrapSessionMessage(message)),
       publishStatusUpdate: (message) => wsServer?.publishScriptStatusUpdate(message),
@@ -1893,20 +1869,6 @@ async function assemblePaseoDaemon({
         }),
       ]);
       localCredential = nextLocalCredential;
-      if (serviceProxyListenTarget) {
-        const boundServiceProxyTarget = await serviceProxy.startStandalone({
-          listenTarget: serviceProxyListenTarget,
-        });
-        serviceProxyListenTarget = boundServiceProxyTarget;
-        logger.info(
-          {
-            listen: formatListenTarget(serviceProxyListenTarget),
-            publicBaseUrl: serviceProxyPublicBaseUrl,
-            elapsed: elapsed(),
-          },
-          "Service proxy listening",
-        );
-      }
 
       // Start main HTTP server
       await new Promise<void>((resolve, reject) => {
@@ -2025,12 +1987,12 @@ async function assemblePaseoDaemon({
               workspaceRegistry,
               scheduleService,
               checkoutDiffManager,
-              serviceProxy,
               scriptRuntimeStore,
-              handleBranchChange,
+              undefined,
               () => (boundListenTarget?.type === "tcp" ? boundListenTarget.port : null),
               () => (boundListenTarget?.type === "tcp" ? boundListenTarget.host : null),
-              (hostname) => scriptHealthMonitor.getHealthForHostname(hostname),
+              (workspaceId, scriptName) =>
+                scriptHealthMonitor.getHealthForScript(workspaceId, scriptName),
               workspaceGitService,
               github,
               config.pushNotificationSender,
@@ -2057,7 +2019,6 @@ async function assemblePaseoDaemon({
                     daemonConfigStore.get().relay?.requireProtectedSecurity === true,
                 }),
               },
-              serviceProxyPublicBaseUrl,
               browserToolsBroker,
               hubRelationships,
               workspaceSetupRuntime,
@@ -2135,10 +2096,10 @@ async function assemblePaseoDaemon({
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
       unsubscribePluginProviders();
+      unsubscribeServiceTunnelStatus();
       await tunnelManager.closeAll().catch(() => undefined);
       unsubscribeObservedUsage();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
-      await serviceProxy.stopStandalone().catch(() => undefined);
       await agentProviderRuntime.shutdown().catch(() => undefined);
       await listeners.stop();
       await loopbackAgentEndpoint?.stop().catch(() => undefined);
@@ -2164,6 +2125,7 @@ async function assemblePaseoDaemon({
       // they serve has been closed, further down.
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
+      unsubscribeServiceTunnelStatus();
       await hubRelationships.stop();
       workspaceReconciliation.dispose();
       scriptHealthMonitor.stop();
@@ -2234,7 +2196,6 @@ async function assemblePaseoDaemon({
         await wsServer.close();
       }
       forgeResolver.dispose();
-      await serviceProxy.stopStandalone();
       await loopbackAgentEndpoint?.stop();
       // Force-drop remaining sockets so httpServer.close() resolves promptly.
       // We've already closed wsServer (which sent ws-layer close frames) and
@@ -2266,7 +2227,6 @@ async function assemblePaseoDaemon({
     agentManager,
     agentStorage,
     terminalManager,
-    serviceProxy,
     tunnelManager,
     scriptRuntimeStore,
     browserToolsBroker,

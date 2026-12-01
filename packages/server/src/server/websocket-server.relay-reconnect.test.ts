@@ -330,7 +330,6 @@ function createServer(options?: {
     undefined,
     undefined,
     undefined,
-    undefined,
     createProviderSnapshotManagerStub().manager,
   );
 }

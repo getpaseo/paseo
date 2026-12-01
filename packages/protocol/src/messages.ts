@@ -29,6 +29,7 @@ import {
   TunnelExposureOpenResponseSchema,
   TunnelExposureCloseRequestSchema,
   TunnelExposureCloseResponseSchema,
+  WorkspaceScriptTunnelSchema,
 } from "./tunnels.js";
 export * from "./tunnels.js";
 import {
@@ -3528,6 +3529,21 @@ export const WorkspaceScriptStopRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const WorkspaceScriptTunnelOpenRequestSchema = z.object({
+  type: z.literal("workspace.script.tunnel.open.request"),
+  workspaceId: z.string(),
+  scriptName: z.string(),
+  providerId: z.string().min(1).max(256),
+  requestId: z.string(),
+});
+
+export const WorkspaceScriptTunnelCloseRequestSchema = z.object({
+  type: z.literal("workspace.script.tunnel.close.request"),
+  workspaceId: z.string(),
+  scriptName: z.string(),
+  requestId: z.string(),
+});
+
 export const SubscribeTerminalRequestSchema = z.object({
   type: z.literal("subscribe_terminal_request"),
   terminalId: z.string(),
@@ -3945,6 +3961,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptListRequestSchema,
   WorkspaceScriptStartRequestSchema,
   WorkspaceScriptStopRequestSchema,
+  WorkspaceScriptTunnelOpenRequestSchema,
+  WorkspaceScriptTunnelCloseRequestSchema,
   SubscribeTerminalRequestSchema,
   UnsubscribeTerminalRequestSchema,
   TerminalInputSchema,
@@ -4250,6 +4268,10 @@ export const ServerInfoStatusPayloadSchema = z
         pluginNotifications: z.boolean().optional(),
         // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
         tunnelProviders: z.boolean().optional(),
+        // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
+        // Daemons with tunnelProviders but not this flag neither report a script's tunnel
+        // nor close it when the service stops.
+        workspaceScriptTunnels: z.boolean().optional(),
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         // Older hosts reject the `status.usage_report_changed` subscription, so subscribe only here.
         usageReportUpdates: z.boolean().optional(),
@@ -4618,9 +4640,12 @@ export const WorkspaceScriptPayloadSchema = z.object({
   type: z.enum(["script", "service"]).optional().default("service"),
   hostname: z.string(),
   port: z.number().int().positive().nullable(),
+  // COMPAT(serviceProxyRemoved): added in v0.19.0, remove after 2027-06-01.
+  // Retained on the wire so older clients parse new daemon script payloads cleanly.
   localProxyUrl: z.string().nullable().optional(),
   publicProxyUrl: z.string().nullable().optional(),
   proxyUrl: z.string().nullable().optional().default(null),
+  tunnel: WorkspaceScriptTunnelSchema.nullable().optional(),
   lifecycle: WorkspaceScriptLifecycleSchema,
   health: WorkspaceScriptHealthSchema.nullable(),
   exitCode: z.number().nullable().optional().default(null),
@@ -5287,6 +5312,16 @@ export const WorkspaceScriptStartResponseMessageSchema = z.object({
 
 export const WorkspaceScriptStopResponseMessageSchema = z.object({
   type: z.literal("workspace.script.stop.response"),
+  payload: WorkspaceScriptOperationPayloadSchema,
+});
+
+export const WorkspaceScriptTunnelOpenResponseMessageSchema = z.object({
+  type: z.literal("workspace.script.tunnel.open.response"),
+  payload: WorkspaceScriptOperationPayloadSchema,
+});
+
+export const WorkspaceScriptTunnelCloseResponseMessageSchema = z.object({
+  type: z.literal("workspace.script.tunnel.close.response"),
   payload: WorkspaceScriptOperationPayloadSchema,
 });
 
@@ -8097,6 +8132,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptListResponseMessageSchema,
   WorkspaceScriptStartResponseMessageSchema,
   WorkspaceScriptStopResponseMessageSchema,
+  WorkspaceScriptTunnelOpenResponseMessageSchema,
+  WorkspaceScriptTunnelCloseResponseMessageSchema,
   LegacyListAvailableEditorsResponseMessageSchema,
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
@@ -8331,6 +8368,12 @@ export type StartWorkspaceScriptResponseMessage = z.infer<
 export type WorkspaceScriptListRequest = z.infer<typeof WorkspaceScriptListRequestSchema>;
 export type WorkspaceScriptStartRequest = z.infer<typeof WorkspaceScriptStartRequestSchema>;
 export type WorkspaceScriptStopRequest = z.infer<typeof WorkspaceScriptStopRequestSchema>;
+export type WorkspaceScriptTunnelOpenRequest = z.infer<
+  typeof WorkspaceScriptTunnelOpenRequestSchema
+>;
+export type WorkspaceScriptTunnelCloseRequest = z.infer<
+  typeof WorkspaceScriptTunnelCloseRequestSchema
+>;
 export type WorkspaceScriptListResponseMessage = z.infer<
   typeof WorkspaceScriptListResponseMessageSchema
 >;
