@@ -356,7 +356,7 @@ function ensureRetainedPaneHasTab(pane: SplitPaneInternal): SplitPaneInternal {
   });
 }
 
-function isSoleNewTabPane(pane: SplitPaneInternal): boolean {
+export function isSoleNewTabPane(pane: SplitPaneInternal): boolean {
   return pane.tabs.length === 1 && pane.tabs[0]?.target.kind === "new_tab";
 }
 

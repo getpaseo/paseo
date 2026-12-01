@@ -5791,6 +5791,61 @@ describe("shared workspace tab layouts", () => {
       removeItem: () => {},
     });
 
+  const sharedAgent = { tabId: "draft_x", target: { kind: "agent" as const, agentId: "A" } };
+
+  it("focuses a shared agent when the main pane starts with a launcher alone", () => {
+    const store = makeStore();
+    expect(store.getState().layoutByWorkspace[workspaceKey]).toBeUndefined();
+
+    store
+      .getState()
+      .mergeSharedTabLayout(
+        workspaceKey,
+        { tabs: [sharedAgent], hiddenAgentIds: [], pinnedAgentIds: [] },
+        false,
+      );
+
+    const layout = store.getState().layoutByWorkspace[workspaceKey];
+    expect(layout.focusedPaneId).toBe("main");
+    expect(findPaneById(layout.root, "main")).toMatchObject({
+      tabIds: [sharedAgent.tabId],
+      focusedTabId: sharedAgent.tabId,
+    });
+  });
+
+  it("keeps a focused launcher opened beside an agent", () => {
+    const store = makeStore();
+    const firstAgent = { tabId: "draft_b", target: { kind: "agent" as const, agentId: "B" } };
+    store
+      .getState()
+      .mergeSharedTabLayout(
+        workspaceKey,
+        { tabs: [firstAgent], hiddenAgentIds: [], pinnedAgentIds: [] },
+        false,
+      );
+    const launcherId = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "new_tab" },
+      intent: "new",
+    })!;
+
+    store.getState().mergeSharedTabLayout(
+      workspaceKey,
+      {
+        tabs: [firstAgent, sharedAgent],
+        hiddenAgentIds: [],
+        pinnedAgentIds: [],
+      },
+      false,
+    );
+
+    const layout = store.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneById(layout.root, "main")).toMatchObject({
+      tabIds: [firstAgent.tabId, launcherId, sharedAgent.tabId],
+      focusedTabId: launcherId,
+    });
+  });
+
   it("keeps local focus, state, and tab neighbours while applying the shared order", () => {
     const store = makeStore();
     const open = store.getState().openTab;

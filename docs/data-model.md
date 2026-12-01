@@ -558,6 +558,7 @@ Host settings control split syncing through `daemon.workspaceSplitSync` in `conf
 defaults to `off` and also accepts `desktop` and `all`. Tabs and agent visibility sync in every
 mode. Split replacements contain pane membership and sizes. Focus, per-panel state, Explorer
 chrome, drafts, launcher tabs, commit previews, and embedded browser instances stay on the device.
+When a pane holds only a launcher and receives shared tabs, it opens the first shared tab.
 
 ### Workspace label catalog
 

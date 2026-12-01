@@ -9,6 +9,7 @@ import {
   collectAllPanes,
   collectAllTabs,
   createWorkspaceLayoutWithExplorerSidebar,
+  isSoleNewTabPane,
   normalizeLayout,
   selectTabInPaneInLayout,
   type SplitNode,
@@ -274,6 +275,9 @@ function attachLocalTabs(input: {
   sharedIds: Set<string>;
 }) {
   const { previousPanes, explorerId, focusedPaneId, tabsByPane, sharedIds } = input;
+  const destinationsWithSharedTabs = new Set<string | null>(
+    [...tabsByPane].flatMap(([paneId, tabs]) => (tabs.length > 0 ? [paneId] : [])),
+  );
   const before = new Map<string, WorkspaceTab[]>();
   const after = new Map<string, WorkspaceTab[]>();
   for (const pane of previousPanes) {
@@ -281,6 +285,9 @@ function attachLocalTabs(input: {
     const surviving = (candidate: WorkspaceTab) =>
       sharedIds.has(candidate.tabId) && sharedTab(candidate, isExplorer);
     const destination = tabsByPane.has(pane.id) ? pane.id : focusedPaneId;
+    if (!isExplorer && destinationsWithSharedTabs.has(destination) && isSoleNewTabPane(pane)) {
+      continue;
+    }
     let left: WorkspaceTab | undefined;
     const first = pane.tabs.find(surviving);
     for (const tab of pane.tabs) {
