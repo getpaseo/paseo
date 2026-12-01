@@ -9,14 +9,20 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import {
   classifyHostBrowserRouting,
+  routedOriginServerId,
   shouldOpenUrlInProxiedWorkspaceBrowser,
+  toBrowserRoutingHost,
+  type BrowserRoutingHost,
   type HostBrowserRouting,
 } from "./classify";
+
+type SupportedTarget = Extract<HostBrowserRouting, { support: "supported" }>["target"];
 
 const statusByServerId = new Map<string, DesktopBrowserProxyStatusSnapshot>();
 const statusListenersByServerId = new Map<string, Set<() => void>>();
 const trackedHostIds = new Set<string>();
-const lastHostConnectionStatus = new Map<string, string>();
+const lastTunnelPathStatus = new Map<string, string>();
+const lastSentTargetKey = new Map<string, string>();
 let bridgeInstalled = false;
 
 function notifyStatusListeners(serverId: string): void {
@@ -104,57 +110,90 @@ export function installBrowserProxyRendererBridge(): void {
   });
 
   const store = getHostRuntimeStore();
-  store.subscribeAll(() => {
+  const reconcileTrackedHosts = () => {
     const currentHosts = new Set(store.getHosts().map((host) => host.serverId));
     for (const serverId of trackedHostIds) {
       if (!currentHosts.has(serverId)) {
         trackedHostIds.delete(serverId);
-        lastHostConnectionStatus.delete(serverId);
+        lastTunnelPathStatus.delete(serverId);
+        lastSentTargetKey.delete(serverId);
         statusByServerId.delete(serverId);
         notifyStatusListeners(serverId);
         void desktop.browser?.releaseHostProxy?.(serverId).catch(() => {});
         continue;
       }
-      const nextConnectionStatus = store.getSnapshot(serverId)?.connectionStatus ?? "offline";
-      const prevConnectionStatus = lastHostConnectionStatus.get(serverId);
-      lastHostConnectionStatus.set(serverId, nextConnectionStatus);
+      const nextPathStatus = readTunnelPathStatus(serverId);
+      const prevPathStatus = lastTunnelPathStatus.get(serverId);
+      lastTunnelPathStatus.set(serverId, nextPathStatus);
 
       const routing = readHostBrowserRouting(serverId);
-      if (routing.kind === "remote" && routing.support === "supported") {
-        if (prevConnectionStatus !== undefined && prevConnectionStatus !== "online") {
-          // Control session just recovered after a drop; replace any half-open tunnel socket
-          // immediately while keeping the fixed local SOCKS5 port and mounted webview intact.
-          void ensureHostBrowserProxy({
-            serverId,
-            target: routing.target,
-            forceReconnect: true,
-          }).catch(() => {});
-        } else {
-          void desktop.browser
-            ?.updateHostProxyTarget?.({ serverId, target: routing.target })
-            .catch(() => {});
+      if (routing.kind !== "remote" || routing.support !== "supported") continue;
+      if (prevPathStatus !== undefined && prevPathStatus !== "online") {
+        // The tunnel path (the host, and its origin when routed) just recovered after a
+        // drop; replace any half-open tunnel while keeping the fixed local SOCKS5 port
+        // and mounted webview intact.
+        void ensureHostBrowserProxy({
+          serverId,
+          target: routing.target,
+          forceReconnect: true,
+        }).catch(() => {});
+        continue;
+      }
+      const targetKey = JSON.stringify(routing.target);
+      if (lastSentTargetKey.get(serverId) === targetKey) continue;
+      lastSentTargetKey.set(serverId, targetKey);
+      void desktop.browser
+        ?.updateHostProxyTarget?.({ serverId, target: routing.target })
+        .catch(() => {});
+    }
+  };
+  // Runtime changes cover status and active connection of every host, including origins.
+  store.subscribeAll(reconcileTrackedHosts);
+  // Session changes carry server_info features that gate the tunnel.
+  useSessionStore.subscribe((state, previous) => {
+    for (const serverId of trackedHostIds) {
+      const originServerId = routedOriginServerId(
+        store.getSnapshot(serverId)?.activeConnection ?? null,
+      );
+      for (const id of originServerId ? [serverId, originServerId] : [serverId]) {
+        if (state.sessions[id]?.serverInfo !== previous.sessions[id]?.serverInfo) {
+          reconcileTrackedHosts();
+          return;
         }
       }
     }
   });
 }
 
-export function readHostBrowserRouting(serverId: string): HostBrowserRouting {
+function readBrowserRoutingHost(serverId: string): BrowserRoutingHost {
   const runtimeStore = getHostRuntimeStore();
-  const host = runtimeStore.getHosts().find((entry) => entry.serverId === serverId) ?? null;
-  const snapshot = runtimeStore.getSnapshot(serverId);
-  const serverInfo = useSessionStore.getState().sessions[serverId]?.serverInfo ?? null;
-  const supportsNetworkTunnel =
-    serverInfo !== null ? serverInfo.features?.networkTunnel === true : null;
-
-  return classifyHostBrowserRouting({
+  return toBrowserRoutingHost({
     serverId,
-    connections: host?.connections ?? [],
-    activeConnection: snapshot?.activeConnection ?? null,
-    activeConnectionId: snapshot?.activeConnectionId ?? null,
-    connectionStatus: snapshot?.connectionStatus ?? "offline",
-    supportsNetworkTunnel,
+    profile: runtimeStore.getHosts().find((entry) => entry.serverId === serverId) ?? null,
+    snapshot: runtimeStore.getSnapshot(serverId),
+    serverInfo: useSessionStore.getState().sessions[serverId]?.serverInfo ?? null,
   });
+}
+
+export function readHostBrowserRouting(serverId: string): HostBrowserRouting {
+  const host = readBrowserRoutingHost(serverId);
+  const originServerId = routedOriginServerId(host.activeConnection);
+  return classifyHostBrowserRouting({
+    ...host,
+    origin: originServerId ? readBrowserRoutingHost(originServerId) : null,
+  });
+}
+
+/** "online" when the host, and its origin when routed, are both online. */
+function readTunnelPathStatus(serverId: string): string {
+  const store = getHostRuntimeStore();
+  const snapshot = store.getSnapshot(serverId);
+  const status = snapshot?.connectionStatus ?? "offline";
+  const originServerId = routedOriginServerId(snapshot?.activeConnection ?? null);
+  const originStatus = originServerId
+    ? (store.getSnapshot(originServerId)?.connectionStatus ?? "offline")
+    : "online";
+  return status === "online" && originStatus === "online" ? "online" : `${status}/${originStatus}`;
 }
 
 export function shouldRouteWorkspaceUrlToProxiedBrowser(input: {
@@ -195,9 +234,7 @@ export function subscribeBrowserProxyStatus(serverId: string, listener: () => vo
 
 export async function ensureHostBrowserProxy(input: {
   serverId: string;
-  target: NonNullable<
-    Extract<HostBrowserRouting, { kind: "remote"; support: "supported" }>["target"]
-  >;
+  target: SupportedTarget;
   forceReconnect?: boolean;
 }): Promise<DesktopBrowserProxyStatusSnapshot | null> {
   installBrowserProxyRendererBridge();
@@ -206,10 +243,8 @@ export async function ensureHostBrowserProxy(input: {
     return null;
   }
   trackedHostIds.add(input.serverId);
-  const currentStatus = getHostRuntimeStore().getSnapshot(input.serverId)?.connectionStatus;
-  if (currentStatus) {
-    lastHostConnectionStatus.set(input.serverId, currentStatus);
-  }
+  lastTunnelPathStatus.set(input.serverId, readTunnelPathStatus(input.serverId));
+  lastSentTargetKey.set(input.serverId, JSON.stringify(input.target));
   const snapshot = await ensureHostProxy(input);
   setCachedStatus(snapshot);
   return snapshot;
@@ -219,12 +254,7 @@ export type PrepareHostBrowserPartitionResult =
   | { ok: true; partition: string; isRemoteHost: boolean }
   | {
       ok: false;
-      reason:
-        | "daemon_update_required"
-        | "routed_unsupported"
-        | "host_offline"
-        | "host_connecting"
-        | "proxy_error";
+      reason: "daemon_update_required" | "host_offline" | "host_connecting" | "proxy_error";
       message: string;
     };
 
@@ -252,13 +282,6 @@ export async function prepareHostBrowserPartition(
       ok: false,
       reason: "daemon_update_required",
       message: "Update this host daemon to browse through the host proxy.",
-    };
-  }
-  if (routing.support === "routed_unsupported") {
-    return {
-      ok: false,
-      reason: "routed_unsupported",
-      message: "Browser proxying is not available for multi-hop routed hosts.",
     };
   }
   if (routing.support === "host_connecting") {

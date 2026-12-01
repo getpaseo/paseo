@@ -11,7 +11,7 @@ import {
   installBrowserProxyRendererBridge,
   subscribeBrowserProxyStatus,
 } from "./bridge";
-import { classifyHostBrowserRouting } from "./classify";
+import { classifyHostBrowserRouting, routedOriginServerId, toBrowserRoutingHost } from "./classify";
 
 export type BrowserProxyPaneState =
   | {
@@ -31,12 +31,6 @@ export type BrowserProxyPaneState =
     }
   | {
       kind: "daemon_update_required";
-      isRemoteHost: true;
-      effectiveRoutingMode: "host";
-      hostLabel: string;
-    }
-  | {
-      kind: "routed_unsupported";
       isRemoteHost: true;
       effectiveRoutingMode: "host";
       hostLabel: string;
@@ -196,10 +190,19 @@ export function useHostBrowserProxy(input: {
   );
   const hostLabel = normalizeHostLabel(host?.label, serverId);
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
-  const supportsNetworkTunnel = useSessionStore((state) => {
-    const serverInfo = state.sessions[serverId]?.serverInfo ?? null;
-    return serverInfo !== null ? serverInfo.features?.networkTunnel === true : null;
-  });
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
+  // A routed host's tunnel runs through its origin host, so the origin's connection
+  // and features gate it too.
+  const originServerId = routedOriginServerId(runtimeSnapshot?.activeConnection ?? null);
+  const originProfile = useMemo(
+    () =>
+      originServerId ? (hosts.find((entry) => entry.serverId === originServerId) ?? null) : null,
+    [hosts, originServerId],
+  );
+  const originSnapshot = useHostRuntimeSnapshot(originServerId ?? "");
+  const originServerInfo = useSessionStore((state) =>
+    originServerId ? (state.sessions[originServerId]?.serverInfo ?? null) : null,
+  );
 
   const proxyStatusSnapshot = useSyncExternalStore(
     useCallback((onChange) => subscribeBrowserProxyStatus(serverId, onChange), [serverId]),
@@ -213,20 +216,25 @@ export function useHostBrowserProxy(input: {
   const routing = useMemo(
     () =>
       classifyHostBrowserRouting({
-        serverId,
-        connections: host?.connections ?? [],
-        activeConnection: runtimeSnapshot?.activeConnection ?? null,
-        activeConnectionId: runtimeSnapshot?.activeConnectionId ?? null,
-        connectionStatus: runtimeSnapshot?.connectionStatus ?? "offline",
-        supportsNetworkTunnel,
+        ...toBrowserRoutingHost({ serverId, profile: host, snapshot: runtimeSnapshot, serverInfo }),
+        origin: originServerId
+          ? toBrowserRoutingHost({
+              serverId: originServerId,
+              profile: originProfile,
+              snapshot: originSnapshot,
+              serverInfo: originServerInfo,
+            })
+          : null,
       }),
     [
-      host?.connections,
-      runtimeSnapshot?.activeConnection,
-      runtimeSnapshot?.activeConnectionId,
-      runtimeSnapshot?.connectionStatus,
+      host,
+      originProfile,
+      originServerId,
+      originServerInfo,
+      originSnapshot,
+      runtimeSnapshot,
       serverId,
-      supportsNetworkTunnel,
+      serverInfo,
     ],
   );
 

@@ -736,8 +736,6 @@ export const en = {
         reconnecting: "Reconnecting to {{hostName}}...",
         updateTitle: "Update {{hostName}} to browse through this host",
         updateDescription: "This host does not support browser proxying yet.",
-        routedTitle: "Browser proxy is not available for routed hosts",
-        routedDescription: "Connect directly to this host or browse locally.",
         offlineTitle: "{{hostName}} is offline",
         offlineDescription: "Wait for the host to reconnect or browse locally.",
         errorTitle: "Could not connect browser proxy",

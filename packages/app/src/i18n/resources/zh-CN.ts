@@ -737,8 +737,6 @@ export const zhCN: TranslationResources = {
         reconnecting: "正在重新连接到 {{hostName}}...",
         updateTitle: "请更新 {{hostName}} 以通过此主机浏览",
         updateDescription: "此主机尚不支持浏览器代理。",
-        routedTitle: "路由主机不支持浏览器代理",
-        routedDescription: "请直接连接到此主机，或改为本地浏览。",
         offlineTitle: "{{hostName}} 已离线",
         offlineDescription: "请等待主机重新连接，或改为本地浏览。",
         errorTitle: "无法连接浏览器代理",
