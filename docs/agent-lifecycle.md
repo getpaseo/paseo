@@ -168,7 +168,7 @@ Older CLIs and connected hosts send an explicit `steer` for every default agent 
 
 A command the provider accepts out of band is the one exception to admission order: it runs alone without ending the turn. A queued command runs ahead of older messages, and a `steer` or `interrupt` that runs this way takes no queued message along. A person's command leaves the queue where it is. A prompt is a command when it starts with a slash and a name that has no second slash, so `/compact` is one and `/tmp/build.log is stale` is plain text.
 
-One provider prompt has one session mode. A batch released by a steer, an interrupt, or a person's prompt uses the latest explicit choice in it, the person's own first. Queued messages with conflicting choices keep separate ordered dispatches.
+One provider prompt has one session mode. A batch released by a steer, an interrupt, or a person's prompt uses the latest explicit choice in it, the person's own first. Queued messages with conflicting choices keep separate ordered dispatches. The mode belongs to the prompt's foreground startup. The daemon holds the run slot while applying it and restores the previous mode if startup fails. When a steer requests a different mode, the daemon replaces the active turn before applying that mode.
 
 A provider switch can wait in the queue too (`agent.provider.switch.request` with
 `activeTurnBehavior: "queue"`). The message carries the target provider and settings, shares a prompt
