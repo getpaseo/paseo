@@ -53,7 +53,8 @@ async function discoverFromEnv(
   { matchHostEnv = false }: { matchHostEnv?: boolean } = {},
 ): Promise<UsageAccount[]> {
   const candidates: UsageInput[] = [];
-  for (const locator of ["COPILOT_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT"]) {
+  // Copilot and GitHub CLI read GH_TOKEN before GITHUB_TOKEN.
+  for (const locator of ["COPILOT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT"]) {
     const value = env[locator];
     if (value && (!matchHostEnv || value === process.env[locator])) {
       candidates.push({ store: "env", locator });

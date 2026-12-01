@@ -33,6 +33,7 @@ describe("copilot usage source", () => {
     for (const key of [
       "APPDATA",
       "COPILOT_TOKEN",
+      "GH_TOKEN",
       "GITHUB_TOKEN",
       "GITHUB_PAT",
       "CURSOR_ACCESS_TOKEN",
@@ -128,6 +129,28 @@ it("discovery returns a locator when fetch finds copilot credentials", async () 
   } finally {
     if (previous === undefined) delete process.env["COPILOT_TOKEN"];
     else process.env["COPILOT_TOKEN"] = previous;
+  }
+});
+
+it("discovers GH_TOKEN ahead of GITHUB_TOKEN", async () => {
+  const keys = ["COPILOT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT"] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of keys) delete process.env[key];
+    process.env["GH_TOKEN"] = "fixture-gh-token";
+    expect(await discover()).toEqual([
+      { key: "default", input: { store: "env", locator: "GH_TOKEN" } },
+    ]);
+    process.env["GITHUB_TOKEN"] = "fixture-github-token";
+    expect(await discover()).toEqual([
+      { key: "default", input: { store: "env", locator: "GH_TOKEN" } },
+    ]);
+  } finally {
+    for (const key of keys) {
+      const value = previous[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });
 
@@ -319,4 +342,23 @@ describe("session discovery", () => {
       }
     },
   );
+
+  it("discovers a Copilot session from GH_TOKEN when it matches the host", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "copilot-session-gh-"));
+    const previous = process.env["GH_TOKEN"];
+    try {
+      process.env["GH_TOKEN"] = "fixture-gh-token";
+      expect(
+        await discoverSession({
+          kind: "session",
+          provider: "copilot",
+          env: { HOME: dir, GH_TOKEN: "fixture-gh-token" },
+        }),
+      ).toEqual([{ key: "default", input: { store: "env", locator: "GH_TOKEN" } }]);
+    } finally {
+      if (previous === undefined) delete process.env["GH_TOKEN"];
+      else process.env["GH_TOKEN"] = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
