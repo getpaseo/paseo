@@ -167,6 +167,15 @@ function findUntranslatedConnectionErrors(): string[] {
 }
 
 describe("translation resources", () => {
+  it("keeps Live Updates labels short enough for Android status chips", () => {
+    // Android can fall back to an icon when the chip text does not fit.
+    // Its Live Updates guide recommends fewer than seven characters.
+    for (const resource of [ar, en, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      expect([...resource.liveUpdates.workingShort].length).toBeLessThan(7);
+      expect([...resource.liveUpdates.attentionShort].length).toBeLessThan(7);
+    }
+  });
+
   it("keeps all supported language keys in sync with English", () => {
     const englishKeys = canonicalKeys(en);
     expect(canonicalKeys(ar)).toEqual(englishKeys);

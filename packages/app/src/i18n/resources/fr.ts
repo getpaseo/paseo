@@ -2,6 +2,23 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
+  liveUpdates: {
+    follow: "Suivre dans Live Updates",
+    stop: "Ne plus suivre",
+    task: "Tâche Paseo",
+    channel: "Tâches suivies",
+    working: "En cours",
+    attention: "En attente de votre réponse",
+    workingShort: "Actif",
+    attentionShort: "À vous",
+    stale: "L’état peut être périmé. Ouvrez Paseo pour vous reconnecter.",
+    permission: "Autorisez les notifications Paseo dans les paramètres Android.",
+    failed: "Impossible de suivre cette tâche. Ouvrez Paseo et réessayez.",
+    ended: "Cette tâche n’est plus en cours.",
+    disabled: "Activez les notifications dans les paramètres Paseo.",
+    expired: "Suivi arrêté faute de mise à jour. Ouvrez Paseo et réessayez.",
+    hint: "Affiche cette tâche dans Live Updates si disponible, sinon dans une notification persistante.",
+  },
   pluginCombobox: {
     searching: "Recherche…",
     empty: "Aucun résultat",

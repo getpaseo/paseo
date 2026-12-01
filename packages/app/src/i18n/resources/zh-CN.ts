@@ -2,6 +2,23 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
+  liveUpdates: {
+    follow: "在灵动岛中关注",
+    stop: "停止关注",
+    task: "Paseo 任务",
+    channel: "关注的任务",
+    working: "正在执行",
+    attention: "等待你的输入",
+    workingShort: "执行中",
+    attentionShort: "待处理",
+    stale: "状态可能已过期，请打开 Paseo 重新连接。",
+    permission: "请在安卓设置中允许 Paseo 通知。",
+    failed: "无法关注此任务，请打开 Paseo 后重试。",
+    ended: "此任务已不再运行。",
+    disabled: "请先在 Paseo 设置中启用通知。",
+    expired: "无法刷新状态，已停止关注。请打开 Paseo 后重试。",
+    hint: "支持的系统会在灵动岛或顶部状态胶囊中显示此任务；其他设备使用持续通知。",
+  },
   pluginCombobox: {
     searching: "搜索中…",
     empty: "无结果",

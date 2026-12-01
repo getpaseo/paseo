@@ -2,6 +2,23 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
+  liveUpdates: {
+    follow: "ライブアップデートで追跡",
+    stop: "追跡を停止",
+    task: "Paseo タスク",
+    channel: "追跡中のタスク",
+    working: "実行中",
+    attention: "入力待ち",
+    workingShort: "実行中",
+    attentionShort: "入力待ち",
+    stale: "状態が古い可能性があります。Paseo を開いて再接続してください。",
+    permission: "Android の設定で Paseo の通知を許可してください。",
+    failed: "追跡できません。Paseo を開いて再試行してください。",
+    ended: "このタスクは実行されていません。",
+    disabled: "Paseo の設定で通知を有効にしてください。",
+    expired: "状態を更新できず追跡を停止しました。Paseo を開いて再試行してください。",
+    hint: "対応端末ではライブアップデートに、それ以外では継続通知に表示します。",
+  },
   pluginCombobox: {
     searching: "検索中…",
     empty: "結果がありません",

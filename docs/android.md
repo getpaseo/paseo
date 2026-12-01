@@ -112,6 +112,10 @@ need an artifact. `android:clear` removes the generated Android project.
 
 Run `npm run test:android --workspace=@getpaseo/app` explicitly with a local Android toolchain to prebuild Android and run native module unit tests. Ordinary CI does not prebuild Android or run these tests.
 
+For the Live Updates service alone, run `./gradlew :paseo-live-updates:testDebugUnitTest --no-daemon --max-workers=2 -Dorg.gradle.parallel=false` from `packages/app/android`. Install JDK 21 for its Android 16 Robolectric tests; the test task selects that runtime independently of Expo's Java 17 compilation target.
+The Robolectric tests cover Android 15 fallback and Android 16 notification fields;
+device acceptance is described in [following an Android task](notifications.md#following-an-android-task).
+
 With an emulator or device connected, run the hardware keyboard's window-dispatch regression tests
 from `packages/app/android`:
 

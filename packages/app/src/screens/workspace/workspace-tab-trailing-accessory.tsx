@@ -91,6 +91,7 @@ export function MobileTabTrailingAccessory({
   menuEntries,
   openWith,
   fileMenu,
+  agentMenu,
 }: {
   menuTestIDBase: string;
   presentationLabel: string;
@@ -99,6 +100,7 @@ export function MobileTabTrailingAccessory({
   openWith?: FilePanelOpenWithMenu;
   /** A file tab's reveal, open, download and copy rows. */
   fileMenu?: ReactElement | null;
+  agentMenu?: ReactElement | null;
 }): ReactElement {
   const { t } = useTranslation();
   return (
@@ -120,6 +122,7 @@ export function MobileTabTrailingAccessory({
         pages={openWith?.pages}
         testID={menuTestIDBase}
       >
+        {agentMenu}
         {menuEntries.map((entry) => {
           if (entry.kind === "separator") return <DropdownMenuSeparator key={entry.key} />;
           if (entry.kind === "file-actions") {

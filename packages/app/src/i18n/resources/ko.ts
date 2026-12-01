@@ -2,6 +2,23 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
+  liveUpdates: {
+    follow: "라이브 업데이트로 추적",
+    stop: "추적 중지",
+    task: "Paseo 작업",
+    channel: "추적 중인 작업",
+    working: "실행 중",
+    attention: "입력 대기 중",
+    workingShort: "실행 중",
+    attentionShort: "입력 대기",
+    stale: "상태가 오래되었을 수 있습니다. Paseo를 열어 다시 연결하세요.",
+    permission: "Android 설정에서 Paseo 알림을 허용하세요.",
+    failed: "추적할 수 없습니다. Paseo를 열고 다시 시도하세요.",
+    ended: "이 작업은 더 이상 실행 중이 아닙니다.",
+    disabled: "Paseo 설정에서 알림을 켜세요.",
+    expired: "상태를 갱신할 수 없어 추적을 중지했습니다. Paseo를 열고 다시 시도하세요.",
+    hint: "지원 기기에서는 라이브 업데이트에, 그 외에는 지속 알림에 표시합니다.",
+  },
   pluginCombobox: {
     searching: "검색 중…",
     empty: "결과 없음",

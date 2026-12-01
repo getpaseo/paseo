@@ -1,6 +1,23 @@
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
+  liveUpdates: {
+    follow: "Follow in Live Updates",
+    stop: "Stop following",
+    task: "Paseo task",
+    channel: "Followed tasks",
+    working: "Working",
+    attention: "Waiting for your input",
+    workingShort: "Busy",
+    attentionShort: "Input",
+    stale: "Status may be out of date. Open Paseo to reconnect.",
+    permission: "Allow Paseo notifications in Android Settings.",
+    failed: "Could not follow this task. Open Paseo and try again.",
+    ended: "This task is no longer running.",
+    disabled: "Enable notifications in Paseo Settings first.",
+    expired: "Following stopped because status could not be refreshed. Open Paseo and try again.",
+    hint: "Show this task in the system's Live Updates chip where supported; otherwise use an ongoing notification.",
+  },
   pluginCombobox: {
     searching: "Searching…",
     empty: "No results",

@@ -27,6 +27,40 @@ generation and presence remain daemon concerns.
 
 ## Native delivery
 
+### Following an Android task
+
+The compact task menu lets you explicitly follow one running agent in Android
+Live Updates. Use the standard Android promotion request, not a vendor SDK or
+an overlay permission. Android 16 can show a compact status chip or an OEM's
+central island; the system owns its placement. Older systems and devices that
+decline promotion show an ongoing notification. Verify the collapsed island on
+the target device: an expanded card or drawer notification does not prove it works.
+See Android's [Live Updates requirements](https://developer.android.com/develop/ui/views/notifications/live-update).
+
+Following owns a foreground service only while the selected task is active.
+It reuses the existing host client, so it cannot guarantee network access during
+Doze or an OEM background restriction. A native freshness deadline removes
+promotion after 30 seconds without confirmed status and ends following after
+90 seconds, even when JavaScript cannot run. Do not restore a dismissed follow
+on reconnect or process restart. Stopping following does not stop the agent.
+
+The service uses `specialUse` because monitoring a remote agent is not an upload
+or download. Play distribution requires a foreground-service declaration and
+review of that use case. No wake lock or battery-optimization exemption is
+requested. Completion pushes keep their existing delivery path.
+
+The chip opens an explicit Activity intent with the existing host/agent deep
+link. Verify that route on warm and cold launch, including an agent that moved
+workspaces. This notification does not create an Expo push-response payload.
+
+Verify promotion on a compatible Android 16 device separately from notification
+construction tests. Exercise Home, permission prompts, stop/dismiss, switching
+hosts, completion, network loss, notification permission revocation, and process
+death. Android unit tests cover the service contract, not System UI rendering or
+OEM eligibility. See [Android testing](android.md#local-build--install).
+
+### Push responses
+
 Keep the router instance at module scope. Android's `singleTask` Activity can
 finish on Back while its JS context remains alive. A React ref is lost when the
 root remounts; process-local handled IDs must survive that remount.

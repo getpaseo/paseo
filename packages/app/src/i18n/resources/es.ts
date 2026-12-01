@@ -2,6 +2,23 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const es: TranslationResources = {
+  liveUpdates: {
+    follow: "Seguir en Live Updates",
+    stop: "Dejar de seguir",
+    task: "Tarea de Paseo",
+    channel: "Tareas seguidas",
+    working: "Trabajando",
+    attention: "Esperando tu respuesta",
+    workingShort: "Activo",
+    attentionShort: "Revisa",
+    stale: "El estado puede estar desactualizado. Abre Paseo para reconectar.",
+    permission: "Permite las notificaciones de Paseo en los ajustes de Android.",
+    failed: "No se pudo seguir la tarea. Abre Paseo y reinténtalo.",
+    ended: "Esta tarea ya no está en ejecución.",
+    disabled: "Activa las notificaciones en los ajustes de Paseo.",
+    expired: "Seguimiento detenido: no se actualizó el estado. Abre Paseo y reinténtalo.",
+    hint: "Muestra la tarea en Live Updates si es compatible; de lo contrario, en una notificación persistente.",
+  },
   pluginCombobox: {
     searching: "Buscando…",
     empty: "Sin resultados",

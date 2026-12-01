@@ -20,6 +20,7 @@ import {
   type WorkspaceTabMenuLabels,
 } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import { LiveUpdateMenuItem } from "@/live-updates/menu-item";
 
 // The trigger draws at 32pt beside its island neighbours, so only vertical slop is free.
 const TAB_SWITCHER_TRIGGER_HIT_SLOP = { top: 8, bottom: 8 } as const;
@@ -247,6 +248,13 @@ function MobileWorkspaceTabOption({
     testIDBase: menuTestIDBase,
     onRevealInFiles: onDismissSwitcher,
   });
+  const agentMenu = useMemo(
+    () =>
+      tab.target.kind === "agent" ? (
+        <LiveUpdateMenuItem serverId={normalizedServerId} agentId={tab.target.agentId} />
+      ) : null,
+    [tab.target, normalizedServerId],
+  );
   const trailingAccessory = useMemo(
     () => (
       <MobileTabTrailingAccessory
@@ -255,9 +263,10 @@ function MobileWorkspaceTabOption({
         menuEntries={menuEntries}
         openWith={openWith}
         fileMenu={fileMenu}
+        agentMenu={agentMenu}
       />
     ),
-    [menuTestIDBase, fallbackLabel, menuEntries, openWith, fileMenu],
+    [menuTestIDBase, fallbackLabel, menuEntries, openWith, fileMenu, agentMenu],
   );
 
   const renderPresentation = useCallback(

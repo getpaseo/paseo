@@ -1,0 +1,26 @@
+apply plugin: 'com.android.library'
+apply plugin: 'expo-module-gradle-plugin'
+
+group = 'sh.paseo.liveupdates'
+version = '0.1.0'
+
+android {
+  namespace "sh.paseo.liveupdates"
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+  }
+  testOptions { unitTests.includeAndroidResources = true }
+}
+
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.robolectric:robolectric:4.16.1'
+}
+
+// Robolectric's Android 16 runtime requires Java 21; Expo compiles modules with 17.
+tasks.withType(Test).configureEach {
+  javaLauncher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(21)
+  }
+}

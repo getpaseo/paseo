@@ -2,6 +2,23 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
+  liveUpdates: {
+    follow: "Следить в Live Updates",
+    stop: "Прекратить отслеживание",
+    task: "Задача Paseo",
+    channel: "Отслеживаемые задачи",
+    working: "Выполняется",
+    attention: "Ожидается ваш ответ",
+    workingShort: "Работа",
+    attentionShort: "Ответ",
+    stale: "Статус мог устареть. Откройте Paseo для подключения.",
+    permission: "Разрешите уведомления Paseo в настройках Android.",
+    failed: "Не удалось начать отслеживание. Откройте Paseo и повторите.",
+    ended: "Эта задача больше не выполняется.",
+    disabled: "Включите уведомления в настройках Paseo.",
+    expired: "Отслеживание остановлено: статус не обновился. Откройте Paseo и повторите.",
+    hint: "Показывает задачу в Live Updates на совместимых устройствах, иначе в постоянном уведомлении.",
+  },
   pluginCombobox: {
     searching: "Поиск…",
     empty: "Нет результатов",
