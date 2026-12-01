@@ -483,7 +483,7 @@ export class UsageSourceRegistry {
   private activeCacheKeys(): Set<string> {
     return new Set(
       [this.known, this.defaults, ...this.byAgent.values()].flatMap((reports) =>
-        [...reports].map(([id, report]) => cacheIdentity(id, report)),
+        [...reports].map(([id, report]) => resultKey(id, report)),
       ),
     );
   }
@@ -577,8 +577,7 @@ export class UsageSourceRegistry {
   }
 
   private fetchId(id: string, known: KnownReport, forceRefresh = false): Promise<UsageReportEntry> {
-    // Account identity groups cards; the ordered login set identifies a fetch result.
-    const cacheKey = cacheIdentity(id, known);
+    const cacheKey = resultKey(id, known);
     const cached = this.cache.get(cacheKey);
     if (!forceRefresh && cached && this.now() < cached.staleAt)
       return Promise.resolve(cached.entry);
@@ -809,6 +808,14 @@ function canonicalJson(value: unknown): string {
       ? Object.fromEntries(Object.entries(nested).sort(([a], [b]) => a.localeCompare(b)))
       : nested,
   );
+}
+
+// Account identity groups cards; the ordered login set identifies a fetch result. A manual
+// result belongs to the account: the user refreshed that card, and agents that join or leave the
+// account change its logins without making the result stale.
+function resultKey(id: string, known: KnownReport): string {
+  if (known.source.refresh === "manual") return id;
+  return cacheIdentity(id, known);
 }
 
 function cacheIdentity(id: string, known: KnownReport): string {

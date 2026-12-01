@@ -2203,3 +2203,37 @@ test("an agent's observation never refetches a manual source", async () => {
   await new Promise((resolve) => setImmediate(resolve));
   expect(manual.fetches()).toBe(0);
 });
+
+test("a manual result survives agents joining and leaving the account", async () => {
+  // Each agent launches with its own env, so each one adds a login to the same account.
+  const agents = new Map([
+    ["a", { provider: "antigravity", env: { PASEO_AGENT_ID: "a" }, sessionKey: "a" }],
+  ]);
+  const registry = new UsageSourceRegistry(() => 0, 300_000, undefined, {
+    hasAgent: (id) => agents.has(id),
+    usageSession: (id) => agents.get(id) ?? null,
+  });
+  let fetches = 0;
+  registry.register({
+    id: "manual",
+    label: "Manual",
+    refresh: "manual",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: "account", input: scope.env.PASEO_AGENT_ID }] : [],
+    fetch: async () => {
+      fetches++;
+      return { status: "available", windows: [] };
+    },
+  });
+  await registry.listReports({ agentId: "a" });
+  await registry.listReports({ reportIds: ["manual:account"], forceRefresh: true });
+
+  agents.set("b", { provider: "antigravity", env: { PASEO_AGENT_ID: "b" }, sessionKey: "b" });
+  const [joined] = await registry.listReports({ agentId: "b" });
+  expect(joined?.report.status).toBe("available");
+  expect((await registry.listReports())[0]?.report.status).toBe("available");
+
+  agents.delete("a");
+  expect((await registry.listReports())[0]?.report.status).toBe("available");
+  expect(fetches).toBe(1);
+});
