@@ -77,7 +77,7 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
   const bridge = new OpenCodeBridge({ paseoHome, logger });
   try {
     await bridge.start();
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     bridge.bindSession({ sessionId: "diagnosis", env: {}, tools: catalog });
     const config = JSON.parse(bridge.decorateServerEnv({}).OPENCODE_CONFIG_CONTENT);
     const { baseUrl, token } = config.plugin[0][1];
