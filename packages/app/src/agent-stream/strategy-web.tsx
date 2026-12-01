@@ -439,6 +439,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     isAuthoritativeHistoryReady,
     isInitialHistoryLoading,
     revealInitialHistory,
+    onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onReadingPositionChange,
     onNearHistoryStart,
@@ -707,6 +708,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     () => historyStartPagination.state.status === "settling",
   );
   const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
+  const reportInitialHistoryVisibility = useStableEvent((visible: boolean) => {
+    onInitialHistoryVisibilityChange?.(visible);
+  });
+  useLayoutEffect(() => {
+    reportInitialHistoryVisibility(historyStartPaginationState.visible);
+  }, [historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const rearmHistoryStartFromUserIntent = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartPrependSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
@@ -1750,9 +1757,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
           {shouldRenderEmpty ? listEmptyComponent : null}
         </div>
       </div>
-      {!historyStartPaginationState.visible ? (
+      {!historyStartPaginationState.visible && !onInitialHistoryVisibilityChange ? (
         <div style={initialFillStyle}>
-          <LoadingState testID="agent-initial-fill" title={t("agentPanel.states.loadingHistory")} />
+          <LoadingState
+            testID="agent-initial-fill"
+            accessibilityLabel={t("agentPanel.states.loadingHistory")}
+          />
         </div>
       ) : null}
       {scrollEnabled && !isMobileBreakpoint ? (

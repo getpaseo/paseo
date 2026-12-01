@@ -101,15 +101,14 @@ function getWorkspaceHostStateTitle(
 
 /**
  * The one loading state of a workspace, from the route waiting for its workspace to the content
- * waiting for its tabs. Each stage puts the same spinner in the same place. The launch splash stays
- * up while the cache can still deliver; a wait on the host shows here and says so.
+ * waiting for its tabs. The launch splash stays up while the cache can still deliver; after that
+ * the minimal spinner stays centered without text shifting it.
  */
 export function WorkspaceLoading({
   waitingFor,
-  hostName,
 }: {
   waitingFor: WorkspaceLoadingSource;
-  hostName: string;
+  hostName?: string;
 }) {
   const { t } = useTranslation();
   useNativeSplashHold(waitingFor === "cache");
@@ -117,10 +116,9 @@ export function WorkspaceLoading({
   return (
     <LoadingState
       testID="workspace-loading"
-      title={
+      accessibilityLabel={
         waitingFor === "connection" ? t("workspace.route.connecting") : t("workspace.route.loading")
       }
-      description={hostName}
     />
   );
 }

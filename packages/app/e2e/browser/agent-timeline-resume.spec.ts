@@ -14,6 +14,7 @@ import {
   answerFreshnessCheck,
   commitTimelineTurnsWhileDisconnected,
   disconnectViewedTimeline,
+  expectCleanLoadingSurfaces,
   expectEmptyChatSynced,
   expectPromptAndWholeReply,
   expectResumeAnsweredWithoutFetch,
@@ -29,8 +30,10 @@ import {
   seedStreamingReplyAgent,
   sendPromptWhileDisconnected,
   stopStreamingReply,
+  waitForDisplayOnlyTimelineCache,
   waitForResumeAnswer,
   reopenAppWatchingForUpdatingToast,
+  watchColdAndReloadLoadingSurfaces,
   watchForUpdatingToast,
 } from "../support/helpers/timeline-resume";
 
@@ -171,6 +174,38 @@ test.describe("Agent timeline resume", () => {
 
       await page.reload();
       await expectPromptAndWholeReply(page, agent, reply);
+    } finally {
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
+
+  test("cold opens and display-only cache reloads stay textless, steady, and free of Updating messages", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedLongMockAgentTimeline({ turns: 30 });
+    try {
+      await watchColdAndReloadLoadingSurfaces(page);
+
+      await test.step("cold open fetches one tail without flashing Updating messages", async () => {
+        const requests = rememberTimelineRequestCounts(gate, agent.agentId);
+        await openAgentTimeline(page, agent);
+        await expectTimelinePromptVisible(page, agent.newestPrompt);
+        await expectCleanLoadingSurfaces(page, gate, requests);
+      });
+
+      await test.step("display-only cached reload settles quietly without Updating messages", async () => {
+        await scrollTimelineUntilOlderHistoryIsReachable(page, agent.firstOlderPagePrompt);
+        await waitForDisplayOnlyTimelineCache(page, agent);
+
+        const requests = rememberTimelineRequestCounts(gate, agent.agentId);
+        await page.reload();
+        await expectTimelinePromptVisible(page, agent.newestPrompt);
+        await waitForResumeAnswer(gate, requests);
+        await expectCleanLoadingSurfaces(page, gate, requests);
+      });
     } finally {
       gate.restore();
       await agent.cleanup();

@@ -159,6 +159,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     isAuthoritativeHistoryReady,
     isInitialHistoryLoading,
     revealInitialHistory,
+    onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onNearHistoryStart,
     isLoadingOlderHistory,
@@ -265,6 +266,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     () => historyStartPagination.state.status === "settling",
   );
   const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
+  const reportInitialHistoryVisibility = useStableEvent((visible: boolean) => {
+    onInitialHistoryVisibilityChange?.(visible);
+  });
+  useLayoutEffect(() => {
+    reportInitialHistoryVisibility(historyStartPaginationState.visible);
+  }, [historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
@@ -811,9 +818,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       {canExpandDrawDistance ? (
         <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
       ) : null}
-      {!historyStartPaginationState.visible ? (
+      {!historyStartPaginationState.visible && !onInitialHistoryVisibilityChange ? (
         <View pointerEvents="none" style={initialFillStyle}>
-          <LoadingState testID="agent-initial-fill" title={t("agentPanel.states.loadingHistory")} />
+          <LoadingState
+            testID="agent-initial-fill"
+            accessibilityLabel={t("agentPanel.states.loadingHistory")}
+          />
         </View>
       ) : null}
     </View>
