@@ -302,6 +302,28 @@ describe("nextUsagePollDelayMs", () => {
     ).toBe(30_000);
   });
 
+  it("does not poll sooner for a failure that waits on its retry time, until that time passes", () => {
+    const rateLimited: UsageReportEntry = {
+      ...failed,
+      report: {
+        status: "error",
+        error: "Rate limited by Claude. Try again in 1h.",
+        retryAt: new Date(3_600_000).toISOString(),
+      },
+    };
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [rateLimited], updatedAt: 0, now: 5 }),
+    ).toBe(300_000);
+    expect(
+      nextUsagePollDelayMs({
+        ...schedule,
+        reports: [rateLimited],
+        updatedAt: 3_600_000,
+        now: 3_600_000,
+      }),
+    ).toBe(60_000);
+  });
+
   it("never polls sooner for a manual report's error, which waits for the user's Refresh", () => {
     const manualFailed: UsageReportEntry = { ...failed, refresh: "manual" };
     expect(

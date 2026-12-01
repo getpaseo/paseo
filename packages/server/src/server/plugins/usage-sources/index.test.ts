@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { UsageSourceRegistry } from "./index.js";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -1955,116 +1955,44 @@ test("ignores observations when the agent has no discovered disk account for tha
   expect(announced).toEqual([]);
 });
 
-test("an observation without usage refetches its account at most once a minute and announces it", async () => {
+test("an observation never fetches: not without usage, not before a fetch, not with no app listening", async () => {
   let now = 0;
   const { registry, fetched } = observedUsageRegistry(() => now);
   const announced: string[] = [];
-  registry.subscribe((entry) => announced.push(`${entry.id}@${entry.fetchedAt}`));
-  await registry.listReports();
-  const observeNothing = async (at: number) => {
-    now = at;
-    await registry.observeUsage("working", { sourceId: "claude", windows: [] });
-    await new Promise((resolve) => setImmediate(resolve));
-  };
-  await observeNothing(10_000);
-  await observeNothing(69_000);
-  await observeNothing(70_000);
-  expect(fetched.filter((input) => input === "work")).toEqual(["work", "work", "work"]);
-  expect(announced).toEqual([
-    `claude:work@${new Date(10_000).toISOString()}`,
-    `claude:work@${new Date(70_000).toISOString()}`,
-  ]);
-});
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-test("a throttled refetch schedules one trailing refetch at the end of the minute window", async () => {
-  vi.useFakeTimers();
-  try {
-    vi.setSystemTime(new Date("2026-11-28T00:00:00.000Z"));
-    const { registry, fetched } = observedUsageRegistry(() => Date.now());
-    const announced: string[] = [];
-    const unsubscribe = registry.subscribe((entry) => announced.push(entry.fetchedAt));
-    await registry.listReports();
-
-    vi.advanceTimersByTime(10_000);
-    await registry.observeUsage("working", { sourceId: "claude", windows: [] });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fetched.filter((input) => input === "work")).toHaveLength(2);
-
-    // Two turns finish inside the 60s throttle window: neither fetches immediately, and they
-    // coalesce into a single trailing refetch when the 60s window expires.
-    vi.advanceTimersByTime(20_000);
-    await registry.observeUsage("working", { sourceId: "claude", windows: [] });
-    vi.advanceTimersByTime(15_000);
-    await registry.observeUsage("working", { sourceId: "claude", windows: [] });
-    expect(fetched.filter((input) => input === "work")).toHaveLength(2);
-
-    await vi.advanceTimersByTimeAsync(24_999);
-    expect(fetched.filter((input) => input === "work")).toHaveLength(2);
-
-    await vi.advanceTimersByTimeAsync(1);
-    expect(fetched.filter((input) => input === "work")).toHaveLength(3);
-    expect(announced).toHaveLength(2);
-
-    // If every listener unsubscribes before a trailing timer fires, it skips the fetch.
-    vi.advanceTimersByTime(10_000);
-    await registry.observeUsage("working", { sourceId: "claude", windows: [] });
-    unsubscribe();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(fetched.filter((input) => input === "work")).toHaveLength(3);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test("with no app listening, an observation neither fetches nor discovers reports", async () => {
-  let now = 0;
-  const { registry, fetched } = observedUsageRegistry(() => now);
-  await registry.listReports();
-  now = 10_000;
-  await registry.observeUsage("working", { sourceId: "claude", windows: [] });
-  await new Promise((resolve) => setImmediate(resolve));
-  expect(fetched.filter((input) => input === "work")).toEqual(["work"]);
-
-  // Once an app listens, the same observation refetches the account.
-  const stop = registry.subscribe(() => {});
-  await registry.observeUsage("working", { sourceId: "claude", windows: [] });
-  await new Promise((resolve) => setImmediate(resolve));
-  expect(fetched.filter((input) => input === "work")).toEqual(["work", "work"]);
-  stop();
-});
-
-test("with no app listening, usage from an agent no client listed fetches nothing", async () => {
-  const { registry, fetched } = observedUsageRegistry(() => 0);
+  // No app listening, nothing listed yet.
   await registry.observeUsage("working", {
     sourceId: "claude",
     windows: [{ id: "weekly", label: "Weekly", usedPct: 91, resetsAt: null }],
   });
-  await new Promise((resolve) => setImmediate(resolve));
+  await settle();
   expect(fetched).toEqual([]);
-});
 
-test("usage observed before any report was fetched fetches the account once", async () => {
-  let now = 0;
-  const { registry, fetched } = observedUsageRegistry(() => now);
-  const announced: string[] = [];
+  // An app listening, but no report fetched to merge into.
   registry.subscribe((entry) => announced.push(entry.id));
   await registry.observeUsage("working", {
     sourceId: "claude",
     windows: [{ id: "weekly", label: "Weekly", usedPct: 91, resetsAt: null }],
   });
-  await new Promise((resolve) => setImmediate(resolve));
-  expect(fetched).toEqual(["work"]);
-  expect(announced).toEqual(["claude:work"]);
+  await settle();
+  expect(fetched).toEqual([]);
+
+  // A listed report, and observations that carry no usage, as at the end of every turn.
+  await registry.listReports();
+  for (const at of [10_000, 70_000, 130_000]) {
+    now = at;
+    await registry.observeUsage("working", { sourceId: "claude", windows: [] });
+    await settle();
+  }
+  expect(fetched.filter((input) => input === "work")).toEqual(["work"]);
+  expect(announced).toEqual([]);
 });
 
-test("unregister clears failure backoff and observed refetch throttle for that source", async () => {
+test("unregister clears failure backoff for that source", async () => {
   let now = 0;
   let fetches = 0;
-  const registry = new UsageSourceRegistry(() => now, 300_000, undefined, {
-    hasAgent: (id) => id === "working",
-    usageSession: (id) =>
-      id === "working" ? { provider: "claude", env: {}, sessionKey: "s1" } : null,
-  });
+  const registry = new UsageSourceRegistry(() => now);
   const makeSource = () =>
     source({
       id: "claude",
@@ -2075,20 +2003,73 @@ test("unregister clears failure backoff and observed refetch throttle for that s
       },
     });
   registry.register(makeSource());
-  registry.subscribe(() => {});
-
   await registry.listReports();
-  await registry.observeUsage("working", { sourceId: "claude", windows: [] });
-  await new Promise((resolve) => setImmediate(resolve));
-  expect(fetches).toBe(2);
+  expect(fetches).toBe(1);
 
-  // Unregister and re-register: backoff and refetch throttle should start clean.
   registry.unregister("claude");
   registry.register(makeSource());
   now = 1_000;
-  await registry.observeUsage("working", { sourceId: "claude", windows: [] });
-  await new Promise((resolve) => setImmediate(resolve));
+  await registry.listReports();
+  expect(fetches).toBe(2);
+});
+
+test("a failure with retryAt is not fetched again before then, except on the user's refresh", async () => {
+  let now = 0;
+  let fetches = 0;
+  const retryAt = new Date(600_000).toISOString();
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register(
+    source({
+      id: "quota",
+      discover: async () => [{ key: "account", input: {} }],
+      fetch: async () => {
+        fetches++;
+        return { status: "error", error: "Rate limited. Try again in 10m.", retryAt };
+      },
+    }),
+  );
+  const [first] = await registry.listReports();
+  expect(first?.report).toEqual({
+    status: "error",
+    error: "Rate limited. Try again in 10m.",
+    retryAt,
+  });
+  for (const at of [30_000, 90_000, 300_000, 599_999]) {
+    now = at;
+    await registry.listReports();
+  }
+  expect(fetches).toBe(1);
+  now = 600_000;
+  await registry.listReports();
+  expect(fetches).toBe(2);
+  // Refresh reaches the source, which owns whether its vendor may be called yet.
+  await registry.listReports({ forceRefresh: true });
   expect(fetches).toBe(3);
+});
+
+test("an account with one login waiting on retryAt still retries its other failed login on backoff", async () => {
+  let now = 0;
+  const fetched: string[] = [];
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register(
+    source({
+      id: "quota",
+      discover: async () => [
+        { key: "account", input: "limited" },
+        { key: "account", input: "broken" },
+      ],
+      fetch: async (input) => {
+        fetched.push(String(input));
+        return input === "limited"
+          ? { status: "error", error: "Rate limited", retryAt: new Date(3_600_000).toISOString() }
+          : { status: "error", error: "500" };
+      },
+    }),
+  );
+  await registry.listReports();
+  now = 30_000;
+  await registry.listReports();
+  expect(fetched).toEqual(["limited", "broken", "limited", "broken"]);
 });
 
 function manualSource(fetch: () => Promise<unknown>) {

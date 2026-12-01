@@ -110,8 +110,9 @@ export function applyPushedReport(
 /**
  * How long until the next poll, counted from the last time the reports were updated rather than
  * from when the poller mounted, so hiding and showing the summary keeps the schedule. A failed
- * report is polled again sooner; the daemon decides when a retry reaches the vendor. A manual
- * report changes only on the user's Refresh, so its failure is no reason to poll sooner.
+ * report is polled again sooner; the daemon decides when a retry reaches the vendor. A failure
+ * that says when to retry, such as a rate limit, and a manual report, which changes only on the
+ * user's Refresh, are no reason to poll sooner.
  */
 export function nextUsagePollDelayMs(input: {
   reports: readonly UsageReportEntry[] | undefined;
@@ -121,8 +122,12 @@ export function nextUsagePollDelayMs(input: {
   errorIntervalMs: number;
 }): number {
   const failed =
-    input.reports?.some((entry) => entry.report.status === "error" && entry.refresh !== "manual") ??
-    false;
+    input.reports?.some(
+      (entry) =>
+        entry.report.status === "error" &&
+        entry.refresh !== "manual" &&
+        !(entry.report.retryAt && Date.parse(entry.report.retryAt) > input.now),
+    ) ?? false;
   const interval = failed ? input.errorIntervalMs : input.intervalMs;
   if (input.updatedAt <= 0) return interval;
   return Math.max(1_000, interval - (input.now - input.updatedAt));

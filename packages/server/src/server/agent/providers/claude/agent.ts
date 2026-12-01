@@ -4932,9 +4932,8 @@ class ClaudeAgentSession implements AgentSession {
 
   /**
    * Claude Code sends a `rate_limit_event` with the account's utilization once per query, after
-   * its first API response, so it shows usage as the turn starts. The turn's result asks for a
-   * refetch to show what the turn itself used, after the turn's own events; the usage registry
-   * limits those to one a minute.
+   * its first API response, so it shows usage as the turn starts. That is the only usage a turn
+   * reports: asking the usage API at each turn end spends the login's rate limit on it.
    */
   private observeRateLimitUsage(message: SDKMessage): void {
     if (message.type !== "rate_limit_event") return;
@@ -4945,25 +4944,9 @@ class ClaudeAgentSession implements AgentSession {
     ]);
   }
 
-  private requestUsageRefetchAfterResult(message: SDKMessage): void {
-    if (message.type !== "result") return;
-    this.dispatchEvents([
-      {
-        type: "usage_observed",
-        provider: "claude",
-        sourceId: CLAUDE_USAGE_SOURCE_ID,
-        windows: [],
-      },
-    ]);
-  }
-
   private async routeSdkMessageFromPump(message: SDKMessage): Promise<void> {
     this.observeRateLimitUsage(message);
-    try {
-      await this.routeSdkMessage(message);
-    } finally {
-      this.requestUsageRefetchAfterResult(message);
-    }
+    await this.routeSdkMessage(message);
   }
 
   private async routeSdkMessage(message: SDKMessage): Promise<void> {
