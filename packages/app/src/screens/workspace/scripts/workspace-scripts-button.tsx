@@ -187,7 +187,7 @@ function ServiceLocalLinkRow({
 
 /**
  * Text on a host sub-row whose full story does not fit on one line: the whole URL, the provider,
- * an error. The row keeps one short line; the rest is a hover away.
+ * an error. The row keeps one short line; the rest is a hover or a press away.
  */
 function HostRowText({
   label,
@@ -208,8 +208,9 @@ function HostRowText({
     ],
     [tone],
   );
+  // Touch has no hover, so a press opens the same detail.
   return (
-    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
+    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile>
       <TooltipTrigger asChild>
         <Text style={textStyle} numberOfLines={1} testID={testID}>
           {label}

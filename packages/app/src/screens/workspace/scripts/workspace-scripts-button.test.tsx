@@ -919,6 +919,39 @@ describe("WorkspaceScriptsButton", () => {
     });
   });
 
+  it("tells compact sheet users that a ready tunnel URL is temporary", () => {
+    sessionStateMock.supportsTunnels = true;
+    current = renderScripts(
+      [
+        script({
+          scriptName: "dev",
+          type: "service",
+          lifecycle: "running",
+          port: 57483,
+          terminalId: "terminal-script-1",
+          tunnel: {
+            exposureId: "service:workspace-1:dev",
+            providerId: "cloudflare-tunnel",
+            state: "ready",
+            url: "https://cool-breeze.trycloudflare.com",
+            stability: "ephemeral",
+            detail: null,
+            error: null,
+          },
+        }),
+      ],
+      { includeSheetPages: true },
+    );
+
+    const scriptPage = document.querySelector('[data-testid="sheet-page-workspace-scripts/dev"]');
+    expect(
+      scriptPage?.querySelector('[data-testid="workspace-script-dev-tunnel-open"]')?.textContent,
+    ).toBe("Open tunnel URLcool-breeze.trycloudflare.com · Temporary URL");
+    expect(
+      scriptPage?.querySelector('[data-testid="workspace-script-dev-tunnel-copy"]')?.textContent,
+    ).toBe("Copy tunnel URL");
+  });
+
   it("stops a running script through its terminal", async () => {
     current = renderScripts([
       script({

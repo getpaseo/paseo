@@ -324,11 +324,15 @@ function RunningScriptTunnelItems({
   }
 
   if (tunnel?.state === "ready" && readyUrl && readyLabel) {
+    const openDescription =
+      tunnel.stability === "ephemeral"
+        ? `${readyLabel} · ${t("workspace.scripts.tunnel.ephemeralNote")}`
+        : readyLabel;
     return (
       <>
         <DropdownMenuItem
           leading={OPEN_TUNNEL_ICON}
-          description={readyLabel}
+          description={openDescription}
           onSelect={handleOpenTunnel}
           testID={`workspace-script-${scriptName}-tunnel-open`}
         >
