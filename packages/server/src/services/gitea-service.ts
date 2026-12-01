@@ -646,7 +646,7 @@ function mapGiteaState(state: string): string {
   return "closed";
 }
 
-const GITEA_WIP_TITLE_PREFIX_RE = /^(?:\[(?:wip|draft)\]|(?:wip|draft)\s*:|wip(?:\s+|$))/i;
+const GITEA_WIP_TITLE_PREFIX_RE = /^(?:wip:|\[wip\])/i;
 
 function isGiteaDraftPr(item: GiteaPrListItem): boolean {
   if (typeof item.draft === "boolean") {
@@ -655,7 +655,9 @@ function isGiteaDraftPr(item: GiteaPrListItem): boolean {
   if (typeof item.draft === "string" && item.draft.trim().length > 0) {
     return parseGiteaBool(item.draft);
   }
-  return GITEA_WIP_TITLE_PREFIX_RE.test(item.title.trim());
+  // tea does not expose draft status. Use the forge defaults unless it
+  // reports that the pull request is mergeable.
+  return !parseGiteaBool(item.mergeable) && GITEA_WIP_TITLE_PREFIX_RE.test(item.title);
 }
 
 function mapGiteaMergeable(item: GiteaPrListItem, isDraft: boolean): PullRequestMergeable {
