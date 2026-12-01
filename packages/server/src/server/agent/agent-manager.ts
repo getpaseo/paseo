@@ -8116,13 +8116,12 @@ export class AgentManager {
       },
     };
     await this.attachLaunchPaseoTools(context, agentId, client, paseoToolPolicy);
-    await this.attachProjectResourceApproval(context, client, cwd, opening);
+    await this.attachProjectResourceApproval(context, cwd, opening);
     return context;
   }
 
   private async attachProjectResourceApproval(
     context: AgentLaunchContext,
-    client: AgentClient,
     cwd: string,
     opening?: {
       purpose: PluginSessionOpenRequest["purpose"];
@@ -8132,7 +8131,6 @@ export class AgentManager {
     },
   ): Promise<void> {
     if (
-      client.provider === "pi" &&
       opening?.purpose === "interactive" &&
       opening.approveProjectResources === true &&
       opening.internal !== true &&
