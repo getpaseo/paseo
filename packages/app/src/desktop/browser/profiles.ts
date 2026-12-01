@@ -5,8 +5,7 @@ import {
   type BrowserProfileColor,
   type BrowserProfileEntry,
 } from "@/desktop/host";
-import { IDENTITY_COLOR_NAMES, identityForeground } from "@/styles/identity-colors";
-import type { Theme } from "@/styles/theme";
+import { IDENTITY_COLOR_NAMES } from "@/styles/identity-colors";
 
 export const DEFAULT_BROWSER_PROFILE_SLUG = "default";
 export const PASEO_BROWSER_DEFAULT_PARTITION = "persist:paseo-browser";
@@ -54,30 +53,6 @@ export function resolveBrowserProfile(
     name: defaultName,
     color: null,
   };
-}
-
-/**
- * One stable mapping per profile color for `withUnistyles` glyphs so theme switches
- * repaint icons without React re-renders or banned `useUnistyles()` calls.
- */
-export const BROWSER_PROFILE_ICON_MAPPINGS: Record<
-  BrowserProfileColor,
-  (theme: Theme) => { color: string }
-> = Object.fromEntries(
-  BROWSER_PROFILE_COLORS.map((color) => [
-    color,
-    (theme: Theme) => ({ color: identityForeground(color, theme.colorScheme) }),
-  ]),
-) as Record<BrowserProfileColor, (theme: Theme) => { color: string }>;
-
-export const DEFAULT_BROWSER_PROFILE_ICON_MAPPING = (theme: Theme) => ({
-  color: theme.colors.foregroundMuted,
-});
-
-export function browserProfileIconMapping(
-  color: BrowserProfileColor | null,
-): (theme: Theme) => { color: string } {
-  return color ? BROWSER_PROFILE_ICON_MAPPINGS[color] : DEFAULT_BROWSER_PROFILE_ICON_MAPPING;
 }
 
 /** One catalog cache shared across browser panes and Settings. */

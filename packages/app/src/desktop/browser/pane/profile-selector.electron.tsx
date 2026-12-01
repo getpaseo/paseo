@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";
+import { IdentityIconBadge } from "@/components/ui/identity-icon-badge";
 import {
   getDesktopHost,
   type BrowserProfileCatalogEntry,
@@ -31,7 +32,6 @@ import {
 import type { Theme } from "@/styles/theme";
 import { WorkspaceLabelSwatchRow } from "@/workspace-labels/swatch";
 import {
-  browserProfileIconMapping,
   DEFAULT_BROWSER_PROFILE_SLUG,
   pickNextBrowserProfileColor,
   resolveBrowserProfile,
@@ -40,7 +40,6 @@ import {
 const CREATE_PROFILE_PAGE_ID = "browser-profile-create";
 const MENU_ICON_SIZE = 14;
 
-const ThemedUserRound = withUnistyles(UserRound);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedPlus = withUnistyles(Plus);
 
@@ -66,9 +65,7 @@ function ProfileMenuRow({
 }): ReactElement {
   const handleSelect = useCallback(() => onPick(profile.slug), [onPick, profile.slug]);
   const leading = useMemo(
-    () => (
-      <ThemedUserRound size={MENU_ICON_SIZE} uniProps={browserProfileIconMapping(profile.color)} />
-    ),
+    () => <IdentityIconBadge icon={UserRound} color={profile.color} size="sm" />,
     [profile.color],
   );
   return (
@@ -187,7 +184,6 @@ export function ProfileSelector({
     [catalog, defaultName],
   );
   const nextColor = useMemo(() => pickNextBrowserProfileColor(catalog), [catalog]);
-  const iconMapping = browserProfileIconMapping(selected.color);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
@@ -228,7 +224,7 @@ export function ProfileSelector({
             testID="browser-profile-picker"
           >
             <View style={styles.trigger}>
-              <ThemedUserRound size={16} uniProps={iconMapping} />
+              <IdentityIconBadge icon={UserRound} color={selected.color} size="sm" />
               <ThemedChevronDown size={12} uniProps={extraMutedIconColorMapping} />
             </View>
           </DropdownMenuTrigger>

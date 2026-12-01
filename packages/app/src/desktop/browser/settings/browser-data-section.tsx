@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { IdentityIconBadge } from "@/components/ui/identity-icon-badge";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useToast } from "@/contexts/toast-context";
 import {
@@ -27,18 +28,15 @@ import { useBrowserStore } from "@/desktop/browser/store";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { settingsStyles } from "@/styles/settings";
-import type { Theme } from "@/styles/theme";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { WorkspaceLabelSwatchRow } from "@/workspace-labels/swatch";
 import {
-  browserProfileIconMapping,
-  DEFAULT_BROWSER_PROFILE_ICON_MAPPING,
   DEFAULT_BROWSER_PROFILE_SLUG,
   pickNextBrowserProfileColor,
   useBrowserProfileCatalog,
 } from "../profiles";
 
-const ThemedUserRound = withUnistyles(UserRound);
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedRotateCcw = withUnistyles(RotateCcw);
@@ -268,7 +266,11 @@ function CustomProfileRow({
   const handleRemove = useCallback(() => onRemove(profile), [onRemove, profile]);
 
   const leading = useMemo(
-    () => <ThemedUserRound size={16} uniProps={browserProfileIconMapping(profile.color)} />,
+    () => (
+      <View style={styles.leadingSlot}>
+        <IdentityIconBadge icon={UserRound} color={profile.color} size="md" />
+      </View>
+    ),
     [profile.color],
   );
 
@@ -483,7 +485,11 @@ export function BrowserDataSection() {
   }, []);
 
   const defaultLeading = useMemo(
-    () => <ThemedUserRound size={16} uniProps={DEFAULT_BROWSER_PROFILE_ICON_MAPPING} />,
+    () => (
+      <View style={styles.leadingSlot}>
+        <IdentityIconBadge icon={UserRound} color={null} size="md" />
+      </View>
+    ),
     [],
   );
 
@@ -547,6 +553,13 @@ export function BrowserDataSection() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Hold the 16px leading rail of SettingsAddRow so the 24px badge centers on the plus glyph
+  // and every row label in the card starts on one vertical line.
+  leadingSlot: {
+    width: ICON_SIZE.md,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   kebabTrigger: {
     width: 28,
     height: 28,
