@@ -155,6 +155,34 @@ describe("resolveWorktreeCreationIntent", () => {
     },
   );
 
+  test("rejects an unsupported exact ref with a branch-off alternative", async () => {
+    await expect(
+      resolveWorktreeCreationIntent(
+        { action: "checkout", refName: "refs/vendor/company/main", refMode: "exact" },
+        repoRoot,
+        createResolverHarness(),
+      ),
+    ).rejects.toThrow("Choose Branch off");
+    await expect(
+      resolveWorktreeCreationIntent(
+        { action: "checkout", refName: "refs/vendor/company/main" },
+        repoRoot,
+        createResolverHarness(),
+      ),
+    ).resolves.toEqual({ kind: "checkout-branch", branchName: "refs/vendor/company/main" });
+    await expect(
+      resolveWorktreeCreationIntent(
+        { action: "branch-off", refName: "refs/vendor/company/main", worktreeSlug: "new-work" },
+        repoRoot,
+        createResolverHarness(),
+      ),
+    ).resolves.toEqual({
+      kind: "branch-off",
+      baseBranch: "refs/vendor/company/main",
+      branchName: "new-work",
+    });
+  });
+
   test("normalizes an exact local checkout ref without reinterpreting its name", async () => {
     await expect(
       resolveWorktreeCreationIntent(

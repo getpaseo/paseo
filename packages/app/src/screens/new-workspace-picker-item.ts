@@ -26,6 +26,7 @@ export type PickerItem =
       refName: string;
       branchName?: string;
       remoteName?: string;
+      checkoutRestriction?: "branch-off-only";
       accessibilityLabel: string;
       divergenceLabel?: string;
       committerDate?: number;
@@ -258,13 +259,11 @@ export async function resolveCheckoutPickerItem({
   client: Pick<DaemonClient, "getBranchSuggestions">;
   cwd: string;
 }): Promise<PickerItem | null> {
-  if (
-    !item ||
-    item.kind !== "branch" ||
-    action !== "checkout" ||
-    item.branchName !== undefined ||
-    !item.refName.startsWith(REMOTE_TRACKING_PREFIX)
-  )
+  if (!item || item.kind !== "branch" || action !== "checkout") return item;
+  if (item.checkoutRestriction === "branch-off-only") {
+    throw new Error("Choose Branch off to create a workspace from this starting ref.");
+  }
+  if (item.branchName !== undefined || !item.refName.startsWith(REMOTE_TRACKING_PREFIX))
     return item;
   const suggestions = await client.getBranchSuggestions({
     cwd,
@@ -283,10 +282,15 @@ function baseBranchItem(
   qualifier: string,
 ): Extract<PickerItem, { kind: "branch" }> {
   const name = branchNameFromRef(refName);
+  const checkoutSupported =
+    !refName.startsWith("refs/") ||
+    refName.startsWith("refs/heads/") ||
+    refName.startsWith(REMOTE_TRACKING_PREFIX);
   return {
     kind: "branch",
     name,
     refName,
+    ...(checkoutSupported ? {} : { checkoutRestriction: "branch-off-only" as const }),
     accessibilityLabel: `${name}, ${qualifier} branch`,
   };
 }

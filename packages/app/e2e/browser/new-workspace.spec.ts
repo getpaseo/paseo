@@ -869,7 +869,9 @@ test.describe("New workspace flow", () => {
       }
     });
 
-    test("uses a custom fetch namespace for the untouched default", async ({ page }) => {
+    test("explains unsupported custom-namespace checkout and recovers with Branch off", async ({
+      page,
+    }) => {
       const tempRepo = await createTempGitRepo("ref-custom-fetch-", { withRemote: true });
       try {
         execFileSync("git", ["remote", "rename", "origin", "company"], { cwd: tempRepo.path });
@@ -885,7 +887,18 @@ test.describe("New workspace flow", () => {
         for (const ref of ["refs/remotes/company/HEAD", "refs/remotes/company/main"])
           execFileSync("git", ["update-ref", "--no-deref", "-d", ref], { cwd: tempRepo.path });
         const localHead = commitLocalOnly(tempRepo.path, "local-main-only");
+        execFileSync("git", ["switch", "-c", "feature/source"], { cwd: tempRepo.path });
         const openedProject = await openWorktreeComposerForRepo(page, tempRepo.path);
+        await openStartingRefPicker(page);
+        await page.getByTestId("new-workspace-ref-picker-checkout").click();
+        await closeBranchPicker(page);
+        const before = await client.fetchWorkspaces();
+        await submitNewWorkspaceEmpty(page);
+        await expect(page.getByTestId("composer-error")).toContainText("Choose Branch off");
+        expect((await client.fetchWorkspaces()).entries.length).toBe(before.entries.length);
+        await openStartingRefPicker(page);
+        await page.getByTestId("new-workspace-ref-picker-branch-off").click();
+        await closeBranchPicker(page);
         const created = await createWorktreeAndRead(page, openedProject);
         expect(created.branchInfo.hasAncestor(localHead)).toBe(false);
         expect(await readWorktreeBaseMetadata(created.workspaceDirectory)).toMatchObject({

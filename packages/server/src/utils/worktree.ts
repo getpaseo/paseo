@@ -2982,7 +2982,7 @@ async function resolveBaseBranchForWorktree(
   throw new Error(`Base branch not found: ${normalized}`);
 }
 
-function captureFetchRefPattern(pattern: string, ref: string): string | null {
+function captureFetchRefPattern({ pattern, ref }: { pattern: string; ref: string }): string | null {
   const wildcard = pattern.indexOf("*");
   if (wildcard === -1) return pattern === ref ? "" : null;
   if (pattern.indexOf("*", wildcard + 1) !== -1) return null;
@@ -3014,7 +3014,7 @@ function resolveFetchSourceRef({
     if (separator === -1) continue;
     const source = normalized.slice(0, separator);
     const destination = normalized.slice(separator + 1);
-    const captured = captureFetchRefPattern(destination, trackingRef);
+    const captured = captureFetchRefPattern({ pattern: destination, ref: trackingRef });
     if (captured !== null) sources.add(source.replace("*", captured));
   }
   // Ad-hoc tracking refs outside a clone's configured mapping retain their conventional source.

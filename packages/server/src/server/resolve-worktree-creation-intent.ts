@@ -60,6 +60,16 @@ export interface FetchRefInput {
   destination: string;
 }
 
+export class UnsupportedBranchCheckoutRefError extends Error {
+  readonly refName: string;
+
+  constructor(refName: string) {
+    super("Choose Branch off to create a workspace from this starting ref.");
+    this.name = "UnsupportedBranchCheckoutRefError";
+    this.refName = refName;
+  }
+}
+
 export class MissingCheckoutTargetError extends Error {
   readonly action = "checkout";
 
@@ -382,7 +392,10 @@ async function resolveBranchCheckoutSource({
   if (refName.startsWith("refs/heads/")) {
     return { kind: "checkout-branch", branchName: refName.slice("refs/heads/".length) };
   }
-  if (!refName.startsWith("refs/remotes/")) return { kind: "checkout-branch", branchName: refName };
+  if (!refName.startsWith("refs/remotes/")) {
+    if (refName.startsWith("refs/")) throw new UnsupportedBranchCheckoutRefError(refName);
+    return { kind: "checkout-branch", branchName: refName };
+  }
   const { stdout } = await runGitCommand(["remote"], { cwd: repoRoot });
   // Remote names can contain slashes; match the configured name before taking the branch suffix.
   const remote = stdout

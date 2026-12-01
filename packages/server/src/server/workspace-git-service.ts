@@ -3104,6 +3104,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           commonRelativePath === "packed-refs" ||
           commonRelativePath?.startsWith("reftable/") === true
         ) {
+          // Packed storage can remove names without emitting individual ref deletions.
+          target.knownRefs?.clear();
           target.knownRemoteRefs = null;
         }
         return false;

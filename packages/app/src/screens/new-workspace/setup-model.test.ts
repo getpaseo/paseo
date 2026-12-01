@@ -363,6 +363,36 @@ describe("New workspace isolation and ref actions", () => {
     },
   );
 
+  it("offers Branch off instead of submitting an unsupported exact default", async () => {
+    const item = defaultBasePickerItem({
+      currentBranch: "feature",
+      defaultBranchRef: "refs/vendor/company/main",
+    });
+    const client = {
+      getBranchSuggestions: async () => {
+        throw new Error("Unexpected suggestion lookup");
+      },
+    };
+    await expect(
+      resolveCheckoutPickerItem({ item, action: "checkout", client, cwd: "/repo" }),
+    ).rejects.toThrow("Choose Branch off");
+    await expect(
+      resolveCheckoutPickerItem({ item, action: "branch-off", client, cwd: "/repo" }),
+    ).resolves.toEqual(item);
+  });
+
+  it("retains legacy literal branch names that resemble custom refs", async () => {
+    const [item] = buildBranchPickerItems([{ name: "refs/vendor/company/main", committerDate: 1 }]);
+    const client = {
+      getBranchSuggestions: async () => {
+        throw new Error("Unexpected suggestion lookup");
+      },
+    };
+    await expect(
+      resolveCheckoutPickerItem({ item, action: "checkout", client, cwd: "/repo" }),
+    ).resolves.toEqual(item);
+  });
+
   it("reuses the holder of the actual branch on a slash-containing remote", () => {
     const setup = createNewWorkspaceSetup(
       {

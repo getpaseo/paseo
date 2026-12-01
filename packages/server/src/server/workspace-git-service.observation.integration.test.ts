@@ -1844,6 +1844,67 @@ test("default branch ref cache invalidates when observed remote HEAD changes", a
   }
 }, 30_000);
 
+test("default branch ref follows recreation after deleting a packed default", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-packed-default-")));
+  const repo = path.join(root, "repo");
+  mkdirSync(repo);
+  function git(...args: string[]) {
+    return execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+      cwd: repo,
+      stdio: "pipe",
+    });
+  }
+  git("init", "-b", "main");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "base",
+  );
+  git("branch", "trunk");
+  git("switch", "-c", "feature");
+  git("pack-refs", "--all", "--prune");
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(root, "home"),
+    deps: { now: () => new Date(0) },
+  });
+  const subscription = service.registerWorkspace({ cwd: repo }, () => {});
+  cleanup.push(async () => {
+    subscription.unsubscribe();
+    await service.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  startGitCommandMetrics();
+  try {
+    expect((await service.getSnapshot(repo, { includeForge: false })).git.defaultBranchRef).toBe(
+      "refs/heads/main",
+    );
+    await expect.poll(() => service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+    await waitForGitCommandMetricsIdle({ quietMs: 2_200, timeoutMs: 10_000 });
+    git("update-ref", "-d", "refs/heads/main");
+    await expect
+      .poll(
+        async () => (await service.getSnapshot(repo, { includeForge: false })).git.defaultBranchRef,
+        { timeout: 10_000 },
+      )
+      .toBe("refs/heads/trunk");
+    git("branch", "main", "HEAD");
+    await expect
+      .poll(
+        async () => (await service.getSnapshot(repo, { includeForge: false })).git.defaultBranchRef,
+        { timeout: 10_000 },
+      )
+      .toBe("refs/heads/main");
+  } finally {
+    stopGitCommandMetrics();
+  }
+}, 30_000);
+
 test("default branch ref refreshes when a custom namespace target is deleted", async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-custom-ref-watch-")));
   const repo = path.join(root, "repo");
