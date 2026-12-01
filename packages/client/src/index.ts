@@ -53,6 +53,8 @@ export {
   type CollectionState,
   type PersistedSyncState,
   type SyncBackoff,
+  type SyncOptimisticHandle,
+  type SyncOptimisticOverlay,
   type SyncPersistence,
   type SyncReducer,
   type SyncRequestOptions,

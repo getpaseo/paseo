@@ -520,3 +520,167 @@ describe("agent directory", () => {
     expect(titles(directory)).toEqual(["a"]);
   });
 });
+
+describe("optimistic overlays", () => {
+  const idsOf = (watched: {
+    snapshot(): SyncSnapshot<{ readonly items: readonly DirectoryAgent[] }>;
+  }) => watched.snapshot().data?.items.map((item) => item.id) ?? [];
+
+  function startDirectory(initial: DirectoryAgent[]) {
+    const source = createDirectorySource(initial);
+    const backend = createDirectoryBackend(source);
+    cleanups.push(() => backend.close());
+    const host = startHost([syncRoute({ resource: TestDirectory, backend })]);
+    return { source, host };
+  }
+
+  function appendAgent(agent: DirectoryAgent) {
+    return (
+      state: {
+        readonly items: readonly DirectoryAgent[];
+        readonly byId: ReadonlyMap<string, DirectoryAgent>;
+        readonly meta: Record<string, never>;
+      } | null,
+    ) => {
+      if (state?.byId.has(agent.id)) return state;
+      const byId = new Map(state?.byId);
+      byId.set(agent.id, agent);
+      const items = Array.from(byId.values()).sort((a, b) => a.title.localeCompare(b.title));
+      return { items, byId, meta: state?.meta ?? {} };
+    };
+  }
+
+  test("projects across shared partition subscribers, tracks pending keys, rolls back, and never persists optimistic data", async () => {
+    const { host } = startDirectory([{ id: "a", title: "Alpha", provider: "claude" }]);
+    const persistence = createMemorySyncPersistence();
+    const client = await connect(host, undefined, { persistence });
+
+    const first = watch(client.sync(TestDirectory, {}));
+    const second = watch(client.sync(TestDirectory, { includeBackground: false }));
+    await first.ready();
+    expect(first.snapshot().pending).toEqual(new Set());
+
+    // Add through a third handle for the same partition.
+    const pending = client.sync(TestDirectory, {}).optimistic({
+      key: "b",
+      apply: appendAgent({ id: "b", title: "Beta", provider: "codex" }),
+      settled: (state) => state.byId.has("b"),
+    });
+
+    expect(first.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(second.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(first.snapshot().pending).toEqual(new Set(["b"]));
+
+    // Persistence only keeps authoritative server state, never optimistic overlays.
+    const persisted = await persistence.load(JSON.stringify([TestDirectory.prefix, "foreground"]));
+    expect(
+      (persisted?.state as { items: DirectoryAgent[] } | undefined)?.items.map((item) => item.id),
+    ).toEqual(["a"]);
+
+    pending.rollback();
+    expect(first.snapshot().data?.items.map((item) => item.id)).toEqual(["a"]);
+    expect(second.snapshot().data?.items.map((item) => item.id)).toEqual(["a"]);
+    expect(first.snapshot().pending).toEqual(new Set());
+  });
+
+  test("drops immediately with zero extra sync requests when commit sees authoritative state already settled", async () => {
+    const { source, host } = startDirectory([{ id: "a", title: "Alpha", provider: "claude" }]);
+    const client = await connect(host, undefined);
+    const directory = watch(client.sync(TestDirectory, {}));
+    await directory.ready();
+    expect(host.received("test.directory.sync.request")).toHaveLength(1);
+
+    const handle = client.sync(TestDirectory, {}).optimistic({
+      key: "b",
+      apply: appendAgent({ id: "b", title: "Beta", provider: "codex" }),
+      settled: (state) => state.byId.has("b"),
+    });
+
+    // Server publishes the live update before commit() runs.
+    source.set({ id: "b", title: "Beta", provider: "codex" });
+    await expect.poll(() => idsOf(directory)).toEqual(["a", "b"]);
+    // Still pending until commit(), with no duplicate row.
+    expect(directory.snapshot().pending).toEqual(new Set(["b"]));
+
+    handle.commit();
+    expect(idsOf(directory)).toEqual(["a", "b"]);
+    expect(directory.snapshot().pending).toEqual(new Set());
+    expect(host.received("test.directory.sync.request")).toHaveLength(1);
+  });
+
+  test("holds committed overlay without flashing until catch-up confirms, and drops ghosts when host never kept the item", async () => {
+    const { source, host } = startDirectory([{ id: "a", title: "Alpha", provider: "claude" }]);
+    const client = await connect(host, undefined);
+    const directory = watch(client.sync(TestDirectory, {}));
+    await directory.ready();
+
+    // Case 1: commit arrives before live update (drop the live frame so catch-up delivers it).
+    const connection = currentConnection(host);
+    connection.rewriteNext(ofType("test.directory.update"), () => null);
+    const seenIds: string[][] = [];
+    const unsub = directory.store.subscribe(() => {
+      seenIds.push(idsOf(directory));
+    });
+    cleanups.push(unsub);
+
+    const first = directory.store.optimistic({
+      key: "b",
+      apply: appendAgent({ id: "b", title: "Beta", provider: "codex" }),
+      settled: (state) => state.byId.has("b"),
+    });
+    source.set({ id: "b", title: "Beta", provider: "codex" });
+    first.commit();
+
+    // Never flashed back to ["a"] while catching up.
+    await expect.poll(() => directory.snapshot().pending.size).toBe(0);
+    expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(seenIds.every((ids) => ids.includes("b"))).toBe(true);
+
+    // Case 2: host immediately removed/dispatched the item so authoritative state never contains "c".
+    const ghost = directory.store.optimistic({
+      key: "c",
+      apply: appendAgent({ id: "c", title: "Gamma", provider: "codex" }),
+      settled: (state) => state.byId.has("c"),
+    });
+    expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "b", "c"]);
+    ghost.commit();
+
+    // Catch-up runs strictly after commit() and clears the overlay cleanly instead of sticking.
+    await expect.poll(() => directory.snapshot().pending.size).toBe(0);
+    expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "b"]);
+  });
+
+  test("stacks multiple concurrent overlays, rolls back one independently, and survives reconnect", async () => {
+    const { source, host } = startDirectory([{ id: "a", title: "Alpha", provider: "claude" }]);
+    const client = await connect(host, undefined);
+    const directory = watch(client.sync(TestDirectory, {}));
+    await directory.ready();
+
+    const first = directory.store.optimistic({
+      key: "b",
+      apply: appendAgent({ id: "b", title: "Beta", provider: "codex" }),
+      settled: (state) => state.byId.has("b"),
+    });
+    const second = directory.store.optimistic({
+      key: "c",
+      apply: appendAgent({ id: "c", title: "Gamma", provider: "codex" }),
+      settled: (state) => state.byId.has("c"),
+    });
+    expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "b", "c"]);
+    expect(directory.snapshot().pending).toEqual(new Set(["b", "c"]));
+
+    first.rollback();
+    expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "c"]);
+    expect(directory.snapshot().pending).toEqual(new Set(["c"]));
+
+    // Overlay survives disconnect + reconnect, then settles once server has it.
+    await host.connections[0]!.drop();
+    await expect.poll(() => directory.snapshot().status).toBe("stale");
+    expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "c"]);
+    source.set({ id: "c", title: "Gamma", provider: "codex" });
+    await directory.ready();
+    second.commit();
+    expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "c"]);
+    expect(directory.snapshot().pending).toEqual(new Set());
+  });
+});

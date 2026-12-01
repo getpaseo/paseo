@@ -232,6 +232,41 @@ describe("agent queue through useSyncCollection", () => {
     expect(queue.result.current.status).toBe("ready");
     expect(queue.rows()).toBe("a:queued b:queued");
   });
+
+  test("exposes optimistic overlays and pending keys immediately through useSyncCollection", async () => {
+    const daemon = await startQueueDaemon();
+    await daemon.publish("agent", queueOf("a"));
+    const queue = renderQueue();
+    await flush();
+
+    let handle!: ReturnType<ReturnType<DaemonClient["sync"]>["optimistic"]>;
+    act(() => {
+      handle = daemon.client.sync(AgentQueueCollection, { agentId: "agent" }).optimistic({
+        key: "b",
+        apply: (state) => {
+          if (state?.byId.has("b")) return state;
+          const byId = new Map(state?.byId);
+          byId.set("b", queuedItem("b", { seq: 2 }));
+          return {
+            items: Array.from(byId.values()).sort(AgentQueueCollection.compare),
+            byId,
+            meta: { held: false },
+          };
+        },
+        settled: (state) => state.byId.has("b"),
+      });
+    });
+
+    expect(queue.rows()).toBe("a:queued b:queued");
+    expect(queue.result.current.pending).toEqual(new Set(["b"]));
+
+    await daemon.publish("agent", queueOf("a", "b"));
+    act(() => handle.commit());
+    await flush();
+
+    expect(queue.rows()).toBe("a:queued b:queued");
+    expect(queue.result.current.pending).toEqual(new Set());
+  });
 });
 
 describe("agent directory through useSyncCollection", () => {

@@ -24,6 +24,28 @@ export interface SyncSnapshot<TState> {
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
   readonly error: Error | null;
+  /** Keys of active optimistic overlays on this partition. */
+  readonly pending: ReadonlySet<string>;
+}
+
+/**
+ * An uncommitted local transform layered over authoritative server state. Never mutates or
+ * persists the underlying synced view.
+ */
+export interface SyncOptimisticOverlay<TState> {
+  /** Transforms the current projected state (authoritative plus earlier overlays). */
+  apply: (state: TState | null) => TState | null;
+  /** Optional key exposed in `snapshot.pending` while this overlay is active. */
+  key?: string;
+  /** Returns true once authoritative server state reflects this change. */
+  settled?: (authoritative: TState) => boolean;
+}
+
+export interface SyncOptimisticHandle {
+  /** The host accepted the mutation. Drops once authoritative state catches up. */
+  commit(): void;
+  /** The mutation failed or was refused. Removes the overlay immediately. */
+  rollback(): void;
 }
 
 export interface SyncRequestOptions {
@@ -44,6 +66,8 @@ export interface SyncStore<TState> {
   loadOlder(): Promise<void>;
   /** The current state, from the live subscription when it is ready, otherwise one request. */
   read(options?: SyncRequestOptions): Promise<TState>;
+  /** Layers an uncommitted local change over authoritative state until committed or rolled back. */
+  optimistic(overlay: SyncOptimisticOverlay<TState>): SyncOptimisticHandle;
 }
 
 export interface SyncStoreOptions {
@@ -132,6 +156,21 @@ interface Partition {
   pageSize?: number;
 }
 
+interface ActiveOverlay {
+  apply: (state: unknown) => unknown;
+  key?: string;
+  settled?: (authoritative: unknown) => boolean;
+  committed: boolean;
+  /** Monotonic `entry.syncRequestSeq` when `commit()` ran; reconciled once a later request lands. */
+  committedAtSeq?: number;
+}
+
+interface OverlayBucket {
+  items: ActiveOverlay[];
+  /** Cached snapshot for `getSnapshot()` while no subscription entry is mounted. */
+  unsubscribed: SyncSnapshot<unknown> | null;
+}
+
 interface Entry extends Partition {
   listeners: Set<() => void>;
   snapshot: SyncSnapshot<unknown>;
@@ -142,18 +181,22 @@ interface Entry extends Partition {
   pending: SyncUpdatePayload<unknown>[] | null;
   /** Bumped on disconnect and teardown so late results of older reads are dropped. */
   generation: number;
+  /** Monotonic counter incremented before every sync request sent for this entry. */
+  syncRequestSeq: number;
   backoffMs: number;
   retryTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const DEFAULT_BACKOFF: SyncBackoff = { initialMs: 1_000, maxMs: 30_000 };
 const DEFAULT_CACHE_ENTRIES = 64;
+const NO_PENDING: ReadonlySet<string> = Object.freeze(new Set<string>());
 const LOADING: SyncSnapshot<never> = Object.freeze({
   status: "loading",
   data: null,
   hasOlder: false,
   loadingOlder: false,
   error: null,
+  pending: NO_PENDING,
 });
 
 /**
@@ -165,6 +208,7 @@ export class SyncedStoreRegistry {
   private readonly persistence: SyncPersistence;
   private readonly backoff: SyncBackoff;
   private readonly entries = new Map<string, Entry>();
+  private readonly overlays = new Map<string, OverlayBucket>();
   private readonly collectionReducers = new WeakMap<SyncDescriptor, AnyReducer>();
 
   constructor(options: SyncedStoreRegistryOptions) {
@@ -183,12 +227,12 @@ export class SyncedStoreRegistry {
     args: TArgs,
     options: SyncStreamStoreOptions<TSnapshot, TDelta, TLive, TState>,
   ): SyncStore<TState>;
-  store(
+  store<TState>(
     resource: SyncDescriptor,
     args: unknown,
     options: SyncStoreOptions & { reducer?: AnyReducer } = {},
-  ): SyncStore<unknown> {
-    return this.open(resource, args, options);
+  ): SyncStore<TState> {
+    return this.open<TState>(resource, args, options);
   }
 
   /** The current state of a partition, without keeping a subscription. */
@@ -214,11 +258,11 @@ export class SyncedStoreRegistry {
     });
   }
 
-  private open(
+  private open<TState = unknown>(
     resource: SyncDescriptor,
     args: unknown,
     options: SyncStoreOptions & { reducer?: AnyReducer },
-  ): SyncStore<unknown> {
+  ): SyncStore<TState> {
     const partition: Partition = {
       key: JSON.stringify([resource.prefix, (resource.key as (args: unknown) => string)(args)]),
       resource,
@@ -227,7 +271,7 @@ export class SyncedStoreRegistry {
       ...(options.pageSize !== undefined ? { pageSize: options.pageSize } : {}),
     };
     return {
-      getSnapshot: () => this.entries.get(partition.key)?.snapshot ?? LOADING,
+      getSnapshot: () => this.snapshotOf(partition.key) as SyncSnapshot<TState>,
       subscribe: (listener) => this.subscribe(partition, listener),
       retry: () => {
         const entry = this.entries.get(partition.key);
@@ -237,7 +281,9 @@ export class SyncedStoreRegistry {
         const entry = this.entries.get(partition.key);
         return entry ? this.loadOlder(entry) : Promise.resolve();
       },
-      read: (requestOptions) => this.readPartition(partition, requestOptions),
+      read: (requestOptions) => this.readPartition(partition, requestOptions) as Promise<TState>,
+      optimistic: (overlay) =>
+        this.addOverlay(partition.key, overlay as SyncOptimisticOverlay<unknown>),
     };
   }
 
@@ -265,6 +311,7 @@ export class SyncedStoreRegistry {
 
   /** Drops every subscription and cached entry, for a client that is closing. */
   clear(): void {
+    this.overlays.clear();
     for (const entry of Array.from(this.entries.values())) this.teardown(entry);
   }
 
@@ -301,15 +348,21 @@ export class SyncedStoreRegistry {
   }
 
   private createEntry(partition: Partition): Entry {
+    const projected = this.project(partition.key, null);
+    const snapshot =
+      projected.data === null && projected.pending.size === 0
+        ? LOADING
+        : { ...LOADING, data: projected.data, pending: projected.pending };
     return {
       ...partition,
       listeners: new Set(),
-      snapshot: LOADING,
+      snapshot,
       view: null,
       sub: null,
       unobserve: null,
       pending: null,
       generation: 0,
+      syncRequestSeq: 0,
       backoffMs: this.backoff.initialMs,
       retryTimer: null,
     };
@@ -336,20 +389,19 @@ export class SyncedStoreRegistry {
   private hydrate(entry: Entry, persisted: PersistedSyncState<unknown> | null): void {
     if (!persisted) return;
     entry.view = { ...persisted };
-    this.setSnapshot(entry, {
-      status: "stale",
-      data: persisted.state,
-      hasOlder: persisted.hasOlder,
-    });
+    this.reproject(entry, { status: "stale", hasOlder: persisted.hasOlder });
   }
 
   private start(entry: Entry): void {
     if (entry.sub || entry.listeners.size === 0) return;
+    let subscribeRequestSeq = 0;
     const sub = this.host.observe<SubscribedResponse>(async (accept) => {
+      const requestSeq = ++entry.syncRequestSeq;
       const payload = await this.request(entry, entry.view, { subscribe: true });
       if (!payload.subscriptionId) {
         throw new Error(`Host omitted subscriptionId for ${entry.resource.responseType}`);
       }
+      subscribeRequestSeq = requestSeq;
       const subscribed = payload as SubscribedResponse;
       accept(subscribed);
       return subscribed;
@@ -357,7 +409,7 @@ export class SyncedStoreRegistry {
     entry.sub = sub;
     entry.unobserve = sub.subscribe({
       snapshot: (payload) => {
-        if (entry.sub === sub) this.receiveResponse(entry, payload);
+        if (entry.sub === sub) this.receiveResponse(entry, payload, subscribeRequestSeq);
       },
       update: (message) => {
         if (entry.sub !== sub || message.type !== entry.resource.updateType) return;
@@ -369,7 +421,7 @@ export class SyncedStoreRegistry {
     });
   }
 
-  private receiveResponse(entry: Entry, payload: SyncResponse): void {
+  private receiveResponse(entry: Entry, payload: SyncResponse, requestSeq: number): void {
     let view: SyncView;
     try {
       view = fold(entry, entry.view, payload);
@@ -378,8 +430,15 @@ export class SyncedStoreRegistry {
       return;
     }
     entry.backoffMs = this.backoff.initialMs;
-    this.commit(entry, view, { status: payload.sync?.hasNewer ? "stale" : "ready", error: null });
-    if (payload.sync?.hasNewer) void this.catchUp(entry);
+    this.commit(
+      entry,
+      view,
+      { status: payload.sync?.hasNewer ? "stale" : "ready", error: null },
+      requestSeq,
+    );
+    if (payload.sync?.hasNewer || this.hasUnreconciledCommit(entry.key, requestSeq)) {
+      void this.catchUp(entry);
+    }
   }
 
   private receiveFrame(entry: Entry, frame: SyncUpdatePayload<unknown>): void {
@@ -414,12 +473,14 @@ export class SyncedStoreRegistry {
     try {
       let view = entry.view;
       let payload: SyncResponse;
+      let requestSeq = 0;
       do {
+        requestSeq = ++entry.syncRequestSeq;
         payload = await this.request(entry, view, {});
         if (generation !== entry.generation) return;
         view = fold(entry, view, payload);
-        this.commit(entry, view, {});
-      } while (payload.sync?.hasNewer);
+        this.commit(entry, view, {}, requestSeq);
+      } while (payload.sync?.hasNewer || this.hasUnreconciledCommit(entry.key, requestSeq));
       const held = entry.pending ?? [];
       entry.pending = null;
       this.setSnapshot(entry, { status: "ready", error: null });
@@ -503,13 +564,15 @@ export class SyncedStoreRegistry {
     entry.generation += 1;
     void sub?.release().catch(() => undefined);
     const failure = error instanceof Error ? error : new Error(String(error));
-    this.setSnapshot(entry, { status: "error", error: failure, loadingOlder: false });
     if (error instanceof SyncRpcError) {
       // The host refused this partition; whatever was cached no longer describes it.
       entry.view = null;
+      this.dropCommitted(entry.key);
+      this.reproject(entry, { status: "error", error: failure, loadingOlder: false });
       void Promise.resolve(this.persistence.delete(entry.key)).catch(() => undefined);
       return;
     }
+    this.setSnapshot(entry, { status: "error", error: failure, loadingOlder: false });
     const delay = entry.backoffMs;
     entry.backoffMs = Math.min(entry.backoffMs * 2, this.backoff.maxMs);
     entry.retryTimer = setTimeout(() => {
@@ -520,6 +583,7 @@ export class SyncedStoreRegistry {
 
   private teardown(entry: Entry): void {
     if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
+    this.dropCommitted(entry.key);
     entry.generation += 1;
     entry.listeners.clear();
     entry.pending = null;
@@ -558,11 +622,153 @@ export class SyncedStoreRegistry {
       });
   }
 
-  /** Applies a new view, saves it and tells listeners. */
-  private commit(entry: Entry, view: SyncView, patch: Partial<SyncSnapshot<unknown>>): void {
+  /** Applies a new authoritative view, prunes settled overlays, saves it and tells listeners. */
+  private commit(
+    entry: Entry,
+    view: SyncView,
+    patch: Partial<SyncSnapshot<unknown>>,
+    reconciledSeq?: number,
+  ): void {
     entry.view = view;
-    this.setSnapshot(entry, { ...patch, data: view.state, hasOlder: view.hasOlder });
+    this.pruneCommitted(entry.key, view.state, reconciledSeq);
+    this.reproject(entry, { ...patch, hasOlder: view.hasOlder });
     void Promise.resolve(this.persistence.save(entry.key, view)).catch(() => undefined);
+  }
+
+  private snapshotOf(key: string): SyncSnapshot<unknown> {
+    const entry = this.entries.get(key);
+    if (entry) return entry.snapshot;
+    const bucket = this.overlays.get(key);
+    if (!bucket || bucket.items.length === 0) return LOADING;
+    if (!bucket.unsubscribed) {
+      const projected = this.project(key, null);
+      bucket.unsubscribed = { ...LOADING, data: projected.data, pending: projected.pending };
+    }
+    return bucket.unsubscribed;
+  }
+
+  private addOverlay(key: string, overlay: SyncOptimisticOverlay<unknown>): SyncOptimisticHandle {
+    const active: ActiveOverlay = {
+      apply: overlay.apply,
+      ...(overlay.key !== undefined ? { key: overlay.key } : {}),
+      ...(overlay.settled ? { settled: overlay.settled } : {}),
+      committed: false,
+    };
+    let bucket = this.overlays.get(key);
+    if (!bucket) {
+      bucket = { items: [], unsubscribed: null };
+      this.overlays.set(key, bucket);
+    }
+    bucket.items.push(active);
+    bucket.unsubscribed = null;
+    const entry = this.entries.get(key);
+    if (entry) this.reproject(entry);
+
+    return {
+      commit: () => this.commitOverlay(key, active),
+      rollback: () => this.removeOverlay(key, active),
+    };
+  }
+
+  private commitOverlay(key: string, active: ActiveOverlay): void {
+    const bucket = this.overlays.get(key);
+    if (!bucket || !bucket.items.includes(active) || active.committed) return;
+    active.committed = true;
+
+    const entry = this.entries.get(key);
+    if (
+      !active.settled ||
+      !entry ||
+      (!entry.sub && entry.snapshot.status === "error") ||
+      (entry.view !== null && active.settled(entry.view.state))
+    ) {
+      this.removeOverlay(key, active);
+      return;
+    }
+
+    active.committedAtSeq = entry.syncRequestSeq;
+    // If a subscription is ready and no catch-up is running, send one cursor check so the overlay
+    // settles even when the host coalesced or immediately dispatched the change.
+    if (entry.sub && entry.view && !entry.pending) {
+      void this.catchUp(entry);
+    }
+  }
+
+  private removeOverlay(key: string, active: ActiveOverlay): void {
+    const bucket = this.overlays.get(key);
+    if (!bucket) return;
+    const index = bucket.items.indexOf(active);
+    if (index === -1) return;
+    bucket.items.splice(index, 1);
+    if (bucket.items.length === 0) this.overlays.delete(key);
+    else bucket.unsubscribed = null;
+    const entry = this.entries.get(key);
+    if (entry) this.reproject(entry);
+  }
+
+  private pruneCommitted(key: string, authoritative: unknown, reconciledSeq?: number): void {
+    const bucket = this.overlays.get(key);
+    if (!bucket) return;
+    let changed = false;
+    bucket.items = bucket.items.filter((overlay) => {
+      if (!overlay.committed) return true;
+      const satisfied = overlay.settled ? overlay.settled(authoritative) : true;
+      const causallyPassed =
+        reconciledSeq !== undefined &&
+        overlay.committedAtSeq !== undefined &&
+        reconciledSeq > overlay.committedAtSeq;
+      if (satisfied || causallyPassed) {
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+    if (!changed) return;
+    if (bucket.items.length === 0) this.overlays.delete(key);
+    else bucket.unsubscribed = null;
+  }
+
+  private dropCommitted(key: string): void {
+    const bucket = this.overlays.get(key);
+    if (!bucket) return;
+    const remaining = bucket.items.filter((overlay) => !overlay.committed);
+    if (remaining.length === bucket.items.length) return;
+    if (remaining.length === 0) this.overlays.delete(key);
+    else {
+      bucket.items = remaining;
+      bucket.unsubscribed = null;
+    }
+  }
+
+  private hasUnreconciledCommit(key: string, reconciledSeq: number): boolean {
+    const bucket = this.overlays.get(key);
+    if (!bucket) return false;
+    return bucket.items.some(
+      (overlay) =>
+        overlay.committed &&
+        overlay.committedAtSeq !== undefined &&
+        overlay.committedAtSeq >= reconciledSeq,
+    );
+  }
+
+  private project(key: string, base: unknown): { data: unknown; pending: ReadonlySet<string> } {
+    const bucket = this.overlays.get(key);
+    if (!bucket || bucket.items.length === 0) return { data: base, pending: NO_PENDING };
+    let data = base;
+    let pending: Set<string> | null = null;
+    for (const overlay of bucket.items) {
+      data = overlay.apply(data);
+      if (overlay.key !== undefined) {
+        pending ??= new Set();
+        pending.add(overlay.key);
+      }
+    }
+    return { data, pending: pending ?? NO_PENDING };
+  }
+
+  private reproject(entry: Entry, patch: Partial<SyncSnapshot<unknown>> = {}): void {
+    const projected = this.project(entry.key, entry.view?.state ?? null);
+    this.setSnapshot(entry, { ...patch, data: projected.data, pending: projected.pending });
   }
 
   private setSnapshot(entry: Entry, patch: Partial<SyncSnapshot<unknown>>): void {
@@ -573,7 +779,8 @@ export class SyncedStoreRegistry {
       next.data === current.data &&
       next.hasOlder === current.hasOlder &&
       next.loadingOlder === current.loadingOlder &&
-      next.error === current.error
+      next.error === current.error &&
+      sameStringSet(next.pending, current.pending)
     ) {
       return;
     }
@@ -582,6 +789,15 @@ export class SyncedStoreRegistry {
       if (entry.listeners.has(listener)) listener();
     }
   }
+}
+
+function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const value of left) {
+    if (!right.has(value)) return false;
+  }
+  return true;
 }
 
 /** Folds one response into a view. A `changes` response always extends the view it was asked for. */

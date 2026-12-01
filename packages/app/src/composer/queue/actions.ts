@@ -40,7 +40,7 @@ export async function editQueuedMessage(
 }
 
 export async function cancelQueuedMessage(input: WithdrawInput): Promise<void> {
-  const result = await input.model.withdraw(input.messageId);
+  const result = await input.model.withdraw(input.messageId, { optimistic: true });
   if (result && !result.withdrawn) input.alreadySending();
 }
 

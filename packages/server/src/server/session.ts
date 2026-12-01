@@ -9586,6 +9586,7 @@ export class Session {
       const target = await this.resolveVisibleAgent(msg.agentId);
       if ("error" in target) throw new Error(target.error);
       const result = await this.agentMessages.withdraw(msg.agentId, msg.messageId);
+      if (result.status === "withdrawn") await this.agentQueue.flush({ agentId: msg.agentId });
       this.emit({
         type: "agent.queue.withdraw.response",
         payload:
@@ -9636,6 +9637,7 @@ export class Session {
         msg.messageId,
         msg.activeTurnBehavior,
       );
+      if (outcome === "promoted") await this.agentQueue.flush({ agentId: msg.agentId });
       this.emit({
         type: "agent.queue.promote.response",
         payload:
@@ -9921,6 +9923,7 @@ export class Session {
       };
       if (msg.activeTurnBehavior === "queue") {
         await this.queueProviderSwitch(agentId, msg, providerSwitch, request);
+        await this.agentQueue.flush({ agentId });
         const queuedAgent = await this.getAgentPayloadById(agentId);
         this.emitForSource(
           {
@@ -10191,6 +10194,7 @@ export class Session {
             admit: enqueue,
           });
         else await enqueue();
+        await this.agentQueue.flush({ agentId });
       } else if (msg.messageId) {
         await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
       } else {

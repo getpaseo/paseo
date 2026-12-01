@@ -66,12 +66,15 @@ export interface HostSyncStore<TState> {
   loadOlder(): Promise<void>;
 }
 
+const NO_PENDING: ReadonlySet<string> = Object.freeze(new Set<string>());
+
 const LOADING: SyncSnapshot<never> = Object.freeze({
   status: "loading",
   data: null,
   hasOlder: false,
   loadingOlder: false,
   error: null,
+  pending: NO_PENDING,
 });
 
 const UNSUPPORTED: SyncSnapshot<never> = Object.freeze({ ...LOADING, status: "ready" });
@@ -116,7 +119,8 @@ export function createHostSyncStore(
       next.data === snapshot.data &&
       next.hasOlder === snapshot.hasOlder &&
       next.loadingOlder === snapshot.loadingOlder &&
-      next.error === snapshot.error
+      next.error === snapshot.error &&
+      sameStringSet(next.pending, snapshot.pending)
     ) {
       return;
     }
@@ -129,10 +133,13 @@ export function createHostSyncStore(
       ? LOADING
       : { ...snapshot, status: "stale", loadingOlder: false, error: null };
 
-  // A client store that starts over has no data yet. Keep what is on screen until it does.
+  // A client store that starts over has no data yet. Keep what is on screen until it does,
+  // unless the store already carries optimistic data.
   const forward = (store: SyncStore<unknown>) => {
     const next = store.getSnapshot();
-    publish(next.status === "loading" && snapshot.data !== null ? keepLast() : next);
+    publish(
+      next.status === "loading" && next.data === null && snapshot.data !== null ? keepLast() : next,
+    );
   };
 
   const attach = (client: SyncClient) => {
@@ -192,4 +199,13 @@ export function createHostSyncStore(
     },
     loadOlder: () => attached?.store.loadOlder() ?? Promise.resolve(),
   };
+}
+
+function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const value of left) {
+    if (!right.has(value)) return false;
+  }
+  return true;
 }

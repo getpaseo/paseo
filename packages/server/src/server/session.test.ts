@@ -7500,18 +7500,33 @@ describe("agent.queue RPCs and live updates in Session", () => {
       const legacyAll = [...legacyMessages, ...legacyTargeted.map((e) => e.message)];
       expect(legacyAll.some((m) => m.type === "agent.queue.update")).toBe(false);
 
+      // Queue RPCs flush pending updates ahead of their own response so optimistic overlays settle
+      // on the same turn without an extra sync round trip.
+      const beforeWithdraw = subscribedMessages.length;
+      await subscribedSession.handleMessage(
+        {
+          type: "agent.queue.withdraw.request",
+          requestId: "withdraw-order",
+          agentId: "agent-1",
+          messageId: "m-visible",
+        },
+        subscribedSource,
+      );
+      const afterWithdraw = subscribedMessages.slice(beforeWithdraw).map((m) => m.type);
+      expect(afterWithdraw.indexOf("agent.queue.update")).toBeGreaterThanOrEqual(0);
+      expect(afterWithdraw.indexOf("agent.queue.update")).toBeLessThan(
+        afterWithdraw.indexOf("agent.queue.withdraw.response"),
+      );
+
       // Clearing the queue (archive/delete) pushes tombstones for every item.
       await agentMessages.clearRecipient("agent-1");
-      await expect.poll(() => queueUpdates().length).toBe(2);
-      expect(queueUpdates()[1]).toMatchObject({
-        prevSeq: 3,
+      await expect.poll(() => queueUpdates().length).toBe(3);
+      expect(queueUpdates()[2]).toMatchObject({
+        prevSeq: 4,
         seq: 5,
         event: {
           upserts: [],
-          removals: [
-            { id: "m-before-sub", seq: 4 },
-            { id: "m-visible", seq: 5 },
-          ],
+          removals: [{ id: "m-before-sub", seq: 5 }],
         },
       });
 
@@ -7544,8 +7559,8 @@ describe("agent.queue RPCs and live updates in Session", () => {
           delta: {
             upserts: [],
             removals: [
-              { id: "m-before-sub", seq: 4 },
-              { id: "m-visible", seq: 5 },
+              { id: "m-visible", seq: 4 },
+              { id: "m-before-sub", seq: 5 },
             ],
           },
           error: null,
