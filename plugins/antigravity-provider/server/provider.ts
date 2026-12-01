@@ -17,6 +17,14 @@ const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
 
+// agy reports an internal executor failure as assistant text framed "\n⚠ <message>\n" and still
+// ends the turn with end_turn (seen on agy 1.5.17 to 1.5.19). The framed form may follow a reply;
+// without the leading newline it only counts when it is the whole message, so quotes stay replies.
+const trailingExecutorError =
+  /\n⚠ ((?:agent executor error|failed to construct executor): [^\r\n]+)\n$/;
+const standaloneExecutorError =
+  /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/;
+
 // agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
 const builtInCommands = new Set([
   "goal",
@@ -35,6 +43,13 @@ const antigravity: AcpTransformer = {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
+  turnEnd({ stopReason, lastAssistantMessage }) {
+    if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
+    const match =
+      trailingExecutorError.exec(lastAssistantMessage) ??
+      standaloneExecutorError.exec(lastAssistantMessage);
+    return match ? { state: "failed", error: { message: match[1] } } : null;
+  },
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
     const saved = legacySession.safeParse(persistence);

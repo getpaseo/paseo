@@ -7,13 +7,12 @@ import {
 import { describe, expect, test, vi } from "vitest";
 import path from "node:path";
 import type pino from "pino";
-import { createBranchChangeRouteHandler } from "./script-route-branch-handler.js";
-import { createServiceProxySubsystem, type ServiceProxySubsystem } from "./service-proxy.js";
+import { buildServiceTunnelExposureId } from "./tunnels/index.js";
 import { Session, type SessionOptions } from "./session.js";
+import { TunnelManager } from "./tunnels/index.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
-import { createTestLogger } from "../test-utils/test-logger.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import type {
   WorkspaceGitListener,
@@ -127,7 +126,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     oldBranch: string | null,
     newBranch: string | null,
   ) => void;
-  serviceProxy?: ServiceProxySubsystem;
+  tunnelManager?: TunnelManager;
   scriptRuntimeStore?: WorkspaceScriptRuntimeStore;
 }): {
   session: Session;
@@ -278,7 +277,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     tts: null,
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
     terminalManager: null,
-    serviceProxy: options?.serviceProxy,
+    tunnelManager: options?.tunnelManager,
     scriptRuntimeStore: options?.scriptRuntimeStore,
     onBranchChanged: options?.onBranchChanged,
     getDaemonTcpPort: () => 6767,
@@ -460,15 +459,7 @@ describe("workspace git watch targets", () => {
     await session.cleanup();
   });
 
-  test("updates running service script URLs when the git branch changes", async () => {
-    const serviceProxy = createServiceProxySubsystem({ logger: createTestLogger() });
-    serviceProxy.registerWorkspaceService({
-      port: 4321,
-      workspaceId: "ws-10",
-      projectSlug: "paseo",
-      branchName: "old-branch",
-      scriptName: "app",
-    });
+  test("archiving a workspace closes its active service tunnels", async () => {
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     runtimeStore.set({
       workspaceId: "ws-10",
@@ -477,49 +468,66 @@ describe("workspace git watch targets", () => {
       lifecycle: "running",
       terminalId: "term-app",
       exitCode: null,
+      port: 4321,
+    });
+    const tunnelManager = new TunnelManager();
+    const closedExposures: string[] = [];
+    tunnelManager.registerProvider({
+      id: "cloudflared",
+      pluginId: "cloudflared-tunnel",
+      label: "Cloudflare Tunnel",
+      status: async () => ({ status: "available" }),
+      open(exposureId, _target, callbacks) {
+        callbacks.onEvent({
+          type: "ready",
+          url: "https://app.trycloudflare.com",
+          stability: "ephemeral",
+        });
+        return {
+          async close() {
+            closedExposures.push(exposureId);
+            callbacks.onClosed();
+          },
+        };
+      },
+    });
+    const wsExposureId = buildServiceTunnelExposureId("ws-10", "app");
+    const otherExposureId = buildServiceTunnelExposureId("ws-other", "app");
+    await tunnelManager.expose({
+      id: wsExposureId,
+      providerId: "cloudflared",
+      host: "127.0.0.1",
+      port: 4321,
+    });
+    await tunnelManager.expose({
+      id: otherExposureId,
+      providerId: "cloudflared",
+      host: "127.0.0.1",
+      port: 4322,
     });
 
-    const handleBranchChange = createBranchChangeRouteHandler({
-      serviceProxy,
-      onRoutesChanged: vi.fn(),
+    const { session, projects, workspaces } = createSessionForWorkspaceGitWatchTests({
+      tunnelManager,
+      scriptRuntimeStore: runtimeStore,
     });
-    const { session, projects, workspaces, subscriptions } = createSessionForWorkspaceGitWatchTests(
-      {
-        serviceProxy,
-        scriptRuntimeStore: runtimeStore,
-        onBranchChanged: handleBranchChange,
-      },
-    );
     seedGitWorkspace({
       projects,
       workspaces,
       projectId: "proj-1",
       workspaceId: "ws-10",
       cwd: "/tmp/repo",
-      name: "old-branch",
+      name: "feature-1",
     });
 
-    await session.handleMessage({
-      type: "fetch_workspaces_request",
-      requestId: "branch-demand",
-      subscribe: {},
-    });
-    await session.syncWorkspaceGitObserversForExternalWorkspaceIds(["ws-10"]);
+    await asInternals<{ archiveWorkspaceRecord(workspaceId: string): Promise<void> }>(
+      session,
+    ).archiveWorkspaceRecord("ws-10");
 
-    subscriptions[0]?.listener(
-      createWorkspaceRuntimeSnapshot("/tmp/repo", {
-        git: {
-          currentBranch: "new-branch",
-        },
-      }),
-    );
-
-    expect(serviceProxy.getWorkspaceHealthTargets("ws-10")).toEqual([
-      expect.objectContaining({
-        hostname: "app--new-branch--paseo.localhost",
-        scriptName: "app",
-      }),
-    ]);
+    expect(closedExposures).toEqual([wsExposureId]);
+    expect(tunnelManager.getExposure(wsExposureId)).toBeNull();
+    expect(tunnelManager.getExposure(otherExposureId)).not.toBeNull();
+    expect(runtimeStore.listForWorkspace("ws-10")).toEqual([]);
+    await tunnelManager.closeAll();
     await session.cleanup();
   });
 

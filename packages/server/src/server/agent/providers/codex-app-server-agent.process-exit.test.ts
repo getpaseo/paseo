@@ -6,7 +6,10 @@ import { expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
-import { createAgentMessageDelivery } from "../agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "../agent-messages/index.js";
 import { toAgentPayload } from "../agent-projections.js";
 import { cancelAgentRunCommand } from "../lifecycle-command.js";
 import type {
@@ -1183,8 +1186,12 @@ for (const timeline of ["root", "child"] as const) {
   });
 }
 
-for (const stop of [false, true]) {
-  test(`a lost Codex start acknowledgement ${stop ? "can be stopped" : "retires its runtime"} without claiming non-delivery`, async () => {
+for (const scenario of [
+  { name: "retires its runtime", stop: false, unrelatedCompletion: false },
+  { name: "can be stopped", stop: true, unrelatedCompletion: false },
+  { name: "retires after another turn's completion", stop: false, unrelatedCompletion: true },
+]) {
+  test(`a lost Codex start acknowledgement ${scenario.name} without claiming non-delivery`, async () => {
     const workdir = mkdtempSync(join(tmpdir(), "codex-start-unknown-"));
     const old = createFakeCodexAppServer({ "turn/start": () => new Promise(() => {}) });
     const replacement = createFakeCodexAppServer();
@@ -1203,7 +1210,9 @@ for (const stop of [false, true]) {
       const rejected = expect(starting).rejects.toMatchObject({ deliveryOutcome: "unknown" });
       await old.waitForRequest("turn/start");
       old.startsTurn({ threadId: "thread-1", turnId: "native-start" });
-      if (stop) {
+      if (scenario.unrelatedCompletion)
+        old.completeTurn({ threadId: "thread-1", turnId: "earlier-turn" });
+      if (scenario.stop) {
         const stopping = session.interrupt();
         await vi.advanceTimersByTimeAsync(5_100);
         await stopping;
@@ -1222,6 +1231,66 @@ for (const stop of [false, true]) {
     }
   });
 }
+
+test("a completed Codex start with a lost reply leaves its autonomous successor running", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "codex-start-new-turn-"));
+  const appServer = createFakeCodexAppServer({ "turn/start": () => new Promise(() => {}) });
+  const onExit = vi.fn();
+  appServer.child.once("exit", onExit);
+  const manager = new AgentManager({
+    clients: { codex: new ProcessExitCodexClient([appServer]) },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const events: AgentManagerEvent[] = [];
+  const unsubscribe = manager.subscribe((event) => events.push(event), { replayState: false });
+
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const clientMessageId = "lost-start-reply";
+    const foreground = manager.runAgent(agent.id, "complete the submitted turn", {
+      clientMessageId,
+    });
+    void foreground.catch(() => undefined);
+    await appServer.waitForRequest("turn/start");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "submitted-turn" });
+    appServer.completeTurn({ threadId: "thread-1", turnId: "submitted-turn" });
+    appServer.startsTurn({ threadId: "thread-1", turnId: "autonomous-successor" });
+
+    await vi.advanceTimersByTimeAsync(90_100);
+    await expect(foreground).resolves.toMatchObject({ sessionId: "thread-1" });
+    vi.useRealTimers();
+    await expect
+      .poll(() =>
+        events.filter(
+          (event) => event.type === "agent_stream" && event.event.type === "turn_started",
+        ),
+      )
+      .toHaveLength(2);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    expect(
+      events.filter(
+        (event) => event.type === "agent_stream" && event.event.type === "turn_canceled",
+      ),
+    ).toEqual([]);
+    expect(onExit).not.toHaveBeenCalled();
+    expect(
+      (await manager.getTimelineRows(agent.id)).filter(
+        ({ item }) => item.type === "user_message" && item.clientMessageId === clientMessageId,
+      ),
+    ).toEqual([expect.objectContaining({ turnId: expect.any(String) })]);
+
+    appServer.completeTurn({ threadId: "thread-1", turnId: "autonomous-successor" });
+    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+  } finally {
+    vi.useRealTimers();
+    unsubscribe();
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
 
 test("a lost steer acknowledgement has a bounded wait so Stop can proceed", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "codex-steer-unknown-"));
@@ -1325,6 +1394,7 @@ test("the public Stop command can retry a failed startup retirement after its ru
   });
   const dispatch = vi.fn(async () => "turn_started" as const);
   const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     isRunning: (agentId) => manager.hasInFlightRun(agentId),
     onStop: (listener) => manager.onStop(listener),
     dispatch,
@@ -1347,11 +1417,11 @@ test("the public Stop command can retry a failed startup retirement after its ru
     await refused;
     expect(toAgentPayload(manager.getAgent(agent.id)!).interruptRecoveryPending).toBe(true);
 
-    const queued = delivery.enqueue({
+    const queued = await delivery.enqueue({
       recipientId: agent.id,
       messageId: "queued-finish",
       source: { kind: "agent-notification", agentId: "worker", event: "finished" },
-      prompt: "Worker finished",
+      text: "Worker finished",
     });
     expect(delivery.hasPending(agent.id)).toBe(true);
 
@@ -1365,11 +1435,11 @@ test("the public Stop command can retry a failed startup retirement after its ru
     expect(dispatch).not.toHaveBeenCalled();
     expect(delivery.hasPending(agent.id)).toBe(false);
 
-    const next = delivery.enqueue({
+    const next = await delivery.enqueue({
       recipientId: agent.id,
       messageId: "follow-up",
       source: { kind: "agent-message", agentId: "worker" },
-      prompt: "Follow up",
+      text: "Follow up",
     });
     await vi.advanceTimersByTimeAsync(2_000);
     await expect(queued.dispatched).resolves.toBe("turn_started");

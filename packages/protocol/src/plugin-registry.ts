@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isGitHubHost, parseGitHubRemoteIdentity, parseGitRemoteLocation } from "./git-remote.js";
 
 export const PluginRegistryIdSchema = z
   .string()
@@ -37,19 +38,102 @@ export const PluginListingTranslationsSchema = z.record(
   z.string(),
   z.object({ name: z.string().optional(), description: z.string().optional() }),
 );
+export const PluginActionLinkSchema = z.object({
+  label: z.string().min(1),
+  url: z.string().url(),
+  /** Icon name such as "globe", "book", "bug", "message", "code", "heart", "changelog", "external". */
+  icon: z.string().optional(),
+});
+export const PluginFundingLinkSchema = z.object({
+  url: z.string().url(),
+  platform: z.string().optional(),
+  label: z.string().optional(),
+});
+export const PluginRequirementsSummarySchema = z.object({
+  paseo: z.string().optional(),
+});
+/** Open wire string so future registry grades do not reject listings on older daemons. */
+export const PluginHealthGradeSchema = z.string().min(1);
+export const PluginHealthSignalSchema = z.object({
+  /** Well-known keys ("hygiene", "maintenance", "responsiveness", "adoption") localize in clients; unknown keys fall back to `label ?? id`. */
+  id: z.string().min(1),
+  label: z.string().optional(),
+  summary: z.string(),
+});
+export const PluginHealthSchema = z.object({
+  grade: PluginHealthGradeSchema,
+  summary: z.string(),
+  signals: z.array(PluginHealthSignalSchema),
+});
+/** Open wire string so future registry review statuses do not reject listings on older daemons. */
+export const PluginReviewStatusSchema = z.string().min(1);
+export const PluginReviewItemSchema = z.object({
+  id: z.string(),
+  label: z.string().optional(),
+  summary: z.string(),
+  /** Progressive-disclosure detail shown only when expanded by the user. */
+  details: z.string().optional(),
+});
+export const PluginReviewSchema = z.object({
+  status: PluginReviewStatusSchema,
+  score: z.number().int().min(1).max(4),
+  reviewedAt: z.string().optional(),
+  reviewUrl: z.string().url().optional(),
+  policyUrl: z.string().url().optional(),
+  platforms: z.array(z.string()).optional(),
+  /** Actual review caveats or inspection gaps that affect status and score. */
+  notes: z.array(PluginReviewItemSchema),
+  /** Baseline safety and packaging checks cleared before publication. */
+  passed: z.array(PluginReviewItemSchema),
+  /** Neutral capabilities and access disclosures; informational only, never lowers score. */
+  capabilities: z.array(PluginReviewItemSchema),
+});
+export const PluginRevisionSchema = z.object({
+  /** Human label: npm version ("1.4.2"), git tag ("v0.4.0"), or short commit SHA ("d4f691d"). */
+  label: z.string(),
+  kind: z.string(),
+  version: z.string().optional(),
+  commit: z.string().optional(),
+  tag: z.string().optional(),
+  publishedAt: z.string(),
+  /** Best external destination: GitHub release, GitHub commit snapshot, or npm version URL. */
+  url: z.string().url().optional(),
+  /** Link to the registry review PR that approved this artifact. */
+  reviewUrl: z.string().url().optional(),
+});
+export const PluginScorecardSummarySchema = z.object({
+  health: z.object({ grade: PluginHealthGradeSchema }).optional(),
+  review: z
+    .object({
+      status: PluginReviewStatusSchema,
+      score: z.number().int().min(1).max(4),
+      noteCount: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
+});
 export const PublishedPluginSchema = z.object({
   id: PluginRegistryIdSchema,
   name: z.string(),
   description: z.string(),
   translations: PluginListingTranslationsSchema.optional(),
   license: z.string().optional(),
+  requirements: PluginRequirementsSummarySchema.optional(),
   categories: z.array(z.string()),
-  author: z.object({ github: z.string(), name: z.string().optional(), npm: z.string().optional() }),
+  author: z.object({
+    github: z.string(),
+    name: z.string().optional(),
+    npm: z.string().optional(),
+    bio: z.string().optional(),
+    website: z.string().url().optional(),
+  }),
   repository: z.object({ url: z.string().url(), commit: z.string().optional() }),
   artifact: PluginRegistryArtifactSchema,
   icon: z.string().url().optional(),
   /** Images and videos in display order; see `pluginMediaKind`. */
   media: z.array(z.string().url()),
+  links: z.array(PluginActionLinkSchema).optional(),
+  funding: z.array(PluginFundingLinkSchema).optional(),
+  scorecardSummary: PluginScorecardSummarySchema.optional(),
   submittedAt: z.string(),
   reviewedAt: z.string(),
   updatedAt: z.string(),
@@ -67,10 +151,17 @@ export const PublishedPluginDetailSchema = PublishedPluginSchema.extend({
   readme: z.string(),
   /** The overview in other languages, keyed like `translations`. Each one replaces `readme` whole. */
   overviewTranslations: z.record(z.string(), z.string()).optional(),
+  health: PluginHealthSchema.optional(),
+  review: PluginReviewSchema.optional(),
+  history: z.array(PluginRevisionSchema).optional(),
 });
 export const PluginRegistryIndexSchema = z.object({
   schemaVersion: z.literal(1),
-  registry: z.object({ name: z.string(), url: z.string().url() }),
+  registry: z.object({
+    name: z.string(),
+    url: z.string().url(),
+    reviewPolicyUrl: z.string().url().optional(),
+  }),
   categories: z.array(
     z.object({ slug: z.string(), label: z.string(), description: z.string().optional() }),
   ),
@@ -105,6 +196,17 @@ export type PluginListing = z.infer<typeof PluginListingSchema>;
 export type PluginListingDetail = z.infer<typeof PluginListingDetailSchema>;
 export type PluginListingIndex = z.infer<typeof PluginListingIndexSchema>;
 
+export type PluginActionLink = z.infer<typeof PluginActionLinkSchema>;
+export type PluginFundingLink = z.infer<typeof PluginFundingLinkSchema>;
+export type PluginHealthGrade = z.infer<typeof PluginHealthGradeSchema>;
+export type PluginHealthSignal = z.infer<typeof PluginHealthSignalSchema>;
+export type PluginHealth = z.infer<typeof PluginHealthSchema>;
+export type PluginReviewStatus = z.infer<typeof PluginReviewStatusSchema>;
+export type PluginReviewItem = z.infer<typeof PluginReviewItemSchema>;
+export type PluginReview = z.infer<typeof PluginReviewSchema>;
+export type PluginRevision = z.infer<typeof PluginRevisionSchema>;
+export type PluginScorecardSummary = z.infer<typeof PluginScorecardSummarySchema>;
+
 export type PluginRegistryIdentity = z.infer<typeof PluginRegistryIdentitySchema>;
 export type PluginRegistries = z.infer<typeof PluginRegistriesSchema>;
 export type PublishedPlugin = z.infer<typeof PublishedPluginSchema>;
@@ -112,6 +214,254 @@ export type PublishedPluginDetail = z.infer<typeof PublishedPluginDetailSchema>;
 export type PluginRegistryIndex = z.infer<typeof PluginRegistryIndexSchema>;
 
 export const DEFAULT_PLUGIN_REGISTRY_URL = "https://plugins.paseo.sh";
+
+export type PluginMeterTone = "success" | "warning" | "danger";
+
+export type KnownPluginHealthGrade = "excellent" | "good" | "fair" | "low";
+export type KnownPluginReviewStatus = "passed" | "passed_with_notes" | "unreviewed";
+
+export function pluginKnownHealthGrade(grade: string): KnownPluginHealthGrade | undefined {
+  if (grade === "excellent" || grade === "good" || grade === "fair" || grade === "low") {
+    return grade;
+  }
+  return undefined;
+}
+
+export function pluginKnownReviewStatus(status: string): KnownPluginReviewStatus | undefined {
+  if (status === "passed" || status === "passed_with_notes" || status === "unreviewed") {
+    return status;
+  }
+  return undefined;
+}
+
+export function pluginHealthScore(grade: PluginHealthGrade): 1 | 2 | 3 | 4 {
+  switch (grade) {
+    case "excellent":
+      return 4;
+    case "good":
+      return 3;
+    case "fair":
+      return 2;
+    case "low":
+      return 1;
+    default:
+      return 2;
+  }
+}
+
+export function pluginHealthTone(grade: PluginHealthGrade): PluginMeterTone {
+  if (grade === "excellent" || grade === "good") return "success";
+  if (grade === "low") return "danger";
+  return "warning";
+}
+
+export function pluginReviewTone(status: PluginReviewStatus): PluginMeterTone {
+  if (status === "passed") return "success";
+  if (status === "passed_with_notes") return "warning";
+  return "danger";
+}
+
+export interface PluginScorecardGlance {
+  health?: { grade: PluginHealthGrade; score: 1 | 2 | 3 | 4; tone: PluginMeterTone };
+  review?: { status: PluginReviewStatus; score: number; tone: PluginMeterTone };
+}
+
+/**
+ * Resolves the Health and Review meters from a listing and optional full detail document.
+ * Leaves a meter absent when no scorecard data exists so clients never fabricate a passing grade.
+ */
+export function pluginScorecardGlance(
+  listing: Pick<PluginListing, "scorecardSummary">,
+  detail?: Pick<PluginListingDetail, "health" | "review">,
+): PluginScorecardGlance {
+  const healthGrade = detail?.health?.grade ?? listing.scorecardSummary?.health?.grade;
+  const review = detail?.review ?? listing.scorecardSummary?.review;
+  return {
+    ...(healthGrade
+      ? {
+          health: {
+            grade: healthGrade,
+            score: pluginHealthScore(healthGrade),
+            tone: pluginHealthTone(healthGrade),
+          },
+        }
+      : {}),
+    ...(review
+      ? {
+          review: {
+            status: review.status,
+            score: review.score,
+            tone: pluginReviewTone(review.status),
+          },
+        }
+      : {}),
+  };
+}
+
+/** Count of review notes affecting the current listing, preferring full detail when loaded. */
+export function pluginReviewNoteCount(
+  listing: Pick<PluginListing, "scorecardSummary">,
+  detail?: Pick<PluginListingDetail, "review">,
+): number {
+  if (detail?.review) return detail.review.notes.length;
+  return listing.scorecardSummary?.review?.noteCount ?? 0;
+}
+
+/** Allows only https:// URLs for external plugin links, sponsor links, and revision targets. */
+export function pluginSafeHttpsUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Every author-declared action link with a valid https:// URL. */
+export function pluginSafeLinks(
+  plugin: Pick<PluginListing, "links">,
+): Array<{ label: string; url: string; icon?: string }> {
+  const links: Array<{ label: string; url: string; icon?: string }> = [];
+  for (const entry of plugin.links ?? []) {
+    const safeUrl = pluginSafeHttpsUrl(entry.url);
+    if (safeUrl) links.push({ label: entry.label, url: safeUrl, icon: entry.icon });
+  }
+  return links;
+}
+
+/** Every author-declared funding/sponsor link with a valid https:// URL. */
+export function pluginFundingLinks(
+  plugin: Pick<PluginListing, "funding">,
+): Array<{ url: string; platform?: string; label?: string }> {
+  const links: Array<{ url: string; platform?: string; label?: string }> = [];
+  for (const entry of plugin.funding ?? []) {
+    const safeUrl = pluginSafeHttpsUrl(entry.url);
+    if (safeUrl) links.push({ url: safeUrl, platform: entry.platform, label: entry.label });
+  }
+  return links;
+}
+
+function githubRepoSlug(repositoryUrl: string): string | undefined {
+  const location = parseGitRemoteLocation(repositoryUrl);
+  if (!location || !isGitHubHost(location.host)) return undefined;
+  // A monorepo source points at the plugin's folder; issues and releases belong to the repository.
+  return parseGitHubRemoteIdentity(location.path.split("/").slice(0, 2).join("/"))?.repo;
+}
+
+/** A new issue URL on GitHub; absent when the source is hosted elsewhere. */
+export function pluginReportBugUrl(repositoryUrl: string): string | undefined {
+  const repo = githubRepoSlug(repositoryUrl);
+  return repo ? `https://github.com/${repo}/issues/new` : undefined;
+}
+
+/** GitHub releases URL when the source is on GitHub; absent otherwise. */
+export function pluginReleasesUrl(repositoryUrl: string): string | undefined {
+  const repo = githubRepoSlug(repositoryUrl);
+  return repo ? `https://github.com/${repo}/releases` : undefined;
+}
+
+export type PluginRevisionDestinationKind = "release" | "commit" | "npm" | "source";
+
+/** Classifies a revision destination from its artifact fields instead of sniffing URL strings. */
+export function pluginRevisionDestinationKind(
+  revision: Pick<PluginRevision, "kind" | "tag" | "commit">,
+): PluginRevisionDestinationKind {
+  if (revision.kind === "npm") return "npm";
+  if (revision.tag) return "release";
+  if (revision.commit) return "commit";
+  return "source";
+}
+
+/** Compact artifact badge label for a revision row (e.g. "npm", "git", or "git · d4f691d"). */
+export function pluginRevisionBadge(
+  revision: Pick<PluginRevision, "kind" | "tag" | "commit">,
+): string {
+  if (revision.kind === "git" && revision.tag && revision.commit) {
+    return `git · ${revision.commit.slice(0, 7)}`;
+  }
+  return revision.kind;
+}
+
+/** Number of plugins in the directory owned by the given namespace. */
+export function pluginAuthorCount(plugins: readonly Pick<PluginListing, "id">[], owner: string) {
+  let count = 0;
+  for (const candidate of plugins) {
+    if (candidate.id.split("/")[0] === owner) count += 1;
+  }
+  return Math.max(count, 1);
+}
+
+/**
+ * Picks up to `limit` related plugins: shared categories rank highest, then same author, then
+ * install count. Excludes the current plugin itself.
+ */
+export function selectRelatedPlugins<
+  T extends { id: string; categories: readonly string[]; installs?: number },
+>(plugins: readonly T[], current: T, limit = 6, installsById?: Record<string, number>): T[] {
+  const currentCategories = new Set(current.categories);
+  const currentOwner = current.id.split("/")[0];
+  const scored = plugins
+    .filter((candidate) => candidate.id !== current.id)
+    .map((candidate, index) => {
+      let sharedCategories = 0;
+      for (const category of candidate.categories) {
+        if (currentCategories.has(category)) sharedCategories += 1;
+      }
+      const sameOwner = candidate.id.split("/")[0] === currentOwner ? 1 : 0;
+      const installs = installsById?.[candidate.id] ?? candidate.installs ?? 0;
+      return {
+        candidate,
+        index,
+        relevance: sharedCategories * 4 + sameOwner * 2,
+        installs,
+      };
+    });
+  scored.sort(
+    (left, right) =>
+      right.relevance - left.relevance ||
+      right.installs - left.installs ||
+      left.index - right.index,
+  );
+  return scored.slice(0, limit).map(({ candidate }) => candidate);
+}
+
+/**
+ * Returns the plugin's published artifact revisions, newest first. Falls back to the current pin
+ * when a registry has not yet emitted full history.
+ */
+export function pluginRevisions(
+  plugin: Pick<PluginListingDetail, "artifact" | "repository" | "updatedAt" | "history">,
+): PluginRevision[] {
+  if (plugin.history && plugin.history.length > 0) return plugin.history;
+  const repoUrl = plugin.repository.url.replace(/\/+$/, "");
+  if (plugin.artifact.kind === "npm" && plugin.artifact.package && plugin.artifact.version) {
+    return [
+      {
+        label: plugin.artifact.version,
+        kind: "npm",
+        version: plugin.artifact.version,
+        commit: plugin.repository.commit,
+        publishedAt: plugin.updatedAt,
+        url: `https://www.npmjs.com/package/${plugin.artifact.package}/v/${plugin.artifact.version}`,
+      },
+    ];
+  }
+  const commit = plugin.artifact.commit ?? plugin.repository.commit;
+  const repoSlug = githubRepoSlug(repoUrl);
+  return [
+    {
+      label: commit ? commit.slice(0, 7) : (plugin.artifact.version ?? plugin.artifact.kind),
+      kind: plugin.artifact.kind,
+      commit,
+      publishedAt: plugin.updatedAt,
+      url:
+        commit && repoSlug
+          ? `https://github.com/${repoSlug}/commit/${commit}`
+          : pluginSafeHttpsUrl(repoUrl),
+    },
+  ];
+}
 
 export function parsePluginRegistryReference(
   source: string,

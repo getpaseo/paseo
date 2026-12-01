@@ -616,8 +616,17 @@ function applyTimelineReplacePath(args: {
         }
       : null;
   const sideEffects: TimelineReducerSideEffect[] = [];
-  if (bootstrapPolicy.catchUpCursor) {
-    sideEffects.push({ type: "catch_up", cursor: bootstrapPolicy.catchUpCursor });
+  // Only schedule a follow-up catch-up after a bootstrap tail when live rows already overtook the
+  // snapshot while it was in flight; otherwise the live subscription delivers seq endSeq + 1 next.
+  const catchUpCursor = bootstrapPolicy.catchUpCursor;
+  if (
+    catchUpCursor &&
+    currentHead.some((item) => {
+      const itemCursor = item.timelineCursor;
+      return itemCursor?.epoch === catchUpCursor.epoch && itemCursor.seq > catchUpCursor.endSeq;
+    })
+  ) {
+    sideEffects.push({ type: "catch_up", cursor: catchUpCursor });
   }
   return {
     tail,

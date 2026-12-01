@@ -8,7 +8,8 @@ import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "./agent-prompt.js";
-import { lastAssistantMessageText, TimelineProjection } from "./timeline-projection.js";
+import { TimelineProjection } from "./timeline-projection.js";
+import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import { applyRecordPatch } from "../record-patch.js";
@@ -238,6 +239,14 @@ export class AgentProviderSwitchStartError extends Error {
   }
 }
 
+/** A provider switch named the provider the agent is already on. */
+export class AgentAlreadyOnProviderError extends Error {
+  constructor(agentId: string, provider: AgentProvider) {
+    super(`Agent ${agentId} is already using provider '${provider}'`);
+    this.name = "AgentAlreadyOnProviderError";
+  }
+}
+
 export interface SwitchAgentProviderInput {
   toProvider: AgentProvider;
   model?: string | null;
@@ -246,6 +255,11 @@ export interface SwitchAgentProviderInput {
   providerOptions?: ProviderOptions | null;
   prompt: AgentPromptInput;
   messageId: string;
+  /**
+   * Cut a running turn for the switch instead of rejecting it. The cut is not a Stop. A target
+   * that is disabled or unavailable leaves the turn running.
+   */
+  interruptRunning?: boolean;
   /**
    * Optional hook invoked while the switch still holds exclusive admission on `agentId`,
    * after the target session is registered. Callers pass `switchReservationToken` into
@@ -266,7 +280,7 @@ export interface SwitchAgentProviderResult {
   context: ProviderSwitchContextSummary;
 }
 
-type RunCancellationCause = "reload" | "replace" | "rewind" | "stop";
+type RunCancellationCause = "reload" | "replace" | "rewind" | "stop" | "switch";
 
 export class AgentRunCancellationError extends Error {
   readonly deliveryOutcome?: "not_submitted";
@@ -278,6 +292,7 @@ export class AgentRunCancellationError extends Error {
       replace: `${reason} Your message was not sent. Try Stop, then retry your message.`,
       reload: `Cannot reload agent ${agentId}. ${reason} Try Stop first.`,
       rewind: `Cannot rewind agent ${agentId}. ${reason} Try Stop first.`,
+      switch: `Cannot switch agent ${agentId} because its active run cancellation was not acknowledged`,
     }[action];
     super(message);
     this.name = "AgentRunCancellationError";
@@ -323,6 +338,8 @@ interface ResumeAgentOptions {
   owner?: AgentOwner;
   background?: boolean;
   attention?: AttentionState;
+  internal?: boolean;
+  approveProjectResources?: boolean;
 }
 
 interface PluginToolCall {
@@ -527,6 +544,8 @@ type ProviderEnabledMap = Partial<Record<AgentProvider, ProviderEnabledFlag>>;
 type ProviderClientMap = Partial<Record<AgentProvider, AgentClient>>;
 
 export interface CreateAgentOptions {
+  /** Runtime-only intent from an interactive user-session boundary. */
+  approveProjectResources?: boolean;
   labels?: Record<string, string>;
   metadata?: AgentMetadata;
   initialPrompt?: string;
@@ -558,6 +577,8 @@ export interface AgentManagerOptions {
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
   hasActiveVoiceTools?: (agentId: string) => boolean;
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
+  /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
+  resolveWorkspaceProjectResourceApproval?: (workspaceId: string, cwd: string) => Promise<boolean>;
   appendSystemPrompt?: string;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
@@ -1106,6 +1127,7 @@ function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
     owner: storedRecord.owner,
     background: storedRecord.background,
     attention: extractAttention(storedRecord),
+    approveProjectResources: !storedRecord.archivedAt,
   };
 }
 
@@ -1262,6 +1284,9 @@ export class AgentManager {
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
+  private readonly resolveWorkspaceProjectResourceApproval:
+    | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
+    | undefined;
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
@@ -1277,6 +1302,7 @@ export class AgentManager {
     this.mcpAuthToken = options?.mcpAuthToken ?? null;
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
+    this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
@@ -2051,6 +2077,7 @@ export class AgentManager {
           config,
           resolvedAgentId,
           {
+            approveProjectResources: !record.archivedAt,
             labels: record.labels,
             metadata: record.metadata,
             workspaceId: record.workspaceId,
@@ -2130,6 +2157,8 @@ export class AgentManager {
         background: options.background,
         labels: options.labels ?? {},
         metadata: options.metadata ?? {},
+        approveProjectResources: options.approveProjectResources === true,
+        internal: storedConfig.internal === true,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -2169,17 +2198,7 @@ export class AgentManager {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     agentId?: string,
-    options?: {
-      createdAt?: Date;
-      updatedAt?: Date;
-      lastUserMessageAt?: Date | null;
-      labels?: Record<string, string>;
-      metadata?: AgentMetadata;
-      workspaceId?: string;
-      owner?: AgentOwner;
-      background?: boolean;
-      attention?: AttentionState;
-    },
+    options?: ResumeAgentOptions,
     resumeOptions?: AgentResumeSessionOptions,
   ): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(
@@ -2215,17 +2234,7 @@ export class AgentManager {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     agentId?: string,
-    options?: {
-      createdAt?: Date;
-      updatedAt?: Date;
-      lastUserMessageAt?: Date | null;
-      labels?: Record<string, string>;
-      metadata?: AgentMetadata;
-      workspaceId?: string;
-      owner?: AgentOwner;
-      background?: boolean;
-      attention?: AttentionState;
-    },
+    options?: ResumeAgentOptions,
     resumeOptions?: AgentResumeSessionOptions,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
@@ -2275,6 +2284,8 @@ export class AgentManager {
         title: record?.title ?? mergedConfig.title ?? null,
         background: options?.background,
         ...agentEntityData(record ?? options),
+        approveProjectResources: options?.approveProjectResources === true,
+        internal: (record ?? options)?.internal,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -2363,6 +2374,7 @@ export class AgentManager {
         purpose: "interactive",
         workspaceId: input.workspaceId,
         labels: input.labels ?? {},
+        approveProjectResources: true,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -2533,6 +2545,14 @@ export class AgentManager {
     }
   }
 
+  /** Cut a running turn for a switch, once the target is known to be usable. */
+  private async interruptRunForSwitch(agentId: string, toProvider: AgentProvider): Promise<void> {
+    if (!this.hasInFlightRun(agentId)) return;
+    this.requireEnabledProvider(toProvider);
+    await this.requireAvailableClient({ provider: toProvider });
+    await this.cancelAgentRunBefore(agentId, "switch");
+  }
+
   private async ensureSourceAgentReadyForSwitch(
     agentId: string,
     scope: TimelineScope,
@@ -2649,6 +2669,7 @@ export class AgentManager {
       toResumeConfigFromStored(storedRecord),
       agentId,
       {
+        approveProjectResources: !storedRecord.archivedAt,
         labels: storedRecord.labels,
         metadata: storedRecord.metadata,
         workspaceId: storedRecord.workspaceId,
@@ -2792,6 +2813,7 @@ export class AgentManager {
 
     const scope: TimelineScope = { agentId };
     const storedRecord = this.registry ? await this.registry.get(agentId) : null;
+    if (input.interruptRunning) await this.interruptRunForSwitch(agentId, input.toProvider);
     const existingLive = await this.ensureSourceAgentReadyForSwitch(agentId, scope, storedRecord);
     const source = await this.extractSwitchSourceContext(agentId, existingLive, storedRecord);
     if (input.toProvider === source.fromProvider) {
@@ -2807,7 +2829,7 @@ export class AgentManager {
       if (resumed) {
         return resumed;
       }
-      throw new Error(`Agent ${agentId} is already using provider '${input.toProvider}'`);
+      throw new AgentAlreadyOnProviderError(agentId, input.toProvider);
     }
 
     this.requireEnabledProvider(input.toProvider);
@@ -2845,6 +2867,8 @@ export class AgentManager {
           background: source.background,
           labels: source.labels,
           metadata: source.metadata,
+          approveProjectResources: true,
+          internal: source.internal,
         },
       );
       const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -3061,6 +3085,8 @@ export class AgentManager {
         background: existing.background,
         labels: existing.labels,
         metadata: existing.metadata,
+        approveProjectResources: !existing.internal,
+        internal: existing.internal === true,
       },
     );
     const providerLaunchConfig = this.resolveReloadLaunchConfig(
@@ -5547,7 +5573,10 @@ export class AgentManager {
     return { status: stopped ? "settled" : "refused" };
   }
 
-  private async cancelAgentRunBefore(agentId: string, action: "reload" | "rewind"): Promise<void> {
+  private async cancelAgentRunBefore(
+    agentId: string,
+    action: "reload" | "rewind" | "switch",
+  ): Promise<void> {
     const result = await this.cancelRun(agentId, action);
     if (result.status === "refused") {
       throw new AgentRunCancellationError(agentId, action);
@@ -8140,6 +8169,8 @@ export class AgentManager {
       background?: boolean;
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
+      approveProjectResources?: boolean;
+      internal?: boolean;
     },
   ): Promise<AgentLaunchContext> {
     let appendSystemPrompt: string[] | undefined;
@@ -8184,7 +8215,29 @@ export class AgentManager {
       },
     };
     await this.attachLaunchPaseoTools(context, agentId, client, paseoToolPolicy);
+    await this.attachProjectResourceApproval(context, cwd, opening);
     return context;
+  }
+
+  private async attachProjectResourceApproval(
+    context: AgentLaunchContext,
+    cwd: string,
+    opening?: {
+      purpose: PluginSessionOpenRequest["purpose"];
+      workspaceId?: string | null;
+      approveProjectResources?: boolean;
+      internal?: boolean;
+    },
+  ): Promise<void> {
+    if (
+      opening?.purpose === "interactive" &&
+      opening.approveProjectResources === true &&
+      opening.internal !== true &&
+      opening.workspaceId &&
+      (await this.resolveWorkspaceProjectResourceApproval?.(opening.workspaceId, cwd))
+    ) {
+      context.approveProjectResources = true;
+    }
   }
 
   private async attachLaunchPaseoTools(

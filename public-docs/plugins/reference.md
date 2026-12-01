@@ -617,6 +617,7 @@ interface UsageSourceRegistration {
   provider?: string;
   providers?: readonly string[];
   input: ZodType;
+  refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   fetch(input: unknown): Promise<UsageReport>;
 }
@@ -630,7 +631,7 @@ type UsageReport =
       details?: UsageDetail[];
     }
   | { status: "unavailable"; problem: UsageProblem }
-  | { status: "error"; error: string };
+  | { status: "error"; error: string; retryAt?: string };
 
 type UsageProblem =
   | { kind: "expired"; expiresAt: string; refreshedBy?: string }
@@ -662,6 +663,25 @@ Inputs name credential stores; never put credentials in inputs or reports. Paseo
 input against your schema before calling `fetch()`. The same key in any scope is the same report;
 fetches share a five-minute cache only when their ordered login inputs match. Each login fetch
 has a 20-second deadline.
+
+Set `refresh: "manual"` when each fetch costs the user something, for example a vendor quota check
+that the vendor asks you to run only on request. **Requires Paseo 0.18.3**; older versions ignore
+the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.18.3`. Paseo then
+calls `fetch()` only when the user selects **Refresh** in Usage or runs `paseo usage ls --refresh`.
+Starting the daemon, opening Usage, the sidebar summary, and agent popovers do not call it. Until
+the first refresh after the daemon starts, the report has the status `not_fetched` and the card asks
+the user to refresh. After that, Paseo shows the last result until the next refresh, and it does
+not retry a failed fetch. The report carries `refresh: "manual"`, so every client can tell that its
+values change only on request. Discovery still runs on every list, so keep `discover()` free of the
+costly call.
+
+When the vendor says when to ask again, such as a rate limit's `Retry-After`, return
+`{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.18.3**;
+older versions ignore the field. Paseo then does not call `fetch()` for that account before
+`retryAt`, except when the user selects **Refresh**. If the vendor must not be called early even on
+Refresh, keep the wait in your source and answer from it. Put the reason in `error` and leave the
+time out: the Usage card counts down to `retryAt`, and `paseo usage` prints it. Clients older than
+0.18.3 show only `error`.
 
 Built-in session routes:
 

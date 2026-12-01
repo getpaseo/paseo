@@ -12,10 +12,12 @@ interface WorkspaceSelectionPressInput {
 }
 
 /**
- * Routes a sidebar workspace row press between navigation and select mode, Finder-style:
- * Shift+click selects a range, Cmd+click (Ctrl+click off macOS) toggles one row, and either one
- * enters select mode on the clicked row alone. In select mode every press selects, so touch and
- * mouse users can keep tapping without a modifier.
+ * Routes a sidebar workspace row press between navigation and select mode:
+ * - Outside select mode, Shift+click (without Cmd/Ctrl) enters select mode on the clicked row
+ *   alone; plain clicks and Cmd/Ctrl+clicks navigate normally so shortcut rollover and Cmd-held
+ *   badge peeks never trigger bulk selection.
+ * - Inside select mode, Shift+click selects a Finder-style range from the anchor, and plain clicks
+ *   or Cmd/Ctrl+clicks toggle one row without navigating.
  *
  * Selecting presses never consult the row's long-press flag. They never arm the long-press
  * gesture, a native long press already cancels the press, and react-native-web gives Ctrl+click
@@ -30,7 +32,7 @@ export function useWorkspaceSelectionPress({
     (event: GestureResponderEvent) => {
       const modifiers = readPressModifiers(event);
       const store = useSidebarSelectionStore.getState();
-      if (!store.active && !modifiers.shift && !modifiers.mod) {
+      if (!store.active && (!modifiers.shift || modifiers.mod)) {
         onNavigate();
         return;
       }
@@ -43,12 +45,14 @@ export function useWorkspaceSelectionPress({
   const handlePressIn = useCallback(
     (event: GestureResponderEvent) => {
       const modifiers = readPressModifiers(event);
-      if (modifiers.shift || modifiers.mod) {
+      const isSelectionMode = useSidebarSelectionStore.getState().active;
+      const entersSelection = !isSelectionMode && modifiers.shift && !modifiers.mod;
+      if (entersSelection || (isSelectionMode && (modifiers.shift || modifiers.mod))) {
         // Keep the browser from extending a text selection or starting a drag on modifier clicks.
         event.preventDefault?.();
         return;
       }
-      if (!useSidebarSelectionStore.getState().active) {
+      if (!isSelectionMode) {
         onPressIn?.(event);
       }
     },

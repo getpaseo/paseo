@@ -103,10 +103,33 @@ test("browses from the directory into a category, a plugin, and its author", asy
     "/plugins/category/git",
   );
   // The source is a folder in a monorepo; issues are filed on the repository.
+  await page.getByRole("button", { name: "More plugin actions" }).click();
   await expect(page.getByRole("link", { name: "Report a bug" })).toHaveAttribute(
     "href",
     "https://github.com/omercnet/paseo-plugins/issues/new",
   );
+  await expect(page.getByRole("link", { name: "Documentation" })).toHaveAttribute(
+    "href",
+    "https://github.com/omercnet/paseo-plugins#fresh-worktrees",
+  );
+  await page.keyboard.press("Escape");
+
+  // Scorecard shows Health, Review, and progressive disclosure for capabilities.
+  await page.getByRole("tab", { name: "Scorecard" }).click();
+  await expect(page.getByText("This plugin is actively maintained.")).toBeVisible();
+  const localCommandsRow = page.getByRole("button", { name: /Local commands/ });
+  await expect(localCommandsRow).toHaveAttribute("aria-expanded", "false");
+  await localCommandsRow.click();
+  await expect(localCommandsRow).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText(/src\/server\/fresh-worktrees\.ts:48/)).toBeVisible();
+
+  // Updates lists published revisions.
+  await page.getByRole("tab", { name: /Updates/ }).click();
+  await expect(page.getByText("Current pin")).toBeVisible();
+  await expect(page.getByText("2.1.0")).toBeVisible();
+
+  // Related plugins section offers up to 6 plugins to keep browsing.
+  await expect(page.getByRole("heading", { level: 2, name: "Related plugins" })).toBeVisible();
 
   await page.getByRole("link", { name: "Omer Cohen" }).click();
   await expect(page).toHaveURL(/\/plugins\/omercnet$/);

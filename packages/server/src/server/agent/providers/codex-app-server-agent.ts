@@ -132,7 +132,6 @@ import {
   buildBinaryDiagnosticRows,
   buildCommandResolutionDiagnosticRows,
   readCommandVersionOutput,
-  resolveBinaryVersion,
 } from "./diagnostic-utils.js";
 import {
   compareWithLatestRelease,
@@ -342,7 +341,12 @@ interface PendingCodexForegroundStart {
   promise: Promise<void>;
   resolve(): void;
   cancelRequested: boolean;
-  submitted: boolean;
+  submitted: {
+    client: CodexAppServerClient;
+    foregroundTurnId: string;
+    nativeTurnId: string | null;
+    ended: boolean;
+  } | null;
 }
 
 interface IdentifiedCodexInterrupt {
@@ -2668,9 +2672,11 @@ function getCodexEventTurnId(params: {
 const CodexEventTurnAbortedNotificationSchema = z
   .object({
     ...CodexEventThreadIdFields,
+    ...CodexEventTurnIdFields,
     msg: z
       .object({
         ...CodexEventThreadIdFields,
+        ...CodexEventTurnIdFields,
         type: z.literal("turn_aborted"),
         reason: z.string().optional(),
       })
@@ -2681,9 +2687,11 @@ const CodexEventTurnAbortedNotificationSchema = z
 const CodexEventTaskCompleteNotificationSchema = z
   .object({
     ...CodexEventThreadIdFields,
+    ...CodexEventTurnIdFields,
     msg: z
       .object({
         ...CodexEventThreadIdFields,
+        ...CodexEventTurnIdFields,
         type: z.literal("task_complete"),
       })
       .passthrough(),
@@ -2861,6 +2869,7 @@ type ParsedCodexNotification =
   | { kind: "turn_started"; turnId: string; threadId: string | null }
   | {
       kind: "turn_completed";
+      turnId: string | null;
       status: string;
       errorMessage: string | null;
       threadId: string | null;
@@ -3048,6 +3057,7 @@ const CodexNotificationSchema = z.union([
     .transform(
       ({ params }): ParsedCodexNotification => ({
         kind: "turn_completed",
+        turnId: params.turn.id ?? null,
         status: params.turn.status,
         errorMessage: params.turn.error?.message ?? null,
         threadId: params.threadId ?? null,
@@ -3502,6 +3512,7 @@ const CodexNotificationSchema = z.union([
     .transform(
       ({ params }): ParsedCodexNotification => ({
         kind: "turn_completed",
+        turnId: getCodexEventTurnId(params),
         status: "interrupted",
         errorMessage: null,
         threadId: getCodexEventThreadId(params),
@@ -3522,6 +3533,7 @@ const CodexNotificationSchema = z.union([
     .transform(
       ({ params }): ParsedCodexNotification => ({
         kind: "turn_completed",
+        turnId: getCodexEventTurnId(params),
         status: "completed",
         errorMessage: null,
         threadId: getCodexEventThreadId(params),
@@ -4966,16 +4978,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
 
     let resolveStart!: () => void;
-    const pendingStart = {
+    const pendingStart: PendingCodexForegroundStart = {
       promise: new Promise<void>((resolve) => {
         resolveStart = resolve;
       }),
       resolve: () => resolveStart(),
       cancelRequested: false,
-      submitted: false,
+      submitted: null,
     };
     this.pendingForegroundStart = pendingStart;
-    let submittedClient: CodexAppServerClient | null = null;
     const assertNotCanceled = () => {
       if (pendingStart.cancelRequested) throw new AgentTurnStartCanceledError();
     };
@@ -5004,6 +5015,9 @@ export class CodexAppServerAgentSession implements AgentSession {
 
       assertNotCanceled();
       const turnStart = await this.buildTurnStartParams(effectivePrompt, options);
+      // The interrupted turn's commands end before this turn begins, so none of them
+      // outlives it into the new turn.
+      await this.waitForInterruptedTurnCleanup();
       assertNotCanceled();
       const turnId = this.createTurnId();
       this.activeForegroundTurnId = turnId;
@@ -5029,18 +5043,17 @@ export class CodexAppServerAgentSession implements AgentSession {
         hasDeveloperInstructions: turnStart.hasDeveloperInstructions,
         hasCodexConfig: turnStart.hasCodexConfig,
       });
-      // The interrupted turn's commands end before this turn begins, so none of them
-      // outlives it into the new turn.
-      await this.waitForInterruptedTurnCleanup();
-      if (pendingStart.cancelRequested) {
-        throw new AgentTurnStartCanceledError();
-      }
-      submittedClient = this.client;
-      pendingStart.submitted = true;
-      await submittedClient.request("turn/start", turnStart.params, TURN_START_TIMEOUT_MS);
+      const client = this.client;
+      pendingStart.submitted = {
+        client,
+        foregroundTurnId: turnId,
+        nativeTurnId: null,
+        ended: false,
+      };
+      await client.request("turn/start", turnStart.params, TURN_START_TIMEOUT_MS);
       return { turnId };
     } catch (error) {
-      return await this.handleTurnStartFailure({ error, pendingStart, submittedClient });
+      return await this.handleTurnStartFailure(error, pendingStart);
     } finally {
       if (this.pendingForegroundStart === pendingStart) {
         this.pendingForegroundStart = null;
@@ -5049,19 +5062,27 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async handleTurnStartFailure(input: {
-    error: unknown;
-    pendingStart: PendingCodexForegroundStart;
-    submittedClient: CodexAppServerClient | null;
-  }): Promise<never> {
-    const { error, pendingStart, submittedClient } = input;
+  private async handleTurnStartFailure(
+    error: unknown,
+    pendingStart: PendingCodexForegroundStart,
+  ): Promise<{ turnId: string }> {
+    const submitted = pendingStart.submitted;
     if (
       error instanceof CodexAppServerRequestTimeoutError &&
       error.method === "turn/start" &&
-      submittedClient
+      submitted
     ) {
+      await this.pendingNotifications;
+      if (submitted.ended) return { turnId: submitted.foregroundTurnId };
+      if (this.client !== submitted.client) {
+        throw new CodexMessageDeliveryError({
+          message: "Codex startup acknowledgement was lost. Delivery is unconfirmed.",
+          deliveryOutcome: "unknown",
+          cause: error,
+        });
+      }
       try {
-        await this.retireInterruptedClient(submittedClient);
+        await this.retireInterruptedClient(submitted.client);
       } catch (cause) {
         throw new CodexMessageDeliveryError({
           message:
@@ -7299,6 +7320,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       pendingIdentification &&
       pendingIdentification.foregroundTurnId === this.activeForegroundTurnId
     ) {
+      const submitted = this.pendingForegroundStart?.submitted;
+      if (submitted?.foregroundTurnId === pendingIdentification.foregroundTurnId) {
+        submitted.nativeTurnId = parsed.turnId;
+      }
       pendingIdentification.resolve(parsed.turnId);
       this.pendingForegroundTurnIdentification = null;
     }
@@ -7331,6 +7356,16 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       this.emitSubAgentActivityUpdate(subAgentCallId, status);
       return;
+    }
+    const submitted = this.pendingForegroundStart?.submitted;
+    if (
+      submitted &&
+      submitted.foregroundTurnId === this.activeForegroundTurnId &&
+      submitted.nativeTurnId !== null &&
+      submitted.nativeTurnId === parsed.turnId
+    ) {
+      // This evidence survives a later autonomous turn taking over the connection.
+      submitted.ended = true;
     }
     this.completePendingRootCompactions();
     // What a turn that was not interrupted leaves running, it left on purpose; no later
@@ -8537,16 +8572,23 @@ export class CodexAppServerAgentClient implements AgentClient {
   private async readInstalledCodex(signal: AbortSignal): Promise<InstalledCodex> {
     const installed = await this.resolveInstalledCommand();
     if (!installed) return { status: "not_installed" };
-    const output = await readCommandVersionOutput({
-      command: installed.command,
-      args: [...installed.args, "--version"],
-      env: this.runtimeSettings?.env,
-      signal,
-    });
+    const output = await this.readLaunchVersion(installed, signal);
     return {
       status: "installed",
       version: readCodexVersionLabel(output),
     };
+  }
+
+  private readLaunchVersion(
+    launch: CodexAppServerLaunchPrefix,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    return readCommandVersionOutput({
+      command: launch.command,
+      args: [...launch.args, "--version"],
+      env: this.runtimeSettings?.env,
+      signal,
+    });
   }
 
   /** The command a session would launch, or null when Codex is not installed. */
@@ -8593,7 +8635,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       this.goalsEnabledPromise = (async () => {
         try {
           const launchPrefix = await resolveCodexLaunchPrefix(this.runtimeSettings);
-          const versionOutput = await resolveBinaryVersion(launchPrefix.command);
+          const versionOutput = await this.readLaunchVersion(launchPrefix);
           const enabled = codexVersionAtLeast(versionOutput, CODEX_GOALS_MIN_VERSION);
           this.logger.trace(
             {
@@ -8625,7 +8667,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     try {
       const launchPrefix = await resolveCodexLaunchPrefix(this.runtimeSettings);
       signal?.throwIfAborted();
-      const versionOutput = await resolveBinaryVersion(launchPrefix.command, signal);
+      const versionOutput = await this.readLaunchVersion(launchPrefix, signal);
       signal?.throwIfAborted();
       const enabled = codexVersionAtLeast(versionOutput, CODEX_AUTO_REVIEW_MIN_VERSION);
       this.logger.trace(

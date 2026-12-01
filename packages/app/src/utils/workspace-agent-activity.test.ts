@@ -312,6 +312,61 @@ describe("workspace agent activity index", () => {
     expect(next.get("workspace-a")?.enteredAt).toEqual(new Date("2026-06-01T10:00:00.000Z"));
   });
 
+  it("keeps the entry time while another agent in the same status becomes the latest", () => {
+    const running = (id: string, updatedAt: string) =>
+      agent({ id, workspaceId: "workspace-a", status: "running", updatedAt });
+    const previous = buildWorkspaceAgentActivityIndex(
+      new Map([
+        ["first", running("first", "2026-06-01T10:00:00.000Z")],
+        ["second", running("second", "2026-06-01T10:01:00.000Z")],
+      ]),
+    );
+
+    const next = buildWorkspaceAgentActivityIndex(
+      new Map([
+        ["first", running("first", "2026-06-01T10:02:00.000Z")],
+        ["second", running("second", "2026-06-01T10:01:00.000Z")],
+      ]),
+      previous,
+    );
+
+    expect(next.get("workspace-a")).toEqual({
+      agentId: "first",
+      status: "running",
+      enteredAt: new Date("2026-06-01T10:01:00.000Z"),
+    });
+  });
+
+  it("records a new entry time when another agent raises attention in the same status", () => {
+    const attention = (id: string, at: string) =>
+      agent({
+        id,
+        workspaceId: "workspace-a",
+        updatedAt: at,
+        attentionTimestamp: at,
+        requiresAttention: true,
+        attentionReason: "finished",
+      });
+    const previous = buildWorkspaceAgentActivityIndex(
+      new Map([["first", attention("first", "2026-06-01T10:00:00.000Z")]]),
+    );
+
+    const next = buildWorkspaceAgentActivityIndex(
+      new Map([
+        ["first", attention("first", "2026-06-01T10:00:00.000Z")],
+        ["second", attention("second", "2026-06-01T10:05:00.000Z")],
+      ]),
+      previous,
+    );
+
+    expect(previous.get("workspace-a")?.status).toBe("attention");
+    expect(next.get("workspace-a")).toEqual({
+      agentId: "second",
+      status: "attention",
+      enteredAt: new Date("2026-06-01T10:05:00.000Z"),
+    });
+  });
+
   it("records a new entry time when an agent changes status", () => {
     const previous = buildWorkspaceAgentActivityIndex(
       new Map([

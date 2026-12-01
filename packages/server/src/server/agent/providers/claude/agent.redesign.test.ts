@@ -1349,7 +1349,7 @@ test("a background subagent's frames never open a turn while the main session is
   await session.close();
 });
 
-test("a rate-limit event reports the account's usage, and each turn's result asks for a refetch", async () => {
+test("a rate-limit event reports the account's usage, and a turn's result reports nothing", async () => {
   const session = await createSession();
   const internal: SessionStateInternals = asInternals(session);
   const queryMock = createPendingQueryMock();
@@ -1409,22 +1409,14 @@ test("a rate-limit event reports the account's usage, and each turn's result ask
     },
   ]);
 
-  // An event without utilization reports nothing; every result asks for the turn's usage.
+  // An event without utilization reports nothing, and a result reports nothing: the account's
+  // usage moves only by what a rate-limit event carries, so a turn end never costs a vendor fetch.
   events.length = 0;
   await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
   await internal.routeSdkMessageFromPump(rateLimitEvent, queryMock);
+  await internal.routeSdkMessageFromPump(successResult(), queryMock);
+  expect(events.map((event) => event.type)).toContain("turn_completed");
   expect(usageEvents()).toEqual([]);
-  await internal.routeSdkMessageFromPump(successResult(), queryMock);
-  expect(usageEvents()).toEqual([
-    expect.objectContaining({ type: "usage_observed", sourceId: "claude", windows: [] }),
-  ]);
-  // The refetch request follows the turn's own events, so consumers see the turn end first.
-  const types = events.map((event) => event.type);
-  expect(types).toContain("turn_completed");
-  expect(types.at(-1)).toBe("usage_observed");
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-  await internal.routeSdkMessageFromPump(successResult(), queryMock);
-  expect(usageEvents()).toHaveLength(2);
 
   await session.close();
 });
