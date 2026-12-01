@@ -441,8 +441,7 @@ async function resolvePromptSource(
  * chat mentions, notify-on-finish) MUST go through this so behavior can never
  * drift between them.
  *
- * The prompt does not wait in the agent's message queue, and it does not jump it either:
- * messages already queued for the agent are delivered ahead of it in the same provider prompt.
+ * The direct prompt goes to the provider on its own.
  *
  * When `unarchive` is false and the agent is archived, the call is a silent
  * no-op (returns the normal turn-start disposition) — the agent is not run.

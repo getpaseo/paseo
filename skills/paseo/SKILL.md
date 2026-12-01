@@ -94,17 +94,17 @@ Agent-scoped `create_agent` defaults `notifyOnFinish` to true. Set it to `false`
 
 ## Sending prompts to agents
 
-**`send_agent_prompt`** — `{ agentId, prompt, activeTurnBehavior? }`. Sends a follow-up to an existing agent and returns at once.
+**`send_agent_prompt`** — `{ agentId, prompt, activeTurnBehavior?, batchable? }`. Sends a follow-up to an existing agent and returns at once.
 
 Leave `activeTurnBehavior` out unless the message cannot wait. It decides what happens when the agent is mid-turn:
 
-- `queue` (default): the message waits for the turn to end.
+- `queue` (default): the message waits for the turn to end. Adjacent agent messages can share the next turn. Set `batchable: false` when this message needs its own turn.
 - `steer`: the agent reads the message at its next step and keeps working. If its provider cannot steer, the turn is interrupted instead.
 - `interrupt`: the turn stops, and a new turn starts with the message.
 
-Read `guidance` in the response. If it says your message is waiting and the message cannot wait, such as a course correction, send a short follow-up with `steer` or `interrupt`. Do not resend the message: the follow-up carries it, and a resent message is read twice.
+Use `steer` for a message the recipient needs to see now. It leaves earlier queued messages waiting. Read `guidance` in the response to see what the daemon did.
 
-A steer the agent has not read is lost if its turn stops or is interrupted, along with the messages it carried. For a message that must arrive, use `queue` or `interrupt`.
+A steer the agent has not read is lost if its turn stops or is interrupted. For a message that must arrive, use `queue` or `interrupt`.
 
 ## Agent profiles and provider discovery
 

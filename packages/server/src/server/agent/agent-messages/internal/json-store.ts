@@ -14,6 +14,7 @@ import {
   enqueueIntoQueue,
   markDispatchingInQueue,
   markHeldInQueue,
+  markUnheldInQueue,
   promoteInQueue,
   removeFromQueue,
   revertDispatchingInQueue,
@@ -32,11 +33,13 @@ const PersistedQueuedMessageSchema = z.object({
   text: z.string(),
   attachments: z.array(AgentAttachmentSchema),
   source: agentPromptSourceSchema.nullable(),
+  batchable: z.boolean().optional(),
   sessionMode: z.string().min(1).optional(),
   providerSwitch: QueuedProviderSwitchSchema.optional(),
   unarchive: z.boolean(),
   clearPendingPermissions: z.boolean(),
   urgency: z.enum(["steer", "interrupt"]).nullable(),
+  promoted: z.boolean().optional(),
   held: z.boolean(),
   state: z.enum(["queued", "dispatching"]),
   dispatchAttemptedAt: z.string().min(1).optional(),
@@ -46,7 +49,11 @@ const PersistedQueuedMessageSchema = z.object({
 const PersistedRecipientQueueFileSchema = z.object({
   version: z.literal(1),
   nextSeq: z.number().int().positive(),
-  items: z.array(PersistedQueuedMessageSchema),
+  items: z
+    .array(PersistedQueuedMessageSchema)
+    .transform((items) =>
+      items.map((item) => ({ ...item, batchable: item.batchable ?? item.source !== null })),
+    ),
 });
 
 /** The file is there and readable, but does not hold this recipient's queue. */
@@ -211,6 +218,8 @@ export function createJsonAgentMessageQueueStore(
     revertDispatching: (recipientId, ids) =>
       mutate(recipientId, (current) => revertDispatchingInQueue(current, ids)),
     markHeld: (recipientId) => mutate(recipientId, (current) => markHeldInQueue(current)),
+    markUnheld: (recipientId, ids) =>
+      mutate(recipientId, (current) => markUnheldInQueue(current, ids)),
     promote: (recipientId, targetId, urgency) =>
       mutate(recipientId, (current) => promoteInQueue(current, targetId, urgency)),
     withdraw: (recipientId, id) => mutate(recipientId, (current) => withdrawFromQueue(current, id)),

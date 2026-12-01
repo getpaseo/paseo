@@ -5139,16 +5139,21 @@ describe("message order for one recipient", () => {
       expect(delivery.hasPending(recipient.id)).toBe(false);
     }
     /** Resolves when the message is queued; a steer or an interrupt by default when it is dispatched. */
-    function agentSends(
+    async function agentSends(
       prompt: string,
       activeTurnBehavior: "queue" | "steer" | "interrupt" = "queue",
       awaitDispatch = activeTurnBehavior !== "queue",
+      batchable?: boolean,
     ) {
-      return invokeToolWithParsedInput(
+      const result = await invokeToolWithParsedInput(
         agentSend,
-        { agentId: recipient.id, prompt, notifyOnFinish: false, activeTurnBehavior },
-        awaitDispatch,
+        { agentId: recipient.id, prompt, notifyOnFinish: false, activeTurnBehavior, batchable },
+        false,
       );
+      const { messageId } = result.structuredContent;
+      if (awaitDispatch && typeof messageId === "string")
+        await delivery.dispatchOf(recipient.id, messageId);
+      return result;
     }
 
     await agentSends("Original work");
@@ -5184,7 +5189,7 @@ describe("message order for one recipient", () => {
     };
   }
 
-  it("an interrupt delivers the message queued before it first, in the same turn", async () => {
+  it("an interrupt starts a replacement turn and leaves the queued message waiting", async () => {
     const recipient = await setupRecipient();
     try {
       await recipient.agentSends("Go ahead and cut the release");
@@ -5194,21 +5199,21 @@ describe("message order for one recipient", () => {
       await recipient.agentSends("Pause the release", "interrupt");
 
       expect(recipient.prompt(1)).toEqual([
-        { from: recipient.senderId, text: "Go ahead and cut the release" },
         { from: recipient.senderId, text: "Pause the release" },
       ]);
-      // The older steer is spent: the pause turn ending starts nothing.
       recipient.session.finishTurn();
       recipient.advance(10 * 60_000);
       await recipient.settled();
-      expect(recipient.session.prompts).toHaveLength(2);
-      expect(recipient.agentManager.getAgent(recipient.recipientId)?.lifecycle).toBe("idle");
+      expect(recipient.session.prompts).toHaveLength(3);
+      expect(recipient.prompt(2)).toEqual([
+        { from: recipient.senderId, text: "Go ahead and cut the release" },
+      ]);
     } finally {
       await recipient.cleanup();
     }
   });
 
-  it("a steer carries the message queued before it into the running turn", async () => {
+  it("a steer joins the running turn by itself", async () => {
     const recipient = await setupRecipient({ steerResult: "accepted" });
     try {
       await recipient.agentSends("Report the test results");
@@ -5219,17 +5224,19 @@ describe("message order for one recipient", () => {
         parseAgentMessages(String(recipient.session.steeredPrompts[0]))?.map(
           (message) => message.text,
         ),
-      ).toEqual(["Report the test results", "Use the staging database"]);
+      ).toEqual(["Use the staging database"]);
       recipient.session.finishTurn();
       recipient.advance(10 * 60_000);
       await recipient.settled();
-      expect(recipient.session.prompts).toHaveLength(1);
+      expect(recipient.prompt(1)).toEqual([
+        { from: recipient.senderId, text: "Report the test results" },
+      ]);
     } finally {
       await recipient.cleanup();
     }
   });
 
-  it("a person's prompt takes the queued message into its own turn", async () => {
+  it("a person's prompt starts before the queued message", async () => {
     const recipient = await setupRecipient();
     try {
       await recipient.agentSends("Go ahead and cut the release");
@@ -5237,10 +5244,7 @@ describe("message order for one recipient", () => {
 
       await recipient.personSends("Pause the release");
 
-      expect(recipient.prompt(1)).toEqual([
-        { from: recipient.senderId, text: "Go ahead and cut the release" },
-        { from: "person", text: "Pause the release" },
-      ]);
+      expect(recipient.session.prompts[1]).toBe("Pause the release");
       const rows = await recipient.agentManager.getTimeline(recipient.recipientId);
       expect(rows.flatMap((row) => (row.type === "user_message" ? [row.text] : []))).toEqual([
         "Pause the release",
@@ -5248,13 +5252,15 @@ describe("message order for one recipient", () => {
       recipient.session.finishTurn();
       recipient.advance(10 * 60_000);
       await recipient.settled();
-      expect(recipient.session.prompts).toHaveLength(2);
+      expect(recipient.prompt(2)).toEqual([
+        { from: recipient.senderId, text: "Go ahead and cut the release" },
+      ]);
     } finally {
       await recipient.cleanup();
     }
   });
 
-  it("Stop holds the queued steer for the recipient's next prompt", async () => {
+  it("a direct prompt releases the Stop-held queue for when its turn ends", async () => {
     const recipient = await setupRecipient();
     try {
       await recipient.agentSends("Go ahead and cut the release");
@@ -5268,9 +5274,11 @@ describe("message order for one recipient", () => {
       expect(recipient.agentManager.getAgent(recipient.recipientId)?.lifecycle).toBe("idle");
 
       await recipient.personSends("Carry on");
-      expect(recipient.prompt(1)).toEqual([
+      expect(recipient.session.prompts[1]).toBe("Carry on");
+      recipient.session.finishTurn();
+      await recipient.settled();
+      expect(recipient.prompt(2)).toEqual([
         { from: recipient.senderId, text: "Go ahead and cut the release" },
-        { from: "person", text: "Carry on" },
       ]);
     } finally {
       await recipient.cleanup();
@@ -5300,7 +5308,7 @@ describe("message order for one recipient", () => {
     }
   });
 
-  it("prompts sent while the provider is still starting a turn reach it in the order sent", async () => {
+  it("prompts queued during a starting turn stay in order after a direct send", async () => {
     const recipient = await setupRecipient();
     try {
       const acknowledgeStart = recipient.session.holdTurnStart();
@@ -5315,15 +5323,15 @@ describe("message order for one recipient", () => {
       acknowledgeStart();
       await Promise.all([interrupt, person]);
 
-      expect(recipient.prompt(2)).toEqual([
-        { from: recipient.senderId, text: "Go ahead and cut the release" },
-        { from: "person", text: "Pause the release" },
-      ]);
+      expect(recipient.session.prompts[2]).toBe("Pause the release");
       recipient.session.finishTurn();
       recipient.advance(2000);
       await recipient.settled();
       expect(recipient.session.prompts).toHaveLength(4);
-      expect(recipient.prompt(3)).toEqual([{ from: recipient.senderId, text: "Tests passed" }]);
+      expect(recipient.prompt(3)).toEqual([
+        { from: recipient.senderId, text: "Go ahead and cut the release" },
+        { from: recipient.senderId, text: "Tests passed" },
+      ]);
     } finally {
       await recipient.cleanup();
     }
@@ -5345,10 +5353,10 @@ describe("message order for one recipient", () => {
       // interrupt started on its own would show up as a prompt between the two.
       await recipient.personSends("Carry on");
       expect(recipient.session.prompts).toHaveLength(3);
-      expect(recipient.prompt(2)).toEqual([
-        { from: recipient.senderId, text: "Skip the backup" },
-        { from: "person", text: "Carry on" },
-      ]);
+      expect(recipient.session.prompts[2]).toBe("Carry on");
+      recipient.session.finishTurn();
+      await recipient.settled();
+      expect(recipient.prompt(3)).toEqual([{ from: recipient.senderId, text: "Skip the backup" }]);
     } finally {
       await recipient.cleanup();
     }
@@ -5384,7 +5392,7 @@ describe("message order for one recipient", () => {
     }
   });
 
-  it("the first interrupt after Stop takes the held messages along in one turn", async () => {
+  it("the first interrupt after Stop runs separately from held messages", async () => {
     const recipient = await setupRecipient();
     try {
       recipient.session.holdTurnStart();
@@ -5402,20 +5410,45 @@ describe("message order for one recipient", () => {
       providerStops();
       await stopping;
       await person;
-      await recipient.settled();
-
-      expect(recipient.session.prompts).toHaveLength(3);
+      await vi.waitFor(() => expect(recipient.session.prompts).toHaveLength(3));
       expect(recipient.prompt(2)).toEqual([
+        { from: recipient.senderId, text: "Stop after the schema step" },
+      ]);
+
+      recipient.session.finishTurn();
+      await recipient.settled();
+      expect(recipient.prompt(3)).toEqual([
         { from: recipient.senderId, text: "Skip the backup" },
         { from: recipient.senderId, text: "Use the staging database" },
-        { from: recipient.senderId, text: "Stop after the schema step" },
       ]);
     } finally {
       await recipient.cleanup();
     }
   });
 
-  it("a queued message returns to the queue when the provider rejects the person's turn", async () => {
+  it("accepts batchable false on an agent-to-agent queue send", async () => {
+    const recipient = await setupRecipient();
+    try {
+      await recipient.agentSends("First queued task", "queue", false, false);
+      await recipient.agentSends("Second queued task");
+      recipient.advance(2000);
+      recipient.session.finishTurn();
+
+      await vi.waitFor(() => expect(recipient.session.prompts).toHaveLength(2));
+      expect(recipient.prompt(1)).toEqual([
+        { from: recipient.senderId, text: "First queued task" },
+      ]);
+      recipient.session.finishTurn();
+      await recipient.settled();
+      expect(recipient.prompt(2)).toEqual([
+        { from: recipient.senderId, text: "Second queued task" },
+      ]);
+    } finally {
+      await recipient.cleanup();
+    }
+  });
+
+  it("a queued message stays waiting when the provider rejects a person's turn", async () => {
     const recipient = await setupRecipient();
     try {
       await recipient.agentSends("Go ahead and cut the release");
@@ -5425,12 +5458,9 @@ describe("message order for one recipient", () => {
       await expect(recipient.personSends("Pause the release")).rejects.toThrow(
         "Provider is overloaded",
       );
-      expect(recipient.prompt(1)).toEqual([
-        { from: recipient.senderId, text: "Go ahead and cut the release" },
-        { from: "person", text: "Pause the release" },
-      ]);
+      expect(recipient.session.prompts[1]).toBe("Pause the release");
 
-      // The provider never took that prompt, so the steer is delivered on its own.
+      // The provider rejected the direct turn, so the queue can now continue.
       recipient.advance(2000);
       await recipient.settled();
       expect(recipient.session.prompts).toHaveLength(3);

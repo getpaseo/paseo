@@ -1392,11 +1392,17 @@ function createToolCatalog(
     agentId: z.string(),
     prompt: z.string(),
     sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
+    batchable: z
+      .boolean()
+      .optional()
+      .describe(
+        "For agent-scoped queue sends. Defaults to true for agent senders. Set false to give this message its own turn.",
+      ),
   };
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
     activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional().describe(
-      'Leave this out unless the message cannot wait. Default "queue": the message waits until the agent\'s running turn ends. "steer": the message joins the running turn; a provider that cannot steer interrupts the turn instead. "interrupt": the running turn stops and a new turn starts with the message. A steer or interrupt carries the messages you queued before it, in order.',
+      'Default "queue": wait until the running turn ends. Use "steer" when the recipient needs to see a message now. The message joins the running turn and leaves queued messages waiting. If the provider cannot steer, it starts a replacement turn. "interrupt" always replaces the running turn.',
     ),
     notifyOnFinish: z
       .boolean()
@@ -2100,7 +2106,7 @@ function createToolCatalog(
       title: "Send agent prompt",
       description:
         scope === "agent"
-          ? "Send a message to another agent. The response returns at once. Its guidance says whether the message waits for the running turn to end, joins it, or interrupts it, and how to deliver a waiting message now. Leave activeTurnBehavior out unless the message cannot wait. The recipient reads your messages in the order you sent them. A steer the recipient has not read is lost if its turn stops or is interrupted, along with the messages it carried. Completion reports include the target’s last response by default. Paseo supplies caller identity."
+          ? "Send a message to another agent. The default is queue, which waits for the running turn to end. Use steer when the recipient needs to see a message now. It joins the running turn and leaves queued messages waiting. A steer the recipient has yet to read is lost if its turn stops. Completion reports include the target’s last response by default. Paseo supplies caller identity."
           : "Send a prompt to an agent. A running turn is interrupted unless activeTurnBehavior is steer.",
       inputSchema: sendAgentPromptInputSchema,
       outputSchema: {
@@ -2119,6 +2125,7 @@ function createToolCatalog(
       sessionMode,
       notifyOnFinish = Boolean(callerAgentId),
       activeTurnBehavior,
+      batchable,
     }) => {
       if (callerAgentId && !agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
@@ -2163,6 +2170,7 @@ function createToolCatalog(
             },
             sessionMode,
             activeTurnBehavior,
+            batchable,
             onDispatch: confirmDispatch,
           })
           .catch((error) => {

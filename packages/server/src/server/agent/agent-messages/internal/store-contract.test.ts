@@ -43,7 +43,8 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     enqueuedAt: overrides.enqueuedAt ?? "2026-11-30T07:00:00.000Z",
     text: overrides.text ?? "hello world",
     attachments: overrides.attachments ?? [],
-    source: overrides.source === undefined ? null : overrides.source,
+    source: overrides.source ?? null,
+    batchable: overrides.batchable ?? overrides.source != null,
     ...(overrides.sessionMode !== undefined ? { sessionMode: overrides.sessionMode } : {}),
     ...(overrides.providerSwitch ? { providerSwitch: overrides.providerSwitch } : {}),
     unarchive: overrides.unarchive ?? true,
@@ -53,6 +54,33 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     ...(overrides.fingerprint !== undefined ? { fingerprint: overrides.fingerprint } : {}),
   };
 }
+
+test("legacy queue files infer batchability from each message source", async () => {
+  const home = await createTempHome();
+  const queuePath = join(home, "agent-queues");
+  await mkdir(queuePath, { recursive: true });
+  const legacyItem = (overrides: Partial<EnqueueStoreInput>, seq: number) => {
+    const { batchable: _batchable, ...item } = makeInput(overrides);
+    return { ...item, seq, state: "queued" };
+  };
+  await writeFile(
+    join(queuePath, "agent-1.json"),
+    JSON.stringify({
+      version: 1,
+      nextSeq: 3,
+      items: [
+        legacyItem({ id: "person" }, 1),
+        legacyItem({ id: "agent", source: { kind: "agent-message", agentId: "sender" } }, 2),
+      ],
+    }),
+  );
+
+  const store = createJsonAgentMessageQueueStore(home);
+  expect(await store.listByRecipient("agent-1")).toMatchObject([
+    { id: "person", batchable: false },
+    { id: "agent", batchable: true },
+  ]);
+});
 
 interface AdapterFactory {
   name: string;
@@ -155,6 +183,7 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
           },
         ],
         source: null,
+        batchable: false,
         sessionMode: "code",
         unarchive: true,
         clearPendingPermissions: false,

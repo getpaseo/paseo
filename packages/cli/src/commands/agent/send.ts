@@ -33,6 +33,7 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 
 export interface AgentSendOptions extends CommandOptions {
   behavior?: AgentActiveTurnBehavior;
+  batchable?: boolean;
   wait?: boolean;
   image?: string[];
   prompt?: string;
@@ -50,9 +51,11 @@ export function addSendOptions(cmd: Command): Command {
     .addOption(
       new Option(
         "--behavior <behavior>",
-        "Leave out unless the message cannot wait. From an agent (PASEO_AGENT_ID set): queue (default) waits for the running turn to end, steer joins it, interrupt replaces it. From a person: interrupt (default), steer, or queue",
+        "From an agent (PASEO_AGENT_ID set), queue is the default. Use steer when the recipient needs to see a message now. It joins the running turn and leaves queued messages waiting. Interrupt starts a replacement turn. From a person, interrupt is the default.",
       ).choices(["queue", "steer", "interrupt"]),
     )
+    .option("--batchable", "Allow this queued message to share a turn")
+    .option("--no-batchable", "Give this queued message its own turn")
     .option("--no-wait", "Return immediately without waiting for completion");
 }
 
@@ -189,6 +192,36 @@ function sendReceiptMessage(receipt: AgentMessageReceipt): string {
   return receipt.guidance ?? "Message queued for delivery after the current turn ends";
 }
 
+function assertQueueBehavior(
+  batchable: boolean | undefined,
+  requested: AgentActiveTurnBehavior | undefined,
+  sourceAgentId: string | undefined,
+): void {
+  const behavior = requested ?? (sourceAgentId ? "queue" : "interrupt");
+  if (batchable !== undefined && behavior !== "queue") {
+    throw {
+      code: "BATCHABLE_REQUIRES_QUEUE",
+      message: "Use --behavior queue with --batchable or --no-batchable.",
+    } satisfies CommandError;
+  }
+}
+
+function assertBatchableSupported(
+  batchable: boolean | undefined,
+  client: Pick<Awaited<ReturnType<typeof connectToDaemon>>, "getLastServerInfoMessage">,
+): void {
+  // COMPAT(agentQueueBatchable): added after v0.18.2, remove after 2027-06-01 once the host floor supports it.
+  if (
+    batchable !== undefined &&
+    client.getLastServerInfoMessage()?.features?.agentQueueBatchable !== true
+  ) {
+    throw {
+      code: "QUEUE_BATCHABLE_UNSUPPORTED",
+      message: "Update the Paseo host to use --batchable or --no-batchable.",
+    } satisfies CommandError;
+  }
+}
+
 export async function runSendCommand(
   agentIdArg: string,
   prompt: string | undefined,
@@ -211,19 +244,24 @@ export async function runSendCommand(
     promptFile: options.promptFile,
   });
 
+  const sourceAgentId = process.env.PASEO_AGENT_ID?.trim() || undefined;
+  assertQueueBehavior(options.batchable, options.behavior, sourceAgentId);
+
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
+    assertBatchableSupported(options.batchable, client);
+
     // Read image files if provided
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
-    const sourceAgentId = process.env.PASEO_AGENT_ID?.trim() || undefined;
     // Send the message
     const receipt = await client.sendAgentMessage(agentIdArg, promptInput, {
       images,
       sourceAgentId,
       activeTurnBehavior: options.behavior,
+      batchable: options.batchable,
     });
 
     // If --no-wait, return immediately

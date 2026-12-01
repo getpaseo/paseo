@@ -14,9 +14,6 @@ interface Admission {
   immediateWhenIdle?: boolean;
 }
 
-const DO_NOT_REPEAT =
-  "The follow-up carries this message ahead of it, so do not send this message again.";
-
 /**
  * Tells the sender, at admission, what happens to its message and how to change it. Built from
  * facts known now, not from the outcome: a provider that can steer may still refuse one steer.
@@ -31,9 +28,9 @@ export function describeAgentMessage(admission: Admission): string {
     const waiting =
       "Queued, not delivered yet. The agent is working and reads your message when its current turn ends.";
     const followUp = canSteer
-      ? 'If the message cannot wait, send a short follow-up with activeTurnBehavior "steer" (it joins the running turn) or "interrupt" (it stops the turn and starts a new one).'
-      : 'If the message cannot wait, send a short follow-up with activeTurnBehavior "interrupt" (it stops the turn and starts a new one). This agent\'s provider cannot steer, so "steer" also stops the turn.';
-    return `${waiting} ${followUp} ${DO_NOT_REPEAT}`;
+      ? 'If you need to send something now, use a separate message with activeTurnBehavior "steer" (it joins the running turn) or "interrupt" (it stops the turn and starts a new one).'
+      : 'If you need to send something now, use a separate message with activeTurnBehavior "interrupt" (it stops the turn and starts a new one). This agent\'s provider cannot steer, so "steer" also stops the turn.';
+    return `${waiting} ${followUp} This queued message stays in the queue.`;
   }
   if (!running) return "The agent is idle, so your message starts a turn now.";
   if (activeTurnBehavior === "interrupt")

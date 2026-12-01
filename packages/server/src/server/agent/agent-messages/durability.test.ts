@@ -284,27 +284,63 @@ test("Stop holds the queue across a restart until it is promoted", async () => {
   await second.delivery.close();
 });
 
-test("a prompt sent after a restart carries the held messages", async () => {
+test("restored urgent messages with session modes dispatch separately while the recipient is running", async () => {
+  const home = await createHome();
+  const store = createJsonAgentMessageQueueStore(home);
+  for (const id of ["first", "second"]) {
+    await store.enqueue({
+      id,
+      recipientId: "parent",
+      enqueuedAt: "2026-11-30T07:00:00.000Z",
+      text: id,
+      attachments: [],
+      source: peer,
+      batchable: true,
+      sessionMode: "plan",
+      unarchive: true,
+      clearPendingPermissions: false,
+      urgency: "steer",
+      held: false,
+    });
+  }
+
+  const daemon = openDaemon(home, { running: true });
+  await daemon.delivery.start();
+  await daemon.settle();
+  expect(daemon.ids()).toEqual([["first"]]);
+  await daemon.tick();
+  expect(daemon.ids()).toEqual([["first"], ["second"]]);
+  await daemon.delivery.close();
+});
+
+test("a person's prompt releases a saved hold across another restart", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });
   await queue(first.delivery, "held");
   await first.stop();
   await first.delivery.close();
 
-  const second = openDaemon(home);
+  const second = openDaemon(home, { running: true });
   await second.delivery.start();
   let prompt: AgentPromptInput = "";
   await second.delivery.sendDirect(
-    { recipientId: "parent", prompt: "continue", messageId: "next" },
-    async (joined) => {
-      prompt = joined.prompt;
+    { recipientId: "parent", prompt: "continue" },
+    async (direct) => {
+      prompt = direct.prompt;
       return { disposition: "turn_started" as const, started: Promise.resolve() };
     },
   );
   await second.settle();
-  expect(String(prompt)).toContain('message-id="held"');
-  expect(await second.saved("parent")).toEqual([]);
+  expect(prompt).toBe("continue");
+  expect(second.sent).toEqual([]);
+  expect(await second.saved("parent")).toEqual([{ id: "held", state: "queued", held: false }]);
   await second.delivery.close();
+
+  const third = openDaemon(home);
+  await third.delivery.start();
+  await third.tick();
+  expect(third.ids()).toEqual([["held"]]);
+  await third.delivery.close();
 });
 
 test("promoting releases the message and everything admitted before it, and nothing after", async () => {
