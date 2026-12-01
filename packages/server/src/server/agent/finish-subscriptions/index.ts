@@ -62,6 +62,7 @@ export interface FinishSubscription {
   links?: LinkedAssignment[];
   returns?: Record<string, LinkedTurn>;
   outcomes?: FinishObservationResult[];
+  lastOutcome?: FinishObservationResult;
   reported?: string[];
   outbox?: StoredNotice;
   retired?: boolean;
@@ -219,9 +220,9 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     for (const record of watch.records) await deps.store.remove(record.id);
   }
   /** A watch that supersedes its group's older ones once its prompt is dispatched. */
-  function attachPending(record: FinishSubscription): FinishRegistration {
+  function attachPending(record: FinishSubscription, restored = false): FinishRegistration {
     const predecessors = [...(watches.get(key(record)) ?? [])];
-    const watch = attach([record], true);
+    const watch = attach([record], true, restored);
     const group = watches.get(key(record))!;
     return {
       accept() {
@@ -269,7 +270,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (legacy.length) attach(legacy, false);
     for (const record of accepted) if (!legacy.includes(record)) attach([record], false, true);
     for (const { record, dispatched } of queued) {
-      const registration = attachPending(record);
+      const registration = attachPending(record, true);
       void dispatched
         .then(registration.accept, registration.reject)
         .catch((error) =>
@@ -597,9 +598,9 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       pendingWork: (outcome) => pendingWork(record, outcome),
       isAttributed: (outcome) => !record.trackAdmission || matchesOutcome(record, outcome),
       boundedLegacy: Boolean(!record.serverId && !record.trackAdmission && deps.currentTurn),
-      persistFollowing: (followingSince) =>
+      persistFollowing: (followingSince, lastOutcome) =>
         serialize(async () => {
-          for (const intent of watch.records) await save(intent, { followingSince });
+          for (const intent of watch.records) await save(intent, { followingSince, lastOutcome });
         }),
       reasonFor,
     });
@@ -654,7 +655,12 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         return { done: false };
       if (!outcome.initial) return undefined;
       if (!record.turn) return { done: false };
-      if (watch.restored && !record.followingSince && outcome.final?.status === "idle")
+      if (
+        watch.restored &&
+        !record.followingSince &&
+        !matchesOutcome(record, outcome) &&
+        (outcome.final?.status === "idle" || outcome.final?.status === "error")
+      )
         return {
           notice: { reason: "is unavailable", result: { ...outcome, lastMessage: null } },
           done: true,

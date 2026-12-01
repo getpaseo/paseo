@@ -7,6 +7,16 @@ import type { FinishSubscription, FinishSubscriptionStore } from "../index.js";
 
 const turnSchema = z.object({ sessionId: z.string(), turnId: z.string() });
 
+const outcomeSchema = z.object({
+  status: z.enum(["idle", "error"]),
+  final: AgentSnapshotPayloadSchema.nullable(),
+  sessionId: z.string().optional(),
+  turnId: z.string().optional(),
+  lastMessage: z.string().nullable(),
+  error: z.string().nullable(),
+  reason: z.literal("was canceled").optional(),
+});
+
 const recordsSchema = z.array(
   z.object({
     id: z.string().min(1),
@@ -23,19 +33,8 @@ const recordsSchema = z.array(
     returns: z
       .record(z.string(), turnSchema.extend({ paths: z.array(z.array(z.string())) }))
       .optional(),
-    outcomes: z
-      .array(
-        z.object({
-          status: z.enum(["idle", "error"]),
-          final: AgentSnapshotPayloadSchema.nullable(),
-          sessionId: z.string().optional(),
-          turnId: z.string().optional(),
-          lastMessage: z.string().nullable(),
-          error: z.string().nullable(),
-          reason: z.literal("was canceled").optional(),
-        }),
-      )
-      .optional(),
+    outcomes: z.array(outcomeSchema).optional(),
+    lastOutcome: outcomeSchema.optional(),
     reported: z.array(z.string()).optional(),
     retired: z.boolean().optional(),
     outbox: z

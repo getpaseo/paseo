@@ -246,6 +246,10 @@ const offerable = ({ message }: Ready): boolean => isOfferable(message);
  * Providers read a command from the raw start of the prompt: a slash and a name with no
  * second slash in it. A path such as `/tmp/build.log` is plain text.
  */
+function isAmbiguousStart(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
 function isCommand(prompt: AgentPromptInput): boolean {
   const first = typeof prompt === "string" ? prompt : prompt[0];
   if (typeof first !== "string" && first?.type !== "text") return false;
@@ -555,6 +559,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
   }
 
+  async function holdRejectedStart(recipientId: string, messages: Admitted[], error: Error) {
+    await handBack(recipientId, messages);
+    const inbox = inboxes.get(recipientId);
+    if (inbox) hold(recipientId, inbox);
+    report(error, recipientId, idsOf(messages));
+  }
+
   /** Dispatch one batch. A batch that finds the recipient stopped, or busy when idle-only, stays queued. */
   async function deliver(
     recipientId: string,
@@ -579,6 +590,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         for (const message of messages) message.beforeDispatch?.();
         disposition = await dependencies.dispatch(request);
       } catch (error) {
+        if (isAmbiguousStart(error)) {
+          // Startup reconciliation checks the actual admission history and durable receipt.
+          // A provider that might still have this batch owns its saved dispatch.
+          return report(error, recipientId, request.messageIds);
+        }
         // A Stop reached the recipient before the provider admitted the prompt.
         if (stopped()) return handBack(recipientId, messages);
         // A withdrawal invalidated this exact prompt; the rest goes again without it.
@@ -591,12 +607,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           return handBack(recipientId, messages);
         // The provider refused to start a turn. Retrying by itself would refuse again and add
         // the prompt to the history each time, so the queue waits for the next prompt.
-        if (error instanceof AgentTurnStartRejectedError) {
-          await handBack(recipientId, messages);
-          const inbox = inboxes.get(recipientId);
-          if (inbox) hold(recipientId, inbox);
-          return report(error, recipientId, request.messageIds);
-        }
+        if (error instanceof AgentTurnStartRejectedError)
+          return holdRejectedStart(recipientId, messages, error);
         // Shutdown cut this dispatch off. The next start tries it again.
         if (closed) return handBack(recipientId, messages);
         return discard(recipientId, messages, error);
@@ -832,6 +844,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         urgency,
         held,
       });
+      if (result.status === "withdrawn") {
+        withdrawFromInbox(item);
+        return;
+      }
       if (result.status === "conflict") throw new Error("agent_request_key_conflict");
       if (result.status === "full")
         throw new Error(`Agent ${recipientId} already has ${result.limit} queued messages`);
@@ -883,9 +899,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (!riders.length) return;
     if (result.disposition === "turn_started") {
       try {
-        await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);
-      } catch {
-        // The provider rejected the prompt that carried them. They go again, in their place.
+        try {
+          await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);
+        } catch (error) {
+          if (!isAmbiguousStart(error)) throw error;
+          await result.started;
+        }
+      } catch (error) {
+        if (isAmbiguousStart(error)) return report(error, recipientId, idsOf(riders));
         return handBack(recipientId, riders);
       }
     }
@@ -933,9 +954,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
     const queued = interrupted.filter(isQueued);
     const submitted = findSubmitted(history, queued);
+    const unknown = new Set<string>();
     for (const message of queued) {
-      if (!submitted.has(message.id) && (await dependencies.wasDelivered?.(message)))
-        submitted.add(message.id);
+      if (submitted.has(message.id)) continue;
+      try {
+        if (await dependencies.wasDelivered?.(message)) submitted.add(message.id);
+      } catch (error) {
+        unknown.add(message.id);
+        message.state = "claimed";
+        report(error, recipientId, [message.id]);
+      }
     }
     await complete(
       recipientId,
@@ -944,7 +972,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     );
     await handBack(
       recipientId,
-      queued.filter((message) => !submitted.has(message.id)),
+      queued.filter((message) => !submitted.has(message.id) && !unknown.has(message.id)),
     );
   }
 

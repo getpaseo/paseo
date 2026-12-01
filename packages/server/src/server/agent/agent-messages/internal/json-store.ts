@@ -47,6 +47,7 @@ const PersistedRecipientQueueFileSchema = z.object({
   version: z.literal(1),
   nextSeq: z.number().int().positive(),
   items: z.array(PersistedQueuedMessageSchema),
+  withdrawnNotices: z.record(z.string(), z.string()).optional(),
 });
 
 /** The file is there and readable, but does not hold this recipient's queue. */
@@ -121,6 +122,7 @@ export function createJsonAgentMessageQueueStore(
     const state: RecipientQueueState = {
       nextSeq: Math.max(parsed.nextSeq, maxItemSeq + 1),
       items,
+      withdrawnNotices: parsed.withdrawnNotices,
     };
     cache.set(recipientId, state);
     return state;
@@ -135,7 +137,7 @@ export function createJsonAgentMessageQueueStore(
 
   async function persistRecipient(recipientId: string, state: RecipientQueueState): Promise<void> {
     const filePath = recipientFilePath(recipientId);
-    if (state.items.length === 0) {
+    if (state.items.length === 0 && !state.withdrawnNotices) {
       await rm(filePath, { force: true });
       return;
     }
@@ -143,6 +145,7 @@ export function createJsonAgentMessageQueueStore(
       version: 1,
       nextSeq: state.nextSeq,
       items: state.items,
+      withdrawnNotices: state.withdrawnNotices,
     });
   }
 

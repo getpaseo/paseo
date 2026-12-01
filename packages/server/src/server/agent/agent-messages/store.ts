@@ -35,6 +35,7 @@ export type EnqueueStoreInput = Omit<
 export type EnqueueStoreResult =
   | { status: "inserted"; record: PersistedQueuedMessage }
   | { status: "duplicate"; record: PersistedQueuedMessage }
+  | { status: "withdrawn" }
   | { status: "conflict" }
   | { status: "full"; limit: number };
 

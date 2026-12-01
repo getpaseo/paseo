@@ -24,6 +24,7 @@ async function createHome(): Promise<string> {
 
 interface DaemonOptions {
   running?: boolean;
+  awaitStart?: (recipientId: string, started: Promise<void>) => Promise<void>;
   wasDelivered?: (message: {
     recipientId: string;
     id: string;
@@ -96,6 +97,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
       return () => stopListeners.delete(listener);
     },
     recipientStatus: async (recipientId) => options.status?.[recipientId] ?? "active",
+    awaitStart: options.awaitStart,
     onDelivered: options.onDelivered,
     wasDelivered: options.wasDelivered,
     readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
@@ -523,5 +525,60 @@ test("startup never resends a dispatching callback with a committed delivery rec
   await second.tick();
   expect(second.ids()).toEqual([]);
   expect(await second.saved(recipientId)).toEqual([]);
+  await second.delivery.close();
+});
+
+test("a timed-out direct start retains its queue riders until actual admission", async () => {
+  const home = await createHome();
+  const daemon = openDaemon(home, {
+    running: true,
+    awaitStart: async () => {
+      throw new DOMException("Start wait expired", "AbortError");
+    },
+  });
+  const rider = await queue(daemon.delivery, "rider");
+  let admit!: () => void;
+  const started = new Promise<void>((resolve) => {
+    admit = resolve;
+  });
+  await daemon.delivery.sendDirect({ recipientId: "parent", prompt: "Continue" }, async () => ({
+    disposition: "turn_started" as const,
+    started,
+  }));
+  await daemon.settle();
+  expect(await daemon.saved("parent")).toMatchObject([{ id: "rider", state: "dispatching" }]);
+  await daemon.tick();
+  expect(daemon.ids()).toEqual([]);
+  admit();
+  await rider.dispatched;
+  await daemon.settle();
+  expect(await daemon.saved("parent")).toEqual([]);
+  await daemon.delivery.close();
+});
+
+test("a withdrawn finish notice stays withdrawn across restart and replay", async () => {
+  const home = await createHome();
+  const notice = {
+    recipientId: "parent",
+    messageId: "withdrawn-notice",
+    text: "Finished",
+    source: { kind: "agent-notification" as const, agentId: "worker", event: "finished" as const },
+    fingerprint: "notice-fingerprint",
+  };
+  const first = openDaemon(home, { running: true });
+  const queued = await first.delivery.enqueue(notice);
+  await expect(first.delivery.withdraw("parent", notice.messageId)).resolves.toMatchObject({
+    status: "withdrawn",
+  });
+  await expect(queued.dispatched).rejects.toMatchObject({ name: "AbortError" });
+  await first.delivery.close();
+
+  const second = openDaemon(home);
+  await second.delivery.start();
+  const replay = await second.delivery.enqueue(notice);
+  await expect(replay.dispatched).rejects.toMatchObject({ name: "AbortError" });
+  await second.tick();
+  expect(second.ids()).toEqual([]);
+  expect(await second.saved("parent")).toEqual([]);
   await second.delivery.close();
 });

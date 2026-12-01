@@ -28,7 +28,7 @@ const KEEP_WATCHING: Decision = { done: false };
 interface Options {
   /** The watch's coalesced records; any one already following makes the watch follow. */
   records: readonly FinishSubscription[];
-  persistFollowing(followingSince: string): Promise<void>;
+  persistFollowing(followingSince: string, outcome: FinishObservationResult): Promise<void>;
   isAttributed(outcome: FinishObservationResult): boolean;
   boundedLegacy: boolean;
   limitMs: number;
@@ -43,7 +43,7 @@ export function createFollowing(options: Options) {
     .map((record) => record.followingSince)
     .filter((value) => value !== undefined)
     .sort()[0];
-  let latest: FinishObservationResult | null = null;
+  let latest = options.records.find((record) => record.lastOutcome)?.lastOutcome ?? null;
   /** Set when something outside the child's own events may have settled it. */
   let stale = false;
   let wake: (() => void) | undefined;
@@ -55,10 +55,11 @@ export function createFollowing(options: Options) {
     return { ...latest, workChanged: true, rechecked: true };
   }
 
-  async function follow(): Promise<void> {
-    const followingSince = new Date().toISOString();
-    // A restart keeps following instead of waiting for another turn end.
-    await options.persistFollowing(followingSince);
+  async function follow(outcome: FinishObservationResult): Promise<void> {
+    const followingSince = since ?? new Date().toISOString();
+    // A restart can settle without another turn, using the last attributable result.
+    await options.persistFollowing(followingSince, outcome);
+    latest = outcome;
     since = followingSince;
   }
 
@@ -122,9 +123,8 @@ export function createFollowing(options: Options) {
       if (!since && !isResult) return KEEP_WATCHING;
       const pendingWork = options.pendingWork(outcome);
       if (isResult && !(since && options.boundedLegacy)) {
-        latest = outcome;
         if (!pendingWork.length) return { notice: { reason, result: outcome }, done: true };
-        if (!since) await follow();
+        await follow(outcome);
         return { notice: { reason, result: outcome, pendingWork }, done: false };
       }
       if (since && !pendingWork.length)

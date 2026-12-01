@@ -13,6 +13,8 @@ const RECIPIENT_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 export interface RecipientQueueState {
   nextSeq: number;
   items: PersistedQueuedMessage[];
+  /** A withdrawn notification may still have an active sender outbox after a restart. */
+  withdrawnNotices?: Record<string, string>;
 }
 
 export interface TransitionOutcome<Result> {
@@ -114,6 +116,14 @@ export function enqueueIntoQueue(
     throw new Error("Queued message enqueuedAt must be non-empty");
   }
 
+  const withdrawn = current.withdrawnNotices?.[input.id];
+  if (withdrawn && Object.hasOwn(current.withdrawnNotices!, input.id))
+    return {
+      nextState: current,
+      changed: false,
+      result: { status: withdrawn === input.fingerprint ? "withdrawn" : "conflict" },
+    };
+
   const existing = current.items.find((item) => item.id === input.id);
   if (existing) {
     if (existing.fingerprint !== input.fingerprint) {
@@ -156,6 +166,7 @@ export function enqueueIntoQueue(
 
   return {
     nextState: {
+      ...current,
       nextSeq: current.nextSeq + 1,
       items: sortQueuedMessages([...current.items.map(cloneQueuedMessage), record]),
     },
@@ -196,7 +207,7 @@ export function markDispatchingInQueue(
   }
 
   return {
-    nextState: { nextSeq: current.nextSeq, items: nextItems },
+    nextState: { ...current, items: nextItems },
     changed: true,
     result: sortQueuedMessages(transitioned),
   };
@@ -228,7 +239,7 @@ export function revertDispatchingInQueue(
   }
 
   return {
-    nextState: { nextSeq: current.nextSeq, items: nextItems },
+    nextState: { ...current, items: nextItems },
     changed: true,
     result: undefined,
   };
@@ -261,7 +272,7 @@ export function markHeldInQueue(
   }
 
   return {
-    nextState: { nextSeq: current.nextSeq, items: nextItems },
+    nextState: { ...current, items: nextItems },
     changed: true,
     result: nextItems.map(cloneQueuedMessage),
   };
@@ -299,7 +310,7 @@ export function promoteInQueue(
   });
 
   return {
-    nextState: changed ? { nextSeq: current.nextSeq, items: nextItems } : current,
+    nextState: changed ? { ...current, items: nextItems } : current,
     changed,
     result: {
       status: "promoted",
@@ -327,8 +338,12 @@ export function withdrawFromQueue(
     .filter((item) => item.id !== id)
     .map((item) => cloneQueuedMessage(item));
 
+  const withdrawnNotices =
+    candidate.source?.kind === "agent-notification" && candidate.fingerprint
+      ? { ...current.withdrawnNotices, [candidate.id]: candidate.fingerprint }
+      : current.withdrawnNotices;
   return {
-    nextState: { nextSeq: current.nextSeq, items: nextItems },
+    nextState: { ...current, items: nextItems, withdrawnNotices },
     changed: true,
     result: { status: "withdrawn", item: cloneQueuedMessage(candidate) },
   };
@@ -350,7 +365,7 @@ export function removeFromQueue(
   }
 
   return {
-    nextState: { nextSeq: current.nextSeq, items: nextItems },
+    nextState: { ...current, items: nextItems },
     changed: true,
     result: undefined,
   };
@@ -365,7 +380,7 @@ export function clearQueue(
 
   const removed = current.items.map(cloneQueuedMessage);
   return {
-    nextState: createEmptyRecipientQueueState(current.nextSeq),
+    nextState: { ...current, items: [] },
     changed: true,
     result: removed,
   };
