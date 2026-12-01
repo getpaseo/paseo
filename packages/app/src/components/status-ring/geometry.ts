@@ -31,6 +31,12 @@ export const STATUS_RING_HEAD_OPACITY = 0.9;
 // already turning.
 export const STATUS_RING_PERIOD_MS = 900;
 
+// The quarter takes thirty positions a second, not one per display refresh. A window is redrawn
+// every time the ring moves, so a ring that moves with the display holds the whole window at the
+// display's rate for as long as an agent runs. Each position is one the smooth turn passes through,
+// 1.2 px further along a 12 px ring.
+export const STATUS_RING_STEPS = 27;
+
 /**
  * Re-anchors a corner status dot's offset for the ring that replaces it.
  *

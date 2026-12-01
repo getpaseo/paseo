@@ -8,11 +8,11 @@ import {
   rotatorStyles,
   styles,
 } from "@/components/status-ring/frame";
-import { STATUS_RING_PERIOD_MS } from "@/components/status-ring/geometry";
+import { STATUS_RING_PERIOD_MS, STATUS_RING_STEPS } from "@/components/status-ring/geometry";
 
 // One rotation for every ring in the app, so a row that appears mid-flight lands in step with the
 // rings already turning.
-const rotation = sharedIndicatorClock.cycle(STATUS_RING_PERIOD_MS).interpolate({
+const rotation = sharedIndicatorClock.cycle(STATUS_RING_PERIOD_MS, STATUS_RING_STEPS).interpolate({
   inputRange: [0, STATUS_RING_PERIOD_MS],
   outputRange: ["0deg", "360deg"],
 });

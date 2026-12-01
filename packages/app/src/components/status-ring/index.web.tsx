@@ -8,12 +8,15 @@ import {
   rotatorStyles,
   styles,
 } from "@/components/status-ring/frame";
-import { STATUS_RING_PERIOD_MS } from "@/components/status-ring/geometry";
+import { STATUS_RING_PERIOD_MS, STATUS_RING_STEPS } from "@/components/status-ring/geometry";
 
 // A sidebar full of agents can hold dozens of rings at once; the shared phase keeps them turning as
 // one, and a row that appears mid-flight lands in step with the rings already turning.
 const TURNING: IndicatorLoop = {
-  keyframes: [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
+  keyframes: [
+    { transform: "rotate(0deg)", easing: `steps(${STATUS_RING_STEPS})` },
+    { transform: "rotate(360deg)" },
+  ],
   durationMs: STATUS_RING_PERIOD_MS,
   phase: "shared",
 };
