@@ -49,24 +49,24 @@ Paseo only sees the returned promise, so detached work gets no error reporting a
 
 ## Hooks
 
-| Hook                      | Waits | Payload                                                | Handler may change                                                     |
-| ------------------------- | ----- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `workspace.create.before` | yes   | `{ request }`                                          | Entire create request                                                  |
-| `workspace.create.after`  | no    | `{ workspace }`                                        |                                                                        |
-| `workspace.archive.after` | no    | `{ workspace }`                                        |                                                                        |
-| `worktree.create.before`  | yes   | `{ request }`                                          | Creation options and destination                                       |
-| `worktree.create.after`   | yes   | `{ worktree }`                                         | Files in the worktree; throw to abort creation                         |
-| `agent.create.before`     | yes   | `{ request: { config, env?, metadata, workspaceId } }` | Saved config except `cwd`; `env`; `metadata`                           |
-| `agent.create.after`      | no    | `{ agent }`                                            |                                                                        |
-| `agent.open.before`       | yes   | `{ request }`                                          | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
-| `agent.close.after`       | no    | `{ agent }`                                            |                                                                        |
-| `agent.archive.after`     | no    | `{ agent, archivedAt }`                                |                                                                        |
-| `agent.turn.before`       | no    | `{ agent, turnId }`                                    |                                                                        |
-| `agent.turn.after`        | no    | `{ agent, turnId, outcome }`                           |                                                                        |
-| `agent.permission.before` | no    | `{ agent, request }`                                   |                                                                        |
-| `agent.permission.after`  | no    | `{ agent, requestId, resolution }`                     |                                                                        |
-| `terminal.create.before`  | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
-| `command.run.before`      | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
+| Hook                      | Waits | Payload                                                                         | Handler may change                                                     |
+| ------------------------- | ----- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `workspace.create.before` | yes   | `{ request }`                                                                   | Entire create request                                                  |
+| `workspace.create.after`  | no    | `{ workspace }`                                                                 |                                                                        |
+| `workspace.archive.after` | no    | `{ workspace }`                                                                 |                                                                        |
+| `worktree.create.before`  | yes   | `{ request }`                                                                   | Creation options and destination                                       |
+| `worktree.create.after`   | yes   | `{ worktree }`                                                                  | Files in the worktree; throw to abort creation                         |
+| `agent.create.before`     | yes   | `{ request: { config, env?, metadata, workspaceId, labels?, initialPrompt? } }` | Saved config except `cwd`; `env`; `metadata`                           |
+| `agent.create.after`      | no    | `{ agent }`                                                                     |                                                                        |
+| `agent.open.before`       | yes   | `{ request }`                                                                   | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
+| `agent.close.after`       | no    | `{ agent }`                                                                     |                                                                        |
+| `agent.archive.after`     | no    | `{ agent, archivedAt }`                                                         |                                                                        |
+| `agent.turn.before`       | no    | `{ agent, turnId }`                                                             |                                                                        |
+| `agent.turn.after`        | no    | `{ agent, turnId, outcome }`                                                    |                                                                        |
+| `agent.permission.before` | no    | `{ agent, request }`                                                            |                                                                        |
+| `agent.permission.after`  | no    | `{ agent, requestId, resolution }`                                              |                                                                        |
+| `terminal.create.before`  | yes   | `{ request }`                                                                   | `env`, `wrap`; throw to refuse                                         |
+| `command.run.before`      | yes   | `{ request }`                                                                   | `env`, `wrap`; throw to refuse                                         |
 
 ## Shared payloads
 
@@ -297,9 +297,9 @@ Setup starts after the workspace is registered and `workspace.create.after` is e
 
 ## agent.create.before
 
-Receives `{ request: { config, env?, metadata, workspaceId } }`. Config and `metadata` changes are saved and remain after the plugin is disabled or removed; `env` applies to the initial launch and is not saved. You cannot change `config.cwd` or `workspaceId`. A throw, invalid result, or timeout fails creation.
+Receives `{ request: { config, env?, metadata, workspaceId, labels?, initialPrompt? } }`. Config and `metadata` changes are saved and remain after the plugin is disabled or removed; `env` applies to the initial launch and is not saved. You cannot change `config.cwd`, `workspaceId`, `labels`, or `initialPrompt`. A throw, invalid result, or timeout fails creation.
 
-`workspaceId` is the workspace the agent is created in, or null. Use it rather than `config.cwd` to find the workspace: several workspaces can share a directory, and an agent can be created in one workspace with a directory inside another.
+`workspaceId` is the workspace the agent is created in, or null. Use it rather than `config.cwd` to find the workspace: several workspaces can share a directory, and an agent can be created in one workspace with a directory inside another. `labels` carries caller-supplied creation labels (for example workflow tags), and `initialPrompt` carries the trimmed opening prompt when provided.
 
 **`agent.create.before.config`** uses `AgentSessionConfig`:
 

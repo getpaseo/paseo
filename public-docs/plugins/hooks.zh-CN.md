@@ -47,24 +47,24 @@ Paseo 只观察返回的 Promise，因此独立任务没有错误报告，也没
 
 ## 钩子一览 {#hooks}
 
-| 钩子                      | 等待 | 载荷                                                   | 可修改                                                                  |
-| ------------------------- | ---- | ------------------------------------------------------ | ----------------------------------------------------------------------- |
-| `workspace.create.before` | 是   | `{ request }`                                          | 整个创建请求                                                            |
-| `workspace.create.after`  | 否   | `{ workspace }`                                        |                                                                         |
-| `workspace.archive.after` | 否   | `{ workspace }`                                        |                                                                         |
-| `worktree.create.before`  | 是   | `{ request }`                                          | 创建选项和目标路径                                                      |
-| `worktree.create.after`   | 是   | `{ worktree }`                                         | worktree 中的文件；抛出错误中止创建                                     |
-| `agent.create.before`     | 是   | `{ request: { config, env?, metadata, workspaceId } }` | 除 `cwd` 外的已保存配置；`env`；`metadata`                              |
-| `agent.create.after`      | 否   | `{ agent }`                                            |                                                                         |
-| `agent.open.before`       | 是   | `{ request }`                                          | 仅用于启动的 `env`、`appendSystemPrompt`、`tools`、`mcpServers`、`wrap` |
-| `agent.close.after`       | 否   | `{ agent }`                                            |                                                                         |
-| `agent.archive.after`     | 否   | `{ agent, archivedAt }`                                |                                                                         |
-| `agent.turn.before`       | 否   | `{ agent, turnId }`                                    |                                                                         |
-| `agent.turn.after`        | 否   | `{ agent, turnId, outcome }`                           |                                                                         |
-| `agent.permission.before` | 否   | `{ agent, request }`                                   |                                                                         |
-| `agent.permission.after`  | 否   | `{ agent, requestId, resolution }`                     |                                                                         |
-| `terminal.create.before`  | 是   | `{ request }`                                          | `env`、`wrap`；抛出错误则拒绝                                           |
-| `command.run.before`      | 是   | `{ request }`                                          | `env`、`wrap`；抛出错误则拒绝                                           |
+| 钩子                      | 等待 | 载荷                                                                            | 可修改                                                                  |
+| ------------------------- | ---- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `workspace.create.before` | 是   | `{ request }`                                                                   | 整个创建请求                                                            |
+| `workspace.create.after`  | 否   | `{ workspace }`                                                                 |                                                                         |
+| `workspace.archive.after` | 否   | `{ workspace }`                                                                 |                                                                         |
+| `worktree.create.before`  | 是   | `{ request }`                                                                   | 创建选项和目标路径                                                      |
+| `worktree.create.after`   | 是   | `{ worktree }`                                                                  | worktree 中的文件；抛出错误中止创建                                     |
+| `agent.create.before`     | 是   | `{ request: { config, env?, metadata, workspaceId, labels?, initialPrompt? } }` | 除 `cwd` 外的已保存配置；`env`；`metadata`                              |
+| `agent.create.after`      | 否   | `{ agent }`                                                                     |                                                                         |
+| `agent.open.before`       | 是   | `{ request }`                                                                   | 仅用于启动的 `env`、`appendSystemPrompt`、`tools`、`mcpServers`、`wrap` |
+| `agent.close.after`       | 否   | `{ agent }`                                                                     |                                                                         |
+| `agent.archive.after`     | 否   | `{ agent, archivedAt }`                                                         |                                                                         |
+| `agent.turn.before`       | 否   | `{ agent, turnId }`                                                             |                                                                         |
+| `agent.turn.after`        | 否   | `{ agent, turnId, outcome }`                                                    |                                                                         |
+| `agent.permission.before` | 否   | `{ agent, request }`                                                            |                                                                         |
+| `agent.permission.after`  | 否   | `{ agent, requestId, resolution }`                                              |                                                                         |
+| `terminal.create.before`  | 是   | `{ request }`                                                                   | `env`、`wrap`；抛出错误则拒绝                                           |
+| `command.run.before`      | 是   | `{ request }`                                                                   | `env`、`wrap`；抛出错误则拒绝                                           |
 
 ## 共享载荷 {#shared-payloads}
 
@@ -294,9 +294,9 @@ setup 在工作区注册并发出 `workspace.create.after` 之后开始，与第
 
 ## agent.create.before {#agentcreatebefore}
 
-收到 `{ request: { config, env?, metadata, workspaceId } }`。配置和 `metadata` 的修改会保存，即使插件以后被停用或移除；`env` 只用于首次启动，不会保存。不能修改 `config.cwd` 和 `workspaceId`。抛出错误、无效返回或超时会让创建失败。
+收到 `{ request: { config, env?, metadata, workspaceId, labels?, initialPrompt? } }`。配置和 `metadata` 的修改会保存，即使插件以后被停用或移除；`env` 只用于首次启动，不会保存。不能修改 `config.cwd`、`workspaceId`、`labels` 或 `initialPrompt`。抛出错误、无效返回或超时会让创建失败。
 
-`workspaceId` 是创建 Agent 的工作区，没有时为 null。请用它而不是 `config.cwd` 来确定工作区：多个工作区可以共用一个目录，Agent 也可能在一个工作区中创建，而目录位于另一个工作区内。
+`workspaceId` 是创建 Agent 的工作区，没有时为 null。请用它而不是 `config.cwd` 来确定工作区：多个工作区可以共用一个目录，Agent 也可能在一个工作区中创建，而目录位于另一个工作区内。`labels` 携带调用方传入的创建标签（例如工作流标记），`initialPrompt` 在提供首条提示词时携带去空白后的文本。
 
 **`agent.create.before.config`** 使用 `AgentSessionConfig`：
 

@@ -1730,7 +1730,7 @@ describe("create_agent MCP tool", () => {
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
       expect.objectContaining({ cwd: existingCwd }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      { workspaceId: "workspace-created", initialPrompt: "Do work", background: false },
     );
   });
 
@@ -1873,7 +1873,7 @@ describe("create_agent MCP tool", () => {
         cwd: existingCwd,
       }),
       undefined,
-      { workspaceId: "wks_existing", background: false },
+      { workspaceId: "wks_existing", initialPrompt: "Do work", background: false },
     );
   });
 
@@ -1917,7 +1917,7 @@ describe("create_agent MCP tool", () => {
         providerOptions: { fast_mode: true },
       }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      { workspaceId: "workspace-created", initialPrompt: "Do work", background: false },
     );
   });
 
@@ -2113,7 +2113,7 @@ describe("create_agent MCP tool", () => {
         title: "Fix auth bug",
       }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      { workspaceId: "workspace-created", initialPrompt: "Do work", background: false },
     );
   });
 
@@ -2148,7 +2148,7 @@ describe("create_agent MCP tool", () => {
         title: "Fix auth",
       }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      { workspaceId: "workspace-created", initialPrompt: "Do work", background: false },
     );
   });
 
@@ -2191,6 +2191,7 @@ describe("create_agent MCP tool", () => {
       undefined,
       {
         labels: { source: "mcp" },
+        initialPrompt: "Do work",
         workspaceId: "workspace-created",
         background: false,
       },
@@ -2295,7 +2296,11 @@ describe("create_agent MCP tool", () => {
           title: "Directory agent",
         }),
         undefined,
-        { workspaceId: "workspace-directory-auto-title", background: false },
+        {
+          workspaceId: "workspace-directory-auto-title",
+          initialPrompt: "Name a directory workspace from the prompt",
+          background: false,
+        },
       );
       expect(workspaceRecords.get("workspace-directory-auto-title")).toMatchObject({
         title: "Directory Workspace Title",
@@ -3152,6 +3157,7 @@ describe("create_agent MCP tool", () => {
           [PARENT_AGENT_ID_LABEL]: "voice-agent",
           source: "voice",
         },
+        initialPrompt: "Do work",
         workspaceId: "wks_voice",
         background: false,
       },
@@ -3334,6 +3340,7 @@ describe("create_agent MCP tool", () => {
         labels: {
           source: "handoff",
         },
+        initialPrompt: "Take over",
         workspaceId: "wks_parent",
         background: false,
       },
@@ -3396,6 +3403,7 @@ describe("create_agent MCP tool", () => {
         labels: {
           [PARENT_AGENT_ID_LABEL]: "parent-agent",
         },
+        initialPrompt: "Do work",
         workspaceId: "wks_parent",
         background: false,
       },
@@ -3536,6 +3544,7 @@ describe("create_agent MCP tool", () => {
     expect(agentIdArg).toBeUndefined();
     expect(optionsArg).toEqual({
       workspaceId: "workspace-created",
+      initialPrompt: "Do work",
       background: false,
     });
   });
@@ -3614,7 +3623,7 @@ describe("create_agent MCP tool", () => {
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
       expect.objectContaining({ modeId: "dynamic" }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      { workspaceId: "workspace-created", initialPrompt: "Do work", background: false },
     );
   });
 
@@ -3653,7 +3662,7 @@ describe("create_agent MCP tool", () => {
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
       expect.objectContaining({ modeId: "build", providerOptions: { auto_accept: true } }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      { workspaceId: "workspace-created", initialPrompt: "Do work", background: false },
     );
   });
 

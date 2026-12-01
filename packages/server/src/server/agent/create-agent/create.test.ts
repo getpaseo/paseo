@@ -56,17 +56,18 @@ function fakeWorktreeCreator(args: { repoRoot: string; createdWorkspaceId: strin
     }) as unknown as CreatePaseoWorktreeWorkflowResult;
 }
 
-test("session create forwards clientMessageId to the initial prompt run options", async () => {
+test("session create forwards clientMessageId, labels, and trimmed initialPrompt", async () => {
   const snapshot = {
     id: "agent-1",
     provider: "codex",
     cwd: "/tmp/paseo-create-test",
     runtimeInfo: null,
   } as ManagedAgent;
+  const createAgent = vi.fn(async () => snapshot);
   const streamAgent = vi.fn(() => (async function* noop() {})());
   const dependencies: Parameters<typeof createAgentCommand>[0] = {
     agentManager: {
-      createAgent: vi.fn(async () => snapshot),
+      createAgent,
       getAgent: vi.fn(() => snapshot),
       tryRunOutOfBand: vi.fn(() => false),
       hasInFlightRun: vi.fn(() => false),
@@ -83,13 +84,22 @@ test("session create forwards clientMessageId to the initial prompt run options"
     kind: "session",
     config: { provider: "codex", cwd: "/tmp/paseo-create-test" },
     workspaceId: "ws-create-test",
-    initialPrompt: "hello from create",
+    initialPrompt: "  hello from create  ",
     clientMessageId: "msg-create-1",
-    labels: {},
+    labels: { role: "backend" },
     provisionalTitle: null,
     firstAgentContext: { attachments: [] },
   });
 
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ provider: "codex", cwd: "/tmp/paseo-create-test" }),
+    undefined,
+    expect.objectContaining({
+      labels: { role: "backend" },
+      initialPrompt: "hello from create",
+      workspaceId: "ws-create-test",
+    }),
+  );
   expect(streamAgent).toHaveBeenCalledWith(
     "agent-1",
     "hello from create",
@@ -472,4 +482,50 @@ test("session create with an internal config skips provider session persistence"
   );
   expect(createAgent.mock.calls[1]?.[0]).not.toHaveProperty("internal");
   expect(createAgent.mock.calls[1]?.[2]).not.toHaveProperty("persistSession");
+});
+
+test("mcp create forwards labels and trimmed initialPrompt into agentManager createOptions", async () => {
+  const snapshot = {
+    id: "agent-mcp-1",
+    provider: "codex",
+    cwd: "/tmp/paseo-create-test",
+    runtimeInfo: null,
+  } as ManagedAgent;
+  const createAgent = vi.fn(async () => snapshot);
+  const streamAgent = vi.fn(() => (async function* noop() {})());
+  const dependencies: Parameters<typeof createAgentCommand>[0] = {
+    agentManager: {
+      createAgent,
+      getAgent: vi.fn(() => snapshot),
+      tryRunOutOfBand: vi.fn(() => false),
+      hasInFlightRun: vi.fn(() => false),
+      reloadStalePluginSession: async () => {},
+      streamAgent,
+      waitForAgentRunStart: vi.fn(async () => undefined),
+    } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
+    agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+    logger: createTestLogger(),
+    providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+  };
+
+  await createAgentCommand(dependencies, {
+    kind: "mcp",
+    provider: "codex",
+    title: "Worker",
+    cwd: "/tmp/paseo-create-test",
+    workspaceId: "ws-mcp-test",
+    initialPrompt: "  Review PR #42  ",
+    labels: { "workflow.unattended": "true" },
+    notifyOnFinish: false,
+  });
+
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ provider: "codex" }),
+    undefined,
+    expect.objectContaining({
+      labels: { "workflow.unattended": "true" },
+      initialPrompt: "Review PR #42",
+      workspaceId: "ws-mcp-test",
+    }),
+  );
 });

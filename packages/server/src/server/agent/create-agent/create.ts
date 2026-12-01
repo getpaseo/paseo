@@ -357,6 +357,7 @@ async function resolveMcpCreateAgent(
     }),
     createOptions: {
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
+      ...(trimmedPrompt ? { initialPrompt: trimmedPrompt } : {}),
       workspaceId: intent.workspaceId,
       owner: input.owner,
       background: inheritAgentBackground(input.background, parentAgent),

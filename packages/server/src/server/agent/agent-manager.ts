@@ -2080,6 +2080,8 @@ export class AgentManager {
         env: options.env,
         metadata: options.metadata ?? {},
         workspaceId: options.workspaceId ?? null,
+        labels: options.labels ?? {},
+        ...(options.initialPrompt ? { initialPrompt: options.initialPrompt } : {}),
       });
       // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. A plugin written
       // against the previous SDK edits `config.featureValues`.

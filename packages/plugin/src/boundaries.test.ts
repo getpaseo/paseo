@@ -564,8 +564,16 @@ describe("lifecycle hook SDK types", () => {
         });
         server.addHook("agent.create.before", async ({ request }) => {
           const workspace: string | null = request.workspaceId;
+          const labelValue: string | undefined = request.labels?.role;
+          const promptText: string | undefined = request.initialPrompt;
           // @ts-expect-error The agent's workspace is read-only.
           request.workspaceId = "wks_other";
+          // @ts-expect-error Creation labels are read-only.
+          request.labels = {};
+          // @ts-expect-error Creation labels cannot be mutated in place.
+          if (request.labels) request.labels.role = "other";
+          // @ts-expect-error The initial prompt is read-only.
+          request.initialPrompt = "changed";
         });
         // Results built before workspaceId existed still typecheck; the daemon keeps the id.
         server.addHook("agent.create.before", async ({ request }) => ({ config: request.config, env: request.env }));

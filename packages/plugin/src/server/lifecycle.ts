@@ -189,6 +189,10 @@ export interface PluginHookRequests {
     metadata?: Record<string, JsonValue>;
     /** The workspace the agent is created in, which `config.cwd` alone does not identify. */
     readonly workspaceId: string | null;
+    /** Creation labels supplied by the caller. Read-only. */
+    readonly labels?: Readonly<Record<string, string>>;
+    /** Trimmed initial prompt supplied with the creation request, if any. Read-only. */
+    readonly initialPrompt?: string;
   };
   "agent.open.before": PluginSessionOpenRequest;
   "workspace.create.before": Omit<WorkspaceCreateRequest, "type" | "requestId">;
@@ -196,7 +200,7 @@ export interface PluginHookRequests {
   "command.run.before": PluginCommandRunRequest;
 }
 
-/** What a hook may return. An omitted `metadata` or `workspaceId` stays as it was. */
+/** What a hook may return. Omitted read-only fields and `metadata` stay as they were. */
 type PluginHookRequestResults = Omit<
   PluginHookRequests,
   "agent.open.before" | "agent.create.before"
@@ -206,8 +210,13 @@ type PluginHookRequestResults = Omit<
     readonly background?: boolean;
     metadata?: Readonly<Record<string, JsonValue>>;
   };
-  "agent.create.before": Omit<PluginHookRequests["agent.create.before"], "workspaceId"> & {
+  "agent.create.before": Omit<
+    PluginHookRequests["agent.create.before"],
+    "workspaceId" | "labels" | "initialPrompt"
+  > & {
     readonly workspaceId?: string | null;
+    readonly labels?: Readonly<Record<string, string>>;
+    readonly initialPrompt?: string;
   };
 };
 

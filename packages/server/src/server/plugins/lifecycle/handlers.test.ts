@@ -604,3 +604,77 @@ test("agent creation hooks keep the workspace, including from plugins that omit 
     validateBeforeResult("agent.create.before", request, { ...request, workspaceId: "wks_b" }),
   ).rejects.toThrow("agent.create.before hooks cannot change the workspace");
 });
+
+test("agent creation hooks can read labels and initialPrompt, preserve omitted values, and cannot mutate them", async () => {
+  const request = {
+    config: { provider: "claude", cwd: "/work/a" },
+    metadata: {},
+    workspaceId: "wks_a",
+    labels: { "workflow.unattended": "true", "workflow.assignee": "alice" },
+    initialPrompt: "Investigate flaky test",
+  };
+  await expect(
+    validateBeforeResult("agent.create.before", request, {
+      config: request.config,
+      metadata: { classified: true },
+    }),
+  ).resolves.toEqual({
+    config: request.config,
+    metadata: { classified: true },
+    workspaceId: "wks_a",
+    labels: request.labels,
+    initialPrompt: request.initialPrompt,
+  });
+  await expect(
+    validateBeforeResult("agent.create.before", request, {
+      ...request,
+      labels: { "workflow.unattended": "false" },
+    }),
+  ).rejects.toThrow("agent.create.before hooks cannot change labels");
+  await expect(
+    validateBeforeResult("agent.create.before", request, {
+      ...request,
+      initialPrompt: "Rewritten prompt",
+    }),
+  ).rejects.toThrow("agent.create.before hooks cannot change initialPrompt");
+  await expect(
+    validateBeforeResult(
+      "agent.create.before",
+      { config: request.config, metadata: {}, workspaceId: "wks_a" },
+      { config: request.config, initialPrompt: "Injected prompt" },
+    ),
+  ).rejects.toThrow("agent.create.before hooks cannot change initialPrompt");
+});
+
+test("chained agent.create.before handlers preserve omitted labels and initialPrompt", async () => {
+  const hooks = new PluginHookHandlers(() => {});
+  hooks.addHook("agent.create.before", async ({ request }) => ({
+    config: request.config,
+    env: request.env,
+  }));
+  let seen: { labels?: Readonly<Record<string, string>>; initialPrompt?: string } | undefined;
+  hooks.addHook("agent.create.before", async ({ request }) => {
+    seen = { labels: request.labels, initialPrompt: request.initialPrompt };
+  });
+
+  const result = await hooks.invoke(
+    "create-chain",
+    "agent.create.before",
+    {
+      config: { provider: "claude", cwd: "/work/a" },
+      metadata: {},
+      workspaceId: "wks_a",
+      labels: { "workflow.role": "qa" },
+      initialPrompt: "Run smoke checks",
+    },
+    paseo,
+  );
+  expect(seen).toEqual({
+    labels: { "workflow.role": "qa" },
+    initialPrompt: "Run smoke checks",
+  });
+  expect(result).toMatchObject({
+    labels: { "workflow.role": "qa" },
+    initialPrompt: "Run smoke checks",
+  });
+});

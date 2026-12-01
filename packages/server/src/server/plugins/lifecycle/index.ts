@@ -104,9 +104,13 @@ const beforeSchemas = {
     config: true,
     env: true,
     metadata: true,
+    initialPrompt: true,
   })
-    // A plugin built before the field may omit it from its result; it can't change it.
-    .extend({ workspaceId: z.string().nullable().optional() })
+    // A plugin built before these fields may omit them from its result; it can't change them.
+    .extend({
+      workspaceId: z.string().nullable().optional(),
+      labels: z.record(z.string(), z.string()).optional(),
+    })
     .strict(),
   "agent.open.before": z
     .object({
@@ -338,6 +342,37 @@ function validateWorktreeBeforeResult(
   return next;
 }
 
+function validateAgentCreateBeforeResult(
+  input: unknown,
+  result: PluginWireBeforeRequests["agent.create.before"],
+): PluginWireBeforeRequests["agent.create.before"] {
+  const previous = beforeSchemas["agent.create.before"].parse(input);
+  const next = beforeSchemas["agent.create.before"].parse(result);
+  if (previous.config.cwd !== next.config.cwd) {
+    throw new Error("agent.create.before hooks cannot change the workspace directory");
+  }
+  if ((next.workspaceId ?? previous.workspaceId ?? null) !== (previous.workspaceId ?? null)) {
+    throw new Error("agent.create.before hooks cannot change the workspace");
+  }
+  if (
+    next.labels !== undefined &&
+    (previous.labels === undefined || !isDeepStrictEqual(next.labels, previous.labels))
+  ) {
+    throw new Error("agent.create.before hooks cannot change labels");
+  }
+  if (next.initialPrompt !== undefined && next.initialPrompt !== previous.initialPrompt) {
+    throw new Error("agent.create.before hooks cannot change initialPrompt");
+  }
+  // Omitted means unchanged: the next hook sees what this one was handed.
+  return {
+    ...result,
+    metadata: next.metadata ?? previous.metadata,
+    workspaceId: previous.workspaceId ?? null,
+    ...(previous.labels !== undefined ? { labels: previous.labels } : {}),
+    ...(previous.initialPrompt !== undefined ? { initialPrompt: previous.initialPrompt } : {}),
+  };
+}
+
 export async function validateBeforeResult<Name extends keyof PluginWireBeforeRequests>(
   name: Name,
   input: PluginWireBeforeRequests[Name],
@@ -362,20 +397,10 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
     };
   }
   if (name === "agent.create.before") {
-    const previous = beforeSchemas["agent.create.before"].parse(input);
-    const next = beforeSchemas["agent.create.before"].parse(result);
-    if (previous.config.cwd !== next.config.cwd) {
-      throw new Error("agent.create.before hooks cannot change the workspace directory");
-    }
-    if ((next.workspaceId ?? previous.workspaceId ?? null) !== (previous.workspaceId ?? null)) {
-      throw new Error("agent.create.before hooks cannot change the workspace");
-    }
-    // Omitted means unchanged: the next hook sees what this one was handed.
-    return {
-      ...result,
-      metadata: next.metadata ?? previous.metadata,
-      workspaceId: previous.workspaceId ?? null,
-    };
+    return validateAgentCreateBeforeResult(
+      input,
+      result as PluginWireBeforeRequests["agent.create.before"],
+    ) as PluginWireBeforeRequests[Name];
   }
   if (name === "workspace.create.before") {
     const previous = beforeSchemas["workspace.create.before"].parse(input);

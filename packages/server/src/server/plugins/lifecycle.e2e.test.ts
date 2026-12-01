@@ -1913,3 +1913,48 @@ test("worktree includes reach the first agent without copying tracked or unignor
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 60_000);
+
+test("agent.create.before receives read-only labels and initialPrompt before persistence", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-create-labels-hook-"));
+  const pluginDirectory = await createProviderPlugin(directory, {
+    acknowledgeClose: true,
+    hooks: `
+  server.addHook("agent.create.before", async ({ request }) => {
+    const tag = request.labels?.["workflow.role"] ?? "none";
+    const prompt = request.initialPrompt ?? "";
+    return {
+      ...request,
+      metadata: {
+        ...request.metadata,
+        "classifier.snapshot": { role: tag, promptPrefix: prompt.slice(0, 12) },
+      },
+    };
+  });`,
+  });
+  const daemon = await createTestPaseoDaemon();
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(pluginDirectory);
+    const workspace = await client.createWorkspace({
+      source: { kind: "directory", path: directory },
+    });
+    const agent = await client.createAgent({
+      provider: PROVIDER_ID,
+      cwd: directory,
+      workspaceId: workspace.workspace!.id,
+      labels: { "workflow.role": "reviewer" },
+      initialPrompt: "Review the authentication middleware",
+    });
+    const stored = await daemon.daemon.agentStorage.get(agent.id);
+    expect(stored?.metadata).toEqual({
+      "classifier.snapshot": { role: "reviewer", promptPrefix: "Review the a" },
+    });
+    expect(stored?.labels).toEqual({ "workflow.role": "reviewer" });
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 60_000);
