@@ -16,7 +16,6 @@ import { HostPicker } from "@/components/hosts/host-picker";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { LaunchTarget } from "@/new-workspace-launch/target";
 import type { HostProjectListItem } from "@/projects/host-projects";
-import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { HostProfile } from "@/types/host-connection";
 import { shortenPath } from "@/utils/shorten-path";
 import {
@@ -431,16 +430,10 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
     [selectedProject, selectedProjectIconUri],
   );
   const hostIcon = useCallback(
-    ({ hovered, pressed }: FieldTriggerInteractionState) => {
-      let backdrop: SurfaceBackdrop;
-      if (variant === "field") {
-        backdrop = hovered || pressed ? "surface2" : "surface1";
-      } else {
-        backdrop = hovered && !pressed ? "surface2" : "surface0";
-      }
-      return <HostStatusIcon serverId={host.selectedServerId} size="sm" backdrop={backdrop} />;
-    },
-    [host.selectedServerId, variant],
+    ({ backdrop }: FieldTriggerInteractionState) => (
+      <HostStatusIcon serverId={host.selectedServerId} size="sm" backdrop={backdrop} />
+    ),
+    [host.selectedServerId],
   );
   const { choice } = isolation;
 

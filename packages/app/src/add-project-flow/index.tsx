@@ -366,12 +366,8 @@ function HostPill({
   const openPicker = useCallback(() => setOpen(true), []);
   const label = hosts.find((host) => host.serverId === hostId)?.label ?? hostId;
   const renderIcon = useCallback(
-    ({ hovered, pressed }: FieldTriggerInteractionState) => (
-      <HostStatusIcon
-        serverId={hostId}
-        size="sm"
-        backdrop={hovered && !pressed ? "surface2" : "surface0"}
-      />
+    ({ backdrop }: FieldTriggerInteractionState) => (
+      <HostStatusIcon serverId={hostId} size="sm" backdrop={backdrop} />
     ),
     [hostId],
   );
