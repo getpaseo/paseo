@@ -177,6 +177,8 @@ module.exports = ({ config } = {}) => {
       },
       edgeToEdgeEnabled: true,
       predictiveBackGestureEnabled: false,
+      // Keep app data, such as cached agent timelines, out of the user's Google Drive backup.
+      allowBackup: false,
       softwareKeyboardLayoutMode: "resize",
       // Allow HTTP connections for local network hosts (required for release builds)
       usesCleartextTraffic: true,
