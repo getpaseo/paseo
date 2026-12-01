@@ -53,7 +53,7 @@ async function startFixture(mode: Mode, options: { userHub?: boolean } = {}): Pr
     paseoHome: path.join(root, "paseo"),
     logger: createTestLogger(),
   });
-  bridge.setManifestCatalog({ tools: new Map() });
+  bridge.setManifestCatalogFactory(() => ({ tools: new Map() }));
   await bridge.start();
   const userHub = options.userHub
     ? // Its `marker` requires an input that the agents' `marker` does not have.

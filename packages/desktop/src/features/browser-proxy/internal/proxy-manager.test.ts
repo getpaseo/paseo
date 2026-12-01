@@ -15,7 +15,7 @@ import {
   type BrowserProxySessionLike,
   type BrowserProxyStatusSnapshot,
 } from "./proxy-manager.js";
-import type { BrowserProxyTarget, TunnelWireConnection } from "./tunnel-transport.js";
+import type { TunnelWireConnection } from "./tunnel-transport.js";
 
 function createFakeSession(resolveProxyResult?: (url: string, proxyRules: string) => string) {
   const sessionObj: BrowserProxySessionLike & {
@@ -230,7 +230,7 @@ describe("BrowserProxyManager", () => {
     const port = await manager.workspacePortForward(1, {
       ...scope,
       action: "start",
-      target: { type: "directTcp", endpoint: "remote.test:6767" },
+      target: "tcp://remote.test:6767",
     });
     if (!port) throw new Error("Expected a forwarding port");
     await expect(manager.workspacePortForward(2, { ...scope, action: "get" })).resolves.toBeNull();
@@ -262,7 +262,7 @@ describe("BrowserProxyManager", () => {
   test("cancels a stopped forward's pending stream while another forward keeps the tunnel alive", async () => {
     const scope = { serverId: "test-host", workspaceId: "ws", terminalId: "first", port: 43127 };
     const other = { ...scope, terminalId: "second", port: 43128 };
-    const target = { type: "directTcp", endpoint: "remote.test:6767" } as const;
+    const target = "tcp://remote.test:6767" as const;
     let notifyOpen!: (streamId: number) => void;
     const pendingOpen = new Promise<number>((resolve) => {
       notifyOpen = resolve;
@@ -334,7 +334,7 @@ describe("BrowserProxyManager", () => {
     });
     managers.push(manager);
 
-    const target: BrowserProxyTarget = { type: "directTcp", endpoint: "10.0.0.5:6767" };
+    const target = "tcp://10.0.0.5:6767";
     const ready = await manager.ensureHostProxy({ serverId: "remote-1", target });
     const expectedPartition = getHostBrowserProxyPartition("remote-1");
 
@@ -393,7 +393,7 @@ describe("BrowserProxyManager", () => {
 
     const ready = await manager.ensureHostProxy({
       serverId: "remote-owner-check",
-      target: { type: "directTcp", endpoint: "10.0.0.9:6767" },
+      target: "tcp://10.0.0.9:6767",
     });
 
     const outcome = await new Promise<"closed_without_data" | "received_data">((resolve) => {
@@ -430,7 +430,7 @@ describe("BrowserProxyManager", () => {
 
     const result = await manager.ensureHostProxy({
       serverId: "remote-broken-proxy",
-      target: { type: "directTcp", endpoint: "10.0.0.10:6767" },
+      target: "tcp://10.0.0.10:6767",
     });
 
     expect(result.status).toBe("error");
@@ -463,7 +463,7 @@ describe("BrowserProxyManager", () => {
     });
     managers.push(manager);
 
-    const target: BrowserProxyTarget = { type: "directTcp", endpoint: "10.0.0.11:6767" };
+    const target = "tcp://10.0.0.11:6767";
     const initialFail = await manager.ensureHostProxy({ serverId: "remote-flaky", target });
     expect(initialFail.status).toBe("error");
     expect(initialFail.socksPort).toBeNull();

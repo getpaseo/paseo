@@ -22,9 +22,16 @@ internal data class TerminalKeyPayload(
 /**
  * Single authoritative IME + key stream for the Android native terminal.
  *
- * Keeps a private [SpannableStringBuilder] so Android IMEs can compose Hangul, Pinyin, and Latin
- * candidates normally, diffs the editable against what was last sent to the PTY once each batch
- * edit settles, and clears the editable as soon as no composing span remains.
+ * The private [SpannableStringBuilder] holds the text the IME has typed on the current shell line,
+ * committed and composing alike. IMEs keep their own copy of that text and edit it by offset:
+ * Gboard picks a suggestion or applies double-space period by replacing text it committed
+ * earlier. Once each batch edit settles, the editable is diffed against what the terminal already
+ * holds and only the difference is sent, as rubouts plus the new suffix.
+ *
+ * A terminal key (Enter, Tab, Escape, arrows, control and hardware characters) changes the shell
+ * line outside the IME, so it empties the editable and restarts the IME on the empty line.
+ * Keys sent to the terminal without passing through this connection do not empty it: the
+ * accessory bar, and the hardware arrows that `PaseoHardwareKeyboardModule` claims at window level.
  */
 internal class TerminalInputConnection(
   private val targetView: View,
@@ -196,6 +203,7 @@ internal class TerminalInputConnection(
       KeyEvent.KEYCODE_DPAD_LEFT,
       KeyEvent.KEYCODE_DPAD_RIGHT -> {
         deadAccent = 0
+        flushAndClear()
         val name = when (keyCode) {
           KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
           KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"
@@ -342,57 +350,38 @@ internal class TerminalInputConnection(
     if (diff.isNotEmpty()) {
       out.append(normalizeLineEndings(diff))
     }
+    lastSentText = currentText
 
-    val compStart = getComposingSpanStart(sharedEditable)
-    val compEnd = getComposingSpanEnd(sharedEditable)
-    val isComposing = compStart >= 0 && compEnd > compStart
-
-    if (!isComposing) {
-      val hadText = sharedEditable.isNotEmpty()
-      if (hadText || compStart >= 0) {
-        clearEditableSilently()
-      }
-      lastSentText = ""
-      if (hadText) {
-        // The IME just advanced its cursor for the committed text; report the reset to 0, 0.
-        forceUpdateSelection(0, 0, -1, -1)
-      } else {
-        notifySelectionIfChanged(0, 0, -1, -1)
-      }
-    } else {
-      lastSentText = currentText
-      val selStart = maxOf(0, Selection.getSelectionStart(sharedEditable))
-      val selEnd = maxOf(0, Selection.getSelectionEnd(sharedEditable))
-      notifySelectionIfChanged(selStart, selEnd, compStart, compEnd)
+    var compStart = getComposingSpanStart(sharedEditable)
+    var compEnd = getComposingSpanEnd(sharedEditable)
+    if (compStart >= 0 && compEnd <= compStart) {
+      // An empty composing span would make hardware arrows look like IME navigation.
+      removeComposingSpans(sharedEditable)
+      compStart = -1
+      compEnd = -1
     }
+    notifySelectionIfChanged(
+      maxOf(0, Selection.getSelectionStart(sharedEditable)),
+      maxOf(0, Selection.getSelectionEnd(sharedEditable)),
+      compStart,
+      compEnd,
+    )
 
     if (out.isNotEmpty()) {
       onInput(out.toString())
     }
   }
 
+  /** Sends pending IME text, then starts the IME on an empty line before a terminal key. */
   private fun flushAndClear() {
     batchEditDepth = 0
-    val hadText = sharedEditable.isNotEmpty()
-    val out = StringBuilder()
-    if (pendingBackspaces > 0) {
-      repeat(pendingBackspaces) { out.append('\u007f') }
-      pendingBackspaces = 0
-    }
-    val currentText = sharedEditable.toString()
-    val diff = computeDiff(lastSentText, currentText)
-    if (diff.isNotEmpty()) {
-      out.append(normalizeLineEndings(diff))
-    }
-    if (hadText || getComposingSpanStart(sharedEditable) >= 0) {
-      clearEditableSilently()
-    }
-    lastSentText = ""
-    if (hadText || lastSelStart != 0 || lastSelEnd != 0 || lastCompStart != -1 || lastCompEnd != -1) {
-      forceUpdateSelection(0, 0, -1, -1)
-    }
-    if (out.isNotEmpty()) {
-      onInput(out.toString())
+    flush()
+    if (sharedEditable.isEmpty()) return
+    resetState()
+    // The IME still holds the old line; updateSelection alone does not make Gboard reload it.
+    val imm = targetView.context.getSystemService(InputMethodManager::class.java) ?: return
+    if (imm.isActive(targetView)) {
+      imm.restartInput(targetView)
     }
   }
 
@@ -411,10 +400,6 @@ internal class TerminalInputConnection(
     ) {
       return
     }
-    forceUpdateSelection(selStart, selEnd, compStart, compEnd)
-  }
-
-  private fun forceUpdateSelection(selStart: Int, selEnd: Int, compStart: Int, compEnd: Int) {
     lastSelStart = selStart
     lastSelEnd = selEnd
     lastCompStart = compStart

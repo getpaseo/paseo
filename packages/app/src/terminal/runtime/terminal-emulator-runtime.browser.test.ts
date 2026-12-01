@@ -762,6 +762,29 @@ describe("terminal emulator runtime in a real browser", () => {
     expect(mounted.inputs).toEqual([]);
   });
 
+  // The daemon owns DEC 2031: it sends one ESC[?997;Nn per palette switch. A browser
+  // report on top of that delivers the switch twice.
+  it("does not emit a PTY input report when the theme changes under DEC 2031", async () => {
+    await page.viewport(900, 600);
+    const mounted = createTerminalHost({ width: 720, height: 360 });
+
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+
+    const writeCommitted = (bytes: string) =>
+      new Promise<void>((resolve) =>
+        mounted.runtime.write({ data: terminalOutput(bytes), onCommitted: resolve }),
+      );
+
+    mounted.runtime.setTheme({ theme: { background: "#ffffff", foreground: "#1a1a1e" } });
+    await writeCommitted("\x1b[?2031h");
+    mounted.runtime.setTheme({ theme: { background: "#181b1a", foreground: "#fafafa" } });
+    mounted.runtime.setTheme({ theme: { background: "#ffffff", foreground: "#1a1a1e" } });
+    await writeCommitted("\x1b]11;#000000\x07");
+    await nextFrame();
+
+    expect(mounted.inputs).toEqual([]);
+  });
+
   it("replays snapshots without synchronously resetting the visible terminal", async () => {
     await page.viewport(900, 600);
     const mounted = createTerminalHost({ width: 720, height: 360 });

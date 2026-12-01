@@ -1,3 +1,4 @@
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, session as electronSession, type WebContents } from "electron";
 import log from "electron-log/main";
@@ -13,7 +14,11 @@ import {
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
-import type { BrowserProxyTarget } from "./internal/tunnel-transport.js";
+import { parseBrowserProxyTarget } from "./internal/target.js";
+import {
+  openTunnelWireConnection,
+  type LocalCredentialReader,
+} from "./internal/tunnel-transport.js";
 
 const forwardId = z.string().min(1).max(255);
 const forwardScope = z.object({ serverId: forwardId, workspaceId: forwardId });
@@ -27,7 +32,7 @@ const forwardRequest = z.discriminatedUnion("action", [
   forwardScope.extend({
     ...forwardEndpoint.shape,
     action: z.literal("start"),
-    target: z.unknown(),
+    target: z.string().trim().min(1),
   }),
   forwardScope.extend({
     action: z.literal("prune"),
@@ -39,11 +44,11 @@ export {
   createBrowserProxyManager,
   getHostBrowserProxyPartition,
   isHostBrowserProxyPartition,
+  parseBrowserProxyTarget,
   PASEO_BROWSER_HOST_PARTITION_PREFIX,
   type BrowserProxyManager,
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
-  type BrowserProxyTarget,
 };
 
 const TICKET_REQUEST_TIMEOUT_MS = 10_000;
@@ -64,59 +69,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readNonEmptyString(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-function parseDirectTcpTarget(raw: Record<string, unknown>): BrowserProxyTarget | null {
-  const endpoint = readNonEmptyString(raw.endpoint);
-  if (!endpoint) return null;
-  return {
-    type: "directTcp",
-    endpoint,
-    ...(typeof raw.useTls === "boolean" ? { useTls: raw.useTls } : {}),
-  };
-}
-
-function parseRemoteSshTarget(raw: Record<string, unknown>): BrowserProxyTarget | null {
-  const host = readNonEmptyString(raw.host);
-  if (!host) return null;
-  return {
-    type: "remoteSsh",
-    host,
-    ...(typeof raw.sshPort === "number" ? { sshPort: raw.sshPort } : {}),
-    ...(typeof raw.daemonPort === "number" ? { daemonPort: raw.daemonPort } : {}),
-  };
-}
-
-function parseRelayTarget(raw: Record<string, unknown>): BrowserProxyTarget | null {
-  const serverId = readNonEmptyString(raw.serverId);
-  const relayEndpoint = readNonEmptyString(raw.relayEndpoint);
-  const daemonPublicKeyB64 = readNonEmptyString(raw.daemonPublicKeyB64);
-  if (!serverId || !relayEndpoint || !daemonPublicKeyB64) return null;
-  return {
-    type: "relay",
-    serverId,
-    relayEndpoint,
-    ...(typeof raw.useTls === "boolean" ? { useTls: raw.useTls } : {}),
-    daemonPublicKeyB64,
-    ...(raw.minimumSecurityMode === "protected" ? { minimumSecurityMode: "protected" } : {}),
-  };
-}
-
-export function parseBrowserProxyTarget(raw: unknown): BrowserProxyTarget | null {
-  if (!isRecord(raw) || typeof raw.type !== "string") {
-    return null;
-  }
-  if (raw.type === "directTcp") return parseDirectTcpTarget(raw);
-  if (raw.type === "remoteSsh") return parseRemoteSshTarget(raw);
-  if (raw.type === "relay") return parseRelayTarget(raw);
-  return null;
-}
-
-export function createElectronBrowserProxyController(): {
+export function createElectronBrowserProxyController(deps: {
+  /** Authenticates routed tunnels whose origin is the desktop-managed local daemon. */
+  readLocalCredential: LocalCredentialReader;
+}): {
   manager: BrowserProxyManager;
   registerIpc: () => void;
   dispose: () => Promise<void>;
@@ -173,6 +129,8 @@ export function createElectronBrowserProxyController(): {
 
   const manager = createBrowserProxyManager({
     requestTicket: requestTicketFromRenderer,
+    openTunnelWire: (input) =>
+      openTunnelWireConnection({ ...input, localCredential: deps.readLocalCredential }),
     getSessionForPartition: (partition) => electronSession.fromPartition(partition),
     onStatusChange: broadcastStatus,
     log: {
@@ -207,11 +165,14 @@ export function createElectronBrowserProxyController(): {
         });
       }
       if (request.action !== "start") return await manager.workspacePortForward(owner, request);
-      const target = parseBrowserProxyTarget(request.target);
-      if (!target || (target.type === "relay" && target.serverId !== request.serverId)) {
+      const host = parseHostTarget(request.target);
+      if (
+        host.kind === "socket" &&
+        (host.socketPath || (host.offer && host.offer.serverId !== request.serverId))
+      ) {
         throw new Error("Invalid workspace forward target");
       }
-      return await manager.workspacePortForward(owner, { ...request, target });
+      return await manager.workspacePortForward(owner, request);
     });
 
     ipcMain.handle("paseo:browser-proxy:ensure-host", async (_event, rawInput: unknown) => {

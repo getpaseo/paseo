@@ -459,6 +459,60 @@ export default function contribute(server) {
   }
 }, 60_000);
 
+test("a plugin's manual usage source is fetched only when a client refreshes it", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "usage-manual-"));
+  const fetchLog = path.join(root, "fetches.log");
+  const daemon = await createTestPaseoDaemon({ pluginsEnabled: true });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await writeFile(
+      path.join(root, "paseo-plugin.json"),
+      JSON.stringify({ id: "manual-usage", requirements: { paseo: ">=0.9.2" } }),
+    );
+    await writeFile(
+      path.join(root, "index.server.ts"),
+      `
+import { appendFile } from "node:fs/promises";
+import { z } from "zod";
+export default function contribute(server) {
+  server.registerUsageSource({ id: "quota", label: "Quota", input: z.object({}), refresh: "manual",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () => {
+      await appendFile(${JSON.stringify(fetchLog)}, "fetch\\n");
+      return { status: "available", windows: [{ id: "weekly", label: "Weekly", usedPct: 12 }] };
+    },
+  });
+  return () => {};
+}`,
+    );
+    await client.connect();
+    await client.installDirectoryPlugin(root, "manual-usage");
+    const fetches = async () =>
+      (await readFile(fetchLog, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
+
+    const [listed] = (await client.listUsageReports()).reports;
+    expect(listed).toMatchObject({
+      id: "quota:account",
+      refresh: "manual",
+      report: { status: "not_fetched" },
+    });
+    await client.listUsageReports();
+    expect(await fetches()).toBe(0);
+
+    const [refreshed] = (
+      await client.listUsageReports({ reportIds: ["quota:account"], forceRefresh: true })
+    ).reports;
+    expect(refreshed?.report).toMatchObject({ status: "available", windows: [{ usedPct: 12 }] });
+    const [later] = (await client.listUsageReports()).reports;
+    expect(later?.report.status).toBe("available");
+    expect(await fetches()).toBe(1);
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test.each(["builtin", "directory"])(
   "%s usage plugins reach the environment proxy",
   async (mode) => {

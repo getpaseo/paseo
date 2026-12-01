@@ -5,6 +5,7 @@ import {
   encodeAttachmentsForSend,
   garbageCollectAttachments,
   persistAttachmentFromBytes,
+  prepareImageAttachmentsForSend,
   uploadImageAttachments,
 } from "./service";
 
@@ -219,5 +220,72 @@ describe("attachment service", () => {
         role: "image",
       },
     ]);
+  });
+
+  it("uses file.upload.request when daemon advertises uploadedImageAttachments and falls back to inline base64 images on legacy daemons", async () => {
+    const store = createRecordingStore();
+    __setAttachmentStoreForTests(store);
+    const attachment = createAttachment({
+      id: "img-compat",
+      fileName: "photo.jpg",
+      mimeType: "image/jpeg",
+    });
+
+    const uploadCalls: string[] = [];
+    const modernClient = {
+      getLastServerInfoMessage: () => ({ features: { uploadedImageAttachments: true } }),
+      uploadFile: async (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => {
+        uploadCalls.push(input.fileName);
+        return {
+          requestId: "req-modern",
+          file: {
+            type: "uploaded_file" as const,
+            id: "upload_photo",
+            fileName: input.fileName,
+            mimeType: input.mimeType,
+            size: input.bytes.byteLength,
+            path: "/home/user/.paseo/uploads/upload_photo/photo.jpg",
+          },
+          error: null,
+        };
+      },
+    };
+
+    const modernResult = await prepareImageAttachmentsForSend({
+      client: modernClient,
+      images: [attachment],
+    });
+    expect(uploadCalls).toEqual(["photo.jpg"]);
+    expect(modernResult).toEqual({
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_photo",
+          fileName: "photo.jpg",
+          mimeType: "image/jpeg",
+          size: new TextEncoder().encode("img-compat:bytes").byteLength,
+          path: "/home/user/.paseo/uploads/upload_photo/photo.jpg",
+          role: "image",
+        },
+      ],
+    });
+
+    const legacyUploadCalls: string[] = [];
+    const legacyClient = {
+      getLastServerInfoMessage: () => ({ features: {} }),
+      uploadFile: async (input: { fileName: string }) => {
+        legacyUploadCalls.push(input.fileName);
+        throw new Error("uploadFile must not be called for legacy daemon image sends");
+      },
+    };
+
+    const legacyResult = await prepareImageAttachmentsForSend({
+      client: legacyClient,
+      images: [attachment],
+    });
+    expect(legacyUploadCalls).toEqual([]);
+    expect(legacyResult).toEqual({
+      images: [{ data: "img-compat:base64", mimeType: "image/jpeg" }],
+    });
   });
 });

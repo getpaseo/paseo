@@ -14,11 +14,9 @@ import {
   socks5ReplyForTunnelCloseReason,
   writeSocks5Reply,
 } from "./socks5.js";
-import {
-  openTunnelWireConnection,
-  type BrowserProxyTarget,
-  type TunnelWireConnection,
-} from "./tunnel-transport.js";
+import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
+import { targetsEqual } from "./target.js";
+import { openTunnelWireConnection, type TunnelWireConnection } from "./tunnel-transport.js";
 
 export type BrowserProxyStatus = "idle" | "connecting" | "ready" | "reconnecting" | "error";
 
@@ -45,7 +43,7 @@ export interface BrowserProxyManagerDeps {
   getSessionForPartition: (partition: string) => BrowserProxySessionLike;
   verifySocketOwner?: SocketOwnerVerifier;
   openTunnelWire?: (input: {
-    target: BrowserProxyTarget;
+    target: HostTransportSpec;
     ticket: string;
   }) => Promise<TunnelWireConnection>;
   onStatusChange?: (status: BrowserProxyStatusSnapshot) => void;
@@ -57,13 +55,13 @@ export interface BrowserProxyManagerDeps {
 
 export interface EnsureHostProxyInput {
   serverId: string;
-  target: BrowserProxyTarget;
+  target: HostTransportSpec;
   forceReconnect?: boolean;
 }
 
 export interface BrowserProxyManager {
   ensureHostProxy(input: EnsureHostProxyInput): Promise<BrowserProxyStatusSnapshot>;
-  updateHostProxyTarget(input: { serverId: string; target: BrowserProxyTarget }): void;
+  updateHostProxyTarget(input: { serverId: string; target: HostTransportSpec }): void;
   getHostProxyStatus(serverId: string): BrowserProxyStatusSnapshot | null;
   isAllowedHostPartition(partition: string): boolean;
   isProxiedSession(session: object): boolean;
@@ -85,7 +83,7 @@ interface ForwardEndpoint {
 export type WorkspacePortForwardRequest = ForwardScope &
   (
     | ({ action: "get" | "stop" } & ForwardEndpoint)
-    | ({ action: "start"; target: BrowserProxyTarget } & ForwardEndpoint)
+    | ({ action: "start"; target: string } & ForwardEndpoint)
     | { action: "prune"; endpoints: ForwardEndpoint[] }
   );
 
@@ -97,7 +95,7 @@ interface ForwardEntry extends ForwardScope, ForwardEndpoint {
 interface HostProxyEntry {
   readonly serverId: string;
   readonly partition: string;
-  target: BrowserProxyTarget;
+  target: HostTransportSpec;
   status: BrowserProxyStatus;
   error: string | null;
   socksServer: Server | null;
@@ -113,30 +111,6 @@ interface HostProxyEntry {
 
 function isLoopbackRemoteAddress(address: string | undefined): boolean {
   return address === "127.0.0.1" || address === "::ffff:127.0.0.1";
-}
-
-function targetsEqual(left: BrowserProxyTarget, right: BrowserProxyTarget): boolean {
-  if (left.type !== right.type) return false;
-  if (left.type === "directTcp" && right.type === "directTcp") {
-    return left.endpoint === right.endpoint && (left.useTls ?? false) === (right.useTls ?? false);
-  }
-  if (left.type === "remoteSsh" && right.type === "remoteSsh") {
-    return (
-      left.host === right.host &&
-      left.sshPort === right.sshPort &&
-      left.daemonPort === right.daemonPort
-    );
-  }
-  if (left.type === "relay" && right.type === "relay") {
-    return (
-      left.serverId === right.serverId &&
-      left.relayEndpoint === right.relayEndpoint &&
-      (left.useTls ?? false) === (right.useTls ?? false) &&
-      left.daemonPublicKeyB64 === right.daemonPublicKeyB64 &&
-      left.minimumSecurityMode === right.minimumSecurityMode
-    );
-  }
-  return false;
 }
 
 function formatError(error: unknown): string {
@@ -478,7 +452,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     }
   }
 
-  function getOrCreateEntry(serverId: string, target: BrowserProxyTarget): HostProxyEntry {
+  function getOrCreateEntry(serverId: string, target: HostTransportSpec): HostProxyEntry {
     const existing = entriesByServerId.get(serverId);
     if (existing && !existing.disposed) {
       if (!targetsEqual(existing.target, target)) {
@@ -558,7 +532,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     }
   }
 
-  function updateHostProxyTarget(input: { serverId: string; target: BrowserProxyTarget }): void {
+  function updateHostProxyTarget(input: { serverId: string; target: HostTransportSpec }): void {
     const entry = entriesByServerId.get(input.serverId.trim());
     if (!entry || entry.disposed) return;
     if (!targetsEqual(entry.target, input.target)) {

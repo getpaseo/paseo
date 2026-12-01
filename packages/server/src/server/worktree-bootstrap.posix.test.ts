@@ -14,7 +14,6 @@ import {
 import { join } from "path";
 import { tmpdir } from "os";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
-import { ScriptRouteStore } from "./script-proxy.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { createTerminalManager, type TerminalManager } from "../terminal/terminal-manager.js";
@@ -121,7 +120,6 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
         },
       );
 
-      const routeStore = new ScriptRouteStore();
       const runtimeStore = new WorkspaceScriptRuntimeStore();
       const terminalManager = createTerminalManager();
       realTerminalManagers.push(terminalManager);
@@ -131,11 +129,8 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
           spawnWorkspaceScript({
             repoRoot: repoDir,
             workspaceId: repoDir,
-            projectSlug: "repo",
             branchName: "feature-peer-env",
             scriptName,
-            daemonPort: 6767,
-            serviceProxy: routeStore,
             runtimeStore,
             terminalManager,
           }),
@@ -150,26 +145,26 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
       const apiEnv = readEnvFile(apiEnvPath);
       const webEnv = readEnvFile(webEnvPath);
 
-      expect(apiEnv.PASEO_SERVICE_API_URL).toBe(
-        "http://api--feature-peer-env--repo.localhost:6767",
-      );
-      expect(apiEnv.PASEO_SERVICE_WEB_URL).toBe(
-        "http://web--feature-peer-env--repo.localhost:6767",
-      );
       expect(apiEnv.PASEO_SERVICE_API_PORT).toEqual(expect.stringMatching(/^\d+$/));
       expect(apiEnv.PASEO_SERVICE_WEB_PORT).toEqual(expect.stringMatching(/^\d+$/));
+      expect(apiEnv.PASEO_SERVICE_API_URL).toBe(
+        `http://localhost:${apiEnv.PASEO_SERVICE_API_PORT}`,
+      );
+      expect(apiEnv.PASEO_SERVICE_WEB_URL).toBe(
+        `http://localhost:${apiEnv.PASEO_SERVICE_WEB_PORT}`,
+      );
       expect(apiEnv.PASEO_URL).toBe(apiEnv.PASEO_SERVICE_API_URL);
       expect(apiEnv.PASEO_PORT).toBe(apiEnv.PASEO_SERVICE_API_PORT);
       expect(apiEnv).not.toHaveProperty("PORT");
 
-      expect(webEnv.PASEO_SERVICE_API_URL).toBe(
-        "http://api--feature-peer-env--repo.localhost:6767",
-      );
-      expect(webEnv.PASEO_SERVICE_WEB_URL).toBe(
-        "http://web--feature-peer-env--repo.localhost:6767",
-      );
       expect(webEnv.PASEO_SERVICE_API_PORT).toBe(apiEnv.PASEO_SERVICE_API_PORT);
       expect(webEnv.PASEO_SERVICE_WEB_PORT).toBe(apiEnv.PASEO_SERVICE_WEB_PORT);
+      expect(webEnv.PASEO_SERVICE_API_URL).toBe(
+        `http://localhost:${apiEnv.PASEO_SERVICE_API_PORT}`,
+      );
+      expect(webEnv.PASEO_SERVICE_WEB_URL).toBe(
+        `http://localhost:${apiEnv.PASEO_SERVICE_WEB_PORT}`,
+      );
       expect(webEnv.PASEO_URL).toBe(webEnv.PASEO_SERVICE_WEB_URL);
       expect(webEnv.PASEO_PORT).toBe(webEnv.PASEO_SERVICE_WEB_PORT);
       expect(webEnv).not.toHaveProperty("PORT");
@@ -178,22 +173,20 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
       const webPort = Number(apiEnv.PASEO_SERVICE_WEB_PORT);
       expect(Number.isInteger(apiPort)).toBe(true);
       expect(Number.isInteger(webPort)).toBe(true);
-      expect(routeStore.listRoutes()).toEqual([
-        {
-          hostname: "api--feature-peer-env--repo.localhost",
-          port: apiPort,
-          workspaceId: repoDir,
-          projectSlug: "repo",
-          scriptName: "api",
-        },
-        {
-          hostname: "web--feature-peer-env--repo.localhost",
-          port: webPort,
-          workspaceId: repoDir,
-          projectSlug: "repo",
-          scriptName: "web",
-        },
-      ]);
+      expect(runtimeStore.listRunningServices()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            workspaceId: repoDir,
+            scriptName: "api",
+            port: apiPort,
+          }),
+          expect.objectContaining({
+            workspaceId: repoDir,
+            scriptName: "web",
+            port: webPort,
+          }),
+        ]),
+      );
     });
   });
 });

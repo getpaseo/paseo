@@ -26,7 +26,11 @@ export async function invokeWorkspacePortForward(
   if (!forward) throw new Error("Local workspace forwarding requires the desktop app");
   if (action === "start") {
     const routing = readHostBrowserRouting(target.serverId);
-    if (routing.kind !== "remote" || routing.support !== "supported") {
+    if (
+      routing.kind !== "remote" ||
+      routing.support !== "supported" ||
+      typeof routing.target !== "string"
+    ) {
       throw new Error("The remote host does not support workspace forwarding");
     }
     installBrowserProxyRendererBridge();

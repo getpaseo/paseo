@@ -14,6 +14,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
+import { runProfileJourney, accountFixture } from "./browser-profiles.electron.mjs";
 import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
 import { runSettingsScrollRegression } from "./settings-scroll.electron.mjs";
@@ -38,6 +39,9 @@ const workspaceIds = [
   "desktop-browser-evict-three",
 ];
 const timeoutMs = 90_000;
+// A cold Metro bundle must finish before the renderer can show its first workspace. With an
+// empty Metro cache on Linux/Xvfb, the workspace row took 141.8 s, 132.3 s of it in Metro.
+const desktopStartupTimeoutMs = 240_000;
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -91,12 +95,34 @@ async function waitForPort(port, label, processInfo) {
   throw new Error(`Timed out waiting for ${label} on port ${port}`);
 }
 
+async function waitForPortClosed(port, label) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const connected = await new Promise((resolve) => {
+      const socket = net.createConnection({ host: "127.0.0.1", port });
+      socket.setTimeout(500);
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("timeout", () => {
+        socket.destroy();
+        resolve(false);
+      });
+      socket.once("error", () => resolve(false));
+    });
+    if (!connected) return;
+    await delay(150);
+  }
+  throw new Error(`Timed out waiting for ${label} on port ${port} to close`);
+}
+
 function writeJson(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function seedPaseoHome(paseoHome, listen, workspaceRoot) {
+function seedPaseoHome(paseoHome, listen, workspaceRoot, useSiblingWorkspace = false) {
   const timestamp = "2026-01-01T00:00:00.000Z";
   const projects = workspaceIds.map((workspaceId, index) => {
     const cwd = path.join(workspaceRoot, `workspace-${index + 1}`);
@@ -114,7 +140,7 @@ function seedPaseoHome(paseoHome, listen, workspaceRoot) {
   });
   const workspaces = workspaceIds.map((workspaceId, index) => ({
     workspaceId,
-    projectId: projects[index].projectId,
+    projectId: projects[useSiblingWorkspace && index === 1 ? 0 : index].projectId,
     cwd: projects[index].rootPath,
     kind: "directory",
     displayName: `Desktop browser workspace ${index + 1}`,
@@ -206,9 +232,10 @@ async function waitForDesktopStatus(page) {
 }
 
 async function settleDesktopStartup(page) {
+  // The plugin-links regression adds a second host with the same workspace IDs.
   await expect(
-    page.getByRole("button", { name: "Desktop browser workspace 1", exact: true }),
-  ).toBeVisible({ timeout: timeoutMs });
+    page.getByTestId(/^sidebar-workspace-row-.*:desktop-browser-original$/).first(),
+  ).toBeVisible({ timeout: desktopStartupTimeoutMs });
   // The dev launcher supplies its package directory as an open-project request.
   // Before the local host connects, that request opens the connection prompt.
   // Finish startup before exercising the unrelated Settings/browser workflows.
@@ -225,6 +252,14 @@ async function startTargetPage() {
   const fillFixture = await buildFillFixture();
   const focusFixture = buildFocusFixture();
   const server = createServer((request, response) => {
+    if (request.url?.startsWith("/profile-account")) {
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      response.end(accountFixture(request.headers.cookie ?? ""));
+      return;
+    }
     if (request.url === "/react-fill") {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       response.end(fillFixture);
@@ -249,6 +284,7 @@ async function startTargetPage() {
         <head><title>Desktop browser target</title>
           <style>body { min-height: 100vh; background: rgb(255, 0, 0); }</style>
           <script>
+            window.firstCookie = ${JSON.stringify(request.headers.cookie ?? "").replaceAll("<", "\\u003c")};
             window.frameCount = 0;
             function tick() { window.frameCount++; requestAnimationFrame(tick); }
             requestAnimationFrame(tick);
@@ -722,6 +758,7 @@ async function evaluateDesktopWindow(inspectorPort, expression) {
               params: {
                 expression: `(() => { const win = process.mainModule.require('electron').BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('localhost:')); ${expression} })()`,
                 returnByValue: true,
+                awaitPromise: true,
               },
             }),
           ),
@@ -1322,6 +1359,14 @@ async function runRegression({
     "Element annotation comment box did not paint or receive input above the browser surface",
   );
 
+  // Close the launcher's only tab to undo this regression's right split.
+  const paneRails = originalDeck.getByTestId("workspace-tabs-row").filter({ visible: true });
+  await paneRails
+    .last()
+    .getByTestId(/^workspace-tab-tab_/)
+    .click({ button: "middle", timeout: timeoutMs });
+  await expect(paneRails).toHaveCount(1);
+
   if (failures.length > 0) {
     throw new Error(`Browser viewport regressions:\n- ${failures.join("\n- ")}`);
   }
@@ -1362,7 +1407,8 @@ async function main() {
     reservePort(),
   ]);
   const listen = `127.0.0.1:${daemonPort}`;
-  seedPaseoHome(paseoHome, listen, workspaceRoot);
+  // The profile journey needs two workspaces in one project; the other regressions do not mind.
+  seedPaseoHome(paseoHome, listen, workspaceRoot, true);
   const target = await startTargetPage();
   seedPluginLinks(paseoHome, workspaceIds[0], target.url, workspaceIds[1]);
   const remoteHome = path.join(runtimeDir, "remote-home");
@@ -1372,20 +1418,8 @@ async function main() {
   let client = null;
 
   try {
-    // Observe the real Electron shell handoff without launching a user's browser.
-    const openerDirectory = path.join(runtimeDir, "url-handler");
-    const externalOpenLog = path.join(artifactDir, "external-opens.txt");
-    fs.mkdirSync(openerDirectory, { recursive: true });
-    fs.writeFileSync(externalOpenLog, "");
-    fs.writeFileSync(
-      path.join(openerDirectory, "xdg-open"),
-      '#!/bin/sh\nprintf "%s\\n" "$1" >> "$PASEO_TEST_EXTERNAL_OPEN_LOG"\n',
-      { mode: 0o755 },
-    );
     const commonEnv = {
       ...process.env,
-      PATH: `${openerDirectory}${path.delimiter}${process.env.PATH}`,
-      PASEO_TEST_EXTERNAL_OPEN_LOG: externalOpenLog,
       PASEO_HOME: paseoHome,
       PASEO_LISTEN: listen,
       PASEO_DAEMON_ENDPOINT: `localhost:${daemonPort}`,
@@ -1425,6 +1459,30 @@ async function main() {
     children.push(remoteDaemon.child);
     await waitForPort(remotePort, "remote daemon", remoteDaemon);
 
+    const desktopEnv = { ...commonEnv };
+    let externalOpenLog = null;
+    if (process.platform === "linux") {
+      // Observe Electron's shell handoff without launching the system browser.
+      const openerDirectory = path.join(runtimeDir, "url-handler");
+      externalOpenLog = path.join(artifactDir, "external-opens.txt");
+      fs.mkdirSync(openerDirectory, { recursive: true });
+      fs.writeFileSync(externalOpenLog, "");
+      fs.writeFileSync(
+        path.join(openerDirectory, "xdg-open"),
+        '#!/bin/sh\nprintf "%s\\n" "$1" >> "$PASEO_TEST_EXTERNAL_OPEN_LOG"\n',
+        { mode: 0o755 },
+      );
+
+      // Keep the test PATH when Electron imports its login shell environment.
+      const loginShell = path.join(runtimeDir, "login-shell");
+      fs.writeFileSync(loginShell, '#!/bin/sh\nexec /bin/bash --noprofile --norc "$@"\n', {
+        mode: 0o755,
+      });
+      desktopEnv.SHELL = loginShell;
+      desktopEnv.PATH = `${openerDirectory}${path.delimiter}${process.env.PATH}`;
+      desktopEnv.PASEO_TEST_EXTERNAL_OPEN_LOG = externalOpenLog;
+    }
+
     const desktopArgs = [
       process.execPath,
       devRunner,
@@ -1436,32 +1494,81 @@ async function main() {
       process.platform === "linux"
         ? ["-a", "--server-args=-screen 0 1280x800x24", ...desktopArgs]
         : desktopArgs;
-    const desktop = spawnLogged(
-      "desktop",
-      desktopCommand,
-      desktopCommandArgs,
-      {
-        cwd: rootDir,
-        env: {
-          ...commonEnv,
-          EXPO_UNSTABLE_HEADLESS: "1",
-          EXPO_PORT: String(expoPort),
-          EXPO_DEV_URL: `http://localhost:${expoPort}`,
-          PASEO_ELECTRON_REMOTE_DEBUGGING_PORT: String(cdpPort),
-          PASEO_ELECTRON_USER_DATA_DIR: userData,
-          PASEO_ELECTRON_FLAGS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${cdpPort}`,
+    let desktop;
+    async function launchDesktop() {
+      desktop = spawnLogged(
+        "desktop",
+        desktopCommand,
+        desktopCommandArgs,
+        {
+          cwd: rootDir,
+          env: {
+            ...desktopEnv,
+            EXPO_UNSTABLE_HEADLESS: "1",
+            EXPO_PORT: String(expoPort),
+            EXPO_DEV_URL: `http://localhost:${expoPort}`,
+            PASEO_ELECTRON_REMOTE_DEBUGGING_PORT: String(cdpPort),
+            PASEO_ELECTRON_USER_DATA_DIR: userData,
+            PASEO_ELECTRON_FLAGS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${cdpPort}`,
+          },
         },
-      },
-      artifactDir,
-    );
-    children.push(desktop.child);
-    await waitForPort(cdpPort, "Electron CDP", desktop);
+        artifactDir,
+      );
+      children.push(desktop.child);
+      await waitForPort(cdpPort, "Electron CDP", desktop);
 
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
-    const page = await waitForAppPage(browser, expoPort);
-    await hideDeveloperToasts(page);
-    const status = await waitForDesktopStatus(page);
-    await settleDesktopStartup(page);
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
+      const opened = await waitForAppPage(browser, expoPort);
+      await hideDeveloperToasts(opened);
+      const openedStatus = await waitForDesktopStatus(opened);
+      await settleDesktopStartup(opened);
+      return { page: opened, status: openedStatus };
+    }
+    const { page, status } = await launchDesktop();
+    async function checkProfiles() {
+      const caller = await createCallerAgent(daemonPort);
+      const profileClient = await connectBrowserToolClient(daemonPort, caller);
+      const inspect = (expression) => evaluateDesktopWindow(inspectorPort, expression);
+      try {
+        return await runProfileJourney({
+          page,
+          inspect,
+          artifactDir,
+          url: target.url + "profile-account",
+          workspaceIds,
+          serverId: status.serverId,
+          tool: (name, args) => callBrowserTool(profileClient, name, args),
+          openWorkspace: openBrowserWorkspace,
+          restart: async () => {
+            await inspect(
+              "setTimeout(() => process.mainModule.require('electron').app.quit(), 100); return true;",
+            );
+            await expect
+              .poll(() => desktop.child.exitCode !== null || desktop.child.signalCode !== null, {
+                timeout: 30000,
+              })
+              .toBe(true);
+            await waitForPortClosed(expoPort, "Expo dev server");
+            const { page: reopened } = await launchDesktop();
+            // With the plugin fixture's second host, the launcher's open-project request
+            // can show a host chooser over the restored workspace.
+            const chooser = reopened.getByTestId("host-chooser");
+            await reopened.addLocatorHandler(chooser, () => reopened.keyboard.press("Escape"), {
+              times: 1,
+            });
+            return reopened;
+          },
+        });
+      } finally {
+        await profileClient.close();
+      }
+    }
+    if (process.env.PASEO_DESKTOP_BROWSER_PROFILES_ONLY === "1") {
+      const profiles = await checkProfiles();
+      writeJson(path.join(artifactDir, "result.json"), { profiles });
+      console.log("Per-tab browser profile journey passed.");
+      return;
+    }
 
     const checkPluginLinks = () =>
       runPluginLinksRegression({
@@ -1471,7 +1578,7 @@ async function main() {
         remoteWorkspaceId: workspaceIds[1],
         url: target.url,
         artifactDir,
-        externalOpenLog: process.platform === "linux" ? externalOpenLog : null,
+        externalOpenLog,
       });
     const checkFocusIsolation = (browserClient, callerAgentId, typingAgent) =>
       runBrowserFocusIsolationRegression({
@@ -1553,6 +1660,8 @@ async function main() {
     } finally {
       await routingClient.close();
     }
+    // Last: the profile journey relaunches Electron.
+    const profiles = await checkProfiles();
     writeJson(path.join(artifactDir, "result.json"), {
       ...report,
       focusIsolation,
@@ -1560,6 +1669,7 @@ async function main() {
       pluginLinks,
       adaptiveTheme,
       browserHostRouting: "passed",
+      profiles,
     });
     console.log(
       `Browser desktop browser E2E passed: WebContents ${report.originalWebContentsId} remained ${report.finalWebContentsId}; viewport, inactive capture, focus continuity, list, snapshot, click, local-page selectors passed.`,

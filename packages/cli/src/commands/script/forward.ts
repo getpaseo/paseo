@@ -1,8 +1,9 @@
+import { createHostTransportFactory } from "@getpaseo/client/node/lean";
 import type { Command } from "commander";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import {
   createOsSocketOwnerVerifier,
-  openPlainWebSocketTunnel,
+  openTunnelOnTransport,
   startLocalForward,
   TunnelMuxClient,
 } from "@getpaseo/client/internal/node-network-tunnel";
@@ -87,7 +88,10 @@ export async function runForwardCommand(
     if (!matchesService(snapshot.scripts) || controller.signal.aborted) return;
     const { ticket } = await client.createNetworkTunnelTicket();
     const mux = new TunnelMuxClient(
-      await openPlainWebSocketTunnel({ url, ticket, timeoutMs: 15000 }),
+      await openTunnelOnTransport(createHostTransportFactory(url)({ url }), {
+        ticket,
+        timeoutMs: 15000,
+      }),
     );
     mux.onClose(stop);
     try {

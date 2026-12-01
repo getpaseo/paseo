@@ -5,6 +5,7 @@ import {
   WSOutboundEnvelope,
 } from "../generated/validation/ws-outbound.aot.js";
 import type { SessionOutboundMessage, WSOutboundMessage } from "../messages.js";
+import { safeParseSkippingUnknownVariants, type WireReadResult } from "./unknown-variants.js";
 
 type ValidationResult<T> = { success: true; data: T } | { success: false; error: z.ZodError };
 
@@ -36,7 +37,15 @@ function underMessage(issue: z.core.$ZodIssue): z.core.$ZodIssue {
   }
 }
 
-export function validateWSOutboundMessage(input: unknown): ValidationResult<WSOutboundMessage> {
+/**
+ * Validates one daemon message. List elements with a variant this client does not know are
+ * skipped and reported in `skipped`; see `unknown-variants.ts`.
+ */
+export function validateWSOutboundMessage(input: unknown): WireReadResult<WSOutboundMessage> {
+  return safeParseSkippingUnknownVariants({ safeParse: validateExactly }, input);
+}
+
+function validateExactly(input: unknown): ValidationResult<WSOutboundMessage> {
   const envelope = envelopeValidator.safeParse(input);
   if (!envelope.success || envelope.data.type !== "session") {
     return envelope;

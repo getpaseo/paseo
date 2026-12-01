@@ -1071,33 +1071,167 @@ it.each([
   },
 );
 
-it("says when a rate-limited login can retry and does not call the API before then", async () => {
-  let now = Date.parse("2026-10-04T21:00:00Z");
-  const lookup = { ...tokenLookup("rate-limited-token"), now: () => now };
-  const input = credentialInput(lookup.claudeHome);
-  let usageCalls = 0;
-  const api: typeof fetch = async () => {
-    usageCalls += 1;
-    if (usageCalls > 1) return jsonResponse(makeClaudeResponse());
+describe("a rate-limited Claude login", () => {
+  const MINUTE = 60_000;
+  const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+  const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
+  const PROFILE = {
+    account: { uuid: "limited-account", email: "limited@example.test" },
+    organization: { uuid: "org" },
+  };
+
+  function rateLimited(retryAfter?: string): Response {
     return jsonResponse(
       { error: { type: "rate_limit_error", message: "Rate limited. Please try again later." } },
       429,
-      { "Retry-After": "2240" },
+      retryAfter === undefined ? {} : { "Retry-After": retryAfter },
     );
-  };
+  }
 
-  await expect(fetchUsage(input, api, lookup)).rejects.toThrow(
-    "Rate limited by Claude. Try again in 38m.",
-  );
-  now += 30 * 60_000;
-  await expect(fetchUsage(input, api, lookup)).rejects.toThrow(
-    "Rate limited by Claude. Try again in 8m.",
-  );
-  expect(usageCalls).toBe(1);
+  /** A login and a fake Claude API whose answers the test sets per endpoint. */
+  function rateLimitedLogin(token: string) {
+    let now = Date.parse("2026-10-04T21:00:00Z");
+    const lookup = { ...tokenLookup(token), now: () => now };
+    const calls: string[] = [];
+    const answers = {
+      usage: () => jsonResponse(makeClaudeResponse()),
+      profile: () => jsonResponse(PROFILE),
+    };
+    const api: typeof fetch = async (url) => {
+      calls.push(String(url));
+      return String(url) === USAGE_URL ? answers.usage() : answers.profile();
+    };
+    return {
+      lookup,
+      input: credentialInput(lookup.claudeHome),
+      api,
+      calls,
+      answers,
+      now: () => now,
+      advance: (ms: number) => {
+        now += ms;
+      },
+      rateLimitedReport: (waitMs: number): UsageReport => ({
+        status: "error",
+        error: "Rate limited by Claude.",
+        retryAt: new Date(now + waitMs).toISOString(),
+      }),
+    };
+  }
 
-  now += 8 * 60_000;
-  expect((await fetchUsage(input, api, lookup)).status).toBe("available");
-  expect(usageCalls).toBe(2);
+  it.each([
+    { header: "0", case: "zero" },
+    { header: undefined, case: "missing" },
+    { header: "soon", case: "invalid" },
+    { header: "-30", case: "negative" },
+    { header: "Sun, 04 Oct 2026 20:00:00 GMT", case: "a past date" },
+  ])("waits at least five minutes when Retry-After is $case", async ({ header }) => {
+    const login = rateLimitedLogin(`retry-after-${String(header)}`);
+    login.answers.usage = () => rateLimited(header);
+
+    const expected = login.rateLimitedReport(5 * MINUTE);
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(expected);
+    expect(login.calls).toEqual([USAGE_URL]);
+
+    login.advance(5 * MINUTE - 1);
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(expected);
+    expect(login.calls).toEqual([USAGE_URL]);
+
+    login.advance(1);
+    login.answers.usage = () => jsonResponse(makeClaudeResponse());
+    expect((await fetchUsage(login.input, login.api, login.lookup)).status).toBe("available");
+    expect(login.calls).toEqual([USAGE_URL, USAGE_URL]);
+  });
+
+  it("honors a Retry-After longer than the floor, up to one hour", async () => {
+    const login = rateLimitedLogin("retry-after-long");
+    login.answers.usage = () => rateLimited("3233");
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(3_233_000),
+    );
+    login.advance(3_233_000 - 1);
+    await fetchUsage(login.input, login.api, login.lookup);
+    expect(login.calls).toEqual([USAGE_URL]);
+
+    login.advance(1);
+    login.answers.usage = () => rateLimited("86400");
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(60 * MINUTE),
+    );
+  });
+
+  it("waits longer after each 429 in a row, and starts over after a success", async () => {
+    const login = rateLimitedLogin("retry-after-escalating");
+    login.answers.usage = () => rateLimited("0");
+    for (const minutes of [5, 15, 30, 60, 60]) {
+      expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+        login.rateLimitedReport(minutes * MINUTE),
+      );
+      login.advance(minutes * MINUTE);
+    }
+    expect(login.calls).toEqual(Array(5).fill(USAGE_URL));
+
+    login.answers.usage = () => jsonResponse(makeClaudeResponse());
+    expect((await fetchUsage(login.input, login.api, login.lookup)).status).toBe("available");
+    login.answers.usage = () => rateLimited("0");
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(5 * MINUTE),
+    );
+  });
+
+  it("keeps waiting after Claude Code refreshes the token, without calling the profile or usage API", async () => {
+    const login = rateLimitedLogin("retry-after-before-rotation");
+    const [account] = await discover({ kind: "global" }, login.lookup, login.api);
+    expect(account?.key).toBe("limited-account.org");
+    login.answers.usage = () => rateLimited("0");
+    expect((await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).status).toBe(
+      "error",
+    );
+    expect(login.calls).toEqual([PROFILE_URL, USAGE_URL]);
+
+    writeClaudeCredentials(login.lookup.claudeHome, "retry-after-after-rotation");
+    login.advance(MINUTE);
+    expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(4 * MINUTE),
+    );
+    // Discovery keeps the account it knew instead of asking the profile API who the token is.
+    expect(await discover({ kind: "global" }, login.lookup, login.api)).toEqual([account]);
+    expect(login.calls).toEqual([PROFILE_URL, USAGE_URL]);
+  });
+
+  it("waits after the profile API answers 429, and stops calling either API until then", async () => {
+    const login = rateLimitedLogin("retry-after-profile");
+    login.answers.profile = () => rateLimited("0");
+    const [account] = await discover({ kind: "global" }, login.lookup, login.api);
+    expect(login.calls).toEqual([PROFILE_URL]);
+
+    login.advance(MINUTE);
+    expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(4 * MINUTE),
+    );
+    await discover({ kind: "global" }, login.lookup, login.api);
+    expect(login.calls).toEqual([PROFILE_URL]);
+
+    login.advance(4 * MINUTE);
+    login.answers.profile = () => jsonResponse(PROFILE);
+    const [known] = await discover({ kind: "global" }, login.lookup, login.api);
+    expect(known?.key).toBe("limited-account.org");
+    expect((await fetchUsage(known!.input as UsageInput, login.api, login.lookup)).status).toBe(
+      "available",
+    );
+  });
+
+  it("answers 429 from the profile check before usage with the same wait", async () => {
+    const login = rateLimitedLogin("retry-after-verify");
+    const [account] = await discover({ kind: "global" }, login.lookup, login.api);
+    // The cached profile expires, so fetching verifies the login again.
+    login.advance(5 * MINUTE);
+    login.answers.profile = () => rateLimited("0");
+    expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(5 * MINUTE),
+    );
+    expect(login.calls).toEqual([PROFILE_URL, PROFILE_URL]);
+  });
 });
 
 it("re-reads a refreshed login at the original locator", async () => {
