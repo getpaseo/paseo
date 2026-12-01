@@ -292,9 +292,18 @@ index 0223843..4ca56e5 100644
      }
  
 diff --git a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
-index 2954b3f..936300b 100644
+index 2954b3f..980a378 100644
 --- a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
 +++ b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
+@@ -277,7 +277,7 @@ function BottomSheetModalComponent<T = never>(
+        * then we unmount the node and early exit.
+        */
+       if (
+-        [MODAL_STATUS.CLOSED, MODAL_STATUS.MINIMIZED].includes(
++        [MODAL_STATUS.INITIAL, MODAL_STATUS.CLOSED, MODAL_STATUS.MINIMIZED].includes(
+           statusRef.current
+         ) ||
+         (statusRef.current === MODAL_STATUS.DISMISSING &&
 @@ -373,7 +373,13 @@ function BottomSheetModalComponent<T = never>(
          });
        }
