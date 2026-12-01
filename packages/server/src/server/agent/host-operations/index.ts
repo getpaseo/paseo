@@ -1,3 +1,4 @@
+import { summarizeAgentQueue } from "@getpaseo/protocol/agent-queue";
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
@@ -314,7 +315,12 @@ export function createHostResolver(input: {
           async getStatus(args) {
             const agent = (await client.fetchAgent(args.agentId as string))?.agent;
             if (!agent) throw new Error(`Agent ${args.agentId} not found`);
-            return result({ status: agent.status, snapshot: agent });
+            // COMPAT(agentMessageQueue): omit the queue for older connected hosts.
+            const queue =
+              client.getLastServerInfoMessage()?.features?.agentMessageQueue === true
+                ? summarizeAgentQueue(await client.listAgentQueue(agent.id))
+                : undefined;
+            return result({ status: agent.status, snapshot: agent, ...(queue ? { queue } : {}) });
           },
           async getActivity(args) {
             const agentId = args.agentId as string;
