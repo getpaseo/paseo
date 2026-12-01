@@ -345,7 +345,10 @@ test.describe("Sidebar workspace rename", () => {
       await waitForTwoFrames(page);
       await expect(input).toHaveValue("Submitted title");
 
-      await workspace.client.setWorkspaceTitle(workspace.workspaceId, "Later title");
+      // From another app: only a user rename may replace the title this page just saved.
+      await workspace.client.setWorkspaceTitle(workspace.workspaceId, "Later title", undefined, {
+        titleSource: "user",
+      });
       await expect(input).toHaveCount(0);
       await expect(row).toContainText("Later title");
       await chooseRenameFromKebab(page, workspace.workspaceId);
