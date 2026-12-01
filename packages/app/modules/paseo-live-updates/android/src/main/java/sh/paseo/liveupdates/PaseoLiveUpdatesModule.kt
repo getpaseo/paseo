@@ -52,6 +52,8 @@ class PaseoLiveUpdatesModule : Module() {
       }
       if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
       else context.startService(intent)
+      // Service starts return ComponentName, which is not an Expo bridge value.
+      Unit
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("update") { record: LiveUpdateRecord ->
       LiveUpdateService.active?.update(record.id, record.title.take(160), record.text.take(500), record.shortText, record.url)
