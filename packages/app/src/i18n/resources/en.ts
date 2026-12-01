@@ -2052,6 +2052,17 @@ export const en = {
       fingerprintLabel: "Key fingerprint",
       relayLabel: "Relay",
       connect: "Connect",
+      savedHostLabel: "Saved host",
+      keyChanged: {
+        title: "Host identity changed",
+        description:
+          "This link uses the same host ID as “{{label}}”, but a different encryption key. This happens if you reset Paseo on that machine, or if someone is trying to impersonate your host.",
+        passwordNote:
+          "Replacing the identity clears any saved password for this host. Only continue if you reset this host yourself.",
+        savedKeyLabel: "Saved key",
+        newKeyLabel: "New key",
+        replace: "Replace host identity",
+      },
     },
     connectionMethods: {
       title: "Add connection",

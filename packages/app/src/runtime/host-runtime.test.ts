@@ -571,17 +571,30 @@ function createPairingStore(
     hostname?: string;
     password?: string;
     connectAttempts?: string[];
+    /** Every relay key the store dialed, with the password it sent. */
+    relayDials?: Array<{ daemonPublicKeyB64: string; password: string | undefined }>;
     serverIdForHost?: (host: HostProfile) => string;
     storage?: HostRuntimeStorage;
     probeSecurityFloor?: "legacy" | "protected";
   } = {},
 ): HostRuntimeStore {
+  const recordRelayDial = (host: HostProfile, connection: HostConnection): void => {
+    if (connection.type !== "relay") return;
+    input.relayDials?.push({
+      daemonPublicKeyB64: connection.daemonPublicKeyB64,
+      password: host.password,
+    });
+  };
   return new HostRuntimeStore({
     storage: input.storage ?? createMemoryHostRuntimeStorage(),
     deps: {
-      createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+      createClient: ({ host, connection }) => {
+        recordRelayDial(host, connection);
+        return new FakeDaemonClient() as unknown as DaemonClient;
+      },
       connectToDaemon: async ({ host, connection }) => {
         input.connectAttempts?.push(connection.id);
+        recordRelayDial(host, connection);
         if (input.password && host.password !== input.password) {
           throw new DaemonAuthenticationError("password_required");
         }
@@ -5067,10 +5080,157 @@ describe("HostRuntimeStore", () => {
 
     expect(requests.map((request) => request.kind)).toEqual([
       "newHost",
-      ...Array.from({ length: 6 }, () => "changedConnection"),
+      "keyChanged",
+      "keyChanged",
+      ...Array.from({ length: 4 }, () => "changedConnection"),
     ]);
     expect(store.getHosts()).toEqual(savedHosts);
     store.syncHosts([]);
+  });
+
+  describe("a pairing link with a different key for a saved host", () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_saved_key",
+    };
+    const savedStorage = () =>
+      createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [savedRelay],
+            preferredConnectionId: savedRelay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+
+    it.each([
+      ["the same relay", "relay.paseo.sh:443"],
+      ["another relay", "relay.example:443"],
+    ])(
+      "through %s warns, replaces the identity, and never sends the saved password",
+      async (_name, endpoint) => {
+        const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+        const store = createPairingStore({ storage: savedStorage(), relayDials });
+        const requests = answerHostConfirmations(store, true);
+        const link = encodeOfferUrl(
+          makeOffer({ daemonPublicKeyB64: "pk_new_key", relay: { endpoint, useTls: false } }),
+        );
+
+        await expect(store.beginLinkPairing().submit(link)).resolves.toMatchObject({
+          status: "connected",
+          serverId: "srv_offer",
+        });
+        await waitForHostOnline(store, "srv_offer");
+
+        expect(requests).toEqual([
+          {
+            id: expect.any(Number),
+            kind: "keyChanged",
+            serverId: "srv_offer",
+            savedLabel: "MacBook Pro",
+            savedKeyFingerprint: "pksa vedk ey",
+            keyFingerprint: "pkne wkey",
+            relayEndpoint: endpoint,
+          },
+        ]);
+        const host = store.getHosts()[0];
+        expect(host?.password).toBeUndefined();
+        expect(host?.connections).toEqual([
+          {
+            ...savedRelay,
+            id: `relay:${endpoint}`,
+            relayEndpoint: endpoint,
+            daemonPublicKeyB64: "pk_new_key",
+          },
+        ]);
+        expect(relayDials).toContainEqual({
+          daemonPublicKeyB64: "pk_new_key",
+          password: undefined,
+        });
+        expect(relayDials).not.toContainEqual({
+          daemonPublicKeyB64: "pk_new_key",
+          password: "saved-secret",
+        });
+        store.syncHosts([]);
+      },
+    );
+
+    it("through a link that opens a project replaces the identity too", async () => {
+      const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+      const store = createPairingStore({ storage: savedStorage(), relayDials });
+      answerHostConfirmations(store, true);
+
+      await store.importConnectionLink(
+        encodeOfferUrl(makeOffer({ daemonPublicKeyB64: "pk_new_key" })),
+        "openProject",
+      );
+      await waitForHostOnline(store, "srv_offer");
+
+      expect(store.getHosts()[0]?.password).toBeUndefined();
+      expect(relayDials).not.toContainEqual({
+        daemonPublicKeyB64: "pk_new_key",
+        password: "saved-secret",
+      });
+      store.syncHosts([]);
+    });
+
+    it("keeps the saved identity and password when the warning is cancelled", async () => {
+      const store = createPairingStore({ storage: savedStorage() });
+      answerHostConfirmations(store, false);
+
+      await expect(
+        store.importConnectionLink(
+          encodeOfferUrl(makeOffer({ daemonPublicKeyB64: "pk_new_key" })),
+          "openProject",
+        ),
+      ).resolves.toEqual({ status: "cancelled" });
+
+      expect(store.getHosts()[0]).toMatchObject({
+        password: "saved-secret",
+        connections: [savedRelay],
+      });
+      store.syncHosts([]);
+    });
+
+    it("asks about a changed connection and keeps the password when only the relay differs", async () => {
+      const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+      const store = createPairingStore({ storage: savedStorage(), relayDials });
+      const requests = answerHostConfirmations(store, true);
+
+      await store.importConnectionLink(
+        encodeOfferUrl(
+          makeOffer({
+            daemonPublicKeyB64: "pk_saved_key",
+            relay: { endpoint: "relay.example:443", useTls: false },
+          }),
+        ),
+        "openProject",
+      );
+
+      expect(requests).toEqual([
+        {
+          id: expect.any(Number),
+          kind: "changedConnection",
+          serverId: "srv_offer",
+          savedLabel: "MacBook Pro",
+          keyFingerprint: "pksa vedk ey",
+          relayEndpoint: "relay.example:443",
+        },
+      ]);
+      expect(store.getHosts()[0]?.password).toBe("saved-secret");
+      expect(store.getHosts()[0]?.connections).toMatchObject([
+        { id: "relay:relay.paseo.sh:443" },
+        { id: "relay:relay.example:443" },
+      ]);
+      store.syncHosts([]);
+    });
   });
 
   it("asks once per pairing flow and link when the host asks for a password", async () => {

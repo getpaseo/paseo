@@ -2003,6 +2003,16 @@ export const zhCN: TranslationResources = {
       fingerprintLabel: "密钥指纹",
       relayLabel: "中继",
       connect: "连接",
+      savedHostLabel: "已保存的主机",
+      keyChanged: {
+        title: "主机身份已更改",
+        description:
+          "此链接使用与“{{label}}”相同的主机 ID，但加密密钥不同。如果你在那台机器上重置了 Paseo，或有人试图冒充你的主机，就会出现这种情况。",
+        passwordNote: "替换身份会清除此主机已保存的密码。仅当你亲自重置了此主机时才继续。",
+        savedKeyLabel: "已保存的密钥",
+        newKeyLabel: "新密钥",
+        replace: "替换主机身份",
+      },
     },
     connectionMethods: {
       title: "添加连接",

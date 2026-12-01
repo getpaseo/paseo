@@ -2034,6 +2034,17 @@ export const ko: TranslationResources = {
       fingerprintLabel: "키 지문",
       relayLabel: "릴레이",
       connect: "연결",
+      savedHostLabel: "저장된 호스트",
+      keyChanged: {
+        title: "호스트 식별 정보가 변경되었습니다",
+        description:
+          "이 링크는 “{{label}}”과(와) 같은 호스트 ID를 사용하지만 암호화 키가 다릅니다. 해당 머신에서 Paseo를 초기화했거나, 누군가 호스트를 사칭하려는 경우에 발생합니다.",
+        passwordNote:
+          "식별 정보를 교체하면 이 호스트에 저장된 비밀번호가 삭제됩니다. 직접 이 호스트를 초기화한 경우에만 계속하세요.",
+        savedKeyLabel: "저장된 키",
+        newKeyLabel: "새 키",
+        replace: "호스트 식별 정보 교체",
+      },
     },
     connectionMethods: {
       title: "연결 추가",

@@ -2076,6 +2076,17 @@ export const es: TranslationResources = {
       fingerprintLabel: "Huella de la clave",
       relayLabel: "Relay",
       connect: "Conectar",
+      savedHostLabel: "Host guardado",
+      keyChanged: {
+        title: "La identidad del host cambió",
+        description:
+          "Este enlace usa el mismo ID de host que «{{label}}», pero una clave de cifrado distinta. Esto ocurre si restableciste Paseo en esa máquina, o si alguien intenta suplantar tu host.",
+        passwordNote:
+          "Reemplazar la identidad borra la contraseña guardada para este host. Continúa solo si restableciste este host tú mismo.",
+        savedKeyLabel: "Clave guardada",
+        newKeyLabel: "Clave nueva",
+        replace: "Reemplazar identidad del host",
+      },
     },
     connectionMethods: {
       title: "Agregar conexión",
