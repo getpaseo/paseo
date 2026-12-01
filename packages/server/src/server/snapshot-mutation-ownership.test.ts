@@ -12,6 +12,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
+import type { SessionInboundMessage } from "./messages.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
@@ -20,10 +21,7 @@ import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js
 interface SessionInternals {
   archiveAgentForClose(agentId: string): Promise<{ archivedAt: string }>;
   handleUpdateAgentRequest(
-    agentId: string,
-    title: string,
-    labels: Record<string, string>,
-    requestId: string,
+    msg: Extract<SessionInboundMessage, { type: "update_agent_request" }>,
   ): Promise<unknown>;
 }
 
@@ -168,12 +166,13 @@ describe("snapshot mutation ownership boundary", () => {
     expect(archiveAgentForClient).toHaveBeenCalledExactlyOnceWith("agent-1");
     expect(archiveResult.archivedAt).toBeTruthy();
 
-    await session.handleUpdateAgentRequest(
-      "agent-1",
-      "Renamed agent",
-      { lane: "phase-1a" },
-      "req-1",
-    );
+    await session.handleUpdateAgentRequest({
+      type: "update_agent_request",
+      agentId: "agent-1",
+      name: "Renamed agent",
+      labels: { lane: "phase-1a" },
+      requestId: "req-1",
+    });
     expect(updateAgentMetadata).toHaveBeenCalledWith("agent-1", {
       title: "Renamed agent",
       labels: { lane: "phase-1a" },

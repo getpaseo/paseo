@@ -100,6 +100,7 @@ export function createAgentCommand(): Command {
       .description("Update an agent's settings or metadata")
       .argument("<id>", "Agent ID (or prefix)")
       .option("--name <name>", "Update the agent's display name")
+      .option("--force-user-title", "With --name, replace a name the user set")
       .option("--thinking <id>", "Update the agent's thinking option ID")
       .option(
         "--label <label>",

@@ -21,7 +21,7 @@ import { applyRecordPatch } from "../../record-patch.js";
 import type { Logger } from "pino";
 
 import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-types.js";
-import type { AgentManager, ManagedAgent } from "../agent-manager.js";
+import type { AgentManager, AgentUpdateOperations, ManagedAgent } from "../agent-manager.js";
 import {
   ActiveTurnBehaviorSchema,
   AgentActiveTurnBehaviorSchema,
@@ -111,6 +111,7 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "../lifecycle-command.js";
+import { resolveTitleChange, withTitleFields } from "../../title-history.js";
 import type { ForgeService } from "../../../services/forge-service.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type {
@@ -2480,20 +2481,36 @@ function createToolCatalog(
         modeId: settings?.modeId,
         featurePatch: settings?.features,
       });
-      if (settings?.modeId !== undefined) {
-        await agentManager.setAgentMode(agentId, settings.modeId);
+      const update = async (ops: AgentUpdateOperations) => {
+        // Check the title lock before applying settings in the same lifecycle mutation.
+        if (name?.trim() && settings) await ops.assertTitleWritable();
+        if (settings?.modeId !== undefined) await ops.setAgentMode(settings.modeId);
+        if (settings?.model !== undefined) await ops.setAgentModel(settings.model);
+        if (settings?.thinkingOptionId !== undefined) {
+          await ops.setAgentThinkingOption(settings.thinkingOptionId);
+        }
+        if (settings?.features) await ops.setAgentOptions(settings.features);
+        await updateAgentCommand(
+          {
+            agentManager: {
+              updateAgentMetadata: (_id, updates) => ops.updateAgentMetadata(updates),
+            },
+          },
+          { agentId, name, labels },
+        );
+      };
+      if (typeof agentManager.withAgentUpdate === "function") {
+        await agentManager.withAgentUpdate(agentId, update);
+      } else {
+        await update({
+          assertTitleWritable: () => agentManager.assertTitleWritable(agentId),
+          setAgentMode: (value) => agentManager.setAgentMode(agentId, value),
+          setAgentModel: (value) => agentManager.setAgentModel(agentId, value),
+          setAgentThinkingOption: (value) => agentManager.setAgentThinkingOption(agentId, value),
+          setAgentOptions: (value) => agentManager.setAgentOptions(agentId, value),
+          updateAgentMetadata: (value) => agentManager.updateAgentMetadata(agentId, value),
+        });
       }
-      if (settings?.model !== undefined) {
-        await agentManager.setAgentModel(agentId, settings.model);
-      }
-      if (settings?.thinkingOptionId !== undefined) {
-        await agentManager.setAgentThinkingOption(agentId, settings.thinkingOptionId);
-      }
-      if (settings?.features) {
-        await agentManager.setAgentOptions(agentId, settings.features);
-      }
-
-      await updateAgentCommand({ agentManager }, { agentId, name, labels });
 
       return {
         content: [],
@@ -2536,19 +2553,17 @@ function createToolCatalog(
       }
 
       const workspaceId = resolveWorkspaceIdForRename(requestedWorkspaceId);
-      const existing = await options.workspaceRegistry.get(workspaceId);
-      if (!existing) {
+      const renamed = await options.workspaceRegistry.update(workspaceId, (existing) => {
+        if (existing.archivedAt) {
+          throw new PaseoToolInputError(`Workspace ${workspaceId} is archived`);
+        }
+        const updatedAt = new Date().toISOString();
+        const fields = resolveTitleChange(existing, title, { source: "automation" }, updatedAt);
+        return { ...withTitleFields(existing, fields), updatedAt };
+      });
+      if (!renamed) {
         throw new PaseoToolInputError(`Workspace ${workspaceId} not found`);
       }
-      if (existing.archivedAt) {
-        throw new PaseoToolInputError(`Workspace ${workspaceId} is archived`);
-      }
-
-      await options.workspaceRegistry.upsert({
-        ...existing,
-        title,
-        updatedAt: new Date().toISOString(),
-      });
       await options.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
 
       return {
@@ -2611,13 +2626,20 @@ function createToolCatalog(
         if (existing.archivedAt) {
           throw new PaseoToolInputError(`Workspace ${workspaceId} is archived`);
         }
+        const updatedAt = new Date().toISOString();
+        const titled =
+          title !== undefined
+            ? withTitleFields(
+                existing,
+                resolveTitleChange(existing, title, { source: "automation" }, updatedAt),
+              )
+            : existing;
         return {
-          ...existing,
-          ...(title !== undefined ? { title } : {}),
+          ...titled,
           ...(validatedPatch !== undefined
             ? { metadata: applyRecordPatch<JsonValue>(existing.metadata, validatedPatch) }
             : {}),
-          updatedAt: new Date().toISOString(),
+          updatedAt,
         };
       });
       if (!updated) {

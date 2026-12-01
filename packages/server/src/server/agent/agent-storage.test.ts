@@ -509,6 +509,97 @@ describe("AgentStorage", () => {
     );
   });
 
+  test("refuses an automation write to a title the user set", async () => {
+    const agentId = "agent-locked";
+    await storage.applySnapshot(createManagedAgent({ id: agentId }));
+    await storage.setTitle(agentId, "My name", { source: "user" });
+    const locked = await storage.get(agentId);
+
+    await expect(storage.setTitle(agentId, "Agent name")).rejects.toMatchObject({
+      code: "title_locked",
+    });
+    await expect(
+      storage.applySnapshot(createManagedAgent({ id: agentId }), {
+        title: "Agent name",
+        titleWrite: { source: "automation" },
+      }),
+    ).rejects.toMatchObject({ code: "title_locked" });
+    expect(await storage.get(agentId)).toEqual(locked);
+
+    // A refused write does not fail the ones queued after it.
+    await storage.setTitle(agentId, "My new name", { source: "user" });
+    const persisted = await new AgentStorage(storagePath, createTestLogger()).get(agentId);
+    expect(persisted).toMatchObject({ title: "My new name", titleSource: "user" });
+  });
+
+  test("a forced write releases the lock and keeps the user's title in history", async () => {
+    const agentId = "agent-forced";
+    await storage.applySnapshot(createManagedAgent({ id: agentId }));
+    await storage.setTitle(agentId, "My name", { source: "user" });
+    await storage.setTitle(agentId, "RETIRED My name", {
+      source: "automation",
+      allowOverwriteUserTitle: true,
+    });
+    await storage.setTitle(agentId, "Next name");
+
+    const record = await storage.get(agentId);
+    expect(record?.titleSource).toBe("automation");
+    expect(record?.nameHistory?.map(({ name, source }) => [name, source])).toEqual([
+      ["My name", "user"],
+      ["RETIRED My name", "automation"],
+      ["Next name", "automation"],
+    ]);
+  });
+
+  test("keeps the 20 latest names and skips a repeat of the latest one", async () => {
+    const agentId = "agent-history";
+    await storage.applySnapshot(createManagedAgent({ id: agentId }));
+    for (let index = 1; index <= 22; index += 1) {
+      await storage.setTitle(agentId, `Name ${index}`);
+    }
+    await storage.setTitle(agentId, "Name 22");
+
+    const names = (await storage.get(agentId))?.nameHistory?.map((entry) => entry.name);
+    expect(names).toEqual(Array.from({ length: 20 }, (_, index) => `Name ${index + 3}`));
+  });
+
+  test("cuts a long name in history without cutting the title", async () => {
+    const agentId = "agent-long-name";
+    await storage.applySnapshot(createManagedAgent({ id: agentId }));
+    await storage.setTitle(agentId, "x".repeat(500));
+
+    const record = await storage.get(agentId);
+    expect(record?.title).toHaveLength(500);
+    expect(record?.nameHistory?.[0]?.name).toHaveLength(200);
+  });
+
+  test("a snapshot does not replace a title the user set", async () => {
+    const agentId = "agent-snapshot-locked";
+    await storage.applySnapshot(createManagedAgent({ id: agentId }));
+    await storage.setTitle(agentId, "My name", { source: "user" });
+
+    await storage.applySnapshot(createManagedAgent({ id: agentId, lifecycle: "running" }), {
+      title: "Provider name",
+    });
+
+    const record = await storage.get(agentId);
+    expect(record).toMatchObject({ title: "My name", titleSource: "user", lastStatus: "running" });
+    expect(record?.nameHistory).toHaveLength(1);
+  });
+
+  test("reports saved title changes and nothing else", async () => {
+    const agentId = "agent-title-changes";
+    const changes: unknown[] = [];
+    storage.subscribeToTitleChanges((change) => changes.push(change));
+    await storage.applySnapshot(createManagedAgent({ id: agentId }), { title: "First" });
+    await storage.applySnapshot(createManagedAgent({ id: agentId, lifecycle: "running" }));
+    await storage.setTitle(agentId, "Second", { source: "user" });
+    await storage.setTitle(agentId, "Second", { source: "user" });
+    await expect(storage.setTitle(agentId, "Third")).rejects.toThrow();
+
+    expect(changes).toEqual([{ agentId, previousTitle: "First", title: "Second", source: "user" }]);
+  });
+
   test("applySnapshot accepts explicit title overrides", async () => {
     const agentId = "agent-override";
     await storage.applySnapshot(createManagedAgent({ id: agentId }), { title: "Provided Title" });

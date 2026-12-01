@@ -202,6 +202,8 @@ paseo workspace rename <workspace-id> --reset   # back to the branch or director
 paseo workspace archive <workspace-id>
 ```
 
+在应用中设置的标题会被锁定。`paseo workspace rename`（别名 `paseo workspace update`）和 `paseo agent update --name` 只有加上 `--force-user-title` 才能替换它；Agent 工具同样会被拒绝，且无法覆盖。强制重命名会解除锁定。`paseo workspace ls --json` 和 `paseo agent inspect --json` 显示当前标题的设置者以及最多 20 个历史名称。
+
 在 Agent 会话中，`PASEO_WORKSPACE_ID` 保存该 Agent 自己的工作区 ID。即使其他工作区共享同一个目录，Agent 也可以运行 `paseo workspace rename "$PASEO_WORKSPACE_ID" "Auth rework"` 或 `paseo workspace archive "$PASEO_WORKSPACE_ID"`。
 
 当 Paseo 无法从源检出推断代码托管平台时，为 PR 检出添加 `--forge <name>`。setup 钩子和服务见 [Git worktree](/docs/worktrees)。

@@ -1030,6 +1030,18 @@ export const AgentBackgroundWorkSummarySchema = z.object({
 
 export type AgentBackgroundWorkSummary = z.infer<typeof AgentBackgroundWorkSummarySchema>;
 
+// Who last set a title. A "user" title is locked against automated overwrites.
+export const TitleSourceSchema = z.enum(["user", "automation"]);
+
+export const NameHistoryEntrySchema = z.object({
+  name: z.string(),
+  at: z.string(),
+  source: TitleSourceSchema,
+});
+
+export type TitleSource = z.infer<typeof TitleSourceSchema>;
+export type NameHistoryEntry = z.infer<typeof NameHistoryEntrySchema>;
+
 export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   provider: AgentProviderSchema,
@@ -1061,6 +1073,9 @@ export const AgentSnapshotPayloadSchema = z.object({
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().optional(),
   title: z.string().nullable(),
+  // COMPAT(titleProvenance): added in v0.18.3, remove optional gate after 2027-06-01.
+  titleSource: TitleSourceSchema.optional(),
+  nameHistory: z.array(NameHistoryEntrySchema).optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: EntityMetadataSchema.optional(),
   requiresAttention: z.boolean().optional(),
@@ -1174,6 +1189,9 @@ export const UpdateAgentRequestMessageSchema = z.object({
   agentId: z.string(),
   name: z.string().optional(),
   labels: z.record(z.string(), z.string()).optional(),
+  // Absent means "automation". Daemons reject a non-"user" rename of a user-set title.
+  titleSource: TitleSourceSchema.optional(),
+  allowOverwriteUserTitle: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -1210,6 +1228,9 @@ export const WorkspaceTitleSetRequestSchema = z.object({
   workspaceId: z.string(),
   // Null or empty string clears the title and reverts to the derived name.
   title: z.string().nullable(),
+  // Absent means "automation". Daemons reject a non-"user" change to a user-set title.
+  titleSource: TitleSourceSchema.optional(),
+  allowOverwriteUserTitle: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -2524,7 +2545,10 @@ export const AgentProviderSwitchRequestSchema = z.object({
 
 export const UpdateAgentResponseMessageSchema = z.object({
   type: z.literal("update_agent_response"),
-  payload: AgentActionResponsePayloadSchema,
+  payload: AgentActionResponsePayloadSchema.extend({
+    // Machine-readable failure reason, e.g. "title_locked".
+    errorCode: z.string().optional(),
+  }),
 });
 
 export const ProjectRenameResponsePayloadSchema = z.object({
@@ -2569,6 +2593,8 @@ export const WorkspaceTitleSetResponsePayloadSchema = z.object({
   accepted: z.boolean(),
   title: z.string().nullable(),
   error: z.string().nullable(),
+  // Machine-readable failure reason, e.g. "title_locked".
+  errorCode: z.string().optional(),
 });
 
 export const WorkspaceTitleSetResponseSchema = z.object({
@@ -4876,6 +4902,9 @@ export const WorkspaceDescriptorPayloadSchema = z
     // its input and offer a "reset to branch name" action. Null means the name
     // is derived from the branch/directory.
     title: z.string().nullable().optional(),
+    // COMPAT(titleProvenance): added in v0.18.3, remove optional gate after 2027-06-01.
+    titleSource: TitleSourceSchema.optional(),
+    nameHistory: z.array(NameHistoryEntrySchema).optional(),
     // COMPAT(workspacePinning): added in v0.1.107, remove optional after 2027-01-12.
     pinnedAt: z.string().nullable().optional(),
     // COMPAT(workspaceLabels): added in v0.5.0, remove optional after 2027-08-14.

@@ -129,6 +129,12 @@ import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-uti
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { applyRecordPatch } from "./record-patch.js";
+import {
+  resolveTitleChange,
+  titleProvenance,
+  TitleLockedError,
+  withTitleFields,
+} from "./title-history.js";
 import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import {
@@ -271,6 +277,7 @@ import {
 } from "./session/git-mutation/git-mutation-service.js";
 import {
   createWorkspaceProvisioningService,
+  mutateWorkspaceRecord,
   type WorkspaceProvisioningService,
 } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import {
@@ -1189,11 +1196,15 @@ export class Session {
           if (candidate.workspaceId === excludeWorkspaceId) continue;
           if (!matchesCheckout(candidate.worktreeRoot ?? candidate.cwd)) continue;
           if ((candidate.worktreeManagerPluginId ?? null) === worktreeManagerPluginId) continue;
-          const { worktreeManagerPluginId: _previous, ...withoutManager } = candidate;
-          const updated: PersistedWorkspaceRecord = worktreeManagerPluginId
-            ? { ...withoutManager, worktreeManagerPluginId, updatedAt: timestamp }
-            : { ...withoutManager, updatedAt: timestamp };
-          await this.workspaceRegistry.upsert(updated);
+          await mutateWorkspaceRecord(this.workspaceRegistry, candidate.workspaceId, (current) => {
+            if (!matchesCheckout(current.worktreeRoot ?? current.cwd)) return current;
+            if ((current.worktreeManagerPluginId ?? null) === worktreeManagerPluginId)
+              return current;
+            const { worktreeManagerPluginId: _previous, ...withoutManager } = current;
+            return worktreeManagerPluginId
+              ? { ...withoutManager, worktreeManagerPluginId, updatedAt: timestamp }
+              : { ...withoutManager, updatedAt: timestamp };
+          });
         }
       },
     });
@@ -2590,6 +2601,7 @@ export class Session {
   private async enrichAgentPayload(payload: AgentSnapshotPayload): Promise<AgentSnapshotPayload> {
     const storedRecord = await this.agentStorage.get(payload.id);
     payload.title = storedRecord?.title ?? null;
+    Object.assign(payload, titleProvenance(storedRecord));
     payload.archivedAt = storedRecord?.archivedAt ?? null;
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
       payload.backgroundWork = this.agentManager.getAgentBackgroundWorkSummary(payload.id);
@@ -3537,7 +3549,7 @@ export class Session {
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
-        return this.handleUpdateAgentRequest(msg.agentId, msg.name, msg.labels, msg.requestId);
+        return this.handleUpdateAgentRequest(msg);
       case "project.rename.request":
         return this.handleProjectRenameRequest(msg.projectId, msg.customName, msg.requestId);
       case "project.icon.set.request":
@@ -3754,7 +3766,7 @@ export class Session {
       case "project.remove.request":
         return this.handleProjectRemoveRequest(msg);
       case "workspace.title.set.request":
-        return this.handleWorkspaceTitleSetRequest(msg.workspaceId, msg.title, msg.requestId);
+        return this.handleWorkspaceTitleSetRequest(msg);
       case "workspace.pin.set.request":
         return this.handleWorkspacePinSetRequest(msg.workspaceId, msg.pinned, msg.requestId);
       case "workspace.base_branch.set.request":
@@ -4279,11 +4291,9 @@ export class Session {
   }
 
   private async handleUpdateAgentRequest(
-    agentId: string,
-    name: string | undefined,
-    labels: Record<string, string> | undefined,
-    requestId: string,
+    request: Extract<SessionInboundMessage, { type: "update_agent_request" }>,
   ): Promise<void> {
+    const { agentId, name, labels, requestId, titleSource, allowOverwriteUserTitle } = request;
     this.sessionLogger.info(
       {
         agentId,
@@ -4297,7 +4307,7 @@ export class Session {
     try {
       const result = await updateAgentCommand(
         { agentManager: this.agentManager },
-        { agentId, name, labels },
+        { agentId, name, labels, titleSource, allowOverwriteUserTitle },
       );
 
       if (!result.accepted) {
@@ -4338,6 +4348,7 @@ export class Session {
           agentId,
           accepted: false,
           error: getErrorMessageOr(error, "Failed to update agent"),
+          ...(error instanceof TitleLockedError ? { errorCode: error.code } : {}),
         },
       });
     }
@@ -4585,10 +4596,9 @@ export class Session {
   }
 
   private async handleWorkspaceTitleSetRequest(
-    workspaceId: string,
-    title: string | null,
-    requestId: string,
+    request: Extract<SessionInboundMessage, { type: "workspace.title.set.request" }>,
   ): Promise<void> {
+    const { workspaceId, title, requestId } = request;
     this.sessionLogger.info(
       { workspaceId, requestId, hasTitle: typeof title === "string" },
       "session: workspace.title.set.request",
@@ -4598,9 +4608,12 @@ export class Session {
       const trimmed = title?.trim() ?? "";
       const nextTitle = trimmed.length === 0 ? null : trimmed;
       const updatedAt = new Date().toISOString();
+      const write = {
+        source: request.titleSource ?? "automation",
+        allowOverwriteUserTitle: request.allowOverwriteUserTitle,
+      } as const;
       const updated = await this.workspaceRegistry.update(workspaceId, (existing) => ({
-        ...existing,
-        title: nextTitle,
+        ...withTitleFields(existing, resolveTitleChange(existing, nextTitle, write, updatedAt)),
         updatedAt,
       }));
       if (!updated) {
@@ -4651,6 +4664,7 @@ export class Session {
           accepted: false,
           title: null,
           error: getErrorMessageOr(error, "Failed to set workspace title"),
+          ...(error instanceof TitleLockedError ? { errorCode: error.code } : {}),
         },
       });
     }
@@ -6671,6 +6685,7 @@ export class Session {
       workspaceKind: workspace.kind,
       name: this.resolveWorkspaceDescriptorName(workspace, { includeGitData: false }),
       title: workspace.title,
+      ...titleProvenance(workspace),
       pinnedAt: workspace.pinnedAt,
       ...(workspace.labels && workspace.labels.length > 0 ? { labels: workspace.labels } : {}),
       metadata: workspace.metadata,
@@ -9911,10 +9926,25 @@ export class Session {
       agentStorage: this.agentStorage,
       logger: this.sessionLogger,
     });
+    await this.applyProvisionalTitle(agentId, text);
+  }
+
+  /** Names an untitled agent after its first prompt. A user rename that lands first wins. */
+  private async applyProvisionalTitle(agentId: string, prompt: string): Promise<void> {
     const stored = await this.agentStorage.get(agentId);
-    if (stored && !stored.title && !stored.lastUserMessageAt) {
-      const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: text });
-      if (provisionalTitle) await this.agentManager.setTitle(agentId, provisionalTitle);
+    if (!stored || stored.title || stored.lastUserMessageAt) {
+      return;
+    }
+    const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: prompt });
+    if (!provisionalTitle) {
+      return;
+    }
+    try {
+      await this.agentManager.setTitle(agentId, provisionalTitle);
+    } catch (error) {
+      if (!(error instanceof TitleLockedError)) {
+        throw error;
+      }
     }
   }
 
@@ -10038,11 +10068,7 @@ export class Session {
           await this.agentQueue.flush({ agentId });
           return "queued";
         }
-        const stored = await this.agentStorage.get(agentId);
-        if (stored && !stored.title && !stored.lastUserMessageAt) {
-          const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: msg.text });
-          if (provisionalTitle) await this.agentManager.setTitle(agentId, provisionalTitle);
-        }
+        await this.applyProvisionalTitle(agentId, msg.text);
         if (switched.disposition === "turn_started") {
           try {
             await waitForAgentRunStartWithTimeout(

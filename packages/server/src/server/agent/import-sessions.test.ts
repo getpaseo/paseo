@@ -2,18 +2,22 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type {
+import { randomUUID } from "node:crypto";
+import {
   AgentManager,
-  ManagedAgent,
-  ManagedImportableProviderSession,
+  type ManagedAgent,
+  type ManagedImportableProviderSession,
 } from "./agent-manager.js";
-import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { AgentStorage, type AgentTitleChange, type StoredAgentRecord } from "./agent-storage.js";
 import type { FetchRecentProviderSessionsRequestMessage } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import type { AgentTimelineItem } from "./agent-sdk-types.js";
+import type { AgentSession, AgentTimelineItem } from "./agent-sdk-types.js";
 import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { WorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { ensureAgentLoaded } from "./agent-loading.js";
+import type { ImportAttemptToken } from "./import-rollback.js";
+import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import {
   type ImportSessionAgentManager,
   ImportSessionsRequestError,
@@ -940,6 +944,453 @@ test("importProviderSession restores storage and closes a partial runtime when l
   expect(harness.closedAgentIds).toEqual([harness.snapshot.id]);
 });
 
+test("a failed archived import preserves a concurrent user title and reverts only import labels", async () => {
+  const harness = await ProviderImportHarness.create({ sessionId: "thread-rename-during-import" });
+  const { id, cwd } = harness.snapshot;
+  const archived = {
+    ...makeStoredProviderSession({
+      id,
+      cwd,
+      sessionId: "thread-rename-during-import",
+      labels: { source: "original", [PARENT_AGENT_ID_LABEL]: "archived-parent" },
+    }),
+    title: "Old title",
+  };
+  await harness.seed(archived);
+
+  const providerError = new Error("provider restoration failed");
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(harness.manager, "resumeAgentFromPersistence").mockImplementationOnce(async () => {
+    harness.activeAgent = harness.snapshot;
+    started.resolve();
+    await release.promise;
+    throw providerError;
+  });
+  const titleChanges: AgentTitleChange[] = [];
+  const unsubscribe = harness.storage.subscribeToTitleChanges((change) =>
+    titleChanges.push(change),
+  );
+  const importing = harness.import({
+    providerHandleId: "thread-rename-during-import",
+    cwd,
+    labels: { source: "imported", importedOnly: "value", overlapping: "imported" },
+  });
+  void importing.catch(started.reject);
+  try {
+    await started.promise;
+    expect(await harness.storage.get(id)).toMatchObject({
+      archivedAt: null,
+      workspaceId: "ws-restored",
+      labels: { source: "imported", importedOnly: "value", overlapping: "imported" },
+    });
+    await harness.storage.setTitle(id, "User locked", { source: "user" });
+    const concurrent = await harness.storage.update(id, (current) => ({
+      ...current,
+      updatedAt: "2026-05-01T00:00:00.000Z",
+      labels: { ...current.labels, overlapping: "edited", added: "user" },
+      metadata: { edited: true },
+    }));
+
+    release.resolve();
+    await expect(importing).rejects.toBe(providerError);
+    expect(harness.activeAgent).toBeNull();
+    expect(harness.closedAgentIds).toEqual([id]);
+    expect(await harness.storage.get(id)).toMatchObject({
+      archivedAt: archived.archivedAt,
+      workspaceId: archived.workspaceId,
+      updatedAt: concurrent.updatedAt,
+      title: "User locked",
+      titleSource: "user",
+      nameHistory: concurrent.nameHistory,
+      metadata: { edited: true },
+    });
+    expect((await harness.storage.get(id))?.labels).toEqual({
+      ...archived.labels,
+      overlapping: "edited",
+      added: "user",
+    });
+    expect(titleChanges).toEqual([
+      { agentId: id, previousTitle: "Old title", title: "User locked", source: "user" },
+    ]);
+  } finally {
+    release.resolve();
+    await importing.catch(() => undefined);
+    unsubscribe();
+  }
+});
+
+test("a failed archived import leaves a superseding rearchive intact", async () => {
+  const harness = await ProviderImportHarness.create({ sessionId: "thread-rearchived" });
+  const { id, cwd } = harness.snapshot;
+  await harness.seed(makeStoredProviderSession({ id, cwd, sessionId: "thread-rearchived" }));
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const providerError = new Error("provider restoration failed");
+  vi.spyOn(harness.manager, "resumeAgentFromPersistence").mockImplementationOnce(async () => {
+    harness.activeAgent = harness.snapshot;
+    started.resolve();
+    await release.promise;
+    throw providerError;
+  });
+  const rearchive = vi.spyOn(harness.manager, "archiveSnapshot");
+  const importing = harness.import({
+    providerHandleId: "thread-rearchived",
+    cwd,
+    labels: { source: "reimport" },
+  });
+  void importing.catch(started.reject);
+  try {
+    await started.promise;
+    const superseding = await harness.storage.update(id, (record) => ({
+      ...record,
+      archivedAt: "2026-05-02T00:00:00.000Z",
+      updatedAt: "2026-05-02T00:00:00.000Z",
+      workspaceId: "ws-moved",
+      labels: { source: "later", concurrent: "retained" },
+    }));
+
+    release.resolve();
+    await expect(importing).rejects.toBe(providerError);
+    expect(harness.closedAgentIds).toEqual([]);
+    expect(rearchive).not.toHaveBeenCalled();
+    expect(await harness.storage.get(id)).toEqual(superseding);
+  } finally {
+    release.resolve();
+    await importing.catch(() => undefined);
+  }
+});
+
+test("importProviderSession leaves a competing unarchive alone", async () => {
+  const harness = await ProviderImportHarness.create({ sessionId: "thread-concurrent-unarchive" });
+  const { id, cwd } = harness.snapshot;
+  const archived = makeStoredProviderSession({ id, cwd, sessionId: "thread-concurrent-unarchive" });
+  await harness.seed(archived);
+  const superseding = { ...archived, workspaceId: "ws-other", archivedAt: null };
+  vi.spyOn(harness.manager, "unarchiveSnapshot").mockImplementationOnce(async () => {
+    await harness.storage.upsert(superseding);
+    return false;
+  });
+
+  await expect(
+    harness.import({ providerHandleId: "thread-concurrent-unarchive", cwd }),
+  ).rejects.toThrow("Provider session is already imported: thread-concurrent-unarchive");
+  expect(harness.resumeAttempts).toBe(0);
+  expect(harness.closedAgentIds).toEqual([]);
+  expect(await harness.storage.get(id)).toEqual(superseding);
+});
+
+async function createRealArchivedImport(sessionId: string) {
+  const cwd = mkdtempSync(path.join(tmpdir(), "real-archived-import-"));
+  importTestDirectories.push(cwd);
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(cwd, "agents"), logger);
+  const id = randomUUID();
+  const archived = {
+    ...makeStoredProviderSession({ id, cwd, sessionId, labels: { source: "original" } }),
+    title: "Old title",
+  };
+  await storage.upsert(archived);
+  const client = createTestAgentClient("codex");
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const rollback = vi.spyOn(manager, "rollbackImportedArchive");
+  return { archived, client, cwd, id, logger, manager, rollback, sessionId, storage };
+}
+
+function importRealArchivedSession(fixture: Awaited<ReturnType<typeof createRealArchivedImport>>) {
+  const { cwd, logger, manager, sessionId, storage } = fixture;
+  return importProviderSession({
+    request: {
+      requestId: "real-archived-import",
+      provider: "codex",
+      providerHandleId: sessionId,
+      cwd,
+      labels: { source: "imported", importedOnly: "value" },
+    },
+    workspaceProvisioning: createImportWorkspace("ws-restored"),
+    agentManager: manager,
+    agentStorage: storage,
+    logger,
+  });
+}
+
+function blockRealImportResume(
+  client: Awaited<ReturnType<typeof createRealArchivedImport>>["client"],
+) {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const error = new Error("provider resume failed");
+  vi.spyOn(client, "resumeSession").mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    throw error;
+  });
+  return { started, release, error };
+}
+
+test.each([
+  { state: "live", closeAfterResume: false },
+  { state: "closed", closeAfterResume: true },
+])("failed real import preserves a superseding $state resume", async ({ closeAfterResume }) => {
+  const fixture = await createRealArchivedImport("thread-superseding-resume");
+  const { archived, client, cwd, id, manager, rollback, storage } = fixture;
+  const { started, release, error } = blockRealImportResume(client);
+  const importing = importRealArchivedSession(fixture);
+  void importing.catch(started.reject);
+  let resumed: Promise<ManagedAgent> | undefined;
+  let closed: Promise<void> | undefined;
+  try {
+    await started.promise;
+    const importEpoch = manager.getLifecycleEpoch(id);
+    expect((await storage.get(id))?.archivedAt).toBeNull();
+
+    // These operations enter the real manager lane while the failing resume owns it.
+    resumed = manager.resumeAgentFromPersistence(archived.persistence!, { cwd }, id);
+    if (closeAfterResume) closed = manager.closeAgent(id);
+    release.resolve();
+
+    const newer = await resumed;
+    await closed;
+    await expect(importing).rejects.toBe(error);
+    expect(rollback).toHaveBeenCalledTimes(1);
+    await expect(rollback.mock.results[0]?.value).resolves.toBe(false);
+    expect(manager.getLifecycleEpoch(id)).toBeGreaterThan(importEpoch);
+    expect(manager.getAgent(id)?.session ?? null).toBe(closeAfterResume ? null : newer.session);
+    expect((await storage.get(id))?.archivedAt).toBeNull();
+  } finally {
+    release.resolve();
+    await Promise.allSettled([importing, resumed, closed]);
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+  }
+});
+
+test("failed real import rearchives after a queued user rename and preserves its title history", async () => {
+  const fixture = await createRealArchivedImport("thread-real-rename");
+  const { archived, client, id, manager, rollback, storage } = fixture;
+  const { started, release, error } = blockRealImportResume(client);
+  const titleChanges: AgentTitleChange[] = [];
+  const unsubscribe = storage.subscribeToTitleChanges((change) => titleChanges.push(change));
+  const importing = importRealArchivedSession(fixture);
+  void importing.catch(started.reject);
+  let renamed: Promise<void> | undefined;
+  try {
+    await started.promise;
+    const importEpoch = manager.getLifecycleEpoch(id);
+    const rollbackImplementation = AgentManager.prototype.rollbackImportedArchive.bind(manager);
+    rollback.mockImplementationOnce((agentId, options) => {
+      expect(manager.getLifecycleEpoch(id)).toBe(importEpoch);
+      return rollbackImplementation(agentId, options);
+    });
+    renamed = manager.updateAgentMetadata(id, { title: "User locked", titleSource: "user" });
+    release.resolve();
+    await renamed;
+    await expect(importing).rejects.toBe(error);
+    await expect(rollback.mock.results[0]?.value).resolves.toBe(true);
+    expect(manager.getAgent(id)).toBeNull();
+    expect(await storage.get(id)).toMatchObject({
+      archivedAt: archived.archivedAt,
+      workspaceId: archived.workspaceId,
+      title: "User locked",
+      titleSource: "user",
+      nameHistory: expect.arrayContaining([
+        expect.objectContaining({ name: "User locked", source: "user" }),
+      ]),
+    });
+    expect((await storage.get(id))?.labels).toEqual(archived.labels);
+    expect(titleChanges).toEqual([
+      { agentId: id, previousTitle: "Old title", title: "User locked", source: "user" },
+    ]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([importing, renamed]);
+    unsubscribe();
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+  }
+});
+
+test("failed timeline load can roll back the real runtime registered by the import", async () => {
+  const fixture = await createRealArchivedImport("thread-owned-runtime");
+  const { archived, id, manager, rollback, storage } = fixture;
+  const error = new Error("timeline loading failed");
+  vi.spyOn(manager, "getTimeline").mockRejectedValueOnce(error);
+
+  try {
+    await expect(importRealArchivedSession(fixture)).rejects.toBe(error);
+    expect(rollback.mock.calls[0]?.[1].importToken).toEqual(expect.any(Object));
+    await expect(rollback.mock.results[0]?.value).resolves.toBe(true);
+    expect(manager.getAgent(id)).toBeNull();
+    expect(await storage.get(id)).toMatchObject({
+      archivedAt: archived.archivedAt,
+      workspaceId: archived.workspaceId,
+      labels: archived.labels,
+    });
+  } finally {
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+  }
+});
+
+test("an import that borrows a competing loader cannot roll back its runtime", async () => {
+  const fixture = await createRealArchivedImport("thread-competing-loader");
+  const { client, id, logger, manager, rollback, storage } = fixture;
+  const resumeStarted = Promise.withResolvers<void>();
+  const releaseResume = Promise.withResolvers<void>();
+  const waitingForCompetingLoad = Promise.withResolvers<void>();
+  const resume = client.resumeSession.bind(client);
+  const resumeSpy = vi.spyOn(client, "resumeSession").mockImplementationOnce(async (...args) => {
+    resumeStarted.resolve();
+    await releaseResume.promise;
+    return resume(...args);
+  });
+  const unarchive = manager.unarchiveForImport.bind(manager);
+  let competing: Promise<ManagedAgent> | undefined;
+  vi.spyOn(manager, "unarchiveForImport").mockImplementationOnce(async (...args) => {
+    const result = await unarchive(...args);
+    competing = ensureAgentLoaded(id, { agentManager: manager, agentStorage: storage, logger });
+    void competing.catch(resumeStarted.reject);
+    await resumeStarted.promise;
+    const wait = manager.waitForAgentClose.bind(manager);
+    vi.spyOn(manager, "waitForAgentClose").mockImplementationOnce((agentId) => {
+      waitingForCompetingLoad.resolve();
+      return wait(agentId);
+    });
+    return result;
+  });
+  const error = new Error("timeline loading failed");
+  vi.spyOn(manager, "getTimeline").mockRejectedValueOnce(error);
+  const importing = importRealArchivedSession(fixture);
+  void importing.catch(waitingForCompetingLoad.reject);
+  try {
+    await waitingForCompetingLoad.promise;
+    expect(manager.getAgent(id)).toBeNull();
+    releaseResume.resolve();
+
+    const loaded = await competing;
+    await expect(importing).rejects.toBe(error);
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(rollback.mock.calls[0]?.[1].importToken).toEqual(expect.any(Object));
+    await expect(rollback.mock.results[0]?.value).resolves.toBe(false);
+    expect(manager.getAgent(id)?.session).toBe(loaded?.session);
+    expect((await storage.get(id))?.archivedAt).toBeNull();
+  } finally {
+    releaseResume.resolve();
+    await Promise.allSettled([competing, importing]);
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+  }
+});
+
+test("an accepted provider command prevents failed import rollback before dispatch", async () => {
+  const fixture = await createRealArchivedImport("thread-import-command");
+  const { id, manager, rollback, storage } = fixture;
+  const timelineStarted = Promise.withResolvers<void>();
+  const releaseTimeline = Promise.withResolvers<void>();
+  const recordingStarted = Promise.withResolvers<void>();
+  const releaseRecording = Promise.withResolvers<void>();
+  const commandRan = Promise.withResolvers<void>();
+  const error = new Error("timeline loading failed");
+  vi.spyOn(manager, "getTimeline").mockImplementationOnce(async () => {
+    timelineStarted.resolve();
+    await releaseTimeline.promise;
+    throw error;
+  });
+  const importing = importRealArchivedSession(fixture);
+  void importing.catch(timelineStarted.reject);
+
+  let command: Promise<boolean> | undefined;
+  try {
+    await timelineStarted.promise;
+    const session = manager.getAgent(id)!.session!;
+    session.tryHandleOutOfBand = () => ({
+      async run() {
+        commandRan.resolve();
+      },
+    });
+    const internals = manager as unknown as {
+      recordSubmittedPrompt: (...args: unknown[]) => Promise<void>;
+      activeOutOfBandCounts: Map<string, number>;
+    };
+    const record = internals.recordSubmittedPrompt.bind(manager);
+    vi.spyOn(internals, "recordSubmittedPrompt").mockImplementationOnce(async (...args) => {
+      recordingStarted.resolve();
+      await releaseRecording.promise;
+      await record(...args);
+    });
+
+    const beforeAdmission = manager.getLifecycleEpoch(id);
+    const accepted = vi.fn();
+    command = manager.tryRunOutOfBand(
+      id,
+      "/goal pause",
+      { clientMessageId: "pause-goal" },
+      accepted,
+    );
+    void command.catch(recordingStarted.reject);
+    await recordingStarted.promise;
+    expect(accepted).toHaveBeenCalledTimes(1);
+    expect(manager.getLifecycleEpoch(id)).toBeGreaterThan(beforeAdmission);
+    expect(internals.activeOutOfBandCounts.get(id)).toBe(1);
+
+    releaseTimeline.resolve();
+    await expect(importing).rejects.toBe(error);
+    await expect(rollback.mock.results[0]?.value).resolves.toBe(false);
+    expect(manager.getAgent(id)?.session).toBe(session);
+    expect((await storage.get(id))?.archivedAt).toBeNull();
+
+    releaseRecording.resolve();
+    await expect(command).resolves.toBe(true);
+    await commandRan.promise;
+    await vi.waitFor(() => expect(internals.activeOutOfBandCounts.has(id)).toBe(false));
+  } finally {
+    releaseTimeline.resolve();
+    releaseRecording.resolve();
+    await Promise.allSettled([importing, command]);
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+  }
+});
+
+test("permanent deletion discards the import epoch and reuse cannot revive it", async () => {
+  const fixture = await createRealArchivedImport("thread-deleted-import");
+  const { archived, cwd, id, manager, storage } = fixture;
+  const transition = await manager.unarchiveForImport(id, { workspaceId: "ws-restored" });
+  expect(transition.didUnarchive).toBe(true);
+  const rollback = {
+    archivedRecord: archived,
+    targetWorkspaceId: "ws-restored",
+    labelPatch: {},
+    importEpoch: transition.importEpoch,
+    importToken: transition.importToken,
+    unarchivedUpdatedAt: transition.unarchivedUpdatedAt,
+  };
+  try {
+    await storage.remove(id);
+    await manager.deleteAgentState(id);
+    expect(manager.getLifecycleEpoch(id)).toBe(0);
+    await expect(manager.rollbackImportedArchive(id, rollback)).resolves.toBe(false);
+
+    // Allow this fixture to reuse the ID despite the storage instance's delete tombstone.
+    storage.abandonDelete(id);
+    await storage.upsert({ ...archived, archivedAt: null });
+    await manager.resumeAgentFromPersistence(archived.persistence!, { cwd }, id);
+    await manager.closeAgent(id);
+    expect(manager.getLifecycleEpoch(id)).toBeGreaterThan(transition.importEpoch);
+    await expect(manager.rollbackImportedArchive(id, rollback)).resolves.toBe(false);
+    expect((await storage.get(id))?.archivedAt).toBeNull();
+  } finally {
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+  }
+});
+
 test("importProviderSession serializes legacy and native aliases for one archived session", async () => {
   const harness = await ProviderImportHarness.create({
     sessionId: "legacy-thread",
@@ -982,4 +1433,153 @@ test("importProviderSession requires cwd from the selected provider row", async 
   await expect(harness.import({ providerHandleId: "thread-imported" })).rejects.toThrow(
     "Import requires cwd from the selected provider session",
   );
+});
+
+test("a superseded import token cannot claim a runtime opened after a newer resume and close", async () => {
+  const fixture = await createRealArchivedImport("thread-stale-import");
+  const { archived, client, cwd, id, manager, rollback, storage } = fixture;
+  const unarchived =
+    Promise.withResolvers<Awaited<ReturnType<AgentManager["unarchiveForImport"]>>>();
+  const releaseLoad = Promise.withResolvers<void>();
+  const unarchive = manager.unarchiveForImport.bind(manager);
+  vi.spyOn(manager, "unarchiveForImport").mockImplementationOnce(async (...args) => {
+    const transition = await unarchive(...args);
+    unarchived.resolve(transition);
+    await releaseLoad.promise;
+    return transition;
+  });
+  const resume = vi.spyOn(client, "resumeSession");
+  const error = new Error("timeline loading failed");
+  vi.spyOn(manager, "getTimeline").mockRejectedValueOnce(error);
+
+  const importing = importRealArchivedSession(fixture);
+  void importing.catch(unarchived.reject);
+  try {
+    const transition = await unarchived.promise;
+    expect(transition.importToken).toBeDefined();
+    expect(Object.isFrozen(transition.importToken)).toBe(true);
+    await manager.resumeAgentFromPersistence(archived.persistence!, { cwd }, id);
+    await manager.closeAgent(id);
+    expect(manager.getAgent(id)).toBeNull();
+    expect(manager.getLifecycleEpoch(id)).toBeGreaterThan(transition.importEpoch);
+
+    releaseLoad.resolve();
+    await expect(importing).rejects.toBe(error);
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(rollback.mock.calls[0]?.[1].importToken).toBe(transition.importToken);
+    await expect(rollback.mock.results[0]?.value).resolves.toBe(false);
+    const session = manager.getAgent(id)?.session;
+    expect(session).toBeDefined();
+    const { sessionImportTokens } = manager as unknown as {
+      sessionImportTokens: WeakMap<AgentSession, ImportAttemptToken>;
+    };
+    expect(sessionImportTokens.has(session!)).toBe(false);
+    expect((await storage.get(id))?.archivedAt).toBeNull();
+  } finally {
+    releaseLoad.resolve();
+    await importing.catch(() => undefined);
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+  }
+});
+
+test("a command rejected at admission preserves failed import rollback ownership", async () => {
+  const fixture = await createRealArchivedImport("thread-rejected-import-command");
+  const { archived, id, manager, rollback, storage } = fixture;
+  const timelineStarted = Promise.withResolvers<void>();
+  const releaseTimeline = Promise.withResolvers<void>();
+  const error = new Error("timeline loading failed");
+  vi.spyOn(manager, "getTimeline").mockImplementationOnce(async () => {
+    timelineStarted.resolve();
+    await releaseTimeline.promise;
+    throw error;
+  });
+
+  const importing = importRealArchivedSession(fixture);
+  void importing.catch(timelineStarted.reject);
+  try {
+    await timelineStarted.promise;
+    const session = manager.getAgent(id)!.session!;
+    const run = vi.fn(async () => {});
+    session.tryHandleOutOfBand = () => ({ run });
+    const { activeOutOfBandCounts } = manager as unknown as {
+      activeOutOfBandCounts: Map<string, number>;
+    };
+    const epoch = manager.getLifecycleEpoch(id);
+    const rejection = new Error("command withdrawn before admission");
+    await expect(
+      manager.tryRunOutOfBand(id, "/goal pause", undefined, () => {
+        throw rejection;
+      }),
+    ).rejects.toBe(rejection);
+    expect(run).not.toHaveBeenCalled();
+    expect(activeOutOfBandCounts.has(id)).toBe(false);
+    expect(manager.getLifecycleEpoch(id)).toBe(epoch);
+
+    releaseTimeline.resolve();
+    await expect(importing).rejects.toBe(error);
+    await expect(rollback.mock.results[0]?.value).resolves.toBe(true);
+    expect(manager.getAgent(id)).toBeNull();
+    expect((await storage.get(id))?.archivedAt).toBe(archived.archivedAt);
+  } finally {
+    releaseTimeline.resolve();
+    await importing.catch(() => undefined);
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+  }
+});
+
+test("a command completed while import registration settles still prevents rollback", async () => {
+  const fixture = await createRealArchivedImport("thread-registering-import-command");
+  const { id, manager, rollback, storage } = fixture;
+  const settling = Promise.withResolvers<AgentSession>();
+  const releaseSettlement = Promise.withResolvers<void>();
+  const commandCompleted = Promise.withResolvers<void>();
+  const internals = manager as unknown as {
+    settleStoredRewind(agent: ManagedAgent): Promise<ManagedAgent>;
+    sessionRegistrationEpochs: WeakMap<AgentSession, number>;
+    activeOutOfBandCounts: Map<string, number>;
+  };
+  const settle = internals.settleStoredRewind.bind(manager);
+  vi.spyOn(internals, "settleStoredRewind").mockImplementationOnce(async (agent) => {
+    settling.resolve(agent.session!);
+    await releaseSettlement.promise;
+    return settle(agent);
+  });
+  const error = new Error("timeline loading failed");
+  vi.spyOn(manager, "getTimeline").mockRejectedValueOnce(error);
+
+  const importing = importRealArchivedSession(fixture);
+  void importing.catch(settling.reject);
+  try {
+    const session = await settling.promise;
+    const registrationEpoch = manager.getLifecycleEpoch(id);
+    expect(internals.sessionRegistrationEpochs.get(session)).toBe(registrationEpoch);
+    session.tryHandleOutOfBand = () => ({
+      async run() {
+        commandCompleted.resolve();
+      },
+    });
+    await expect(manager.tryRunOutOfBand(id, "/goal pause")).resolves.toBe(true);
+    await commandCompleted.promise;
+    await vi.waitFor(() => expect(internals.activeOutOfBandCounts.has(id)).toBe(false));
+    const admissionEpoch = manager.getLifecycleEpoch(id);
+    expect(admissionEpoch).toBeGreaterThan(registrationEpoch);
+
+    releaseSettlement.resolve();
+    await expect(importing).rejects.toBe(error);
+    await expect(rollback.mock.results[0]?.value).resolves.toBe(false);
+    expect(internals.sessionRegistrationEpochs.get(session)).toBe(registrationEpoch);
+    expect(manager.getLifecycleEpoch(id)).toBe(admissionEpoch);
+    expect(manager.getAgent(id)?.session).toBe(session);
+    expect((await storage.get(id))?.archivedAt).toBeNull();
+  } finally {
+    releaseSettlement.resolve();
+    await importing.catch(() => undefined);
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+  }
 });

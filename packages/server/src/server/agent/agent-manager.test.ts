@@ -46,7 +46,7 @@ import {
 import { AgentTurnBusyError, sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
-import type { StoredAgentRecord } from "./agent-storage.js";
+import type { AgentTitleChange, StoredAgentRecord } from "./agent-storage.js";
 import type {
   AgentClient,
   AgentCreateSessionOptions,
@@ -6740,18 +6740,89 @@ test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
   await storage.upsert(before);
   expect(manager.getAgent(snapshot.id)).toBeNull();
 
-  const upsertSpy = vi.spyOn(storage, "upsert");
+  const updateSpy = vi.spyOn(storage, "update");
 
   await manager.updateAgentMetadata(snapshot.id, {
     title: "Stored title",
     labels: { role: "worker" },
   });
 
-  expect(upsertSpy).toHaveBeenCalledTimes(1);
+  expect(updateSpy).toHaveBeenCalledTimes(1);
   const after = await storage.get(snapshot.id);
   expect(after?.title).toBe("Stored title");
   expect(after?.labels).toEqual({ surface: "mobile", role: "worker" });
   expect(Date.parse(after!.updatedAt)).toBeGreaterThan(Date.parse(before!.updatedAt));
+});
+
+test("updateAgentMetadata rejects labels along with a locked title", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-title-lock-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: {
+      codex: new TestAgentClient(),
+    },
+    registry: storage,
+    logger,
+    idFactory: randomUUID,
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.updateAgentMetadata(snapshot.id, { title: "My name", titleSource: "user" });
+  const rename = { title: "Agent name", labels: { role: "worker" } };
+
+  // Once while the agent is live and once from its stored record.
+  await expect(manager.updateAgentMetadata(snapshot.id, rename)).rejects.toMatchObject({
+    code: "title_locked",
+  });
+  await manager.closeAgent(snapshot.id);
+  await expect(manager.updateAgentMetadata(snapshot.id, rename)).rejects.toMatchObject({
+    code: "title_locked",
+  });
+  const locked = await storage.get(snapshot.id);
+  expect(locked?.title).toBe("My name");
+  expect(locked?.labels).not.toHaveProperty("role");
+
+  await manager.updateAgentMetadata(snapshot.id, { ...rename, allowOverwriteUserTitle: true });
+  expect(await storage.get(snapshot.id)).toMatchObject({
+    title: "Agent name",
+    titleSource: "automation",
+    labels: { role: "worker" },
+  });
+});
+
+test("a queued user title lock prevents a combined update from touching settings", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-queued-title-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  onTestFinished(async () => {
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  const { id } = await manager.createAgent(
+    { provider: "codex", cwd: workdir, model: "initial" },
+    undefined,
+    { workspaceId: undefined },
+  );
+  const settingAttempted = vi.fn();
+  const locking = manager.setTitle(id, "My title", { source: "user" });
+  const updating = manager.withAgentUpdate(id, async (ops) => {
+    await ops.assertTitleWritable();
+    settingAttempted();
+    await ops.setAgentModel("next");
+    await ops.updateAgentMetadata({ title: "Tool title" });
+  });
+
+  await expect(updating).rejects.toMatchObject({ code: "title_locked" });
+  await locking;
+  expect(settingAttempted).not.toHaveBeenCalled();
+  expect(manager.getAgent(id)?.config.model).toBe("initial");
+  expect(await storage.get(id)).toMatchObject({ title: "My title", titleSource: "user" });
 });
 
 test("persists live mode, model, and thinking changes without an external snapshot subscriber", async () => {
@@ -7895,6 +7966,65 @@ test("markAgentUnread dispatches stored attention to every subscriber", async ()
     attentionReason: "finished",
     attentionTimestamp: expect.any(String),
   });
+});
+
+test("markAgentUnread preserves a stored user rename that is still writing", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-unread-title-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const { id } = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Old title" },
+    undefined,
+    { workspaceId: "workspace-1" },
+  );
+  await manager.closeAgent(id);
+  const writes = storage as unknown as {
+    writeRecord(record: StoredAgentRecord): Promise<void>;
+  };
+  const writeRecord = writes.writeRecord.bind(writes);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(writes, "writeRecord").mockImplementationOnce(async (record) => {
+    entered.resolve();
+    await release.promise;
+    await writeRecord(record);
+  });
+  const titleChanges: AgentTitleChange[] = [];
+  const unsubscribe = storage.subscribeToTitleChanges((change) => titleChanges.push(change));
+  const renamed = storage.setTitle(id, "Locked title", { source: "user" });
+  let marking: Promise<void> | undefined;
+  try {
+    await entered.promise;
+    marking = manager.markAgentUnread(id);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(await storage.get(id)).toMatchObject({ title: "Old title" });
+    release.resolve();
+    await Promise.all([renamed, marking]);
+    expect(await storage.get(id)).toMatchObject({
+      lastStatus: "closed",
+      requiresAttention: true,
+      attentionReason: "finished",
+      title: "Locked title",
+      titleSource: "user",
+      nameHistory: expect.arrayContaining([
+        expect.objectContaining({ name: "Locked title", source: "user" }),
+      ]),
+    });
+    expect(titleChanges).toEqual([
+      { agentId: id, previousTitle: "Old title", title: "Locked title", source: "user" },
+    ]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([renamed, marking]);
+    unsubscribe();
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("reloadAgentSession cancels active run and resumes existing session once thread_started is observed", async () => {
@@ -10418,7 +10548,9 @@ test("archiveAgent on an internal parent still archives its attached children", 
     labels: { "paseo.parent-agent-id": parentAgentId },
   });
 
+  expect(manager.getLifecycleEpoch(parentAgentId)).toBeGreaterThan(0);
   await manager.archiveAgent(parentAgentId);
+  expect(manager.getLifecycleEpoch(parentAgentId)).toBe(0);
 
   expect(manager.getAgent(parentAgentId)).toBeNull();
   expect(manager.getAgent(childAgentId)).toBeNull();
@@ -12511,11 +12643,17 @@ test("archiveAgent cascade surfaces partial child archive failures", async () =>
   let failingChildId: string | null = null;
 
   class FailingChildArchiveStorage extends AgentStorage {
-    override async upsert(record: StoredAgentRecord): Promise<void> {
-      if (record.id === failingChildId && record.archivedAt) {
-        throw new Error(`Injected cascade archive failure for ${record.id}`);
-      }
-      await super.upsert(record);
+    override async updateIfPresent(
+      agentId: string,
+      change: (current: StoredAgentRecord) => StoredAgentRecord,
+    ): Promise<StoredAgentRecord | null> {
+      return super.updateIfPresent(agentId, (current) => {
+        const updated = change(current);
+        if (updated.id === failingChildId && updated.archivedAt) {
+          throw new Error(`Injected cascade archive failure for ${updated.id}`);
+        }
+        return updated;
+      });
     }
   }
 
