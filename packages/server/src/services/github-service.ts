@@ -2457,6 +2457,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             input.cwd,
             host,
             `${owner}/${name}`,
+            run,
           );
           if (remoteNames.length === 0) {
             throw new Error(
@@ -3662,6 +3663,7 @@ async function resolveGitHubCheckoutRemotes(
   cwd: string,
   host: string,
   repository: string,
+  run: GitHubRepoViewOptions["run"],
 ): Promise<string[]> {
   const { stdout } = await runGitCommand(
     ["config", "--null", "--get-regexp", "^remote\\..*\\.url$"],
@@ -3673,6 +3675,7 @@ async function resolveGitHubCheckoutRemotes(
     },
   );
   const matches: string[] = [];
+  const candidates: Array<{ name: string; repository: string }> = [];
   const seen = new Set<string>();
   for (const entry of stdout.split("\0")) {
     const separator = entry.indexOf("\n");
@@ -3690,11 +3693,41 @@ async function resolveGitHubCheckoutRemotes(
     const sameHost =
       remoteHost.toLowerCase() === host.toLowerCase() ||
       (isGitHubHost(remoteHost) && isGitHubHost(host));
-    if (
-      sameHost &&
-      parseGitHubRemoteIdentity(location.path)?.repo.toLowerCase() === repository.toLowerCase()
-    ) {
+    const remoteRepository = parseGitHubRemoteIdentity(location.path)?.repo;
+    if (!sameHost || !remoteRepository) continue;
+    if (remoteRepository.toLowerCase() === repository.toLowerCase()) {
       matches.push(name);
+    } else {
+      candidates.push({ name, repository: remoteRepository });
+    }
+  }
+  if (matches.length > 0) return matches;
+  return resolveRenamedGitHubCheckoutRemotes({ cwd, host, repository, candidates, run });
+}
+
+async function resolveRenamedGitHubCheckoutRemotes(input: {
+  cwd: string;
+  host: string;
+  repository: string;
+  candidates: Array<{ name: string; repository: string }>;
+  run: GitHubRepoViewOptions["run"];
+}): Promise<string[]> {
+  // GitHub redirects old repository names after a rename or transfer. Resolve
+  // candidates before fetching so an unrelated remote with the same PR number
+  // cannot be mistaken for the selected repository.
+  const matches: string[] = [];
+  for (const candidate of input.candidates) {
+    const repo = await getGitHubRepoView({
+      cwd: input.cwd,
+      run: input.run,
+      repo: `${input.host}/${candidate.repository}`,
+    });
+    if (
+      repo?.owner?.login &&
+      repo.name &&
+      `${repo.owner.login}/${repo.name}`.toLowerCase() === input.repository.toLowerCase()
+    ) {
+      matches.push(candidate.name);
     }
   }
   return matches;

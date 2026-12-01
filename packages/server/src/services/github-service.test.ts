@@ -5081,8 +5081,11 @@ describe("ForgeService", () => {
         expect.objectContaining({ title: "fork" }),
       ]);
       execFileSync("git", ["-C", cwd, "config", "remote.origin.gh-resolved", "missing/repo"]);
-      const missingRepoRunner: GitHubCommandRunner = async () => ({
-        stdout: JSON.stringify({ owner: { login: "missing" }, name: "repo" }),
+      const missingRepoRunner: GitHubCommandRunner = async (args) => ({
+        stdout: JSON.stringify({
+          owner: { login: args[2]?.split("/")[1] ?? "missing" },
+          name: "repo",
+        }),
         stderr: "",
       });
       const missingRepoService = createGitHubService({
@@ -5097,6 +5100,96 @@ describe("ForgeService", () => {
       service.dispose?.();
     } finally {
       rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("fetches from a renamed selected repository instead of an unrelated origin", async () => {
+    vi.useRealTimers();
+    const root = mkdtempSync(join(tmpdir(), "github-checkout-renamed-repo-"));
+    const cwd = join(root, "workspace");
+    const origin = join(root, "origin.git");
+    const base = join(root, "base.git");
+    try {
+      execFileSync("git", ["init", "-q", cwd]);
+      execFileSync("git", ["init", "-q", "--bare", origin]);
+      execFileSync("git", ["init", "-q", "--bare", base]);
+      const commit = (message: string) => {
+        execFileSync("git", [
+          "-C",
+          cwd,
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "--allow-empty",
+          "-qm",
+          message,
+        ]);
+        return execFileSync("git", ["-C", cwd, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      };
+      const forkSha = commit("unrelated PR");
+      const baseSha = commit("selected PR");
+      execFileSync("git", ["-C", cwd, "push", "-q", origin, `${forkSha}:refs/pull/526/head`]);
+      execFileSync("git", ["-C", cwd, "push", "-q", base, `${baseSha}:refs/pull/526/head`]);
+      execFileSync("git", [
+        "-C",
+        cwd,
+        "remote",
+        "add",
+        "origin",
+        "https://github.acme.internal/fork/repo.git",
+      ]);
+      execFileSync("git", [
+        "-C",
+        cwd,
+        "remote",
+        "add",
+        "github",
+        "https://github.acme.internal/old/repo.git",
+      ]);
+      execFileSync("git", ["-C", cwd, "config", "remote.github.gh-resolved", "base"]);
+      execFileSync("git", [
+        "-C",
+        cwd,
+        "config",
+        `url.file://${origin}.insteadOf`,
+        "https://github.acme.internal/fork/repo.git",
+      ]);
+      execFileSync("git", [
+        "-C",
+        cwd,
+        "config",
+        `url.file://${base}.insteadOf`,
+        "https://github.acme.internal/old/repo.git",
+      ]);
+      const runner: GitHubCommandRunner = async (args) => ({
+        stdout:
+          args[0] === "api"
+            ? pullRequestCheckoutTargetJson()
+            : JSON.stringify({
+                owner: { login: args[2] === "github.acme.internal/fork/repo" ? "fork" : "new" },
+                name: "repo",
+              }),
+        stderr: "",
+      });
+      const service = createGitHubService({
+        runner,
+        resolveGhPath: async () => "/usr/bin/gh",
+        resolveRepoHost: async () => "github.acme.internal",
+      });
+      const target = await service.getPullRequestCheckoutTarget({ cwd, number: 526 });
+      expect(target.checkoutRefs).toEqual([
+        { remoteName: "github", remoteRef: "refs/pull/526/head" },
+      ]);
+      execFileSync("git", ["-C", cwd, "fetch", "-q", "github", "refs/pull/526/head"]);
+      expect(
+        execFileSync("git", ["-C", cwd, "rev-parse", "FETCH_HEAD"], { encoding: "utf8" }).trim(),
+      ).toBe(baseSha);
+      expect(baseSha).not.toBe(forkSha);
+      service.dispose?.();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
