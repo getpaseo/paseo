@@ -1,5 +1,6 @@
 import pino from "pino";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type * as FsPromises from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
@@ -67,6 +68,17 @@ const CLOSED_PARENT: ManagedAgent = {
   activeForegroundTurnId: null,
 };
 const TEST_REFRESH_TIMEOUT_MS = 120_000;
+/** Paths whose directory check never answers, like a cwd on a stalled network mount. */
+const stalledStats = vi.hoisted(() => ({ paths: new Set<string>(), calls: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  const stat = ((...args: Parameters<typeof actual.stat>) => {
+    if (!stalledStats.paths.has(String(args[0]))) return actual.stat(...args);
+    stalledStats.calls++;
+    return new Promise(() => {});
+  }) as typeof actual.stat;
+  return { ...actual, stat };
+});
 const workspaceRoots: string[] = [];
 
 afterAll(() => {
@@ -3155,6 +3167,15 @@ describe("workspace targets whose directory is gone", () => {
             return { models: [{ provider: "pi", id: "pi-1", label: "pi-1" }], modes: [] };
           },
         }),
+        // A second provider whose refresh prunes targets while a pi read is still waiting.
+        claude: createExtraClient("claude", {
+          async isAvailable() {
+            return true;
+          },
+          async fetchCatalog() {
+            return { models: [], modes: [] };
+          },
+        }),
       },
     });
     return { manager, probes, release };
@@ -3210,6 +3231,53 @@ describe("workspace targets whose directory is gone", () => {
     } finally {
       release();
       await refresh;
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
+  test("a read waiting on one of them still gets its own probe's result", async () => {
+    const [missing] = createWorkspaceDirectories(1, "stale-reader");
+    rmSync(missing, { recursive: true });
+    const { manager, probes, release } = createWorkspaceProbeManager();
+    try {
+      const read = manager.getProvider({ provider: "pi", cwd: missing, wait: true });
+      await expect.poll(() => probes).toEqual([missing]);
+
+      // Refreshing another provider prunes every missing target, but leaves pi's load running.
+      await manager.refreshSettingsSnapshot({ providers: ["claude"] });
+      release();
+
+      expect((await read).status).toBe("ready");
+      expect(probes).toEqual([missing]);
+    } finally {
+      release();
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
+  test("a directory check that never answers doesn't hold up the refresh", async () => {
+    const [live, stalled] = createWorkspaceDirectories(2, "stalled-mount");
+    const { manager, probes, release } = createWorkspaceProbeManager();
+    release();
+    try {
+      await Promise.all(
+        [live, stalled].map((cwd) => manager.warmUpSnapshotForCwd({ cwd, providers: ["pi"] })),
+      );
+      stalledStats.paths.add(stalled);
+      stalledStats.calls = 0;
+      probes.length = 0;
+
+      await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+      await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+
+      // Treated as present, so its target stays and is refreshed like the live one.
+      expect(probes.toSorted()).toEqual([live, live, stalled, stalled].toSorted());
+      // The second refresh reuses the stalled check instead of stacking another blocked stat.
+      expect(stalledStats.calls).toBe(1);
+    } finally {
+      stalledStats.paths.clear();
       await manager.shutdown();
       manager.destroy();
     }
