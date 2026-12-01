@@ -354,7 +354,6 @@ function MenuFlyout({
       flipHorizontal
       align="start"
       offset={-SUBMENU_OVERLAP}
-      flipHorizontal
       minWidth={minWidth}
       maxHeight={maxHeight}
       scrollable={scrollable}

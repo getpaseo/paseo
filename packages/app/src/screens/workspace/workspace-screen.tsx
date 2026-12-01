@@ -132,7 +132,7 @@ import { useWorkspace } from "@/stores/session-store-hooks";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { useWorkspaceArchiveUndoRunning } from "@/workspace/archive-undo";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { createWorkspaceBrowser } from "@/desktop/browser/store";
+import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import { getDesktopHost } from "@/desktop/host";
 import { buildProviderCommand } from "@/utils/provider-command-templates";
 import { generateDraftId } from "@/stores/draft-keys";
@@ -1830,8 +1830,8 @@ function WorkspaceScreenContent({
         return;
       }
       const sourceRecord = request?.sourceBrowserId
-        ? useBrowserStore.getState().browsersById[request.sourceBrowserId]
-        : undefined;
+        ? getBrowserRecord(request.sourceBrowserId)
+        : null;
       const { browserId } = createWorkspaceBrowser({
         initialUrl: url,
         profileSlug: sourceRecord?.profileSlug,
