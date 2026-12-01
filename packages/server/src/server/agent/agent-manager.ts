@@ -12,7 +12,9 @@ import {
   AgentModeUnavailableError,
   AgentTurnBusyError,
   AgentTurnChangedError,
+  assertSteerMode,
 } from "./agent-prompt.js";
+import { MODE_APPLIES_NEXT_TURN_NOTICE } from "./provider-notices.js";
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
@@ -843,6 +845,7 @@ interface ManagedAgentBase {
   persistence: AgentPersistenceHandle | null;
   lastUserMessageAt: Date | null;
   activeTurnId: string | null;
+  activeTurnModeId?: string | null;
   activeTurnStartedAt: Date | null;
   lastUsage?: AgentUsage;
   /** Provider-owned session metrics, replaced whole on every provider update. */
@@ -1965,6 +1968,13 @@ export class AgentManager {
       Boolean(agent.activeForegroundTurnId) ||
       this.runs.hasRun(agentId)
     );
+  }
+
+  getActiveTurnMode(agentId: string): string | null | undefined {
+    const agent = this.agents.get(agentId);
+    if (!agent?.activeTurnId && this.runs.getRun(agentId)?.kind !== "autonomous") return undefined;
+    if (!agent) return undefined;
+    return agent.activeTurnModeId === undefined ? agent.currentModeId : agent.activeTurnModeId;
   }
 
   /**
@@ -4417,6 +4427,9 @@ export class AgentManager {
     await this.drainSessionEvents(agent.id);
     const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
     this.applyObservedMode(agent, currentMode);
+    if (agent.activeTurnId && notice !== MODE_APPLIES_NEXT_TURN_NOTICE) {
+      agent.activeTurnModeId = currentMode;
+    }
     if (agent.runtimeInfo) agent.runtimeInfo = { ...agent.runtimeInfo, modeId: currentMode };
     this.refreshSessionPersistence(agent);
     this.sessionsWithFailedModeRestore.delete(agent.session);
@@ -5980,6 +5993,7 @@ export class AgentManager {
 
   private openActiveTurn(agent: ActiveManagedAgent, turnId: string, startedAt: Date): void {
     agent.activeTurnId = turnId;
+    agent.activeTurnModeId = agent.currentModeId;
     agent.activeTurnStartedAt = startedAt;
   }
 
@@ -5992,6 +6006,7 @@ export class AgentManager {
     if (!agent.activeTurnId) return "untracked";
     if (turnId && agent.activeTurnId !== turnId) return "stale";
     agent.activeTurnId = null;
+    agent.activeTurnModeId = undefined;
     agent.activeTurnStartedAt = null;
     return "closed_current";
   }
@@ -6057,6 +6072,8 @@ export class AgentManager {
     // prompt, so wait until it is accepted (or fails) and steer the turn it became.
     await this.runs.waitForForegroundStart(agentId);
     const agent = this.requireSessionAgent(agentId);
+    const mode = promptStart?.mode;
+    assertSteerMode(this.getActiveTurnMode(agentId), mode?.id);
     const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
     if (!expectedTurnId) {
       return { status: "inactive" };
@@ -6064,8 +6081,7 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const mode = promptStart?.mode;
-          if (mode && mode.id !== agent.currentModeId) return { status: "unavailable" as const };
+          assertSteerMode(this.getActiveTurnMode(agentId), mode?.id);
           if (mode && promptStart.admit?.() === false) {
             throw new Error("Queued agent message was withdrawn");
           }
@@ -6074,7 +6090,7 @@ export class AgentManager {
             this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
             if (promptStart?.admit?.() === false)
               throw new Error("Queued agent message was withdrawn");
-            if (mode.id !== agent.currentModeId) return { status: "unavailable" as const };
+            assertSteerMode(this.getActiveTurnMode(agentId), mode.id);
           }
           const admission = await agent.session.steerActiveTurn!(prompt, {
             ...toProviderSteerOptions(options),
@@ -6115,6 +6131,7 @@ export class AgentManager {
 
     await this.beforeSteerUnavailableFallback?.({ agentId, expectedTurnId });
     this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
+    assertSteerMode(this.getActiveTurnMode(agentId), mode?.id);
     return {
       status: "replaced",
       iterator: await this.replaceAdmittedForegroundTurn(
@@ -6192,9 +6209,10 @@ export class AgentManager {
     promptStart?: ForegroundPromptStart,
   ): Promise<AsyncGenerator<AgentStreamEvent>> {
     this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
-    return this.replaceRunInForegroundLane(agent.id, prompt, options, promptStart, (live) =>
-      this.assertSteerAdmissionOwnsTurn(live, expectedTurnId),
-    );
+    return this.replaceRunInForegroundLane(agent.id, prompt, options, promptStart, (live) => {
+      this.assertSteerAdmissionOwnsTurn(live, expectedTurnId);
+      assertSteerMode(this.getActiveTurnMode(agent.id), promptStart?.mode?.id);
+    });
   }
 
   /**
@@ -8415,6 +8433,7 @@ export class AgentManager {
         return undefined;
       case "mode_changed":
         this.applyObservedMode(agent, event.currentModeId);
+        if (agent.activeTurnId) agent.activeTurnModeId = event.currentModeId;
         agent.availableModes = event.availableModes;
         if (agent.runtimeInfo) {
           agent.runtimeInfo = { ...agent.runtimeInfo, modeId: event.currentModeId };

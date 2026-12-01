@@ -32,6 +32,23 @@ export type AgentRunController = Pick<
 
 export class AgentTurnBusyError extends Error {}
 
+export class AgentSteerModeError extends Error {
+  constructor(readonly sessionMode: string) {
+    super(
+      "A steer cannot change the mode of a running turn. Send it with queue to run after this turn in the new mode, or interrupt to stop this turn.",
+    );
+  }
+}
+
+export function assertSteerMode(
+  runningMode: string | null | undefined,
+  sessionMode: string | undefined,
+): void {
+  if (runningMode !== undefined && sessionMode !== undefined && sessionMode !== runningMode) {
+    throw new AgentSteerModeError(sessionMode);
+  }
+}
+
 /** The turn a steer targeted ended or changed before the provider took the steer. */
 export class AgentTurnChangedError extends Error {}
 
@@ -575,6 +592,13 @@ export async function sendPreparedPromptToAgent(
   }
 
   assertIdle();
+  if (
+    !params.idleOnly &&
+    params.activeTurnBehavior === "steer" &&
+    params.sessionMode !== undefined
+  ) {
+    assertSteerMode(params.agentManager.getActiveTurnMode(params.agentId), params.sessionMode);
+  }
   const mode = params.sessionMode
     ? { id: params.sessionMode, beforeDispatch: params.beforeDispatch }
     : undefined;

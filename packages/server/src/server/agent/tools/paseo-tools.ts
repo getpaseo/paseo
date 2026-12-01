@@ -109,7 +109,11 @@ import {
   serializeSnapshotWithMetadata,
   toScheduleSummary,
 } from "../mcp-shared.js";
-import { sendPromptToAgent, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
+import {
+  AgentSteerModeError,
+  sendPromptToAgent,
+  waitForAgentRunStartWithTimeout,
+} from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
 import {
   archiveAgentCommand,
@@ -2547,6 +2551,9 @@ function createToolCatalog(
             : undefined,
           sessionMode,
           activeTurnBehavior: activeTurnBehavior ?? "steer",
+        }).catch((error) => {
+          if (error instanceof AgentSteerModeError) throw new PaseoToolInputError(error.message);
+          throw error;
         });
         return formatQueuedResponse(receipt);
       }
@@ -2562,7 +2569,7 @@ function createToolCatalog(
         activeTurnBehavior,
         logger: childLogger,
       }).catch((error) => {
-        if (error instanceof AgentNotFoundError) {
+        if (error instanceof AgentNotFoundError || error instanceof AgentSteerModeError) {
           throw new PaseoToolInputError(error.message);
         }
         throw error;
