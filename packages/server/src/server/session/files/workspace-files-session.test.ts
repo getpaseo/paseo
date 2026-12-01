@@ -47,6 +47,7 @@ function makeSubsystem(
     emitBinary?: (frame: Uint8Array) => Promise<void> | void;
     paseoHome?: string;
     worktreesRoot?: string;
+    canAccessDaemonState?: () => boolean;
   } = {},
 ) {
   const emitted: SessionOutboundMessage[] = [];
@@ -65,7 +66,11 @@ function makeSubsystem(
     host,
     downloadTokenStore: new DownloadTokenStore({ ttlMs: 60_000 }),
     paseoHome,
-    daemonState: new DaemonStateGuard({ paseoHome, worktreesRoot: options.worktreesRoot }),
+    daemonState: new DaemonStateGuard({
+      paseoHome,
+      worktreesRoot: options.worktreesRoot,
+      canAccessDaemonState: options.canAccessDaemonState,
+    }),
     logger: pino({ level: "silent" }),
   });
   return {
@@ -635,10 +640,18 @@ describe("WorkspaceFilesSession daemon state", () => {
     mkdirSync(worktree, { recursive: true });
     mkdirSync(join(home, "uploads", "upload-1"), { recursive: true });
     mkdirSync(join(home, "plans"));
+    mkdirSync(join(home, "terminal-worker"));
     mkdirSync(project);
     writeFileSync(join(home, "local-credential"), "secret-credential");
+    writeFileSync(join(home, "local-credential.abc.tmp"), "secret-tmp");
     writeFileSync(join(home, "daemon-keypair.json"), '{"secretKey":"k"}');
+    writeFileSync(join(home, "hub-relationship.json"), '{"token":"hub-secret"}');
+    writeFileSync(join(home, "hub-relationship.invalid-1.json"), '{"token":"hub-quarantine"}');
+    writeFileSync(join(home, "hub-credentials.json"), '{"token":"cli-secret"}');
+    writeFileSync(join(home, "hosts.json"), '{"hosts":[]}');
+    writeFileSync(join(home, "terminal-worker", "worker.json"), '{"secret":"tw-secret"}');
     writeFileSync(join(home, "config.json"), "{}");
+    writeFileSync(join(home, "daemon.log"), "daemon started\n");
     writeFileSync(join(worktree, "README.md"), "worktree file");
     writeFileSync(join(home, "uploads", "upload-1", "pasted.txt"), "uploaded");
     writeFileSync(join(home, "plans", "feature.md"), "# Plan");
@@ -887,5 +900,92 @@ describe("WorkspaceFilesSession daemon state", () => {
 
     expect(payload.error).toBeNull();
     expect(payload.file?.content).toBe("custom worktree file");
+  });
+
+  test("lets owners read, list, and edit daemon settings and logs while blanket-banning secrets", async () => {
+    const machine = makeMachine();
+    let isOwner = true;
+    const { subsystem, emitted } = makeSubsystem({
+      paseoHome: machine.home,
+      canAccessDaemonState: () => isOwner,
+    });
+
+    // Owner can read config.json and daemon.log
+    const configPayload = await readFile(subsystem, emitted, machine.home, "config.json");
+    expect(configPayload.error).toBeNull();
+    expect(configPayload.file?.content).toBe("{}");
+
+    const logPayload = await readFile(subsystem, emitted, machine.home, "daemon.log");
+    expect(logPayload.error).toBeNull();
+    expect(logPayload.file?.content).toBe("daemon started\n");
+
+    // Owner can list $PASEO_HOME, and secret entries are filtered out
+    emitted.length = 0;
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd: machine.home,
+      path: ".",
+      mode: "list",
+      requestId: "req-owner-list",
+    });
+    const listMessage = emitted[0];
+    if (listMessage?.type !== "file_explorer_response") throw new Error("expected list response");
+    expect(listMessage.payload.error).toBeNull();
+    const names = (listMessage.payload.directory?.entries ?? []).map((entry) => entry.name);
+    expect(names).toContain("config.json");
+    expect(names).toContain("daemon.log");
+    expect(names).not.toContain("local-credential");
+    expect(names).not.toContain("local-credential.abc.tmp");
+    expect(names).not.toContain("daemon-keypair.json");
+    expect(names).not.toContain("hub-relationship.json");
+    expect(names).not.toContain("hub-relationship.invalid-1.json");
+    expect(names).not.toContain("hub-credentials.json");
+    expect(names).not.toContain("hosts.json");
+    expect(names).not.toContain("terminal-worker");
+
+    // Owner still cannot read any blanket-banned secret directly or through symlinks
+    for (const [cwd, secretPath] of [
+      [machine.home, "local-credential"],
+      [machine.home, "local-credential.abc.tmp"],
+      [machine.home, "daemon-keypair.json"],
+      [machine.home, "hub-relationship.json"],
+      [machine.home, "hub-relationship.invalid-1.json"],
+      [machine.home, "hub-credentials.json"],
+      [machine.home, "hosts.json"],
+      [machine.home, "terminal-worker/worker.json"],
+      [machine.root, "project/credential-link"],
+    ]) {
+      const payload = await readFile(subsystem, emitted, cwd, secretPath);
+      expect(payload.file).toBeNull();
+      expect(payload.error).toBe(DENIED);
+    }
+
+    // Owner cannot create or rename onto a secret path
+    emitted.length = 0;
+    await subsystem.handleFileEntryCreateRequest({
+      type: "fs.entry.create.request",
+      cwd: machine.home,
+      parentPath: ".",
+      name: "local-credential",
+      kind: "file",
+      requestId: "req-create-secret",
+    });
+    await subsystem.handleFileEntryRenameRequest({
+      type: "fs.entry.rename.request",
+      cwd: machine.home,
+      path: "daemon.log",
+      name: "hosts.json",
+      requestId: "req-rename-secret",
+    });
+    expect(emitted).toMatchObject([
+      { type: "fs.entry.create.response", payload: { success: false, error: DENIED } },
+      { type: "fs.entry.rename.response", payload: { success: false, error: DENIED } },
+    ]);
+
+    // Revoking owner authority immediately blocks config.json and daemon.log
+    isOwner = false;
+    const revokedConfig = await readFile(subsystem, emitted, machine.home, "config.json");
+    expect(revokedConfig.file).toBeNull();
+    expect(revokedConfig.error).toBe(DENIED);
   });
 });

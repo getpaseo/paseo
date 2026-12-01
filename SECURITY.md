@@ -60,9 +60,9 @@ The daemon writes a new `$PASEO_HOME/local-credential` on every run with mode `0
 
 Connected clients act with the permissions of the daemon user. Through the daemon file API, a client can access any regular file the daemon user can read outside `$PASEO_HOME`. Workspace paths are a UI convenience, so they do not restrict which files a client can open.
 
-To protect daemon secrets and state, the file API refuses any path inside `$PASEO_HOME` for every client. It blocks reads, writes, directory listings, watches, downloads, and path suggestions. Clients cannot use the file API to access `local-credential`, `daemon-keypair.json`, `config.json`, host links, or agent records. The daemon resolves `..` and symlinks before checking the path, so it also refuses links from a workspace into `$PASEO_HOME`.
+To protect daemon secrets, the file API refuses secret files inside `$PASEO_HOME` for every client, including owners. This blocks reads, writes, directory listings, watches, downloads, and path suggestions for `local-credential`, `daemon-keypair.json`, `hub-relationship.json`, `hub-credentials.json`, `hosts.json`, and `terminal-worker/`. The daemon resolves `..` and symlinks before checking the path, so it also refuses links from a workspace into those files.
 
-Five user-content folders inside `$PASEO_HOME` remain accessible through the file API:
+Clients with owner permissions (`daemon.manage` and `access.manage`) can still access non-secret files inside `$PASEO_HOME`, such as `config.json` and `daemon.log`. For scoped clients without those permissions, the file API refuses all of `$PASEO_HOME` except five user-content folders:
 
 - The managed worktrees folder (`worktrees/`, or `worktrees.root` when it is inside `$PASEO_HOME`)
 - `uploads/`

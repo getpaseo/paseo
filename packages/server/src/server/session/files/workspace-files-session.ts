@@ -1,3 +1,4 @@
+import path from "node:path";
 import type pino from "pino";
 import type { SessionDelivery } from "../owned-subscriptions/index.js";
 import type { FileVersion } from "@getpaseo/protocol/messages";
@@ -187,14 +188,17 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryCreateRequest(request: FileEntryCreateRequest): Promise<void> {
-    const result = this.reachesDaemonState(request.cwd, request.parentPath)
-      ? DAEMON_STATE_REFUSAL
-      : await createExplorerEntry({
-          root: request.cwd,
-          parentPath: request.parentPath,
-          name: request.name,
-          kind: request.kind,
-        });
+    const targetPath = path.join(request.parentPath, request.name);
+    const result =
+      this.reachesDaemonState(request.cwd, request.parentPath) ||
+      this.reachesDaemonState(request.cwd, targetPath)
+        ? DAEMON_STATE_REFUSAL
+        : await createExplorerEntry({
+            root: request.cwd,
+            parentPath: request.parentPath,
+            name: request.name,
+            kind: request.kind,
+          });
     this.host.emit({
       type: "fs.entry.create.response",
       payload: {
@@ -209,13 +213,16 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryRenameRequest(request: FileEntryRenameRequest): Promise<void> {
-    const result = this.reachesDaemonState(request.cwd, request.path)
-      ? DAEMON_STATE_REFUSAL
-      : await renameExplorerEntry({
-          root: request.cwd,
-          relativePath: request.path,
-          name: request.name,
-        });
+    const renamedPath = path.join(path.dirname(request.path), request.name);
+    const result =
+      this.reachesDaemonState(request.cwd, request.path) ||
+      this.reachesDaemonState(request.cwd, renamedPath)
+        ? DAEMON_STATE_REFUSAL
+        : await renameExplorerEntry({
+            root: request.cwd,
+            relativePath: request.path,
+            name: request.name,
+          });
     this.host.emit({
       type: "fs.entry.rename.response",
       payload: {
@@ -293,10 +300,14 @@ export class WorkspaceFilesSession {
     try {
       this.assertOutsideDaemonState(cwd, requestedPath);
       if (mode === "list") {
-        const directory = await listDirectoryEntries({
+        const listed = await listDirectoryEntries({
           root: cwd,
           relativePath: requestedPath,
         });
+        const directory = {
+          ...listed,
+          entries: listed.entries.filter((entry) => !this.reachesDaemonState(cwd, entry.path)),
+        };
 
         this.host.emit(
           {
