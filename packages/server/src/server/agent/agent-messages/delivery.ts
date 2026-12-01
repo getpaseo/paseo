@@ -216,6 +216,14 @@ export interface AgentMessageDelivery {
   withdrawPending(recipientId: string, matches: (source: AgentPromptSource) => boolean): number;
   /** The recipient's saved queue changed. */
   onChange(listener: (recipientId: string) => void): () => void;
+  /** A message was admitted to a recipient's queue. */
+  onEnqueued(
+    listener: (message: {
+      recipientId: string;
+      id: string;
+      source: AgentPromptSource | null;
+    }) => void,
+  ): () => void;
   /** A message left the queue without being delivered. */
   onWithdrawn(
     listener: (message: { recipientId: string; id: string }) => void | Promise<void>,
@@ -335,6 +343,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   /** Store writes that no caller awaits. Shutdown waits for them. */
   const writes = new Set<Promise<void>>();
   const changeListeners = new Set<(recipientId: string) => void>();
+  const enqueuedListeners = new Set<Parameters<AgentMessageDelivery["onEnqueued"]>[0]>();
   const withdrawnListeners = new Set<Parameters<AgentMessageDelivery["onWithdrawn"]>[0]>();
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -349,6 +358,19 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   function changed(recipientId: string): void {
     for (const listener of changeListeners) listener(recipientId);
+  }
+
+  function announceEnqueued(
+    recipientId: string,
+    id: string,
+    source: AgentPromptSource | null,
+  ): void {
+    for (const listener of enqueuedListeners)
+      try {
+        listener({ recipientId, id, source });
+      } catch (error) {
+        report(error, recipientId, [id]);
+      }
   }
 
   async function announceWithdrawn(recipientId: string, id: string): Promise<void> {
@@ -1059,6 +1081,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       // Its place is taken now, so a Stop or a prompt sent during the write finds it.
       if (item.state === "queued") admit(item);
       await item.saved;
+      announceEnqueued(recipientId, id, source);
       return item.receipt;
     },
     sendDirect<Result extends PromptDispatchResult>(
@@ -1166,6 +1189,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     onChange(listener) {
       changeListeners.add(listener);
       return () => changeListeners.delete(listener);
+    },
+    onEnqueued(listener) {
+      enqueuedListeners.add(listener);
+      return () => enqueuedListeners.delete(listener);
     },
     onWithdrawn(listener) {
       withdrawnListeners.add(listener);
