@@ -225,11 +225,11 @@ interface WebSocketServerConfig {
   startPaused?: boolean;
 }
 
-function boundTcpAddressesGetter(
-  server: HTTPServer,
-  config: WebSocketServerConfig,
-): () => readonly (AddressInfo | string | null)[] {
-  return config.getBoundTcpAddresses ?? (() => [server.address()]);
+function boundTcpAddressesGetter(input: {
+  server: HTTPServer;
+  config: WebSocketServerConfig;
+}): () => readonly (AddressInfo | string | null)[] {
+  return input.config.getBoundTcpAddresses ?? (() => [input.server.address()]);
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -944,7 +944,7 @@ export class VoiceAssistantWebSocketServer {
       label: getHostName(),
       version: this.daemonVersion,
     });
-    this.getBoundTcpAddresses = boundTcpAddressesGetter(server, wsConfig);
+    this.getBoundTcpAddresses = boundTcpAddressesGetter({ server, config: wsConfig });
     this.passwordHash = auth?.password;
     this.daemonConfigStore = daemonConfigStore;
     this.mcpBaseUrl = mcpBaseUrl;
