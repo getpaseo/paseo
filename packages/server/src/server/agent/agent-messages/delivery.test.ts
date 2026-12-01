@@ -1,3 +1,4 @@
+import { AgentSteerModeError } from "../agent-prompt.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "../agent-prompt.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1290,6 +1291,88 @@ test("a queued message admitted after an interrupt waits for the replacement tur
   expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["A", "B"], ["C"]]);
   expect(recipient.sent[1]).toMatchObject({ behavior: "steer", idleOnly: true });
   await recipient.delivery.close();
+});
+
+test("a steer mode conflict at dispatch rejects the sender and saves the earlier queue", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const clock = createClock();
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: clock.schedule,
+    isRunning: () => true,
+    getActiveTurnMode: () => "mode-a",
+    dispatch: async () => {
+      throw new AgentSteerModeError("mode-a");
+    },
+    onError: () => {},
+  });
+  try {
+    await delivery.enqueue({ recipientId: "recipient", text: "previous", messageId: "previous" });
+    const previous = await delivery.list("recipient");
+    await expect(
+      delivery.enqueue({
+        recipientId: "recipient",
+        text: "steer",
+        activeTurnBehavior: "steer",
+        sessionMode: "mode-a",
+      }),
+    ).rejects.toThrow("A steer cannot change the mode of a running turn");
+    expect(await delivery.list("recipient")).toEqual(previous);
+  } finally {
+    await delivery.close();
+  }
+});
+
+test("a rejected mode steer does not delay a later valid steer", async () => {
+  let mode = "mode-a";
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    getActiveTurnMode: () => mode,
+    dispatch: async (request) => {
+      sent.push([...request.messageIds]);
+      return "steered";
+    },
+    onError: () => {},
+  });
+  const blocker = delivery.sendDirect(
+    { recipientId: "recipient", prompt: "block dispatch" },
+    async () => {
+      entered.resolve();
+      await finish.promise;
+      return { disposition: "steered" };
+    },
+  );
+  try {
+    await entered.promise;
+    const rejected = expect(
+      delivery.enqueue({
+        recipientId: "recipient",
+        text: "mode-bearing steer",
+        messageId: "conflict",
+        activeTurnBehavior: "steer",
+        sessionMode: "mode-a",
+      }),
+    ).rejects.toThrow("A steer cannot change the mode of a running turn");
+    const valid = delivery.enqueue({
+      recipientId: "recipient",
+      text: "mode-free steer",
+      messageId: "valid",
+      activeTurnBehavior: "steer",
+    });
+    mode = "mode-b";
+    finish.resolve();
+    await blocker;
+    await rejected;
+    await valid;
+    await expect.poll(() => sent).toEqual([["valid"]]);
+  } finally {
+    finish.resolve();
+    await delivery.close();
+  }
 });
 
 test("a steer enters the running turn at admission and carries the messages queued before it", async () => {

@@ -1,5 +1,7 @@
 import {
+  AgentSteerModeError,
   AgentTurnBusyError,
+  assertSteerMode,
   AgentTurnChangedError,
   AgentTurnStartRejectedError,
   type PromptDispatchDisposition,
@@ -69,6 +71,8 @@ interface Admitted extends QueuedContent {
   outOfBandDeclined: boolean;
   /** Settles once the store holds it. Nothing dispatches it before that. */
   saved: Promise<void>;
+  steerAdmission?: Promise<void>;
+  resolveSteerAdmission?: () => void;
   receipt: Receipt;
   resolve(disposition: PromptDispatchDisposition): void;
   reject(error: unknown): void;
@@ -131,6 +135,7 @@ interface DirectPrompt {
   messageId?: string;
   sessionMode?: string;
   unarchive?: boolean;
+  activeTurnBehavior?: AgentMessageBehavior;
   /** It continues the turn the queue is waiting on, so it takes nothing queued with it. */
   resumesTurn?: boolean;
 }
@@ -159,6 +164,8 @@ interface Dependencies {
   ) => Promise<void>;
   /** Includes admitted starts and provider turns, including compaction. */
   isRunning?: (recipientId: string) => boolean;
+  /** Undefined when no turn is active, null when the provider has no known active mode. */
+  getActiveTurnMode?: (recipientId: string) => string | null | undefined;
   /** The recipient's provider can take a message into a running turn. */
   canSteer?: (recipientId: string) => boolean;
   hasPendingPermission?: (recipientId: string) => boolean;
@@ -415,7 +422,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       idleOnly,
       admit() {
         if (messages.some(isWithdrawn) || stopped()) return false;
-        for (const message of messages) message.state = "claimed";
+        for (const message of messages) {
+          message.state = "claimed";
+          message.resolveSteerAdmission?.();
+        }
         return true;
       },
       messageIds: idsOf(messages),
@@ -532,6 +542,35 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await removed;
   }
 
+  async function holdRejectedStart(
+    recipientId: string,
+    messages: Admitted[],
+    error: AgentTurnStartRejectedError,
+  ): Promise<void> {
+    await handBack(recipientId, messages);
+    const inbox = inboxes.get(recipientId);
+    if (inbox) hold(recipientId, inbox);
+    report(error, recipientId, idsOf(messages));
+  }
+
+  async function rejectModeConflict(
+    recipientId: string,
+    messages: Admitted[],
+    error: AgentSteerModeError,
+  ): Promise<void> {
+    const rejected = messages.filter(
+      (message) => message.urgency === "steer" && message.sessionMode === error.sessionMode,
+    );
+    await handBack(
+      recipientId,
+      messages.filter((message) => !rejected.includes(message)),
+    );
+    if (rejected.length) {
+      await discard(recipientId, rejected, error);
+      holdIfNothingReopensIt(recipientId);
+    }
+  }
+
   /** The saved messages of a batch that are still queued, as the prompts they become. */
   async function prepare(recipientId: string, batch: Admitted[]): Promise<Ready[]> {
     await Promise.allSettled(batch.map((message) => message.saved));
@@ -552,7 +591,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /** One operation per recipient at a time, whether the queue or a person started it. */
-  function run(recipientId: string, operation: () => Promise<void>): void {
+  function run(recipientId: string, operation: () => Promise<void>): Promise<void> {
     const previous = releasing.get(recipientId) ?? Promise.resolve();
     // An operation reports its own failure. The recipient's next one runs regardless.
     const tracked = previous
@@ -564,6 +603,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (releasing.get(recipientId) === tracked) releasing.delete(recipientId);
       return undefined;
     });
+    return tracked;
   }
 
   /** After an operation, a waiting queue keeps polling for the turn to end. */
@@ -606,16 +646,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           await handBack(recipientId, messages);
           continue;
         }
+        if (error instanceof AgentSteerModeError)
+          return rejectModeConflict(recipientId, messages, error);
         if (error instanceof AgentTurnBusyError && request.idleOnly)
           return handBack(recipientId, messages);
         // The provider refused to start a turn. Retrying by itself would refuse again and add
         // the prompt to the history each time, so the queue waits for the next prompt.
-        if (error instanceof AgentTurnStartRejectedError) {
-          await handBack(recipientId, messages);
-          const inbox = inboxes.get(recipientId);
-          if (inbox) hold(recipientId, inbox);
-          return report(error, recipientId, request.messageIds);
-        }
+        if (error instanceof AgentTurnStartRejectedError)
+          return holdRejectedStart(recipientId, messages, error);
         // Shutdown cut this dispatch off. The next start tries it again.
         if (closed) return handBack(recipientId, messages);
         return discard(recipientId, messages, error);
@@ -682,6 +720,23 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     // Only releasing the switch itself replaces the running turn with it.
     if (first?.providerSwitch && !isUrgent(first)) return false;
     const now = first?.providerSwitch ? [first] : beforeSwitch(released);
+    const queuedNow = now.filter(isQueued);
+    const runningMode = queuedNow.some((message) => message.sessionMode !== undefined)
+      ? dependencies.getActiveTurnMode?.(recipientId)
+      : undefined;
+    if (
+      runningMode !== undefined &&
+      !queuedNow.some((message) => message.urgency === "interrupt") &&
+      queuedNow.some(
+        (message) => message.sessionMode !== undefined && message.sessionMode !== runningMode,
+      )
+    ) {
+      // A steer waits behind queued messages that need their own turn in another mode.
+      for (const message of queuedNow) {
+        if (message.urgency === "steer") message.urgency = null;
+      }
+      return false;
+    }
     // The rest follows when the turn these start ends.
     for (const message of released.slice(now.length)) message.urgency = null;
     await deliver(recipientId, now, false, stopped);
@@ -701,6 +756,21 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   ): Promise<void> {
     await Promise.allSettled(ahead.map((message) => message.saved));
     if (stopped()) return;
+    const explicitSteers = ahead.filter(
+      (message) =>
+        isUrgent(message) && message.urgency === "steer" && message.sessionMode !== undefined,
+    );
+    const runningMode = explicitSteers.length
+      ? dependencies.getActiveTurnMode?.(recipientId)
+      : undefined;
+    if (runningMode !== undefined) {
+      for (const message of explicitSteers) {
+        const mode = message.sessionMode;
+        if (mode !== undefined && mode !== runningMode) {
+          await rejectModeConflict(recipientId, [message], new AgentSteerModeError(mode));
+        }
+      }
+    }
     const urgent = ahead.filter(isUrgent);
     if (urgent.length) {
       // A command the provider runs beside the turn replaces nothing, so it takes nothing along.
@@ -720,10 +790,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
    * Line up a queue step behind the recipient's current operation, for what is queued now.
    * A Stop voids the steps reserved before it: what they covered waits for the next prompt.
    */
-  function lineUp(recipientId: string, inbox: Inbox, onStart?: () => void): void {
+  function lineUp(recipientId: string, inbox: Inbox, onStart?: () => void): Promise<void> {
     const ahead = [...inbox.messages];
     const stopped = watchForStop(inbox);
-    run(recipientId, async () => {
+    return run(recipientId, async () => {
       onStart?.();
       if (!stopped()) await advance(recipientId, inbox, ahead, stopped);
     });
@@ -764,7 +834,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
   }
 
-  function admit(item: Admitted): void {
+  function admit(item: Admitted): Promise<void> | undefined {
     const inbox = inboxes.get(item.recipientId) ?? emptyInbox();
     inboxes.set(item.recipientId, inbox);
     inbox.messages.push(item);
@@ -774,8 +844,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       // is reserved now, so a prompt admitted after it cannot take it away.
       inbox.cancelCap();
       inbox.phase = "waiting";
-      lineUp(item.recipientId, inbox);
-      return;
+      return lineUp(item.recipientId, inbox);
     }
     if (!item.source) {
       // A non-agent queued message skips the coalescing quiet window: it starts a turn now if the
@@ -790,6 +859,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     // A new window. It closes after a quiet spell, and no later than the cap.
     inbox.phase = "collecting";
     inbox.cancelCap = schedule(MAX_COLLECTING_MS, () => attempt(item.recipientId));
+    return undefined;
   }
 
   function createAdmitted(
@@ -814,6 +884,25 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       outOfBandDeclined: false,
       saved: Promise.resolve(),
     };
+  }
+
+  function trackSteerAdmission(item: Admitted, admission: Promise<void> | undefined): void {
+    if (!dependencies.getActiveTurnMode || !admission) return;
+    // Report mode conflicts to the sender, while valid steers can acknowledge at admission.
+    const validated = new Promise<void>((resolve) => {
+      item.resolveSteerAdmission = resolve;
+    });
+    item.steerAdmission = Promise.race([
+      validated,
+      admission.then(async () => {
+        if (item.state !== "rejected") return undefined;
+        await item.receipt.dispatched.catch((error) => {
+          if (error instanceof AgentSteerModeError) throw error;
+        });
+        return undefined;
+      }),
+    ]);
+    void item.steerAdmission.catch(() => undefined);
   }
 
   function receiptFor(
@@ -862,6 +951,25 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       fail(item, error);
       throw error;
     }
+  }
+
+  function directRiders(direct: DirectPrompt, ahead: Admitted[]): Admitted[] {
+    if (direct.activeTurnBehavior !== "steer") return ahead;
+    if (
+      direct.sessionMode === undefined &&
+      !ahead.some((message) => message.sessionMode !== undefined)
+    )
+      return ahead;
+    const runningMode = dependencies.getActiveTurnMode?.(direct.recipientId);
+    assertSteerMode(runningMode, direct.sessionMode);
+    if (runningMode === undefined) return ahead;
+    const boundary = ahead.findIndex(
+      (message) =>
+        isQueued(message) &&
+        message.sessionMode !== undefined &&
+        message.sessionMode !== runningMode,
+    );
+    return boundary < 0 ? ahead : ahead.slice(0, boundary);
   }
 
   function join(riders: Ready[], direct: DirectPrompt): JoinedPrompt {
@@ -1053,9 +1161,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (queued) {
         if (queued.fingerprint !== fingerprint) throw new Error("agent_request_key_conflict");
         await queued.saved;
+        if (queued.steerAdmission) await queued.steerAdmission;
         return queued.receipt;
       }
       const activeTurnBehavior = message.activeTurnBehavior ?? "queue";
+      const checksSteerMode = activeTurnBehavior === "steer" && message.sessionMode !== undefined;
+      if (checksSteerMode) {
+        assertSteerMode(dependencies.getActiveTurnMode?.(recipientId), message.sessionMode);
+      }
       const source = message.source ?? null;
       const item = createAdmitted(
         {
@@ -1079,9 +1192,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       item.saved = save(item);
       item.saved.catch(() => undefined);
       // Its place is taken now, so a Stop or a prompt sent during the write finds it.
-      if (item.state === "queued") admit(item);
+      const admission = item.state === "queued" ? admit(item) : undefined;
+      if (checksSteerMode) trackSteerAdmission(item, admission);
       await item.saved;
       announceEnqueued(recipientId, id, source);
+      if (item.steerAdmission) await item.steerAdmission;
       return item.receipt;
     },
     sendDirect<Result extends PromptDispatchResult>(
@@ -1104,7 +1219,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           try {
             const dispatching = await markDispatching(
               recipientId,
-              await prepare(recipientId, ahead),
+              await prepare(recipientId, directRiders(direct, ahead)),
             );
             riders = messagesOf(dispatching);
             for (const message of riders) message.state = "claimed";

@@ -17647,6 +17647,100 @@ test("a direct interrupt settles the old turn before changing its session mode",
   }
 });
 
+test("a conflicting steer preserves the active turn, mode, and queued messages", async () => {
+  const { session, manager, sendParams, cleanup } = await createPromptModeScenario();
+  const { agentId } = sendParams;
+  const agentMessages = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: (id) => manager.hasInFlightRun(id),
+    getActiveTurnMode: (id) => manager.getActiveTurnMode(id),
+    dispatch: async () => {
+      throw new Error("Unexpected queued dispatch");
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const queuedChanged = vi.fn();
+  const unsubscribe = agentMessages.onChange(queuedChanged);
+  const steer = (sessionMode?: string) =>
+    sendPromptToAgent({
+      ...sendParams,
+      agentMessages,
+      prompt: "steer this turn",
+      activeTurnBehavior: "steer",
+      sessionMode,
+    });
+
+  try {
+    await dispatchStarted(await startAgentRun(manager, agentId, "original prompt", logger));
+    const turnId = manager.getAgent(agentId)?.activeTurnId;
+    await agentMessages.enqueue({
+      recipientId: agentId,
+      text: "later prompt",
+      sessionMode: "mode-b",
+    });
+    const queued = await agentMessages.list(agentId);
+    queuedChanged.mockClear();
+
+    const steerConflict = "A steer cannot change the mode of a running turn";
+    await expect(steer("mode-b")).rejects.toThrow(steerConflict);
+    await expect(
+      agentMessages.enqueue({
+        recipientId: agentId,
+        text: "agent steer",
+        activeTurnBehavior: "steer",
+        sessionMode: "mode-b",
+      }),
+    ).rejects.toThrow(steerConflict);
+    await expect(
+      sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "prepared steer",
+        activeTurnBehavior: "steer",
+        sessionMode: "mode-b",
+      }),
+    ).rejects.toThrow(steerConflict);
+    expect(await agentMessages.list(agentId)).toEqual(queued);
+    expect(queuedChanged).not.toHaveBeenCalled();
+    expect(manager.getAgent(agentId)?.activeTurnId).toBe(turnId);
+    expect(session.setModeCalls).toEqual([]);
+
+    await expect(steer("mode-a")).resolves.toMatchObject({ disposition: "steered" });
+    await expect(steer()).resolves.toMatchObject({ disposition: "steered" });
+    expect(manager.getAgent(agentId)?.activeTurnId).toBe(turnId);
+    expect(session.startPrompts).toEqual(["original prompt"]);
+    expect(session.steerCount).toBe(2);
+    expect(session.interruptCount).toBe(0);
+    expect(session.setModeCalls).toEqual([]);
+    expect(session.mode).toBe("mode-a");
+    expect(await agentMessages.list(agentId)).toEqual(queued);
+  } finally {
+    unsubscribe();
+    await agentMessages.close();
+    await cleanup();
+  }
+});
+
+test("a mode-bearing steer starts atomically when the recipient is idle", async () => {
+  const { session, sendParams, cleanup } = await createPromptModeScenario();
+  try {
+    await dispatchStarted(
+      await sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "start from idle",
+        activeTurnBehavior: "steer",
+        sessionMode: "mode-b",
+      }),
+    );
+    expect(session.modeAtStart).toEqual(["mode-b"]);
+    expect(session.setModeCalls).toEqual(["mode-b"]);
+    expect(session.interruptCount).toBe(0);
+  } finally {
+    await cleanup();
+  }
+});
+
 test("plugin instructions are recomputed for each launch without changing saved config", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-plugin-prompt-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

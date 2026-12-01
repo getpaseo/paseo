@@ -3973,7 +3973,7 @@ class HeldTurnAgentSession implements AgentSession {
     return [];
   }
 
-  async getCurrentMode() {
+  async getCurrentMode(): Promise<string | null> {
     return null;
   }
 
@@ -4066,6 +4066,68 @@ class HeldTurnAgentClient implements AgentClient {
 }
 
 describe("send_agent_prompt MCP tool", () => {
+  it.each([false, true])(
+    "returns a conflicting steer as an MCP tool error (agent scope: %s)",
+    async (agentScoped) => {
+      const workdir = await mkdtemp(join(tmpdir(), "mcp-steer-mode-"));
+      const storage = new AgentStorage(join(workdir, "agents"), logger);
+      const client = new HeldTurnAgentClient("codex", true, { steerResult: "accepted" });
+      const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+      try {
+        const parent = await manager.createAgent(
+          { provider: "codex", cwd: existingCwd },
+          undefined,
+          {
+            workspaceId: "wks_parent",
+          },
+        );
+        const child = await manager.createAgent(
+          { provider: "codex", cwd: existingCwd },
+          undefined,
+          {
+            workspaceId: "wks_parent",
+          },
+        );
+        vi.spyOn(client.sessions[1]!, "getCurrentMode").mockResolvedValue("mode-a");
+        await manager.setAgentMode(child.id, "mode-a");
+        const server = await createAgentMcpServer({
+          serverId: "steer-mode-test",
+          agentManager: manager,
+          agentStorage: storage,
+          callerAgentId: agentScoped ? parent.id : undefined,
+          providerSnapshotManager: createOpenCodeManager().manager,
+          logger,
+        });
+        const tool = registeredTool(server, "send_agent_prompt");
+        await invokeToolWithParsedInput(tool, {
+          agentId: child.id,
+          prompt: "Original work",
+          notifyOnFinish: false,
+        });
+        const originalTurn = manager.getAgent(child.id)?.activeTurnId;
+        const response = await invokeToolWithParsedInput(
+          tool,
+          {
+            agentId: child.id,
+            prompt: "Conflicting steer",
+            sessionMode: "mode-b",
+            activeTurnBehavior: "steer",
+            notifyOnFinish: false,
+          },
+          false,
+        );
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response.content)).toContain(
+          "A steer cannot change the mode of a running turn",
+        );
+        expect(manager.getAgent(child.id)?.activeTurnId).toBe(originalTurn);
+        expect(manager.getAgent(child.id)?.currentModeId).toBe("mode-a");
+      } finally {
+        await removeAgentStateDir(manager, storage, workdir);
+      }
+    },
+  );
+
   it.each([
     {
       agentScoped: true,

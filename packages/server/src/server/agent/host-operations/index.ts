@@ -271,9 +271,9 @@ export function createHostResolver(input: {
           },
           async sendPrompt(args) {
             const agentId = args.agentId as string;
-            // Human sends retain the established mode RPC on older connected hosts.
-            // Agent sends apply their requested mode when the recipient dispatches the batch.
-            if (!input.callerAgentId && args.sessionMode !== undefined) {
+            // Keep the mode attached to a steer so the recipient can validate it.
+            const sendModeWithPrompt = !!input.callerAgentId || args.activeTurnBehavior === "steer";
+            if (!sendModeWithPrompt && args.sessionMode !== undefined) {
               await client.setAgentMode(agentId, args.sessionMode as string);
             }
             const agent = (
@@ -286,7 +286,7 @@ export function createHostResolver(input: {
               throw new HostOperationRejectedError(new Error(`Agent ${agentId} not found`));
             const receipt = await client
               .sendMessage(agentId, args.prompt as string, {
-                sessionMode: input.callerAgentId
+                sessionMode: sendModeWithPrompt
                   ? (args.sessionMode as string | undefined)
                   : undefined,
                 sourceAgentId: input.callerAgentId,
