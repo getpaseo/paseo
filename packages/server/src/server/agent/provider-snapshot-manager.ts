@@ -236,12 +236,14 @@ interface ProviderLoadOptions {
   providers: AgentProvider[];
   catalogScope: ProviderCatalogScope;
   refresh?: RefreshReason;
+  retryError?: boolean;
 }
 interface CatalogBinding {
   key?: string;
   failure?: ProviderSnapshotRecord;
   /** Refresh intent survives reads that supersede an unfinished key lookup. */
   refresh?: RefreshReason;
+  retryError?: boolean;
   promise: Promise<void>;
 }
 
@@ -665,7 +667,11 @@ export class ProviderSnapshotManager {
   async listProviders(input: ProviderSnapshotReadOptions = {}): Promise<ProviderSnapshotEntry[]> {
     const target = resolveProviderSnapshotTarget(input.cwd);
     if (input.wait) {
-      await this.warmUpSnapshotForCwd({ cwd: input.cwd, providers: input.providers });
+      const providers = this.resolveRefreshProviders(input.providers);
+      // An explicit workspace request can recover after a local provider problem is fixed.
+      await this.warmUp(target, providers, {
+        retryError: target.catalogScope.scope === "workspace",
+      });
     }
     const providerFilter = input.providers ? new Set(input.providers) : null;
     const snapshot = input.wait
@@ -1128,13 +1134,18 @@ export class ProviderSnapshotManager {
     return published;
   }
 
-  private async warmUp(target: ProviderSnapshotTarget, providers?: AgentProvider[]): Promise<void> {
+  private async warmUp(
+    target: ProviderSnapshotTarget,
+    providers?: AgentProvider[],
+    options: { retryError?: boolean } = {},
+  ): Promise<void> {
     const providersToRefresh = providers ?? this.getProviderIds();
 
     await this.loadProviders({
       snapshotCwd: target.snapshotCwd,
       catalogScope: target.catalogScope,
       providers: providersToRefresh,
+      retryError: options.retryError,
     });
   }
 
@@ -1167,14 +1178,19 @@ export class ProviderSnapshotManager {
   private loadProvider(options: ProviderLoadOptions & { provider: AgentProvider }): Promise<void> {
     if (this.destroyed || !this.generation.definitions[options.provider]) return Promise.resolve();
     const { bindings } = this.getOrCreateTarget(options.snapshotCwd);
+    const previous = bindings.get(options.provider);
     const binding: CatalogBinding = {
-      key: bindings.get(options.provider)?.key,
-      failure: bindings.get(options.provider)?.failure,
-      refresh: strongerRefresh(options.refresh, bindings.get(options.provider)?.refresh),
+      key: previous?.key,
+      failure: previous?.failure,
+      refresh: strongerRefresh(options.refresh, previous?.refresh),
+      retryError: options.retryError || previous?.retryError,
       promise: Promise.resolve(),
     };
     bindings.set(options.provider, binding);
-    binding.promise = this.resolveCatalog({ ...options, refresh: binding.refresh }, binding);
+    binding.promise = this.resolveCatalog(
+      { ...options, refresh: binding.refresh, retryError: binding.retryError },
+      binding,
+    );
     return binding.promise;
   }
 
@@ -1206,6 +1222,7 @@ export class ProviderSnapshotManager {
     } catch (error) {
       if (currentBinding() !== binding) return currentBinding()?.promise;
       binding.refresh = undefined;
+      binding.retryError = undefined;
       binding.key = undefined;
       binding.failure = identifyEntry({
         ...this.generation.providerStates.get(provider)!.initial.entry,
@@ -1218,6 +1235,7 @@ export class ProviderSnapshotManager {
     // Only the latest key resolution for this target may bind it to a catalogue.
     if (currentBinding() !== binding) return currentBinding()?.promise;
     binding.refresh = undefined;
+    binding.retryError = undefined;
     binding.key = key;
     binding.failure = undefined;
     let catalogs = this.catalogs.get(key);
@@ -1232,7 +1250,8 @@ export class ProviderSnapshotManager {
     }
     this.publishTargets([snapshotCwd]);
     if (refresh !== "manual" && catalog.load) return catalog.load;
-    if (!refresh && catalog.result && !catalog.stale) return;
+    const retryError = options.retryError && catalog.result?.entry.status === "error";
+    if (!refresh && catalog.result && !catalog.stale && !retryError) return;
     const effectiveRefresh = strongerRefresh(refresh, catalog.stale);
     const background = effectiveRefresh === "background";
     catalog.stale = undefined;

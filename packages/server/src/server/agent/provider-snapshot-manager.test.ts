@@ -1490,6 +1490,46 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("agent creation retries a failed workspace catalogue after the provider recovers", async () => {
+    let extensionConflict = true;
+    let probes = 0;
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        pi: createExtraClient("pi", {
+          isAvailable: async () => true,
+          async fetchCatalog() {
+            probes += 1;
+            if (extensionConflict) throw new Error("Duplicate extension tool");
+            return { models: [], modes: [] };
+          },
+        }),
+      },
+    });
+    const input = {
+      cwd: "/tmp/project",
+      provider: "pi",
+      requestedMode: undefined,
+      providerOptions: undefined,
+      parent: null,
+      unattended: false,
+    };
+
+    try {
+      await expect(manager.resolveCreateConfig(input)).rejects.toThrow("Duplicate extension tool");
+      extensionConflict = false;
+      await manager.warmUpSnapshotForCwd({ cwd: input.cwd, providers: [input.provider] });
+      expect(probes).toBe(1);
+
+      const recovered = await manager.resolveCreateConfig(input);
+      expect(probes).toBe(2);
+      await expect(manager.resolveCreateConfig(input)).resolves.toEqual(recovered);
+      expect(probes).toBe(2);
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("resolveCreateConfig reduces a managed parent to provider mode and unattended data", async () => {
     const resolverInputs: ResolveAgentCreateConfigInput[] = [];
     const childModes: AgentMode[] = [
