@@ -240,8 +240,8 @@ Every turn end reports `finished` at once, unless the child already sent an agen
 caller during that turn and started no further tool work afterwards. In that case the child's
 message already delivered its reply, so the redundant `finished` notice is skipped: a settled watch
 ends silently, and a watch with pending work keeps following silently until a later turn starts or
-the work drains. Starting another non-reporting tool call or a new turn clears that mark, and
-errors, permission requests, cancellations, and closes are never suppressed. When work is still
+the work drains. Starting another non-reporting tool call or a new turn clears that mark (plain text output after the
+message does not), and errors, permission requests, cancellations, and closes are never suppressed. When work is still
 pending on an unreported turn end, the notice names it and the subscription follows the child: each
 later turn end reports `finished` again, and the child settling with nothing pending sends a final
 `finished` and removes the subscription, even when the work drains without another turn. Reporting
