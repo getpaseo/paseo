@@ -10,7 +10,6 @@ log.initialize({ spyRendererConsole: true });
 import { inheritLoginShellEnv } from "./login-shell-env.js";
 
 import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.js";
-import { retirePristineGuest } from "./features/browser-webviews/index.js";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -477,18 +476,6 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
     });
   }
   return { ok: true } as const;
-});
-ipcMain.handle("paseo:browser:retire-pristine", (event, browserId: unknown, guestId: unknown) => {
-  if (
-    typeof browserId !== "string" ||
-    browserId.trim().length === 0 ||
-    !Number.isInteger(guestId) ||
-    (guestId as number) <= 0
-  ) {
-    return false;
-  }
-  const guest = getPaseoBrowserWebContentsForHostWindow(browserId.trim(), event.sender.id);
-  return guest !== null && guest.id === guestId && retirePristineGuest(guest);
 });
 
 ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => {

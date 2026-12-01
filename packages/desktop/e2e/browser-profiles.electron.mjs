@@ -82,7 +82,6 @@ export async function runProfileJourney({
   restart,
 }) {
   const picker = () => page.locator('[data-testid="browser-profile-picker"]:visible');
-  const lockedLabel = () => page.locator('[data-testid="browser-profile-label"]:visible');
   const address = () => page.getByRole("textbox", { name: "Browser URL" });
   const tab = (id) => page.getByTestId(`workspace-tab-browser_${id}`);
   const focus = async (id) => {
@@ -125,7 +124,9 @@ export async function runProfileJourney({
 
   async function createInline(name, color, { captureAs } = {}) {
     await picker().click();
-    await page.getByTestId("browser-profile-create-trigger").click();
+    const createTrigger = page.getByTestId("browser-profile-create-trigger");
+    await expect(createTrigger).toBeInViewport();
+    await createTrigger.click();
     const input = page.getByTestId("browser-create-profile-input");
     await expect(input).toBeInViewport();
     await input.fill(name);
@@ -157,10 +158,19 @@ export async function runProfileJourney({
     await address().press("Enter");
   }
 
+  async function waitForAccount(id, expected) {
+    await expect
+      .poll(
+        () => guest(id, "document.querySelector('#account')?.textContent").catch(() => undefined),
+        { timeout: 15000 },
+      )
+      .toBe(expected);
+  }
+
   async function verify(id, profileName, account, stage) {
     await focus(id);
-    await expect(lockedLabel()).toHaveAttribute("aria-label", `Browser profile: ${profileName}`);
-    await expect(picker()).toHaveCount(0);
+    await expect(picker()).toHaveAttribute("aria-label", `Browser profile: ${profileName}`);
+    await waitForAccount(id, account);
     const values = await guest(
       id,
       "({ account: document.querySelector('#account')?.textContent, cookie: document.cookie, storage: localStorage.getItem('account'), url: location.href, firstCookie: window.firstCookie })",
@@ -196,51 +206,53 @@ export async function runProfileJourney({
     await reservedInput.fill("Default");
     await page.getByTestId("browser-create-profile-submit").click();
     await expect(page.getByTestId("browser-create-profile-error")).toHaveText(
-      "This name is reserved. Choose another name.",
+      "This name is reserved",
     );
     await page.keyboard.press("Escape");
 
     // Create Work (emerald) and sign in as Alice.
     await createInline("Work", "emerald");
     await go(url);
-    await expect(lockedLabel()).toHaveAttribute("aria-label", "Browser profile: Work");
+    await waitForAccount(alice, "Signed out");
     await guest(alice, "document.querySelector('button').click()");
 
     // Create Customer (orange) and sign in as Bob.
     const bob = await blank();
     await createInline("Customer", "orange", { captureAs: "create-flyout" });
     await go(url);
-    await expect(lockedLabel()).toHaveAttribute("aria-label", "Browser profile: Customer");
+    await waitForAccount(bob, "Signed out");
     await guest(bob, "document.querySelectorAll('button')[1].click()");
 
     await verify(alice, "Work", "Alice", "before");
-    await lockedLabel().hover();
+    await picker().hover();
     await page.waitForTimeout(220);
-    await screenshot("locked-tooltip");
+    await screenshot("hover-tooltip");
     await page.mouse.move(10, 10);
     await page.waitForTimeout(220);
     await verify(bob, "Customer", "Bob", "before");
 
-    // target="_blank" link in Alice's tab inherits Work profile.
+    // Switching profile on an already-loaded tab reloads the URL in the chosen profile.
     await focus(alice);
+    await choose("customer", "Customer", { captureAs: "picker-populated" });
+    await waitForAccount(alice, "Bob");
+    expect(await guest(alice, "window.firstCookie")).toBe("account=Bob");
+    await choose("work", "Work");
+    await waitForAccount(alice, "Alice");
+    expect(await guest(alice, "window.firstCookie")).toBe("account=Alice");
+
+    // target="_blank" link in Alice's tab inherits Work profile.
     await guest(alice, "document.querySelector('a').click()");
-    await expect(lockedLabel()).toHaveAttribute("aria-label", "Browser profile: Work");
-    expect(await guest(await activeId(), "window.firstCookie")).toBe("account=Alice");
+    await expect(picker()).toHaveAttribute("aria-label", "Browser profile: Work");
+    const linkedId = await activeId();
+    await waitForAccount(linkedId, "Alice");
+    expect(await guest(linkedId, "window.firstCookie")).toBe("account=Alice");
 
     evidence.delayedRegistration = await checkDelayedRegistration(tool);
     save();
 
-    // Untouched blank tab keeps chosen profile across restart; revisited about:blank stays locked.
+    // Blank tab keeps chosen profile across restart.
     const untouched = await blank();
-    await choose("work", "Work", { captureAs: "picker-populated" });
-    const revisited = await blank();
-    await choose("customer", "Customer");
-    await go(url);
-    await expect(lockedLabel()).toHaveAttribute("aria-label", "Browser profile: Customer");
-    expect(await guest(revisited, "window.firstCookie")).toBe("account=Bob");
-    await go("about:blank");
-    await expect.poll(() => guest(revisited, "location.href")).toBe("about:blank");
-    await expect(lockedLabel()).toHaveAttribute("aria-label", "Browser profile: Customer");
+    await choose("work", "Work");
 
     const firstPid = await inspect("return process.pid;");
     page = await restart();
@@ -251,12 +263,10 @@ export async function runProfileJourney({
     await workspace(0);
     await verify(alice, "Work", "Alice", "after");
     await verify(bob, "Customer", "Bob", "after");
-    await focus(revisited);
-    await expect(lockedLabel()).toHaveAttribute("aria-label", "Browser profile: Customer");
     await focus(untouched);
     await expect(picker()).toHaveAttribute("aria-label", "Browser profile: Work");
 
-    // Manage profiles in Settings: rename Work, clear Customer, remove Customer.
+    // Manage profiles in Settings > Chat & panes: edit Work, clear Customer, remove Customer.
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .locator('[data-testid="settings-sidebar"]:visible')
@@ -270,7 +280,7 @@ export async function runProfileJourney({
     await page.waitForTimeout(220);
     await screenshot("settings-profiles");
 
-    // Rename Work -> Work renamed (preserving Alice's cookies).
+    // Edit Work -> Work renamed (preserving Alice's cookies).
     await page.getByTestId("settings-browser-profile-menu-work").click();
     const renameAction = page.getByTestId("settings-browser-profile-rename-work");
     await expect(renameAction).toBeInViewport();
@@ -292,8 +302,11 @@ export async function runProfileJourney({
       dialog.showMessageBox = show;
       return { response: options.buttons.indexOf('Clear data'), checkboxChecked: false };
     }; return true;`);
-    await page.getByTestId("settings-browser-profile-clear-customer").click();
-    await expect(page.getByText("Browser data cleared.", { exact: true })).toBeVisible();
+    await page.getByTestId("settings-browser-profile-menu-customer").click();
+    const clearAction = page.getByTestId("settings-browser-profile-clear-customer");
+    await expect(clearAction).toBeInViewport();
+    await clearAction.click();
+    await expect(page.getByText("Browser data cleared", { exact: true })).toBeVisible();
 
     // Remove Customer -> closes its tabs and removes its partition directory from disk.
     await inspect(`const {dialog} = process.mainModule.require('electron'); const show = dialog.showMessageBox; dialog.showMessageBox = async (owner, options) => {
@@ -313,7 +326,7 @@ export async function runProfileJourney({
     // Back in workspace: Alice's tab still shows updated name and stays signed in.
     await page.getByTestId("settings-back-to-workspace").click();
     await focus(alice);
-    await expect(lockedLabel()).toHaveAttribute("aria-label", "Browser profile: Work renamed");
+    await expect(picker()).toHaveAttribute("aria-label", "Browser profile: Work renamed");
     expect(
       await guest(alice, "({cookie: document.cookie, storage: localStorage.getItem('account')})"),
     ).toEqual({ cookie: "account=Alice", storage: "Alice" });

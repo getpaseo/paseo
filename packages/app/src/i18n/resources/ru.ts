@@ -689,7 +689,6 @@ export const ru: TranslationResources = {
       profiles: {
         default: "По умолчанию",
         label: "Профиль браузера: {{profile}}",
-        lockedHint: "Откройте новую вкладку, чтобы выбрать другой профиль",
         newProfile: "Новый профиль",
         createProfile: "Создать профиль",
         namePlaceholder: "Название профиля",
@@ -700,7 +699,6 @@ export const ru: TranslationResources = {
         invalidName: "Введите название длиной до 80 символов.",
         notFound: "Этот профиль больше не существует.",
         saveFailed: "Не удалось сохранить профиль. Повторите попытку.",
-        loadFailed: "Не удалось загрузить профили браузера.",
         attachFailed: "Не удалось открыть эту вкладку в ее профиле браузера.",
       },
       controls: {
@@ -2766,9 +2764,8 @@ export const ru: TranslationResources = {
         clearData: "Очистить данные",
         clearing: "Очистка...",
         profileActions: "Действия для {{name}}",
-        rename: "Переименовать",
+        edit: "Изменить",
         remove: "Удалить",
-        newProfileTitle: "Новый профиль браузера",
         editProfileTitle: "Изменить профиль браузера",
         nameLabel: "Название",
         colorLabel: "Цвет",

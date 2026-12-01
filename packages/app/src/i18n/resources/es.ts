@@ -688,7 +688,6 @@ export const es: TranslationResources = {
       profiles: {
         default: "Predeterminado",
         label: "Perfil del navegador: {{profile}}",
-        lockedHint: "Abre una nueva pestaña para usar otro perfil",
         newProfile: "Nuevo perfil",
         createProfile: "Crear perfil",
         namePlaceholder: "Nombre del perfil",
@@ -699,7 +698,6 @@ export const es: TranslationResources = {
         invalidName: "Introduce un nombre de hasta 80 caracteres.",
         notFound: "Este perfil ya no existe.",
         saveFailed: "No se pudo guardar el perfil. Inténtalo de nuevo.",
-        loadFailed: "No se pudieron cargar los perfiles del navegador.",
         attachFailed: "No se pudo abrir esta pestaña en su perfil del navegador.",
       },
       controls: {
@@ -2780,9 +2778,8 @@ export const es: TranslationResources = {
         clearData: "Borrar datos",
         clearing: "Borrando...",
         profileActions: "Acciones para {{name}}",
-        rename: "Renombrar",
+        edit: "Editar",
         remove: "Eliminar",
-        newProfileTitle: "Nuevo perfil del navegador",
         editProfileTitle: "Editar perfil del navegador",
         nameLabel: "Nombre",
         colorLabel: "Color",

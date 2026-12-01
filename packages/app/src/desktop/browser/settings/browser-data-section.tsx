@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
-import { MoreVertical, Pencil, Trash2, UserRound } from "lucide-react-native";
+import { MoreVertical, Pencil, RotateCcw, Trash2, UserRound } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -10,9 +10,11 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useToast } from "@/contexts/toast-context";
 import {
   getDesktopHost,
@@ -24,6 +26,7 @@ import { removeResidentBrowserWebview } from "@/desktop/browser/resident-webview
 import { useBrowserStore } from "@/desktop/browser/store";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { WorkspaceLabelSwatchRow } from "@/workspace-labels/swatch";
@@ -38,12 +41,15 @@ import {
 const ThemedUserRound = withUnistyles(UserRound);
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 const ThemedPencil = withUnistyles(Pencil);
+const ThemedRotateCcw = withUnistyles(RotateCcw);
 const ThemedTrash2 = withUnistyles(Trash2);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const destructiveIconMapping = (theme: Theme) => ({ color: theme.colors.destructive });
 
-const RENAME_LEADING = <ThemedPencil size={14} uniProps={mutedIconMapping} />;
+const EDIT_LEADING = <ThemedPencil size={14} uniProps={mutedIconMapping} />;
+const CLEAR_LEADING = <ThemedRotateCcw size={14} uniProps={mutedIconMapping} />;
 const REMOVE_LEADING = <ThemedTrash2 size={14} uniProps={destructiveIconMapping} />;
 
 const mutationErrorKeys = {
@@ -166,7 +172,7 @@ function BrowserProfileEditorModal({
       title:
         target?.kind === "rename"
           ? t("settings.general.browserData.editProfileTitle")
-          : t("settings.general.browserData.newProfileTitle"),
+          : t("workspace.browser.profiles.newProfile"),
     }),
     [t, target?.kind],
   );
@@ -207,9 +213,12 @@ function BrowserProfileEditorModal({
       testID="settings-browser-profile-modal"
     >
       <View style={styles.modalBody}>
-        <Field label={t("settings.general.browserData.nameLabel")}>
+        <Field
+          label={t("settings.general.browserData.nameLabel")}
+          error={error}
+          testID="settings-browser-profile-name-field"
+        >
           <FormTextInput
-            size="md"
             initialValue={initialName}
             resetKey={resetKey}
             onChangeText={handleChangeName}
@@ -231,11 +240,6 @@ function BrowserProfileEditorModal({
             testID="settings-browser-profile-color-swatches"
           />
         </Field>
-        {error ? (
-          <Text style={styles.modalError} testID="settings-browser-profile-modal-error">
-            {error}
-          </Text>
-        ) : null}
       </View>
     </AdaptiveModalSheet>
   );
@@ -271,15 +275,22 @@ function CustomProfileRow({
   const kebabTriggerStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
       styles.kebabTrigger,
-      (hovered || pressed) && styles.kebabTriggerHovered,
+      (hovered || pressed) && styles.kebabTriggerActive,
     ],
     [],
   );
 
-  const hint =
-    openTabCount > 0
-      ? t("settings.general.browserData.openTabs", { count: openTabCount })
-      : undefined;
+  let hint: string | ReactElement | undefined;
+  if (clearing) {
+    hint = (
+      <View style={styles.busyHint}>
+        <ThemedLoadingSpinner size={14} uniProps={mutedIconMapping} />
+        <Text style={settingsStyles.rowHint}>{t("settings.general.browserData.clearing")}</Text>
+      </View>
+    );
+  } else if (openTabCount > 0) {
+    hint = t("settings.general.browserData.openTabs", { count: openTabCount });
+  }
 
   return (
     <SettingsRow
@@ -288,48 +299,43 @@ function CustomProfileRow({
       hint={hint}
       testID={`settings-browser-profile-row-${profile.slug}`}
     >
-      <View style={styles.rowActions}>
-        <Button
-          variant="outline"
-          loading={clearing}
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          accessibilityLabel={t("settings.general.browserData.profileActions", {
+            name: profile.name,
+          })}
           disabled={disabled}
-          onPress={handleClear}
-          testID={`settings-browser-profile-clear-${profile.slug}`}
+          style={kebabTriggerStyle}
+          testID={`settings-browser-profile-menu-${profile.slug}`}
         >
-          {clearing
-            ? t("settings.general.browserData.clearing")
-            : t("settings.general.browserData.clearData")}
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            accessibilityLabel={t("settings.general.browserData.profileActions", {
-              name: profile.name,
-            })}
-            disabled={disabled}
-            style={kebabTriggerStyle}
-            testID={`settings-browser-profile-menu-${profile.slug}`}
+          <ThemedMoreVertical size={14} uniProps={mutedIconMapping} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem
+            leading={EDIT_LEADING}
+            onSelect={handleRename}
+            testID={`settings-browser-profile-rename-${profile.slug}`}
           >
-            <ThemedMoreVertical size={14} uniProps={mutedIconMapping} />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              leading={RENAME_LEADING}
-              onSelect={handleRename}
-              testID={`settings-browser-profile-rename-${profile.slug}`}
-            >
-              {t("settings.general.browserData.rename")}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              leading={REMOVE_LEADING}
-              destructive
-              onSelect={handleRemove}
-              testID={`settings-browser-profile-remove-${profile.slug}`}
-            >
-              {t("settings.general.browserData.remove")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </View>
+            {t("settings.general.browserData.edit")}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            leading={CLEAR_LEADING}
+            onSelect={handleClear}
+            testID={`settings-browser-profile-clear-${profile.slug}`}
+          >
+            {t("settings.general.browserData.clearData")}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            leading={REMOVE_LEADING}
+            destructive
+            onSelect={handleRemove}
+            testID={`settings-browser-profile-remove-${profile.slug}`}
+          >
+            {t("settings.general.browserData.remove")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </SettingsRow>
   );
 }
@@ -541,27 +547,26 @@ export function BrowserDataSection() {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  rowActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
   kebabTrigger: {
     width: 28,
     height: 28,
-    borderRadius: theme.borderRadius.base,
+    // Optical: align the kebab dots' right edge with the trailing rail of the card,
+    // letting the 28px hover target overhang outward rather than pushing the glyph inward.
+    marginRight: -theme.spacing[1.5],
+    borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",
   },
-  kebabTriggerHovered: {
-    backgroundColor: theme.colors.surface2,
+  kebabTriggerActive: {
+    backgroundColor: theme.colors.interactionHighlight,
+  },
+  busyHint: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
   },
   modalBody: {
     gap: theme.spacing[4],
-  },
-  modalError: {
-    color: theme.colors.destructive,
-    fontSize: theme.fontSize.sm,
   },
   modalFooter: {
     flex: 1,

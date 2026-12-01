@@ -687,7 +687,6 @@ export const ptBR: TranslationResources = {
       profiles: {
         default: "Padrão",
         label: "Perfil do navegador: {{profile}}",
-        lockedHint: "Abra uma nova aba para usar outro perfil",
         newProfile: "Novo perfil",
         createProfile: "Criar perfil",
         namePlaceholder: "Nome do perfil",
@@ -698,7 +697,6 @@ export const ptBR: TranslationResources = {
         invalidName: "Informe um nome com até 80 caracteres.",
         notFound: "Este perfil não existe mais.",
         saveFailed: "Não foi possível salvar o perfil. Tente novamente.",
-        loadFailed: "Não foi possível carregar os perfis do navegador.",
         attachFailed: "Não foi possível abrir esta aba no seu perfil do navegador.",
       },
       controls: {
@@ -2764,9 +2762,8 @@ export const ptBR: TranslationResources = {
         clearData: "Limpar dados",
         clearing: "Limpando...",
         profileActions: "Ações para {{name}}",
-        rename: "Renomear",
+        edit: "Editar",
         remove: "Remover",
-        newProfileTitle: "Novo perfil do navegador",
         editProfileTitle: "Editar perfil do navegador",
         nameLabel: "Nome",
         colorLabel: "Cor",

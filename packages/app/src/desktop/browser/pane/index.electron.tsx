@@ -850,8 +850,6 @@ export function BrowserPane({
   const browser = useBrowserStore((state) => state.browsersById[browserId] ?? null);
   const profileSlug = browser?.profileSlug ?? DEFAULT_BROWSER_PROFILE_SLUG;
   const catalog = useBrowserProfileCatalog();
-  const [registered, setRegistered] = useState<string | undefined>(undefined);
-  const [switchingProfile, setSwitchingProfile] = useState(false);
   const updateBrowser = useBrowserStore((state) => state.updateBrowser);
   const setBrowserViewport = useBrowserStore((state) => state.setBrowserViewport);
   const setBrowserRoutingMode = useBrowserStore((state) => state.setBrowserRoutingMode);
@@ -946,11 +944,10 @@ export function BrowserPane({
   browserErrorLabelsRef.current = browserErrorLabels;
 
   useEffect(() => {
-    const nextUrl =
-      browser?.url === "about:blank" && browser.phase === "pristine" ? "" : (browser?.url ?? "");
+    const nextUrl = browser?.url === "about:blank" ? "" : (browser?.url ?? "");
     urlInputRef.current?.replaceText(nextUrl);
     setDraftUrl((current) => (current === nextUrl ? current : nextUrl));
-  }, [browser?.url, browser?.phase]);
+  }, [browser?.url]);
 
   const updateBrowserRef = useRef(updateBrowser);
   updateBrowserRef.current = updateBrowser;
@@ -1002,7 +999,6 @@ export function BrowserPane({
       host?.replaceChildren();
       removeResidentBrowserWebview(browserId);
       webviewRef.current = null;
-      setRegistered(undefined);
       return;
     }
 
@@ -1025,9 +1021,7 @@ export function BrowserPane({
     });
     webviewRef.current = webview;
     const onRegistered = () => {
-      const partitionNow = webview.dataset.registeredPartition;
-      setRegistered(partitionNow);
-      if (partitionNow && queuedNavigationUrlRef.current) {
+      if (webview.dataset.registeredPartition && queuedNavigationUrlRef.current) {
         const queuedUrl = queuedNavigationUrlRef.current;
         queuedNavigationUrlRef.current = null;
         navigateRef.current(queuedUrl);
@@ -1086,7 +1080,7 @@ export function BrowserPane({
         lastError: null,
       });
       setDraftUrl((current) => {
-        if (normalized === "about:blank" && browserRef.current?.phase === "pristine") return "";
+        if (normalized === "about:blank") return "";
         return current === normalized ? current : normalized;
       });
       syncNavigationState();
@@ -1256,7 +1250,6 @@ export function BrowserPane({
         updateBrowserRef.current(browserIdRef.current, {
           url: normalizedUrl,
           isLoading: true,
-          ...(normalizedUrl === "about:blank" ? {} : { phase: "in-flight" }),
           lastError: null,
         });
         return;
@@ -1266,7 +1259,6 @@ export function BrowserPane({
       updateBrowserRef.current(browserIdRef.current, {
         url: normalizedUrl,
         isLoading: true,
-        ...(normalizedUrl === "about:blank" ? {} : { phase: "in-flight" }),
         ...(normalizedUrl !== previousUrl ? { faviconUrl: null } : {}),
         lastError: null,
       });
@@ -1299,46 +1291,17 @@ export function BrowserPane({
   const selectProfile = useCallback(
     (nextSlug: string) => {
       const current = useBrowserStore.getState().browsersById[browserId];
-      const webview = webviewRef.current;
-      if (
-        !webview ||
-        current?.phase !== "pristine" ||
-        current.profileSlug === nextSlug ||
-        !webview.dataset.registeredPartition
-      ) {
+      if (!current || current.profileSlug === nextSlug) {
         return;
       }
-      const retire = getDesktopHost()?.browser?.retirePristineGuest;
-      if (!retire) {
-        return;
-      }
-      let guestId: number;
-      try {
-        guestId = webview.getWebContentsId();
-      } catch {
-        return;
-      }
-      setSwitchingProfile(true);
-      void (async () => {
-        try {
-          const retired = await retire(browserId, guestId);
-          if (!retired) {
-            return;
-          }
-          if (webviewRef.current === webview) {
-            removeResidentBrowserWebview(browserId);
-            webviewRef.current = null;
-            setRegistered(undefined);
-          }
-          updateBrowser(browserId, { profileSlug: nextSlug, lastError: null });
-        } catch {
-          updateBrowser(browserId, { lastError: t("workspace.browser.profiles.attachFailed") });
-        } finally {
-          setSwitchingProfile(false);
-        }
-      })();
+      updateBrowser(browserId, {
+        profileSlug: nextSlug,
+        canGoBack: false,
+        canGoForward: false,
+        lastError: null,
+      });
     },
-    [browserId, t, updateBrowser],
+    [browserId, updateBrowser],
   );
 
   const handleBack = useCallback(() => {
@@ -1876,8 +1839,6 @@ export function BrowserPane({
           <ProfileSelector
             selectedSlug={profileSlug}
             catalog={catalog.data ?? []}
-            editable={browser?.phase === "pristine"}
-            disabled={switchingProfile || !activePartition || registered !== activePartition}
             triggerStyle={profileTriggerStyle}
             onSelect={selectProfile}
             refresh={refreshProfiles}

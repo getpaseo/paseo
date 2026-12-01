@@ -688,7 +688,6 @@ export const ja: TranslationResources = {
       profiles: {
         default: "デフォルト",
         label: "ブラウザープロファイル: {{profile}}",
-        lockedHint: "別のプロファイルを使うには新しいタブを開いてください",
         newProfile: "新しいプロファイル",
         createProfile: "プロファイルを作成",
         namePlaceholder: "プロファイル名",
@@ -699,7 +698,6 @@ export const ja: TranslationResources = {
         invalidName: "80文字以内の名前を入力してください。",
         notFound: "このプロファイルはもう存在しません。",
         saveFailed: "プロファイルを保存できませんでした。もう一度お試しください。",
-        loadFailed: "ブラウザープロファイルを読み込めませんでした。",
         attachFailed: "このタブを該当のブラウザープロファイルで開けませんでした。",
       },
       controls: {
@@ -2748,9 +2746,8 @@ export const ja: TranslationResources = {
         clearData: "データを消去",
         clearing: "消去中...",
         profileActions: "{{name}}の操作",
-        rename: "名前を変更",
+        edit: "編集",
         remove: "削除",
-        newProfileTitle: "新しいブラウザープロファイル",
         editProfileTitle: "ブラウザープロファイルを編集",
         nameLabel: "名前",
         colorLabel: "色",

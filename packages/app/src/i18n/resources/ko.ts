@@ -683,7 +683,6 @@ export const ko: TranslationResources = {
       profiles: {
         default: "기본",
         label: "브라우저 프로필: {{profile}}",
-        lockedHint: "다른 프로필을 사용하려면 새 탭을 여세요",
         newProfile: "새 프로필",
         createProfile: "프로필 만들기",
         namePlaceholder: "프로필 이름",
@@ -694,7 +693,6 @@ export const ko: TranslationResources = {
         invalidName: "80자 이하의 이름을 입력하세요.",
         notFound: "이 프로필은 더 이상 존재하지 않습니다.",
         saveFailed: "프로필을 저장하지 못했습니다. 다시 시도하세요.",
-        loadFailed: "브라우저 프로필을 불러오지 못했습니다.",
         attachFailed: "이 탭을 해당 브라우저 프로필로 열지 못했습니다.",
       },
       controls: {
@@ -2733,9 +2731,8 @@ export const ko: TranslationResources = {
         clearData: "데이터 삭제",
         clearing: "삭제 중...",
         profileActions: "{{name}} 작업",
-        rename: "이름 바꾸기",
+        edit: "편집",
         remove: "제거",
-        newProfileTitle: "새 브라우저 프로필",
         editProfileTitle: "브라우저 프로필 편집",
         nameLabel: "이름",
         colorLabel: "색상",

@@ -221,7 +221,6 @@ export interface DesktopBrowserBridge {
     color: BrowserProfileColor;
   }) => Promise<BrowserProfileMutationResult>;
   removeProfile?: (input: { slug: string }) => Promise<BrowserProfileRemoveResult>;
-  retirePristineGuest?: (browserId: string, webContentsId: number) => Promise<boolean>;
   setShortcutPolicy?: (input: BrowserKeyboardPolicy) => Promise<void>;
   registerAttachedBrowser?: (input: DesktopAttachedBrowserRegistration) => Promise<void>;
   unregisterWorkspaceBrowser?: (browserId: string) => Promise<void>;

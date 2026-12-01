@@ -366,7 +366,6 @@ describe("mountBrowserAutomationHandler", () => {
     });
     expect(Object.values(useBrowserStore.getState().browsersById)[0]).toMatchObject({
       profileSlug: "default",
-      phase: "pristine",
     });
   });
 

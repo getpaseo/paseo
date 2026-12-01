@@ -682,7 +682,6 @@ export const ar: TranslationResources = {
       profiles: {
         default: "افتراضي",
         label: "ملف المتصفح: {{profile}}",
-        lockedHint: "افتح علامة تبويب جديدة لاستخدام ملف آخر",
         newProfile: "ملف جديد",
         createProfile: "إنشاء ملف",
         namePlaceholder: "اسم الملف",
@@ -693,7 +692,6 @@ export const ar: TranslationResources = {
         invalidName: "أدخل اسمًا لا يتجاوز 80 حرفًا.",
         notFound: "لم يعد هذا الملف موجودًا.",
         saveFailed: "تعذر حفظ الملف. حاول مرة أخرى.",
-        loadFailed: "تعذر تحميل ملفات المتصفح.",
         attachFailed: "تعذر فتح علامة التبويب هذه في ملف المتصفح الخاص بها.",
       },
       controls: {
@@ -2757,9 +2755,8 @@ export const ar: TranslationResources = {
         clearData: "مسح البيانات",
         clearing: "جارٍ المسح...",
         profileActions: "إجراءات لـ {{name}}",
-        rename: "إعادة تسمية",
+        edit: "تعديل",
         remove: "إزالة",
-        newProfileTitle: "ملف متصفح جديد",
         editProfileTitle: "تعديل ملف المتصفح",
         nameLabel: "الاسم",
         colorLabel: "اللون",

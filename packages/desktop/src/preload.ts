@@ -135,8 +135,6 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     createProfile: (input: unknown) => ipcRenderer.invoke("paseo:browser:create-profile", input),
     renameProfile: (input: unknown) => ipcRenderer.invoke("paseo:browser:rename-profile", input),
     removeProfile: (input: unknown) => ipcRenderer.invoke("paseo:browser:remove-profile", input),
-    retirePristineGuest: (browserId: string, webContentsId: number) =>
-      ipcRenderer.invoke("paseo:browser:retire-pristine", browserId, webContentsId),
     registerAttachedBrowser: (input: AttachedBrowserRegistration) =>
       ipcRenderer.invoke("paseo:browser:register-attached", input),
     unregisterWorkspaceBrowser: (browserId: string) =>

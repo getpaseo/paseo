@@ -28,7 +28,6 @@ export {
   type BrowserRecord,
   type BrowserRoutingMode,
   type BrowserViewport,
-  type NavigationPhase,
 } from "./state";
 
 interface BrowserStoreState extends BrowserIndexState {

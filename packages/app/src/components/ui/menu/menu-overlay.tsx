@@ -100,6 +100,7 @@ export function useAnchoredPosition({
   side,
   align,
   offset,
+  flipHorizontal = false,
   scrollable,
   maxHeight,
   flipHorizontal = false,
@@ -110,6 +111,7 @@ export function useAnchoredPosition({
   side: Placement;
   align: Alignment;
   offset: number;
+  flipHorizontal?: boolean;
   scrollable: boolean;
   maxHeight?: number;
   /**
@@ -218,6 +220,7 @@ export interface AnchoredSurfaceProps {
   side?: Placement;
   align?: Alignment;
   offset?: number;
+  flipHorizontal?: boolean;
   width?: number;
   minWidth?: number;
   maxWidth?: number;
@@ -253,6 +256,7 @@ export function AnchoredSurface({
   side = "bottom",
   align = "start",
   offset = 4,
+  flipHorizontal = false,
   width,
   minWidth = 180,
   maxWidth,
@@ -277,6 +281,7 @@ export function AnchoredSurface({
     side,
     align,
     offset,
+    flipHorizontal,
     scrollable,
     maxHeight,
     flipHorizontal,

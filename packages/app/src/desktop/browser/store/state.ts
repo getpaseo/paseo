@@ -9,11 +9,8 @@ export type BrowserRoutingMode = "host" | "local";
 
 export const RESPONSIVE_BROWSER_VIEWPORT: BrowserViewport = { mode: "responsive" };
 
-export type NavigationPhase = "pristine" | "in-flight" | "locked";
-
 export interface BrowserRecord {
   profileSlug: string;
-  phase: NavigationPhase;
   browserId: string;
   url: string;
   title: string;
@@ -60,7 +57,6 @@ const BrowserProfileSlugSchema = z
 
 const BrowserRecordSchema = z.strictObject({
   profileSlug: BrowserProfileSlugSchema,
-  phase: z.enum(["pristine", "in-flight", "locked"]).optional().default("locked").catch("locked"),
   browserId: z.string(),
   url: z.string(),
   title: z.string(),
@@ -152,7 +148,6 @@ export function createBrowserRecord(input: {
   return {
     browserId: input.browserId,
     profileSlug: normalizeProfileSlug(input.profileSlug),
-    phase: url === "about:blank" ? "pristine" : "in-flight",
     url,
     title: "",
     isLoading: false,
@@ -184,21 +179,19 @@ export function applyBrowserPatch<S extends BrowserIndexState>(
     ? normalizeBrowserViewport(patch.viewport)
     : existing.viewport;
   const nextProfileSlug =
-    existing.phase === "pristine" && patch.profileSlug !== undefined
+    patch.profileSlug !== undefined
       ? normalizeProfileSlug(patch.profileSlug)
       : existing.profileSlug;
   const nextRecord: BrowserRecord = {
     ...existing,
     ...patch,
     profileSlug: nextProfileSlug,
-    phase: existing.phase === "locked" ? "locked" : (patch.phase ?? existing.phase),
     viewport: nextViewport,
     url: normalizeBrowserUrl(patch.url ?? existing.url),
   };
 
   if (
     nextRecord.url === existing.url &&
-    nextRecord.phase === existing.phase &&
     nextRecord.profileSlug === existing.profileSlug &&
     nextRecord.title === existing.title &&
     nextRecord.isLoading === existing.isLoading &&

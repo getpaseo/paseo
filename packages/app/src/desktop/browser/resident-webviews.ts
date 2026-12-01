@@ -340,35 +340,6 @@ export function prepareBrowserWebview(
   webview.setAttribute("allowpopups", "true");
   webview.setAttribute("spellcheck", "false");
   webview.setAttribute("autosize", "on");
-  const update = (
-    patch: Parameters<ReturnType<typeof useBrowserStore.getState>["updateBrowser"]>[1],
-  ) => {
-    if (webview.isConnected) useBrowserStore.getState().updateBrowser(input.browserId, patch);
-  };
-  webview.addEventListener("did-start-navigation", (raw) => {
-    const event = raw as Event & { isMainFrame: boolean; url: string };
-    if (event.isMainFrame && /^https?:/i.test(event.url))
-      update({ phase: "in-flight", url: event.url });
-  });
-  webview.addEventListener("did-navigate", (raw) => {
-    const { url } = raw as Event & { url: string };
-    if (url) update(url === "about:blank" ? { url } : { url, phase: "locked" });
-  });
-  webview.addEventListener("did-fail-load", (raw) => {
-    const event = raw as Event & { isMainFrame: boolean };
-    const current = webview as BrowserWebviewElement & {
-      getURL?: () => string;
-      isLoadingMainFrame?: () => boolean;
-    };
-    if (
-      event.isMainFrame &&
-      current.getURL?.() === "about:blank" &&
-      !current.isLoadingMainFrame?.()
-    ) {
-      // Keep the user's typed URL intact so they can retry once the server is ready.
-      update({ phase: "pristine" });
-    }
-  });
   if (input.initialUrl) {
     (webview as BrowserWebviewElement).src = input.initialUrl;
   }

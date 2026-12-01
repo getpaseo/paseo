@@ -688,7 +688,6 @@ export const fr: TranslationResources = {
       profiles: {
         default: "Par défaut",
         label: "Profil de navigateur : {{profile}}",
-        lockedHint: "Ouvrez un nouvel onglet pour utiliser un autre profil",
         newProfile: "Nouveau profil",
         createProfile: "Créer le profil",
         namePlaceholder: "Nom du profil",
@@ -699,7 +698,6 @@ export const fr: TranslationResources = {
         invalidName: "Saisissez un nom de 80 caractères maximum.",
         notFound: "Ce profil n'existe plus.",
         saveFailed: "Impossible d'enregistrer le profil. Réessayez.",
-        loadFailed: "Impossible de charger les profils de navigateur.",
         attachFailed: "Impossible d'ouvrir cet onglet dans son profil de navigateur.",
       },
       controls: {
@@ -2781,9 +2779,8 @@ export const fr: TranslationResources = {
         clearData: "Effacer les données",
         clearing: "Effacement...",
         profileActions: "Actions pour {{name}}",
-        rename: "Renommer",
+        edit: "Modifier",
         remove: "Supprimer",
-        newProfileTitle: "Nouveau profil de navigateur",
         editProfileTitle: "Modifier le profil de navigateur",
         nameLabel: "Nom",
         colorLabel: "Couleur",

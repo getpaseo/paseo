@@ -682,7 +682,6 @@ export const zhCN: TranslationResources = {
       profiles: {
         default: "默认",
         label: "浏览器配置文件：{{profile}}",
-        lockedHint: "打开新标签页以使用其他配置文件",
         newProfile: "新建配置文件",
         createProfile: "创建配置文件",
         namePlaceholder: "配置文件名称",
@@ -693,7 +692,6 @@ export const zhCN: TranslationResources = {
         invalidName: "请输入不超过 80 个字符的名称。",
         notFound: "该配置文件已不存在。",
         saveFailed: "无法保存配置文件，请重试。",
-        loadFailed: "无法加载浏览器配置文件。",
         attachFailed: "无法在其浏览器配置文件中打开此标签页。",
       },
       controls: {
@@ -2696,9 +2694,8 @@ export const zhCN: TranslationResources = {
         clearData: "清除数据",
         clearing: "正在清除...",
         profileActions: "{{name}} 的操作",
-        rename: "重命名",
+        edit: "编辑",
         remove: "删除",
-        newProfileTitle: "新建浏览器配置文件",
         editProfileTitle: "编辑浏览器配置文件",
         nameLabel: "名称",
         colorLabel: "颜色",

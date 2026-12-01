@@ -13,7 +13,7 @@ import {
   type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
 import {
-  MenuLabel,
+  MenuHint,
   MenuSeparator,
   MenuTextField,
   menuRowContentInset,
@@ -131,7 +131,6 @@ function CreateProfileMenuPage({
 
   return (
     <>
-      <MenuLabel>{t("workspace.browser.profiles.newProfile")}</MenuLabel>
       <MenuTextField
         onChangeText={handleChangeName}
         placeholder={t("workspace.browser.profiles.namePlaceholder")}
@@ -148,11 +147,6 @@ function CreateProfileMenuPage({
           testID="browser-create-profile-colors"
         />
       </View>
-      {error ? (
-        <Text style={styles.inlineError} testID="browser-create-profile-error">
-          {error}
-        </Text>
-      ) : null}
       <MenuSeparator />
       <DropdownMenuItem
         disabled={!trimmed}
@@ -164,6 +158,7 @@ function CreateProfileMenuPage({
       >
         {t("workspace.browser.profiles.createProfile")}
       </DropdownMenuItem>
+      {error ? <MenuHint testID="browser-create-profile-error">{error}</MenuHint> : null}
     </>
   );
 }
@@ -171,16 +166,12 @@ function CreateProfileMenuPage({
 export function ProfileSelector({
   selectedSlug,
   catalog,
-  editable,
-  disabled,
   triggerStyle,
   refresh,
   onSelect,
 }: {
   selectedSlug: string;
   catalog: readonly BrowserProfileCatalogEntry[];
-  editable: boolean;
-  disabled?: boolean;
   triggerStyle: (state: { hovered?: boolean; pressed?: boolean }) => StyleProp<ViewStyle>;
   refresh: () => void;
   onSelect: (slug: string) => void;
@@ -227,45 +218,23 @@ export function ProfileSelector({
 
   const accessibleLabel = t("workspace.browser.profiles.label", { profile: selected.name });
 
-  if (!editable) {
-    return (
-      <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild>
-          <View
-            accessible
-            accessibilityLabel={accessibleLabel}
-            style={styles.lockedBadge}
-            testID="browser-profile-label"
-          >
-            <ThemedUserRound size={16} uniProps={iconMapping} />
-          </View>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" align="center" offset={8}>
-          <Text style={styles.tooltipTitle}>{selected.name}</Text>
-          <Text style={styles.tooltipHint}>{t("workspace.browser.profiles.lockedHint")}</Text>
-        </TooltipContent>
-      </Tooltip>
-    );
-  }
-
   return (
     <DropdownMenu onOpenChange={handleOpenChange}>
       <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild disabled={disabled}>
+        <TooltipTrigger asChild>
           <DropdownMenuTrigger
             accessibilityLabel={accessibleLabel}
-            disabled={disabled}
             style={triggerStyle}
             testID="browser-profile-picker"
           >
-            <View style={styles.editableTrigger}>
+            <View style={styles.trigger}>
               <ThemedUserRound size={16} uniProps={iconMapping} />
               <ThemedChevronDown size={12} uniProps={extraMutedIconColorMapping} />
             </View>
           </DropdownMenuTrigger>
         </TooltipTrigger>
         <TooltipContent side="bottom" align="center" offset={8}>
-          <Text style={styles.tooltipTitle}>{accessibleLabel}</Text>
+          <Text style={styles.tooltipText}>{selected.name}</Text>
         </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" scrollable maxHeight={360} pages={pages}>
@@ -291,36 +260,19 @@ export function ProfileSelector({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  editableTrigger: {
+  trigger: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
   },
-  lockedBadge: {
-    width: 28,
-    height: 28,
-    borderRadius: theme.borderRadius.md,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  // Matches WorkspaceLabelCreatePage: starts on the menu row label rail so field text,
+  // first swatch, and commit row share one left edge.
   swatches: {
     paddingHorizontal: menuRowContentInset(theme),
     paddingVertical: theme.spacing[2],
-    maxWidth: 232,
   },
-  inlineError: {
-    paddingHorizontal: menuRowContentInset(theme),
-    paddingBottom: theme.spacing[1],
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.destructive,
-  },
-  tooltipTitle: {
+  tooltipText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.popoverForeground,
-  },
-  tooltipHint: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.foregroundMuted,
-    marginTop: theme.spacing[0.5],
   },
 }));
