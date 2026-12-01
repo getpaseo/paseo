@@ -3365,22 +3365,6 @@ function isGitHubRateLimitError(error: unknown): boolean {
   );
 }
 
-async function tryCurrentPullRequestBranchView(options: {
-  cwd: string;
-  explicitRepo?: boolean;
-  headRef: string;
-  run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
-}): Promise<ResolvedPullRequestCandidate | null> {
-  // gh interprets a numeric positional argument as a PR number, not a branch.
-  if (options.explicitRepo && /^\d+$/u.test(options.headRef)) {
-    return null;
-  }
-  return tryCurrentPullRequestView({
-    ...options,
-    args: options.explicitRepo ? ["pr", "view", options.headRef] : undefined,
-  });
-}
-
 async function loadCurrentPullRequestView(
   options: CurrentPullRequestLookup & {
     explicitRepo?: boolean;
@@ -3389,8 +3373,11 @@ async function loadCurrentPullRequestView(
   },
 ): Promise<CurrentPullRequestStatus | null> {
   let repoRead: ReturnType<typeof getGitHubRepoView> | undefined;
-  const readRepo = () => (repoRead ??= getGitHubRepoView(options));
-  const status = await resolveCurrentPullRequestView({ ...options, readRepo });
+  const readRepo = () =>
+    (repoRead ??= options.explicitRepo ? readGitHubRepoView(options) : getGitHubRepoView(options));
+  const status = options.explicitRepo
+    ? await resolveEnterprisePullRequestView({ ...options, readRepo })
+    : await resolveCurrentPullRequestView({ ...options, readRepo });
   if (!status || status.state === "open") {
     return status;
   }
@@ -3405,14 +3392,49 @@ async function loadCurrentPullRequestView(
   return isOnDefaultBranch(options, origin?.defaultBranchRef?.name) ? null : status;
 }
 
+// An explicit --repo loses gh's branch-tracking selector. Resolve the head
+// owner before querying so a same-named branch in the base repo cannot win,
+// including when local commits have not been pushed or the branch is numeric.
+async function resolveEnterprisePullRequestView(
+  options: CurrentPullRequestLookup & {
+    readRepo(): Promise<z.infer<typeof GitHubRepoViewSchema> | null>;
+    run: GitHubRepoViewOptions["run"];
+  },
+): Promise<CurrentPullRequestStatus | null> {
+  const origin = await options.readRepo();
+  if (!origin?.owner?.login || !origin.name) return null;
+  const headRepositoryOwner = options.headRepositoryOwner ?? origin.owner.login;
+  const candidate = await tryCurrentPullRequestView({
+    ...options,
+    args: ["pr", "view", `${headRepositoryOwner}:${options.headRef}`],
+  });
+  const viewMatch = candidate
+    ? pickPullRequestCandidate({ ...options, headRepositoryOwner, candidates: [candidate] })
+    : null;
+  if (viewMatch?.status.state === "open") return viewMatch.status;
+
+  const base = origin.parent;
+  let repository = `${origin.owner.login}/${origin.name}`;
+  if (viewMatch && hasResolvedRepoIdentity(viewMatch.status)) {
+    repository = `${viewMatch.status.repoOwner}/${viewMatch.status.repoName}`;
+  } else if (base?.owner?.login && base.name) {
+    repository = `${base.owner.login}/${base.name}`;
+  }
+  return resolveForkPullRequestView({
+    ...options,
+    forkOwner: headRepositoryOwner,
+    repo: repository,
+    viewMatch,
+  });
+}
+
 async function resolveCurrentPullRequestView(
   options: CurrentPullRequestLookup & {
-    explicitRepo?: boolean;
     readRepo(): Promise<z.infer<typeof GitHubRepoViewSchema> | null>;
     run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   },
 ): Promise<CurrentPullRequestStatus | null> {
-  const viewCandidate = await tryCurrentPullRequestBranchView(options);
+  const viewCandidate = await tryCurrentPullRequestView(options);
   const viewMatch = viewCandidate
     ? pickPullRequestCandidate({
         candidates: [viewCandidate],

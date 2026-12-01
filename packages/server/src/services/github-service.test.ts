@@ -5279,8 +5279,237 @@ describe("ForgeService", () => {
     }
   });
 
+  it("keeps the Enterprise fork PR when upstream reuses its branch and local commits are unpushed", async () => {
+    const calls: string[][] = [];
+    const runner: GitHubCommandRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === "repo") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "me" },
+            name: "repo",
+            parent: { owner: { login: "acme" }, name: "repo" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api") {
+        return {
+          stdout:
+            args[1] === "graphql"
+              ? currentPullRequestGithubFactsJson()
+              : JSON.stringify([{ number: 7 }]),
+          stderr: "",
+        };
+      }
+      const own = args[2] === "me:feature" || args[2] === "7";
+      return {
+        stdout: currentPullRequestJson({
+          number: own ? 7 : 1,
+          url: `https://github.acme.internal/acme/repo/pull/${own ? 7 : 1}`,
+          headRefName: "feature",
+          headRefOid: own ? "fork-head" : "upstream-head",
+          headRepositoryOwner: { login: own ? "me" : "acme" },
+          updatedAt: own ? "2026-11-01T00:00:00Z" : "2026-11-30T00:00:00Z",
+        }),
+        stderr: "",
+      };
+    };
+    const service = createGitHubService({
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => "github.acme.internal",
+      resolveRepoSlug: async () => "me/repo",
+    });
+    try {
+      await expect(
+        service.getCurrentPullRequestStatus({
+          cwd: "/repo",
+          headRef: "feature",
+          headSha: "unpushed-local-head",
+        }),
+      ).resolves.toMatchObject({ number: 7, repoOwner: "acme" });
+      expect(calls).toContainEqual([
+        "pr",
+        "view",
+        "me:feature",
+        "--json",
+        CURRENT_PR_STATUS_FIELDS,
+        "--repo",
+        "github.acme.internal/me/repo",
+      ]);
+    } finally {
+      service.dispose?.();
+    }
+  });
+
+  it.each([
+    {
+      label: "same-repository branch",
+      originOwner: "acme",
+      headOwner: "acme",
+      headRef: "feature",
+      parent: false,
+      direct: true,
+      state: "OPEN",
+      headQueries: [],
+    },
+    {
+      label: "fork branch in its parent",
+      originOwner: "me",
+      headOwner: "me",
+      headRef: "feature",
+      parent: true,
+      direct: false,
+      state: "OPEN",
+      headQueries: ["me:feature"],
+    },
+    {
+      label: "branch tracking upstream",
+      originOwner: "me",
+      headOwner: "acme",
+      headRef: "feature",
+      parent: true,
+      direct: false,
+      state: "OPEN",
+      headQueries: ["acme:feature"],
+    },
+    {
+      label: "numeric fork branch",
+      originOwner: "me",
+      headOwner: "me",
+      headRef: "123",
+      parent: true,
+      direct: false,
+      state: "OPEN",
+      headQueries: ["me:123"],
+    },
+    {
+      label: "same-repository PR inside a fork",
+      originOwner: "me",
+      headOwner: "me",
+      headRef: "feature",
+      parent: true,
+      direct: true,
+      state: "OPEN",
+      headQueries: [],
+    },
+    {
+      label: "merged fork PR after a local rebase",
+      originOwner: "me",
+      headOwner: "me",
+      headRef: "feature",
+      parent: true,
+      direct: false,
+      state: "MERGED",
+      headQueries: ["me:feature"],
+    },
+  ])("resolves the Enterprise $label using its head owner", async (scenario) => {
+    const calls: string[][] = [];
+    const baseOwner = scenario.direct ? scenario.originOwner : "acme";
+    const runner: GitHubCommandRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === "repo") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: scenario.originOwner },
+            name: "repo",
+            parent: scenario.parent ? { owner: { login: "acme" }, name: "repo" } : null,
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api") {
+        return {
+          stdout:
+            args[1] === "graphql"
+              ? currentPullRequestGithubFactsJson()
+              : JSON.stringify([{ number: 7 }]),
+          stderr: "",
+        };
+      }
+      if (!scenario.direct && args[2] === `${scenario.headOwner}:${scenario.headRef}`) {
+        throw noPullRequestError(args);
+      }
+      return {
+        stdout: currentPullRequestJson({
+          number: 7,
+          url: `https://github.acme.internal/${baseOwner}/repo/pull/7`,
+          headRefName: scenario.headRef,
+          headRefOid: "remote-head",
+          headRepositoryOwner: { login: scenario.headOwner },
+          state: scenario.state,
+        }),
+        stderr: "",
+      };
+    };
+    const service = createGitHubService({
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => "github.acme.internal",
+      resolveRepoSlug: async () => `${scenario.originOwner}/repo`,
+    });
+    try {
+      await expect(
+        service.getCurrentPullRequestStatus({
+          cwd: "/repo",
+          headRef: scenario.headRef,
+          headSha: "unpushed-local-head",
+          ...(scenario.headOwner !== scenario.originOwner
+            ? { headRepositoryOwner: scenario.headOwner }
+            : {}),
+        }),
+      ).resolves.toMatchObject({
+        number: 7,
+        repoOwner: baseOwner,
+        state: scenario.state.toLowerCase(),
+      });
+      expect(calls[1]?.slice(0, 3)).toEqual([
+        "pr",
+        "view",
+        `${scenario.headOwner}:${scenario.headRef}`,
+      ]);
+      expect(
+        calls
+          .filter((args) => args[0] === "api" && args[1]?.startsWith("repos/"))
+          .map((args) =>
+            new URL(`https://github.acme.internal/${args[1]}`).searchParams.get("head"),
+          ),
+      ).toEqual(scenario.headQueries);
+    } finally {
+      service.dispose?.();
+    }
+  });
+
+  it("surfaces an Enterprise repository lookup failure instead of reporting no PR", async () => {
+    const failure = new GitHubCommandError({
+      args: ["repo", "view"],
+      cwd: "/repo",
+      exitCode: 1,
+      stderr: "API rate limit exceeded",
+    });
+    const runner = createScriptedRunner([{ error: failure }]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => "github.acme.internal",
+      resolveRepoSlug: async () => "me/repo",
+    });
+    try {
+      await expect(
+        service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: "feature" }),
+      ).rejects.toBe(failure);
+    } finally {
+      service.dispose?.();
+    }
+  });
+
   it("selects the original Enterprise repository for PR lookup when Git rewrites remotes", async () => {
-    const runner = createRunner([currentPullRequestJson()]);
+    const runner = createRunner([
+      JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
+      currentPullRequestJson({ headRepositoryOwner: { login: "acme" } }),
+      currentPullRequestGithubFactsJson(),
+    ]);
     const service = createGitHubService({
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
@@ -5288,13 +5517,25 @@ describe("ForgeService", () => {
       resolveRepoSlug: async () => "acme/repo",
     });
 
-    await service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: "feature/fork" });
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: "feature/fork" }),
+    ).resolves.toMatchObject({ number: 42 });
 
     expect(runner.calls[0]).toMatchObject({
       args: [
+        "repo",
+        "view",
+        "github.acme.internal/acme/repo",
+        "--json",
+        "owner,name,parent,defaultBranchRef",
+      ],
+      envOverlay: { GH_HOST: "github.acme.internal" },
+    });
+    expect(runner.calls[1]).toMatchObject({
+      args: [
         "pr",
         "view",
-        "feature/fork",
+        "acme:feature/fork",
         "--json",
         CURRENT_PR_STATUS_FIELDS,
         "--repo",
@@ -5306,16 +5547,13 @@ describe("ForgeService", () => {
 
   it("finds an Enterprise PR for a numeric branch without treating it as a PR number", async () => {
     const runner = createRunner([
-      JSON.stringify([
-        JSON.parse(
-          currentPullRequestJson({
-            number: 42,
-            url: "https://github.acme.internal/acme/repo/pull/42",
-            headRefName: "123",
-            headRepositoryOwner: { login: "acme" },
-          }),
-        ),
-      ]),
+      JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
+      currentPullRequestJson({
+        number: 42,
+        url: "https://github.acme.internal/acme/repo/pull/42",
+        headRefName: "123",
+        headRepositoryOwner: { login: "acme" },
+      }),
       currentPullRequestGithubFactsJson(),
     ]);
     const service = createGitHubService({
@@ -5324,7 +5562,6 @@ describe("ForgeService", () => {
       resolveRepoHost: async () => "github.acme.internal",
       resolveRepoSlug: async () => "acme/repo",
     });
-
     await expect(
       service.getCurrentPullRequestStatus({
         cwd: "/repo",
@@ -5332,16 +5569,11 @@ describe("ForgeService", () => {
         headRepositoryOwner: "acme",
       }),
     ).resolves.toMatchObject({ number: 42, headRefName: "123", repoOwner: "acme" });
-    expect(runner.calls[0]).toMatchObject({
+    expect(runner.calls[1]).toMatchObject({
       args: [
         "pr",
-        "list",
-        "--state",
-        "all",
-        "--head",
-        "123",
-        "--limit",
-        "10",
+        "view",
+        "acme:123",
         "--json",
         CURRENT_PR_STATUS_FIELDS,
         "--repo",
@@ -5352,14 +5584,17 @@ describe("ForgeService", () => {
   });
 
   it("returns no Enterprise PR for a numeric branch with no matches", async () => {
-    const runner = createRunner(["[]"]);
+    const runner = createScriptedRunner([
+      JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
+      { error: noPullRequestError() },
+      "[]",
+    ]);
     const service = createGitHubService({
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
       resolveRepoHost: async () => "github.acme.internal",
       resolveRepoSlug: async () => "acme/repo",
     });
-
     await expect(
       service.getCurrentPullRequestStatus({
         cwd: "/repo",
@@ -5367,16 +5602,21 @@ describe("ForgeService", () => {
         headRepositoryOwner: "acme",
       }),
     ).resolves.toBeNull();
-    expect(runner.calls.map((call) => call.args.slice(0, 2))).toEqual([["pr", "list"]]);
+    expect(runner.calls[2]?.args).toEqual([
+      "api",
+      "repos/acme/repo/pulls?state=all&per_page=100&head=acme%3A123",
+    ]);
+    expect(runner.calls).toHaveLength(3);
   });
 
   it("finds an Enterprise fork PR for a numeric branch in its parent repository", async () => {
-    const runner = createRunner([
+    const runner = createScriptedRunner([
       JSON.stringify({
         owner: { login: "forkOwner" },
         name: "repo",
         parent: { owner: { login: "parentOwner" }, name: "repo" },
       }),
+      { error: noPullRequestError() },
       JSON.stringify([{ number: 42 }]),
       currentPullRequestJson({
         number: 42,
@@ -5396,11 +5636,11 @@ describe("ForgeService", () => {
     await expect(
       service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: "123" }),
     ).resolves.toMatchObject({ number: 42, headRefName: "123", repoOwner: "parentOwner" });
-    expect(runner.calls[1]?.args).toEqual([
+    expect(runner.calls[2]?.args).toEqual([
       "api",
       "repos/parentOwner/repo/pulls?state=all&per_page=100&head=forkOwner%3A123",
     ]);
-    expect(runner.calls[2]).toMatchObject({
+    expect(runner.calls[3]).toMatchObject({
       args: ["pr", "view", "42", "--repo", "parentOwner/repo", "--json", CURRENT_PR_STATUS_FIELDS],
       envOverlay: { GH_HOST: "github.acme.internal" },
     });
