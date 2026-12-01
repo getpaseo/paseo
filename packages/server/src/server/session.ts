@@ -10195,7 +10195,6 @@ export class Session {
         sourceAgentId: msg.sourceAgentId,
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
-        activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
       let queuedReceipt:

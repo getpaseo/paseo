@@ -8,6 +8,7 @@ import type { AgentDirectoryEntry } from "@/types/agent-directory";
 import {
   appendSubmittedUserMessage,
   handoffCreatedAgentUserMessageToStream,
+  hasCanonicalUserMessage,
   removeSubmittedUserMessage,
   type ProviderSwitchItem,
   type StreamItem,
@@ -1222,15 +1223,21 @@ export const useSessionStore = create<SessionStore>()(
           }
           const currentTail = session.agentStreamTail.get(agentId) ?? [];
           const currentHead = session.agentStreamHead.get(agentId) ?? [];
+          const canonicalExists = hasCanonicalUserMessage({
+            tail: currentTail,
+            head: currentHead,
+            clientMessageId: message.clientMessageId,
+          });
           const stream = appendSubmittedUserMessage({
             tail: currentTail,
             head: currentHead,
             message,
             providerSwitch: options?.providerSwitch,
+            allowExistingCanonical: true,
           });
           const submissions = beginMessageSubmission(
             session.messageSubmissions.get(agentId) ?? [],
-            { clientMessageId: message.clientMessageId },
+            { clientMessageId: message.clientMessageId, providerAcknowledged: canonicalExists },
           );
           const messageSubmissions = new Map(session.messageSubmissions);
           messageSubmissions.set(agentId, submissions);

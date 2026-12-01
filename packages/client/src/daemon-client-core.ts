@@ -8867,7 +8867,14 @@ export class DaemonClientCore {
               if (waiter) {
                 this.waiters.delete(waiter);
               }
-              wrappedReject(timeoutError);
+              wrappedReject(
+                waiter?.submitted
+                  ? new DaemonConnectionError(timeoutError.message, timeoutError.code, {
+                      serverId: this.destinationServerId,
+                      outcome: "unknown",
+                    })
+                  : timeoutError,
+              );
             }, timeout)
           : null;
 

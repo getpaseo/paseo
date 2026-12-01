@@ -25,6 +25,7 @@ function appendUntrackedSubmission(
       head,
       message,
       providerSwitch: options?.providerSwitch,
+      allowExistingCanonical: true,
     }),
   );
 }

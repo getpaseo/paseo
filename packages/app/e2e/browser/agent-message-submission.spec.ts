@@ -1497,4 +1497,132 @@ test.describe("Agent message submission", () => {
   test("uses untracked optimistic rows for an old host", async ({ page }, testInfo) => {
     await expectOldHostSubmissionBehavior(page, testInfo);
   });
+
+  test("reuses clientMessageId and executes once when retrying a direct send after disconnect", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: `direct-retry-disconnect-${testInfo.workerIndex}-`,
+      title: "Direct send retry after disconnect",
+      model: "ten-second-stream",
+    });
+    const prompt = "Retry direct send without duplicating.";
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      await expectAgentIdle(page);
+
+      gate.setAgentStreamSuppressed(true);
+      gate.holdNextServerMessage("send_agent_message_response");
+      await submitMessageThatWillBeRejected(page, prompt);
+      await gate.waitForHeldServerMessage("send_agent_message_response");
+      await gate.drop();
+
+      await expectComposerDraft(page, prompt);
+      await expectAttachmentPill(page, "composer-image-attachment-pill");
+      await expect(page.getByTestId("composer-error")).toBeVisible({ timeout: 30_000 });
+
+      gate.setAgentStreamSuppressed(false);
+      gate.restoreFresh();
+      await agent.client.waitForFinish(agent.agentId, 30_000);
+
+      await page.getByRole("textbox", { name: "Message agent..." }).first().press("Enter");
+      await expectComposerDraft(page, "");
+      await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+
+      const requests = gate.getClientRequests("send_agent_message_request");
+      expect(requests).toHaveLength(2);
+      expect(requests[0]?.messageId).toBeTruthy();
+      expect(requests[1]?.messageId).toBe(requests[0]?.messageId);
+      await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(1);
+    } finally {
+      gate.setAgentStreamSuppressed(false);
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
+
+  test("does not restore the composer when disconnect occurs after canonical user_message arrives", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: `direct-canonical-before-drop-${testInfo.workerIndex}-`,
+      title: "Canonical before response drop",
+      model: "ten-second-stream",
+    });
+    const prompt = "Already echoed on stream before disconnect.";
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      await expectAgentIdle(page);
+
+      gate.holdNextServerMessage("send_agent_message_response");
+      const userMessage = await submitMessageWithImage(page, prompt);
+      await gate.waitForHeldServerMessage("send_agent_message_response");
+      await gate.waitForAgentStreamItem("user_message");
+      await expect(userMessage).toHaveAttribute("aria-busy", "false");
+      await gate.drop();
+
+      await expectComposerDraft(page, "");
+      await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+      await expect(page.getByTestId("composer-error")).toHaveCount(0);
+
+      gate.restoreFresh();
+      await agent.client.waitForFinish(agent.agentId, 30_000);
+      await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(1);
+    } finally {
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
+
+  test("mints a new clientMessageId when a restored draft is edited before retrying", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: `direct-retry-edited-${testInfo.workerIndex}-`,
+      title: "Edited restored draft retry",
+      model: "ten-second-stream",
+    });
+    const prompt = "Original prompt before edit.";
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      await expectAgentIdle(page);
+
+      gate.setAgentStreamSuppressed(true);
+      gate.holdNextServerMessage("send_agent_message_response");
+      await submitMessage(page, prompt);
+      await gate.waitForHeldServerMessage("send_agent_message_response");
+      await gate.drop();
+
+      await expectComposerDraft(page, prompt);
+      gate.setAgentStreamSuppressed(false);
+      gate.restoreFresh();
+      await agent.client.waitForFinish(agent.agentId, 30_000);
+
+      const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
+      await composer.fill(`${prompt} edited`);
+      await composer.fill(prompt);
+      await composer.press("Enter");
+      await expectComposerDraft(page, "");
+
+      const requests = gate.getClientRequests("send_agent_message_request");
+      expect(requests).toHaveLength(2);
+      expect(requests[0]?.messageId).toBeTruthy();
+      expect(requests[1]?.messageId).toBeTruthy();
+      expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+      await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(2);
+    } finally {
+      gate.setAgentStreamSuppressed(false);
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
 });

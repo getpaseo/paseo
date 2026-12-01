@@ -9688,6 +9688,8 @@ test("sending a message times out after 150 seconds without a response", async (
     name: "DaemonConnectionError",
     code: "DAEMON_REQUEST_TIMEOUT",
     message: "No response to send_agent_message_request after 150000ms",
+    outcome: "unknown",
+    serverId: "srv_test_1",
   });
   expect(client.isConnected).toBe(true);
 });

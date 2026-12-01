@@ -117,4 +117,19 @@ describe("message submission transactions", () => {
       "Message submission already exists",
     );
   });
+
+  it("begins an already-canonical retry submission as providerAcknowledged", () => {
+    const retried = beginMessageSubmission([], {
+      clientMessageId: "client-1",
+      providerAcknowledged: true,
+    });
+    expect(retried).toEqual([
+      {
+        clientMessageId: "client-1",
+        providerAcknowledged: true,
+        rpcSettled: false,
+      },
+    ]);
+    expect(acceptMessageSubmission(retried, "client-1")).toEqual([]);
+  });
 });

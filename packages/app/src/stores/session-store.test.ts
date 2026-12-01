@@ -508,6 +508,31 @@ describe("message submission ordering", () => {
       submissions: [],
     });
   });
+
+  it("reconciles a retry submission when the canonical user message already arrived", () => {
+    initializeTestSession();
+    const store = useSessionStore.getState();
+    const canonical = {
+      ...submittedMessage(clientMessageId),
+      messageId: "daemon-msg-1",
+    };
+    store.setAgentStreamState("test-server", agentId, {
+      tail: [canonical],
+      acknowledgedClientMessageIds: [clientMessageId],
+    });
+
+    store.beginAgentMessageSubmission("test-server", agentId, submittedMessage(clientMessageId));
+    const duringRetry = useSessionStore.getState().sessions["test-server"];
+    expect(duringRetry?.agentStreamTail.get(agentId)).toEqual([canonical]);
+    expect(duringRetry?.messageSubmissions.get(agentId)).toEqual([
+      { clientMessageId, providerAcknowledged: true, rpcSettled: false },
+    ]);
+
+    store.acceptAgentMessageSubmission("test-server", agentId, clientMessageId);
+    const afterAccept = useSessionStore.getState().sessions["test-server"];
+    expect(afterAccept?.agentStreamTail.get(agentId)).toEqual([canonical]);
+    expect(afterAccept?.messageSubmissions.get(agentId)).toBeUndefined();
+  });
 });
 
 describe("normalizeWorkspaceDescriptor", () => {

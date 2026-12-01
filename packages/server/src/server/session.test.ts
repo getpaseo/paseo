@@ -6839,6 +6839,7 @@ test("deduplicates repeated command names in list_commands_response for live age
 describe("non-agent activeTurnBehavior queue in Session", () => {
   test("queues behind a running turn, preserves title/mode/attachments/dedup, and dispatches unwrapped", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-session-queue-"));
+    const messageReceipts = new MessageReceipts(receiptDir);
     let running = true;
     const listeners = new Set<(id: string) => void>();
     const dispatched: Array<{
@@ -6866,6 +6867,11 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
         });
         return "turn_started";
       },
+      onDelivered: async ({ recipientId, id, fingerprint }) => {
+        if (fingerprint) {
+          await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+        }
+      },
       onError: (error) => {
         throw error;
       },
@@ -6874,7 +6880,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
     const session = createSessionForTest({
       messages,
       agentMessages,
-      messageReceipts: new MessageReceipts(receiptDir),
+      messageReceipts,
       paseoHome: receiptDir,
       agentManager: {
         waitForAgentClose: async () => undefined,
@@ -6954,6 +6960,28 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
       expect(findByType(messages, "send_agent_message_response")).toMatchObject({
         payload: {
           requestId: "req-2",
+          agentId: "agent-1",
+          accepted: true,
+          error: null,
+        },
+      });
+      expect(dispatched).toHaveLength(1);
+
+      // Replaying the same messageId via direct send after queue completion also deduplicates cleanly.
+      messages.length = 0;
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-3",
+        agentId: "agent-1",
+        text: "Approve decision D4",
+        messageId: "msg-d4",
+        sessionMode: "plan",
+        activeTurnBehavior: "interrupt",
+        images: [{ data: "aW1n", mimeType: "image/png" }],
+      });
+      expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+        payload: {
+          requestId: "req-3",
           agentId: "agent-1",
           accepted: true,
           error: null,

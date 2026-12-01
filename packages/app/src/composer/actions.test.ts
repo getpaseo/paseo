@@ -1,4 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import { MessageReceipts } from "../../../server/src/server/message-receipts/index";
+import { createMessageSubmissionWriter } from "@/composer/submission/writer";
+import { useSessionStore } from "@/stores/session-store";
+import type { PreparedImagePayload } from "@/attachments/service";
 import type {
   AgentAttachment,
   ForgeSearchItem,
@@ -1343,4 +1350,209 @@ describe("file upload preparation", () => {
       expect(sends).toBe(0);
     },
   );
+});
+
+describe("dispatchComposerAgentMessage retry and ambiguous failure handling", () => {
+  const receiptDirectories: string[] = [];
+  afterEach(async () => {
+    useSessionStore.getState().clearSession("retry-test");
+    await Promise.all(
+      receiptDirectories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  it("reuses provided clientMessageId and preparedImages on retry without re-uploading", async () => {
+    const client = createFakeSendClient();
+    const stream = createFakeStream();
+    const image = imageWithId("img-retry");
+    let capturedImages: PreparedImagePayload | undefined;
+    let uploads = 0;
+
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "first try",
+      clientMessageId: "stable-cmsg-1",
+      attachments: [{ kind: "image", metadata: image }],
+      uploadImages: async (images) => {
+        uploads += 1;
+        return passthroughUploadImages(images);
+      },
+      onPreparedImages: (payload) => {
+        capturedImages = payload;
+      },
+      submission: stream,
+    });
+
+    expect(uploads).toBe(1);
+    expect(capturedImages).toBeDefined();
+    expect(client.calls[0]?.options.messageId).toBe("stable-cmsg-1");
+
+    const retryClient = createFakeSendClient();
+    const retryStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: retryClient,
+      agentId: "agent",
+      text: "first try",
+      clientMessageId: "stable-cmsg-1",
+      attachments: [{ kind: "image", metadata: image }],
+      uploadImages: async () => {
+        uploads += 1;
+        throw new Error("should not re-upload on retry");
+      },
+      preparedImages: capturedImages,
+      submission: retryStream,
+    });
+
+    expect(uploads).toBe(1);
+    expect(retryClient.calls[0]?.options.messageId).toBe("stable-cmsg-1");
+    expect(retryClient.calls[0]?.options.attachments).toEqual(client.calls[0]?.options.attachments);
+  });
+
+  it("settles instead of throwing when an ambiguous DaemonConnectionError occurs after canonical acceptance", async () => {
+    const transportError = new DaemonConnectionError(
+      "No response to send_agent_message_request after 150000ms",
+      "DAEMON_REQUEST_TIMEOUT",
+      { outcome: "unknown", serverId: "srv-1" },
+    );
+    const client = createFakeSendClient({ rejection: transportError });
+    const submission: MessageSubmissionWriter = {
+      begin: () => {},
+      accept: () => {},
+      reject: () => "accepted",
+    };
+
+    await expect(
+      dispatchComposerAgentMessage({
+        client,
+        agentId: "agent",
+        text: "already accepted on stream",
+        attachments: [],
+        uploadImages: passthroughUploadImages,
+        submission,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("deduplicates direct-send retries against MessageReceipts both before and after canonical timeline arrival", async () => {
+    await mkdir(".artifacts", { recursive: true });
+    const directory = await mkdtemp(path.resolve(".artifacts/receipts-"));
+    receiptDirectories.push(directory);
+    const receipts = new MessageReceipts(directory);
+
+    for (const canonicalBeforeTimeout of [false, true]) {
+      const store = useSessionStore.getState();
+      store.clearSession("retry-test");
+      store.initializeSession("retry-test", null!);
+      store.updateSessionServerInfo("retry-test", {
+        serverId: "retry-test",
+        hostname: null,
+        version: "0.18.2",
+        features: { canonicalSubmittedPrompts: true },
+      });
+
+      let deliveries = 0;
+      const seenMessageIds: string[] = [];
+      let calls = 0;
+      const client: ComposerSendClient = {
+        getLastServerInfoMessage: () => ({ features: { uploadedImageAttachments: true } }),
+        uploadFile: async () => ({ requestId: "unused", file: null, error: "unused" }),
+        sendAgentMessage: async (agentId, text, options) => {
+          calls += 1;
+          seenMessageIds.push(options.messageId);
+          await receipts.send({
+            agentId,
+            messageId: options.messageId,
+            request: { text },
+            send: async (beforeDispatch) => {
+              await beforeDispatch();
+              deliveries += 1;
+            },
+          });
+          if (calls === 1) {
+            if (canonicalBeforeTimeout) {
+              store.setAgentStreamState("retry-test", agentId, {
+                tail: [
+                  {
+                    kind: "user_message",
+                    id: "canonical-row",
+                    messageId: options.messageId,
+                    clientMessageId: options.messageId,
+                    text,
+                    timestamp: new Date(),
+                  },
+                ],
+                acknowledgedClientMessageIds: [options.messageId],
+              });
+            }
+            throw new DaemonConnectionError(
+              "No response to send_agent_message_request after 150000ms",
+              "DAEMON_REQUEST_TIMEOUT",
+              { outcome: "unknown", serverId: "retry-test" },
+            );
+          }
+        },
+      };
+
+      const stableId = canonicalBeforeTimeout ? "cmsg-canonical" : "cmsg-pre-canonical";
+      if (canonicalBeforeTimeout) {
+        await expect(
+          dispatchComposerAgentMessage({
+            client,
+            agentId: "agent",
+            text: "run once",
+            clientMessageId: stableId,
+            attachments: [],
+            uploadImages: async () => undefined,
+            submission: createMessageSubmissionWriter("retry-test"),
+          }),
+        ).resolves.toBeUndefined();
+      } else {
+        await expect(
+          dispatchComposerAgentMessage({
+            client,
+            agentId: "agent",
+            text: "run once",
+            clientMessageId: stableId,
+            attachments: [],
+            uploadImages: async () => undefined,
+            submission: createMessageSubmissionWriter("retry-test"),
+          }),
+        ).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT", outcome: "unknown" });
+
+        // Canonical row arrives during reconnect before user taps Retry.
+        store.setAgentStreamState("retry-test", "agent", {
+          tail: [
+            {
+              kind: "user_message",
+              id: "canonical-row",
+              messageId: stableId,
+              clientMessageId: stableId,
+              text: "run once",
+              timestamp: new Date(),
+            },
+          ],
+          acknowledgedClientMessageIds: [stableId],
+        });
+
+        await expect(
+          dispatchComposerAgentMessage({
+            client,
+            agentId: "agent",
+            text: "run once",
+            clientMessageId: stableId,
+            attachments: [],
+            uploadImages: async () => undefined,
+            submission: createMessageSubmissionWriter("retry-test"),
+          }),
+        ).resolves.toBeUndefined();
+      }
+
+      expect(deliveries).toBe(1);
+      expect(seenMessageIds.every((id) => id === stableId)).toBe(true);
+      expect(
+        useSessionStore.getState().sessions["retry-test"]?.agentStreamTail.get("agent"),
+      ).toHaveLength(1);
+    }
+  });
 });
