@@ -532,7 +532,6 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       /** The usage source whose report the windows belong to. */
       sourceId: string;
-      /** Empty when the provider saw usage move but not by how much: the report is refetched. */
       windows: import("@getpaseo/plugin/server/usage").UsageWindow[];
       balances?: import("@getpaseo/plugin/server/usage").UsageBalance[];
       planLabel?: string;

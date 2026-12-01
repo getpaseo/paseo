@@ -57,7 +57,15 @@ export type UsageReport =
       details?: UsageDetail[];
     }
   | { status: "unavailable"; problem: UsageProblem }
-  | { status: "error"; error: string };
+  | {
+      status: "error";
+      error: string;
+      /**
+       * ISO time when fetching again can succeed, such as when a vendor's rate limit ends. Paseo
+       * does not call `fetch` for this account before then, except when the user selects Refresh.
+       */
+      retryAt?: string;
+    };
 
 export interface UsageAccount {
   /** Stable across token rotation; [A-Za-z0-9._-]{1,128}. Never a credential or raw email. */

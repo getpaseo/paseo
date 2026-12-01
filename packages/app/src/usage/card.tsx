@@ -72,7 +72,9 @@ export function UsageCard({
   const showsFreshnessInline = isNative || isCompact || !refreshable;
   const usage = entry.report;
   const status = statusText(usage, t);
-  const report = resolveUsageReport(entry, t);
+  // A failure that says when it is retried counts down to that time.
+  const now = useRelativeTimeTick({ enabled: usage.status === "error" });
+  const report = resolveUsageReport(entry, t, now);
   const { planLabel, successfulAt, retained } = report;
 
   const containerStyle = useMemo(
