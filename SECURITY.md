@@ -84,6 +84,16 @@ For remote access, use the relay connection. It is the supported path for reachi
 
 Host header validation and CORS origin checks are defense-in-depth controls for localhost exposure. They help block DNS rebinding and browser-based attacks, but they do not replace network isolation.
 
+## Saved hosts in the app
+
+The app saves each host that you pair: its address, server ID, daemon public key, and password. With these values, a client can find a daemon and connect to it. The app keeps them in the secret store of the platform:
+
+- On iOS, in the Keychain. The entries stay on this device, and the app can read them only after the first unlock since the device started. iOS can keep Keychain entries after you uninstall the app, so remove a host in the app to delete its entry.
+- On Android, in storage encrypted with an Android Keystore key that does not leave the device. The app also turns off Android Auto Backup, so app data is not copied to Google Drive.
+- On web and desktop, in the localStorage of the browser, which is not encrypted. A browser has no secret store. On desktop, any process that runs as your OS user can read this data, as it can read `$PASEO_HOME`.
+
+If an older version of the app saved hosts in AsyncStorage, the app moves them to the secret store the first time that it starts, and then deletes the old copy.
+
 ## DNS rebinding protection
 
 CORS is not a complete security boundary. It controls which browser origins can make requests, but does not prevent a malicious website from resolving its domain to your local machine (DNS rebinding).

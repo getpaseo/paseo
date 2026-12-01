@@ -82,6 +82,12 @@ describe("Android app config", () => {
     30_000,
   );
 
+  // Auto Backup would upload app storage, including AsyncStorage, to the user's cloud backup.
+  it("opts out of Android Auto Backup", async () => {
+    const manifest = await resolveAndroidManifest();
+    expect(manifest.application[0].$["android:allowBackup"]).toBe("false");
+  }, 30_000);
+
   // Without it, a dark device paints AppCompat's #303030 between the splash and the first screen.
   it("paints the app window in the splash colour", async () => {
     const appTheme = await resolveAndroidAppThemeItems();

@@ -50,6 +50,7 @@ import { isWeb } from "@/constants/platform";
 import { connectToDaemon, getConnectionAuthFailureReason } from "@/utils/test-daemon-connection";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
+import { credentialStorage } from "@/storage/credential-storage";
 import { readValidatedString } from "@/storage/validated-storage";
 import {
   selectBestConnection,
@@ -1925,17 +1926,21 @@ export class HostRuntimeStore {
   private registryLoad: Promise<void> | null = null;
   private readonly hostConfirmations = new HostConfirmations();
   private storage: HostRuntimeStorage;
+  // Saved hosts carry passwords and daemon keys, so the registry never goes to plain storage.
+  private credentialStorage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
   private readonly revokePushNotifications: typeof revokePushNotifications;
 
   constructor(input?: {
     deps?: HostRuntimeControllerDeps;
     storage?: HostRuntimeStorage;
+    credentialStorage?: HostRuntimeStorage;
     replicaRowStore?: ReplicaRowStore;
     revokePushNotifications?: typeof revokePushNotifications;
   }) {
     this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
+    this.credentialStorage = input?.credentialStorage ?? credentialStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
   }
@@ -2635,7 +2640,7 @@ export class HostRuntimeStore {
   }
 
   private async persistHosts(hosts = this.hosts): Promise<void> {
-    await this.storage.setItem(
+    await this.credentialStorage.setItem(
       REGISTRY_STORAGE_KEY,
       JSON.stringify(writeHostRegistry(hosts, this.unreadableHosts)),
     );
@@ -2646,7 +2651,7 @@ export class HostRuntimeStore {
    * `<key>:unreadable` first, because the next save overwrites the key.
    */
   private async readStoredRegistry(): Promise<unknown[] | null> {
-    const raw = await this.storage.getItem(REGISTRY_STORAGE_KEY);
+    const raw = await this.credentialStorage.getItem(REGISTRY_STORAGE_KEY);
     if (raw === null) return null;
     try {
       const value: unknown = JSON.parse(raw);
@@ -2654,7 +2659,7 @@ export class HostRuntimeStore {
     } catch {
       // Not JSON: copied aside below.
     }
-    await this.storage.setItem(`${REGISTRY_STORAGE_KEY}:unreadable`, raw);
+    await this.credentialStorage.setItem(`${REGISTRY_STORAGE_KEY}:unreadable`, raw);
     return null;
   }
 
