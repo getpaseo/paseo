@@ -661,6 +661,8 @@ async function withRequestRuntime<Result>(
       boundarySessionId: request.boundarySessionId,
       emit: state.emit,
       sharedTransport: true,
+      releaseTransport: acquired.release,
+      closeTransport: acquired.closeTransport,
     });
     acquired.transport.attachSession(runtime);
     const abortRequest = () => {
@@ -669,27 +671,35 @@ async function withRequestRuntime<Result>(
       }
     };
     signal.addEventListener("abort", abortRequest, { once: true });
+    let runPromise: Promise<Result> | null = null;
     try {
       signal.throwIfAborted();
-      const result = await raceWithAbort(request.run(runtime), signal);
+      runPromise = request.run(runtime);
+      const result = await raceWithAbort(runPromise, signal);
       signal.throwIfAborted();
       request.publish(result);
     } finally {
       signal.removeEventListener("abort", abortRequest);
       if (signal.aborted && acquired.transport.otherOccupants(runtime) === 0) {
+        runtime.markClosed();
         acquired.transport.detachSession(runtime);
         await acquired.closeTransport().catch(() => undefined);
       } else if (signal.aborted) {
         runtime.markClosed();
         acquired.transport.detachSession(runtime);
-        if (runtime.nativeSessionId) {
+        const closeNativeSession = () => {
+          if (!runtime.nativeSessionId || !acquired.transport.isUsable()) return;
+          const sessionId = runtime.nativeSessionId;
           void withTimeout(
-            acquired.transport.call(
-              acquired.transport.connection.closeSession({ sessionId: runtime.nativeSessionId }),
-            ),
+            acquired.transport.call(acquired.transport.connection.closeSession({ sessionId })),
             1_000,
-            `ACP session ${runtime.nativeSessionId} did not close`,
-          ).catch(() => undefined);
+            `ACP session ${sessionId} did not close`,
+          ).catch(() => acquired.closeTransport({ force: true }).catch(() => undefined));
+        };
+        if (runtime.nativeSessionId) {
+          closeNativeSession();
+        } else if (runPromise) {
+          void runPromise.finally(closeNativeSession).catch(() => undefined);
         }
         acquired.release();
       } else {
@@ -753,8 +763,10 @@ async function discover(
     signal,
     async run(runtime) {
       let catalog = await runtime.discover(input.cwd);
+      if (signal.aborted) return catalog;
       const context = runtime.configContext();
       for (const transformer of state.options.transformers ?? []) {
+        if (signal.aborted) return catalog;
         if (transformer.discover) {
           catalog = await transformer.discover(catalog, context);
         }
@@ -793,6 +805,7 @@ async function listSessions(
           cwd: input.cwd,
           limit: input.limit,
           extraScanDeadline,
+          signal,
         }),
         signal,
       );
@@ -822,7 +835,7 @@ async function listSessions(
     boundarySessionId: "sessions",
     signal,
     run: (runtime) =>
-      runtime.listSessions({ cwd: input.cwd, limit: input.limit, extraScanDeadline }),
+      runtime.listSessions({ cwd: input.cwd, limit: input.limit, extraScanDeadline, signal }),
     publish(selected) {
       state.emit({
         type: "sessions",
@@ -867,6 +880,7 @@ async function openSession(
       emit: state.emit,
       sharedTransport: true,
       releaseTransport: acquired.release,
+      closeTransport: acquired.closeTransport,
       onRetired: (error) => retireSession(state, input.sessionId, error),
     });
     acquired.transport.attachSession(runtime);
@@ -959,6 +973,7 @@ interface RuntimeOptions {
   emit(event: ProviderEvent): void;
   sharedTransport: boolean;
   releaseTransport?: () => void;
+  closeTransport?: (options?: CloseTransportOptions) => Promise<void>;
   onRetired?: (error?: ProviderError) => void;
 }
 
@@ -1521,10 +1536,15 @@ class AcpRuntime {
     const response = await this.call(
       this.connection.newSession({ cwd: cwd ?? process.cwd(), mcpServers: [] }).then((created) => {
         this.nativeSessionId = created.sessionId;
-        this.transport.registerNativeSession(created.sessionId, this);
+        if (!this.closing) {
+          this.transport.registerNativeSession(created.sessionId, this);
+        }
         return created;
       }),
     );
+    if (this.closing) {
+      throw new Error("ACP discovery request was canceled");
+    }
     this.modes = response.modes ?? null;
     this.configOptions = response.configOptions ?? [];
     let catalog = toProviderCatalog(this.modes, this.configOptions);
@@ -1547,7 +1567,9 @@ class AcpRuntime {
   private async modelsWithOwnThinkingOptions(catalog: ProviderCatalog): Promise<ProviderModel[]> {
     const models: ProviderModel[] = [];
     for (const model of catalog.models) {
+      if (this.closing) throw new Error("ACP discovery request was canceled");
       await this.selectModel(model.id);
+      if (this.closing) throw new Error("ACP discovery request was canceled");
       const { thinkingOptions, thinkingOption } = toProviderConfigState(
         this.modes,
         this.configOptions,
@@ -1558,6 +1580,7 @@ class AcpRuntime {
         defaultThinkingOptionId: thinkingOption,
       });
     }
+    if (this.closing) throw new Error("ACP discovery request was canceled");
     if (catalog.defaultModel) await this.selectModel(catalog.defaultModel);
     return models;
   }
@@ -1854,6 +1877,7 @@ class AcpRuntime {
     cwd?: string;
     limit?: number;
     extraScanDeadline: number;
+    signal?: AbortSignal;
   }): Promise<SessionInfo[]> {
     return listSessionsOnTransport(this.transport, options);
   }
@@ -2000,21 +2024,26 @@ class AcpRuntime {
       // Let the ACP SDK flush the cancel response on the wire before closing the session/stream.
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
+    let sessionCloseFailed = false;
     if (this.nativeSessionId && this.transport.isUsable()) {
-      await withTimeout(
-        this.call(this.connection.closeSession({ sessionId: this.nativeSessionId })),
-        1_000,
-        `ACP session ${this.nativeSessionId} did not close`,
-      ).catch(() => undefined);
+      try {
+        await withTimeout(
+          this.call(this.connection.closeSession({ sessionId: this.nativeSessionId })),
+          1_000,
+          `ACP session ${this.nativeSessionId} did not close`,
+        );
+      } catch {
+        sessionCloseFailed = true;
+      }
     }
-    if (this.options.sharedTransport) {
+    if (this.options.sharedTransport && !sessionCloseFailed) {
       this.closing = true;
       this.settlePendingWork();
       this.transport.detachSession(this);
       this.options.releaseTransport?.();
       return;
     }
-    await this.close();
+    await this.close(sessionCloseFailed ? { force: true } : undefined);
   }
 
   async closeOnOpenFailure(): Promise<void> {
@@ -2029,6 +2058,9 @@ class AcpRuntime {
     this.closing = true;
     this.settlePendingWork();
     this.transport.detachSession(this);
+    if (this.options.closeTransport) {
+      return this.options.closeTransport(options);
+    }
     const closingTransport = this.transport.close(options);
     this.options.releaseTransport?.();
     return closingTransport;
@@ -3170,10 +3202,12 @@ async function listSessionsOnTransport(
     cwd,
     limit,
     extraScanDeadline,
+    signal,
   }: {
     cwd?: string;
     limit?: number;
     extraScanDeadline: number;
+    signal?: AbortSignal;
   },
 ): Promise<SessionInfo[]> {
   const wanted = Math.min(limit ?? SESSION_SCAN_LIMIT, SESSION_SCAN_LIMIT);
@@ -3181,18 +3215,20 @@ async function listSessionsOnTransport(
   let cursor: string | undefined;
   // ACP does not guarantee that sessions arrive in recency order.
   for (let pages = 0; pages < SESSION_SCAN_LIMIT; pages += 1) {
+    if (signal?.aborted) break;
     // Once we have enough rows, pages can improve the order only within the original budget.
     const remainingMs =
       cursor && sessions.length >= wanted ? extraScanDeadline - performance.now() : undefined;
     if (remainingMs !== undefined && remainingMs <= 0) break;
     const request = transport.call(transport.connection.listSessions({ cwd, cursor }));
+    const raced = signal ? raceWithAbort(request, signal) : request;
     const page =
       remainingMs === undefined
-        ? await request
-        : await withTimeout(request, remainingMs, "ACP listing scan budget expired").catch(
+        ? await raced
+        : await withTimeout(raced, remainingMs, "ACP listing scan budget expired").catch(
             () => undefined,
           );
-    if (!page) break;
+    if (signal?.aborted || !page) break;
     sessions.push(...page.sessions.slice(0, SESSION_SCAN_LIMIT - sessions.length));
     cursor = page.nextCursor ?? undefined;
     if (!cursor || sessions.length === SESSION_SCAN_LIMIT) break;
