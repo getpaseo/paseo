@@ -1274,9 +1274,6 @@ async function main() {
 
     await page.screenshot({ path: path.join(artifactDir, "04-old-daemon-browse-locally.png") });
 
-    await remoteWsButton.click();
-    await verifyServiceForward(page, artifactDir);
-
     // -------------------------------------------------------------------------
     // 4. Routed host: desktop -> local daemon -> routed daemon -> target
     // -------------------------------------------------------------------------
@@ -1286,6 +1283,9 @@ async function main() {
       targetUrl,
     });
     await page.screenshot({ path: path.join(artifactDir, "05-routed-host-loaded.png") });
+
+    await remoteWsButton.click();
+    await verifyServiceForward(page, artifactDir);
 
     console.log(
       JSON.stringify(
