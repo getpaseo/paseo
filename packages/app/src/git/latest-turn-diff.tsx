@@ -62,7 +62,7 @@ export function LatestTurnDiff({
       <TurnDiffDocument
         key={`${agent.id}:${changes.turnId}:${ignoreWhitespace}`}
         serverId={serverId}
-        cwd={agent.cwd}
+        cwd={changes.checkoutRoot ?? agent.cwd}
         before={changes.before}
         after={changes.after}
         enabled={enabled}

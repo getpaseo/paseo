@@ -61,44 +61,54 @@ afterEach(() => {
   observeDiff.mockClear();
 });
 
-test("keeps an explicit Latest turn target through archive and deletion", () => {
-  const store = useSessionStore.getState();
-  const selected = createAgent("Selected agent");
-  const other = createAgent("Other agent");
-  store.initializeSession(serverId, null);
-  store.setAgents(
-    serverId,
-    new Map([
-      [selected.id, selected],
-      [other.id, other],
-    ]),
-  );
-  render(
-    <LatestTurnDiff
-      serverId={serverId}
-      workspaceId={workspaceId}
-      defaultAgentId={selected.id}
-      enabled
-      ignoreWhitespace={false}
-      displayPreferences={preferences}
-    />,
-  );
-  expect(observeDiff).toHaveBeenCalledExactlyOnceWith({
-    cwd: selected.cwd,
-    base: { kind: "rev", rev: selected.latestTurnChanges!.before },
-    head: { kind: "rev", rev: selected.latestTurnChanges!.after },
-    ignoreWhitespace: false,
-  });
+test.each([undefined, "/repo"])(
+  "keeps an explicit Latest turn target through archive and deletion (root: %s)",
+  (checkoutRoot) => {
+    const store = useSessionStore.getState();
+    const agent = createAgent("Selected agent");
+    const selected = {
+      ...agent,
+      cwd: "/repo/removed-subdirectory",
+      latestTurnChanges: { ...agent.latestTurnChanges!, checkoutRoot },
+    };
+    const other = createAgent("Other agent");
+    store.initializeSession(serverId, null);
+    store.setAgents(
+      serverId,
+      new Map([
+        [selected.id, selected],
+        [other.id, other],
+      ]),
+    );
+    render(
+      <LatestTurnDiff
+        serverId={serverId}
+        workspaceId={workspaceId}
+        defaultAgentId={selected.id}
+        enabled
+        ignoreWhitespace={false}
+        displayPreferences={preferences}
+      />,
+    );
+    expect(observeDiff).toHaveBeenCalledExactlyOnceWith({
+      cwd: checkoutRoot ?? selected.cwd,
+      base: { kind: "rev", rev: selected.latestTurnChanges!.before },
+      head: { kind: "rev", rev: selected.latestTurnChanges!.after },
+      ignoreWhitespace: false,
+    });
 
-  act(() => {
-    store.setAgentDetails(serverId, new Map([[selected.id, { ...selected, archivedAt: now }]]));
-    store.setAgents(serverId, new Map([[other.id, other]]));
-  });
-  expect(screen.getByText(selected.title!)).toBeInstanceOf(HTMLElement);
-  expect(observeDiff).toHaveBeenCalledTimes(1);
+    act(() => {
+      store.setAgentDetails(serverId, new Map([[selected.id, { ...selected, archivedAt: now }]]));
+      store.setAgents(serverId, new Map([[other.id, other]]));
+    });
+    expect(screen.getByText(selected.title!)).toBeInstanceOf(HTMLElement);
+    expect(observeDiff).toHaveBeenCalledTimes(1);
 
-  act(() => store.setAgentDetails(serverId, new Map()));
-  expect(screen.getByText("workspace.git.diff.latestTurnUnavailable")).toBeInstanceOf(HTMLElement);
-  expect(screen.getByTestId("latest-turn-agent-picker")).toBeInstanceOf(HTMLElement);
-  expect(observeDiff).toHaveBeenCalledTimes(1);
-});
+    act(() => store.setAgentDetails(serverId, new Map()));
+    expect(screen.getByText("workspace.git.diff.latestTurnUnavailable")).toBeInstanceOf(
+      HTMLElement,
+    );
+    expect(screen.getByTestId("latest-turn-agent-picker")).toBeInstanceOf(HTMLElement);
+    expect(observeDiff).toHaveBeenCalledTimes(1);
+  },
+);

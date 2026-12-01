@@ -76,15 +76,15 @@ test.each(["working", "bare"] as const)(
         kind === "bare" ? git(root, "--git-dir=.", ...args) : git(root, ...args);
       backingGit("worktree", "add", "--detach", checkout, "main");
       const before = await captureTurnTree(checkout);
-      expect(before).toEqual(expect.any(String));
-      await retainTurnBaseline(checkout, "agent", before!);
+      expect(before).toEqual({ checkoutRoot: expect.any(String), commit: expect.any(String) });
+      await retainTurnBaseline(checkout, "agent", before!.commit);
       await writeFile(join(checkout, "file.ts"), "export const value = 2;\n");
       const after = await captureTurnTree(checkout);
-      expect(after).toEqual(expect.any(String));
+      expect(after).toEqual({ checkoutRoot: expect.any(String), commit: expect.any(String) });
       await retainTurnComparison(checkout, "agent", {
         turnId: "turn",
-        before: before!,
-        after: after!,
+        before: before!.commit,
+        after: after!.commit,
       });
       backingGit("worktree", "remove", "--force", checkout);
 
@@ -92,8 +92,8 @@ test.each(["working", "bare"] as const)(
       const stream = await streams.subscribe(
         {
           cwd: checkout,
-          base: { kind: "rev", rev: before! },
-          head: { kind: "rev", rev: after! },
+          base: { kind: "rev", rev: before!.commit },
+          head: { kind: "rev", rev: after!.commit },
         },
         async (frame) => {
           frames.push(frame);

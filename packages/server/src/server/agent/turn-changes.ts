@@ -17,7 +17,12 @@ const env = {
   GIT_OPTIONAL_LOCKS: "0",
 };
 
-export async function captureTurnTree(cwd: string): Promise<string | null> {
+interface TurnTreeSnapshot {
+  checkoutRoot: string;
+  commit: string;
+}
+
+export async function captureTurnTree(cwd: string): Promise<TurnTreeSnapshot | null> {
   const worktree = await git(["rev-parse", "--show-toplevel"], {
     cwd,
     acceptExitCodes: [0, 128],
@@ -35,7 +40,7 @@ export async function captureTurnTree(cwd: string): Promise<string | null> {
     timeout: 2_000,
   };
   try {
-    const indexed = await git(["ls-files", "--stage", "-z"], {
+    const indexed = await git(["ls-files", "-t", "--stage", "-z"], {
       cwd: root,
       envOverlay: readEnv,
       timeout: 2_000,
@@ -43,19 +48,33 @@ export async function captureTurnTree(cwd: string): Promise<string | null> {
     if (indexed.truncated) throw new Error("Turn snapshot index exceeds the Git output limit");
     await git(["read-tree", "--empty"], snapshot);
     if (indexed.stdout) {
-      await git(["update-index", "-z", "--index-info"], { ...snapshot, input: indexed.stdout });
-    }
-    await git(["-c", "core.fsmonitor=false", "add", "--all", "--", ":/"], {
-      ...snapshot,
-      timeout: 5_000,
-    });
-    const tree = await git(["write-tree"], snapshot);
-    return (
-      await git(["commit-tree", tree.stdout.trim()], {
+      const entries = indexed.stdout.split("\0").slice(0, -1);
+      await git(["update-index", "-z", "--index-info"], {
         ...snapshot,
-        input: `Paseo turn snapshot ${randomUUID()}\n`,
-      })
-    ).stdout.trim();
+        input: entries.map((entry) => entry.slice(2)).join("\0") + "\0",
+      });
+      const skippedPaths = entries
+        .filter((entry) => entry.startsWith("S "))
+        .map((entry) => entry.slice(entry.indexOf("\t") + 1));
+      if (skippedPaths.length > 0) {
+        await git(["update-index", "--skip-worktree", "-z", "--stdin"], {
+          ...snapshot,
+          input: skippedPaths.join("\0") + "\0",
+        });
+      }
+    }
+    // Stage materialized paths across the checkout. Skip-worktree entries keep
+    // omitted files in the tree even though the cone no longer limits this add.
+    await git(
+      ["-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false", "add", "--all", "--", ":/"],
+      { ...snapshot, timeout: 5_000 },
+    );
+    const tree = await git(["write-tree"], snapshot);
+    const commit = await git(["commit-tree", tree.stdout.trim()], {
+      ...snapshot,
+      input: `Paseo turn snapshot ${randomUUID()}\n`,
+    });
+    return { checkoutRoot: root, commit: commit.stdout.trim() };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

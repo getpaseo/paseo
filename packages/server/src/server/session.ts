@@ -4016,13 +4016,14 @@ export class Session {
 
   private async deleteAgentState(
     agentId: string,
-    agent: Pick<ManagedAgent, "cwd" | "workspaceId"> | null,
+    agent: Pick<ManagedAgent, "cwd" | "workspaceId" | "latestTurnChanges"> | null,
   ): Promise<void> {
     if (!agent) {
       return this.agentManager.deleteAgentState(agentId);
     }
+    const cwd = agent.latestTurnChanges?.checkoutRoot ?? agent.cwd;
     if (agent.workspaceId) {
-      const checkoutExists = await stat(agent.cwd).then(
+      const checkoutExists = await stat(cwd).then(
         () => true,
         () => false,
       );
@@ -4037,7 +4038,7 @@ export class Session {
         }
       }
     }
-    return this.agentManager.deleteAgentState(agentId, agent.cwd);
+    return this.agentManager.deleteAgentState(agentId, cwd);
   }
 
   private async handleDeleteAgentRequest(agentId: string, requestId: string): Promise<void> {

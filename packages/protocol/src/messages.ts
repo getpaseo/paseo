@@ -1031,6 +1031,7 @@ export const AgentTurnChangesSchema = z.object({
   turnId: z.string(),
   before: gitObjectId,
   after: gitObjectId,
+  checkoutRoot: z.string().min(1).optional(),
 });
 export type AgentTurnChanges = z.infer<typeof AgentTurnChangesSchema>;
 

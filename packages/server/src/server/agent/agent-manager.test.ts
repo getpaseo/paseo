@@ -7,7 +7,15 @@ import {
 } from "./agent-messages/index.js";
 import { expect, test, vi, onTestFinished } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -17604,25 +17612,25 @@ test.skipIf(process.platform === "win32")(
 
       const agentId = "snapshot-hooks-agent";
       const before = await turnChanges.captureTurnTree(cwd);
-      expect(before).toEqual(expect.any(String));
-      await turnChanges.retainTurnBaseline(cwd, agentId, before!);
-      await turnChanges.releaseTurnBaseline(cwd, agentId, before!);
-      await turnChanges.retainTurnBaseline(cwd, agentId, before!);
+      expect(before).toEqual({ checkoutRoot: expect.any(String), commit: expect.any(String) });
+      await turnChanges.retainTurnBaseline(cwd, agentId, before!.commit);
+      await turnChanges.releaseTurnBaseline(cwd, agentId, before!.commit);
+      await turnChanges.retainTurnBaseline(cwd, agentId, before!.commit);
       writeFileSync(file, "after turn\n");
       const after = await turnChanges.captureTurnTree(cwd);
-      expect(after).toEqual(expect.any(String));
+      expect(after).toEqual({ checkoutRoot: expect.any(String), commit: expect.any(String) });
       await turnChanges.retainTurnComparison(cwd, agentId, {
         turnId: "turn",
-        before: before!,
-        after: after!,
+        before: before!.commit,
+        after: after!.commit,
       });
       await turnChanges.releaseTurnComparison(cwd, agentId);
 
-      expect(git("ls-tree", "--name-only", after!)).toBe("file.txt\n");
+      expect(git("ls-tree", "--name-only", after!.commit)).toBe("file.txt\n");
       expect(existsSync(indexMarker)).toBe(false);
       expect(existsSync(refMarker)).toBe(false);
       git("add", "file.txt");
-      git("update-ref", "refs/heads/hook-control", before!);
+      git("update-ref", "refs/heads/hook-control", before!.commit);
       expect(existsSync(indexMarker)).toBe(true);
       expect(existsSync(refMarker)).toBe(true);
     } finally {
@@ -17645,8 +17653,123 @@ test.skipIf(process.platform === "win32").each([" ", "\t"])(
 
       const snapshot = await turnChanges.captureTurnTree(nested);
 
-      expect(git("show", `${snapshot}:root.txt`)).toBe("captured from the checkout root\n");
+      expect(git("show", `${snapshot?.commit}:root.txt`)).toBe("captured from the checkout root\n");
     } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each([false, true])(
+  "turn capture preserves excluded paths in a sparse checkout (sparse index: %s)",
+  async (sparseIndex) => {
+    const cwd = mkdtempSync(join(tmpdir(), "paseo-turn-sparse-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    try {
+      git("init", "-b", "main");
+      mkdirSync(join(cwd, "inside"));
+      mkdirSync(join(cwd, "outside"));
+      writeFileSync(join(cwd, "inside", "delete.txt"), "inside\n");
+      writeFileSync(join(cwd, "outside", "edit.txt"), "original\n");
+      writeFileSync(join(cwd, "outside", "absent.txt"), "excluded\n");
+      git("add", ".");
+      git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "initial",
+      );
+      git(
+        "sparse-checkout",
+        "set",
+        "--cone",
+        sparseIndex ? "--sparse-index" : "--no-sparse-index",
+        "inside",
+      );
+      const index = readFileSync(join(cwd, ".git", "index"));
+      const before = await turnChanges.captureTurnTree(cwd);
+
+      mkdirSync(join(cwd, "outside"), { recursive: true });
+      writeFileSync(join(cwd, "outside", "edit.txt"), "materialized edit\n");
+      rmSync(join(cwd, "inside", "delete.txt"));
+      const after = await turnChanges.captureTurnTree(cwd);
+
+      expect(git("diff", "--name-status", before!.commit, after!.commit)).toBe(
+        "D\tinside/delete.txt\nM\toutside/edit.txt\n",
+      );
+      expect(git("show", `${after!.commit}:outside/absent.txt`)).toBe("excluded\n");
+      expect(git("show", `${after!.commit}:outside/edit.txt`)).toBe("materialized edit\n");
+      expect(readFileSync(join(cwd, ".git", "index"))).toEqual(index);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["rename", "delete"] as const)(
+  "turn capture survives a working subdirectory %s",
+  async (operation) => {
+    const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-moved-cwd-"));
+    const root = join(scratch, "repo");
+    const cwd = join(root, "nested");
+    mkdirSync(cwd, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git("init", "-b", "main");
+    writeFileSync(join(cwd, "file.txt"), "tracked content\n");
+    git("add", ".");
+
+    const storagePath = join(scratch, "agents");
+    const session = new TestAgentSession({ provider: "codex", cwd });
+    vi.spyOn(session, "startTurn").mockImplementation(async () => {
+      if (operation === "rename") renameSync(cwd, join(root, "moved"));
+      else rmSync(cwd, { recursive: true });
+      session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "moved-cwd" });
+      return { turnId: "moved-cwd" };
+    });
+    const client = new TestAgentClient();
+    vi.spyOn(client, "createSession").mockResolvedValue(session);
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: new AgentStorage(storagePath, logger),
+      latestTurnChangesEnabled: true,
+      logger,
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    try {
+      await drainAsyncGenerator(manager.streamAgent(agent.id, "move the working directory"));
+      const changes = manager.getAgent(agent.id)?.latestTurnChanges;
+      expect(changes).toMatchObject({
+        turnId: "moved-cwd",
+        checkoutRoot: git("rev-parse", "--show-toplevel").replace(/\r?\n$/, ""),
+      });
+      expect(git("diff", "--name-status", "-M", changes!.before, changes!.after)).toBe(
+        operation === "rename" ? "R100\tnested/file.txt\tmoved/file.txt\n" : "D\tnested/file.txt\n",
+      );
+      const refs = () => git("for-each-ref", "--format=%(refname)", "refs/paseo/turn-changes/");
+      expect(
+        refs()
+          .trimEnd()
+          .split("\n")
+          .map((ref) => ref.split("/").at(-1)),
+      ).toEqual(["after", "before"]);
+
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+      expect(
+        (await new AgentStorage(storagePath, logger).get(agent.id))?.latestTurnChanges,
+      ).toEqual(changes);
+      await manager.deleteAgentState(agent.id);
+      expect(refs()).toBe("");
+    } finally {
+      await manager.closeAgent(agent.id);
+      await manager.flush();
       rmSync(scratch, { recursive: true, force: true });
     }
   },
