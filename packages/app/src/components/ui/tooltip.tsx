@@ -7,6 +7,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,7 +16,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  Dimensions,
   Platform,
   Pressable,
   View,
@@ -30,7 +30,17 @@ import { FloatingSurface } from "@/components/ui/floating";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { isNative, isWeb } from "@/constants/platform";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
-import { holdSurfaceEdge, surfaceFrameStyles, type SurfacePosition } from "./anchor";
+import {
+  holdSurfaceEdge,
+  isSameRect,
+  isSameSize,
+  readElementRectSync,
+  readViewportSize,
+  surfaceFrameStyles,
+  useAnchorLayoutObserver,
+  type Size,
+  type SurfacePosition,
+} from "./anchor";
 
 type Side = "top" | "bottom" | "left" | "right";
 type Align = "start" | "center" | "end";
@@ -476,32 +486,70 @@ export function TooltipContent({
   const ctx = useTooltipContext("TooltipContent");
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
-  const [position, setPosition] = useState<SurfacePosition | null>(null);
+  const [viewportSize, setViewportSize] = useState<Size>(() => readViewportSize());
+  const isActive = ctx.open && ctx.enabled;
+  const activeRef = useRef(isActive);
+  useLayoutEffect(() => {
+    activeRef.current = isActive;
+  });
 
   useEffect(() => {
-    if (!ctx.open || !ctx.enabled || !ctx.triggerRef.current) {
+    if (!isActive || !ctx.triggerRef.current) {
       setTriggerRect(null);
       setContentSize(null);
-      setPosition(null);
+      return () => {};
+    }
+
+    const nextViewport = readViewportSize();
+    setViewportSize((current) => (isSameSize(current, nextViewport) ? current : nextViewport));
+
+    const syncRect = readElementRectSync(ctx.triggerRef.current);
+    if (syncRect) {
+      setTriggerRect((current) => (isSameRect(current, syncRect) ? current : syncRect));
       return () => {};
     }
 
     let cancelled = false;
 
     void measureElement(ctx.triggerRef.current).then((rect) => {
-      if (!cancelled) setTriggerRect(rect);
+      if (!cancelled) setTriggerRect((current) => (isSameRect(current, rect) ? current : rect));
       return undefined;
     });
 
     return () => {
       cancelled = true;
     };
-  }, [ctx.enabled, ctx.open, ctx.triggerRef]);
+  }, [ctx.triggerRef, isActive]);
 
-  useEffect(() => {
-    if (!triggerRect || !contentSize) return;
-    const { width: screenWidth, height: screenHeight } = Dimensions.get("window");
-    const displayArea = { x: 0, y: 0, width: screenWidth, height: screenHeight };
+  const syncLayout = useCallback(() => {
+    if (!activeRef.current) return;
+    const nextViewport = readViewportSize();
+    setViewportSize((current) => (isSameSize(current, nextViewport) ? current : nextViewport));
+    const trigger = ctx.triggerRef.current;
+    if (!trigger) return;
+    const syncRect = readElementRectSync(trigger);
+    if (syncRect) {
+      if (syncRect.width === 0 && syncRect.height === 0) return;
+      setTriggerRect((current) => (isSameRect(current, syncRect) ? current : syncRect));
+      return;
+    }
+    void measureElement(trigger).then((rect) => {
+      if (!activeRef.current) return undefined;
+      setTriggerRect((current) => (isSameRect(current, rect) ? current : rect));
+      return undefined;
+    });
+  }, [ctx.triggerRef]);
+
+  useAnchorLayoutObserver({
+    enabled: isActive,
+    anchorRef: ctx.triggerRef,
+    onLayoutChange: syncLayout,
+    sync: true,
+  });
+
+  const position = useMemo<SurfacePosition | null>(() => {
+    if (!triggerRect || !contentSize) return null;
+    const displayArea = { x: 0, y: 0, width: viewportSize.width, height: viewportSize.height };
     const result = computePosition({
       triggerRect,
       contentSize,
@@ -510,13 +558,11 @@ export function TooltipContent({
       align,
       offset,
     });
-    setPosition(
-      holdSurfaceEdge(
-        { x: result.x, y: result.y, actualPlacement: result.actualSide },
-        contentSize.height,
-      ),
+    return holdSurfaceEdge(
+      { x: result.x, y: result.y, actualPlacement: result.actualSide },
+      contentSize.height,
     );
-  }, [triggerRect, contentSize, side, align, offset]);
+  }, [triggerRect, contentSize, viewportSize.width, viewportSize.height, side, align, offset]);
 
   const handleLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {

@@ -439,7 +439,7 @@ test("usage arriving after the card opens never moves its bottom edge", async ({
   expect(new Set(frames.map((frame) => frame.bottom)).size).toBe(1);
 });
 
-test("context details support keyboard entry and dismiss when the viewport moves", async ({
+test("context details support keyboard entry and follow when the viewport resizes", async ({
   page,
   agent,
 }) => {
@@ -480,7 +480,84 @@ test("context details support keyboard entry and dismiss when the viewport moves
   await trigger.press("ArrowDown");
   await expect(details).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 850 });
+  await expect(details).toBeVisible();
+  await expect(details).toBeInViewport({ ratio: 1 });
+  const meterAfterResize = await meter.boundingBox();
+  const cardAfterResize = await details.boundingBox();
+  expect(meterAfterResize).not.toBeNull();
+  expect(cardAfterResize).not.toBeNull();
+  const expectedLeft = Math.max(
+    8,
+    Math.min(
+      1280 - cardAfterResize!.width - 8,
+      meterAfterResize!.x + meterAfterResize!.width / 2 - cardAfterResize!.width / 2,
+    ),
+  );
+  expect(Math.abs(cardAfterResize!.x - expectedLeft)).toBeLessThan(2);
+  expect(
+    Math.abs(meterAfterResize!.y - (cardAfterResize!.y + cardAfterResize!.height) - 8),
+  ).toBeLessThan(2);
+  await page.keyboard.press("Escape");
   await expect(details).toHaveCount(0);
+});
+
+test("context details follow when left and right sidebars toggle", async ({ page, agent }) => {
+  test.setTimeout(180_000);
+  const usage = await scriptAgentUsage(page);
+  const [claude] = claudeAndCodexReports();
+  usage.answerNext([onPersonalLogin(claude!)]);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openAgent(page, agent);
+
+  const meter = page.getByTestId("context-window-meter");
+  await expect(meter).toBeVisible({ timeout: 30_000 });
+
+  const expectCardAnchoredToMeter = async (card: Locator) => {
+    await expect(card).toBeVisible();
+    await expect(card).toBeInViewport({ ratio: 1 });
+    const meterBox = await meter.boundingBox();
+    const cardBox = await card.boundingBox();
+    expect(meterBox).not.toBeNull();
+    expect(cardBox).not.toBeNull();
+    const expectedLeft = Math.max(
+      8,
+      Math.min(1280 - cardBox!.width - 8, meterBox!.x + meterBox!.width / 2 - cardBox!.width / 2),
+    );
+    expect(Math.abs(cardBox!.x - expectedLeft)).toBeLessThan(2);
+    expect(cardBox!.x + cardBox!.width).toBeLessThanOrEqual(1280 - 8 + 1);
+    expect(Math.abs(meterBox!.y - (cardBox!.y + cardBox!.height) - 8)).toBeLessThan(2);
+  };
+
+  // Start with the left sidebar closed, open the card, and rest the pointer on the card.
+  await page.keyboard.press("ControlOrMeta+b");
+  const card = await hoverContextWindowMeter(page);
+  await moveOntoContextWindowDetails(page, card);
+  await expectCardAnchoredToMeter(card);
+
+  // Open the left sidebar while the card stays open: the card must follow and stay on screen.
+  const meterXBeforeLeftOpen = (await meter.boundingBox())!.x;
+  await page.keyboard.press("ControlOrMeta+b");
+  await expect
+    .poll(async () => (await meter.boundingBox())?.x ?? meterXBeforeLeftOpen)
+    .toBeGreaterThan(meterXBeforeLeftOpen + 100);
+  await expectCardAnchoredToMeter(card);
+
+  // Open the right explorer sidebar while the card stays open: the card must follow left.
+  const meterXBeforeExplorerOpen = (await meter.boundingBox())!.x;
+  await page.keyboard.press("ControlOrMeta+e");
+  await expect
+    .poll(async () => (await meter.boundingBox())?.x ?? meterXBeforeExplorerOpen)
+    .toBeLessThan(meterXBeforeExplorerOpen - 100);
+  await expectCardAnchoredToMeter(card);
+
+  // Close the right explorer sidebar: the card must follow back right.
+  await page.keyboard.press("ControlOrMeta+e");
+  await expect
+    .poll(async () => (await meter.boundingBox())?.x ?? 0)
+    .toBeGreaterThan(meterXBeforeExplorerOpen - 10);
+  await expectCardAnchoredToMeter(card);
+
+  await leaveContextWindowMeter(page);
 });
 
 test("context details stay open while the chat streams", async ({ page }) => {

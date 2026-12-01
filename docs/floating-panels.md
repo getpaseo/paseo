@@ -324,10 +324,13 @@ Fabric's transform-free `measureLayout` instead. Re-measure when `isMoving`
 settles; the composer's resting position changes as the draft grows.
 
 A measured rect is an asynchronous copy, so it lands after the anchor's new
-layout has painted. The composer resizes while the autocomplete is open: a
-wrapped line, cleared text, a window resize. On web a `ResizeObserver` reads
-the anchor's rect against the layer and commits the placement with `flushSync`,
-which runs after layout and before paint. On native a Reanimated frame callback
+layout has painted. Layout shifts while a surface is open: a wrapped line, a
+toggled or resized sidebar, a split-pane drag, a sibling button appearing, or a
+window resize. Use `useAnchorLayoutObserver` from `@/components/ui/anchor` so
+anchored surfaces follow those moves: on web it watches the anchor, its layout
+ancestors, the host, and element movement, committing placement with `flushSync`
+after layout and before paint; on native it listens for `Dimensions` changes.
+On native autocomplete, a Reanimated frame callback
 reads only the anchor's height on the UI thread and holds its bottom edge at
 the rest measurement. A height carries no transform. On iOS the absolute
 position does not follow the keyboard while it moves: the lift runs on the
