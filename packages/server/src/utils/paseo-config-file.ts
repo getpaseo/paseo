@@ -182,7 +182,7 @@ class ProjectConfigOwner {
   async read(repoRoot: string): Promise<Snapshot> {
     const checked = await this.check(resolve(repoRoot));
     if (checked === UNAVAILABLE) {
-      throw new ProjectConfigReadTimeoutError("Timed out reading paseo.json. Reload to try again.");
+      throw new ProjectConfigReadTimeoutError("Project config unavailable");
     }
     return checked;
   }
@@ -347,7 +347,9 @@ export async function readPaseoConfigForEdit(
     return (await projectConfig.read(repoRoot)).edit;
   } catch (error) {
     // The session dispatcher correlates failed reads with the client's retryable RPC error.
-    if (error instanceof ProjectConfigReadTimeoutError) throw error;
+    if (error instanceof ProjectConfigReadTimeoutError) {
+      throw new Error("Timed out reading paseo.json. Reload to try again.", { cause: error });
+    }
     return { ok: false, error: { code: "invalid_project_config" } };
   }
 }

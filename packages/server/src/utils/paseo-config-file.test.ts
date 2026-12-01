@@ -258,6 +258,23 @@ describe("paseo config file substrate", () => {
     await expect(readPaseoConfigForEdit(tempDir)).resolves.toMatchObject({ ok: true, config: {} });
   });
 
+  it("preserves the runtime config error when a read times out", async () => {
+    const configPath = join(tempDir, "paseo.json");
+    await writeFile(configPath, "{}");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const read = readPaseoConfig(tempDir);
+      vi.advanceTimersByTime(5_000);
+      await expect(read).resolves.toEqual({
+        ok: false,
+        configPath,
+        error: expect.objectContaining({ message: "Project config unavailable" }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("returns invalid_project_config for invalid JSON", async () => {
     writeFileSync(join(tempDir, "paseo.json"), "{ invalid json\n");
 
