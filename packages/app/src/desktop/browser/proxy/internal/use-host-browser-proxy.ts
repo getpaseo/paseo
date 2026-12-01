@@ -2,16 +2,17 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { getIsElectron } from "@/constants/platform";
 import { getDesktopHost, type DesktopBrowserProxyStatus } from "@/desktop/host";
 import { resolveBrowserRoutingMode, type BrowserRoutingMode } from "@/desktop/browser/store";
-import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
+import { useHosts } from "@/runtime/host-runtime";
 import { normalizeHostLabel } from "@/types/host-connection";
 import {
   ensureHostBrowserProxy,
   getCachedBrowserProxyStatus,
+  getHostBrowserRoutingSnapshot,
   installBrowserProxyRendererBridge,
   subscribeBrowserProxyStatus,
+  subscribeHostBrowserRouting,
 } from "./bridge";
-import { classifyHostBrowserRouting } from "./classify";
+import type { HostBrowserRouting } from "./classify";
 
 export type BrowserProxyPaneState =
   | {
@@ -31,12 +32,6 @@ export type BrowserProxyPaneState =
     }
   | {
       kind: "daemon_update_required";
-      isRemoteHost: true;
-      effectiveRoutingMode: "host";
-      hostLabel: string;
-    }
-  | {
-      kind: "routed_unsupported";
       isRemoteHost: true;
       effectiveRoutingMode: "host";
       hostLabel: string;
@@ -66,10 +61,7 @@ function hasPreparedHostPartition(
 }
 
 function resolveRemoteUnavailablePaneState(
-  support: Exclude<
-    Extract<ReturnType<typeof classifyHostBrowserRouting>, { kind: "remote" }>["support"],
-    "supported"
-  >,
+  support: Exclude<Extract<HostBrowserRouting, { kind: "remote" }>["support"], "supported">,
   hostLabel: string,
   proxyStatusSnapshot: ReturnType<typeof getCachedBrowserProxyStatus>,
 ): BrowserProxyPaneState {
@@ -115,7 +107,7 @@ function resolvePreparedHostPaneStatus(
 }
 
 export function resolveBrowserProxyPaneState(input: {
-  routing: ReturnType<typeof classifyHostBrowserRouting>;
+  routing: HostBrowserRouting;
   effectiveRoutingMode: BrowserRoutingMode;
   localPartition: string;
   hostLabel: string;
@@ -195,11 +187,11 @@ export function useHostBrowserProxy(input: {
     [hosts, serverId],
   );
   const hostLabel = normalizeHostLabel(host?.label, serverId);
-  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
-  const supportsNetworkTunnel = useSessionStore((state) => {
-    const serverInfo = state.sessions[serverId]?.serverInfo ?? null;
-    return serverInfo !== null ? serverInfo.features?.networkTunnel === true : null;
-  });
+  const routing = useSyncExternalStore(
+    useCallback((onChange) => subscribeHostBrowserRouting(serverId, onChange), [serverId]),
+    () => getHostBrowserRoutingSnapshot(serverId),
+    () => getHostBrowserRoutingSnapshot(serverId),
+  );
 
   const proxyStatusSnapshot = useSyncExternalStore(
     useCallback((onChange) => subscribeBrowserProxyStatus(serverId, onChange), [serverId]),
@@ -209,26 +201,6 @@ export function useHostBrowserProxy(input: {
 
   const [retryCounter, setRetryCounter] = useState(0);
   const [ensureError, setEnsureError] = useState<string | null>(null);
-
-  const routing = useMemo(
-    () =>
-      classifyHostBrowserRouting({
-        serverId,
-        connections: host?.connections ?? [],
-        activeConnection: runtimeSnapshot?.activeConnection ?? null,
-        activeConnectionId: runtimeSnapshot?.activeConnectionId ?? null,
-        connectionStatus: runtimeSnapshot?.connectionStatus ?? "offline",
-        supportsNetworkTunnel,
-      }),
-    [
-      host?.connections,
-      runtimeSnapshot?.activeConnection,
-      runtimeSnapshot?.activeConnectionId,
-      runtimeSnapshot?.connectionStatus,
-      serverId,
-      supportsNetworkTunnel,
-    ],
-  );
 
   const effectiveRoutingMode = resolveBrowserRoutingMode(
     { routingMode },

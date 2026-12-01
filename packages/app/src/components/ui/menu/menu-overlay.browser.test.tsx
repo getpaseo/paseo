@@ -192,3 +192,61 @@ describe("submenu flyout on a touch screen", () => {
     expect(document.querySelector('[data-testid="show-option"]')).not.toBeNull();
   });
 });
+
+/**
+ * A flyout overlaps its parent by a few points (`SUBMENU_OVERLAP`, plus the surface border on the
+ * left side). It must stop short of the 13pt inset where the parent's labels start.
+ */
+const MAX_OVERLAP = 12;
+/** Past the hover-open delay and the surface's first placement. */
+const FLYOUT_PLACED_MS = 400;
+
+const AT_RIGHT_EDGE = { position: "absolute", top: 40, right: 8 } as const;
+const AWAY_FROM_EDGE = { position: "absolute", top: 40, left: 40 } as const;
+
+function mountSubmenuAt(position: typeof AT_RIGHT_EDGE | typeof AWAY_FROM_EDGE): void {
+  mount(
+    <View style={position}>
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+          <Text>Open menu</Text>
+        </MenuTrigger>
+        <MenuSurface pages={SUB_PAGES} align="end" minWidth={220} testID="panel">
+          <MenuSubTrigger id="show" testID="show-row">
+            Show
+          </MenuSubTrigger>
+        </MenuSurface>
+      </MenuRoot>
+    </View>,
+  );
+  act(() => element("pill").click());
+}
+
+describe("submenu flyout side", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("opens to the left of a menu at the right edge instead of covering it", async () => {
+    mountSubmenuAt(AT_RIGHT_EDGE);
+    await wait(FLYOUT_PLACED_MS);
+    act(() => element("show-row").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    const panel = element("panel").getBoundingClientRect();
+    const flyout = element("panel-show").getBoundingClientRect();
+    expect(flyout.right).toBeLessThanOrEqual(panel.left + MAX_OVERLAP);
+    expect(flyout.left).toBeGreaterThanOrEqual(0);
+  });
+
+  it("opens to the right when there is room", async () => {
+    mountSubmenuAt(AWAY_FROM_EDGE);
+    await wait(FLYOUT_PLACED_MS);
+    act(() => element("show-row").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    const panel = element("panel").getBoundingClientRect();
+    const flyout = element("panel-show").getBoundingClientRect();
+    expect(flyout.left).toBeGreaterThanOrEqual(panel.right - MAX_OVERLAP);
+  });
+});

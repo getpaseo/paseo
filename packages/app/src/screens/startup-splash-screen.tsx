@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { getDesktopDaemonLogs, type DesktopDaemonLogs } from "@/desktop/daemon/desktop-daemon";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { isNative, isWeb } from "@/constants/platform";
+import { useNativeSplashHold } from "@/native-splash";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 interface StartupSplashScreenProps {
@@ -32,7 +33,9 @@ interface StartupSplashScreenProps {
 const GITHUB_ISSUE_URL = "https://github.com/getpaseo/paseo/issues/new";
 const DOCS_URL = "https://paseo.sh/docs";
 
-const LOGO_SIZE = 96;
+// On native this screen sits under the launch splash and takes over when it fades, so its logo
+// matches the launch logo: 135dp wide, which the glyph reaches at this SVG size.
+const LOGO_SIZE = isNative ? 182 : 96;
 const SHIMMER_PEAK_WIDTH = 120;
 const SHIMMER_DURATION_MS = 1800;
 
@@ -273,6 +276,10 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     flexWrap: "wrap",
   },
+  logo: {
+    // Optical: the glyph sits right of the SVG's centre. The launch splash centres the glyph.
+    transform: [{ translateX: isNative ? -4 : 0 }],
+  },
   shimmerMask: {
     width: LOGO_SIZE,
     height: LOGO_SIZE,
@@ -304,6 +311,7 @@ export function StartupSplashScreen({ bootstrapState }: StartupSplashScreenProps
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
 
   const isError = bootstrapState !== undefined && bootstrapState.splashError !== null;
+  useNativeSplashHold(!isError);
 
   useEffect(() => {
     if (!isError) {
@@ -385,7 +393,9 @@ export function StartupSplashScreen({ bootstrapState }: StartupSplashScreenProps
     return (
       <View testID="startup-splash" style={styles.container}>
         <TitlebarDragRegion />
-        <LogoShimmer />
+        <View style={styles.logo}>
+          <LogoShimmer />
+        </View>
       </View>
     );
   }

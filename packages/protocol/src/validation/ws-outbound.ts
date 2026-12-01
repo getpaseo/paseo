@@ -6,6 +6,7 @@ import {
 } from "../generated/validation/ws-outbound.aot.js";
 import type { SessionOutboundMessage, WSOutboundMessage } from "../messages.js";
 import { omitUnsupportedWorkspaceTabs } from "./unsupported-workspace-tabs.js";
+import { safeParseSkippingUnknownVariants, type WireReadResult } from "./unknown-variants.js";
 
 type ValidationResult<T> = { success: true; data: T } | { success: false; error: z.ZodError };
 
@@ -37,7 +38,21 @@ function underMessage(issue: z.core.$ZodIssue): z.core.$ZodIssue {
   }
 }
 
+/**
+ * Validates one daemon message. List elements with a variant this client does not know are
+ * skipped and reported in `skipped`; see `unknown-variants.ts`.
+ */
 export function validateWSOutboundMessage(
+  input: unknown,
+  onUnsupportedWorkspaceTabs?: (messageType: SessionOutboundMessage["type"]) => void,
+): WireReadResult<WSOutboundMessage> {
+  return safeParseSkippingUnknownVariants(
+    { safeParse: (value) => validateExactly(value, onUnsupportedWorkspaceTabs) },
+    input,
+  );
+}
+
+function validateExactly(
   input: unknown,
   onUnsupportedWorkspaceTabs?: (messageType: SessionOutboundMessage["type"]) => void,
 ): ValidationResult<WSOutboundMessage> {

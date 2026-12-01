@@ -126,20 +126,30 @@ class PiCliRuntimeSession implements PiRuntimeSession {
     message: string,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
   ): Promise<PiPromptAck> {
-    const { id: requestId, promise } = this.options.process.startRequest({
-      type: "prompt",
-      message,
-      ...(images?.length ? { images } : {}),
-      // Pi can be busy with a run it started itself (an extension message, a background
-      // result) before it reports agent_start. It rejects a bare prompt then; followUp queues
-      // the prompt into that run. Pi ignores the option when it is idle.
-      streamingBehavior: "followUp",
-    });
+    // Pi answers after extension preflight, which can wait for user input or compaction.
+    const { id: requestId, promise } = this.options.process.startRequest(
+      {
+        type: "prompt",
+        message,
+        ...(images?.length ? { images } : {}),
+        // Pi can be busy with a run it started itself (an extension message, a background
+        // result) before it reports agent_start. It rejects a bare prompt then; followUp queues
+        // the prompt into that run. Pi ignores the option when it is idle.
+        streamingBehavior: "followUp",
+      },
+      JSONL_RPC_NO_TIMEOUT,
+    );
     const data = await promise;
     if (typeof data === "object" && data !== null && !Array.isArray(data)) {
-      const { agentInvoked } = data as Record<string, unknown>;
+      const { agentInvoked, disposition } = data as Record<string, unknown>;
       if (typeof agentInvoked === "boolean") {
         return { requestId, agentInvoked };
+      }
+      if (disposition === "handled") {
+        return { requestId, handledByExtension: true };
+      }
+      if (disposition === "started" || disposition === "queued") {
+        return { requestId, agentInvoked: true };
       }
     }
     return { requestId };

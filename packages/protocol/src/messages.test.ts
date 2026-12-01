@@ -147,7 +147,11 @@ describe("workspace tab layout messages", () => {
         : applyResponse(layout);
     const envelope = { type: "session", message };
     const plain = WSOutboundMessageSchema.parse(envelope);
-    expect(validateWSOutboundMessage(envelope)).toEqual({ success: true, data: plain });
+    expect(validateWSOutboundMessage(envelope)).toEqual({
+      success: true,
+      data: plain,
+      skipped: [],
+    });
   });
 
   test("skips future tab kinds and plugin contexts in workspace replies and updates", () => {

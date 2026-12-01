@@ -2421,8 +2421,10 @@ it.each(["replacement", "socket-overflow"] as const)(
         session.send({ type: "input", data: "BURST\r" });
         // Stall only the daemon event loop. The detached worker and PTY keep running,
         // filling the bounded worker socket and forcing its disconnect/re-adoption path.
+        // ConPTY takes 2-6 s to accept the burst on a loaded Windows runner, so give it
+        // far more than that before calling the write stuck.
         const stall = new Int32Array(new SharedArrayBuffer(4));
-        const deadline = Date.now() + 10000;
+        const deadline = Date.now() + 30000;
         while (!existsSync(drained) && Date.now() < deadline) Atomics.wait(stall, 0, 0, 25);
         expect(existsSync(drained), "terminal finished writing the overflow burst").toBe(true);
       }
@@ -2457,7 +2459,7 @@ it.each(["replacement", "socket-overflow"] as const)(
       await viewers.delivery.close();
     }
   },
-  40000,
+  60000,
 );
 
 it.each([true, false])(
@@ -2666,17 +2668,28 @@ it.each([false, true])(
       function nextRow() {
         return "\\x1b[31mrow-" + String(row++).padStart(5,"0") + " 界é🙂 " + "log ".repeat(20) + "\\x1b[0m\\r\\n";
       }
-      // Fill the initial history in batches to avoid a TTY write for every row.
-      for (let start = 0; start < 12050; start += 256) {
-        const count = Math.min(256, 12050 - start);
-        process.stdout.write(Array.from({ length: count }, nextRow).join(""));
+      // Write rows in batches: ConPTY on Windows pays for every TTY write.
+      function writeRows(total) {
+        for (let start = 0; start < total; start += 256) {
+          const count = Math.min(256, total - start);
+          process.stdout.write(Array.from({ length: count }, nextRow).join(""));
+        }
       }
+      writeRows(12050);
       process.stdout.write("READY\\r\\n");
+      // A PTY can split one input write across reads (ConPTY does on Windows),
+      // so match commands against everything read so far, not one chunk.
+      let input = "";
       process.stdin.on("data", data => {
-        if(data.toString().includes("BURST")) {
-          for (let i = 0; i < 4000; i++) process.stdout.write(nextRow());
+        input += data.toString();
+        if (input.includes("BURST")) {
+          input = "";
+          writeRows(4000);
           process.stdout.write("BURST-DONE\\r\\n");
-        } else process.stdout.write("ECHO:" + data.toString() + "\\r\\n");
+        } else if (input.includes("AFTER-CATCH-UP")) {
+          input = "";
+          process.stdout.write("ECHO:AFTER-CATCH-UP\\r\\n");
+        }
       });
       setInterval(()=>{},1000);
     `),

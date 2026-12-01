@@ -103,10 +103,33 @@ test("browses from the directory into a category, a plugin, and its author", asy
     "/plugins/category/git",
   );
   // The source is a folder in a monorepo; issues are filed on the repository.
+  await page.getByRole("button", { name: "More plugin actions" }).click();
   await expect(page.getByRole("link", { name: "Report a bug" })).toHaveAttribute(
     "href",
     "https://github.com/omercnet/paseo-plugins/issues/new",
   );
+  await expect(page.getByRole("link", { name: "Documentation" })).toHaveAttribute(
+    "href",
+    "https://github.com/omercnet/paseo-plugins#fresh-worktrees",
+  );
+  await page.keyboard.press("Escape");
+
+  // Scorecard shows Health, Review, and progressive disclosure for capabilities.
+  await page.getByRole("tab", { name: "Scorecard" }).click();
+  await expect(page.getByText("This plugin is actively maintained.")).toBeVisible();
+  const localCommandsRow = page.getByRole("button", { name: /Local commands/ });
+  await expect(localCommandsRow).toHaveAttribute("aria-expanded", "false");
+  await localCommandsRow.click();
+  await expect(localCommandsRow).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText(/src\/server\/fresh-worktrees\.ts:48/)).toBeVisible();
+
+  // Updates lists published revisions.
+  await page.getByRole("tab", { name: /Updates/ }).click();
+  await expect(page.getByText("Current pin")).toBeVisible();
+  await expect(page.getByText("2.1.0")).toBeVisible();
+
+  // Related plugins section offers up to 6 plugins to keep browsing.
+  await expect(page.getByRole("heading", { level: 2, name: "Related plugins" })).toBeVisible();
 
   await page.getByRole("link", { name: "Omer Cohen" }).click();
   await expect(page).toHaveURL(/\/plugins\/omercnet$/);
@@ -157,6 +180,8 @@ test("shows each plugin's author with their avatar on browse cards", async ({ pa
 test("filters by search and clears to all plugins", async ({ page }) => {
   await page.goto("/");
   await openPlugins(page);
+  // Enter submits only once hydration attaches the search form's handler.
+  await waitForHydration(page);
 
   await submitSearch(page, "graphite");
   await expect(page).toHaveURL(/\/plugins\/all\?q=graphite$/);
@@ -177,7 +202,7 @@ test("filters by search and clears to all plugins", async ({ page }) => {
 test("keeps the directory's ranking window when searching", async ({ page }) => {
   await page.goto("/plugins?window=month");
   await submitSearch(page, "graphite");
-  await expect(page).toHaveURL(/\/plugins\/all\?q=graphite&window=month$/);
+  await expectDirectorySearch(page, "graphite", "month");
   await expect(page.getByRole("link", { name: "This month" })).toHaveAttribute(
     "aria-current",
     "true",
@@ -251,6 +276,7 @@ test("searches from the directory on submit, and Back returns to the directory",
 }) => {
   await page.goto("/");
   await openPlugins(page);
+  await waitForHydration(page);
   const entries = await historyLength(page);
 
   await typeSearch(page, "gra");
@@ -358,10 +384,16 @@ test.describe("search engine visits without JavaScript", () => {
   });
 
   test("renders search results and submits the search form", async ({ page }) => {
-    await page.goto("/plugins/all?q=graphite");
+    await page.goto("/plugins?window=month");
+    await submitSearch(page, "graphite");
+    await expectDirectorySearch(page, "graphite", "month");
     await expect(
       page.getByRole("heading", { level: 1, name: /^Results for “graphite”/ }),
     ).toBeVisible();
+    await expect(page.getByRole("link", { name: "This month" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
     await expect(page.getByRole("main").getByRole("link", { name: /Graphite/ })).toBeVisible();
     await expect(page.getByRole("link", { name: /Dracula/ })).toHaveCount(0);
 
@@ -457,6 +489,15 @@ async function fillSearchWithMissedInputEvent(page: Page, term: string) {
 async function submitSearch(page: Page, term: string) {
   await searchPlugins(page, term);
   await page.keyboard.press("Enter");
+}
+
+async function expectDirectorySearch(page: Page, term: string, window: string) {
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === "/plugins/all" &&
+      url.searchParams.get("q") === term &&
+      url.searchParams.get("window") === window,
+  );
 }
 
 async function typeSearch(page: Page, term: string) {

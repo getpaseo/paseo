@@ -103,8 +103,13 @@ export async function expectQueuedMessageButton(page: Page): Promise<void> {
   });
 }
 
+/** The composer's Stop button. Queued rows also have a Cancel button, so match the whole name. */
+export function agentStopButton(page: Page) {
+  return page.getByRole("button", { name: /^(stop|canceling) agent$/i });
+}
+
 export async function cancelAgent(page: Page): Promise<void> {
-  const stopButton = page.getByRole("button", { name: /stop|cancel/i }).first();
+  const stopButton = agentStopButton(page).first();
   await expect(stopButton).toBeVisible({ timeout: 10_000 });
   await stopButton.click();
 }
@@ -300,9 +305,7 @@ export async function startRunningMockAgent(
   await page.goto(agentUrl);
   await expectComposerVisible(page);
   await client.sendAgentMessage(agent.id, opts.prompt);
-  await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible({
-    timeout: 30_000,
-  });
+  await expect(agentStopButton(page).first()).toBeVisible({ timeout: 30_000 });
   return {
     client,
     repo,
@@ -464,6 +467,12 @@ export async function queueComposerWithButton(page: Page): Promise<void> {
 export async function configureComposerQueueSend(page: Page): Promise<void> {
   await page.addInitScript(() =>
     localStorage.setItem("@paseo:app-settings", JSON.stringify({ sendBehavior: "queue" })),
+  );
+}
+
+export async function configureComposerInterruptSend(page: Page): Promise<void> {
+  await page.addInitScript(() =>
+    localStorage.setItem("@paseo:app-settings", JSON.stringify({ sendBehavior: "interrupt" })),
   );
 }
 

@@ -1548,6 +1548,64 @@ describe("DaemonConfigStore reload", () => {
     });
   });
 
+  describe("plugin entries edited in config.json while the daemon runs", () => {
+    const other = { source: "directory", path: "/other", enabled: true } as const;
+    const local = { source: "directory", path: "/local", enabled: true } as const;
+
+    function disableOther(store: DaemonConfigStore) {
+      return store.patch((current) => ({
+        plugins: { ...current.plugins, other: { ...current.plugins.other!, enabled: false } },
+      }));
+    }
+
+    function removeOther(store: DaemonConfigStore) {
+      return store.patch((current) => {
+        const { other: _removed, ...rest } = current.plugins;
+        return { plugins: rest };
+      });
+    }
+
+    test("keeps a hand-added entry on disk when another plugin changes", async () => {
+      const { paseoHome, store, persisted } = createReloadableStore({
+        initialPersisted: { version: 1, plugins: { other } },
+      });
+      writeConfig(paseoHome, { ...persisted, plugins: { other, local } });
+
+      await disableOther(store);
+
+      expect(loadPersistedConfig(paseoHome).plugins).toEqual({
+        other: { ...other, enabled: false },
+        local,
+      });
+      expect(store.get().plugins).toEqual({ other: { ...other, enabled: false } });
+    });
+
+    test("does not write back an entry removed by hand when another plugin changes", async () => {
+      const { paseoHome, store, persisted } = createReloadableStore({
+        initialPersisted: { version: 1, plugins: { other, local } },
+      });
+      writeConfig(paseoHome, { ...persisted, plugins: { other } });
+
+      await disableOther(store);
+
+      expect(loadPersistedConfig(paseoHome).plugins).toEqual({
+        other: { ...other, enabled: false },
+      });
+    });
+
+    test("removing a plugin deletes only that entry from disk", async () => {
+      const { paseoHome, store, persisted } = createReloadableStore({
+        initialPersisted: { version: 1, plugins: { other } },
+      });
+      writeConfig(paseoHome, { ...persisted, plugins: { other, local } });
+
+      await removeOther(store);
+
+      expect(loadPersistedConfig(paseoHome).plugins).toEqual({ local });
+      expect(store.get().plugins).toEqual({});
+    });
+  });
+
   test("serializes overlapping patches before committing their combined state", async () => {
     const { paseoHome, store } = createReloadableStore();
     const first = store.patch({ appendSystemPrompt: "first" });

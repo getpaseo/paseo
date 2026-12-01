@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/app",
-  "version": "0.18.1",
+  "version": "0.18.2",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -24,6 +24,7 @@
     "test:e2e": "playwright test --project=browser",
     "test:e2e:diff-performance": "cross-env PASEO_DIFF_PERF_E2E=1 playwright test --project=browser e2e/browser/diff-performance.spec.ts",
     "test:e2e:stream-smoothness": "cross-env PASEO_AGENT_STREAM_PERF_E2E=1 playwright test --project=browser e2e/browser/agent-stream-smoothness.spec.ts",
+    "test:e2e:agent-update-cost": "cross-env PASEO_AGENT_UPDATE_PERF_E2E=1 playwright test --project=browser e2e/browser/agent-update-cost.spec.ts",
     "test:e2e:real": "cross-env E2E_FORK_PASEO_HOME_FROM=../../.dev/paseo-home playwright test --project=real-provider",
     "test:e2e:relay-deployment": "npm --prefix ../.. run build:server && npm --prefix ../.. run build:daemon-web-ui && cross-env E2E_FORK_PASEO_HOME_FROM=../../.dev/paseo-home playwright test --project=relay-deployment e2e/browser/relay-deployment-reconnect.real.spec.ts",
     "test:e2e:ui": "playwright test --ui",

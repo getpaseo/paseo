@@ -4,7 +4,6 @@ import {
   computeCanStartDictation,
   type MessageInputEnterContext,
   resolveActiveSendBehavior,
-  resolveComposerFramePhase,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
@@ -197,9 +196,16 @@ describe("dictation transcript behavior", () => {
 
 describe("composer send behavior", () => {
   it("sends immediately when queue mode cannot advance past a permission", () => {
-    expect(resolveActiveSendBehavior("queue", true)).toBe("interrupt");
-    expect(resolveActiveSendBehavior("queue", false)).toBe("queue");
-    expect(resolveActiveSendBehavior("steer", true)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, true)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("queue", false, true)).toBe("queue");
+    expect(resolveActiveSendBehavior("steer", true, true)).toBe("steer");
+  });
+
+  it("steers instead of queueing on a host without a message queue, keeping the turn", () => {
+    expect(resolveActiveSendBehavior("queue", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, false)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("steer", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("interrupt", false, false)).toBe("interrupt");
   });
 
   function actions() {
@@ -613,25 +619,5 @@ describe("fullscreen glyph rail", () => {
     const inkInset =
       (geometry.controlSize - geometry.glyphIconSize) / 2 + (geometry.glyphIconSize * 2) / 24;
     expect(offset + inkInset).toBeCloseTo(0);
-  });
-});
-
-describe("composer frame phase", () => {
-  const rest = { hovered: false, focused: false, readOnly: false, disabled: false };
-
-  it("shows the focus border while the editor has focus, hovered or not", () => {
-    expect(resolveComposerFramePhase({ ...rest, focused: true })).toBe("active");
-    expect(resolveComposerFramePhase({ ...rest, focused: true, hovered: true })).toBe("active");
-  });
-
-  it("shows the hover border only while the pointer is over an unfocused frame", () => {
-    expect(resolveComposerFramePhase({ ...rest, hovered: true })).toBe("hover");
-    expect(resolveComposerFramePhase(rest)).toBe("rest");
-  });
-
-  it("keeps a read-only or disabled frame at rest", () => {
-    const engaged = { ...rest, hovered: true, focused: true };
-    expect(resolveComposerFramePhase({ ...engaged, readOnly: true })).toBe("rest");
-    expect(resolveComposerFramePhase({ ...engaged, disabled: true })).toBe("rest");
   });
 });

@@ -1,4 +1,10 @@
 import {
+  DEFAULT_BROWSER_PROFILE_SLUG,
+  getBrowserProfilePartition,
+  useBrowserProfileCatalog,
+} from "../profiles";
+import { ProfileSelector } from "./profile-selector.electron";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -103,6 +109,7 @@ type ElectronWebview = HTMLElement & {
   goForward?: () => void;
   reload?: () => void;
   stop?: () => void;
+  getWebContentsId(): number;
   loadURL?: (url: string) => Promise<void>;
   getURL?: () => string;
   isLoading?: () => boolean;
@@ -634,28 +641,6 @@ function BrowserProxyStatusPanel({
     );
   }
 
-  if (state.kind === "routed_unsupported") {
-    return (
-      <View style={styles.proxyStatusContainer} testID="browser-proxy-status">
-        <View style={styles.proxyAlertFrame}>
-          <Alert
-            variant="info"
-            title={t("workspace.browser.proxy.routedTitle")}
-            description={t("workspace.browser.proxy.routedDescription")}
-          >
-            <Button
-              variant="outline"
-              onPress={onBrowseLocally}
-              testID="browser-proxy-browse-locally"
-            >
-              {t("workspace.browser.proxy.browseLocally")}
-            </Button>
-          </Alert>
-        </View>
-      </View>
-    );
-  }
-
   if (state.kind === "host_offline") {
     return (
       <View style={styles.proxyStatusContainer} testID="browser-proxy-status">
@@ -841,11 +826,21 @@ export function BrowserPane({
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const browser = useBrowserStore((state) => state.browsersById[browserId] ?? null);
+  const profileSlug = browser?.profileSlug ?? DEFAULT_BROWSER_PROFILE_SLUG;
+  const catalog = useBrowserProfileCatalog();
   const updateBrowser = useBrowserStore((state) => state.updateBrowser);
   const setBrowserViewport = useBrowserStore((state) => state.setBrowserViewport);
   const setBrowserRoutingMode = useBrowserStore((state) => state.setBrowserRoutingMode);
   const proxyState = useHostBrowserProxy({ serverId, routingMode: browser?.routingMode });
-  const activePartition = proxyState.kind === "ready" ? proxyState.partition : null;
+  const isLocalProfileMode =
+    proxyState.kind === "ready" && proxyState.effectiveRoutingMode === "local";
+  let activePartition: string | null = null;
+  if (proxyState.kind === "ready") {
+    activePartition =
+      proxyState.effectiveRoutingMode === "host"
+        ? proxyState.partition
+        : getBrowserProfilePartition(profileSlug);
+  }
   const browserViewport = browser?.viewport ?? RESPONSIVE_BROWSER_VIEWPORT;
   const browserViewportRef = useRef(browserViewport);
   browserViewportRef.current = browserViewport;
@@ -856,12 +851,15 @@ export function BrowserPane({
   const webviewHostRef = useRef<HTMLDivElement | null>(null);
   const webviewClipRef = useRef<HTMLElement | null>(null);
   const urlInputRef = useRef<EditingTextInputHandle | null>(null);
-  const initialUrlRef = useRef(browser?.url ?? "https://example.com");
+  const initialUrlRef = useRef(browser?.url ?? "about:blank");
+  initialUrlRef.current = browser?.url ?? "about:blank";
   const browserIdRef = useRef(browserId);
   browserIdRef.current = browserId;
   const browserRef = useRef(browser);
   browserRef.current = browser;
   const pendingNavigationUrlRef = useRef<string | null>(null);
+  const queuedNavigationUrlRef = useRef<string | null>(null);
+  const navigateRef = useRef<(nextUrl: string) => void>(() => {});
   const annotationMarkersRef = useRef<BrowserAnnotationMarker[]>([]);
   const [selectorMode, setSelectorMode] = useState<"annotate" | "screenshot" | null>(null);
   const selectorControllerRef = useRef<ReturnType<typeof createElementSelectorController> | null>(
@@ -878,7 +876,9 @@ export function BrowserPane({
   // Screenshot is captured at selection time (overlay already torn down, no
   // scroll drift) and reused when the annotation card is submitted.
   const pendingScreenshotRef = useRef<AttachmentMetadata | undefined>(undefined);
-  const [draftUrl, setDraftUrl] = useState(browser?.url ?? "https://example.com");
+  const [draftUrl, setDraftUrl] = useState(
+    browser?.url === "about:blank" ? "" : (browser?.url ?? ""),
+  );
   const workspaceAttachmentScopeKey = useMemo(
     () => buildBrowserAttachmentScopeKey({ cwd, serverId, workspaceId }),
     [cwd, serverId, workspaceId],
@@ -922,7 +922,7 @@ export function BrowserPane({
   browserErrorLabelsRef.current = browserErrorLabels;
 
   useEffect(() => {
-    const nextUrl = browser?.url ?? "https://example.com";
+    const nextUrl = browser?.url === "about:blank" ? "" : (browser?.url ?? "");
     urlInputRef.current?.replaceText(nextUrl);
     setDraftUrl((current) => (current === nextUrl ? current : nextUrl));
   }, [browser?.url]);
@@ -956,7 +956,7 @@ export function BrowserPane({
       const patch = {
         canGoBack: webview.canGoBack?.() ?? false,
         canGoForward: webview.canGoForward?.() ?? false,
-        ...(input?.syncUrl === false
+        ...(input?.syncUrl === false || !currentUrl
           ? {}
           : { url: normalizeWorkspaceBrowserUrl(pendingNavigationUrlRef.current ?? currentUrl) }),
       };
@@ -973,7 +973,6 @@ export function BrowserPane({
 
     const host = webviewHostRef.current;
     const clip = webviewClipRef.current;
-
     if (!activePartition) {
       host?.replaceChildren();
       removeResidentBrowserWebview(browserId);
@@ -999,6 +998,15 @@ export function BrowserPane({
       initialUrl: initialUnsafeNavigationMessage ? "about:blank" : currentUrl,
     });
     webviewRef.current = webview;
+    const onRegistered = () => {
+      if (webview.dataset.registeredPartition && queuedNavigationUrlRef.current) {
+        const queuedUrl = queuedNavigationUrlRef.current;
+        queuedNavigationUrlRef.current = null;
+        navigateRef.current(queuedUrl);
+      }
+    };
+    onRegistered();
+    webview.addEventListener("paseo-profile-registered", onRegistered);
     releaseResidentBrowserWebview(browserId, webview);
     if (isPresentedRef.current) {
       presentBrowserWebview(browserId, webview, host, clip, browserViewportRef.current);
@@ -1032,6 +1040,11 @@ export function BrowserPane({
       syncNavigationState();
     };
     const handleNavigate = (event: Event) => {
+      if (
+        !webview.isConnected ||
+        (event as Event & { isMainFrame?: boolean }).isMainFrame === false
+      )
+        return;
       const nextUrl =
         typeof (event as Event & { url?: unknown }).url === "string"
           ? ((event as Event & { url?: string }).url ?? "")
@@ -1045,6 +1058,7 @@ export function BrowserPane({
         lastError: null,
       });
       setDraftUrl((current) => {
+        if (normalized === "about:blank") return "";
         return current === normalized ? current : normalized;
       });
       syncNavigationState();
@@ -1137,6 +1151,7 @@ export function BrowserPane({
     }
 
     return () => {
+      webview.removeEventListener("paseo-profile-registered", onRegistered);
       sizeObserver?.disconnect();
       webview.removeEventListener("did-start-loading", handleStartLoading);
       webview.removeEventListener("did-stop-loading", handleStopLoading);
@@ -1152,9 +1167,9 @@ export function BrowserPane({
       const browserStillExists = Boolean(
         useBrowserStore.getState().browsersById[browserIdRef.current],
       );
-      if (browserStillExists) {
+      if (browserStillExists && webview.isConnected) {
         releaseResidentBrowserWebview(browserIdRef.current, webview);
-      } else {
+      } else if (!browserStillExists) {
         removeResidentBrowserWebview(browserIdRef.current);
       }
       selectorControllerRef.current?.stopForWebview(webview);
@@ -1192,18 +1207,12 @@ export function BrowserPane({
 
   const navigate = useCallback(
     (nextUrl: string) => {
+      if (!nextUrl.trim()) {
+        return;
+      }
       const normalizedUrl = normalizeWorkspaceBrowserUrl(nextUrl);
-      const webview = webviewRef.current;
       const unsafeNavigationMessage = getUnsafeNavigationMessage(normalizedUrl, browserErrorLabels);
       const previousUrl = browserRef.current?.url ?? initialUrlRef.current;
-      pendingNavigationUrlRef.current = unsafeNavigationMessage ? null : normalizedUrl;
-      updateBrowserRef.current(browserIdRef.current, {
-        url: normalizedUrl,
-        isLoading: unsafeNavigationMessage === null,
-        ...(normalizedUrl !== previousUrl ? { faviconUrl: null } : {}),
-        lastError: null,
-      });
-      setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
       if (unsafeNavigationMessage) {
         updateBrowserRef.current(browserIdRef.current, {
           isLoading: false,
@@ -1211,6 +1220,27 @@ export function BrowserPane({
         });
         return;
       }
+      const webview = webviewRef.current;
+      if (!webview?.isConnected || !webview.dataset.registeredPartition) {
+        // Queue navigation submitted before did-attach finishes registering the guest.
+        queuedNavigationUrlRef.current = normalizedUrl;
+        setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
+        updateBrowserRef.current(browserIdRef.current, {
+          url: normalizedUrl,
+          isLoading: true,
+          lastError: null,
+        });
+        return;
+      }
+      queuedNavigationUrlRef.current = null;
+      pendingNavigationUrlRef.current = normalizedUrl;
+      updateBrowserRef.current(browserIdRef.current, {
+        url: normalizedUrl,
+        isLoading: true,
+        ...(normalizedUrl !== previousUrl ? { faviconUrl: null } : {}),
+        lastError: null,
+      });
+      setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
       if (webview?.loadURL) {
         void webview.loadURL(normalizedUrl).catch((error: unknown) => {
           const message = getLoadUrlRejectionMessage(error, browserErrorLabels.failedToLoad);
@@ -1229,6 +1259,27 @@ export function BrowserPane({
       }
     },
     [browserErrorLabels],
+  );
+  navigateRef.current = navigate;
+
+  const refetchCatalog = catalog.refetch;
+  const refreshProfiles = useCallback(() => {
+    void refetchCatalog();
+  }, [refetchCatalog]);
+  const selectProfile = useCallback(
+    (nextSlug: string) => {
+      const current = useBrowserStore.getState().browsersById[browserId];
+      if (!current || current.profileSlug === nextSlug) {
+        return;
+      }
+      updateBrowser(browserId, {
+        profileSlug: nextSlug,
+        canGoBack: false,
+        canGoForward: false,
+        lastError: null,
+      });
+    },
+    [browserId, updateBrowser],
   );
 
   const handleBack = useCallback(() => {
@@ -1589,6 +1640,13 @@ export function BrowserPane({
     ],
     [],
   );
+  const profileTriggerStyle = useCallback(
+    ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
+      styles.profileTriggerButton,
+      (hovered || pressed) && styles.iconButtonHovered,
+    ],
+    [],
+  );
   const backIconButtonStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
       styles.iconButton,
@@ -1755,6 +1813,15 @@ export function BrowserPane({
             initialValue={draftUrl}
           />
         </View>
+        {isLocalProfileMode ? (
+          <ProfileSelector
+            selectedSlug={profileSlug}
+            catalog={catalog.data ?? []}
+            triggerStyle={profileTriggerStyle}
+            onSelect={selectProfile}
+            refresh={refreshProfiles}
+          />
+        ) : null}
         <View style={styles.chromeRight}>
           <DeviceSizeMenu
             selectedId={selectedDeviceSizeId}
@@ -1804,11 +1871,16 @@ export function BrowserPane({
           </ToolbarButton>
         </View>
       </View>
-      {browser?.lastError ? (
+      {catalog.error || browser?.lastError ? (
         <View style={styles.errorRow}>
           <Text numberOfLines={1} style={errorTextStyle}>
-            {browser.lastError}
+            {browser?.lastError ?? t("workspace.browser.profiles.loadFailed")}
           </Text>
+          {!browser?.lastError && catalog.error ? (
+            <Button variant="ghost" size="sm" onPress={refreshProfiles}>
+              {t("common.actions.retry")}
+            </Button>
+          ) : null}
         </View>
       ) : null}
       <View
@@ -1999,6 +2071,14 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  profileTriggerButton: {
+    minWidth: 28,
+    height: 28,
+    paddingHorizontal: theme.spacing[1.5],
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   selectorActiveButton: {
     backgroundColor: `${String(theme.colors.accent)}20`,
   },
@@ -2028,6 +2108,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 0,
   },
   errorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
     borderBottomWidth: 1,
@@ -2035,6 +2118,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
   },
   metaError: {
+    flex: 1,
     fontSize: theme.fontSize.sm,
   },
   webviewWrap: {

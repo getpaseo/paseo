@@ -18,6 +18,9 @@ press "id=\"combined-model-selector\""
 wait "id=\"model-provider-${PROVIDER_ID}\"" 10000
 press "id=\"model-provider-${PROVIDER_ID}\""
 wait "id=\"model-row-${PROVIDER_ID}-${MODEL_ID}\"" 3000
+# Back takes the header's step to the provider list first, then dismisses the modal.
+back
+wait "id=\"model-provider-${PROVIDER_ID}\"" 3000
 back
 wait "id=\"combined-model-selector\" label=\"Select model (${MODEL_LABEL})\"" 3000
 close
