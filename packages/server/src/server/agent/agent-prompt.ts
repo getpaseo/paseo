@@ -10,7 +10,7 @@ import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type { ActiveTurnBehavior, AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
-import { ForegroundPromptStart } from "./agent-run-state.js";
+import { ForegroundPromptStart, type ForegroundPromptMode } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -42,6 +42,7 @@ export class AgentModeUnavailableError extends Error {}
 export class AgentTurnStartRejectedError extends Error {}
 
 export interface StartAgentRunOptions {
+  mode?: ForegroundPromptMode;
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
   skipPluginReload?: boolean;
@@ -194,7 +195,7 @@ export async function startAgentRun(
   agentId: string,
   prompt: AgentPromptInput,
   logger: Logger,
-  options?: StartAgentRunOptions,
+  options: StartAgentRunOptions = {},
 ): Promise<PromptDispatchResult> {
   const snapshot = agentManager.getAgent(agentId);
   logger.trace(
@@ -204,32 +205,40 @@ export async function startAgentRun(
       providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
       turnId: snapshot?.activeForegroundTurnId ?? undefined,
       promptType: typeof prompt === "string" ? "string" : "structured",
-      hasRunOptions: Boolean(options?.runOptions),
-      replaceRunning: Boolean(options?.replaceRunning),
+      hasRunOptions: Boolean(options.runOptions),
+      replaceRunning: Boolean(options.replaceRunning),
     },
     "agent.session.start_stream.request",
   );
   // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
   // in-flight turn — replaceAgentRun would interrupt the running turn. The
   // intercept lives at this layer so it covers every prompt entrypoint.
-  const admit = options?.admit;
-  const admitCommand = admit
-    ? () => {
-        if (!admit()) throw new Error("Queued agent message was withdrawn");
-      }
-    : undefined;
+  const admit = options.admit;
+  const beforeDispatch = options.mode?.beforeDispatch;
+  const admitCommand =
+    admit || beforeDispatch
+      ? () => {
+          if (admit?.() === false) throw new Error("Queued agent message was withdrawn");
+          return beforeDispatch?.();
+        }
+      : undefined;
   if (
     await agentManager.tryRunOutOfBand(
       agentId,
       prompt,
-      toSubmissionOptions(options?.runOptions, options?.uploadedImages),
+      toSubmissionOptions(options.runOptions, options.uploadedImages),
       admitCommand,
     )
   ) {
-    options?.onDispatch?.("out_of_band");
+    options.onDispatch?.("out_of_band");
     return { disposition: "out_of_band" };
   }
-  const promptStart = new ForegroundPromptStart(agentId, admit, options?.switchReservationToken);
+  const promptStart = new ForegroundPromptStart(
+    agentId,
+    admit,
+    options.switchReservationToken,
+    options.mode,
+  );
   try {
     return await startAgentRunWithPluginRecovery(
       agentManager,
@@ -478,7 +487,7 @@ async function resolvePromptSource(
 
 /**
  * Full send-prompt orchestration: (optional unarchive) → load → (optional
- * mode change) → start run.
+ * mode change inside the run reservation) → start run.
  *
  * Every surface that sends a prompt to an agent (Session/WS, MCP, CLI-through-MCP,
  * chat mentions, notify-on-finish) MUST go through this so behavior can never
@@ -543,6 +552,13 @@ export async function sendPreparedPromptToAgent(
     }
   }
 
+  const assertIdle = () => {
+    if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {
+      throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
+    }
+  };
+  // Loading waits for lifecycle mutations, including a reserved turn's mode setup.
+  assertIdle();
   try {
     await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
@@ -558,26 +574,18 @@ export async function sendPreparedPromptToAgent(
     throw error;
   }
 
-  if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {
-    throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
-  }
-  if (params.sessionMode) {
-    try {
-      await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
-    } catch (error) {
-      // The provider refused the mode. If the session does not list it, no retry can succeed.
-      params.agentManager.assertModeAvailable(params.agentId, params.sessionMode);
-      throw error;
-    }
-  }
-
-  await params.beforeDispatch?.();
+  assertIdle();
+  const mode = params.sessionMode
+    ? { id: params.sessionMode, beforeDispatch: params.beforeDispatch }
+    : undefined;
+  if (!mode) await params.beforeDispatch?.();
   if (!params.idleOnly && params.admit?.() === false) {
     throw new Error("Queued agent message was withdrawn");
   }
   return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
     replaceRunning: params.replaceRunning ?? !params.idleOnly,
     idleOnly: params.idleOnly,
+    mode,
     admit: params.admit,
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,
