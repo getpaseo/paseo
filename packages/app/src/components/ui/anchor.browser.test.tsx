@@ -82,6 +82,18 @@ const COMPOSER_ANCHOR_STYLE = { width: 360, height: 48 } as const;
 const PORTAL_LAYER_STYLE = { position: "absolute", inset: 0, pointerEvents: "none" } as const;
 const INITIAL_ANCHOR_AT_REST = { x: 0, y: 0, width: 360, height: 48, hostHeight: 700 } as const;
 const AUTOCOMPLETE_BODY_STYLE = { height: 80 } as const;
+const CLIPPED_SCROLL_BOX = {
+  width: 300,
+  height: 120,
+  overflow: "hidden",
+  position: "relative",
+  display: "flex",
+  alignItems: "center",
+  marginLeft: 200,
+  marginTop: 320,
+} as const;
+const CLIPPED_TRIGGER_STYLE = { width: 80, height: 32, flexShrink: 0 } as const;
+const CLIPPED_SPACER_BASE = 260;
 
 const activeCleanups: Array<() => Promise<void>> = [];
 
@@ -453,6 +465,85 @@ describe("useAnchorLayoutObserver across anchored surfaces", () => {
         composer.left < beforeComposer.left - 100 &&
         Math.abs(popover.left - composer.left) < 2 &&
         Math.abs(popover.width - composer.width) < 2
+      );
+    });
+  });
+
+  test("HoverCard still follows a partly clipped trigger when a sibling shifts it deeper into or out of an overflow-hidden container", async () => {
+    let setSpacerWidth!: (width: number) => void;
+
+    function ClippedTriggerFixture() {
+      const [spacerWidth, _setSpacerWidth] = useState(CLIPPED_SPACER_BASE);
+      setSpacerWidth = _setSpacerWidth;
+
+      return (
+        <PortalProvider shouldAddRootHost={false}>
+          <div style={RELATIVE_ROW_FULL}>
+            <FloatingPanelPortalHostNameProvider hostName="clipped-host">
+              <div style={CLIPPED_SCROLL_BOX}>
+                <SidebarSpacer width={spacerWidth} />
+                <HoverCard>
+                  <HoverCardTrigger focusable accessibilityLabel="Clipped trigger">
+                    <View testID="clipped-trigger" style={CLIPPED_TRIGGER_STYLE} />
+                  </HoverCardTrigger>
+                  <HoverCardContent
+                    placement="top"
+                    offset={8}
+                    testID="clipped-hover-card"
+                    style={HOVER_CARD_STYLE}
+                  >
+                    <Text>Clipped card</Text>
+                  </HoverCardContent>
+                </HoverCard>
+              </div>
+            </FloatingPanelPortalHostNameProvider>
+            <FloatingPanelPortalHost name="clipped-host" />
+          </div>
+        </PortalProvider>
+      );
+    }
+
+    await mountInBrowser(<ClippedTriggerFixture />);
+
+    const triggerEl = document.querySelector('[data-testid="clipped-trigger"]')?.parentElement;
+    if (!triggerEl) throw new Error("Clipped trigger missing");
+    await act(async () => {
+      triggerEl.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    });
+
+    await waitForCondition(() => {
+      const trigger = getRequiredRect('[data-testid="clipped-trigger"]');
+      const card = getRequiredRect('[data-testid="clipped-hover-card"]');
+      return Math.abs(card.left + card.width / 2 - (trigger.left + trigger.width / 2)) < 2;
+    });
+
+    // Wait several frames so observeElementMove settles through slack=0 -> slack=1 -> clipped arm.
+    await waitForLayoutSettled();
+    await waitForLayoutSettled();
+
+    const initialTrigger = getRequiredRect('[data-testid="clipped-trigger"]');
+
+    // Shift deeper into the right clip (no watched ancestor resizes; CLIPPED_SCROLL_BOX stays 300px).
+    await act(async () => setSpacerWidth(CLIPPED_SPACER_BASE + 20));
+    await waitForCondition(() => {
+      const trigger = getRequiredRect('[data-testid="clipped-trigger"]');
+      const card = getRequiredRect('[data-testid="clipped-hover-card"]');
+      return (
+        trigger.left > initialTrigger.left + 15 &&
+        Math.abs(card.left + card.width / 2 - (trigger.left + trigger.width / 2)) < 2
+      );
+    });
+
+    await waitForLayoutSettled();
+
+    // Shift back out of the right clip (still partly clipped, visible ratio increases).
+    await act(async () => setSpacerWidth(CLIPPED_SPACER_BASE - 20));
+    await waitForCondition(() => {
+      const trigger = getRequiredRect('[data-testid="clipped-trigger"]');
+      const card = getRequiredRect('[data-testid="clipped-hover-card"]');
+      return (
+        trigger.left < initialTrigger.left - 15 &&
+        Math.abs(card.left + card.width / 2 - (trigger.left + trigger.width / 2)) < 2
       );
     });
   });

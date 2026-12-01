@@ -24,3 +24,8 @@ export {
   type AnchorLayoutObserverOptions,
   type AnchorTarget,
 } from "./internal/observe-layout";
+export {
+  useAnchorGeometry,
+  type AnchorGeometry,
+  type UseAnchorGeometryOptions,
+} from "./internal/use-anchor-geometry";

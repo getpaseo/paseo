@@ -7,7 +7,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,13 +31,8 @@ import { isNative, isWeb } from "@/constants/platform";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 import {
   holdSurfaceEdge,
-  isSameRect,
-  isSameSize,
-  readElementRectSync,
-  readViewportSize,
   surfaceFrameStyles,
-  useAnchorLayoutObserver,
-  type Size,
+  useAnchorGeometry,
   type SurfacePosition,
 } from "./anchor";
 
@@ -131,21 +125,6 @@ function useControllableOpenState({
     [isControlled, onOpenChange],
   );
   return [value, setValue];
-}
-
-function measureElement(element: TooltipTriggerElement): Promise<Rect> {
-  if (isWeb && element instanceof HTMLElement) {
-    const { x, y, width, height } = element.getBoundingClientRect();
-    return Promise.resolve({ x, y, width, height });
-  }
-  if ("measureInWindow" in element) {
-    return new Promise((resolve) => {
-      element.measureInWindow((x, y, width, height) => {
-        resolve({ x, y, width, height });
-      });
-    });
-  }
-  throw new Error("A DOM tooltip trigger requires the web platform");
 }
 
 function resolveActualSide(args: {
@@ -484,68 +463,19 @@ export function TooltipContent({
   maxWidth?: number;
 }>): ReactElement | null {
   const ctx = useTooltipContext("TooltipContent");
-  const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
-  const [viewportSize, setViewportSize] = useState<Size>(() => readViewportSize());
   const isActive = ctx.open && ctx.enabled;
-  const activeRef = useRef(isActive);
-  useLayoutEffect(() => {
-    activeRef.current = isActive;
+  const { triggerRect, viewport: viewportSize } = useAnchorGeometry({
+    enabled: isActive,
+    anchorRef: ctx.triggerRef,
+    sync: true,
   });
 
   useEffect(() => {
-    if (!isActive || !ctx.triggerRef.current) {
-      setTriggerRect(null);
+    if (!isActive) {
       setContentSize(null);
-      return () => {};
     }
-
-    const nextViewport = readViewportSize();
-    setViewportSize((current) => (isSameSize(current, nextViewport) ? current : nextViewport));
-
-    const syncRect = readElementRectSync(ctx.triggerRef.current);
-    if (syncRect) {
-      setTriggerRect((current) => (isSameRect(current, syncRect) ? current : syncRect));
-      return () => {};
-    }
-
-    let cancelled = false;
-
-    void measureElement(ctx.triggerRef.current).then((rect) => {
-      if (!cancelled) setTriggerRect((current) => (isSameRect(current, rect) ? current : rect));
-      return undefined;
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [ctx.triggerRef, isActive]);
-
-  const syncLayout = useCallback(() => {
-    if (!activeRef.current) return;
-    const nextViewport = readViewportSize();
-    setViewportSize((current) => (isSameSize(current, nextViewport) ? current : nextViewport));
-    const trigger = ctx.triggerRef.current;
-    if (!trigger) return;
-    const syncRect = readElementRectSync(trigger);
-    if (syncRect) {
-      if (syncRect.width === 0 && syncRect.height === 0) return;
-      setTriggerRect((current) => (isSameRect(current, syncRect) ? current : syncRect));
-      return;
-    }
-    void measureElement(trigger).then((rect) => {
-      if (!activeRef.current) return undefined;
-      setTriggerRect((current) => (isSameRect(current, rect) ? current : rect));
-      return undefined;
-    });
-  }, [ctx.triggerRef]);
-
-  useAnchorLayoutObserver({
-    enabled: isActive,
-    anchorRef: ctx.triggerRef,
-    onLayoutChange: syncLayout,
-    sync: true,
-  });
+  }, [isActive]);
 
   const position = useMemo<SurfacePosition | null>(() => {
     if (!triggerRect || !contentSize) return null;

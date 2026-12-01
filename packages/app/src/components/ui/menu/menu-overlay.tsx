@@ -7,7 +7,6 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type ReactElement,
   type RefObject,
@@ -33,13 +32,8 @@ import {
   fitSurfaceWidth,
   getTransformOrigin,
   holdSurfaceEdge,
-  isSameRect,
-  isSameSize,
-  measureElement,
-  readElementRectSync,
-  readViewportSize,
   surfaceFrameStyles,
-  useAnchorLayoutObserver,
+  useAnchorGeometry,
   type Alignment,
   type Placement,
   type Rect,
@@ -122,13 +116,13 @@ export function useAnchoredPosition({
    */
   flipHorizontal?: boolean;
 }) {
-  const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<Size | null>(null);
-  const [viewportSize, setViewportSize] = useState<Size>(() => readViewportSize());
   const [heldSide, setHeldSide] = useState<Placement | null>(null);
-  const openRef = useRef(open);
-  useLayoutEffect(() => {
-    openRef.current = open;
+  const { triggerRect, viewport: viewportSize } = useAnchorGeometry({
+    enabled: open,
+    anchorRef,
+    anchorRect,
+    sync: true,
   });
 
   const visibleContentSize = useMemo(() => {
@@ -147,70 +141,10 @@ export function useAnchoredPosition({
 
   useEffect(() => {
     if (!open) {
-      setTriggerRect(null);
       setContentSize(null);
       setHeldSide(null);
-      return undefined;
     }
-
-    const nextViewport = readViewportSize();
-    setViewportSize((current) => (isSameSize(current, nextViewport) ? current : nextViewport));
-
-    if (anchorRect) {
-      setTriggerRect(anchorRect);
-      return undefined;
-    }
-
-    if (!anchorRef.current) {
-      setTriggerRect(null);
-      return undefined;
-    }
-
-    const syncRect = readElementRectSync(anchorRef.current);
-    if (syncRect) {
-      setTriggerRect((current) => (isSameRect(current, syncRect) ? current : syncRect));
-      return undefined;
-    }
-
-    let cancelled = false;
-
-    // The app draws edge-to-edge, so measureInWindow and the full-screen Modal share one
-    // coordinate space that starts at the screen top; no status bar offset applies.
-    void measureElement(anchorRef.current).then((rect) => {
-      if (cancelled) return undefined;
-      setTriggerRect((current) => (isSameRect(current, rect) ? current : rect));
-      return undefined;
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [anchorRect, anchorRef, open]);
-
-  const syncAnchorLayout = useCallback(() => {
-    if (!openRef.current) return;
-    const nextViewport = readViewportSize();
-    setViewportSize((current) => (isSameSize(current, nextViewport) ? current : nextViewport));
-    if (anchorRect || !anchorRef.current) return;
-    const syncRect = readElementRectSync(anchorRef.current);
-    if (syncRect) {
-      if (syncRect.width === 0 && syncRect.height === 0) return;
-      setTriggerRect((current) => (isSameRect(current, syncRect) ? current : syncRect));
-      return;
-    }
-    void measureElement(anchorRef.current).then((rect) => {
-      if (!openRef.current) return undefined;
-      setTriggerRect((current) => (isSameRect(current, rect) ? current : rect));
-      return undefined;
-    });
-  }, [anchorRect, anchorRef]);
-
-  useAnchorLayoutObserver({
-    enabled: open,
-    anchorRef,
-    onLayoutChange: syncAnchorLayout,
-    sync: true,
-  });
+  }, [open]);
 
   const placementResult = useMemo(() => {
     if (!triggerRect || !visibleContentSize) return null;

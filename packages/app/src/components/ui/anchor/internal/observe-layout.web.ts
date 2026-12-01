@@ -33,12 +33,63 @@ function collectBoxAndAncestors(targets: Set<Element>, element: HTMLElement | nu
 }
 
 const MOVE_EPSILON_PX = 0.5;
+const CLIPPED_RATIO_EPSILON = 0.001;
+const MIN_VISIBLE_THRESHOLD = 1e-7;
+
+interface ClippedArmOptions {
+  ratio: number;
+  relaxTop: boolean;
+  relaxRight: boolean;
+  relaxBottom: boolean;
+  relaxLeft: boolean;
+}
+
+interface MoveArmConfig {
+  slack: number;
+  clipped?: ClippedArmOptions;
+}
+
+function buildClippedThreshold(ratio: number): number[] {
+  if (ratio <= 0) return [MIN_VISIBLE_THRESHOLD];
+  const lower = Math.max(MIN_VISIBLE_THRESHOLD, ratio - CLIPPED_RATIO_EPSILON);
+  const upper = Math.min(1, ratio + CLIPPED_RATIO_EPSILON);
+  return lower === upper ? [lower] : [lower, upper];
+}
+
+function detectClippedEdges(entry: IntersectionObserverEntry, rect: DOMRect): ClippedArmOptions {
+  const ir = entry.intersectionRect;
+  const ratio = entry.intersectionRatio;
+  if (ratio <= 0 || ir.width <= 0 || ir.height <= 0) {
+    return {
+      ratio: 0,
+      relaxTop: true,
+      relaxRight: true,
+      relaxBottom: true,
+      relaxLeft: true,
+    };
+  }
+  const clippedTop = ir.top > rect.top + MOVE_EPSILON_PX;
+  const clippedRight = ir.right < rect.right - MOVE_EPSILON_PX;
+  const clippedBottom = ir.bottom < rect.bottom - MOVE_EPSILON_PX;
+  const clippedLeft = ir.left > rect.left + MOVE_EPSILON_PX;
+  // Relax the inset opposite each clipped edge so movement out of the clip increases
+  // intersectionRatio above the upper threshold while movement deeper into the clip drops it.
+  return {
+    ratio,
+    relaxTop: clippedBottom,
+    relaxRight: clippedLeft,
+    relaxBottom: clippedTop,
+    relaxLeft: clippedRight,
+  };
+}
 
 /**
  * Watches for visual position shifts of `element` that happen without any ancestor resizing
  * (for example, a sibling button mounting inside a fixed-width flex row or a CSS transform).
  * Uses a viewport-clipped IntersectionObserver tightly boxed around the element's current rect,
- * re-armed on the next animation frame whenever the element moves.
+ * re-armed on the next animation frame whenever the element moves. Partly clipped triggers stay
+ * watched by bracketing their visible intersectionRatio and relaxing the inset opposite clipped
+ * edges.
  */
 function observeElementMove(
   element: HTMLElement,
@@ -69,18 +120,18 @@ function observeElementMove(
     }
   };
 
-  const scheduleArm = (slack = 0) => {
+  const scheduleArm = (config: MoveArmConfig = { slack: 0 }) => {
     if (disposed) return;
     if (rearmFrame !== null) {
       cancelAnimationFrame(rearmFrame);
     }
     rearmFrame = requestAnimationFrame(() => {
       rearmFrame = null;
-      arm(slack);
+      arm(config);
     });
   };
 
-  const arm = (slack = 0) => {
+  const arm = (config: MoveArmConfig = { slack: 0 }) => {
     if (disposed || !element.isConnected) return;
     cleanupObserver();
 
@@ -96,37 +147,39 @@ function observeElementMove(
       lastKnownRect = { x: rect.x, y: rect.y };
     }
 
-    // Only arm when the element lies within the viewport; off-screen elements cannot achieve
-    // ratio 1 and would otherwise fire immediately on re-arm.
-    if (
-      rect.top < 0 ||
-      rect.left < 0 ||
-      rect.bottom > root.clientHeight ||
-      rect.right > root.clientWidth
-    ) {
-      return;
-    }
-
-    const insetTop = Math.max(0, Math.floor(rect.top) - slack);
-    const insetLeft = Math.max(0, Math.floor(rect.left) - slack);
-    const insetRight = Math.max(0, Math.floor(root.clientWidth - rect.right) - slack);
-    const insetBottom = Math.max(0, Math.floor(root.clientHeight - rect.bottom) - slack);
-    const rootMargin = `${-insetTop}px ${-insetRight}px ${-insetBottom}px ${-insetLeft}px`;
+    const { slack, clipped } = config;
+    const insetTop = clipped?.relaxTop ? 0 : Math.max(0, Math.floor(rect.top) - slack);
+    const insetLeft = clipped?.relaxLeft ? 0 : Math.max(0, Math.floor(rect.left) - slack);
+    const insetRight = clipped?.relaxRight
+      ? 0
+      : Math.max(0, Math.floor(root.clientWidth - rect.right) - slack);
+    const insetBottom = clipped?.relaxBottom
+      ? 0
+      : Math.max(0, Math.floor(root.clientHeight - rect.bottom) - slack);
+    const rootMargin =
+      clipped && clipped.ratio <= 0
+        ? "0px"
+        : `${-insetTop}px ${-insetRight}px ${-insetBottom}px ${-insetLeft}px`;
+    const threshold = clipped ? buildClippedThreshold(clipped.ratio) : 1;
     const armedRect = { x: rect.x, y: rect.y };
     let firstRun = true;
 
     io = new IntersectionObserver(
       (entries) => {
         if (disposed) return;
-        const ratio = entries[0]?.intersectionRatio ?? 1;
+        const entry = entries[0];
+        const ratio = entry?.intersectionRatio ?? 1;
         if (firstRun) {
           firstRun = false;
-          if (ratio < 1) {
+          if (!clipped && ratio < 1) {
             io?.disconnect();
             io = null;
-            // Sub-pixel coordinates can produce ratio < 1 at slack 0; retry once with 1px slack.
             if (slack === 0) {
-              scheduleArm(1);
+              // Sub-pixel coordinates can produce ratio < 1 at slack 0; retry once with 1px slack.
+              scheduleArm({ slack: 1 });
+            } else if (entry) {
+              // Genuinely clipped by a scroll container or viewport edge: bracket the visible ratio.
+              scheduleArm({ slack: 1, clipped: detectClippedEdges(entry, rect) });
             }
           }
           return;
@@ -139,15 +192,15 @@ function observeElementMove(
         if (moved) {
           onMove();
         }
-        scheduleArm(0);
+        scheduleArm({ slack: 0 });
       },
-      { root: document, rootMargin, threshold: 1 },
+      { root: document, rootMargin, threshold },
     );
 
     io.observe(element);
   };
 
-  arm(0);
+  arm({ slack: 0 });
 
   return {
     rearm: (knownRect?: { x: number; y: number } | null) => {
@@ -160,7 +213,7 @@ function observeElementMove(
       }
       io?.disconnect();
       io = null;
-      scheduleArm(0);
+      scheduleArm({ slack: 0 });
     },
     dispose: () => {
       disposed = true;
