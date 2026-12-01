@@ -222,15 +222,17 @@ export async function ownerIsAlive(unit, read = readFile) {
   }
 }
 
+export function workloadScopeName({ agentId, pid, ticks }) {
+  const agent = (agentId ?? "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 70) || "manual";
+  return `paseo-agent-${agent}-${pid}-${ticks}-${randomUUID()}.scope`;
+}
+
 async function run(args) {
   const parent = process.ppid;
   const parsed = parseRun(args);
   assertAggregateLimits(await inspect(SLICE));
-  const agent = (process.env.PASEO_AGENT_ID ?? "manual")
-    .replace(/[^a-zA-Z0-9_-]/g, "_")
-    .slice(0, 70);
   const ticks = processStartTicks(await readFile("/proc/self/stat", "utf8"));
-  const unit = `paseo-agent-${agent}-${process.pid}-${ticks}-${randomUUID()}.scope`;
+  const unit = workloadScopeName({ agentId: process.env.PASEO_AGENT_ID, pid: process.pid, ticks });
   let exited = false;
   const workload = launchCommand(
     "systemd-run",

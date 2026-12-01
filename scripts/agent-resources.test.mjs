@@ -9,6 +9,7 @@ import {
   assertAggregateLimits,
   parseRun,
   scopeArguments,
+  workloadScopeName,
   assertStoppable,
   parseProperties,
   superviseScope,
@@ -41,6 +42,27 @@ test("workload arguments preserve literal argv and keep credentials out of scope
   assert.ok(args.includes("--property=RuntimeMaxSec=60s"));
   assert.ok(args.includes("--property=MemoryMax=8G"));
   assert.ok(args.includes("--description=Paseo agent workload"));
+});
+
+test("empty and unset agent IDs produce scopes the reaper can verify", async () => {
+  for (const agentId of ["", undefined]) {
+    const owned = workloadScopeName({ agentId, pid: 123, ticks: "456" });
+    assert.match(owned, /^paseo-agent-manual-123-456-[0-9a-f-]{36}\.scope$/);
+    assert.doesNotThrow(() =>
+      scopeArguments({ unit: owned, command: ["true"], timeoutSeconds: null }),
+    );
+    let inspected;
+    assert.equal(
+      await ownerIsAlive(owned, async (filename) => {
+        inspected = filename;
+        const error = new Error("wrapper gone");
+        error.code = "ENOENT";
+        throw error;
+      }),
+      false,
+    );
+    assert.equal(inspected, "/proc/123/stat");
+  }
 });
 
 test("scope stop refuses services, other slices, and this session's containing scope", () => {
