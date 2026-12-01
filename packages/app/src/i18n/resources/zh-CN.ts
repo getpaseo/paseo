@@ -871,6 +871,7 @@ export const zhCN: TranslationResources = {
         openTunnelUrl: "打开 {{scriptName}} 的隧道 URL",
         copyTunnelUrl: "复制 {{scriptName}} 的隧道 URL",
         stopTunnel: "停止 {{scriptName}} 的隧道",
+        tunnel: "{{scriptName}} 的隧道",
         script: "{{scriptName}} script",
       },
       tunnel: {
@@ -888,6 +889,7 @@ export const zhCN: TranslationResources = {
         openFailed: "无法为 {{scriptName}} 打开隧道",
         stopFailed: "无法停止 {{scriptName}} 的隧道",
         errorFallback: "隧道连接失败。",
+        unavailable: "不可用",
       },
       states: {
         exitCode: "exit {{code}}",

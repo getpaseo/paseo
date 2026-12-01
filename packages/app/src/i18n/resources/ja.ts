@@ -879,6 +879,7 @@ export const ja: TranslationResources = {
         openTunnelUrl: "{{scriptName}}のトンネルURLを開く",
         copyTunnelUrl: "{{scriptName}}のトンネルURLをコピー",
         stopTunnel: "{{scriptName}}のトンネルを停止",
+        tunnel: "{{scriptName}}のトンネル",
         script: "{{scriptName}}スクリプト",
       },
       tunnel: {
@@ -896,6 +897,7 @@ export const ja: TranslationResources = {
         openFailed: "{{scriptName}}のトンネル開始に失敗しました",
         stopFailed: "{{scriptName}}のトンネル停止に失敗しました",
         errorFallback: "トンネルエラーが発生しました。",
+        unavailable: "利用不可",
       },
       states: {
         exitCode: "終了コード: {{code}}",

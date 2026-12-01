@@ -883,6 +883,7 @@ export const es: TranslationResources = {
         openTunnelUrl: "Abrir URL del túnel de {{scriptName}}",
         copyTunnelUrl: "Copiar URL del túnel de {{scriptName}}",
         stopTunnel: "Detener túnel de {{scriptName}}",
+        tunnel: "Túnel de {{scriptName}}",
         script: "Guión{{scriptName}}",
       },
       tunnel: {
@@ -900,6 +901,7 @@ export const es: TranslationResources = {
         openFailed: "No se pudo abrir el túnel para {{scriptName}}",
         stopFailed: "No se pudo detener el túnel para {{scriptName}}",
         errorFallback: "Error en el túnel.",
+        unavailable: "No disponible",
       },
       states: {
         exitCode: "salir de{{code}}",

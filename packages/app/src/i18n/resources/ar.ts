@@ -875,6 +875,7 @@ export const ar: TranslationResources = {
         openTunnelUrl: "فتح رابط النفق لـ {{scriptName}}",
         copyTunnelUrl: "نسخ رابط النفق لـ {{scriptName}}",
         stopTunnel: "إيقاف نفق {{scriptName}}",
+        tunnel: "نفق {{scriptName}}",
         script: "البرنامج النصي{{scriptName}}",
       },
       tunnel: {
@@ -892,6 +893,7 @@ export const ar: TranslationResources = {
         openFailed: "فشل فتح النفق لـ {{scriptName}}",
         stopFailed: "فشل إيقاف النفق لـ {{scriptName}}",
         errorFallback: "فشل النفق.",
+        unavailable: "غير متاح",
       },
       states: {
         exitCode: "الخروج من{{code}}",

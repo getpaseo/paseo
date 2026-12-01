@@ -1,12 +1,14 @@
-import { useCallback, useEffect, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, type ReactElement } from "react";
+import { Text, View } from "react-native";
 import { RotateCw } from "lucide-react-native";
-import { withUnistyles } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { DropdownMenuHint, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SettingsInfoTip } from "@/components/settings/headings/settings-info-tip";
 import type { WorkspaceScriptActions } from "./use-workspace-script-actions";
 
 type WorkspaceScript = WorkspaceDescriptor["scripts"][number];
@@ -18,6 +20,21 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 const LOADING_ICON = <ThemedLoadingSpinner size={14} uniProps={mutedColorMapping} />;
 const RETRY_ICON = <ThemedRotateCw size={14} uniProps={mutedColorMapping} />;
 
+function providerDetail(provider: TunnelProviderInfo): string | null {
+  const { availability } = provider;
+  if (availability.status === "available") {
+    return provider.description ?? availability.detail ?? null;
+  }
+  return availability.fixHint
+    ? `${availability.reason}\n${availability.fixHint}`
+    : availability.reason;
+}
+
+/**
+ * One provider: its name, and for one that cannot run, a short status. Everything longer — what
+ * the provider does, why it is unavailable, how to fix it — sits behind the info tip, so the
+ * flyout stays a narrow list of names.
+ */
 function TunnelProviderOption({
   script,
   provider,
@@ -29,23 +46,37 @@ function TunnelProviderOption({
   isOpening: boolean;
   onOpen: (script: WorkspaceScript, providerId: string) => void;
 }): ReactElement {
-  const availability = provider.availability;
-  const available = availability.status === "available";
-  const description =
-    availability.status === "available"
-      ? (provider.description ?? availability.detail)
-      : (availability.fixHint ?? availability.reason);
+  const { t } = useTranslation();
+  const available = provider.availability.status === "available";
+  const detail = providerDetail(provider);
+  const testID = `workspace-scripts-tunnel-${script.scriptName}-provider-${provider.id}`;
   const handleSelect = useCallback(() => {
     onOpen(script, provider.id);
   }, [onOpen, provider.id, script]);
 
+  const trailing = useMemo(() => {
+    if (available && !detail) return null;
+    return (
+      <View style={styles.trailing}>
+        {available ? null : (
+          <Text style={styles.status} numberOfLines={1}>
+            {t("workspace.scripts.tunnel.unavailable")}
+          </Text>
+        )}
+        {detail ? (
+          <SettingsInfoTip title={provider.label} info={detail} testID={`${testID}-info`} />
+        ) : null}
+      </View>
+    );
+  }, [available, detail, provider.label, t, testID]);
+
   return (
     <DropdownMenuItem
       disabled={!available || isOpening}
-      description={description}
+      trailing={trailing}
       closeOnSelect={false}
       onSelect={handleSelect}
-      testID={`workspace-scripts-tunnel-${script.scriptName}-provider-${provider.id}`}
+      testID={testID}
     >
       {provider.label}
     </DropdownMenuItem>
@@ -119,3 +150,15 @@ export function TunnelProvidersPage({
     </>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  trailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
+  status: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+}));

@@ -3,12 +3,11 @@ import type { GestureResponderEvent } from "react-native";
 import { Pressable, Text, View } from "react-native";
 import {
   ChevronDown,
+  ChevronRight,
   Copy,
   ExternalLink,
   Eye,
-  Globe,
   Play,
-  Radio,
   RotateCw,
   Square,
   SquareTerminal,
@@ -19,10 +18,10 @@ import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   type MenuPageDefinition,
   useDropdownMenuClose,
+  useDropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -54,8 +53,7 @@ const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedEye = withUnistyles(Eye);
 const ThemedExternalLink = withUnistyles(ExternalLink);
-const ThemedGlobe = withUnistyles(Globe);
-const ThemedRadio = withUnistyles(Radio);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedSquare = withUnistyles(Square);
@@ -67,12 +65,7 @@ const foregroundColorMapping = (theme: Theme) => ({
 const mutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
-const statusSuccessColorMapping = (theme: Theme) => ({
-  color: theme.colors.statusSuccess,
-});
 const playFillTransparent = { fill: "transparent" };
-
-const TUNNEL_TRIGGER_ICON = <ThemedRadio size={13} uniProps={mutedColorMapping} />;
 
 function tunnelPageId(scriptName: string): string {
   return `workspace-scripts-tunnel/${scriptName}`;
@@ -192,176 +185,275 @@ function ServiceLocalLinkRow({
   );
 }
 
-function ServiceTunnelSection({
+/**
+ * Text on a host sub-row whose full story does not fit on one line: the whole URL, the provider,
+ * an error. The row keeps one short line; the rest is a hover away.
+ */
+function HostRowText({
+  label,
+  detail,
+  tone = "muted",
+  testID,
+}: {
+  label: string;
+  detail: readonly string[];
+  tone?: "muted" | "active" | "danger";
+  testID?: string;
+}): ReactElement {
+  const textStyle = useMemo(
+    () => [
+      styles.hostLabel,
+      tone === "active" ? styles.hostLabelActive : null,
+      tone === "danger" ? styles.hostLabelDanger : null,
+    ],
+    [tone],
+  );
+  return (
+    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <Text style={textStyle} numberOfLines={1} testID={testID}>
+          {label}
+        </Text>
+      </TooltipTrigger>
+      <TooltipContent side="top" align="start" offset={8}>
+        {detail.map((line) => (
+          <Text key={line} style={styles.tooltipText}>
+            {line}
+          </Text>
+        ))}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * "Tunnel ›" under a service with no tunnel. It is an address the service could have, so it
+ * sits on the host rail like `localhost:<port>` rather than on the service rail. The engine owns
+ * the anchor and hover intent; the anchor spans the surface so the provider flyout clears it.
+ */
+function TunnelTriggerRow({ scriptName }: { scriptName: string }): ReactElement {
+  const { t } = useTranslation();
+  const { anchorRef, anchorProps, isOpen, open } = useDropdownMenuSubTrigger({
+    id: tunnelPageId(scriptName),
+  });
+  const labelStyle = useMemo(
+    () => (isOpen ? [styles.hostLabel, styles.hostLabelActive] : styles.hostLabel),
+    [isOpen],
+  );
+  const accessibilityState = useMemo(() => ({ expanded: isOpen }), [isOpen]);
+  return (
+    <View ref={anchorRef} collapsable={false} {...anchorProps}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("workspace.scripts.accessibility.tunnel", { scriptName })}
+        accessibilityState={accessibilityState}
+        testID={`workspace-scripts-tunnel-${scriptName}`}
+        onPress={open}
+        style={styles.hostRow}
+      >
+        <View style={styles.routeDisplay}>
+          <View style={styles.leadingSlot} />
+          <Text style={labelStyle} numberOfLines={1}>
+            {t("workspace.scripts.tunnel.title")}
+          </Text>
+        </View>
+        <View style={styles.iconActionButton}>
+          <ThemedChevronRight
+            size={11}
+            uniProps={isOpen ? foregroundColorMapping : mutedColorMapping}
+          />
+        </View>
+      </Pressable>
+    </View>
+  );
+}
+
+type WorkspaceScript = WorkspaceDescriptor["scripts"][number];
+type WorkspaceScriptTunnel = NonNullable<WorkspaceScript["tunnel"]>;
+
+/** The host rows a running service shows for its tunnel, one per tunnel state. */
+function ServiceTunnelRows({
   script,
   actions,
 }: {
-  script: WorkspaceDescriptor["scripts"][number];
+  script: WorkspaceScript;
   actions: WorkspaceScriptActions;
 }): ReactElement {
-  const { t } = useTranslation();
-  const closeMenu = useDropdownMenuClose();
-  const { scriptName, tunnel } = script;
-  const isOpening = actions.isOpeningTunnel(scriptName);
-  const isClosing = actions.isClosingTunnel(scriptName);
-  const inlineError = actions.getTunnelError(scriptName);
-  const { copyUrl, closeTunnel } = actions;
-
-  const readyUrl = tunnel?.state === "ready" ? tunnel.url : null;
-  const readyLabel = readyUrl ? stripUrlProtocol(readyUrl) : null;
-
-  const handleOpenTunnel = useCallback(() => {
-    if (!readyUrl) return;
-    closeMenu();
-    void openExternalUrl(readyUrl);
-  }, [closeMenu, readyUrl]);
-
-  const handleCopyTunnel = useCallback(() => {
-    if (!readyUrl || !readyLabel) return;
-    closeMenu();
-    copyUrl({ url: readyUrl, label: readyLabel });
-  }, [closeMenu, copyUrl, readyLabel, readyUrl]);
-
-  const handleStopTunnel = useCallback(() => {
-    closeTunnel(script);
-  }, [closeTunnel, script]);
-
-  if (!tunnel && !isOpening) {
-    return (
-      <View style={styles.tunnelTriggerContainer}>
-        <DropdownMenuSubTrigger
-          id={tunnelPageId(scriptName)}
-          leading={TUNNEL_TRIGGER_ICON}
-          testID={`workspace-scripts-tunnel-${scriptName}`}
-        >
-          {t("workspace.scripts.tunnel.title")}
-        </DropdownMenuSubTrigger>
-        {inlineError ? (
-          <Text
-            style={styles.tunnelErrorText}
-            testID={`workspace-scripts-tunnel-error-${scriptName}`}
-          >
-            {inlineError}
-          </Text>
-        ) : null}
-      </View>
+  const { tunnel } = script;
+  if (!tunnel) {
+    return actions.isOpeningTunnel(script.scriptName) ? (
+      <TunnelStatusRow script={script} actions={actions} tunnel={null} />
+    ) : (
+      <TunnelTriggerRows
+        scriptName={script.scriptName}
+        openError={actions.getTunnelError(script.scriptName)}
+      />
     );
   }
-
-  if (tunnel?.state === "ready" && readyUrl && readyLabel) {
-    const providerLabel = actions.getTunnelProviderLabel(tunnel.providerId);
-    const metaLabel =
-      tunnel.stability === "ephemeral"
-        ? `${providerLabel} · ${t("workspace.scripts.tunnel.ephemeralNote")}`
-        : providerLabel;
-    return (
-      <View
-        style={styles.tunnelActiveBlock}
-        testID={`workspace-scripts-tunnel-active-${scriptName}`}
-      >
-        <View style={styles.hostRow}>
-          <View style={styles.routeDisplay}>
-            <View style={styles.leadingSlot}>
-              <ThemedGlobe size={12} uniProps={statusSuccessColorMapping} />
-            </View>
-            <Text style={[styles.hostLabel, styles.hostLabelActive]} numberOfLines={1}>
-              {readyLabel}
-            </Text>
-          </View>
-          <ScriptRowActionButton
-            accessibilityLabel={t("workspace.scripts.accessibility.openTunnelUrl", { scriptName })}
-            testID={`workspace-scripts-tunnel-open-${scriptName}`}
-            icon="external"
-            onPress={handleOpenTunnel}
-            tooltipLabel={t("workspace.scripts.tunnel.openUrl")}
-          />
-          <ScriptRowActionButton
-            accessibilityLabel={t("workspace.scripts.accessibility.copyTunnelUrl", { scriptName })}
-            testID={`workspace-scripts-tunnel-copy-${scriptName}`}
-            icon="copy"
-            onPress={handleCopyTunnel}
-            tooltipLabel={t("workspace.scripts.tunnel.copyUrl")}
-          />
-          <ScriptRowActionButton
-            accessibilityLabel={t("workspace.scripts.accessibility.stopTunnel", { scriptName })}
-            testID={`workspace-scripts-tunnel-stop-${scriptName}`}
-            disabled={isClosing}
-            icon="stop"
-            onPress={handleStopTunnel}
-            tooltipLabel={t("workspace.scripts.tunnel.stop")}
-          />
-        </View>
-        <View style={styles.tunnelMetaRow}>
-          <View style={styles.leadingSlot} />
-          <Text style={styles.tunnelMetaText} numberOfLines={1}>
-            {metaLabel}
-          </Text>
-        </View>
-      </View>
-    );
+  if (tunnel.state === "ready" && tunnel.url) {
+    return <TunnelReadyRow script={script} actions={actions} tunnel={tunnel} url={tunnel.url} />;
   }
+  return <TunnelStatusRow script={script} actions={actions} tunnel={tunnel} />;
+}
 
-  if (tunnel?.state === "error") {
-    const errorMessage = tunnel.error ?? t("workspace.scripts.tunnel.errorFallback");
-    return (
-      <View
-        style={styles.tunnelActiveBlock}
-        testID={`workspace-scripts-tunnel-active-${scriptName}`}
-      >
+function TunnelTriggerRows({
+  scriptName,
+  openError,
+}: {
+  scriptName: string;
+  openError: string | null;
+}): ReactElement {
+  return (
+    <>
+      <TunnelTriggerRow scriptName={scriptName} />
+      {openError ? (
         <View style={styles.hostRow}>
           <View style={styles.routeDisplay}>
             <View style={styles.leadingSlot} />
-            <Text style={styles.tunnelErrorInlineText} numberOfLines={2}>
-              {errorMessage}
-            </Text>
+            <HostRowText
+              label={openError}
+              detail={[openError]}
+              tone="danger"
+              testID={`workspace-scripts-tunnel-error-${scriptName}`}
+            />
           </View>
-          <ScriptRowActionButton
-            accessibilityLabel={t("workspace.scripts.accessibility.stopTunnel", { scriptName })}
-            testID={`workspace-scripts-tunnel-stop-${scriptName}`}
-            disabled={isClosing}
-            icon="stop"
-            onPress={handleStopTunnel}
-            tooltipLabel={t("workspace.scripts.tunnel.stop")}
-          />
         </View>
-      </View>
-    );
-  }
+      ) : null}
+    </>
+  );
+}
 
-  const statusText =
-    tunnel?.state === "reconnecting"
-      ? t("workspace.scripts.tunnel.reconnecting")
-      : t("workspace.scripts.tunnel.connecting");
-  const providerLabel = tunnel ? actions.getTunnelProviderLabel(tunnel.providerId) : null;
+function TunnelStopButton({
+  script,
+  actions,
+}: {
+  script: WorkspaceScript;
+  actions: WorkspaceScriptActions;
+}): ReactElement {
+  const { t } = useTranslation();
+  const { closeTunnel } = actions;
+  const { scriptName } = script;
+  const handleStop = useCallback(() => {
+    closeTunnel(script);
+  }, [closeTunnel, script]);
+  return (
+    <ScriptRowActionButton
+      accessibilityLabel={t("workspace.scripts.accessibility.stopTunnel", { scriptName })}
+      testID={`workspace-scripts-tunnel-stop-${scriptName}`}
+      disabled={actions.isClosingTunnel(scriptName)}
+      icon="stop"
+      onPress={handleStop}
+      tooltipLabel={t("workspace.scripts.tunnel.stop")}
+    />
+  );
+}
+
+/** The tunnel's host on the host rail, with the full URL and provider behind its tooltip. */
+function TunnelReadyRow({
+  script,
+  actions,
+  tunnel,
+  url,
+}: {
+  script: WorkspaceScript;
+  actions: WorkspaceScriptActions;
+  tunnel: WorkspaceScriptTunnel;
+  url: string;
+}): ReactElement {
+  const { t } = useTranslation();
+  const closeMenu = useDropdownMenuClose();
+  const { scriptName } = script;
+  const { copyUrl } = actions;
+  const host = stripUrlProtocol(url);
+  const providerLabel = actions.getTunnelProviderLabel(tunnel.providerId);
+  const detail = useMemo(
+    () => [
+      url,
+      tunnel.stability === "ephemeral"
+        ? `${providerLabel} · ${t("workspace.scripts.tunnel.ephemeralNote")}`
+        : providerLabel,
+    ],
+    [providerLabel, t, tunnel.stability, url],
+  );
+
+  const handleOpen = useCallback(() => {
+    closeMenu();
+    void openExternalUrl(url);
+  }, [closeMenu, url]);
+
+  const handleCopy = useCallback(() => {
+    closeMenu();
+    copyUrl({ url, label: host });
+  }, [closeMenu, copyUrl, host, url]);
 
   return (
-    <View style={styles.tunnelActiveBlock} testID={`workspace-scripts-tunnel-active-${scriptName}`}>
-      <View style={styles.hostRow}>
-        <View style={styles.routeDisplay}>
-          <View style={styles.leadingSlot}>
-            <ThemedLoadingSpinner size={12} uniProps={mutedColorMapping} />
-          </View>
-          <Text style={styles.hostLabel} numberOfLines={1}>
-            {providerLabel ? `${statusText} · ${providerLabel}` : statusText}
-          </Text>
-        </View>
-        {tunnel ? (
-          <ScriptRowActionButton
-            accessibilityLabel={t("workspace.scripts.accessibility.stopTunnel", { scriptName })}
-            testID={`workspace-scripts-tunnel-stop-${scriptName}`}
-            disabled={isClosing}
-            icon="stop"
-            onPress={handleStopTunnel}
-            tooltipLabel={t("workspace.scripts.tunnel.stop")}
-          />
-        ) : null}
+    <View style={styles.hostRow} testID={`workspace-scripts-tunnel-active-${scriptName}`}>
+      <View style={styles.routeDisplay}>
+        <View style={styles.leadingSlot} />
+        <HostRowText label={host} detail={detail} tone="active" />
       </View>
+      <ScriptRowActionButton
+        accessibilityLabel={t("workspace.scripts.accessibility.openTunnelUrl", { scriptName })}
+        testID={`workspace-scripts-tunnel-open-${scriptName}`}
+        icon="external"
+        onPress={handleOpen}
+        tooltipLabel={t("workspace.scripts.tunnel.openUrl")}
+      />
+      <ScriptRowActionButton
+        accessibilityLabel={t("workspace.scripts.accessibility.copyTunnelUrl", { scriptName })}
+        testID={`workspace-scripts-tunnel-copy-${scriptName}`}
+        icon="copy"
+        onPress={handleCopy}
+        tooltipLabel={t("workspace.scripts.tunnel.copyUrl")}
+      />
+      <TunnelStopButton script={script} actions={actions} />
+    </View>
+  );
+}
+
+/**
+ * A tunnel on its way up or down: connecting, reconnecting, or failed. One short line on the
+ * host rail, the provider and full error behind its tooltip. `tunnel` is null while the daemon
+ * has not answered the open request yet, when there is nothing to stop.
+ */
+function TunnelStatusRow({
+  script,
+  actions,
+  tunnel,
+}: {
+  script: WorkspaceScript;
+  actions: WorkspaceScriptActions;
+  tunnel: WorkspaceScriptTunnel | null;
+}): ReactElement {
+  const { t } = useTranslation();
+  const providerLabel = tunnel ? actions.getTunnelProviderLabel(tunnel.providerId) : null;
+  const failed = tunnel?.state === "error";
+  const label = failed
+    ? (tunnel.error ?? t("workspace.scripts.tunnel.errorFallback"))
+    : t(
+        tunnel?.state === "reconnecting"
+          ? "workspace.scripts.tunnel.reconnecting"
+          : "workspace.scripts.tunnel.connecting",
+      );
+  const detail = useMemo(
+    () => (providerLabel ? [providerLabel, label] : [label]),
+    [label, providerLabel],
+  );
+
+  return (
+    <View style={styles.hostRow} testID={`workspace-scripts-tunnel-active-${script.scriptName}`}>
+      <View style={styles.routeDisplay}>
+        <View style={styles.leadingSlot} />
+        <HostRowText label={label} detail={detail} tone={failed ? "danger" : "muted"} />
+        {failed ? null : <ThemedLoadingSpinner size={10} uniProps={mutedColorMapping} />}
+      </View>
+      {tunnel ? <TunnelStopButton script={script} actions={actions} /> : null}
     </View>
   );
 }
 
 interface ScriptRowProps {
-  script: WorkspaceDescriptor["scripts"][number];
+  script: WorkspaceScript;
   liveTerminalIdSet: Set<string>;
   actions: WorkspaceScriptActions;
   onViewTerminal?: (terminalId: string) => void;
@@ -496,16 +588,18 @@ function ScriptRow({
         ) : null}
         {lifecycleAction}
       </View>
-      {localLink ? (
+      {localLink || showTunnelSection ? (
         <View style={styles.hostList}>
-          <ServiceLocalLinkRow
-            target={localLink}
-            scriptName={script.scriptName}
-            onCopy={actions.copyUrl}
-          />
+          {localLink ? (
+            <ServiceLocalLinkRow
+              target={localLink}
+              scriptName={script.scriptName}
+              onCopy={actions.copyUrl}
+            />
+          ) : null}
+          {showTunnelSection ? <ServiceTunnelRows script={script} actions={actions} /> : null}
         </View>
       ) : null}
-      {showTunnelSection ? <ServiceTunnelSection script={script} actions={actions} /> : null}
     </View>
   );
 }
@@ -670,14 +764,16 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
   },
+  // Host sub-rows sit under their service: the localhost address, then its tunnel. Each row
+  // carries its own horizontal inset so a row can also be a flyout anchor spanning the surface.
   hostList: {
     marginTop: 2,
-    paddingHorizontal: theme.spacing[3],
   },
   hostRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
     paddingVertical: 2,
     minHeight: 18,
   },
@@ -705,36 +801,7 @@ const styles = StyleSheet.create((theme) => ({
   hostLabelActive: {
     color: theme.colors.foreground,
   },
-  tunnelTriggerContainer: {
-    marginTop: 2,
-  },
-  tunnelActiveBlock: {
-    marginTop: 2,
-    paddingHorizontal: theme.spacing[3],
-  },
-  tunnelMetaRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    paddingBottom: 2,
-  },
-  tunnelMetaText: {
-    flexShrink: 1,
-    fontSize: theme.fontSize.sm,
-    lineHeight: 14,
-    color: theme.colors.foregroundMuted,
-  },
-  tunnelErrorText: {
-    paddingHorizontal: theme.spacing[3],
-    paddingBottom: 4,
-    fontSize: theme.fontSize.sm,
-    lineHeight: 14,
-    color: theme.colors.statusDanger,
-  },
-  tunnelErrorInlineText: {
-    flexShrink: 1,
-    fontSize: theme.fontSize.sm,
-    lineHeight: 14,
+  hostLabelDanger: {
     color: theme.colors.statusDanger,
   },
   iconActionButton: {

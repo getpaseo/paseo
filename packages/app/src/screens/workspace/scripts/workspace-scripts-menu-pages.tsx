@@ -324,16 +324,11 @@ function RunningScriptTunnelItems({
   }
 
   if (tunnel?.state === "ready" && readyUrl && readyLabel) {
-    const providerLabel = actions.getTunnelProviderLabel(tunnel.providerId);
-    const description =
-      tunnel.stability === "ephemeral"
-        ? `${readyLabel} · ${t("workspace.scripts.tunnel.ephemeralNote")}`
-        : `${readyLabel} · ${providerLabel}`;
     return (
       <>
         <DropdownMenuItem
           leading={OPEN_TUNNEL_ICON}
-          description={description}
+          description={readyLabel}
           onSelect={handleOpenTunnel}
           testID={`workspace-script-${scriptName}-tunnel-open`}
         >
@@ -341,7 +336,6 @@ function RunningScriptTunnelItems({
         </DropdownMenuItem>
         <DropdownMenuItem
           leading={COPY_URL_ICON}
-          description={readyLabel}
           onSelect={handleCopyTunnel}
           testID={`workspace-script-${scriptName}-tunnel-copy`}
         >

@@ -26,6 +26,7 @@ const {
   setStringAsyncMock,
   copiedToastMock,
   openExternalUrlMock,
+  openedSubPagesMock,
   sessionStateMock,
 } = vi.hoisted(() => {
   const hoistedTheme = {
@@ -87,6 +88,7 @@ const {
     setStringAsyncMock: vi.fn(async () => true),
     copiedToastMock: vi.fn(),
     openExternalUrlMock: vi.fn(),
+    openedSubPagesMock: vi.fn((_id: string) => {}),
     sessionStateMock: {
       supportsTunnels: false,
     },
@@ -218,18 +220,25 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
     description,
     disabled,
     onSelect,
+    trailing,
     testID,
   }: {
     children: React.ReactNode;
     description?: string;
     disabled?: boolean;
     onSelect?: () => void;
+    trailing?: React.ReactNode;
     testID?: string;
   }) => (
-    <button type="button" data-testid={testID} disabled={disabled} onClick={onSelect}>
-      {children}
-      {description ? <span>{description}</span> : null}
-    </button>
+    <div>
+      <button type="button" data-testid={testID} disabled={disabled} onClick={onSelect}>
+        {children}
+        {description ? <span>{description}</span> : null}
+      </button>
+      {trailing ? (
+        <div data-testid={testID ? `${testID}-trailing` : undefined}>{trailing}</div>
+      ) : null}
+    </div>
   ),
   DropdownMenuTrigger: ({
     children,
@@ -247,6 +256,12 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
     </button>
   ),
   useDropdownMenuClose: () => () => {},
+  useDropdownMenuSubTrigger: ({ id }: { id: string }) => ({
+    anchorRef: { current: null },
+    anchorProps: {},
+    isOpen: false,
+    open: () => openedSubPagesMock(id),
+  }),
 }));
 
 vi.mock("@/components/ui/tooltip", () => ({
@@ -270,7 +285,9 @@ vi.mock("lucide-react-native", () => {
     Copy: createIcon("Copy"),
     Eye: createIcon("Eye"),
     ExternalLink: createIcon("ExternalLink"),
+    ChevronRight: createIcon("ChevronRight"),
     Globe: createIcon("Globe"),
+    Info: createIcon("Info"),
     Play: createIcon("Play"),
     Radio: createIcon("Radio"),
     RotateCw: createIcon("RotateCw"),
@@ -445,6 +462,7 @@ describe("WorkspaceScriptsButton", () => {
     );
     document.body.innerHTML = "";
     sessionStateMock.supportsTunnels = false;
+    openedSubPagesMock.mockClear();
     startWorkspaceScriptMock.mockClear();
     killTerminalMock.mockClear();
     listTunnelProvidersMock.mockReset();
@@ -647,8 +665,15 @@ describe("WorkspaceScriptsButton", () => {
       }),
     ]);
 
-    const tunnelTrigger = document.querySelector('[data-testid="workspace-scripts-tunnel-dev"]');
-    expect(tunnelTrigger?.textContent).toContain("Tunnel");
+    const tunnelTrigger = document.querySelector(
+      '[data-testid="workspace-scripts-tunnel-dev"]',
+    ) as HTMLElement;
+    // The tunnel is an address of the service: no leading mark of its own, a chevron to its picker.
+    expect(tunnelTrigger.textContent).toBe("Tunnel");
+    expect(tunnelTrigger.querySelector('[data-icon="Radio"]')).toBeNull();
+    expect(tunnelTrigger.querySelector('[data-icon="ChevronRight"]')).not.toBeNull();
+    fireEvent.click(tunnelTrigger);
+    expect(openedSubPagesMock).toHaveBeenCalledWith("workspace-scripts-tunnel/dev");
 
     let cloudflareOption: HTMLButtonElement | null = null;
     await waitFor(() => {
@@ -665,7 +690,25 @@ describe("WorkspaceScriptsButton", () => {
     expect(cloudflareOption!.disabled).toBe(false);
     expect(tailscaleOption).not.toBeNull();
     expect(tailscaleOption?.disabled).toBe(true);
-    expect(tailscaleOption?.textContent).toContain("Run tailscale up to connect");
+    // Rows carry the provider name only; status and details sit beside it, details behind the tip.
+    expect(cloudflareOption!.textContent).toBe("Cloudflare Tunnel");
+    expect(tailscaleOption?.textContent).toBe("Tailscale Funnel");
+    const cloudflareTrailing = document.querySelector(
+      '[data-testid="workspace-scripts-tunnel-dev-provider-cloudflare-tunnel-trailing"]',
+    );
+    expect(cloudflareTrailing?.textContent).not.toContain("Unavailable");
+    expect(cloudflareTrailing?.textContent).toContain("Quick public HTTPS URL via cloudflared");
+    const tailscaleTrailing = document.querySelector(
+      '[data-testid="workspace-scripts-tunnel-dev-provider-tailscale-funnel-trailing"]',
+    );
+    expect(tailscaleTrailing?.textContent).toContain("Unavailable");
+    expect(
+      tailscaleTrailing?.querySelector(
+        '[data-testid="workspace-scripts-tunnel-dev-provider-tailscale-funnel-info"]',
+      ),
+    ).not.toBeNull();
+    expect(tailscaleTrailing?.textContent).toContain("Tailscale is not logged in");
+    expect(tailscaleTrailing?.textContent).toContain("Run tailscale up to connect");
 
     fireEvent.click(cloudflareOption!);
     await waitFor(() => {
@@ -737,7 +780,9 @@ describe("WorkspaceScriptsButton", () => {
 
     activeBlock = document.querySelector('[data-testid="workspace-scripts-tunnel-active-dev"]');
     expect(activeBlock?.textContent).toContain("bright-sky.trycloudflare.com");
-    expect(activeBlock?.textContent).toContain("Temporary URL");
+    // One host row: the provider and the temporary note live in the host's tooltip.
+    expect(activeBlock?.textContent).toContain("https://bright-sky.trycloudflare.com");
+    expect(activeBlock?.textContent).toContain("· Temporary URL");
 
     const openButton = activeBlock?.querySelector(
       '[data-testid="workspace-scripts-tunnel-open-dev"]',
@@ -854,9 +899,12 @@ describe("WorkspaceScriptsButton", () => {
     );
 
     const scriptPage = document.querySelector('[data-testid="sheet-page-workspace-scripts/dev"]');
-    expect(scriptPage?.textContent).toContain("dev.tailnet.ts.net");
-    expect(scriptPage?.textContent).toContain("Open tunnel URL");
-    expect(scriptPage?.textContent).toContain("Copy tunnel URL");
+    expect(
+      scriptPage?.querySelector('[data-testid="workspace-script-dev-tunnel-open"]')?.textContent,
+    ).toBe("Open tunnel URLdev.tailnet.ts.net");
+    expect(
+      scriptPage?.querySelector('[data-testid="workspace-script-dev-tunnel-copy"]')?.textContent,
+    ).toBe("Copy tunnel URL");
     expect(scriptPage?.textContent).toContain("Stop tunnel");
 
     const stopSheetButton = scriptPage?.querySelector(

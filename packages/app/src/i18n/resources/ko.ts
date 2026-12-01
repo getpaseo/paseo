@@ -875,6 +875,7 @@ export const ko: TranslationResources = {
         openTunnelUrl: "{{scriptName}} 터널 URL 열기",
         copyTunnelUrl: "{{scriptName}} 터널 URL 복사",
         stopTunnel: "{{scriptName}} 터널 중지",
+        tunnel: "{{scriptName}} 터널",
         script: "{{scriptName}} 스크립트",
       },
       tunnel: {
@@ -892,6 +893,7 @@ export const ko: TranslationResources = {
         openFailed: "{{scriptName}}의 터널을 열지 못했습니다",
         stopFailed: "{{scriptName}}의 터널을 중지하지 못했습니다",
         errorFallback: "터널에 실패했습니다.",
+        unavailable: "사용할 수 없음",
       },
       states: {
         exitCode: "종료 {{code}}",

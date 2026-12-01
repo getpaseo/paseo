@@ -879,6 +879,7 @@ export const ptBR: TranslationResources = {
         openTunnelUrl: "Abrir URL do túnel de {{scriptName}}",
         copyTunnelUrl: "Copiar URL do túnel de {{scriptName}}",
         stopTunnel: "Parar túnel de {{scriptName}}",
+        tunnel: "Túnel de {{scriptName}}",
         script: "script {{scriptName}}",
       },
       tunnel: {
@@ -896,6 +897,7 @@ export const ptBR: TranslationResources = {
         openFailed: "Falha ao abrir túnel para {{scriptName}}",
         stopFailed: "Falha ao parar túnel para {{scriptName}}",
         errorFallback: "Falha no túnel.",
+        unavailable: "Indisponível",
       },
       states: {
         exitCode: "saída {{code}}",

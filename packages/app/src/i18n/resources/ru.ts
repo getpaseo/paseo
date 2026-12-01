@@ -884,6 +884,7 @@ export const ru: TranslationResources = {
         openTunnelUrl: "Открыть URL туннеля {{scriptName}}",
         copyTunnelUrl: "Скопировать URL туннеля {{scriptName}}",
         stopTunnel: "Остановить туннель {{scriptName}}",
+        tunnel: "Туннель {{scriptName}}",
         script: "Скрипт {{scriptName}}",
       },
       tunnel: {
@@ -901,6 +902,7 @@ export const ru: TranslationResources = {
         openFailed: "Не удалось открыть туннель для {{scriptName}}",
         stopFailed: "Не удалось остановить туннель для {{scriptName}}",
         errorFallback: "Ошибка туннеля.",
+        unavailable: "Недоступно",
       },
       states: {
         exitCode: "Код выхода: {{code}}",

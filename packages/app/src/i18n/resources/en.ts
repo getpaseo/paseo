@@ -872,6 +872,7 @@ export const en = {
         openTunnelUrl: "Open {{scriptName}} tunnel URL",
         copyTunnelUrl: "Copy {{scriptName}} tunnel URL",
         stopTunnel: "Stop {{scriptName}} tunnel",
+        tunnel: "{{scriptName}} tunnel",
         script: "{{scriptName}} script",
       },
       tunnel: {
@@ -889,6 +890,7 @@ export const en = {
         openFailed: "Failed to open tunnel for {{scriptName}}",
         stopFailed: "Failed to stop tunnel for {{scriptName}}",
         errorFallback: "Tunnel failed.",
+        unavailable: "Unavailable",
       },
       states: {
         exitCode: "exit {{code}}",
