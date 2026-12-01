@@ -494,6 +494,15 @@ function buildResumeConfig(
   };
 }
 
+function resolvePiProjectTrustArgs(
+  launchContext: AgentLaunchContext | undefined,
+  config: AgentSessionConfig,
+): string[] | undefined {
+  return launchContext?.approveProjectResources && config.internal !== true
+    ? PI_PROJECT_TRUST_ARGS
+    : undefined;
+}
+
 function buildResumeStartInput(input: {
   resumeConfig: PiResumeConfig;
   processCwd: string;
@@ -510,9 +519,7 @@ function buildResumeStartInput(input: {
     thinkingOptionId: normalizePiThinkingOption(input.resumeConfig.thinkingOptionId) ?? undefined,
     mcpConfigPath: input.mcpConfigFile?.path,
     extensionPaths: input.paseoExtension ? [input.paseoExtension.path] : undefined,
-    ...(input.launchContext?.approveProjectResources && input.resumeConfig.config.internal !== true
-      ? { extraArgs: PI_PROJECT_TRUST_ARGS }
-      : {}),
+    extraArgs: resolvePiProjectTrustArgs(input.launchContext, input.resumeConfig.config),
   };
 }
 
@@ -2803,9 +2810,7 @@ export class PiRpcAgentClient implements AgentClient {
         wrap,
         mcpConfigPath: mcpConfigFile?.path,
         extensionPaths: paseoExtension ? [paseoExtension.path] : undefined,
-        ...(launchContext?.approveProjectResources && config.internal !== true
-          ? { extraArgs: PI_PROJECT_TRUST_ARGS }
-          : {}),
+        extraArgs: resolvePiProjectTrustArgs(launchContext, config),
       });
     } catch (error) {
       mcpConfigFile?.cleanup();
