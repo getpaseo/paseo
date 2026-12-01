@@ -43,8 +43,11 @@ export function useMarkdownSource(
     forgeReferencePattern?: string;
     external?: boolean;
   } = {},
+  /** Identity of this occurrence's image acquisitions. Defaults to one per call site. */
+  occurrence?: string,
 ) {
-  const occurrenceKey = useId();
+  const ownOccurrence = useId();
+  const occurrenceKey = occurrence ?? ownOccurrence;
   const { commandNames, forgeReferencePattern, external } = links;
   const prepared = useMemo(
     () =>

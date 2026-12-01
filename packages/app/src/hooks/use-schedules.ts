@@ -10,14 +10,14 @@ import {
   schedulesQueryBaseKey,
   type AggregateLoadState,
   type AggregatedSchedule,
-  type ScheduleHostError,
+  type ScheduleHostWarning,
   type ScheduleHostInput,
 } from "@/schedules/aggregated-schedules";
 
 export type {
   AggregateLoadState,
   AggregatedSchedule,
-  ScheduleHostError,
+  ScheduleHostWarning,
 } from "@/schedules/aggregated-schedules";
 
 export function schedulesQueryKey(serverIds: readonly string[]) {
@@ -26,7 +26,7 @@ export function schedulesQueryKey(serverIds: readonly string[]) {
 
 export interface UseSchedulesResult {
   loadState: AggregateLoadState<AggregatedSchedule>;
-  hostErrors: ScheduleHostError[];
+  hostWarnings: ScheduleHostWarning[];
   isError: boolean;
   error: Error | null;
   refetch: () => void;
@@ -65,7 +65,7 @@ export function useSchedules(): UseSchedulesResult {
 
   return {
     loadState,
-    hostErrors: query.data?.status === "loaded" ? query.data.hostErrors : [],
+    hostWarnings: query.data?.status === "loaded" ? query.data.hostWarnings : [],
     isError: query.isError,
     error: query.error,
     refetch: () => {

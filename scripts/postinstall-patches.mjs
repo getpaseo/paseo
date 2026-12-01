@@ -63,6 +63,9 @@ const patchedPackages = [
   // each moved cell a fresh transform host. Reanimated re-applies a view's last animated
   // transform to every React commit, so a reused host painted one frame of new order plus old
   // drag translate (upstream computerjazz/react-native-draggable-flatlist#621, open).
+  // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
+  // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
+  // on launch. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",

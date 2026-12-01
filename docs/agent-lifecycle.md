@@ -39,8 +39,8 @@ An unarchived agent may be `closed` without being deleted or archived. Closing r
 processes and subscriptions while retaining its Paseo identity, persistence handle, timeline,
 workspace, labels, title, usage, attention, timestamps, and parent relationship. Opening or prompting
 the agent runs through `ensureAgentLoaded()`, which resumes the durable provider session under the
-same Paseo agent ID. Provider history is not appended again when the canonical timeline is already
-primed.
+same Paseo agent ID. Resume does not read provider history when the agent already has a timeline;
+see [owned history](timeline-sync.md#owned-history).
 
 Reload releases the old runtime before resuming its durable session: an idle provider process can
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
@@ -152,7 +152,7 @@ Users can also detach an existing subagent from the subagents track. Detach is d
 
 `notifyOnFinish` defaults to `true` for agent-scoped creation and prompt follow-ups because most delegated work needs to report back to the creating agent. Set it to `false` for explicit reporting or no completion callback.
 
-Agent-originated messages and automatic notifications share a recipient-daemon delivery module. A queued receipt acknowledges admission before provider dispatch. The module keeps one ordered queue per recipient, and the recipient reads its prompts in the order the daemon admitted them. Nothing overtakes an older queued message. A prompt takes its place when the daemon admits it, even while the provider is still starting an earlier turn, and a message stays in the queue until the turn that carries it starts. The turn has started when the agent manager acknowledges the run start; a turn that fails after that point is not delivered again.
+Agent-originated messages and automatic notifications share a recipient-daemon delivery module. The daemon saves a queued message, then acknowledges it with a receipt, before provider dispatch. The module keeps one ordered queue per recipient, and the recipient reads its prompts in the order the daemon admitted them. Nothing overtakes an older queued message. A prompt takes its place when the daemon admits it, even while the provider is still starting an earlier turn, and a message stays in the queue until the turn that carries it starts. The turn has started when the agent manager acknowledges the run start; a turn that fails after that point is not delivered again.
 
 Any sender picks `queue`, `steer`, or `interrupt` with `activeTurnBehavior`. Agent senders default to `queue`; non-agent senders (app, CLI, plugins, Hub, top-level MCP) default to `interrupt`. Each kind of prompt is released this way:
 
@@ -170,33 +170,64 @@ A command the provider accepts out of band is the one exception to admission ord
 
 One provider prompt has one session mode. A batch released by a steer, an interrupt, or a person's prompt uses the latest explicit choice in it, the person's own first. Queued messages with conflicting choices keep separate ordered dispatches.
 
-The pending message window is in memory. Clean shutdown flushes it, held messages included, before
-closing agents; an abrupt crash can lose queued prompts. A durable send receipt remains pending until actual dispatch
-acknowledgment, so a lost window never becomes a completed receipt. Completion waits cover queued
-admission within their original timeout and cancellation scope, and return at permission
-checkpoints and when a Stop holds the queue.
+A provider switch can wait in the queue too (`agent.provider.switch.request` with
+`activeTurnBehavior: "queue"`). The message carries the target provider and settings, shares a prompt
+with nothing, and divides the queue: what is ahead of it goes to the current provider, and it and
+what follows go to the target. A direct prompt therefore takes along only the queued rows ahead of
+the switch. Promoting the switch cuts the running turn once the target is known to be usable. A chat
+already on the target takes the message and its settings as a plain prompt. A switch that fails keeps
+the message and holds the queue; the reason is in the daemon log.
+
+The queue is saved in `$PASEO_HOME/agent-queues/` ([data model](data-model.md#directory-layout)),
+and a message is saved before its receipt is sent. Inline images are first saved as uploads, so the
+queue file holds references. An empty message is refused, and a recipient holds at most 100
+messages.
+
+A message is marked `dispatching` before the provider can receive it and removed when the provider
+admits it. A dispatch that is not admitted returns the message to its place. A refused turn start
+also holds the queue: retrying by itself would be refused again and would add the prompt to the
+history each time. A message that cannot be sent is removed so that it does not block the ones
+behind it.
+
+Shutdown does not send the queue. It waits only for dispatches already in flight, and everything
+else stays saved, held messages included. Closing an idle runtime keeps the queue. Archiving or
+deleting the agent clears it.
+
+Bootstrap restores queues before restart recovery resumes agents, and before finish subscriptions,
+change-request watches, and ingress start. A held queue stays held. Other queues are sent, after the
+resume prompt for an agent that restart recovery resumes. A crash can leave a message marked
+`dispatching`, so the daemon looks for it in the recipient's history: a message found there is
+removed, and one not found, or whose history cannot be read, is sent again.
+
+A client that retries a queued message with the same `messageId` is acknowledged again at once. The
+completed send receipt is written after dispatch, and a different request under that `messageId`
+conflicts. Completion waits cover queued admission within their original timeout and cancellation
+scope, and return at permission checkpoints and when the queue is held.
 
 Finish notification intent has a separate daemon-owned lifetime. The finish-subscriptions module
 persists caller, child, host, and ownership policy through an injectable store; its JSON adapter uses
 `$PASEO_HOME/finish-subscriptions.json`. Registration must commit before creation or queued-prompt
 acknowledgment promises a notification. A pending replacement retains its predecessor until dispatch
-accepts; rejected dispatch removes only the candidate. Recovery coalesces registrations for the same
-caller, child, and host into one watch.
+accepts; rejected dispatch removes only the candidate. The record keeps the prompt's `messageId`, so
+withdrawing that message removes the subscription, also after a restart. Recovery coalesces
+registrations for the same caller, child, and host into one watch.
 
 Bootstrap restores these watches after repairing stale running records to `closed` and before opening
 ingress. Reading a closed child's result does not load its provider. A finish notification reports that
 the child has settled (see below); the parent decides whether its task is complete. A child chosen for restart
 recovery is observed only after its resume was sent, so the parent never hears that it was closed
-in between. Archived or deleted parents suppress delivery;
+in between. A subscription whose prompt is still queued stays pending until that prompt is
+dispatched, so a held follow-up reports nothing. Archived or deleted parents suppress delivery;
 parent-owned creation watches also stop
 reporting after detachment.
 
 Intent remains stored until the parent's notification dispatch is acknowledged. Dispatch failure
 retries the captured notification; it does not change the child's reported outcome. Remote host loss
-follows the [connected-host observation policy](connected-hosts.md#delegating-agents). Shutdown stops observation before flushing message delivery, retaining
-outstanding intent. A crash after successful dispatch but before removal commits can repeat the
-notification. Clean shutdown can also flush an already queued callback while retaining its intent,
-so that callback can repeat after restart. This is an at-least-once wakeup, without turn attribution or exactly-once delivery.
+follows the [connected-host observation policy](connected-hosts.md#delegating-agents). Shutdown stops
+observation and retains outstanding intent. A final or permission notice has an id derived from its
+subscription, so observing the same outcome again while the notice is queued adds nothing. A crash
+after successful dispatch but before removal commits can repeat the notification. This is an
+at-least-once wakeup, without turn attribution or exactly-once delivery.
 
 A turn end is not always a settled child. A child can end its turn with work that will start its next
 turn by itself: a running turn, queued messages, a pending provider wake-up
@@ -205,17 +236,23 @@ wake-ups), or the child's own outstanding finish subscriptions as a caller. Hear
 crons, change-request watches, and other daemon background items never count: they are external
 triggers, not work the caller is waiting for.
 
-Every turn end reports `finished` at once. When work is still pending, the notice names it and the
-subscription follows the child: each later turn end reports `finished` again, and the child settling
-with nothing pending sends a final `finished` and removes the subscription, even when the work
-drains without another turn. Reporting at once keeps a long-lived task, such as a dev server, from
-leaving the caller without the child's reply. Following is what lets the caller hear the reply a
-background task wakes up later ([#6346](https://github.com/getpaseo/paseo/issues/6346)). A work change
-that leaves work pending sends nothing. Errors, permission requests, and closes report as they
-happen. `followingSince` is stored when following starts, so a restart keeps following instead of
-waiting for another turn end. After 24 hours of following, the caller gets a final `finished` with
-the child's last reply and the subscription ends. Remote children and providers without the probe
-report their first turn end as a settled `finished`.
+Every turn end reports `finished` at once, unless the child already sent an agent message to its
+caller during that turn and started no further tool work afterwards. In that case the child's
+message already delivered its reply, so the redundant `finished` notice is skipped: a settled watch
+ends silently, and a watch with pending work keeps following silently until a later turn starts or
+the work drains. Starting another non-reporting tool call or a new turn clears that mark (plain text output after the
+message does not), and errors, permission requests, cancellations, and closes are never suppressed. When work is still
+pending on an unreported turn end, the notice names it and the subscription follows the child: each
+later turn end reports `finished` again, and the child settling with nothing pending sends a final
+`finished` and removes the subscription, even when the work drains without another turn. Reporting
+at once keeps a long-lived task, such as a dev server, from leaving the caller without the child's
+reply. Following is what lets the caller hear the reply a background task wakes up later
+([#6346](https://github.com/getpaseo/paseo/issues/6346)). A work change that leaves work pending
+sends nothing. Errors, permission requests, and closes report as they happen. `followingSince` is
+stored when following starts, so a restart keeps following instead of waiting for another turn end.
+After 24 hours of following, the caller gets a final `finished` with the child's last reply and the
+subscription ends. Remote children and providers without the probe report their first turn end as a
+settled `finished`.
 
 Permission requests are notification checkpoints, not the end of that subscription. The caller is notified again after a permission response when the child finishes, errors, or requests another permission.
 The permission notification includes the normalized request plus the child and request IDs, so the caller can inspect it and respond without fetching agent status.
@@ -277,7 +314,8 @@ lifecycle is separate from public workspace visibility and is not a public creat
 Archive is a **soft delete**: the agent record stays on disk with `archivedAt` set, the runtime is closed, and the agent disappears from active lists. Archive is **global** — it lives on the server and propagates to every connected client.
 
 Archive sets `archivedAt`, invokes the provider's native archive hook, and cascades to managed
-children.
+children. The timeline and the provider children stay, so an archived chat reads them without its
+provider; deleting the agent removes them.
 
 `create_agent_request` can opt an agent into `autoArchive`. In that mode the daemon archives the agent after the first terminal turn event (`turn_completed`, `turn_failed`, or `turn_canceled`). When the agent owns an isolated workspace, auto-archive archives that workspace too; the managed worktree is removed when its final workspace reference is gone.
 
@@ -373,6 +411,8 @@ Workspace status is an aggregate activity signal computed **per `workspaceId`**.
 
 Running provider-native subagents contribute `running` to the workspace owned by their parent agent. Their completed, failed, and canceled states stay in the parent's subagents track.
 
+Only the parent's current runtime makes a provider child running. A child's stored status is the last report about it, and that report can come from provider history or from a runtime an earlier daemon ran, so a stored `running` child does not make the workspace running or keep the parent's runtime alive. It counts again once the live session reports it running. Closing a runtime cancels the children that runtime reported running; children it never reported keep their stored status.
+
 A finished or failed workspace can be marked unread after it has been reviewed. The daemon restores
 attention on its newest eligible workspace-root agent, `error` for an agent whose lifecycle is
 `error` and `finished` otherwise, without sending a new notification. Opening a workspace restores
@@ -393,6 +433,41 @@ green one. For the same reason every new failure raises `error` attention, inclu
 that leaves the lifecycle at `error`, and replaces unread `finished` attention; otherwise the failed
 agent would show the green dot or none. Subagents track marks are the exception: they follow the
 child's lifecycle, because the track is where a failed child stays visible.
+
+## The queue track
+
+The queue track is the list above the composer of the messages the host holds for the open agent
+(`packages/app/src/composer/queue/`). One list covers every sender, in the order the host sends
+them: your queued prompts, agent messages, finish notifications, and change-request updates.
+
+The host owns the [queue](#relationships). `packages/app/src/agent-queue/` reads it as the open
+agent's `agent.queue` synced collection through `packages/app/src/sync/`, subscribed while the
+agent's panel is visible. A hidden panel keeps its last rows and releases the subscription. When you
+return or the host reconnects, the client sends its cursor and gets back only the rows added,
+changed, or removed since. A queued message therefore survives a reload, is sent with
+every client closed, and shows on every client that views the agent. Files upload to the host before
+the message is queued, so any device can open a row's attachments.
+
+Rows take these commands:
+
+- **Send now** promotes the row with your send behavior setting: `steer`, otherwise `interrupt`.
+- **Edit** is offered on your own messages only. It withdraws the row, then replaces the composer
+  draft with its text and attachments, and stages the row's provider switch again. If the host
+  already started sending the row, the draft stays as it is.
+- **Cancel** withdraws the row.
+
+A message you send directly (`steer` or `interrupt`) takes the queued rows with it, ahead of your
+text.
+
+A message sent mid-turn with a staged provider switch is queued whatever the send behavior, and its
+row names the target.
+
+A row the host is `dispatching` takes no command. A held queue shows a paused notice. The notice
+does not name Stop, because a refused turn start holds the queue too.
+
+A host without `server_info.features.agentMessageQueue` has no queue track. The composer offers no
+Queue action there, and a `queue` send behavior sends as `steer`, so it does not cut the running
+turn.
 
 ## The subagents track
 

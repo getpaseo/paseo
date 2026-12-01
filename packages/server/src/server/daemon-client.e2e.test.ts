@@ -590,6 +590,73 @@ test("agent.config.apply sets an option that has no control and the next snapsho
   }
 });
 
+test("listing commands after importing archived history does not call the provider", async () => {
+  const clients = createTestAgentClients();
+  const codex = clients.codex as AgentClient;
+  const listed: string[] = [];
+  // Records which session phase lists commands; behavior is the fake client's.
+  function recordListCommands(session: AgentSession, phase: string): AgentSession {
+    const list = session.listCommands?.bind(session);
+    session.listCommands = async () => {
+      listed.push(phase);
+      return (await list?.()) ?? [];
+    };
+    return session;
+  }
+  const recordingCodex: AgentClient = Object.create(codex, {
+    createSession: {
+      value: async (...args: Parameters<AgentClient["createSession"]>) =>
+        recordListCommands(await codex.createSession(...args), "created"),
+    },
+    resumeSession: {
+      value: async (...args: Parameters<AgentClient["resumeSession"]>) =>
+        recordListCommands(await codex.resumeSession(...args), "resumed"),
+    },
+  });
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-archived-commands-"));
+  const cwd = path.join(root, "repo");
+  const staticDir = path.join(root, "static");
+  mkdirSync(cwd);
+  mkdirSync(staticDir);
+  const startDaemon = () =>
+    createTestPaseoDaemon({
+      agentClients: { ...clients, codex: recordingCodex },
+      paseoHomeRoot: root,
+      staticDir,
+      cleanup: false,
+    });
+  const connectClient = (port: number) =>
+    new DaemonClient({ url: `ws://127.0.0.1:${port}/ws`, appVersion: "0.1.82" });
+  let daemon = await startDaemon();
+  let client = connectClient(daemon.port);
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({ provider: "codex", cwd, title: "Archived agent" });
+    await client.archiveAgent(agent.id);
+    await client.close();
+    await daemon.close();
+
+    // Simulate an archived record from before timelines were stored in SQLite.
+    rmSync(path.join(daemon.paseoHome, "paseo.db"));
+    daemon = await startDaemon();
+    client = connectClient(daemon.port);
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const timeline = await client.fetchAgentTimeline(agent.id, { limit: 5 });
+    expect(timeline.error).toBeNull();
+    const commands = await client.listCommands(agent.id);
+
+    expect(listed).toEqual([]);
+    expect(commands).toMatchObject({ commands: [], error: `Agent not found: ${agent.id}` });
+  } finally {
+    await client.close();
+    await daemon.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("createAgent with background initialPrompt returns a running snapshot before turn completion", async () => {
   const daemon = await createTestPaseoDaemon();
   const client = new DaemonClient({

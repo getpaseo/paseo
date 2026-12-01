@@ -32,6 +32,7 @@ import type {
   AcpRequest,
   AcpToolCallSnapshot,
   AcpTransformer,
+  AcpTurnEndContext,
   AcpVendorUpdate,
   RunAcpProviderOptions,
 } from "../acp.js";
@@ -450,10 +451,12 @@ async function listSessions(
   state: AcpConnectionState,
   signal: AbortSignal,
 ): Promise<void> {
+  const extraScanDeadline = performance.now() + EXTRA_SESSION_SCAN_BUDGET_MS;
   await withRequestRuntime(state, {
     boundarySessionId: "sessions",
     signal,
-    run: (runtime) => runtime.listSessions({ cwd: input.cwd, limit: input.limit }),
+    run: (runtime) =>
+      runtime.listSessions({ cwd: input.cwd, limit: input.limit, extraScanDeadline }),
     publish(selected) {
       state.emit({
         type: "sessions",
@@ -467,6 +470,10 @@ async function listSessions(
       });
     },
   });
+}
+
+function sessionUpdatedAt(session: SessionInfo): number {
+  return Date.parse(session.updatedAt ?? "") || 0;
 }
 
 function retireSession(state: AcpConnectionState, sessionId: string, error?: ProviderError): void {
@@ -561,7 +568,7 @@ type PendingPermission = PendingToolPermission | PendingElicitation;
 type DeferredTurnOutcome =
   | { type: "complete"; terminalizeTools: boolean }
   | { type: "cancel" }
-  | { type: "fail"; error: { message: string } };
+  | { type: "fail"; error: ProviderError };
 
 interface DeferredTurnState {
   timer: ReturnType<typeof setTimeout> | null;
@@ -581,12 +588,14 @@ interface ActivePrompt {
   crossedEndTurn: boolean;
   replyState: DeferredReplyState;
   deferred: DeferredTurnState | null;
+  lastAssistantMessage?: string;
 }
 
 const DEFAULT_DEFERRED_SETTLE_DELAY_MS = 500;
 const DEFAULT_INTERRUPT_GRACE_MS = 10_000;
 const DEFAULT_INTERRUPT_KILL_GRACE_MS = 2_000;
 const SESSION_SCAN_LIMIT = 500;
+const EXTRA_SESSION_SCAN_BUDGET_MS = 2_000;
 // COMPAT(acpAutoAccept): added in v0.17.4, remove after 2027-05-23. The generic ACP adapter saves
 // its Auto Accept toggle as this setting on agents that later moved to a bundled ACP provider.
 const LEGACY_AUTO_ACCEPT_SETTING = "auto_accept";
@@ -1014,21 +1023,15 @@ class AcpRuntime {
         await this.drainNotifications();
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
-        if (response.usage) {
-          this.lastUsage = {
-            ...this.lastUsage,
-            inputTokens: response.usage.inputTokens,
-            outputTokens: response.usage.outputTokens,
-            cachedInputTokens: response.usage.cachedReadTokens ?? undefined,
-          };
-          this.emit({
-            type: "session.usage",
-            sessionId: this.options.boundarySessionId,
-            turnId,
-            usage: this.lastUsage,
-          });
-        }
+        if (response.usage) this.recordTurnUsage(turnId, response.usage);
         const state = response.stopReason === "cancelled" ? "canceled" : "completed";
+        if (state === "completed") {
+          const turnFailure = this.evaluateTurnEnd(activePrompt, response.stopReason);
+          if (turnFailure) {
+            this.finishPromptTurn(turnId, "failed", turnFailure.error);
+            return undefined;
+          }
+        }
         if (response.stopReason === "end_turn" && this.shouldDeferTurn(activePrompt)) {
           await this.settleDeferredPrompt(activePrompt);
           return undefined;
@@ -1178,17 +1181,38 @@ class AcpRuntime {
     return { retired: true };
   }
 
-  /** Follows `nextCursor` until `limit` sessions, the last page, or the scan cap. */
-  async listSessions({ cwd, limit }: { cwd?: string; limit?: number }): Promise<SessionInfo[]> {
+  /** Selects the most recent sessions from a bounded scan of the provider's pages. */
+  async listSessions({
+    cwd,
+    limit,
+    extraScanDeadline,
+  }: {
+    cwd?: string;
+    limit?: number;
+    extraScanDeadline: number;
+  }): Promise<SessionInfo[]> {
     const wanted = Math.min(limit ?? SESSION_SCAN_LIMIT, SESSION_SCAN_LIMIT);
     const sessions: SessionInfo[] = [];
     let cursor: string | undefined;
-    do {
-      const page = await this.call(this.connection.listSessions({ cwd, cursor }));
-      sessions.push(...page.sessions);
+    // ACP does not guarantee that sessions arrive in recency order.
+    for (let pages = 0; pages < SESSION_SCAN_LIMIT; pages += 1) {
+      // Once we have enough rows, pages can improve the order only within the original budget.
+      const remainingMs =
+        cursor && sessions.length >= wanted ? extraScanDeadline - performance.now() : undefined;
+      if (remainingMs !== undefined && remainingMs <= 0) break;
+      const request = this.call(this.connection.listSessions({ cwd, cursor }));
+      const page =
+        remainingMs === undefined
+          ? await request
+          : await withTimeout(request, remainingMs, "ACP listing scan budget expired").catch(
+              () => undefined,
+            );
+      if (!page) break;
+      sessions.push(...page.sessions.slice(0, SESSION_SCAN_LIMIT - sessions.length));
       cursor = page.nextCursor ?? undefined;
-    } while (cursor && sessions.length < wanted);
-    return sessions.slice(0, wanted);
+      if (!cursor || sessions.length === SESSION_SCAN_LIMIT) break;
+    }
+    return sessions.sort((a, b) => sessionUpdatedAt(b) - sessionUpdatedAt(a)).slice(0, wanted);
   }
 
   async drainNotifications(): Promise<void> {
@@ -1752,6 +1776,9 @@ class AcpRuntime {
       const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
       this.messages.set(id, text);
+      this.recordLastAssistantMessage(
+        update.sessionUpdate === "agent_message_chunk" ? text : undefined,
+      );
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
@@ -1769,10 +1796,14 @@ class AcpRuntime {
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
+      this.recordLastAssistantMessage(undefined);
       this.reduceToolCall(update, wireSeq);
       return;
     }
-    if (update.sessionUpdate === "plan") this.fallbackChunkIds.clear();
+    if (update.sessionUpdate === "plan") {
+      this.fallbackChunkIds.clear();
+      this.recordLastAssistantMessage(undefined);
+    }
     this.reduceStateUpdate(update, wireSeq);
   }
 
@@ -2094,7 +2125,7 @@ class AcpRuntime {
   private finishPromptTurn(
     turnId: string,
     state: "completed" | "failed" | "canceled",
-    error?: { message: string },
+    error?: ProviderError,
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
     this.fallbackChunkIds.clear();
@@ -2174,33 +2205,15 @@ class AcpRuntime {
         }
         this.fallbackChunkIds.clear();
         active.lastPromptResponseWireSeq = null;
+        active.lastAssistantMessage = undefined;
         if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
         const response = await this.call(
           this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
         );
         await this.drainNotifications();
         if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
-        if (response.usage) {
-          this.lastUsage = {
-            ...this.lastUsage,
-            inputTokens: response.usage.inputTokens,
-            outputTokens: response.usage.outputTokens,
-            cachedInputTokens: response.usage.cachedReadTokens ?? undefined,
-          };
-          this.emit({
-            type: "session.usage",
-            sessionId: this.options.boundarySessionId,
-            turnId: active.turnId,
-            usage: this.lastUsage,
-          });
-        }
-        if (response.stopReason === "cancelled") {
-          this.finishDeferredTurn(active, { type: "cancel" });
-          return;
-        }
-        if (response.stopReason !== "end_turn" && active.wirePromptsInFlight === 1) {
-          this.finishDeferredTurn(active, { type: "complete", terminalizeTools: true });
-        }
+        if (response.usage) this.recordTurnUsage(active.turnId, response.usage);
+        this.settleSteerResponse(active, input.prompt.clientMessageId, response.stopReason);
       } catch (error) {
         await this.drainNotifications();
         if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
@@ -2210,16 +2223,7 @@ class AcpRuntime {
             error: { message: describeError(error) },
           });
         } else {
-          this.emit({
-            type: "session.notice",
-            sessionId: this.options.boundarySessionId,
-            notice: {
-              id: `acp:steer-error:${input.prompt.clientMessageId}`,
-              severity: "error",
-              title: "Follow-up prompt failed",
-              description: describeError(error),
-            },
-          });
+          this.emitSteerFailure(input.prompt.clientMessageId, describeError(error));
         }
       } finally {
         if (active.lastPromptResponseWireSeq === null) {
@@ -2369,7 +2373,89 @@ class AcpRuntime {
     ) {
       return;
     }
+    const turnFailure = this.evaluateTurnEnd(active, "end_turn");
+    if (turnFailure) {
+      this.finishDeferredTurn(active, { type: "fail", error: turnFailure.error });
+      return;
+    }
     this.finishDeferredTurn(active, { type: "complete", terminalizeTools: true });
+  }
+
+  private recordTurnUsage(
+    turnId: string,
+    usage: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null },
+  ): void {
+    this.lastUsage = {
+      ...this.lastUsage,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cachedInputTokens: usage.cachedReadTokens ?? undefined,
+    };
+    this.emit({
+      type: "session.usage",
+      sessionId: this.options.boundarySessionId,
+      turnId,
+      usage: this.lastUsage,
+    });
+  }
+
+  private recordLastAssistantMessage(message: string | undefined): void {
+    if (this.replayWindow !== null || !this.activePrompt) return;
+    this.activePrompt.lastAssistantMessage = message;
+  }
+
+  private emitSteerFailure(clientMessageId: string, description: string): void {
+    this.emit({
+      type: "session.notice",
+      sessionId: this.options.boundarySessionId,
+      notice: {
+        id: `acp:steer-error:${clientMessageId}`,
+        severity: "error",
+        title: "Follow-up prompt failed",
+        description,
+      },
+    });
+  }
+
+  private settleSteerResponse(
+    active: ActivePrompt,
+    clientMessageId: string,
+    stopReason: string,
+  ): void {
+    if (stopReason === "cancelled") {
+      this.finishDeferredTurn(active, { type: "cancel" });
+      return;
+    }
+    const turnFailure = this.evaluateTurnEnd(active, stopReason);
+    if (turnFailure) {
+      // Steers Paseo already accepted are still queued behind this one. Report this reply and
+      // let the last one settle the turn.
+      if (active.wirePromptsInFlight > 1) {
+        this.emitSteerFailure(clientMessageId, turnFailure.error.message);
+      } else {
+        this.finishDeferredTurn(active, { type: "fail", error: turnFailure.error });
+      }
+      return;
+    }
+    if (stopReason !== "end_turn" && active.wirePromptsInFlight === 1) {
+      this.finishDeferredTurn(active, { type: "complete", terminalizeTools: true });
+    }
+  }
+
+  private evaluateTurnEnd(
+    active: ActivePrompt,
+    stopReason: string,
+  ): { state: "failed"; error: ProviderError } | null {
+    const context: AcpTurnEndContext = {
+      sessionId: this.options.boundarySessionId,
+      stopReason,
+      lastAssistantMessage: active.lastAssistantMessage,
+    };
+    for (const transformer of this.transformers) {
+      const outcome = transformer.turnEnd?.(context);
+      if (outcome?.state === "failed") return outcome;
+    }
+    return null;
   }
 
   private waitForInitialCommands(): Promise<void> {

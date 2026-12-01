@@ -34,7 +34,11 @@ describe("Codex app-server provider (real)", () => {
         modeId: "auto",
       });
       try {
-        expect(session.features?.some((feature) => feature.id === "plan_mode")).toBe(true);
+        expect(
+          session.controls?.some(
+            (control) => control.type === "toggle" && control.key === "plan_mode",
+          ),
+        ).toBe(true);
 
         const result = await session.run("Say hello in one sentence.");
         expect(result.finalText.length).toBeGreaterThan(0);

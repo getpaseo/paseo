@@ -4,8 +4,8 @@ import { FlatList, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AlertTriangle, ChevronDown, Layers } from "lucide-react-native";
 import type { AgentProfilePickerRow } from "@/agent-profiles";
+import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-boundary";
 import {
-  IndependentScrollBoundary,
   MODEL_PICKER_ROW_HEIGHT,
   ModelBrowserLoadingState,
   ModelBrowserNoProviders,

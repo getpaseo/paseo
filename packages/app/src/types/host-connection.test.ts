@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import {
   createRemoteSshHostConnection,
+  hostConnectionUri,
   normalizeStoredHostProfile,
   orderHostsLocalFirst,
   pinRelayProtectedSecurityInProfiles,
@@ -412,6 +414,91 @@ describe("upsertHostConnectionInProfiles", () => {
   });
 });
 
+describe("relay daemon identity", () => {
+  const direct: HostConnection = { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" };
+  const savedRelay: HostConnection = {
+    id: "relay:wss:relay.paseo.sh:443",
+    type: "relay",
+    relayEndpoint: "relay.paseo.sh:443",
+    useTls: true,
+    daemonPublicKeyB64: "pk_saved",
+  };
+  const saved: HostProfile = {
+    ...makeHost("srv"),
+    label: "MacBook Pro",
+    password: "saved-secret",
+    connections: [direct, savedRelay],
+    preferredConnectionId: savedRelay.id,
+  };
+
+  it("replaces the key on the same relay and clears the saved password", () => {
+    const rotated: HostConnection = { ...savedRelay, daemonPublicKeyB64: "pk_new" };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: rotated,
+    });
+    expect(profile.connections).toEqual([direct, rotated]);
+    expect(profile.password).toBeUndefined();
+    expect(profile.label).toBe("MacBook Pro");
+  });
+
+  it("drops relay routes to the old key when the new key arrives through another relay", () => {
+    const elsewhere: HostConnection = {
+      id: "relay:wss:other.example.com:443",
+      type: "relay",
+      relayEndpoint: "other.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_new",
+    };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: elsewhere,
+    });
+    expect(profile.connections).toEqual([direct, elsewhere]);
+    expect(profile.preferredConnectionId).toBe(elsewhere.id);
+    expect(profile.password).toBeUndefined();
+  });
+
+  it("keeps a password supplied with the new key", () => {
+    const rotated: HostConnection = { ...savedRelay, daemonPublicKeyB64: "pk_new" };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: rotated,
+      password: "new-secret",
+    });
+    expect(profile.password).toBe("new-secret");
+  });
+
+  it("keeps the saved password when the same key arrives through another relay", () => {
+    const elsewhere: HostConnection = {
+      ...savedRelay,
+      id: "relay:wss:other.example.com:443",
+      relayEndpoint: "other.example.com:443",
+    };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: elsewhere,
+    });
+    expect(profile.connections).toEqual([direct, savedRelay, elsewhere]);
+    expect(profile.password).toBe("saved-secret");
+  });
+
+  it("keeps the saved password when a direct host gets its first relay route", () => {
+    const directOnly: HostProfile = { ...saved, connections: [direct] };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [directOnly],
+      serverId: "srv",
+      connection: savedRelay,
+    });
+    expect(profile.connections).toEqual([direct, savedRelay]);
+    expect(profile.password).toBe("saved-secret");
+  });
+});
+
 describe("relay endpoint security pin", () => {
   const pinned: HostConnection = {
     id: "relay:wss:relay.example.com:443",
@@ -630,5 +717,51 @@ describe("resolveActiveHostServerId", () => {
         orderedHosts: [makeHost("srv_local"), makeHost("srv_remote")],
       }),
     ).toBe("srv_local");
+  });
+});
+
+describe("hostConnectionUri", () => {
+  it.each<[HostConnection, string]>([
+    [{ id: "d", type: "directTcp", endpoint: "10.0.0.5:6767" }, "tcp://10.0.0.5:6767"],
+    [
+      { id: "d", type: "directTcp", endpoint: "[::1]:6767", useTls: true },
+      "tcp://[::1]:6767?ssl=true",
+    ],
+    [{ id: "s", type: "directSocket", path: "/tmp/paseo.sock" }, "unix:///tmp/paseo.sock"],
+    [{ id: "p", type: "directPipe", path: "\\\\.\\pipe\\paseo" }, "pipe://\\\\.\\pipe\\paseo"],
+    [
+      { id: "r", type: "remoteSsh", host: "me@box", sshPort: 2222, daemonPort: 7000 },
+      "ssh://me@box:2222?daemonPort=7000",
+    ],
+    [
+      {
+        id: "relay",
+        type: "relay",
+        relayEndpoint: "relay.example.test:443",
+        daemonPublicKeyB64: "cHVibGljLWtleQ",
+        minimumSecurityMode: "protected",
+      },
+      "relay://relay.example.test:443/srv-host?key=cHVibGljLWtleQ&ssl=true&security=protected",
+    ],
+  ])("dials %o through %s", (connection, uri) => {
+    expect(hostConnectionUri(connection, "srv-host")).toBe(uri);
+    expect(() => parseHostTarget(uri)).not.toThrow();
+  });
+
+  it("has no address for a routed connection or an incomplete relay connection", () => {
+    expect(
+      hostConnectionUri({ id: "routed", type: "routed", originServerId: "srv-origin" }, "srv-host"),
+    ).toBeNull();
+    expect(
+      hostConnectionUri(
+        {
+          id: "relay",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "cHVibGljLWtleQ",
+        },
+        "",
+      ),
+    ).toBeNull();
   });
 });
