@@ -10,7 +10,8 @@ export interface CredentialStorage {
  * The vault copy wins whenever both exist: this build writes the vault first and removes the
  * plain copy second, so a plain copy next to a vault copy is either the same value (a move that
  * stopped before its scrub) or an older one (a write that stopped before its scrub). A plain copy
- * stays put until the vault holds the value, so no step of a move can lose it.
+ * stays put until the vault holds the value, so no step of a move can lose it, and it stays
+ * readable while the vault cannot be read.
  */
 export function createCredentialStorage(input: {
   vault: CredentialStorage;
@@ -40,7 +41,16 @@ export function createCredentialStorage(input: {
   return {
     getItem: (key) =>
       inOrder(async () => {
-        const [stored, plain] = await Promise.all([vault.getItem(key), plainStorage.getItem(key)]);
+        const plain = await plainStorage.getItem(key);
+        let stored: string | null;
+        try {
+          stored = await vault.getItem(key);
+        } catch (error) {
+          if (plain === null) throw error;
+          // The plain copy has not moved yet, so it stays readable while the vault is unavailable.
+          console.warn("[CredentialStorage] Failed to read the vault", error);
+          return plain;
+        }
         if (stored !== null) {
           if (plain !== null) await plainStorage.removeItem(key);
           return stored;
