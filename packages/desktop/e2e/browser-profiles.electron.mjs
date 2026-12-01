@@ -123,20 +123,32 @@ export async function runProfileJourney({
     return activeId();
   }
 
-  async function createInline(name, color) {
+  async function createInline(name, color, { captureAs } = {}) {
     await picker().click();
     await page.getByTestId("browser-profile-create-trigger").click();
-    await page.getByTestId("browser-create-profile-input").fill(name);
+    const input = page.getByTestId("browser-create-profile-input");
+    await expect(input).toBeInViewport();
+    await input.fill(name);
     if (color) {
       await page.getByTestId(`workspace-label-swatch-${color}`).click();
+    }
+    if (captureAs) {
+      await page.waitForTimeout(220);
+      await screenshot(captureAs);
     }
     await page.getByTestId("browser-create-profile-submit").click();
     await expect(picker()).toHaveAttribute("aria-label", `Browser profile: ${name}`);
   }
 
-  async function choose(slug, name) {
+  async function choose(slug, name, { captureAs } = {}) {
     await picker().click();
-    await page.getByTestId(`browser-profile-option-${slug}`).click();
+    const option = page.getByTestId(`browser-profile-option-${slug}`);
+    await expect(option).toBeInViewport();
+    if (captureAs) {
+      await page.waitForTimeout(220);
+      await screenshot(captureAs);
+    }
+    await option.click();
     await expect(picker()).toHaveAttribute("aria-label", `Browser profile: ${name}`);
   }
 
@@ -173,12 +185,15 @@ export async function runProfileJourney({
     const alice = await blank();
     await expect(picker()).toHaveAttribute("aria-label", "Browser profile: Default");
     await picker().click();
-    await expect(page.getByTestId("browser-profile-option-default")).toBeVisible();
+    await expect(page.getByTestId("browser-profile-option-default")).toBeInViewport();
+    await page.waitForTimeout(220);
     await screenshot("pristine-menu");
 
     // Reject reserved name inline in the flyout.
     await page.getByTestId("browser-profile-create-trigger").click();
-    await page.getByTestId("browser-create-profile-input").fill("Default");
+    const reservedInput = page.getByTestId("browser-create-profile-input");
+    await expect(reservedInput).toBeInViewport();
+    await reservedInput.fill("Default");
     await page.getByTestId("browser-create-profile-submit").click();
     await expect(page.getByTestId("browser-create-profile-error")).toHaveText(
       "This name is reserved. Choose another name.",
@@ -193,12 +208,17 @@ export async function runProfileJourney({
 
     // Create Customer (orange) and sign in as Bob.
     const bob = await blank();
-    await createInline("Customer", "orange");
+    await createInline("Customer", "orange", { captureAs: "create-flyout" });
     await go(url);
     await expect(lockedLabel()).toHaveAttribute("aria-label", "Browser profile: Customer");
     await guest(bob, "document.querySelectorAll('button')[1].click()");
 
     await verify(alice, "Work", "Alice", "before");
+    await lockedLabel().hover();
+    await page.waitForTimeout(220);
+    await screenshot("locked-tooltip");
+    await page.mouse.move(10, 10);
+    await page.waitForTimeout(220);
     await verify(bob, "Customer", "Bob", "before");
 
     // target="_blank" link in Alice's tab inherits Work profile.
@@ -212,7 +232,7 @@ export async function runProfileJourney({
 
     // Untouched blank tab keeps chosen profile across restart; revisited about:blank stays locked.
     const untouched = await blank();
-    await choose("work", "Work");
+    await choose("work", "Work", { captureAs: "picker-populated" });
     const revisited = await blank();
     await choose("customer", "Customer");
     await go(url);
@@ -240,15 +260,28 @@ export async function runProfileJourney({
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .locator('[data-testid="settings-sidebar"]:visible')
-      .getByRole("button", { name: "Browser", exact: true })
+      .getByRole("button", { name: "Chat & panes", exact: true })
       .click();
-    await expect(page.getByTestId("settings-browser-profile-row-default")).toBeVisible();
+    const defaultRow = page.getByTestId("settings-browser-profile-row-default");
+    await expect(defaultRow).toBeVisible();
+    await defaultRow.scrollIntoViewIfNeeded();
+    await page.getByTestId("settings-browser-profile-add").scrollIntoViewIfNeeded();
     await expect(page.getByTestId("settings-browser-profile-menu-default")).toHaveCount(0);
+    await page.waitForTimeout(220);
+    await screenshot("settings-profiles");
 
     // Rename Work -> Work renamed (preserving Alice's cookies).
     await page.getByTestId("settings-browser-profile-menu-work").click();
-    await page.getByTestId("settings-browser-profile-rename-work").click();
-    await page.getByTestId("settings-browser-profile-name-input").fill("Work renamed");
+    const renameAction = page.getByTestId("settings-browser-profile-rename-work");
+    await expect(renameAction).toBeInViewport();
+    await page.waitForTimeout(220);
+    await screenshot("settings-kebab-menu");
+    await renameAction.click();
+    const renameInput = page.getByTestId("settings-browser-profile-name-input");
+    await expect(renameInput).toBeInViewport();
+    await page.waitForTimeout(220);
+    await screenshot("settings-rename-modal");
+    await renameInput.fill("Work renamed");
     await page.getByTestId("settings-browser-profile-modal-submit").click();
     await expect(page.getByTestId("settings-browser-profile-row-work")).toContainText(
       "Work renamed",
@@ -268,7 +301,9 @@ export async function runProfileJourney({
       return { response: options.buttons.indexOf('Remove'), checkboxChecked: false };
     }; return true;`);
     await page.getByTestId("settings-browser-profile-menu-customer").click();
-    await page.getByTestId("settings-browser-profile-remove-customer").click();
+    const removeAction = page.getByTestId("settings-browser-profile-remove-customer");
+    await expect(removeAction).toBeInViewport();
+    await removeAction.click();
     await expect(page.getByTestId("settings-browser-profile-row-customer")).toHaveCount(0);
     const customerDirExists = await inspect(
       `const fs = process.mainModule.require('node:fs'); const path = process.mainModule.require('node:path'); const { app } = process.mainModule.require('electron'); return fs.existsSync(path.join(app.getPath('userData'), 'Partitions', 'paseo-profile-customer'));`,
