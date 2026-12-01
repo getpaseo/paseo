@@ -1,7 +1,9 @@
+import { externalMcp } from "./external-mcp";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
+  externalMcp: externalMcp.ru,
   pluginCombobox: {
     searching: "Поиск…",
     empty: "Нет результатов",
