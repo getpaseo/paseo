@@ -10134,7 +10134,7 @@ export class Session {
       const behavior = msg.sourceAgentId
         ? this.agentSenderBehavior(requested)
         : (requested ?? "interrupt");
-      const batchable = behavior === "queue" ? msg.batchable : undefined;
+      const batchable = msg.batchable;
       const request = {
         prompt,
         ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
@@ -10190,6 +10190,7 @@ export class Session {
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           messageId: msg.messageId,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
+          batchable,
           sessionMode: msg.sessionMode,
           clearPendingPermissions: true,
           beforeDispatch,

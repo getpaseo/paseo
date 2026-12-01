@@ -102,7 +102,7 @@ Leave `activeTurnBehavior` out unless the message cannot wait. It decides what h
 - `steer`: the agent reads the message at its next step and keeps working. If its provider cannot steer, the turn is interrupted instead.
 - `interrupt`: the turn stops, and a new turn starts with the message.
 
-Use `steer` for a message the recipient needs to see now. It leaves earlier queued messages waiting. Read `guidance` in the response to see what the daemon did.
+Use `steer` for a message the recipient needs to see now. Earlier queued messages stay waiting by default. Set `batchable: true` on a steer or interrupt to include consecutive batchable messages at the head of the queue that share a session mode. Read `guidance` in the response to see what the daemon did.
 
 A steer the agent has not read is lost if its turn stops or is interrupted. For a message that must arrive, use `queue` or `interrupt`.
 

@@ -67,10 +67,14 @@ test("legacy queue files infer batchability from each message source", async () 
     join(queuePath, "agent-1.json"),
     JSON.stringify({
       version: 1,
-      nextSeq: 3,
+      nextSeq: 4,
       items: [
         legacyItem({ id: "person" }, 1),
         legacyItem({ id: "agent", source: { kind: "agent-message", agentId: "sender" } }, 2),
+        legacyItem(
+          { id: "urgent", source: { kind: "agent-message", agentId: "sender" }, urgency: "steer" },
+          3,
+        ),
       ],
     }),
   );
@@ -79,6 +83,7 @@ test("legacy queue files infer batchability from each message source", async () 
   expect(await store.listByRecipient("agent-1")).toMatchObject([
     { id: "person", batchable: false },
     { id: "agent", batchable: true },
+    { id: "urgent", batchable: false },
   ]);
 });
 

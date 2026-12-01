@@ -51,11 +51,14 @@ export function addSendOptions(cmd: Command): Command {
     .addOption(
       new Option(
         "--behavior <behavior>",
-        "From an agent (PASEO_AGENT_ID set), queue is the default. Use steer when the recipient needs to see a message now. It joins the running turn and leaves queued messages waiting. Interrupt starts a replacement turn. From a person, interrupt is the default.",
+        "From an agent (PASEO_AGENT_ID set), queue is the default. Use steer when the recipient needs to see a message now. It joins the running turn. Queued messages stay waiting by default. Interrupt starts a replacement turn. From a person, interrupt is the default.",
       ).choices(["queue", "steer", "interrupt"]),
     )
-    .option("--batchable", "Allow this queued message to share a turn")
-    .option("--no-batchable", "Give this queued message its own turn")
+    .option(
+      "--batchable",
+      "Allow batching. A steer or interrupt includes batchable messages at the head of the queue.",
+    )
+    .option("--no-batchable", "Send this message on its own")
     .option("--no-wait", "Return immediately without waiting for completion");
 }
 
@@ -192,20 +195,6 @@ function sendReceiptMessage(receipt: AgentMessageReceipt): string {
   return receipt.guidance ?? "Message queued for delivery after the current turn ends";
 }
 
-function assertQueueBehavior(
-  batchable: boolean | undefined,
-  requested: AgentActiveTurnBehavior | undefined,
-  sourceAgentId: string | undefined,
-): void {
-  const behavior = requested ?? (sourceAgentId ? "queue" : "interrupt");
-  if (batchable !== undefined && behavior !== "queue") {
-    throw {
-      code: "BATCHABLE_REQUIRES_QUEUE",
-      message: "Use --behavior queue with --batchable or --no-batchable.",
-    } satisfies CommandError;
-  }
-}
-
 function assertBatchableSupported(
   batchable: boolean | undefined,
   client: Pick<Awaited<ReturnType<typeof connectToDaemon>>, "getLastServerInfoMessage">,
@@ -245,7 +234,6 @@ export async function runSendCommand(
   });
 
   const sourceAgentId = process.env.PASEO_AGENT_ID?.trim() || undefined;
-  assertQueueBehavior(options.batchable, options.behavior, sourceAgentId);
 
   const client = await connectToDaemon({ target: options.daemonTarget });
 

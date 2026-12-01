@@ -5168,8 +5168,8 @@ describe("message order for one recipient", () => {
       advance,
       settled,
       agentSends,
-      personSends: (prompt: string) =>
-        invokeToolWithParsedInput(personSend, { agentId: recipient.id, prompt }),
+      personSends: (prompt: string, batchable?: boolean) =>
+        invokeToolWithParsedInput(personSend, { agentId: recipient.id, prompt, batchable }),
       /** The person's prompts that have taken their place in the recipient's queue. */
       personPromptsAdmitted: () => personPromptsAdmitted,
       /** Stop reached the queue: what it holds waits for the recipient's next prompt. */
@@ -5381,10 +5381,11 @@ describe("message order for one recipient", () => {
 
       // The interrupt from before the Stop waits for the later steer's quiet window.
       recipient.advance(2000);
+      await vi.waitFor(() => expect(recipient.session.prompts).toHaveLength(3));
+      expect(recipient.prompt(2)).toEqual([{ from: recipient.senderId, text: "Skip the backup" }]);
+      recipient.session.finishTurn();
       await recipient.settled();
-      expect(recipient.session.prompts).toHaveLength(3);
-      expect(recipient.prompt(2)).toEqual([
-        { from: recipient.senderId, text: "Skip the backup" },
+      expect(recipient.prompt(3)).toEqual([
         { from: recipient.senderId, text: "Use the staging database" },
       ]);
     } finally {
@@ -5416,15 +5417,46 @@ describe("message order for one recipient", () => {
       ]);
 
       recipient.session.finishTurn();
+      await vi.waitFor(() => expect(recipient.session.prompts).toHaveLength(4));
+      expect(recipient.prompt(3)).toEqual([{ from: recipient.senderId, text: "Skip the backup" }]);
+      recipient.session.finishTurn();
       await recipient.settled();
-      expect(recipient.prompt(3)).toEqual([
-        { from: recipient.senderId, text: "Skip the backup" },
+      expect(recipient.prompt(4)).toEqual([
         { from: recipient.senderId, text: "Use the staging database" },
       ]);
     } finally {
       await recipient.cleanup();
     }
   });
+
+  it.each(["agent", "person"] as const)(
+    "accepts an opt-in urgent MCP send from a %s",
+    async (sender) => {
+      const recipient = await setupRecipient({ steerResult: "accepted" });
+      try {
+        await recipient.agentSends("First report");
+        await recipient.agentSends("Second report");
+        if (sender === "agent") {
+          await recipient.agentSends("Read reports", "steer", true, true);
+          expect(
+            parseAgentMessages(String(recipient.session.steeredPrompts[0]))?.map(
+              ({ text }) => text,
+            ),
+          ).toEqual(["First report", "Second report", "Read reports"]);
+        } else {
+          await recipient.personSends("Read reports", true);
+          expect(recipient.prompt(1)?.map(({ text }) => text)).toEqual([
+            "First report",
+            "Second report",
+            "Read reports",
+          ]);
+        }
+        await recipient.settled();
+      } finally {
+        await recipient.cleanup();
+      }
+    },
+  );
 
   it("accepts batchable false on an agent-to-agent queue send", async () => {
     const recipient = await setupRecipient();

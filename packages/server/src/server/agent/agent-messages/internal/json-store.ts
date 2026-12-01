@@ -49,11 +49,12 @@ const PersistedQueuedMessageSchema = z.object({
 const PersistedRecipientQueueFileSchema = z.object({
   version: z.literal(1),
   nextSeq: z.number().int().positive(),
-  items: z
-    .array(PersistedQueuedMessageSchema)
-    .transform((items) =>
-      items.map((item) => ({ ...item, batchable: item.batchable ?? item.source !== null })),
-    ),
+  items: z.array(PersistedQueuedMessageSchema).transform((items) =>
+    items.map((item) => ({
+      ...item,
+      batchable: item.batchable ?? (item.urgency === null && item.source !== null),
+    })),
+  ),
 });
 
 /** The file is there and readable, but does not hold this recipient's queue. */

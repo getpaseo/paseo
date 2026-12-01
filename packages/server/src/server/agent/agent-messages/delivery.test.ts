@@ -1208,24 +1208,27 @@ function createRecipient(
     async person(
       prompt: string,
       messageId: string,
-      outcome: { fail?: Error; started?: Promise<void> } = {},
+      outcome: { fail?: Error; started?: Promise<void>; batchable?: boolean } = {},
     ) {
       const prompts: AgentPromptInput[] = [];
       const result = await delivery
-        .sendDirect({ recipientId: "recipient", prompt, messageId }, async (joined) => {
-          prompts.push(joined.prompt);
-          if (outcome.fail) throw outcome.fail;
-          const joinedIds =
-            typeof joined.prompt === "string"
-              ? parseAgentMessages(joined.prompt)?.map((message) => message.id)
-              : undefined;
-          received.push(...(joinedIds ?? [messageId]));
-          running = true;
-          return {
-            disposition: "turn_started" as const,
-            started: outcome.started ?? Promise.resolve(),
-          };
-        })
+        .sendDirect(
+          { recipientId: "recipient", prompt, messageId, batchable: outcome.batchable },
+          async (joined) => {
+            prompts.push(joined.prompt);
+            if (outcome.fail) throw outcome.fail;
+            const joinedIds =
+              typeof joined.prompt === "string"
+                ? parseAgentMessages(joined.prompt)?.map((message) => message.id)
+                : undefined;
+            received.push(...(joinedIds ?? [messageId]));
+            running = true;
+            return {
+              disposition: "turn_started" as const,
+              started: outcome.started ?? Promise.resolve(),
+            };
+          },
+        )
         .catch((error: unknown) => error);
       const [sentPrompt] = prompts;
       return {
@@ -1520,6 +1523,7 @@ test("the provider receives queued prompts in order through short interleavings"
     }
     // A final prompt releases a stopped queue. Each remaining turn then gets to finish.
     await recipient.person("last", "last");
+    await recipient.settle();
     for (let i = 0; i < length && recipient.delivery.hasPending("recipient"); i++) {
       await recipient.tick();
       await recipient.endTurn();
@@ -1596,6 +1600,7 @@ test("order and Stop hold for every short interleaving while the provider is slo
     checkStop();
     // A final prompt releases a stopped queue. Each remaining turn then gets to finish.
     await recipient.person("last", "last");
+    await recipient.settle();
     for (let i = 0; i < length && recipient.delivery.hasPending("recipient"); i++) {
       await recipient.tick();
       await recipient.endTurn();
@@ -1631,6 +1636,88 @@ test("a person's direct prompt leaves queued messages in order", async () => {
   expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first", "second"]]);
   await recipient.delivery.close();
 });
+
+test.each(["steer", "interrupt"] as const)(
+  "an agent's opt-in %s takes only the batchable head",
+  async (activeTurnBehavior) => {
+    const recipient = createRecipient();
+    recipient.send("queue", "agent-1");
+    recipient.send("queue", "agent-2");
+    await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "person",
+      text: "person",
+    });
+    recipient.send("queue", "agent-3");
+
+    const urgent = await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "urgent",
+      source: { kind: "agent-message", agentId: "sender" },
+      text: "urgent",
+      activeTurnBehavior,
+      batchable: true,
+    });
+    await urgent.dispatched;
+    await recipient.settle();
+
+    expect(recipient.sent).toEqual([
+      {
+        ids: ["agent-1", "agent-2", "urgent"],
+        behavior: activeTurnBehavior,
+        idleOnly: false,
+        mode: undefined,
+      },
+    ]);
+    expect((await recipient.delivery.list("recipient")).items.map(({ id }) => id)).toEqual([
+      "person",
+      "agent-3",
+    ]);
+    await recipient.endTurn();
+    await recipient.endTurn();
+    expect(recipient.sent.map(({ ids }) => ids)).toEqual([
+      ["agent-1", "agent-2", "urgent"],
+      ["person"],
+      ["agent-3"],
+    ]);
+    await recipient.delivery.close();
+  },
+);
+
+test.each([true, false])(
+  "a person's direct batchable=%s uses the first mode group of a held queue",
+  async (batchable) => {
+    const recipient = createRecipient();
+    for (const [id, sessionMode] of [
+      ["first", "plan"],
+      ["second", "plan"],
+      ["third", "execute"],
+    ] as const) {
+      await recipient.delivery.enqueue({
+        recipientId: "recipient",
+        messageId: id,
+        text: id,
+        source: { kind: "agent-message", agentId: "sender" },
+        sessionMode,
+      });
+    }
+    await recipient.stop();
+
+    const direct = await recipient.person("continue", "direct", { batchable });
+    expect(direct.ids ?? ["direct"]).toEqual(
+      batchable ? ["first", "second", "direct"] : ["direct"],
+    );
+    if (!batchable) expect(direct.prompt).toBe("continue");
+    expect(recipient.sent).toEqual([]);
+    await recipient.settle();
+    await recipient.endTurn();
+    if (!batchable) await recipient.endTurn();
+    expect(recipient.sent.map(({ ids }) => ids)).toEqual(
+      batchable ? [["third"]] : [["first", "second"], ["third"]],
+    );
+    await recipient.delivery.close();
+  },
+);
 
 test("a person's prompt is untouched when nothing is queued, and a command travels alone", async () => {
   const recipient = createRecipient();
@@ -1797,7 +1884,8 @@ test("Stop holds an interrupt that was still waiting for the provider", async ()
 
   expect((await recipient.person("continue", "person-1")).prompt).toBe("continue");
   await recipient.endTurn();
-  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first"], ["first", "second"]]);
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first"], ["first"], ["second"]]);
   await recipient.delivery.close();
 });
 
@@ -1815,7 +1903,7 @@ test("a held interrupt waits like any other message once a later message release
   expect(recipient.ids()).toEqual(["first"]);
   await recipient.tick();
   expect(recipient.sent.at(-1)).toEqual({
-    ids: ["first", "second", "later"],
+    ids: ["first"],
     behavior: "steer",
     idleOnly: true,
     mode: undefined,
@@ -1946,10 +2034,10 @@ test("an interrupt that was waiting when Stop arrived stays held when a later me
   await manager.release();
   expect(recipient.sent).toEqual([]);
 
-  // The held interrupt goes with the later message, as a steer.
+  // Stop clears the urgency, so the interrupt waits and starts an idle turn.
   await recipient.tick();
   expect(recipient.sent).toEqual([
-    { ids: ["pause", "later"], behavior: "steer", idleOnly: true, mode: undefined },
+    { ids: ["pause"], behavior: "steer", idleOnly: true, mode: undefined },
   ]);
   await recipient.delivery.close();
 });
@@ -2031,7 +2119,9 @@ test("a queue step reserved before Stop releases nothing once the queue reopens"
     { ids: ["newer"], behavior: "interrupt", idleOnly: false, mode: undefined },
   ]);
   await recipient.endTurn();
-  expect(recipient.sent.at(-1)?.ids).toEqual(["first", "older"]);
+  expect(recipient.sent.at(-1)?.ids).toEqual(["first"]);
+  await recipient.endTurn();
+  expect(recipient.sent.at(-1)?.ids).toEqual(["older"]);
   await recipient.delivery.close();
 });
 

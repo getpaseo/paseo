@@ -157,8 +157,9 @@ The daemon saves queued messages before acknowledging them, including messages s
 Set `activeTurnBehavior` to choose when a prompt is delivered. Agent senders default to `queue`. People default to `interrupt`.
 
 - **`queue`** waits for the running or starting turn, including compaction, to end. Each queued message from a person gets its own turn by default. Consecutive agent messages and notifications with compatible session modes can share one turn. Set `batchable` to override the source default, or use `paseo send --behavior queue --batchable` or `--no-batchable`. Agent messages use a two-second quiet window capped at ten seconds. Person messages skip the quiet window.
-- **`steer`** sends the prompt into the running turn and leaves queued messages waiting. If the provider cannot steer or refuses the steer, the prompt starts a replacement turn.
+- **`steer`** sends the prompt into the running turn. Queued messages stay waiting by default. If the provider cannot steer or refuses the steer, the prompt starts a replacement turn.
 - **`interrupt`** stops the running turn and starts a replacement turn with the new prompt. Waiting messages follow when that turn ends.
+  Set `batchable: true` on a steer or interrupt to include waiting messages from the head of the queue. It takes consecutive batchable messages in the first session-mode group, stopping at a queued provider switch. The CLI equivalent is `--batchable`.
 - **Stop** holds the queue. A new prompt can reopen it. A person's direct prompt runs first, then the released messages wait for its turn to end. **Send now** explicitly releases a queued message and the messages ahead of it. A pending steer or interrupt that Stop holds waits with the queue.
 
 The send receipt reports the applied behavior and what the sender can expect based on the recipient's state and steering capability when the daemon admitted the message.

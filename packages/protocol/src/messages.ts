@@ -1660,7 +1660,7 @@ export const SendAgentMessageRequestSchema = z.object({
   messageId: z.string().optional(), // Client-provided ID for deduplication
   /** Non-agent senders default to interrupt; agent senders default to queue. */
   activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
-  /** Only applies to queued sends. Defaults to true for agent senders. */
+  /** Queued messages can share a turn. Steers and interrupts can carry the batchable queue prefix. */
   batchable: z.boolean().optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,

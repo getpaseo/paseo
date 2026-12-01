@@ -44,7 +44,7 @@ interface Message {
   clearPendingPermissions?: boolean;
   /** Absent: queue. */
   activeTurnBehavior?: AgentMessageBehavior;
-  /** Overrides the source default for a queued message. */
+  /** Overrides the queue default or opts an urgent send into taking a batchable prefix. */
   batchable?: boolean;
   /** The sender's identity for retries of `messageId`. Another value under that id conflicts. */
   fingerprint?: string;
@@ -133,6 +133,8 @@ interface DirectPrompt {
   messageId?: string;
   sessionMode?: string;
   unarchive?: boolean;
+  /** Opts into delivering the batchable queue prefix with this prompt. */
+  batchable?: boolean;
   /** A restart resume continues the prior turn without releasing a stopped queue. */
   resumesTurn?: boolean;
   /** An explicit provider switch carries the prefix for its target provider. */
@@ -190,12 +192,11 @@ export interface AgentMessageDelivery {
   }): Promise<void>;
   /**
    * Admit a message and resolve once it is saved. A queued one waits for the running turn to
-   * end. A steer or an interrupt is offered on its own before the queue resumes.
+   * end. A steer or an interrupt is offered before the queue resumes, optionally with its batchable prefix.
    */
   enqueue(message: Message): Promise<Receipt>;
   /**
-   * Send a prompt on its own. Its place is decided by this call, whenever the recipient
-   * gets to it. A person's new prompt releases a stopped queue after it starts.
+   * Send a prompt at its admission position, optionally with the batchable prefix ahead of it. A person's new prompt releases a stopped queue after it starts.
    */
   sendDirect<Result extends PromptDispatchResult>(
     direct: DirectPrompt,
@@ -319,6 +320,14 @@ function modeGroups(messages: Admitted[]): Admitted[][] {
   }
   if (group.length) groups.push(group);
   return groups;
+}
+
+/** Only adjacent batchable messages in the first mode group can share a prompt. */
+function batchablePrefix(messages: Admitted[]): Admitted[] {
+  if (messages[0]?.providerSwitch) return [];
+  const [group = []] = modeGroups(messages);
+  const boundary = group.findIndex((message) => !message.batchable);
+  return boundary < 0 ? group : group.slice(0, boundary);
 }
 
 /**
@@ -583,14 +592,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     batch: Admitted[],
     idleOnly: boolean,
     stopped: () => boolean,
+    required?: Admitted,
   ): Promise<void> {
+    const canceled = () => closed || stopped();
     for (;;) {
       const prepared = await prepare(recipientId, batch);
-      if (!prepared.length || stopped() || closed) return;
+      if (canceled()) return;
       const dispatching = await markDispatching(recipientId, prepared);
       if (!dispatching.length) return;
       const messages = messagesOf(dispatching);
-      if (stopped() || closed) return handBack(recipientId, messages);
+      if (canceled() || (required && !messages.includes(required)))
+        return handBack(recipientId, messages);
       if (messages.some(isWithdrawn)) {
         await handBack(recipientId, messages);
         continue;
@@ -668,14 +680,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
   }
 
-  /** Send an urgent prompt alone. An explicit promotion can release a queued prefix. */
+  /** Dispatch an urgent prompt, with the waiting messages it explicitly releases. */
   async function release(
     recipientId: string,
     ahead: Admitted[],
     stopped: () => boolean,
   ): Promise<boolean> {
     const currentProvider = beforeSwitch(ahead);
-    const urgent = currentProvider.find(isUrgent);
+    const index = currentProvider.findIndex(isUrgent);
+    const urgent = currentProvider[index];
     if (!urgent) {
       // A queued provider switch divides the queue. Promoting it at the head can run it now.
       const [first] = ahead;
@@ -683,16 +696,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       await deliver(recipientId, [first], false, stopped);
       return true;
     }
-    const now = urgent.promoted
-      ? currentProvider.filter((item) => item.promoted && isUrgent(item))
-      : [urgent];
     if (urgent.promoted) {
       // A promoted switch behind this prefix waits for the turn that the prefix starts.
       for (const item of ahead.slice(currentProvider.length)) {
         if (item.promoted) item.urgency = null;
       }
+      const promoted = currentProvider.filter((item) => item.promoted && isUrgent(item));
+      await deliver(recipientId, promoted, false, stopped);
+      return true;
     }
-    await deliver(recipientId, now, false, stopped);
+    const prefix = urgent.batchable ? batchablePrefix(currentProvider.slice(0, index)) : [];
+    await deliver(recipientId, [...prefix, urgent], false, stopped, urgent);
     return true;
   }
 
@@ -719,11 +733,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const running = (): boolean => waiting() && isRunning(recipientId);
     if (running()) await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running);
     if (waiting() && !isRunning(recipientId)) {
-      const [group] = modeGroups(ahead.filter(isQueued));
-      if (!group) return;
-      const boundary = group.findIndex((message) => !message.batchable);
-      const batch = boundary < 0 ? group : group.slice(0, Math.max(boundary, 1));
-      await deliver(recipientId, batch, true, stopped);
+      const queued = ahead.filter(isQueued);
+      const [head] = queued;
+      if (!head) return;
+      const prefix = batchablePrefix(queued);
+      await deliver(recipientId, prefix.length ? prefix : [head], true, stopped);
     }
   }
 
@@ -908,17 +922,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     recipientId: string,
     riders: Admitted[],
     result: PromptDispatchResult,
-  ): Promise<void> {
-    if (!riders.length) return;
+  ): Promise<boolean> {
     if (result.disposition === "turn_started") {
       try {
         await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);
       } catch {
         // The provider rejected the prompt that carried them. They go again, in their place.
-        return handBack(recipientId, riders);
+        await handBack(recipientId, riders);
+        return false;
       }
     }
     await complete(recipientId, riders, result.disposition);
+    return true;
   }
 
   /**
@@ -942,10 +957,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (!inbox) return;
     const held = messages.filter((message) => isQueued(message) && message.held);
     if (!held.length) return;
-    if (inbox.phase === "held") inbox.phase = "waiting";
+    const wasHeld = inbox.phase === "held";
     for (const message of held) message.held = false;
     const ids = idsOf(held);
+    if (wasHeld) inbox.phase = "waiting";
     void write(store.markUnheld(recipientId, ids), recipientId, ids);
+    // The turn may already have ended while its start and the queue batch were being confirmed.
+    if (wasHeld) attempt(recipientId);
   }
 
   /** Without a message admitted since the Stop, the queue is held again. */
@@ -1079,10 +1097,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           text: message.text,
           attachments,
           source,
-          batchable:
-            activeTurnBehavior === "queue"
-              ? (message.batchable ?? source !== null)
-              : source !== null,
+          batchable: message.batchable ?? (activeTurnBehavior === "queue" && source !== null),
           sessionMode: message.sessionMode,
           providerSwitch: message.providerSwitch,
           unarchive: message.unarchive !== false,
@@ -1110,17 +1125,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const isNewPrompt = !closed && !direct.resumesTurn && !isCommand(direct.prompt);
       const inbox = inboxes.get(recipientId);
       const queued = [...(inbox?.messages ?? [])];
-      const ahead = isNewPrompt && direct.switchesProvider ? beforeSwitch(queued) : [];
-      const held =
-        isNewPrompt && !direct.source
-          ? queued.slice(ahead.length).filter((message) => message.held)
-          : [];
+      const held = isNewPrompt && !direct.source ? queued.filter((message) => message.held) : [];
       const stopped = inbox ? watchForStop(inbox) : () => false;
       return new Promise<Result>((resolve, reject) => {
         run(recipientId, async () => {
           let riders: Admitted[] = [];
           let result: Result;
           try {
+            const waiting = isNewPrompt && !stopped() ? queued.filter(isQueued) : [];
+            let ahead: Admitted[] = [];
+            if (direct.switchesProvider) ahead = beforeSwitch(waiting);
+            else if (direct.batchable) ahead = batchablePrefix(waiting);
             const dispatching = await markDispatching(
               recipientId,
               await prepare(recipientId, ahead),
@@ -1135,17 +1150,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             return;
           }
           resolve(result);
-          await ride(recipientId, riders, result);
-          if (!closed && !stopped() && held.length) {
-            if (result.disposition === "turn_started" && !riders.length) {
-              try {
-                await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);
-              } catch {
-                return;
-              }
-            }
-            if (!stopped() && !closed) reopen(recipientId, held);
-          }
+          if (!riders.length && !held.length) return;
+          const accepted = await ride(recipientId, riders, result);
+          if (accepted && !stopped() && !closed && held.length) reopen(recipientId, held);
         });
       });
     },

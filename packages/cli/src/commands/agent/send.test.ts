@@ -37,7 +37,7 @@ describe("buildNoWaitResult", () => {
   });
 });
 
-describe("queue batchability flags", () => {
+describe("message batchability flags", () => {
   it.each([
     [[], undefined],
     [["--batchable"], true],
@@ -90,4 +90,27 @@ describe("queue batchability flags", () => {
       expect.objectContaining({ sourceAgentId: "sender", batchable: false }),
     );
   });
+  it.each(["steer", "interrupt"] as const)(
+    "passes an opt-in through on a person's %s",
+    async (behavior) => {
+      vi.stubEnv("PASEO_AGENT_ID", "");
+      const sendAgentMessage = vi.fn().mockResolvedValue({});
+      vi.mocked(connectToDaemon).mockResolvedValue({
+        getLastServerInfoMessage: () => ({ features: { agentQueueBatchable: true } }),
+        sendAgentMessage,
+        close: vi.fn().mockResolvedValue(undefined),
+      } as unknown as Awaited<ReturnType<typeof connectToDaemon>>);
+      await runSendCommand(
+        agentId,
+        "prompt",
+        { behavior, batchable: true, wait: false },
+        new Command(),
+      );
+      expect(sendAgentMessage).toHaveBeenCalledWith(
+        agentId,
+        "prompt",
+        expect.objectContaining({ activeTurnBehavior: behavior, batchable: true }),
+      );
+    },
+  );
 });

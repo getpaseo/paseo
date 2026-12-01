@@ -338,9 +338,10 @@ export interface SendPromptToAgentParams {
   logger: Logger;
 }
 
-/** A prompt that does not wait its turn. Messages queued for the agent go with it. */
+/** A prompt sent directly to the provider, with an optional batchable queue prefix. */
 export interface SendDirectPromptParams extends SendPromptToAgentParams {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
+  batchable?: boolean;
   /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
   resumesTurn?: boolean;
 }
@@ -441,7 +442,7 @@ async function resolvePromptSource(
  * chat mentions, notify-on-finish) MUST go through this so behavior can never
  * drift between them.
  *
- * The direct prompt goes to the provider on its own.
+ * The direct prompt can opt in to carrying batchable queued messages.
  *
  * When `unarchive` is false and the agent is archived, the call is a silent
  * no-op (returns the normal turn-start disposition) — the agent is not run.
@@ -449,7 +450,7 @@ async function resolvePromptSource(
 export async function sendPromptToAgent(
   params: SendDirectPromptParams,
 ): Promise<PromptDispatchResult> {
-  const { agentMessages, source, messageId, resumesTurn, ...send } = params;
+  const { agentMessages, source, messageId, resumesTurn, batchable, ...send } = params;
   return agentMessages.sendDirect(
     {
       recipientId: params.agentId,
@@ -460,6 +461,7 @@ export async function sendPromptToAgent(
       sessionMode: params.sessionMode,
       unarchive: params.unarchive,
       resumesTurn,
+      batchable,
     },
     (joined) =>
       sendPreparedPromptToAgent({
