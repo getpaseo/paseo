@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import {
   createRemoteSshHostConnection,
+  hostConnectionUri,
   normalizeStoredHostProfile,
   orderHostsLocalFirst,
   pinRelayProtectedSecurityInProfiles,
@@ -715,5 +717,51 @@ describe("resolveActiveHostServerId", () => {
         orderedHosts: [makeHost("srv_local"), makeHost("srv_remote")],
       }),
     ).toBe("srv_local");
+  });
+});
+
+describe("hostConnectionUri", () => {
+  it.each<[HostConnection, string]>([
+    [{ id: "d", type: "directTcp", endpoint: "10.0.0.5:6767" }, "tcp://10.0.0.5:6767"],
+    [
+      { id: "d", type: "directTcp", endpoint: "[::1]:6767", useTls: true },
+      "tcp://[::1]:6767?ssl=true",
+    ],
+    [{ id: "s", type: "directSocket", path: "/tmp/paseo.sock" }, "unix:///tmp/paseo.sock"],
+    [{ id: "p", type: "directPipe", path: "\\\\.\\pipe\\paseo" }, "pipe://\\\\.\\pipe\\paseo"],
+    [
+      { id: "r", type: "remoteSsh", host: "me@box", sshPort: 2222, daemonPort: 7000 },
+      "ssh://me@box:2222?daemonPort=7000",
+    ],
+    [
+      {
+        id: "relay",
+        type: "relay",
+        relayEndpoint: "relay.example.test:443",
+        daemonPublicKeyB64: "cHVibGljLWtleQ",
+        minimumSecurityMode: "protected",
+      },
+      "relay://relay.example.test:443/srv-host?key=cHVibGljLWtleQ&ssl=true&security=protected",
+    ],
+  ])("dials %o through %s", (connection, uri) => {
+    expect(hostConnectionUri(connection, "srv-host")).toBe(uri);
+    expect(() => parseHostTarget(uri)).not.toThrow();
+  });
+
+  it("has no address for a routed connection or an incomplete relay connection", () => {
+    expect(
+      hostConnectionUri({ id: "routed", type: "routed", originServerId: "srv-origin" }, "srv-host"),
+    ).toBeNull();
+    expect(
+      hostConnectionUri(
+        {
+          id: "relay",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "cHVibGljLWtleQ",
+        },
+        "",
+      ),
+    ).toBeNull();
   });
 });

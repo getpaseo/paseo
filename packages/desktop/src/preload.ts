@@ -1,9 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { BrowserKeyboardPolicy } from "./features/browser-keyboard/index.js";
-import type {
-  BrowserProxyStatusSnapshot,
-  BrowserProxyTarget,
-} from "./features/browser-proxy/index.js";
+import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
+import type { BrowserProxyStatusSnapshot } from "./features/browser-proxy/index.js";
 import type { DesktopWindowChromeMode } from "./window/chrome.js";
 
 // This preload runs in Electron's sandbox and is tsc-compiled (not bundled), so it MUST
@@ -151,14 +149,14 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     }) => ipcRenderer.invoke("paseo:browser:clear-profile", input),
     ensureHostProxy: (input: {
       serverId: string;
-      target: BrowserProxyTarget;
+      target: HostTransportSpec;
       forceReconnect?: boolean;
     }) =>
       ipcRenderer.invoke(
         "paseo:browser-proxy:ensure-host",
         input,
       ) as Promise<BrowserProxyStatusSnapshot>,
-    updateHostProxyTarget: (input: { serverId: string; target: BrowserProxyTarget }) =>
+    updateHostProxyTarget: (input: { serverId: string; target: HostTransportSpec }) =>
       ipcRenderer.invoke("paseo:browser-proxy:update-target", input),
     getHostProxyStatus: (serverId: string) =>
       ipcRenderer.invoke(

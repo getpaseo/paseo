@@ -50,7 +50,7 @@ const styles = StyleSheet.create({
  * Native label shimmer: a gradient band slides behind a mask cut in the shape of the label. The
  * native animation driver moves the band; see `indicator-motion/clock.ts`. The band rides the
  * shared clock, so its steps turn over on the same frames as the status rings', and starts its own
- * pass so the highlight enters from the left when it starts moving.
+ * pass so the highlight enters from the left when it appears.
  */
 export const LabelShimmer = memo(function LabelShimmer({
   label,
@@ -61,21 +61,23 @@ export const LabelShimmer = memo(function LabelShimmer({
 }: LabelShimmerProps) {
   const { rowSize } = measurements;
   const measured = rowSize.width > 0 && rowSize.height > 0;
-  const moving = useIndicatorMotion() && measured;
+  const motion = useIndicatorMotion();
+  // A held band stays on the clock, so it keeps its place and its pass.
+  const sweeping = motion !== "resting" && measured;
   const [gradientId] = useState(
     () => `shimmer-gradient-${Math.random().toString(36).substring(2, 9)}`,
   );
-  useRunningClock(sharedIndicatorClock, moving);
+  useRunningClock(sharedIndicatorClock, motion === "moving" && measured);
 
   const { durationMs, steps } = getShimmerCycle(label, secondaryLabel);
   const { peakWidth, fromX, toX } = getRowSweep(rowSize.width);
   const { width, height } = rowSize;
 
   const trackStyle = useMemo(() => [styles.track, { width, height }], [height, width]);
-  // Built again each time the band starts moving, so each start begins a new pass.
+  // Built again each time the band appears, so each appearance begins a new pass.
   const bandStyle = useMemo(
     () =>
-      moving
+      sweeping
         ? [
             styles.band,
             { width: peakWidth, height },
@@ -90,7 +92,7 @@ export const LabelShimmer = memo(function LabelShimmer({
             },
           ]
         : null,
-    [durationMs, fromX, height, moving, peakWidth, steps, toX],
+    [durationMs, fromX, height, sweeping, peakWidth, steps, toX],
   );
   const maskElement = useMemo(
     () => (
@@ -110,7 +112,7 @@ export const LabelShimmer = memo(function LabelShimmer({
     [height, label, labelStyle, secondaryLabel, secondaryLabelStyle, width],
   );
 
-  if (!moving) {
+  if (!sweeping) {
     return null;
   }
 

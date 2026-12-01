@@ -83,10 +83,21 @@ export function createFinishObservation(input: {
                 });
             } else if (
               event.type === "agent_stream" &&
+              event.event.type === "timeline" &&
+              event.event.item.type === "tool_call" &&
+              !event.event.item.agentMessage
+            ) {
+              // Forward tool calls synchronously so they cannot reorder behind async message reads.
+              handler(null, event.event);
+            } else if (event.type === "agent_stream" && event.event.type === "turn_started") {
+              // Serialize turn_started behind any in-flight turn_completed message read.
+              const started = event.event;
+              updates = updates.then(() => handler(null, started)).catch(onError);
+            } else if (
+              event.type === "agent_stream" &&
               [
                 "permission_requested",
                 "permission_resolved",
-                "turn_started",
                 "turn_completed",
                 "turn_canceled",
                 "turn_failed",
@@ -99,13 +110,8 @@ export function createFinishObservation(input: {
           { agentId, replayState: false },
         );
         const current = agentManager.getAgent(agentId);
-        if (current)
-          publish(toAgentPayload(current, { title: stored?.title }), {
-            type: "turn_started",
-            provider: current.provider,
-          });
         // An agent with messages still queued has not settled: its next turn is on the way.
-        else if (!input.messages().hasPending(agentId))
+        if (!current && !input.messages().hasPending(agentId))
           publish(
             stored
               ? buildStoredAgentPayload(stored, [stored.provider], (provider, own) =>
@@ -123,7 +129,8 @@ export function createFinishObservation(input: {
     },
   });
   return {
-    open: (record, signal) => openFinishObservation(resolver, record, signal),
+    open: (record, signal, reportTracker) =>
+      openFinishObservation(resolver, record, signal, reportTracker),
     pendingWork(record) {
       // Only this daemon can tell what will wake its own agents.
       if (record.serverId && record.serverId !== input.serverId) return [];

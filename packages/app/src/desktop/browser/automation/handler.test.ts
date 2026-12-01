@@ -659,7 +659,7 @@ describe("mountBrowserAutomationHandler", () => {
       readHostBrowserRouting: () => ({
         kind: "remote",
         support: "supported",
-        target: { type: "directTcp", endpoint: "10.0.0.5:6767" },
+        target: "tcp://10.0.0.5:6767",
       }),
       prepareHostBrowserPartition: async (serverId) => {
         preparedServers.push(serverId);

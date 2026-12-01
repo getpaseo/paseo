@@ -12,7 +12,7 @@ import {
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
-import { parseBrowserProxyTarget, type BrowserProxyTarget } from "./internal/target.js";
+import { parseBrowserProxyTarget } from "./internal/target.js";
 import {
   openTunnelWireConnection,
   type LocalCredentialReader,
@@ -27,7 +27,6 @@ export {
   type BrowserProxyManager,
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
-  type BrowserProxyTarget,
 };
 
 const TICKET_REQUEST_TIMEOUT_MS = 10_000;

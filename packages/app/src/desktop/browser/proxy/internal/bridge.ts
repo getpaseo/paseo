@@ -13,6 +13,7 @@ import {
   shouldOpenUrlInProxiedWorkspaceBrowser,
   toBrowserRoutingHost,
   type BrowserRoutingHost,
+  type ClassifyHostBrowserRoutingInput,
   type HostBrowserRouting,
 } from "./classify";
 
@@ -23,6 +24,7 @@ const statusListenersByServerId = new Map<string, Set<() => void>>();
 const trackedHostIds = new Set<string>();
 const lastTunnelPathStatus = new Map<string, string>();
 const lastSentTargetKey = new Map<string, string>();
+const routingSnapshots = new Map<string, { key: string; routing: HostBrowserRouting }>();
 let bridgeInstalled = false;
 
 function notifyStatusListeners(serverId: string): void {
@@ -117,6 +119,7 @@ export function installBrowserProxyRendererBridge(): void {
         trackedHostIds.delete(serverId);
         lastTunnelPathStatus.delete(serverId);
         lastSentTargetKey.delete(serverId);
+        routingSnapshots.delete(serverId);
         statusByServerId.delete(serverId);
         notifyStatusListeners(serverId);
         void desktop.browser?.releaseHostProxy?.(serverId).catch(() => {});
@@ -147,22 +150,41 @@ export function installBrowserProxyRendererBridge(): void {
         .catch(() => {});
     }
   };
-  // Runtime changes cover status and active connection of every host, including origins.
-  store.subscribeAll(reconcileTrackedHosts);
-  // Session changes carry server_info features that gate the tunnel.
-  useSessionStore.subscribe((state, previous) => {
-    for (const serverId of trackedHostIds) {
-      const originServerId = routedOriginServerId(
-        store.getSnapshot(serverId)?.activeConnection ?? null,
-      );
-      for (const id of originServerId ? [serverId, originServerId] : [serverId]) {
-        if (state.sessions[id]?.serverInfo !== previous.sessions[id]?.serverInfo) {
-          reconcileTrackedHosts();
-          return;
+  subscribeRoutingInputs(() => trackedHostIds, reconcileTrackedHosts);
+}
+
+/** Calls `listener` when the routing input of any host in `serverIds()` may have changed. */
+function subscribeRoutingInputs(
+  serverIds: () => Iterable<string>,
+  listener: () => void,
+): () => void {
+  const store = getHostRuntimeStore();
+  const routingHostIds = (serverId: string) => {
+    const originServerId = routedOriginServerId(
+      store.getSnapshot(serverId)?.activeConnection ?? null,
+    );
+    return originServerId ? [serverId, originServerId] : [serverId];
+  };
+  const unsubscribes = [
+    // Status and active connection of every host, including origins.
+    store.subscribeAll(listener),
+    // Saved connections and passwords.
+    store.subscribeHostList(listener),
+    // server_info features gate the tunnel.
+    useSessionStore.subscribe((state, previous) => {
+      for (const serverId of serverIds()) {
+        for (const id of routingHostIds(serverId)) {
+          if (state.sessions[id]?.serverInfo !== previous.sessions[id]?.serverInfo) {
+            listener();
+            return;
+          }
         }
       }
-    }
-  });
+    }),
+  ];
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  };
 }
 
 function readBrowserRoutingHost(serverId: string): BrowserRoutingHost {
@@ -175,24 +197,35 @@ function readBrowserRoutingHost(serverId: string): BrowserRoutingHost {
   });
 }
 
-export function readHostBrowserRouting(serverId: string): HostBrowserRouting {
+/** A host and, when it is routed, the origin host its tunnel runs through. */
+function readBrowserRoutingInput(serverId: string): ClassifyHostBrowserRoutingInput {
   const host = readBrowserRoutingHost(serverId);
   const originServerId = routedOriginServerId(host.activeConnection);
-  return classifyHostBrowserRouting({
-    ...host,
-    origin: originServerId ? readBrowserRoutingHost(originServerId) : null,
-  });
+  return { ...host, origin: originServerId ? readBrowserRoutingHost(originServerId) : null };
+}
+
+export function readHostBrowserRouting(serverId: string): HostBrowserRouting {
+  return classifyHostBrowserRouting(readBrowserRoutingInput(serverId));
+}
+
+/** {@link readHostBrowserRouting}, keeping its identity while the routing is unchanged. */
+export function getHostBrowserRoutingSnapshot(serverId: string): HostBrowserRouting {
+  const routing = readHostBrowserRouting(serverId);
+  const key = JSON.stringify(routing);
+  const cached = routingSnapshots.get(serverId);
+  if (cached?.key === key) return cached.routing;
+  routingSnapshots.set(serverId, { key, routing });
+  return routing;
+}
+
+export function subscribeHostBrowserRouting(serverId: string, listener: () => void): () => void {
+  return subscribeRoutingInputs(() => [serverId], listener);
 }
 
 /** "online" when the host, and its origin when routed, are both online. */
 function readTunnelPathStatus(serverId: string): string {
-  const store = getHostRuntimeStore();
-  const snapshot = store.getSnapshot(serverId);
-  const status = snapshot?.connectionStatus ?? "offline";
-  const originServerId = routedOriginServerId(snapshot?.activeConnection ?? null);
-  const originStatus = originServerId
-    ? (store.getSnapshot(originServerId)?.connectionStatus ?? "offline")
-    : "online";
+  const { connectionStatus: status, origin } = readBrowserRoutingInput(serverId);
+  const originStatus = origin?.connectionStatus ?? "online";
   return status === "online" && originStatus === "online" ? "online" : `${status}/${originStatus}`;
 }
 

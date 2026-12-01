@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState, type ComponentProps } from "react";
+import { memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import {
@@ -22,9 +22,9 @@ import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
 import { PENDING_MARKDOWN_IMAGE } from "./source";
 import {
+  createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
   PENDING_MARKDOWN_LINK,
-  splitStreamingMarkdown,
 } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
@@ -73,34 +73,60 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
 
 /** All Markdown surfaces share the same engine and source adaptation. */
 export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRendererProps) {
-  const nativeStreaming = !isWeb && !!props.streaming;
-  // Only completed lines affect block closure. Do not run mdast on every reveal frame.
-  const completeLines = nativeStreaming
-    ? props.text.slice(0, props.text.lastIndexOf("\n") + 1)
-    : "";
-  const boundary = useMemo(
-    () => splitStreamingMarkdown(completeLines, true).head.length,
-    [completeLines],
-  );
-  const tailStabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(
-    null,
-  );
+  const [split] = useState(createStreamingMarkdownSplitter);
+  const [stabilizeTail] = useState(() => createStreamingMarkdownStabilizer().stabilize);
+  // Head and tail are one message: an image keeps its acquisition when its block moves into the head.
+  const imageOccurrence = useId();
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
-  if (!nativeStreaming || boundary === 0) return <Part {...props} />;
-  const tail = (tailStabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(
-    props.text.slice(boundary),
-  );
+  const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
+  // Without a head, the whole message is the first part.
+  const parts =
+    head.length === 0
+      ? [{ text: props.text, streaming: props.streaming }]
+      : head.map((text) => ({ text, streaming: false }));
+  const stableTail = head.length === 0 ? "" : stabilizeTail(tail);
+  // The first part stays mounted from the first streamed frame to the completed message, so
+  // completion and every boundary move re-render it instead of replacing it. That needs the same
+  // children shape in every render: the parts, then the tail slot. Sealed head parts keep their
+  // text, so they do not render again. A part is keyed by where it starts in the message, which
+  // never changes while it streams.
+  let partStart = 0;
   return (
     <MarkdownBlockStack>
-      <Part {...props} text={props.text.slice(0, boundary)} streaming={false} />
-      {tail.trim().length > 0 ? <Part {...props} text={tail} streaming preStabilized /> : null}
+      {parts.map((part) => {
+        const start = partStart;
+        partStart += part.text.length;
+        return (
+          <Part
+            key={start}
+            {...props}
+            text={part.text}
+            streaming={part.streaming}
+            imageOccurrence={imageOccurrence}
+          />
+        );
+      })}
+      {stableTail.trim().length > 0 ? (
+        <Part
+          key="tail"
+          {...props}
+          text={stableTail}
+          streaming
+          preStabilized
+          imageOccurrence={imageOccurrence}
+        />
+      ) : null}
     </MarkdownBlockStack>
   );
 });
 
-const CommandMarkdownPart = memo(function CommandMarkdownPart(
-  props: MarkdownRendererProps & { preStabilized?: boolean },
-) {
+interface MarkdownPartProps extends MarkdownRendererProps {
+  preStabilized?: boolean;
+  /** Identity of the message's image acquisitions, shared by its parts. */
+  imageOccurrence: string;
+}
+
+const CommandMarkdownPart = memo(function CommandMarkdownPart(props: MarkdownPartProps) {
   const commandHints = useAgentCommandHints();
   return <MarkdownPart {...props} commandHints={commandHints} />;
 });
@@ -128,8 +154,9 @@ const MarkdownPart = memo(function MarkdownPart({
   agentCommands: _agentCommands,
   external = false,
   commandHints = null,
+  imageOccurrence,
   ...imageContext
-}: MarkdownRendererProps & { commandHints?: CommandHints | null; preStabilized?: boolean }) {
+}: MarkdownPartProps & { commandHints?: CommandHints | null }) {
   const environment = useAssistantFileLinkEnvironment();
   const actions = useAssistantFileLinkActions();
   const workspaceForgeShorthand = useForgeShorthand();
@@ -159,6 +186,7 @@ const MarkdownPart = memo(function MarkdownPart({
       forgeReferencePattern: forgeShorthand?.pattern,
       external,
     },
+    imageOccurrence,
   );
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
   // What a link is, for pressing it and for its menu alike.
