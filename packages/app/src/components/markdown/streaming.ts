@@ -3,6 +3,12 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import type { Nodes } from "mdast";
 
+export {
+  createStreamingMarkdownStabilizer,
+  PENDING_MARKDOWN_LINK,
+  stabilizeStreamingMarkdown,
+} from "./streaming-stabilize";
+
 // A later definition can resolve even a currently plain-text shortcut reference.
 // Keep its entire containing block, and all definitions, in the shared tail.
 // HTML normalization likewise needs the complete enclosing source.
