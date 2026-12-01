@@ -49,6 +49,7 @@ import {
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
+import { setupDarwinInputWatchdog } from "./window/input-watchdog/index.js";
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
@@ -863,6 +864,7 @@ async function createWindow(
   }
 
   setupDarwinCompositorWatchdog(mainWindow);
+  setupDarwinInputWatchdog(mainWindow);
   reloadWhenRendererExits(mainWindow);
   setupWindowResizeEvents(mainWindow);
   if (windowStateStore) {
