@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/desktop",
-  "version": "0.18.1",
+  "version": "0.18.2",
   "private": true,
   "description": "Paseo desktop app (Electron wrapper)",
   "homepage": "https://paseo.sh",
@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "@getpaseo/cli": "*",
+    "@getpaseo/client": "*",
     "@getpaseo/server": "*",
     "electron-log": "^5.4.3",
     "electron-updater": "^6.6.2",

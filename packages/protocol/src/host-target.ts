@@ -17,8 +17,16 @@ export type HostTarget =
       socketPath?: string;
       password?: string;
       offer?: ConnectionOffer;
+      directDaemonPublicKeyB64?: string;
       description: string;
     };
+
+/**
+ * How a Node client reaches a daemon: a host connection string it dials, or a
+ * host routed through the daemon that `via` dials. `originPassword` authenticates
+ * the client session to that origin daemon.
+ */
+export type HostTransportSpec = string | { via: string; serverId: string; originPassword?: string };
 
 /** The shared saved-host and CLI grammar. Errors never echo credential-bearing input. */
 export function parseHostTarget(input: string): HostTarget {
@@ -33,6 +41,20 @@ export function parseHostTarget(input: string): HostTarget {
     );
   }
 }
+/**
+ * The listen address a daemon on this machine records (`host:port`, `unix://`,
+ * `pipe://`) when it serves this target, or null for targets that reach the
+ * daemon through SSH or a relay.
+ */
+export function localListenOfHostTarget(target: HostTarget): string | null {
+  if (target.kind !== "socket" || target.offer) return null;
+  if (target.socketPath) {
+    return `${target.url.startsWith("ws+unix:") ? "unix" : "pipe"}://${target.socketPath}`;
+  }
+  const url = new URL(target.url);
+  return `${url.hostname}:${url.port || (url.protocol === "wss:" ? 443 : 80)}`;
+}
+
 function parse(input: string): HostTarget {
   if (!input) throw new Error("empty");
   if (input.startsWith("ssh://")) {
@@ -99,6 +121,7 @@ function tcpTarget(input: string): HostTarget {
     kind: "socket",
     url: buildDaemonWebSocketUrl(endpoint, { useTls: parts.useTls }),
     password: parts.password,
+    ...(parts.daemonPublicKeyB64 ? { directDaemonPublicKeyB64: parts.daemonPublicKeyB64 } : {}),
     description: `tcp://${endpoint}`,
   };
 }

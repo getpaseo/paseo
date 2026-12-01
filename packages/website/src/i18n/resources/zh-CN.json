@@ -929,6 +929,93 @@
     "back": "插件",
     "reportBug": "报告问题",
     "source": "源代码",
+    "detail": {
+      "tabs": {
+        "overview": "概览",
+        "scorecard": "评分卡",
+        "updates": "更新记录"
+      },
+      "actions": {
+        "more": "更多插件操作",
+        "pluginGroup": "插件",
+        "authorLinksGroup": "作者链接",
+        "viewSource": "查看源代码",
+        "viewOnNpm": "在 npm 查看",
+        "sponsor": "赞助作者",
+        "sponsorOnGitHub": "在 GitHub 赞助"
+      },
+      "details": {
+        "title": "详情",
+        "version": "版本",
+        "compatibility": "兼容性",
+        "platforms": "平台",
+        "license": "许可证",
+        "published": "首次上架",
+        "updated": "最近更新",
+        "platformNames": {
+          "desktop": "桌面端",
+          "web": "网页端",
+          "ios": "iOS",
+          "android": "Android",
+          "mobile": "移动端"
+        }
+      },
+      "author": {
+        "title": "作者",
+        "morePlugins_one": "{{count}} 个插件",
+        "morePlugins_other": "{{count}} 个插件"
+      },
+      "scorecard": {
+        "notice": "版本 {{version}} 经过自动化与 AI 辅助审核。通过审核不代表安全担保，请在安装前查看插件访问的权限与能力。",
+        "reviewPolicy": "审核政策",
+        "health": "健康度",
+        "review": "审核结果",
+        "healthGrades": {
+          "excellent": "优秀",
+          "good": "良好",
+          "fair": "一般",
+          "low": "偏低"
+        },
+        "reviewStatuses": {
+          "passed": "已通过",
+          "passed_with_notes": "附注通过",
+          "unreviewed": "未审核"
+        },
+        "signals": {
+          "hygiene": "规范度",
+          "maintenance": "维护情况",
+          "responsiveness": "响应速度",
+          "adoption": "使用情况"
+        },
+        "groups": {
+          "notes": "审核提示",
+          "passed": "已通过检查",
+          "capabilities": "能力与访问范围"
+        },
+        "noIssues": "版本 {{version}} 的审核未发现问题。",
+        "notesCount_one": "版本 {{version}} 的审核包含 {{count}} 条提示。",
+        "notesCount_other": "版本 {{version}} 的审核包含 {{count}} 条提示。",
+        "unreviewedSummary": "此版本尚未完成完整的结构化审核。",
+        "reviewPr": "审核 PR",
+        "baselineOnlyTitle": "审核于 {{date}}",
+        "baselineOnlyBody": "该插件在启用结构化评分卡之前已通过注册表审核。下次发布注册表时将显示详细健康度与能力信息。"
+      },
+      "updates": {
+        "currentPin": "当前固定版本",
+        "githubRelease": "GitHub 发布页",
+        "commitSnapshot": "提交快照",
+        "npmPackage": "npm 包",
+        "reviewPr": "审核",
+        "viewReleases": "在 GitHub 查看全部发布",
+        "viewSource": "查看仓库历史",
+        "showingCount_one": "共 {{count}} 条注册表发布记录",
+        "showingCount_other": "共 {{count}} 条注册表发布记录"
+      },
+      "related": {
+        "title": "相关插件",
+        "browseAll": "浏览全部插件"
+      }
+    },
     "screenshot": "{{name}} 截图 {{index}}",
     "video": "{{name}} 视频 {{index}}",
     "previous": "上一个",

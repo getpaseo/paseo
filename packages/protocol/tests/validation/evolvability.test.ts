@@ -1,0 +1,293 @@
+import { describe, expect, it } from "vitest";
+import {
+  SessionInboundMessageSchema,
+  WSInboundMessageSchema,
+  WSOutboundMessageSchema,
+} from "../../src/messages.js";
+import { PaseoConfigRawSchema } from "../../src/paseo-config-schema.js";
+import { findStrictObjectPaths } from "../../src/validation/wire-schema-audit.js";
+import { safeParseSkippingUnknownVariants } from "../../src/validation/unknown-variants.js";
+import { validateWSOutboundMessage } from "../../src/validation/ws-outbound.js";
+
+// A newer peer adds fields and variants. These tests pin what an older reader does with them:
+// unknown keys are ignored, and a list element whose variant it does not know is skipped
+// without losing the rest of the message.
+
+function session(message: Record<string, unknown>) {
+  return { type: "session", message };
+}
+
+function timelineEntry(seq: number, item: Record<string, unknown>) {
+  return {
+    provider: "claude",
+    item,
+    timestamp: "2026-11-29T00:00:00.000Z",
+    seqStart: seq,
+    seqEnd: seq,
+    sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+    collapsed: [],
+  };
+}
+
+function timelinePage(entries: unknown[]) {
+  return session({
+    type: "fetch_agent_timeline_response",
+    payload: {
+      requestId: "request-1",
+      agentId: "agent-1",
+      agent: null,
+      direction: "tail",
+      projection: "projected",
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 3, nextSeq: 4 },
+      startCursor: null,
+      endCursor: null,
+      hasOlder: false,
+      hasNewer: false,
+      entries,
+      error: null,
+    },
+  });
+}
+
+const assistantEntry = timelineEntry(1, { type: "assistant_message", text: "Before" });
+const futureEntry = timelineEntry(2, { type: "hologram", frames: 3 });
+const laterEntry = timelineEntry(3, { type: "assistant_message", text: "After" });
+
+function entriesOf(result: ReturnType<typeof validateWSOutboundMessage>): unknown {
+  if (!result.success || result.data.type !== "session") return result;
+  const message = result.data.message;
+  return message.type === "fetch_agent_timeline_response" ? message.payload.entries : message;
+}
+
+function skillsStatus(op: Record<string, unknown>) {
+  return session({
+    type: "agent.skills.get_status.response",
+    payload: {
+      requestId: "request-1",
+      state: "drift",
+      ops: [op],
+      available: ["review"],
+      installed: [],
+      selection: { mode: "all" },
+    },
+  });
+}
+
+// Browser automation requests are agent-issued tab operations. They stay strict so a request that
+// names its tab or workspace in the legacy place fails instead of running against the wrong tab.
+// New commands are gated by the host's advertised `supportedCommands`.
+const BROWSER_AUTOMATION_REQUEST = "|session.message|browser.automation.execute.request";
+
+describe("wire schemas never reject unknown keys", () => {
+  it("has no strict object in any app↔daemon message", () => {
+    const outbound = findStrictObjectPaths(WSOutboundMessageSchema);
+    expect(outbound.filter((path) => !path.startsWith(BROWSER_AUTOMATION_REQUEST))).toEqual([]);
+    expect(findStrictObjectPaths(WSInboundMessageSchema)).toEqual([]);
+    expect(findStrictObjectPaths(PaseoConfigRawSchema)).toEqual([]);
+  });
+
+  it("accepts a field added by a newer daemon in the generated client validator and in Zod", () => {
+    const envelope = skillsStatus({ kind: "add", name: "review", reason: "new upstream skill" });
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(true);
+  });
+
+  it("accepts a field added by a newer app on a daemon request", () => {
+    const request = {
+      type: "agent.skills.save_selection.request",
+      requestId: "request-1",
+      selection: { mode: "custom", skills: ["review"], pinned: true },
+      source: "settings",
+    };
+
+    expect(SessionInboundMessageSchema.safeParse(request).success).toBe(true);
+  });
+});
+
+describe("unknown list variants degrade to one skipped element", () => {
+  it("keeps a timeline page when one entry has an unknown item type", () => {
+    const result = validateWSOutboundMessage(
+      timelinePage([assistantEntry, futureEntry, laterEntry]),
+    );
+
+    expect(result.success).toBe(true);
+    expect(entriesOf(result)).toEqual([assistantEntry, laterEntry]);
+  });
+
+  it("keeps a timeline page when a tool call carries an unknown detail type", () => {
+    const toolCall = timelineEntry(2, {
+      type: "tool_call",
+      callId: "call-1",
+      name: "teleport",
+      status: "running",
+      error: null,
+      detail: { type: "teleport", destination: "mars" },
+    });
+
+    const result = validateWSOutboundMessage(timelinePage([assistantEntry, toolCall, laterEntry]));
+
+    expect(entriesOf(result)).toEqual([assistantEntry, laterEntry]);
+  });
+
+  it("skips an unknown enum value inside a list", () => {
+    const merged = { ...assistantEntry, collapsed: ["assistant_merge", "hologram_merge"] };
+
+    const result = validateWSOutboundMessage(timelinePage([merged]));
+
+    expect(entriesOf(result)).toEqual([{ ...assistantEntry, collapsed: ["assistant_merge"] }]);
+  });
+
+  it("skips an unknown skill operation and keeps the status response", () => {
+    const result = validateWSOutboundMessage(skillsStatus({ kind: "rename", name: "review" }));
+
+    expect(result).toMatchObject({
+      success: true,
+      data: { message: { payload: { ops: [], state: "drift" } } },
+    });
+  });
+
+  it("matches the generated validator when reading with Zod", () => {
+    const envelope = timelinePage([assistantEntry, futureEntry, laterEntry]);
+
+    const generated = validateWSOutboundMessage(envelope);
+    const zod = safeParseSkippingUnknownVariants(WSOutboundMessageSchema, envelope);
+
+    expect(zod.success).toBe(true);
+    expect(zod.success && zod.data).toEqual(generated.success && generated.data);
+    expect(zod.success && zod.skipped).toEqual([["message", "payload", "entries", 1]]);
+  });
+
+  it("does not mutate the message it reads", () => {
+    const envelope = timelinePage([assistantEntry, futureEntry, laterEntry]);
+    const snapshot = structuredClone(envelope);
+
+    validateWSOutboundMessage(envelope);
+
+    expect(envelope).toEqual(snapshot);
+  });
+
+  it("skips an unknown tool pre-approval on a daemon request", () => {
+    const request = {
+      type: "create_agent_request",
+      requestId: "request-1",
+      config: {
+        provider: "claude",
+        cwd: "/workspace",
+        toolPolicy: {
+          preapproved: [
+            { kind: "mcp", server: "paseo", tool: "list_agents" },
+            { kind: "plugin_tool", plugin: "jira", tool: "search" },
+          ],
+        },
+      },
+    };
+
+    const result = safeParseSkippingUnknownVariants(SessionInboundMessageSchema, request);
+
+    expect(result).toMatchObject({
+      success: true,
+      data: {
+        config: {
+          toolPolicy: { preapproved: [{ kind: "mcp", server: "paseo", tool: "list_agents" }] },
+        },
+      },
+    });
+  });
+
+  it("skips a queued message item with an unknown sender variant and keeps the update", () => {
+    const knownItem = {
+      id: "msg-1",
+      seq: 1,
+      enqueuedAt: "2026-11-30T08:00:00.000Z",
+      text: "Check logs",
+      sender: { kind: "user" },
+      held: false,
+      state: "queued",
+    };
+    const futureItem = {
+      id: "msg-2",
+      seq: 2,
+      enqueuedAt: "2026-11-30T08:00:01.000Z",
+      text: "Future trigger",
+      sender: { kind: "future_trigger", source: "cron" },
+      held: false,
+      state: "queued",
+    };
+    const envelope = session({
+      type: "agent.queue.update",
+      payload: {
+        epoch: "epoch-1",
+        prevSeq: 1,
+        seq: 3,
+        event: {
+          upserts: [
+            { seq: 2, value: knownItem },
+            { seq: 3, value: futureItem },
+          ],
+          removals: [],
+        },
+      },
+    });
+
+    const generated = validateWSOutboundMessage(envelope);
+    const zod = safeParseSkippingUnknownVariants(WSOutboundMessageSchema, envelope);
+
+    expect(generated).toMatchObject({
+      success: true,
+      data: {
+        message: {
+          payload: {
+            epoch: "epoch-1",
+            prevSeq: 1,
+            seq: 3,
+            event: { upserts: [{ seq: 2, value: knownItem }], removals: [] },
+          },
+        },
+      },
+    });
+    expect(zod.success).toBe(true);
+    expect(zod.success && zod.data).toEqual(generated.success && generated.data);
+  });
+});
+
+describe("what still fails", () => {
+  it("rejects a known item that is missing a required field", () => {
+    const broken = timelineEntry(2, { type: "assistant_message" });
+
+    expect(validateWSOutboundMessage(timelinePage([assistantEntry, broken])).success).toBe(false);
+  });
+
+  it("reports an unknown variant outside any list so the reader can drop that one message", () => {
+    const envelope = session({
+      type: "agent_stream",
+      payload: {
+        agentId: "agent-1",
+        timestamp: "2026-11-29T00:00:00.000Z",
+        event: { type: "hologram_started", provider: "claude" },
+      },
+    });
+
+    const generated = validateWSOutboundMessage(envelope);
+    const zod = safeParseSkippingUnknownVariants(WSOutboundMessageSchema, envelope);
+
+    expect(generated).toMatchObject({ success: false, unknownVariant: true });
+    expect(zod).toMatchObject({ success: false, unknownVariant: true });
+  });
+
+  it("does not report a malformed known message as an unknown variant", () => {
+    const envelope = session({
+      type: "agent_stream",
+      payload: { agentId: "agent-1", timestamp: "now", event: { type: "turn_started" } },
+    });
+
+    expect(validateWSOutboundMessage(envelope)).toMatchObject({
+      success: false,
+      unknownVariant: false,
+    });
+  });
+});

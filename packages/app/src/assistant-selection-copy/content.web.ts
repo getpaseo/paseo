@@ -69,12 +69,13 @@ function createTurndown(flavor: "markdown" | "plain"): TurndownService {
   });
   turndown.use(gfm);
   // text/plain still carries tables as GFM syntax, so a cell's pipe stays escaped there.
+  // A row is one line, so a cell's line break goes back to `<br>`.
   turndown.addRule("escapedGfmTableCell", {
     filter: ["th", "td"],
     replacement: (content, node) => {
       const index = node.parentNode ? Array.from(node.parentNode.childNodes).indexOf(node) : 0;
       const prefix = index === 0 ? "| " : " ";
-      return `${prefix}${content.replace(/\|/g, "\\|")} |`;
+      return `${prefix}${content.replace(/\|/g, "\\|").replace(/ *\n/g, "<br>")} |`;
     },
   });
   // A link Paseo recognized pastes as the text the reply showed. Rich paste keeps it as a

@@ -1,5 +1,11 @@
 import { discoverOmp, piAuthPath, readHarness, type StoreLookup } from "./stores.js";
 import type { UsageInput } from "../shared/input.js";
+import {
+  assertNotRateLimited,
+  clearRateLimit,
+  RateLimitedError,
+  recordRateLimit,
+} from "./rate-limit.js";
 import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -396,20 +402,31 @@ export async function discover(
       accounts.push(fallback);
       continue;
     }
+    const login = loginKey(input);
+    const identified = (profile: ClaudeAccountIdentity) => ({
+      ...profile,
+      harness,
+      provider,
+      input: { ...input, accountKey: profile.key },
+    });
     try {
       const profile = await readProfile(
         credentials.oauth.accessToken,
+        login,
         fetchApi,
         lookup.now ?? Date.now,
       );
-      accounts.push(
-        "status" in profile
-          ? fallback
-          : { ...profile, harness, provider, input: { ...input, accountKey: profile.key } },
-      );
+      if ("status" in profile) {
+        accounts.push(fallback);
+        continue;
+      }
+      knownIdentities.set(login, profile);
+      accounts.push(identified(profile));
     } catch {
-      // Keep the login visible; fetching usage reports the vendor failure.
-      accounts.push(fallback);
+      // Keep the login visible, as the account it last belonged to so its report keeps its
+      // identity while the profile API is rate limited or down; fetching usage reports the failure.
+      const known = knownIdentities.get(login);
+      accounts.push(known ? identified(known) : fallback);
     }
   }
   return accounts;
@@ -616,31 +633,15 @@ export async function fetchUsage(
     return parsed;
   }
 
-  async function callClaudeApi(token: string, now: number): Promise<ClaudeUsageResponse | number> {
-    for (const [key, until] of rateLimitedUntil) {
-      if (until <= now) rateLimitedUntil.delete(key);
-    }
-    const tokenKey = hashAccountKey(token);
-    const limitedUntil = rateLimitedUntil.get(tokenKey);
-    if (limitedUntil !== undefined && limitedUntil > now)
-      throw rateLimitedError(limitedUntil - now);
-    rateLimitedUntil.delete(tokenKey);
-
-    const res = await fetchApi("https://api.anthropic.com/api/oauth/usage", {
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "anthropic-beta": CLAUDE_OAUTH_BETA,
-      },
-    });
+  async function callClaudeApi(
+    token: string,
+    login: string,
+    now: number,
+  ): Promise<ClaudeUsageResponse | number> {
+    const res = await callOAuthApi({ path: "usage", token, login, fetchApi, now });
     if (res.status === 401 || res.status === 403) return res.status;
-    if (res.status === 429) {
-      const waitMs = retryAfterMs(res.headers.get("retry-after"), now);
-      if (waitMs !== null) rateLimitedUntil.set(tokenKey, now + waitMs);
-      throw rateLimitedError(waitMs);
-    }
     if (!res.ok) throw new Error(`Claude usage API returned ${res.status}`);
+    clearRateLimit(login);
     return ClaudeUsageResponseSchema.parse(await res.json());
   }
 
@@ -661,13 +662,29 @@ export async function fetchUsage(
     });
   const { oauth } = credentials;
   const now = credentialLookup.now ?? Date.now;
-  const rejected = await verifyLoginAccount(oauth.accessToken, input.accountKey, fetchApi, now);
-  if (rejected !== undefined)
-    return unavailable({ kind: "rejected", status: rejected, refreshedBy });
+  const login = loginKey(input);
+  let resp: ClaudeUsageResponse | number;
+  try {
+    const rejected = await verifyLoginAccount({
+      token: oauth.accessToken,
+      login,
+      accountKey: input.accountKey,
+      fetchApi,
+      now,
+    });
+    if (rejected !== undefined)
+      return unavailable({ kind: "rejected", status: rejected, refreshedBy });
+    resp = await callClaudeApi(oauth.accessToken, login, now());
+  } catch (error) {
+    if (!(error instanceof RateLimitedError)) throw error;
+    return {
+      status: "error",
+      error: "Rate limited by Claude.",
+      retryAt: new Date(error.until).toISOString(),
+    };
+  }
 
   const plan = buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier);
-  const resp = await callClaudeApi(oauth.accessToken, now());
-
   if (typeof resp === "number") return unavailable({ kind: "rejected", status: resp, refreshedBy });
 
   const scoped = reconcileScopedLimits(
@@ -703,43 +720,72 @@ export async function fetchUsage(
   };
 }
 
-// A 429 from the usage endpoint carries Retry-After, observed in the tens of minutes. Until it
-// passes, a fetch (including a forced Refresh) answers from here instead of calling again.
-const rateLimitedUntil = new Map<string, number>();
-
-function retryAfterMs(header: string | null, now: number): number | null {
-  if (!header) return null;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
-  const at = Date.parse(header);
-  return Number.isNaN(at) ? null : Math.max(0, at - now);
+/** A login's identity across token refreshes: its credential locator. */
+function loginKey(input: UsageInput): string {
+  return hashAccountKey(JSON.stringify(input.route, Object.keys(input.route).sort()));
 }
 
-function rateLimitedError(waitMs: number | null): Error {
-  const when = waitMs === null ? "later" : `in ${formatWait(waitMs)}`;
-  return new Error(`Rate limited by Claude. Try again ${when}.`);
+interface OAuthApiCall {
+  path: "usage" | "profile";
+  token: string;
+  login: string;
+  fetchApi: typeof fetch;
+  now: number;
 }
 
-function formatWait(ms: number): string {
-  const minutes = Math.max(1, Math.ceil(ms / 60_000));
-  return minutes < 60 ? `${minutes}m` : `${Math.ceil(minutes / 60)}h`;
+/** Calls a Claude OAuth endpoint, unless the login waits after a 429; a 429 starts a wait. */
+async function callOAuthApi({
+  path,
+  token,
+  login,
+  fetchApi,
+  now,
+}: OAuthApiCall): Promise<Response> {
+  assertNotRateLimited(login, now);
+  const response = await fetchApi(`https://api.anthropic.com/api/oauth/${path}`, {
+    signal: AbortSignal.timeout(15_000),
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "anthropic-beta": CLAUDE_OAUTH_BETA,
+    },
+  });
+  if (response.status === 429)
+    throw recordRateLimit(login, response.headers.get("retry-after"), now);
+  return response;
 }
 
 // The OAuth usage endpoint meters the active organization selected by the token.
-type ClaudeIdentity = { key: string; label?: string } | { status: number };
+interface ClaudeAccountIdentity {
+  key: string;
+  label?: string;
+}
+type ClaudeIdentity = ClaudeAccountIdentity | { status: number };
 const PROFILE_TTL_MS = 300_000;
 const PROFILE_CACHE_LIMIT = 128;
 const profileCache = new Map<string, { at: number; result: Promise<ClaudeIdentity> }>();
+// The account each login last resolved to, by login. Discovery answers with it when the profile
+// API cannot be asked, so a refreshed token does not turn the account into a new report.
+const knownIdentities = new Map<string, ClaudeAccountIdentity>();
 
-async function verifyLoginAccount(
-  token: string,
-  accountKey: string | undefined,
-  fetchApi: typeof fetch,
-  now: () => number,
-): Promise<number | undefined> {
+interface VerifyLoginAccount {
+  token: string;
+  login: string;
+  accountKey: string | undefined;
+  fetchApi: typeof fetch;
+  now: () => number;
+}
+
+async function verifyLoginAccount({
+  token,
+  login,
+  accountKey,
+  fetchApi,
+  now,
+}: VerifyLoginAccount): Promise<number | undefined> {
   pruneProfileCache(now());
   const profile = accountKey
-    ? await readProfile(token, fetchApi, now)
+    ? await readProfile(token, login, fetchApi, now)
     : await profileCache.get(hashAccountKey(token))?.result;
   if (profile && "status" in profile) return profile.status;
   if (accountKey && profile?.key !== accountKey)
@@ -756,6 +802,7 @@ function pruneProfileCache(now: number): void {
 
 async function readProfile(
   token: string,
+  login: string,
   fetchApi: typeof fetch,
   now: () => number,
 ): Promise<ClaudeIdentity> {
@@ -769,14 +816,7 @@ async function readProfile(
     profileCache.delete(oldest);
   }
   const request = (async () => {
-    const response = await fetchApi("https://api.anthropic.com/api/oauth/profile", {
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "anthropic-beta": CLAUDE_OAUTH_BETA,
-      },
-    });
+    const response = await callOAuthApi({ path: "profile", token, login, fetchApi, now: now() });
     if (response.status === 401 || response.status === 403) return { status: response.status };
     if (!response.ok) throw new Error(`Claude profile API returned ${response.status}`);
     const profile = z

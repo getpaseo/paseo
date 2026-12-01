@@ -12,9 +12,11 @@ import type {
   ShutdownRequestedStatusPayloadSchema,
   WSOutboundMessage,
 } from "@getpaseo/protocol/messages";
+import type { WirePath } from "@getpaseo/protocol/validation/unknown-variants";
 
 export type OutboundValidationResult =
-  | { success: true; data: WSOutboundMessage }
+  /** `skipped`: paths of list elements dropped because their variant is unknown to this client. */
+  | { success: true; data: WSOutboundMessage; skipped: readonly WirePath[] }
   | { success: false; error: { message: string } };
 
 export type AgentCreatedStatusPayload = z.infer<typeof AgentCreatedStatusPayloadSchema>;

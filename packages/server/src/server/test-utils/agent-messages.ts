@@ -1,7 +1,11 @@
-import { createAgentMessageDelivery } from "../agent/agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "../agent/agent-messages/index.js";
 import {
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
+  waitForQueuedRunStart,
 } from "../agent/agent-prompt.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
@@ -15,11 +19,15 @@ export function createTestAgentMessages(params: {
   schedule?: (delayMs: number, callback: () => void) => () => void;
 }) {
   return createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     tryRunOutOfBand: (request, onAccepted) =>
       params.agentManager.tryRunOutOfBand(
         request.recipientId,
         request.prompt,
-        { clientMessageId: request.messageIds[0] },
+        {
+          clientMessageId: request.messageIds[0],
+          ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
+        },
         onAccepted,
       ),
     isRunning: (agentId) => params.agentManager.hasInFlightRun(agentId),
@@ -44,6 +52,7 @@ export function createTestAgentMessages(params: {
         ...params,
         agentId: request.recipientId,
         prompt: request.prompt,
+        ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
         sessionMode: request.sessionMode,
         unarchive: request.unarchive,
         activeTurnBehavior: request.activeTurnBehavior,
@@ -53,11 +62,7 @@ export function createTestAgentMessages(params: {
         runOptions: { clientMessageId: request.messageIds[0] },
       });
       if (result.disposition === "turn_started")
-        await waitForAgentRunStartWithTimeout(
-          params.agentManager,
-          request.recipientId,
-          result.started,
-        );
+        await waitForQueuedRunStart(params.agentManager, request.recipientId, result.started);
       return result.disposition;
     },
     awaitStart: (agentId, started) =>
