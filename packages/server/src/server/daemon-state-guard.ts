@@ -25,8 +25,10 @@ const SECRET_TOP_LEVEL_DIRECTORIES = new Set(["terminal-worker"]);
 
 /**
  * Top-level secret files under `$PASEO_HOME` refused for every client,
- * including owners. Matching `<prefix>` or `<prefix>.*` also covers atomic
- * temporary files and quarantine copies such as `hub-relationship.invalid-*.json`.
+ * including owners. Stripping one optional leading dot and matching `<prefix>`
+ * or `<prefix>.` covers atomic temporary files (`.daemon-keypair.json.<pid>.<id>`,
+ * `local-credential.<id>.tmp`) and quarantine copies (`hub-relationship.invalid-*.json`).
+ * `hosts-` covers `connected-hosts`'s `.hosts-<id>.tmp` writer.
  */
 const SECRET_TOP_LEVEL_PREFIXES = [
   "local-credential",
@@ -40,8 +42,10 @@ function isBlanketBannedSecret(relativeToHome: string): boolean {
   const firstSegment = relativeToHome.split(/[\\/]/)[0]?.toLowerCase() ?? "";
   if (!firstSegment) return false;
   if (SECRET_TOP_LEVEL_DIRECTORIES.has(firstSegment)) return true;
+  const normalized = firstSegment.startsWith(".") ? firstSegment.slice(1) : firstSegment;
+  if (normalized.startsWith("hosts-")) return true;
   return SECRET_TOP_LEVEL_PREFIXES.some(
-    (prefix) => firstSegment === prefix || firstSegment.startsWith(`${prefix}.`),
+    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}.`),
   );
 }
 

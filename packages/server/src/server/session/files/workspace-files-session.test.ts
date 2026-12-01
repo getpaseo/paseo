@@ -645,10 +645,14 @@ describe("WorkspaceFilesSession daemon state", () => {
     writeFileSync(join(home, "local-credential"), "secret-credential");
     writeFileSync(join(home, "local-credential.abc.tmp"), "secret-tmp");
     writeFileSync(join(home, "daemon-keypair.json"), '{"secretKey":"k"}');
+    writeFileSync(join(home, ".daemon-keypair.json.123.abc"), '{"secretKey":"k-tmp"}');
     writeFileSync(join(home, "hub-relationship.json"), '{"token":"hub-secret"}');
+    writeFileSync(join(home, ".hub-relationship.json.123.abc"), '{"token":"hub-tmp"}');
     writeFileSync(join(home, "hub-relationship.invalid-1.json"), '{"token":"hub-quarantine"}');
     writeFileSync(join(home, "hub-credentials.json"), '{"token":"cli-secret"}');
+    writeFileSync(join(home, ".hub-credentials.json.123.abc.tmp"), '{"token":"cli-tmp"}');
     writeFileSync(join(home, "hosts.json"), '{"hosts":[]}');
+    writeFileSync(join(home, ".hosts-abc.tmp"), '{"hosts":[]}');
     writeFileSync(join(home, "terminal-worker", "worker.json"), '{"secret":"tw-secret"}');
     writeFileSync(join(home, "config.json"), "{}");
     writeFileSync(join(home, "daemon.log"), "daemon started\n");
@@ -937,10 +941,14 @@ describe("WorkspaceFilesSession daemon state", () => {
     expect(names).not.toContain("local-credential");
     expect(names).not.toContain("local-credential.abc.tmp");
     expect(names).not.toContain("daemon-keypair.json");
+    expect(names).not.toContain(".daemon-keypair.json.123.abc");
     expect(names).not.toContain("hub-relationship.json");
+    expect(names).not.toContain(".hub-relationship.json.123.abc");
     expect(names).not.toContain("hub-relationship.invalid-1.json");
     expect(names).not.toContain("hub-credentials.json");
+    expect(names).not.toContain(".hub-credentials.json.123.abc.tmp");
     expect(names).not.toContain("hosts.json");
+    expect(names).not.toContain(".hosts-abc.tmp");
     expect(names).not.toContain("terminal-worker");
 
     // Owner still cannot read any blanket-banned secret directly or through symlinks
@@ -948,10 +956,14 @@ describe("WorkspaceFilesSession daemon state", () => {
       [machine.home, "local-credential"],
       [machine.home, "local-credential.abc.tmp"],
       [machine.home, "daemon-keypair.json"],
+      [machine.home, ".daemon-keypair.json.123.abc"],
       [machine.home, "hub-relationship.json"],
+      [machine.home, ".hub-relationship.json.123.abc"],
       [machine.home, "hub-relationship.invalid-1.json"],
       [machine.home, "hub-credentials.json"],
+      [machine.home, ".hub-credentials.json.123.abc.tmp"],
       [machine.home, "hosts.json"],
+      [machine.home, ".hosts-abc.tmp"],
       [machine.home, "terminal-worker/worker.json"],
       [machine.root, "project/credential-link"],
     ]) {
