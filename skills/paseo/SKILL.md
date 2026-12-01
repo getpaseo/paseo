@@ -145,6 +145,19 @@ When you create or prompt a subagent, `notifyOnFinish` defaults to `true` and re
 Finish your turn and wait for that notification instead of polling.
 If you want an explicit reply with `send_agent_prompt`, have the sender check `list_hosts` for the recipient’s server before setting `notifyOnFinish: false`.
 
+**`wait_for_agent`** — `{ agentId, timeoutSeconds? }`. Blocks until one of your own subagents ends its current turn and returns `{ status, agentStatus, lastMessage, lastMessageTruncated, permission?, guidance }`. `status` is `finished`, `error`, `closed`, `permission_requested`, or `timeout`. `timeoutSeconds` defaults to 600, minimum 1, maximum 1800. It returns at once when the agent needs permission or is not running a turn, and it refuses agents you did not create. On `timeout` the agent keeps running; call it again. A result the wait returned is not repeated as a notification. Use it when you need the result before you can continue; otherwise let the notification arrive.
+
+Delegate to a different provider and wait inline:
+
+```text
+create_agent { title: "Review", provider: "codex/gpt-5.4", initialPrompt: "Review the diff on this branch and list defects." }
+  -> { agentId: "A" }
+wait_for_agent { agentId: "A", timeoutSeconds: 900 }
+  -> status "permission_requested": respond_to_permission { agentId: "A", requestId: permission.requestId, response: { behavior: "allow" } }, then wait_for_agent again
+  -> status "timeout": the agent is still working; wait_for_agent again or do other work
+  -> status "finished": read lastMessage (get_agent_activity if lastMessageTruncated)
+```
+
 ## CLI semantics
 
 The CLI and tools use the same ownership semantics even where their syntax differs:
