@@ -2090,3 +2090,116 @@ test("unregister clears failure backoff and observed refetch throttle for that s
   await new Promise((resolve) => setImmediate(resolve));
   expect(fetches).toBe(3);
 });
+
+function manualSource(fetch: () => Promise<unknown>) {
+  let fetches = 0;
+  const registered = {
+    ...source({
+      id: "manual",
+      discover: async () => [{ key: "account", input: {} }],
+      fetch: async () => {
+        fetches++;
+        return fetch();
+      },
+    }),
+    refresh: "manual" as const,
+  };
+  return { registered, fetches: () => fetches };
+}
+
+test("a manual source is listed as not fetched and never fetched by lists, polls or agents", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now, 300_000, undefined, {
+    hasAgent: (id) => id === "working",
+    usageSession: (id) =>
+      id === "working" ? { provider: "claude", env: {}, sessionKey: "s1" } : null,
+  });
+  const manual = manualSource(async () => ({ status: "available", windows: [] }));
+  registry.register(manual.registered);
+
+  const [listed] = await registry.listReports();
+  expect(listed).toMatchObject({
+    id: "manual:account",
+    refresh: "manual",
+    report: { status: "not_fetched" },
+  });
+  for (const at of [30_000, 300_000, 3_600_000]) {
+    now = at;
+    await registry.listReports();
+    await registry.listReports({ agentId: "working" });
+    await registry.listReports({ reportIds: ["manual:account"] });
+  }
+  expect(manual.fetches()).toBe(0);
+  // COMPAT(providerUsageList): the legacy list has no status for a report nobody fetched.
+  expect((await registry.listLegacyUsage()).providers).toEqual([]);
+});
+
+test("a manual source fetches once per explicit refresh and keeps the result for later lists", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  const manual = manualSource(async () => ({
+    status: "available",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 7 }],
+  }));
+  registry.register(manual.registered);
+  await registry.listReports();
+
+  now = 1_000;
+  const [refreshed] = await registry.listReports({
+    reportIds: ["manual:account"],
+    forceRefresh: true,
+  });
+  expect(manual.fetches()).toBe(1);
+  expect(refreshed).toMatchObject({
+    refresh: "manual",
+    successfulAt: new Date(1_000).toISOString(),
+    report: { status: "available", windows: [{ id: "weekly", usedPct: 7 }] },
+  });
+
+  // Long past the five-minute cache, a list still answers from the user's last refresh.
+  now = 24 * 3_600_000;
+  const [later] = await registry.listReports();
+  expect(later?.report.status).toBe("available");
+  expect(later?.successfulAt).toBe(new Date(1_000).toISOString());
+  expect(manual.fetches()).toBe(1);
+
+  // Refreshing the whole host is also the user's click.
+  await registry.listReports({ forceRefresh: true });
+  expect(manual.fetches()).toBe(2);
+});
+
+test("a failed manual refresh is shown without any retry", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  const manual = manualSource(async () => ({
+    status: "error",
+    error: "Usage is not available with API key sign-in",
+  }));
+  registry.register(manual.registered);
+  await registry.listReports();
+  await registry.listReports({ reportIds: ["manual:account"], forceRefresh: true });
+  for (const at of [30_000, 90_000, 300_000, 3_600_000]) {
+    now = at;
+    const [listed] = await registry.listReports();
+    expect(listed?.report).toEqual({
+      status: "error",
+      error: "Usage is not available with API key sign-in",
+    });
+  }
+  expect(manual.fetches()).toBe(1);
+});
+
+test("an agent's observation never refetches a manual source", async () => {
+  const registry = new UsageSourceRegistry(() => 0, 300_000, undefined, {
+    hasAgent: (id) => id === "working",
+    usageSession: (id) =>
+      id === "working" ? { provider: "claude", env: {}, sessionKey: "s1" } : null,
+  });
+  const manual = manualSource(async () => ({ status: "available", windows: [] }));
+  registry.register(manual.registered);
+  registry.subscribe(() => {});
+  await registry.listReports();
+  await registry.observeUsage("working", { sourceId: "manual", windows: [] });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(manual.fetches()).toBe(0);
+});

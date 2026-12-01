@@ -2446,6 +2446,7 @@ export const ja: TranslationResources = {
     options: "設定",
     host: "ホスト",
     refreshFailed: "使用状況を更新できません",
+    notFetched: "まだ確認していません。{{source}} の使用状況は、更新したときだけ更新されます。",
     noHosts: "接続中のホストがありません",
     agentError: "使用状況を読み込めません: {{reason}}",
     pin: "ピン留め",

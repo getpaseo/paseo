@@ -617,6 +617,7 @@ interface UsageSourceRegistration {
   provider?: string;
   providers?: readonly string[];
   input: ZodType;
+  refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   fetch(input: unknown): Promise<UsageReport>;
 }
@@ -662,6 +663,17 @@ Inputs name credential stores; never put credentials in inputs or reports. Paseo
 input against your schema before calling `fetch()`. The same key in any scope is the same report;
 fetches share a five-minute cache only when their ordered login inputs match. Each login fetch
 has a 20-second deadline.
+
+Set `refresh: "manual"` when each fetch costs the user something, for example a vendor quota check
+that the vendor asks you to run only on request. **Requires Paseo 0.18.3**; older versions ignore
+the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.18.3`. Paseo then
+calls `fetch()` only when the user selects **Refresh** in Usage or runs `paseo usage ls --refresh`.
+Starting the daemon, opening Usage, the sidebar summary, and agent popovers do not call it. Until
+the first refresh after the daemon starts, the report has the status `not_fetched` and the card asks
+the user to refresh. After that, Paseo shows the last result until the next refresh, and it does
+not retry a failed fetch. The report carries `refresh: "manual"`, so every client can tell that its
+values change only on request. Discovery still runs on every list, so keep `discover()` free of the
+costly call.
 
 Built-in session routes:
 

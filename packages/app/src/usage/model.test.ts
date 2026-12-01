@@ -301,6 +301,13 @@ describe("nextUsagePollDelayMs", () => {
       nextUsagePollDelayMs({ ...schedule, reports: [failed], updatedAt: 10_000, now: 40_000 }),
     ).toBe(30_000);
   });
+
+  it("never polls sooner for a manual report's error, which waits for the user's Refresh", () => {
+    const manualFailed: UsageReportEntry = { ...failed, refresh: "manual" };
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [manualFailed], updatedAt: 0, now: 5 }),
+    ).toBe(300_000);
+  });
 });
 
 describe("upsertReport", () => {
@@ -429,6 +436,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: true,
     messages: ["Rate limited"],
+    notice: null,
   });
   expect(resolveUsageReport({ ...failure, lastSuccessful: undefined }, i18n.t)).toEqual({
     windows: [],
@@ -439,6 +447,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: false,
     messages: ["Rate limited"],
+    notice: null,
   });
   expect(resolveUsageReport(success, i18n.t)).toEqual({
     windows: success.report.status === "available" ? success.report.windows : [],
@@ -449,6 +458,22 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: success.fetchedAt,
     retained: false,
     messages: [],
+    notice: null,
+  });
+});
+
+it("asks for a Refresh, without an error, before a manual report's first fetch", () => {
+  const notFetched: UsageReportEntry = {
+    ...entry({}),
+    sourceLabel: "Antigravity",
+    refresh: "manual",
+    report: { status: "not_fetched" },
+  };
+  expect(resolveUsageReport(notFetched, i18n.t)).toMatchObject({
+    windows: [],
+    successfulAt: null,
+    messages: [],
+    notice: "Not checked yet. Antigravity usage updates only when you refresh it.",
   });
 });
 

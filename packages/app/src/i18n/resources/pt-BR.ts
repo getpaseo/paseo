@@ -2461,6 +2461,7 @@ export const ptBR: TranslationResources = {
     options: "Configurações",
     host: "Host",
     refreshFailed: "Não foi possível atualizar o uso",
+    notFetched: "Ainda não verificado. O uso de {{source}} só é atualizado quando você o atualiza.",
     noHosts: "Nenhum host conectado",
     agentError: "Não foi possível carregar o uso: {{reason}}",
     pin: "Fixar",
