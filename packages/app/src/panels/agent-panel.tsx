@@ -1414,7 +1414,7 @@ function ChatHistoryLoadingOverlay({
   }
   if (showInitialHistoryOverlay) {
     return (
-      <View style={styles.historySyncOverlay}>
+      <View style={[styles.historySyncOverlay, styles.initialHistoryOverlay]}>
         <LoadingState
           testID="agent-initial-fill"
           accessibilityLabel={t("agentPanel.states.loadingHistory")}
@@ -2005,6 +2005,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     zIndex: 40,
+  },
+  initialHistoryOverlay: {
+    pointerEvents: "none",
   },
   archivingOverlay: {
     position: "absolute",
