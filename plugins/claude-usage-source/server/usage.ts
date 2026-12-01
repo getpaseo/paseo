@@ -3,7 +3,6 @@ import type { UsageInput } from "../shared/input.js";
 import {
   assertNotRateLimited,
   clearRateLimit,
-  formatWait,
   RateLimitedError,
   recordRateLimit,
 } from "./rate-limit.js";
@@ -680,7 +679,7 @@ export async function fetchUsage(
     if (!(error instanceof RateLimitedError)) throw error;
     return {
       status: "error",
-      error: `Rate limited by Claude. Try again in ${formatWait(error.until - now())}.`,
+      error: "Rate limited by Claude.",
       retryAt: new Date(error.until).toISOString(),
     };
   }

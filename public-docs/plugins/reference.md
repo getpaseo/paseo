@@ -679,7 +679,8 @@ When the vendor says when to ask again, such as a rate limit's `Retry-After`, re
 `{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.18.3**;
 older versions ignore the field. Paseo then does not call `fetch()` for that account before
 `retryAt`, except when the user selects **Refresh**. If the vendor must not be called early even on
-Refresh, keep the wait in your source and answer from it.
+Refresh, keep the wait in your source and answer from it. Put the reason in `error` and leave the
+time out: the card adds the time left until `retryAt` and counts it down.
 
 Built-in session routes:
 

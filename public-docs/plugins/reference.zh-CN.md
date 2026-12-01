@@ -519,7 +519,7 @@ type UsageProblem =
 
 如果每次获取都会让用户付出代价（例如厂商要求只在用户请求时才运行的配额检查），请设置 `refresh: "manual"`。**需要 Paseo 0.18.3**；更早的版本会忽略该字段并按自己的计划获取，所以请把 `requirements.paseo` 设为 `>=0.18.3`。设置后，Paseo 只在用户在 Usage 中选择 **Refresh** 或运行 `paseo usage ls --refresh` 时调用 `fetch()`。启动 daemon、打开 Usage、侧边栏摘要和 Agent 弹出框都不会调用它。在 daemon 启动后的第一次刷新之前，报告的状态是 `not_fetched`，卡片会提示用户刷新。之后，Paseo 会一直显示上一次的结果，直到下一次刷新，并且不会重试失败的获取。报告带有 `refresh: "manual"`，所以每个客户端都能知道它的值只在请求时才会变化。每次列出时仍会运行发现，所以不要在 `discover()` 中执行代价高的调用。
 
-当厂商告知何时可以再次请求时（例如限流的 `Retry-After`），请返回 `{ status: "error", error, retryAt }`，其中 `retryAt` 是 ISO 时间。**需要 Paseo 0.18.3**；更早的版本会忽略该字段。之后在 `retryAt` 之前，Paseo 不会再为该账号调用 `fetch()`，除非用户选择 **Refresh**。如果即使是 Refresh 也不能提前调用厂商，请在来源中保存等待时间，并直接用它作答。
+当厂商告知何时可以再次请求时（例如限流的 `Retry-After`），请返回 `{ status: "error", error, retryAt }`，其中 `retryAt` 是 ISO 时间。**需要 Paseo 0.18.3**；更早的版本会忽略该字段。之后在 `retryAt` 之前，Paseo 不会再为该账号调用 `fetch()`，除非用户选择 **Refresh**。如果即使是 Refresh 也不能提前调用厂商，请在来源中保存等待时间，并直接用它作答。请在 `error` 中只写原因，不要写时间：卡片会根据 `retryAt` 显示剩余时间并倒计时。
 
 内置的会话路由：
 

@@ -61,8 +61,3 @@ function retryAfterMs(header: string | null, now: number): number {
   const at = Date.parse(header);
   return Number.isNaN(at) ? 0 : Math.max(0, at - now);
 }
-
-export function formatWait(ms: number): string {
-  const minutes = Math.max(1, Math.ceil(ms / 60_000));
-  return minutes < 60 ? `${minutes}m` : `${Math.ceil(minutes / 60)}h`;
-}

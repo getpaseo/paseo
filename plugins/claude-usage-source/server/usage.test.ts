@@ -1111,9 +1111,9 @@ describe("a rate-limited Claude login", () => {
       advance: (ms: number) => {
         now += ms;
       },
-      rateLimitedReport: (waitMs: number, text: string): UsageReport => ({
+      rateLimitedReport: (waitMs: number): UsageReport => ({
         status: "error",
-        error: `Rate limited by Claude. Try again in ${text}.`,
+        error: "Rate limited by Claude.",
         retryAt: new Date(now + waitMs).toISOString(),
       }),
     };
@@ -1129,15 +1129,12 @@ describe("a rate-limited Claude login", () => {
     const login = rateLimitedLogin(`retry-after-${String(header)}`);
     login.answers.usage = () => rateLimited(header);
 
-    const expected = login.rateLimitedReport(5 * MINUTE, "5m");
+    const expected = login.rateLimitedReport(5 * MINUTE);
     expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(expected);
     expect(login.calls).toEqual([USAGE_URL]);
 
     login.advance(5 * MINUTE - 1);
-    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual({
-      ...expected,
-      error: "Rate limited by Claude. Try again in 1m.",
-    });
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(expected);
     expect(login.calls).toEqual([USAGE_URL]);
 
     login.advance(1);
@@ -1150,7 +1147,7 @@ describe("a rate-limited Claude login", () => {
     const login = rateLimitedLogin("retry-after-long");
     login.answers.usage = () => rateLimited("3233");
     expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
-      login.rateLimitedReport(3_233_000, "54m"),
+      login.rateLimitedReport(3_233_000),
     );
     login.advance(3_233_000 - 1);
     await fetchUsage(login.input, login.api, login.lookup);
@@ -1159,22 +1156,16 @@ describe("a rate-limited Claude login", () => {
     login.advance(1);
     login.answers.usage = () => rateLimited("86400");
     expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
-      login.rateLimitedReport(60 * MINUTE, "1h"),
+      login.rateLimitedReport(60 * MINUTE),
     );
   });
 
   it("waits longer after each 429 in a row, and starts over after a success", async () => {
     const login = rateLimitedLogin("retry-after-escalating");
     login.answers.usage = () => rateLimited("0");
-    for (const [minutes, text] of [
-      [5, "5m"],
-      [15, "15m"],
-      [30, "30m"],
-      [60, "1h"],
-      [60, "1h"],
-    ] as const) {
+    for (const minutes of [5, 15, 30, 60, 60]) {
       expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
-        login.rateLimitedReport(minutes * MINUTE, text),
+        login.rateLimitedReport(minutes * MINUTE),
       );
       login.advance(minutes * MINUTE);
     }
@@ -1184,7 +1175,7 @@ describe("a rate-limited Claude login", () => {
     expect((await fetchUsage(login.input, login.api, login.lookup)).status).toBe("available");
     login.answers.usage = () => rateLimited("0");
     expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
-      login.rateLimitedReport(5 * MINUTE, "5m"),
+      login.rateLimitedReport(5 * MINUTE),
     );
   });
 
@@ -1201,7 +1192,7 @@ describe("a rate-limited Claude login", () => {
     writeClaudeCredentials(login.lookup.claudeHome, "retry-after-after-rotation");
     login.advance(MINUTE);
     expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
-      login.rateLimitedReport(4 * MINUTE, "4m"),
+      login.rateLimitedReport(4 * MINUTE),
     );
     // Discovery keeps the account it knew instead of asking the profile API who the token is.
     expect(await discover({ kind: "global" }, login.lookup, login.api)).toEqual([account]);
@@ -1216,7 +1207,7 @@ describe("a rate-limited Claude login", () => {
 
     login.advance(MINUTE);
     expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
-      login.rateLimitedReport(4 * MINUTE, "4m"),
+      login.rateLimitedReport(4 * MINUTE),
     );
     await discover({ kind: "global" }, login.lookup, login.api);
     expect(login.calls).toEqual([PROFILE_URL]);
@@ -1237,7 +1228,7 @@ describe("a rate-limited Claude login", () => {
     login.advance(5 * MINUTE);
     login.answers.profile = () => rateLimited("0");
     expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
-      login.rateLimitedReport(5 * MINUTE, "5m"),
+      login.rateLimitedReport(5 * MINUTE),
     );
     expect(login.calls).toEqual([PROFILE_URL, PROFILE_URL]);
   });
