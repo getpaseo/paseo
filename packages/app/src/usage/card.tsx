@@ -27,7 +27,7 @@ import { UsageWindowBar } from "./window-bar";
 import { useRelativeTimeTick } from "./use-relative-time-tick";
 
 function statusText(report: UsageReport, t: TFunction): string | null {
-  if (report.status === "available") return null;
+  if (report.status === "available" || report.status === "not_fetched") return null;
   return report.status === "error"
     ? t("providerUsage.status.error")
     : t("providerUsage.status.unavailable");
@@ -149,10 +149,19 @@ function UsageCardBody({
   refreshState: UsageRefresh;
 }) {
   const { t } = useTranslation();
-  const { windows, balances, details, retained, successfulAt, forecastAt, messages } = report;
+  const { windows, balances, details, retained, successfulAt, forecastAt, messages, notice } =
+    report;
   const footer = entry.account.label ?? null;
+  // A notice already says the report was never fetched.
+  const showsFreshness = showsFreshnessInline && !notice;
   return (
     <>
+      {notice ? (
+        <Text style={styles.notice} testID="usage-notice">
+          {notice}
+        </Text>
+      ) : null}
+
       {messages.length > 0 ? (
         <Text style={styles.error} testID="usage-login-error">
           {messages.join("\n")}
@@ -193,12 +202,12 @@ function UsageCardBody({
         </View>
       ) : null}
 
-      {footer || showsFreshnessInline ? (
+      {footer || showsFreshness ? (
         <View style={styles.footerRow}>
           <Text style={styles.footer} numberOfLines={1}>
             {footer}
           </Text>
-          {showsFreshnessInline ? (
+          {showsFreshness ? (
             <UsageFreshness
               successfulAt={successfulAt}
               retained={retained}
@@ -451,6 +460,11 @@ const styles = StyleSheet.create((theme) => ({
   detailValue: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
+  },
+  notice: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: theme.fontSize.sm * 1.4,
   },
   error: {
     color: theme.colors.palette.red[300],

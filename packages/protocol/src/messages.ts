@@ -1,6 +1,19 @@
 import { AgentMessageSchema } from "./agent-message.js";
 import { AgentQueueCollection } from "./sync/resources.js";
 import {
+  DAEMON_PERMISSIONS,
+  DaemonPermissionSchema,
+  type DaemonPermission,
+} from "./daemon-permissions.js";
+import {
+  HelloClientInfoSchema,
+  WSClientTypeSchema,
+  DaemonClientsListRequestSchema,
+  DaemonClientsListResponseSchema,
+  DaemonClientsChangedSchema,
+} from "./daemon-clients.js";
+export * from "./daemon-clients.js";
+import {
   HostsListRequestSchema,
   HostsAddRequestSchema,
   HostsUpdateRequestSchema,
@@ -177,19 +190,7 @@ export {
 // Mutable daemon config schemas (shared between server store and client)
 // ---------------------------------------------------------------------------
 
-export const DAEMON_PERMISSIONS = [
-  "daemon.read",
-  "daemon.manage",
-  "tunnel.manage",
-  "access.manage",
-  "workspace.read",
-  "workspace.write",
-  "workspace.manage",
-  "automation.manage",
-  "hub.execute",
-] as const;
-export const DaemonPermissionSchema = z.enum(DAEMON_PERMISSIONS);
-export type DaemonPermission = z.infer<typeof DaemonPermissionSchema>;
+export { DAEMON_PERMISSIONS, DaemonPermissionSchema, type DaemonPermission };
 
 export const HexColorSchema = z
   .string()
@@ -3826,6 +3827,7 @@ export const SubscriptionReleaseResponseSchema = z.object({
 });
 
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+  DaemonClientsListRequestSchema,
   HostsListRequestSchema,
   HostsAddRequestSchema,
   HostsUpdateRequestSchema,
@@ -4316,6 +4318,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.
         daemonStatusRpc: z.boolean().optional(),
         tailscale: z.boolean().optional(),
+        // COMPAT(connectedClients): added in v0.19.0, remove gate after 2027-06-01.
+        connectedClients: z.boolean().optional(),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: z.boolean().optional(),
         // COMPAT(speechSettings): added in v0.12.0, remove gate after 2027-04-18.
@@ -7547,6 +7551,20 @@ export const UsageReportSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("unavailable"), problem: UsageProblemSchema }),
   z.object({ status: z.literal("error"), error: z.string() }),
 ]);
+/**
+ * When a usage source fetches. "manual" fetches only on the user's Refresh, never on a list,
+ * poll or observation. Absent means "automatic".
+ */
+export const UsageRefreshSchema = z.enum(["automatic", "manual"]);
+export type UsageRefresh = z.infer<typeof UsageRefreshSchema>;
+/**
+ * A report's latest outcome. `not_fetched` is a manual source the user has not refreshed since the
+ * daemon started; sources never return it.
+ */
+const UsageEntryReportSchema = z.discriminatedUnion("status", [
+  ...UsageReportSchema.options,
+  z.object({ status: z.literal("not_fetched") }),
+]);
 export const UsageReportEntrySchema = z.object({
   id: z.string(),
   account: z.object({ label: z.string().optional() }),
@@ -7556,7 +7574,9 @@ export const UsageReportEntrySchema = z.object({
   icon: z.string().optional(),
   /** Host hint for whether this report starts shown until the user overrides it. Absent means true. */
   defaultEnabled: z.boolean().optional(),
-  report: UsageReportSchema,
+  /** Absent means "automatic". */
+  refresh: UsageRefreshSchema.optional(),
+  report: UsageEntryReportSchema,
   // Successful completion time; fetchedAt remains the attempt timestamp for ordering.
   successfulAt: z.string().optional(),
   lastSuccessful: z
@@ -8159,6 +8179,8 @@ export const AgentSkillsImportLegacySelectionResponseSchema = z.object({
 });
 
 export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
+  DaemonClientsListResponseSchema,
+  DaemonClientsChangedSchema,
   HostsListResponseSchema,
   HostsChangedSchema,
   HostsAddResponseSchema,
@@ -8965,11 +8987,12 @@ export const WSHelloMessageSchema = z.object({
   type: z.literal("hello"),
   sessionPermissions: z.array(DaemonPermissionSchema).optional(),
   routed: z.boolean().optional(),
+  hostLink: z.boolean().optional(),
   producer: z
     .object({ serverId: z.string().min(1).max(256), sourceId: z.string().min(1).max(1024) })
     .optional(),
   clientId: z.string().min(1),
-  clientType: z.enum(["mobile", "browser", "cli", "mcp", "hub"]),
+  clientType: WSClientTypeSchema,
   protocolVersion: z.number().int(),
   auth: z
     .discriminatedUnion("kind", [
@@ -8978,6 +9001,8 @@ export const WSHelloMessageSchema = z.object({
     ])
     .optional(),
   appVersion: z.string().optional(),
+  // COMPAT(connectedClients): added in v0.19.0; older clients omit clientInfo and older daemons ignore it.
+  clientInfo: HelloClientInfoSchema.optional(),
   capabilities: z
     .object({
       voice: z.boolean().optional(),

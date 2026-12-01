@@ -2,16 +2,17 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { getIsElectron } from "@/constants/platform";
 import { getDesktopHost, type DesktopBrowserProxyStatus } from "@/desktop/host";
 import { resolveBrowserRoutingMode, type BrowserRoutingMode } from "@/desktop/browser/store";
-import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
+import { useHosts } from "@/runtime/host-runtime";
 import { normalizeHostLabel } from "@/types/host-connection";
 import {
   ensureHostBrowserProxy,
   getCachedBrowserProxyStatus,
+  getHostBrowserRoutingSnapshot,
   installBrowserProxyRendererBridge,
   subscribeBrowserProxyStatus,
+  subscribeHostBrowserRouting,
 } from "./bridge";
-import { classifyHostBrowserRouting, routedOriginServerId, toBrowserRoutingHost } from "./classify";
+import type { HostBrowserRouting } from "./classify";
 
 export type BrowserProxyPaneState =
   | {
@@ -60,10 +61,7 @@ function hasPreparedHostPartition(
 }
 
 function resolveRemoteUnavailablePaneState(
-  support: Exclude<
-    Extract<ReturnType<typeof classifyHostBrowserRouting>, { kind: "remote" }>["support"],
-    "supported"
-  >,
+  support: Exclude<Extract<HostBrowserRouting, { kind: "remote" }>["support"], "supported">,
   hostLabel: string,
   proxyStatusSnapshot: ReturnType<typeof getCachedBrowserProxyStatus>,
 ): BrowserProxyPaneState {
@@ -109,7 +107,7 @@ function resolvePreparedHostPaneStatus(
 }
 
 export function resolveBrowserProxyPaneState(input: {
-  routing: ReturnType<typeof classifyHostBrowserRouting>;
+  routing: HostBrowserRouting;
   effectiveRoutingMode: BrowserRoutingMode;
   localPartition: string;
   hostLabel: string;
@@ -189,19 +187,10 @@ export function useHostBrowserProxy(input: {
     [hosts, serverId],
   );
   const hostLabel = normalizeHostLabel(host?.label, serverId);
-  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
-  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  // A routed host's tunnel runs through its origin host, so the origin's connection
-  // and features gate it too.
-  const originServerId = routedOriginServerId(runtimeSnapshot?.activeConnection ?? null);
-  const originProfile = useMemo(
-    () =>
-      originServerId ? (hosts.find((entry) => entry.serverId === originServerId) ?? null) : null,
-    [hosts, originServerId],
-  );
-  const originSnapshot = useHostRuntimeSnapshot(originServerId ?? "");
-  const originServerInfo = useSessionStore((state) =>
-    originServerId ? (state.sessions[originServerId]?.serverInfo ?? null) : null,
+  const routing = useSyncExternalStore(
+    useCallback((onChange) => subscribeHostBrowserRouting(serverId, onChange), [serverId]),
+    () => getHostBrowserRoutingSnapshot(serverId),
+    () => getHostBrowserRoutingSnapshot(serverId),
   );
 
   const proxyStatusSnapshot = useSyncExternalStore(
@@ -212,31 +201,6 @@ export function useHostBrowserProxy(input: {
 
   const [retryCounter, setRetryCounter] = useState(0);
   const [ensureError, setEnsureError] = useState<string | null>(null);
-
-  const routing = useMemo(
-    () =>
-      classifyHostBrowserRouting({
-        ...toBrowserRoutingHost({ serverId, profile: host, snapshot: runtimeSnapshot, serverInfo }),
-        origin: originServerId
-          ? toBrowserRoutingHost({
-              serverId: originServerId,
-              profile: originProfile,
-              snapshot: originSnapshot,
-              serverInfo: originServerInfo,
-            })
-          : null,
-      }),
-    [
-      host,
-      originProfile,
-      originServerId,
-      originServerInfo,
-      originSnapshot,
-      runtimeSnapshot,
-      serverId,
-      serverInfo,
-    ],
-  );
 
   const effectiveRoutingMode = resolveBrowserRoutingMode(
     { routingMode },

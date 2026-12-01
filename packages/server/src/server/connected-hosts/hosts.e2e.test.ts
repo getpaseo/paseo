@@ -1825,6 +1825,7 @@ test(
   { timeout: 30000 },
   async () => {
     const parentPrompts: string[] = [];
+    let childTurn = 0;
     const childStarted = Promise.withResolvers<void>();
     const finishChild = Promise.withResolvers<void>();
     cleanup.push(async () => {
@@ -1841,8 +1842,10 @@ test(
     });
     const b = await daemon({
       agentClients: createTestAgentClients({
-        onStartTurn: () => childStarted.resolve(),
-        beforeTurnComplete: () => finishChild.promise,
+        onStartTurn: () => {
+          if (++childTurn === 1) childStarted.resolve();
+        },
+        beforeTurnComplete: () => (childTurn === 1 ? finishChild.promise : Promise.resolve()),
       }),
     });
     const origin = await api(a);
@@ -1953,15 +1956,30 @@ test(
         .sort();
     };
     finishChild.resolve();
-    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(3);
-    expect(parentPrompts[2]).toContain('event="finished"');
-    expect(parentPrompts[2]).toContain(`source-agent-id="${child.id}"`);
+    // The child already reported to the parent during turn 1, so finishing that turn does not
+    // queue a duplicate `finished` notice.
+    await expect
+      .poll(async () => (await destination.client.fetchAgent(child.id))?.agent?.status, {
+        timeout: 10000,
+      })
+      .toBe("idle");
     await expect
       .poll(receiptStates, {
         timeout: 10000,
         message: "Parent accepted the batch; waiting for durable receipt commits",
       })
       .toEqual(["completed", "completed"]);
+    expect(parentPrompts).toHaveLength(2);
+
+    // A follow-up turn that finishes without calling send_agent_prompt still sends automatic completion.
+    const followUp = await parentMcp.callTool({
+      name: "send_agent_prompt",
+      arguments: { serverId: bId, agentId: child.id, prompt: "Finish without reporting" },
+    });
+    expect(followUp.isError).not.toBe(true);
+    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(3);
+    expect(parentPrompts[2]).toContain('event="finished"');
+    expect(parentPrompts[2]).toContain(`source-agent-id="${child.id}"`);
     const timeline = await origin.client.fetchAgentTimeline(parent.id);
     const delivered = timeline.entries.flatMap((row) =>
       row.item.type === "tool_call" && row.item.callId.startsWith("paseo-agent-message:")

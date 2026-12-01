@@ -1,6 +1,6 @@
 import { Animated } from "react-native";
 import { describe, expect, test } from "vitest";
-import { createIndicatorClock } from "./clock";
+import { type ClockDriver, createIndicatorClock } from "./clock";
 
 const PERIOD_MS = 900;
 const STEPS = 27;
@@ -33,6 +33,28 @@ function positionsAt(elapsed: number[], steps?: number): number[] {
 // A display's frames, as the native driver's clock counts them: whole frames from zero.
 function frames(hz: number, count: number): number[] {
   return Array.from({ length: count }, (_, frame) => (frame * 1000) / hz);
+}
+
+// A driver that advances nothing by itself, so the test decides when it ends.
+function heldDriver() {
+  let onEnd: ((result: { finished: boolean }) => void) | null = null;
+  function end(finished: boolean) {
+    const ended = onEnd;
+    onEnd = null;
+    ended?.({ finished });
+  }
+  const driver: ClockDriver = {
+    start(ended) {
+      onEnd = ended;
+    },
+    stop: () => end(false),
+  };
+  return {
+    drive: () => driver,
+    /** What the native driver does when two frames carry the same timestamp. */
+    finish: () => end(true),
+    running: () => onEnd !== null,
+  };
 }
 
 describe("indicator clock", () => {
@@ -119,5 +141,39 @@ describe("indicator clock", () => {
     const shimmer = clock.cycle(41 * STEP_MS, { steps: 41, phase: "own" });
 
     expect(read(shimmer)).toBe(0);
+  });
+
+  test("a clock the driver ends under a running indicator starts again at the current time", () => {
+    let nowMs = 0;
+    const elapsedMs = new Animated.Value(0);
+    const driver = heldDriver();
+    const clock = createIndicatorClock(elapsedMs, () => nowMs, driver.drive);
+    const stop = clock.run();
+
+    nowMs = 37_650;
+    driver.finish();
+
+    expect(driver.running()).toBe(true);
+    expect(read(elapsedMs)).toBe(37_650);
+
+    stop();
+    expect(driver.running()).toBe(false);
+  });
+
+  test("a clock that starts again keeps a cycle with its own phase on its first step", () => {
+    let nowMs = 0;
+    const elapsedMs = new Animated.Value(0);
+    const driver = heldDriver();
+    const clock = createIndicatorClock(elapsedMs, () => nowMs, driver.drive);
+    const stop = clock.run();
+
+    nowMs = 37_650;
+    driver.finish();
+    nowMs = 40_000;
+    const shimmer = clock.cycle(41 * STEP_MS, { steps: 41, phase: "own" });
+    elapsedMs.setValue(40_000);
+    stop();
+
+    expect(read(shimmer)).toBeLessThan(STEP_MS);
   });
 });

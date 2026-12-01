@@ -17,6 +17,7 @@ import {
   createJsonFinishSubscriptionStore,
   type FinishMessages,
   type FinishObservation,
+  type FinishObservationReportTracker,
   type FinishSubscription,
   type FinishSubscriptions,
   type PendingWork,
@@ -38,13 +39,19 @@ class Observation implements FinishObservation {
     childAgentId: string;
     result: ReturnType<typeof deferred<FinishObservationResult>>;
   }> = [];
+  trackers = new Map<string, FinishObservationReportTracker>();
   permission = deferred<void>();
   opening: Promise<void> = Promise.resolve();
   openedSignals: AbortSignal[] = [];
   /** Work that will start each child's next turn by itself, as the local host reports it. */
   work = new Map<string, PendingWork[]>();
-  async open(record: FinishSubscription, signal: AbortSignal) {
+  async open(
+    record: FinishSubscription,
+    signal: AbortSignal,
+    reportTracker?: FinishObservationReportTracker,
+  ) {
     this.openedSignals.push(signal);
+    if (reportTracker) this.trackers.set(record.childAgentId, reportTracker);
     await this.opening;
     return { next: () => this.wait(record.childAgentId, signal), close: async () => {} };
   }
@@ -70,6 +77,7 @@ class Delivery implements FinishMessages {
   /** Prompts as the recipient's provider receives them, inside their envelope. */
   enqueued: string[] = [];
   acknowledgments: Array<ReturnType<typeof deferred<"steered">>> = [];
+  enqueuedListeners = new Set<Parameters<FinishMessages["onEnqueued"]>[0]>();
   async enqueue(message: Parameters<FinishMessages["enqueue"]>[0]) {
     this.prompts.push(message.text);
     this.enqueued.push(
@@ -81,6 +89,12 @@ class Delivery implements FinishMessages {
     );
     const acknowledgment = deferred<"steered">();
     this.acknowledgments.push(acknowledgment);
+    for (const listener of this.enqueuedListeners)
+      listener({
+        recipientId: message.recipientId,
+        id: message.messageId ?? "notification",
+        source: message.source ?? null,
+      });
     return {
       status: "queued" as const,
       messageId: "notification",
@@ -94,6 +108,10 @@ class Delivery implements FinishMessages {
   }
   hasPending() {
     return false;
+  }
+  onEnqueued(listener: Parameters<FinishMessages["onEnqueued"]>[0]) {
+    this.enqueuedListeners.add(listener);
+    return () => this.enqueuedListeners.delete(listener);
   }
   async waitForDispatch() {}
 }
@@ -888,4 +906,165 @@ test("daemon-level agentMessages.withdraw cancels a pending FinishSubscription v
     unsubscribeWithdrawn();
     await agentMessages.close();
   }
+});
+
+describe("suppressing redundant finished notices after an explicit child report", () => {
+  test("a child that messages its caller and finishes cleanly ends the watch without a finished notice", async () => {
+    const state = await scenario();
+    await state.service.register(intent);
+    await until(() => state.observation.waits.length === 1);
+
+    await state.delivery.enqueue({
+      recipientId: "parent",
+      text: "Here is the full report.",
+      source: { kind: "agent-message", agentId: "child", title: "Child" },
+    });
+    expect(state.delivery.prompts).toHaveLength(1);
+
+    state.observation.waits[0]!.result.resolve(outcome("idle", "child", "Sent report to parent."));
+    await expect.poll(async () => (await state.store.list()).length).toBe(0);
+    expect(state.service.hasPendingForCaller("parent")).toBe(false);
+    expect(state.delivery.prompts).toHaveLength(1);
+  });
+
+  test("an error or close after a child message is still delivered", async () => {
+    const state = await scenario();
+    await state.service.register(intent);
+    await until(() => state.observation.waits.length === 1);
+
+    await state.delivery.enqueue({
+      recipientId: "parent",
+      text: "Partial update",
+      source: { kind: "agent-message", agentId: "child", title: "Child" },
+    });
+
+    state.observation.waits[0]!.result.resolve(outcome("error", "child", "Crashed afterwards"));
+    await until(() => state.delivery.prompts.length === 2);
+    expect(state.delivery.prompts[1]).toContain("errored");
+    state.delivery.acknowledgments[1]!.resolve("steered");
+    await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  });
+
+  test("a pending follow-up subscription is not marked reported by the previous turn's message", async () => {
+    const state = await scenario();
+    await state.service.register(intent);
+    await until(() => state.observation.waits.length === 1);
+
+    // Parent queued a follow-up prompt whose watch is still waiting for dispatch.
+    const nextTurn = await state.service.register(intent, true);
+
+    // Child finishes turn 1 by reporting to parent.
+    await state.delivery.enqueue({
+      recipientId: "parent",
+      text: "Turn 1 report",
+      source: { kind: "agent-message", agentId: "child", title: "Child" },
+    });
+
+    // Follow-up dispatches and supersedes turn 1's watch.
+    nextTurn.accept();
+    await until(() => state.observation.waits.length === 2);
+
+    // Turn 2 finishes without sending another explicit message: parent must be notified.
+    state.observation.waits[1]!.result.resolve(outcome("idle", "child", "Turn 2 final answer"));
+    await until(() => state.delivery.prompts.length === 2);
+    expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Turn 2 final answer");
+  });
+
+  test("a child that reports while pending work remains follows silently and notifies when a later turn finishes", async () => {
+    const state = await scenario();
+    await state.service.register(intent);
+    await until(() => state.observation.waits.length === 1);
+
+    await state.delivery.enqueue({
+      recipientId: "parent",
+      text: "Started the background build",
+      source: { kind: "agent-message", agentId: "child", title: "Child" },
+    });
+    state.observation.work.set("child", ["background work"]);
+    state.observation.waits[0]!.result.resolve(outcome("idle", "child", "Sent update to parent."));
+
+    await until(() => state.observation.waits.length === 2);
+    expect(state.delivery.prompts).toHaveLength(1);
+
+    // Background work wakes the child for a new turn, which clears the prior turn's report.
+    state.observation.trackers.get("child")!.onActivity({ type: "turn_started" });
+    state.observation.work.set("child", []);
+    state.observation.waits[1]!.result.resolve(outcome("idle", "child", "Build passed"));
+
+    await until(() => state.delivery.prompts.length === 2);
+    expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Build passed");
+  });
+
+  test("a child that reports while pending work remains ends silently if that work clears without another turn", async () => {
+    const state = await scenario();
+    await state.service.register(intent);
+    await until(() => state.observation.waits.length === 1);
+
+    await state.delivery.enqueue({
+      recipientId: "parent",
+      text: "Done (background server still running)",
+      source: { kind: "agent-message", agentId: "child", title: "Child" },
+    });
+    state.observation.work.set("child", ["background work"]);
+    state.observation.waits[0]!.result.resolve(outcome("idle", "child", "Sent report to parent."));
+    await until(() => state.observation.waits.length === 2);
+
+    state.observation.work.set("child", []);
+    state.observation.waits[1]!.result.resolve({
+      ...outcome("idle", "child", "Sent report to parent."),
+      workChanged: true,
+    });
+    await expect.poll(async () => (await state.store.list()).length).toBe(0);
+    expect(state.delivery.prompts).toHaveLength(1);
+  });
+
+  test("remote child report suppresses redundant finished even when a pre-send tool frame arrives late, and still clears on post-send work", async () => {
+    const state = await scenario();
+    await state.service.register({
+      callerAgentId: "parent",
+      childAgentId: "remote-child",
+      serverId: "remote-host",
+    });
+    await until(() => state.observation.waits.length === 1);
+    const tracker = state.observation.trackers.get("remote-child")!;
+
+    // Remote send_agent_message arrives before earlier observation stream frames drain.
+    await state.delivery.enqueue({
+      recipientId: "parent",
+      text: "Remote report",
+      source: { kind: "agent-message", agentId: "remote-child", serverId: "remote-host" },
+    });
+    // Turn 1's own turn_started arriving late over the observation stream must not clear the report.
+    tracker.onActivity({ type: "turn_started" });
+    tracker.onActivity({ type: "tool_call", callId: "old-read", name: "Read", status: "running" });
+    tracker.onActivity({
+      type: "tool_call",
+      callId: "old-read",
+      name: "Read",
+      status: "completed",
+    });
+    tracker.onActivity({
+      type: "tool_call",
+      callId: "send-1",
+      name: "mcp__paseo__send_agent_prompt",
+      status: "running",
+    });
+    tracker.onActivity({
+      type: "tool_call",
+      callId: "send-1",
+      name: "mcp__paseo__send_agent_prompt",
+      status: "completed",
+    });
+    expect(tracker.isReported()).toBe(true);
+
+    // Subsequent tool work after the send tool clears the mark.
+    tracker.onActivity({ type: "tool_call", callId: "bash-2", name: "Bash", status: "running" });
+    expect(tracker.isReported()).toBe(false);
+
+    state.observation.waits[0]!.result.resolve(outcome("idle", "remote-child", "Done after bash"));
+    await until(() => state.delivery.prompts.length === 2);
+    expect(state.delivery.prompts[1]).toContain("Done after bash");
+  });
 });

@@ -23,6 +23,8 @@ export interface UsageSource {
   icon?: string;
   /** Provider IDs associated with this source, used for default visibility and scoped host discovery. */
   providers?: readonly string[];
+  /** "manual" fetches only on an explicit refresh; absent means "automatic". */
+  refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<unknown>;
   fetch(input: unknown): Promise<unknown>;
 }
@@ -97,7 +99,8 @@ export interface ListUsageReportsOptions {
 /**
  * Groups discovered logins by account and caches their usage for five minutes (failures for
  * less). Usage an agent observes while working is merged into the cached report of its account
- * and announced to subscribers.
+ * and announced to subscribers. A manual source is fetched only by `forceRefresh`, and its result
+ * answers every other request until the next one.
  */
 export class UsageSourceRegistry {
   private readonly sources = new Map<string, UsageSource>();
@@ -105,7 +108,10 @@ export class UsageSourceRegistry {
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
   private readonly byAgent = new Map<string, Map<string, KnownReport>>();
-  private readonly cache = new Map<string, { at: number; entry: UsageReportEntry }>();
+  private readonly cache = new Map<
+    string,
+    { at: number; staleAt: number; entry: UsageReportEntry }
+  >();
   private readonly successful = new Map<string, NonNullable<UsageReportEntry["lastSuccessful"]>>();
   private readonly pending = new Map<string, Promise<UsageReportEntry>>();
   private readonly failures = new Map<string, number>();
@@ -186,7 +192,8 @@ export class UsageSourceRegistry {
       )
         continue;
       if (hasData && this.mergeObservation(id, observation)) continue;
-      if (listening) this.refetchObserved(id, this.known.get(id) ?? report);
+      if (listening && report.source.refresh !== "manual")
+        this.refetchObserved(id, this.known.get(id) ?? report);
     }
   }
 
@@ -223,7 +230,7 @@ export class UsageSourceRegistry {
       if (!report) continue;
       const at = new Date(this.now()).toISOString();
       const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
-      this.cache.set(cacheKey, { at: cached.at, entry: next });
+      this.cache.set(cacheKey, { ...cached, entry: next });
       this.successful.set(cacheKey, { fetchedAt: at, report });
       this.announce(next);
       merged = true;
@@ -476,7 +483,7 @@ export class UsageSourceRegistry {
   private activeCacheKeys(): Set<string> {
     return new Set(
       [this.known, this.defaults, ...this.byAgent.values()].flatMap((reports) =>
-        [...reports].map(([id, report]) => cacheIdentity(id, report)),
+        [...reports].map(([id, report]) => resultKey(id, report)),
       ),
     );
   }
@@ -547,29 +554,37 @@ export class UsageSourceRegistry {
             reports[0]!.fetchedAt,
           )
         : new Date(this.now()).toISOString(),
-      providers: reports.map((entry) => ({
-        providerId: entry.sourceId,
-        displayName: entry.account.label
-          ? `${entry.sourceLabel} (${entry.account.label})`
-          : entry.sourceLabel,
-        status: entry.report.status,
-        planLabel: entry.report.status === "available" ? (entry.report.planLabel ?? null) : null,
-        windows: entry.report.status === "available" ? entry.report.windows : [],
-        balances: entry.report.status === "available" ? (entry.report.balances ?? []) : [],
-        details: entry.report.status === "available" ? (entry.report.details ?? []) : [],
-        error: legacyError(entry.report, this.now()),
-      })),
+      providers: reports.flatMap((entry) => {
+        // COMPAT(providerUsageList): the legacy list has no status for a report nobody fetched.
+        if (entry.report.status === "not_fetched") return [];
+        return [
+          {
+            providerId: entry.sourceId,
+            displayName: entry.account.label
+              ? `${entry.sourceLabel} (${entry.account.label})`
+              : entry.sourceLabel,
+            status: entry.report.status,
+            planLabel:
+              entry.report.status === "available" ? (entry.report.planLabel ?? null) : null,
+            windows: entry.report.status === "available" ? entry.report.windows : [],
+            balances: entry.report.status === "available" ? (entry.report.balances ?? []) : [],
+            details: entry.report.status === "available" ? (entry.report.details ?? []) : [],
+            error: legacyError(entry.report, this.now()),
+          },
+        ];
+      }),
     };
   }
 
   private fetchId(id: string, known: KnownReport, forceRefresh = false): Promise<UsageReportEntry> {
-    // Account identity groups cards; the ordered login set identifies a fetch result.
-    const cacheKey = cacheIdentity(id, known);
+    const cacheKey = resultKey(id, known);
     const cached = this.cache.get(cacheKey);
-    if (!forceRefresh && cached && this.now() - cached.at < this.freshFor(cacheKey, cached.entry))
+    if (!forceRefresh && cached && this.now() < cached.staleAt)
       return Promise.resolve(cached.entry);
     const pending = this.pending.get(cacheKey);
     if (pending) return pending;
+    if (!forceRefresh && known.source.refresh === "manual")
+      return Promise.resolve(this.notFetched(id, known));
     const request = (async () => {
       const fetchedAt = new Date(this.now()).toISOString();
       const outcome = await this.fetchWithFallback(known);
@@ -601,7 +616,7 @@ export class UsageSourceRegistry {
         if (entry.report.status === "error")
           this.failures.set(cacheKey, (this.failures.get(cacheKey) ?? 0) + 1);
         else this.failures.delete(cacheKey);
-        this.writeCache(cacheKey, entry);
+        this.writeCache(cacheKey, entry, known.source);
       }
       return entry;
     })();
@@ -612,19 +627,36 @@ export class UsageSourceRegistry {
     return request;
   }
 
-  /** How long a cached entry answers: the TTL, or a backoff from 30s after consecutive errors. */
-  private freshFor(cacheKey: string, entry: UsageReportEntry): number {
+  /** A manual source's report before the user first refreshes it. */
+  private notFetched(id: string, known: KnownReport): UsageReportEntry {
+    return {
+      id,
+      sourceId: known.source.id,
+      sourceLabel: known.source.label,
+      icon: known.source.icon,
+      account: { label: known.label },
+      fetchedAt: new Date(this.now()).toISOString(),
+      report: { status: "not_fetched" },
+    };
+  }
+
+  /**
+   * How long a cached entry answers: the TTL, or a backoff from 30s after consecutive errors.
+   * A manual source's entry answers until the next explicit refresh.
+   */
+  private freshFor(cacheKey: string, entry: UsageReportEntry, source: UsageSource): number {
+    if (source.refresh === "manual") return Number.POSITIVE_INFINITY;
     if (entry.report.status !== "error") return this.ttlMs;
     const failures = Math.max(1, this.failures.get(cacheKey) ?? 1);
     return Math.min(this.ttlMs, ERROR_RETRY_MS * 2 ** (failures - 1));
   }
 
-  private writeCache(id: string, entry: UsageReportEntry): void {
+  private writeCache(id: string, entry: UsageReportEntry, source: UsageSource): void {
     const at = this.now();
     for (const [cachedId, cached] of this.cache) {
-      if (at - cached.at >= this.ttlMs) this.cache.delete(cachedId);
+      if (at >= cached.staleAt) this.cache.delete(cachedId);
     }
-    this.cache.set(id, { at, entry });
+    this.cache.set(id, { at, staleAt: at + this.freshFor(id, entry, source), entry });
   }
 
   private async fetchBeforeDeadline(source: UsageSource, input: unknown): Promise<UsageReport> {
@@ -778,6 +810,14 @@ function canonicalJson(value: unknown): string {
   );
 }
 
+// Account identity groups cards; the ordered login set identifies a fetch result. A manual
+// result belongs to the account: the user refreshed that card, and agents that join or leave the
+// account change its logins without making the result stale.
+function resultKey(id: string, known: KnownReport): string {
+  if (known.source.refresh === "manual") return id;
+  return cacheIdentity(id, known);
+}
+
 function cacheIdentity(id: string, known: KnownReport): string {
   return `${id}:${createHash("sha256")
     .update(canonicalJson(known.logins.map((login) => login.input)))
@@ -791,6 +831,7 @@ function presentReport({ entry, known }: PresentReportOptions): UsageReportEntry
     sourceLabel: known.source.label,
     icon: known.source.icon,
     account: { label: known.label },
+    ...(known.source.refresh === "manual" ? { refresh: "manual" as const } : {}),
     ...(entry.loginErrors
       ? {
           // Errors are emitted only when every ordered login failed, so positions match inputs.
