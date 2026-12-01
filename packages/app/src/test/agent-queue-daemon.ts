@@ -41,10 +41,10 @@ interface CommandRequest {
   messageId: string;
 }
 
-/** Answers one command type. The host's queue only changes through `publish`. */
+/** Answers one command type, optionally waiting on a gate so tests can observe in-flight state. */
 function commandRoute(
   type: "withdraw" | "promote",
-  answer: (request: CommandRequest) => object,
+  answer: (request: CommandRequest) => Promise<object> | object,
 ): SyncTestRoute<undefined> {
   return {
     requestType: `agent.queue.${type}.request`,
@@ -53,7 +53,7 @@ function commandRoute(
       const { requestId, agentId, messageId } = command;
       respond({
         type: `agent.queue.${type}.response`,
-        payload: { requestId, agentId, messageId, error: null, ...answer(command) },
+        payload: { requestId, agentId, messageId, error: null, ...(await answer(command)) },
       } as unknown as Parameters<Respond>[0]);
     },
   };
@@ -62,14 +62,20 @@ function commandRoute(
 /**
  * A daemon that holds agent queues in memory, behind a real `DaemonClient`. The queue resource
  * is the server's own collection backend and sync handler, so tests exercise cursor catch-up,
- * deltas and subscription lifetimes end to end. Commands are only answered: `publish` is what
- * changes a queue.
+ * deltas and subscription lifetimes end to end.
  */
 export async function startAgentQueueDaemon(options: { features?: Record<string, boolean> } = {}) {
   const queues = new Map<string, PaseoAgentQueueState>();
   const subscribed = new Set<string>();
   let syncFailure: string | null = null;
   let withdrawRefusal: "not_found" | "already_dispatching" | null = null;
+  let promoteRefusal: "not_found" | "already_dispatching" | null = null;
+  let commandGate: Promise<void> | null = null;
+  let releaseCommandGate: (() => void) | null = null;
+
+  const waitCommandGate = async () => {
+    if (commandGate) await commandGate;
+  };
 
   const backend = createMemoryCollectionBackend({
     resource: AgentQueueCollection,
@@ -96,12 +102,39 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
           },
         },
       }),
-      commandRoute("withdraw", ({ agentId, messageId }) => {
-        const item = queues.get(agentId)?.items.find((entry) => entry.id === messageId);
+      commandRoute("withdraw", async ({ agentId, messageId }) => {
+        await waitCommandGate();
+        const current = queues.get(agentId);
+        const item = current?.items.find((entry) => entry.id === messageId);
         const reason = withdrawRefusal ?? (item ? null : "not_found");
+        if (reason === null && current) {
+          queues.set(agentId, {
+            ...current,
+            items: current.items.filter((entry) => entry.id !== messageId),
+          });
+          // Notify asynchronously (like an un-flushed daemon) so tests exercise hiding ahead of the update.
+          void backend.notifyChanged({ agentId });
+        }
         return { withdrawn: reason === null, item: reason === null ? item : null, reason };
       }),
-      commandRoute("promote", () => ({ promoted: true, reason: null })),
+      commandRoute("promote", async ({ agentId, messageId }) => {
+        await waitCommandGate();
+        const current = queues.get(agentId);
+        const item = current?.items.find((entry) => entry.id === messageId);
+        const reason = promoteRefusal ?? (item ? null : "not_found");
+        if (reason === null && current) {
+          queues.set(agentId, {
+            held: false,
+            items: current.items.map((entry) =>
+              entry.id === messageId
+                ? Object.assign({}, entry, { state: "dispatching" as const, held: false })
+                : entry,
+            ),
+          });
+          void backend.notifyChanged({ agentId });
+        }
+        return { promoted: reason === null, reason };
+      }),
     ],
   });
   const client = await connectDaemonClient(host, undefined);
@@ -144,9 +177,26 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
     refuseWithdrawals(reason: "not_found" | "already_dispatching") {
       withdrawRefusal = reason;
     },
+    refusePromotions(reason: "not_found" | "already_dispatching") {
+      promoteRefusal = reason;
+    },
+    /** Holds command replies until `releaseCommands()` is called, to inspect optimistic UI. */
+    holdCommands() {
+      commandGate = new Promise<void>((resolve) => {
+        releaseCommandGate = () => {
+          commandGate = null;
+          releaseCommandGate = null;
+          resolve();
+        };
+      });
+    },
+    releaseCommands() {
+      releaseCommandGate?.();
+    },
     disconnect: () => host.connections.at(-1)?.drop(),
     reconnect: () => client.connect(),
     async close() {
+      releaseCommandGate?.();
       await client.close();
       await host.close();
       backend.close();
