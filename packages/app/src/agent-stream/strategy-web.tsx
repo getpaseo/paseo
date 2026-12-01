@@ -19,7 +19,6 @@ import { flushSync } from "react-dom";
 import { withUnistyles } from "react-native-unistyles";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { LoadingState } from "@/components/ui/loading-state";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useTranslation } from "react-i18next";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
@@ -77,14 +76,6 @@ const historyStartSlotStyle: CSSProperties = {
 };
 
 const streamRowsHostStyle: CSSProperties = { position: "relative", width: "100%" };
-const initialFillStyle: CSSProperties = {
-  position: "absolute",
-  inset: 0,
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  pointerEvents: "none",
-};
 
 // Rows and the live auxiliary (turn footer, pending permissions) center their content with
 // `alignSelf`, which only applies inside a flex container.
@@ -1757,14 +1748,6 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
           {shouldRenderEmpty ? listEmptyComponent : null}
         </div>
       </div>
-      {!historyStartPaginationState.visible && !onInitialHistoryVisibilityChange ? (
-        <div style={initialFillStyle}>
-          <LoadingState
-            testID="agent-initial-fill"
-            accessibilityLabel={t("agentPanel.states.loadingHistory")}
-          />
-        </div>
-      ) : null}
       {scrollEnabled && !isMobileBreakpoint ? (
         <DomOverlayScrollbar
           scrollContainerRef={scrollContainerRef}

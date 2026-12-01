@@ -33,9 +33,7 @@ export function renderWorkspaceRouteGate(input: {
 }): React.ReactNode {
   switch (input.state.kind) {
     case "loading":
-      return (
-        <WorkspaceLoading waitingFor={input.state.waitingFor} hostName={input.state.hostName} />
-      );
+      return <WorkspaceLoading waitingFor={input.state.waitingFor} />;
     case "missing":
       return (
         <WorkspaceEmptyState
@@ -104,12 +102,7 @@ function getWorkspaceHostStateTitle(
  * waiting for its tabs. The launch splash stays up while the cache can still deliver; after that
  * the minimal spinner stays centered without text shifting it.
  */
-export function WorkspaceLoading({
-  waitingFor,
-}: {
-  waitingFor: WorkspaceLoadingSource;
-  hostName?: string;
-}) {
+export function WorkspaceLoading({ waitingFor }: { waitingFor: WorkspaceLoadingSource }) {
   const { t } = useTranslation();
   useNativeSplashHold(waitingFor === "cache");
   if (waitingFor === "cache") return <LoadingState testID="workspace-loading" />;

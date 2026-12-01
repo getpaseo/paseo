@@ -26,7 +26,6 @@ import {
 } from "@legendapp/list/react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { LoadingState } from "@/components/ui/loading-state";
 import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
@@ -123,15 +122,6 @@ function distanceFromEnd(input: {
   return Math.max(0, input.contentHeight - input.viewportHeight - input.offsetY);
 }
 const viewportStyle: ViewStyle = { flex: 1 };
-const initialFillStyle: ViewStyle = {
-  position: "absolute",
-  top: 0,
-  right: 0,
-  bottom: 0,
-  left: 0,
-  alignItems: "center",
-  justifyContent: "center",
-};
 
 function keyExtractor(item: { id: string }): string {
   return item.id;
@@ -817,14 +807,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       />
       {canExpandDrawDistance ? (
         <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
-      ) : null}
-      {!historyStartPaginationState.visible && !onInitialHistoryVisibilityChange ? (
-        <View pointerEvents="none" style={initialFillStyle}>
-          <LoadingState
-            testID="agent-initial-fill"
-            accessibilityLabel={t("agentPanel.states.loadingHistory")}
-          />
-        </View>
       ) : null}
     </View>
   );
