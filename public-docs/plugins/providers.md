@@ -774,6 +774,31 @@ Return `metadata` to add fields to the session request's `_meta`.
 If your plugin previously saved a different persistence format, return its native `sessionId`.
 Paseo gives its own saved session ID precedence and writes the ACP persistence format after opening.
 
+Use `turnEnd` when an agent reports a failure as ordinary reply text and still returns a successful
+stop reason. It receives the ACP `stopReason` and `lastAssistantMessage`, the text of the assistant
+message that ended the reply. `lastAssistantMessage` is absent when a tool call, tool call update,
+thought, or plan came after the last message.
+
+```ts
+import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
+
+export const vendorFailures: AcpTransformer = {
+  turnEnd({ stopReason, lastAssistantMessage }) {
+    if (stopReason !== "end_turn") return null;
+    const match = /^vendor fatal: (.+)$/.exec(lastAssistantMessage ?? "");
+    return match ? { state: "failed", error: { message: match[1] } } : null;
+  },
+};
+```
+
+Return `{ state: "failed", error }` to fail the turn instead of completing it. `error` takes
+`message`, and optionally `code` and `diagnostic`. Paseo calls `turnEnd` for every reply that was not
+canceled, including replies to follow-up prompts, so it can run more than once in a turn. When a
+follow-up fails while later ones are still queued, Paseo shows the failure as a notice, sends the
+queued prompts, and lets the last reply decide the turn. The
+[Antigravity transformer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)
+uses this for executor errors.
+
 A `configure` transformer can inspect the agent's current choices with `catalog()` and pass a
 translated change to `apply(change)`. Applying a change this way uses the shared ACP configuration
 mapping and skips the transformers for that change.

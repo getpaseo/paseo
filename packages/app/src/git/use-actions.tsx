@@ -289,7 +289,10 @@ function useWorkspaceScreenArchiveController({
 
   return {
     ...controller,
-    isArchiving: workspaceDescriptor?.archivingAt != null || isHidingWorkspace,
+    isArchiving:
+      workspaceDescriptor?.archivingAt != null || isHidingWorkspace || controller.isConfirming,
+    showArchiveIndicator:
+      workspaceDescriptor?.archivingAt != null || controller.isShowingArchiveIndicator,
     canArchive: canArchiveWorkspace(workspaceDescriptor, archiveRisk),
   };
 }
@@ -783,7 +786,7 @@ export function useGitActions({
         },
         "archive-workspace": {
           disabled: !archiveController.canArchive || archiveController.isArchiving,
-          status: archiveController.isArchiving ? "pending" : "idle",
+          status: archiveController.showArchiveIndicator ? "pending" : "idle",
           icon: icons.archive,
           handler: handleArchiveWorkspace,
         },
@@ -833,6 +836,7 @@ export function useGitActions({
     mergeFromBaseStatus,
     archiveController.canArchive,
     archiveController.isArchiving,
+    archiveController.showArchiveIndicator,
     handleCommit,
     handlePull,
     handlePush,

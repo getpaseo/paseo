@@ -30,7 +30,7 @@ const hostInstructionSourceSchema = z.object({
   serverId: z.string().min(1),
 });
 /** Senders a delivery names. A schedule fire is marked by the schedule module alone. */
-const promptSourceSchema = z.discriminatedUnion("kind", [
+export const agentPromptSourceSchema = z.discriminatedUnion("kind", [
   changeRequestSourceSchema,
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
@@ -43,7 +43,7 @@ const markedSourceSchema = z.discriminatedUnion("kind", [
   hostInstructionSourceSchema,
   z.object({ kind: z.literal("schedule") }),
 ]);
-export type AgentPromptSource = z.infer<typeof promptSourceSchema>;
+export type AgentPromptSource = z.infer<typeof agentPromptSourceSchema>;
 type MarkedSource = z.infer<typeof markedSourceSchema>;
 type AgentNotificationEvent = z.infer<typeof agentNotificationSourceSchema>["event"];
 
@@ -287,6 +287,19 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
   return messages ? messages.map((message) => projectAgentMessage(item, message)) : [item];
 }
 
+const AGENT_MESSAGE_CALL = "paseo-agent-message:";
+const CHANGE_REQUEST_CALL = "paseo-change-request:";
+
+/** The delivery ids a timeline item stands for, as the projection below names them. */
+export function projectedMessageIds(item: AgentTimelineItem): string[] {
+  if (item.type === "user_message")
+    return [item.clientMessageId, item.messageId].filter((id) => id !== undefined);
+  if (item.type !== "tool_call") return [];
+  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL]
+    .filter((prefix) => item.callId.startsWith(prefix))
+    .map((prefix) => item.callId.slice(prefix.length));
+}
+
 /**
  * The daemon decides how each delivered message reads: a person's text and peer messages are
  * messages, and everything the daemon reports is a completed plain-text tool call.
@@ -319,7 +332,7 @@ function projectAgentMessage(
     case "change-request-update":
       return {
         type: "tool_call",
-        callId: `paseo-change-request:${message.id}`,
+        callId: `${CHANGE_REQUEST_CALL}${message.id}`,
         name: "change_request_update",
         status: "completed",
         error: null,
@@ -328,7 +341,7 @@ function projectAgentMessage(
     case "agent-notification":
       return {
         type: "tool_call",
-        callId: `paseo-agent-message:${message.id}`,
+        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
         name: NOTIFICATION_TOOL_NAMES[source.event],
         status: "completed",
         error: null,
@@ -342,7 +355,7 @@ function projectAgentMessage(
     case "agent-message":
       return {
         type: "tool_call",
-        callId: `paseo-agent-message:${message.id}`,
+        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
         // The wire has no sender on a user message, so clients render this as a "Sent by"
         // bubble. Older clients that predate the bubble expand the plain-text body.
         agentMessage: {

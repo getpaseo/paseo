@@ -286,11 +286,6 @@ interface ResolvedRelay {
   publicUseTls: boolean;
 }
 
-interface ResolvedServiceProxy {
-  publicBaseUrl: string | null;
-  standaloneListen: string | null;
-}
-
 function resolveTlsFromEnv(
   envValue: string | undefined,
   persistedValue: boolean | undefined,
@@ -356,39 +351,31 @@ interface ResolvedVoiceLlm {
   model: string | null;
 }
 
-function resolveServiceProxyPublicBaseUrl(value: string | null): string | null {
-  if (value === null) {
-    return null;
-  }
-  try {
-    return new URL(value).toString().replace(/\/$/, "");
-  } catch {
-    throw new Error(`Invalid PASEO_SERVICE_PROXY_PUBLIC_BASE_URL: ${value}`);
-  }
-}
-
-function resolveServiceProxyConfig(
+// COMPAT(serviceProxyRemoved): added in v0.19.0, remove after 2027-06-01.
+// Warn and ignore legacy serviceProxy config/env instead of failing daemon startup.
+function collectDeprecatedConfigWarnings(
   env: NodeJS.ProcessEnv,
   persisted: ReturnType<typeof loadPersistedConfig>,
-): ResolvedServiceProxy {
-  const enabledShim =
-    parseBooleanEnv(env.PASEO_SERVICE_PROXY_ENABLED) ?? persisted.daemon?.serviceProxy?.enabled;
-  // COMPAT(serviceProxyEnabled): added 2026-06-02, remove after 2026-12-02.
-  // `enabled=false` used to disable the separate service proxy listener. Localhost
-  // service proxying is now always enabled; this only suppresses optional layers.
-  const optionalLayersEnabled = enabledShim !== false;
-  const publicBaseUrl = optionalLayersEnabled
-    ? resolveServiceProxyPublicBaseUrl(
-        env.PASEO_SERVICE_PROXY_PUBLIC_BASE_URL ??
-          persisted.daemon?.serviceProxy?.publicBaseUrl ??
-          null,
-      )
-    : null;
-  const standaloneListen = optionalLayersEnabled
-    ? (env.PASEO_SERVICE_PROXY_LISTEN ?? persisted.daemon?.serviceProxy?.listen ?? null)
-    : null;
+): string[] {
+  const warnings: string[] = [];
+  const hasPersistedServiceProxy = persisted.daemon?.serviceProxy !== undefined;
+  const legacyEnvVars = [
+    "PASEO_SERVICE_PROXY_ENABLED",
+    "PASEO_SERVICE_PROXY_LISTEN",
+    "PASEO_SERVICE_PROXY_PUBLIC_BASE_URL",
+  ].filter((key) => env[key] !== undefined);
 
-  return { publicBaseUrl, standaloneListen };
+  if (hasPersistedServiceProxy) {
+    warnings.push(
+      "`daemon.serviceProxy` was removed in favor of tunnel providers and is now ignored.",
+    );
+  }
+  if (legacyEnvVars.length > 0) {
+    warnings.push(
+      `${legacyEnvVars.join(", ")} ${legacyEnvVars.length === 1 ? "was" : "were"} removed in favor of tunnel providers and ${legacyEnvVars.length === 1 ? "is" : "are"} now ignored.`,
+    );
+  }
+  return warnings;
 }
 
 interface ResolvedWebUi {
@@ -680,7 +667,7 @@ export function resolveConfigFromPersisted(
     relayPublicEndpoint: relay.publicEndpoint,
     relayUseTls: relay.useTls,
     relayPublicUseTls: relay.publicUseTls,
-    serviceProxy: resolveServiceProxyConfig(env, persisted),
+    deprecatedConfigWarnings: collectDeprecatedConfigWarnings(env, persisted),
     webUi: resolveWebUiConfig(paseoHome, env, cli, persisted),
     auth: resolveAuthConfig(env, persisted),
     openai,
@@ -829,15 +816,6 @@ function resolveServiceAndWebUiOverridePaths(
   cli: CliConfigOverrides | undefined,
 ): string[] {
   const paths: string[] = [];
-  const serviceProxyEnabled = parseBooleanEnv(env.PASEO_SERVICE_PROXY_ENABLED);
-  if (serviceProxyEnabled !== undefined) paths.push("daemon.serviceProxy.enabled");
-  if (env.PASEO_SERVICE_PROXY_LISTEN !== undefined || serviceProxyEnabled === false) {
-    paths.push("daemon.serviceProxy.listen");
-  }
-  if (env.PASEO_SERVICE_PROXY_PUBLIC_BASE_URL !== undefined || serviceProxyEnabled === false) {
-    paths.push("daemon.serviceProxy.publicBaseUrl");
-  }
-
   if (cli?.webUiEnabled !== undefined || parseBooleanEnv(env.PASEO_WEB_UI_ENABLED) !== undefined) {
     paths.push("features.webUi.enabled");
   }

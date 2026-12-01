@@ -68,6 +68,8 @@ async function expectPreviewRowsFit(page: Page, source: string, ...rows: string[
 }
 
 async function focusProSeatHelp(page: Page) {
+  // Hydration scrolls the window back to the top, which would carry the tooltip off screen.
+  await waitForHydration(page);
   const pro = page
     .getByRole("article")
     .filter({ has: page.getByRole("heading", { name: "Pro", exact: true }) });
