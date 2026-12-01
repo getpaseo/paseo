@@ -15,13 +15,18 @@ function read(node: object): number {
   return Number(node.__getValue());
 }
 
+// Float arithmetic in the driver leaves noise far below a pixel.
+function rounded(position: number): number {
+  return Math.round(position * 1e6) / 1e6;
+}
+
 // Where the cycle is at each of the given clock readings.
 function positionsAt(elapsed: number[], steps?: number): number[] {
   const elapsedMs = new Animated.Value(0);
-  const position = createIndicatorClock(elapsedMs).cycle(PERIOD_MS, steps);
+  const position = createIndicatorClock(elapsedMs).cycle(PERIOD_MS, { steps });
   return elapsed.map((ms) => {
     elapsedMs.setValue(ms);
-    return Math.round(read(position) * 1e6) / 1e6;
+    return rounded(read(position));
   });
 }
 
@@ -75,5 +80,44 @@ describe("indicator clock", () => {
 
     expect(early).toEqual(onTime.slice(1));
     expect(late).toEqual(onTime);
+  });
+
+  test("a cycle with its own phase starts at its first step and turns over with the others", () => {
+    const shimmerSteps = 41;
+    const shimmerPeriodMs = shimmerSteps * STEP_MS;
+    let nowMs = 0;
+    const elapsedMs = new Animated.Value(0);
+    const clock = createIndicatorClock(elapsedMs, () => nowMs);
+    const stop = clock.run();
+
+    // The shared clock has been running for a while when the shimmer appears.
+    nowMs = 1010;
+    const ring = clock.cycle(PERIOD_MS, { steps: STEPS });
+    const shimmer = clock.cycle(shimmerPeriodMs, { steps: shimmerSteps, phase: "own" });
+    const readings = frames(60, 3 * 60)
+      .map((ms) => ms + 1010)
+      .map((ms) => {
+        elapsedMs.setValue(ms);
+        return { ring: rounded(read(ring)), shimmer: rounded(read(shimmer)) };
+      });
+    stop();
+
+    expect(readings[0].shimmer).toBeLessThan(STEP_MS);
+    const shimmerTurns: number[] = [];
+    const ringTurns: number[] = [];
+    for (let frame = 1; frame < readings.length; frame += 1) {
+      if (readings[frame].shimmer !== readings[frame - 1].shimmer) shimmerTurns.push(frame);
+      if (readings[frame].ring !== readings[frame - 1].ring) ringTurns.push(frame);
+    }
+    expect(shimmerTurns.length).toBeGreaterThan(80);
+    expect(shimmerTurns).toEqual(ringTurns);
+  });
+
+  test("a cycle with its own phase on an idle clock starts with the clock", () => {
+    const elapsedMs = new Animated.Value(0);
+    const clock = createIndicatorClock(elapsedMs, () => 5000);
+    const shimmer = clock.cycle(41 * STEP_MS, { steps: 41, phase: "own" });
+
+    expect(read(shimmer)).toBe(0);
   });
 });
