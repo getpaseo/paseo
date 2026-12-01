@@ -7,6 +7,7 @@ import type {
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+import { sanitizeAntigravityAssistantMessage } from "./system-message.js";
 import { mapToolCall } from "./tool-calls.js";
 
 const legacySession = z.object({
@@ -43,6 +44,9 @@ const antigravity: AcpTransformer = {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
+  assistantMessage(text, { streaming }) {
+    return sanitizeAntigravityAssistantMessage(text, { streaming });
+  },
   turnEnd({ stopReason, lastAssistantMessage }) {
     if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
     const match =

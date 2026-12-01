@@ -9271,3 +9271,114 @@ describe("includeToolCall", () => {
     }
   });
 });
+
+describe("AcpTransformer.assistantMessage", () => {
+  const sendPromptInput = (clientMessageId: string, text: string): ProviderInput => ({
+    type: "session.prompt",
+    sessionId: "session-1",
+    prompt: {
+      clientMessageId,
+      delivery: "auto",
+      input: { type: "message", content: [{ type: "text", text }] },
+    },
+  });
+
+  it("streams sanitized assistant text, flushes buffered tails at tool and turn boundaries, and drops empty messages", async () => {
+    const marker = "<DROP>";
+    const stripMarker = (text: string, streaming: boolean): string => {
+      const idx = text.indexOf(marker);
+      if (idx !== -1) return text.slice(0, idx).trimEnd();
+      if (streaming) {
+        for (let len = marker.length - 1; len > 0; len -= 1) {
+          if (text.endsWith(marker.slice(0, len))) {
+            return text.slice(0, -len).trimEnd();
+          }
+        }
+      }
+      return text;
+    };
+
+    const { connector } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const notify = (update: unknown) =>
+          instance.notify("session/update", { sessionId: "connector-session", update });
+        const promptText =
+          (request.params as { prompt: Array<{ text?: string }> }).prompt[0]?.text ?? "";
+        if (promptText === "whole-drop") {
+          notify(textChunk("<DROP>hidden"));
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        // First message ends with a partial prefix ("<DR") before a tool call flushes it.
+        notify(textChunk("Before tool"));
+        notify(textChunk(" <DR"));
+        notify({
+          sessionUpdate: "tool_call",
+          toolCallId: "t-1",
+          title: "Check",
+          kind: "execute",
+          status: "completed",
+        });
+        // Second message hits "<DROP>" split across chunks and strips the tail.
+        notify(textChunk("After tool"));
+        notify(textChunk(" <DRO"));
+        notify(textChunk("P>secret tail"));
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+
+    const seenTurnEnd: Array<string | undefined> = [];
+    const connection = await runAcpProvider({
+      id: "assistant-filter",
+      label: "Assistant Filter",
+      connector,
+      transformers: [
+        {
+          assistantMessage(text, { streaming }) {
+            return stripMarker(text, streaming);
+          },
+          turnEnd({ lastAssistantMessage }) {
+            seenTurnEnd.push(lastAssistantMessage);
+            return null;
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send(sendPromptInput("turn-1", "stream-check"));
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      await connection.send(sendPromptInput("turn-2", "whole-drop"));
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-2" &&
+          event.state === "completed",
+      );
+
+      const assistantTexts = events.flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "assistant_message"
+          ? [event.item.text]
+          : [],
+      );
+      expect(assistantTexts).toEqual(["Before tool", "Before tool <DR", "After tool"]);
+      expect(seenTurnEnd).toEqual(["After tool", undefined]);
+    } finally {
+      await connection.close();
+    }
+  });
+});

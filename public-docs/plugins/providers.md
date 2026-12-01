@@ -799,6 +799,13 @@ queued prompts, and lets the last reply decide the turn. The
 [Antigravity transformer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)
 uses this for executor errors.
 
+Use `assistantMessage` to sanitize or rewrite accumulated assistant text before Paseo emits
+`timeline.item` updates. It receives the full accumulated text for the current assistant message and
+`context.streaming`, which is `true` while more chunks may append and `false` once a tool call,
+thought, plan, reply end, or replay end closes the message. When `context.streaming` is `true`, hold
+back ambiguous tails without shrinking text that was already emitted; returning an empty string
+suppresses the timeline item so no blank bubble renders.
+
 A `configure` transformer can inspect the agent's current choices with `catalog()` and pass a
 translated change to `apply(change)`. Applying a change this way uses the shared ACP configuration
 mapping and skips the transformers for that change.
