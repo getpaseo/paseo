@@ -143,6 +143,7 @@ export interface ProviderSnapshotManagerOptions {
   extraClients?: Partial<Record<AgentProvider, AgentClient>>;
   refreshTimeoutMs?: number;
   diagnosticTimeoutMs?: number;
+  statWorkspaceDirectory?: (cwd: string) => Promise<unknown>;
   openCodeBridge?: OpenCodeBridge;
   /** Optional path to persist non-background provider catalogs across daemon restarts. */
   catalogCachePath?: string;
@@ -290,6 +291,7 @@ interface ProviderSnapshotTarget {
 export class ProviderSnapshotManager {
   private readonly catalogs = new Map<string, Map<AgentProvider, ProviderCatalog>>();
   private readonly targets = new Map<string, Target>();
+  private readonly statWorkspaceDirectory: (cwd: string) => Promise<unknown>;
   /** One directory check per cwd at a time, so a stalled mount can't pile up blocked stats. */
   private readonly directoryChecks = new Map<string, Promise<boolean>>();
   private readonly usageActivityCache = new Map<AgentProvider, { at: number; active: boolean }>();
@@ -325,6 +327,7 @@ export class ProviderSnapshotManager {
 
   constructor(options: ProviderSnapshotManagerOptions) {
     this.logger = options.logger;
+    this.statWorkspaceDirectory = options.statWorkspaceDirectory ?? stat;
     this.catalogCache = options.catalogCachePath
       ? new ProviderCatalogCache(options.catalogCachePath, this.logger)
       : null;
@@ -453,7 +456,7 @@ export class ProviderSnapshotManager {
   private directoryIsMissing(cwd: string): Promise<boolean> {
     let check = this.directoryChecks.get(cwd);
     if (!check) {
-      check = stat(cwd).then(
+      check = this.statWorkspaceDirectory(cwd).then(
         () => false,
         (error: NodeJS.ErrnoException) =>
           // Anything else (permissions, I/O) leaves the decision to the provider's own probe.
