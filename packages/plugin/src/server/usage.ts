@@ -92,6 +92,13 @@ export interface UsageSourceRegistration {
   /** Provider IDs associated with this source, used as a hint for default visibility. */
   providers?: readonly string[];
   input: ZodType;
+  /**
+   * When Paseo calls `fetch`. "automatic" (the default) fetches when a client lists usage and
+   * refreshes the result every few minutes. "manual" fetches only when the user selects Refresh:
+   * lists show the last result, or a prompt to refresh before the first one, and a failure is
+   * not retried. Use it when each fetch costs the user something, such as a vendor's quota check.
+   */
+  refresh?: "automatic" | "manual";
   /** Accounts for this scope only. The same key in any scope identifies the same account. */
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   /** Re-reads the login store; never writes it. */

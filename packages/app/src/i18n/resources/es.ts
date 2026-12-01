@@ -2542,6 +2542,7 @@ export const es: TranslationResources = {
     options: "Configuración",
     host: "Host",
     refreshFailed: "No se pudo actualizar el uso",
+    notFetched: "Aún sin comprobar. El uso de {{source}} solo se actualiza cuando lo actualizas.",
     noHosts: "No hay hosts conectados",
     agentError: "No se pudo cargar el uso: {{reason}}",
     pin: "Fijar",

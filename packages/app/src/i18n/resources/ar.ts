@@ -2486,6 +2486,7 @@ export const ar: TranslationResources = {
     options: "الإعدادات",
     host: "المضيف",
     refreshFailed: "تعذّر تحديث الاستخدام",
+    notFetched: "لم يتم التحقق بعد. لا يتم تحديث استخدام {{source}} إلا عند تحديثه.",
     noHosts: "لا توجد مضيفات متصلة",
     agentError: "تعذّر تحميل الاستخدام: {{reason}}",
     pin: "تثبيت",

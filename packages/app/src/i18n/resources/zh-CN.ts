@@ -2462,6 +2462,7 @@ export const zhCN: TranslationResources = {
     options: "设置",
     host: "主机",
     refreshFailed: "无法刷新用量",
+    notFetched: "尚未检查。{{source}} 用量仅在你刷新时更新。",
     noHosts: "没有已连接的主机",
     agentError: "无法加载用量：{{reason}}",
     pin: "固定",

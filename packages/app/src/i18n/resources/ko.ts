@@ -2498,6 +2498,7 @@ export const ko: TranslationResources = {
     options: "설정",
     host: "호스트",
     refreshFailed: "사용량을 새로 고칠 수 없습니다",
+    notFetched: "아직 확인하지 않았습니다. {{source}} 사용량은 새로 고칠 때만 업데이트됩니다.",
     noHosts: "연결된 호스트가 없습니다",
     agentError: "사용량을 불러올 수 없습니다: {{reason}}",
     pin: "고정",

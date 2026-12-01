@@ -2516,6 +2516,7 @@ export const en = {
     options: "Settings",
     host: "Host",
     refreshFailed: "Unable to refresh usage",
+    notFetched: "Not checked yet. {{source}} usage updates only when you refresh it.",
     noHosts: "No connected hosts",
     agentError: "Unable to load usage: {{reason}}",
     pin: "Pin",
