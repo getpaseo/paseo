@@ -50,6 +50,7 @@ import {
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
+import { StaleProviderSessionError } from "../../stale-provider-session-error.js";
 import { createCliInstallation } from "../cli-installation.js";
 import {
   compareWithLatestRelease,
@@ -1244,7 +1245,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.emit({ type: "session_metrics_updated", provider: this.provider, metrics }),
   );
   private closed = false;
-  private runtimeDead = false;
+  private runtimeExit: "unexpected" | "stopped" | null = null;
   private readonly closeController = new AbortController();
   private readonly pendingExtensionHydrations = new Set<Promise<void>>();
   private pendingOutput: Promise<void> | null = null;
@@ -1328,7 +1329,10 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   async startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<StartTurnResult> {
-    if (this.runtimeDead) {
+    if (this.runtimeExit === "stopped") {
+      throw new StaleProviderSessionError(this.state.sessionId, "after its process was stopped");
+    }
+    if (this.runtimeExit === "unexpected") {
       throw new Error("Pi process exited. Reload agent before sending another message.");
     }
     if (this.activeTurnId) {
@@ -1597,9 +1601,14 @@ export class PiRpcAgentSession implements AgentSession {
     const interruption: typeof this.interruptingTurn =
       this.activeTurnId || this.activeTurnStarted ? { turnId, error: null } : null;
     this.interruptingTurn = interruption;
+    const canRetire = () =>
+      interruption !== null &&
+      this.interruptingTurn === interruption &&
+      (this.activeTurnId !== null || this.activeTurnStarted) &&
+      this.currentTurnIdForEvent() === turnId;
     try {
       try {
-        await this.runtimeSession.clearQueue();
+        await this.runtimeSession.clearQueue(canRetire);
       } catch (error) {
         // COMPAT(piClearQueueFallback): added in v0.5.0, remove after 2027-03-01 once
         // the pi floor supports clear_queue (added in pi 0.84.4).
@@ -1607,7 +1616,7 @@ export class PiRpcAgentSession implements AgentSession {
           throw error;
         }
       }
-      await this.runtimeSession.abort();
+      await this.runtimeSession.abort(canRetire);
     } catch (error) {
       const terminalError = this.interruptingTurn === interruption ? interruption?.error : null;
       if (this.interruptingTurn === interruption) {
@@ -2273,7 +2282,7 @@ export class PiRpcAgentSession implements AgentSession {
       return;
     }
     if (isProcessExitEvent(event)) {
-      this.handleProcessExit(event.error);
+      this.handleProcessExit(event.error, event.stopTimedOut === true);
       return;
     }
     if (event.type === "command_output") {
@@ -2305,8 +2314,8 @@ export class PiRpcAgentSession implements AgentSession {
     }
   }
 
-  private handleProcessExit(error: string): void {
-    this.runtimeDead = true;
+  private handleProcessExit(error: string, stopped: boolean): void {
+    this.runtimeExit = stopped ? "stopped" : "unexpected";
     this.rejectAllExtensionResults(new Error(error));
     this.interruptingTurn = null;
     if (!this.activeTurnId && !this.activeTurnStarted) {
@@ -2325,12 +2334,11 @@ export class PiRpcAgentSession implements AgentSession {
     this.pendingSettledMessages = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
-    this.emit({
-      type: "turn_failed",
-      provider: this.provider,
-      turnId,
-      error,
-    });
+    this.emit(
+      stopped
+        ? { type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" }
+        : { type: "turn_failed", provider: this.provider, turnId, error },
+    );
   }
 
   private handleSessionEvent(event: PiAgentSessionEvent): void {

@@ -290,6 +290,35 @@ describe("JsonlRpcProcess", () => {
     },
   );
 
+  test("requestStopWork retires a live child that does not answer Stop", async () => {
+    const transport = startProcess();
+    try {
+      await transport.request({ type: "echo" });
+      const exit = nextExit(transport);
+
+      await expect(transport.requestStopWork({ type: "hang" }, 100)).resolves.toBeUndefined();
+      await expect(exit).resolves.toMatchObject({ stopTimedOut: true });
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test("requestStopWork leaves the child alive once the interrupted turn is gone", async () => {
+    const transport = startProcess();
+    try {
+      await transport.request({ type: "echo" });
+
+      await expect(transport.requestStopWork({ type: "hang" }, 100, () => false)).rejects.toThrow(
+        "request timed out",
+      );
+      await expect(transport.request({ type: "echo", value: "next turn" })).resolves.toMatchObject({
+        value: "next turn",
+      });
+    } finally {
+      await transport.close();
+    }
+  });
+
   test("requestStopWork resolves once the child has exited", async () => {
     const child = createInMemoryChildProcess();
     const transport = startProcess({ child });
