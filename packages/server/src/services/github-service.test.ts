@@ -4929,24 +4929,46 @@ describe("ForgeService", () => {
 
   it.each([
     {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
       selectedBase: "acme/repo",
       expectedBase: "acme/repo",
       expectedHead: "fork-owner:feature",
     },
     {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
       selectedBase: null,
       expectedBase: "fork-owner/repo",
       expectedHead: "feature",
     },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "acme",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "feature",
+    },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
   ])(
-    "creates a PR in $expectedBase with an upstream remote and selected base '$selectedBase'",
-    async ({ selectedBase, expectedBase, expectedHead }) => {
+    "creates a PR in $expectedBase from $originOwner/repo with selected base $selectedBase",
+    async ({ originOwner, currentOriginOwner, selectedBase, expectedBase, expectedHead }) => {
       const cwd = mkdtempSync(join(tmpdir(), "gh-fork-pr-"));
       try {
         execFileSync("git", ["init", "-q"], { cwd });
-        execFileSync("git", ["remote", "add", "origin", "https://github.com/fork-owner/repo.git"], {
-          cwd,
-        });
+        execFileSync(
+          "git",
+          ["remote", "add", "origin", `https://github.com/${originOwner}/repo.git`],
+          {
+            cwd,
+          },
+        );
         execFileSync("git", ["remote", "add", "upstream", "https://github.com/acme/repo.git"], {
           cwd,
         });
@@ -4959,8 +4981,8 @@ describe("ForgeService", () => {
               return { stdout: selectedBase ?? "", stderr: "" };
             }
             const result =
-              args[0] === "repo"
-                ? { owner: { login: "acme" }, name: "repo" }
+              args[0] === "repo" && args[1] === "view" && args[2] === `${originOwner}/repo`
+                ? { owner: { login: currentOriginOwner }, name: "repo" }
                 : {
                     number: 7,
                     url: "https://api.github.com/repos/acme/repo/pulls/7",

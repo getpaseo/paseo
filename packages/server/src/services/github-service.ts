@@ -2794,10 +2794,16 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         throw new Error("Unable to resolve GitHub repository for pull request creation");
       }
       const args = ["api", "-X", "POST", `repos/${slug}/pulls`, "-f", `title=${input.title}`];
-      const head =
-        origin && origin.toLowerCase() !== slug.toLowerCase() && !input.head.includes(":")
-          ? `${origin.split("/")[0]}:${input.head}`
-          : input.head;
+      let head = input.head;
+      if (origin && origin.toLowerCase() !== slug.toLowerCase() && !head.includes(":")) {
+        // A remote URL can still use the old owner after a repository transfer.
+        const repo = await getGitHubRepoView({ cwd: input.cwd, run, repo: origin });
+        const currentOrigin =
+          repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : origin;
+        if (currentOrigin.toLowerCase() !== slug.toLowerCase()) {
+          head = `${currentOrigin.split("/")[0]}:${head}`;
+        }
+      }
       args.push("-f", `head=${head}`);
       args.push("-f", `base=${input.base}`);
       if (input.body) {
