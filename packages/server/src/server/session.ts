@@ -565,6 +565,7 @@ class SessionRequestError extends Error {
 
 export interface SessionFileSystem {
   isDirectory(path: string): Promise<boolean>;
+  ensureDirectory(path: string): Promise<void>;
 }
 
 const nodeSessionFileSystem: SessionFileSystem = {
@@ -572,6 +573,7 @@ const nodeSessionFileSystem: SessionFileSystem = {
     const stats = await stat(path).catch(() => null);
     return stats?.isDirectory() ?? false;
   },
+  ensureDirectory,
 };
 
 // Stub types for features under development (modules not yet available)
@@ -9391,7 +9393,7 @@ export class Session {
         throw new Error("Resolved checkout path must stay inside the target directory");
       }
 
-      await ensureDirectory(targetParent);
+      await this.filesystem.ensureDirectory(targetParent);
       try {
         await lstat(checkoutPath);
         throw new Error(`Checkout path already exists: ${checkoutPath}`);
