@@ -188,7 +188,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: "white",
   },
   stopped: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
     gap: theme.spacing[3],
