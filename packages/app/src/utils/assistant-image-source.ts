@@ -1,3 +1,9 @@
+import {
+  isUncPathWithinRoot,
+  parseLocalImagePath,
+  parseUncPath,
+  relativeUncPath,
+} from "@getpaseo/protocol/path-utils";
 import { localFileSourceToPath } from "@/attachments/utils";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 
@@ -5,72 +11,37 @@ export type AssistantImageSourceResolution =
   | { kind: "direct"; uri: string }
   | { kind: "file_rpc"; cwd: string; path: string };
 
-const EXTENDED_LOCAL_DRIVE_PATH = /^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$/;
-const WINDOWS_UNC_OR_DEVICE_PATH = /^[\\/]{2}/;
-
-function unwrapExtendedLocalWindowsDrivePath(value: string): string | null {
-  const match = EXTENDED_LOCAL_DRIVE_PATH.exec(value);
-  return match?.[1] ? match[1].replace(/\\/g, "/") : null;
-}
-
-function normalizeLocalFileUri(value: string): string | null {
-  // Reject host-based file URIs such as file://host/share/x.png and non-triple-slash forms.
-  if (!/^file:\/\/\//i.test(value)) {
-    return null;
-  }
-  const filePath = value.slice("file://".length);
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(filePath);
-  } catch {
-    decoded = filePath;
-  }
-  // Reject UNC/device paths smuggled after file:/// (e.g., file:////host/share or file:///\\host\share).
-  if (/^\/[\\/]/.test(decoded)) {
-    return null;
-  }
-  const driveMatch = /^\/([A-Za-z]:[\\/].*)$/.exec(decoded);
-  if (driveMatch?.[1]) {
-    return driveMatch[1].replace(/\\/g, "/");
-  }
-  return decoded;
-}
-
 /**
- * Normalize a local image path or local `file:///` URI while rejecting Windows UNC network
- * shares, remote `file://` host URIs, and Win32 device namespace paths (`\\.\...`, `\\?\...`
- * outside local drives).
+ * Normalize a local image path or `file:` URI while rejecting Win32 device namespace
+ * paths (`\\.\...`, `\\?\...` outside local drives and `\\?\UNC\...`), malformed `file:`
+ * URIs, and UNC network paths outside `workspaceRoot`.
  */
-export function normalizeLocalImagePath(source: string): string | null {
+export function normalizeLocalImagePath(
+  source: string,
+  options?: { workspaceRoot?: string },
+): string | null {
   const trimmed = source.trim();
   if (!trimmed) {
     return null;
   }
 
-  if (/^file:/i.test(trimmed)) {
-    return normalizeLocalFileUri(trimmed);
+  let parsed = parseLocalImagePath(trimmed);
+  if (parsed?.kind === "relative") {
+    const converted = localFileSourceToPath(trimmed);
+    if (converted !== trimmed) {
+      parsed = parseLocalImagePath(converted);
+    }
   }
 
-  const unwrappedDrive = unwrapExtendedLocalWindowsDrivePath(trimmed);
-  if (unwrappedDrive) {
-    return unwrappedDrive;
-  }
-
-  if (WINDOWS_UNC_OR_DEVICE_PATH.test(trimmed)) {
+  if (!parsed) {
     return null;
   }
 
-  const converted = localFileSourceToPath(trimmed);
-  const unwrappedConverted = unwrapExtendedLocalWindowsDrivePath(converted);
-  if (unwrappedConverted) {
-    return unwrappedConverted;
+  if (parsed.kind === "unc") {
+    return isUncPathWithinRoot(parsed, options?.workspaceRoot) ? parsed.canonical : null;
   }
 
-  if (WINDOWS_UNC_OR_DEVICE_PATH.test(converted)) {
-    return null;
-  }
-
-  return converted;
+  return parsed.path;
 }
 
 export function resolveAssistantImageSource(input: {
@@ -86,9 +57,25 @@ export function resolveAssistantImageSource(input: {
     return { kind: "direct", uri: source };
   }
 
-  const localPath = normalizeLocalImagePath(source);
+  const localPath = normalizeLocalImagePath(source, { workspaceRoot: input.workspaceRoot });
   if (!localPath) {
     return null;
+  }
+
+  const parsedUnc = parseUncPath(localPath);
+  if (parsedUnc) {
+    const workspaceRoot = input.workspaceRoot?.trim();
+    if (!workspaceRoot) {
+      return null;
+    }
+    const targetPath = /^[\\/]{2}\?[\\/]UNC[\\/]/i.test(workspaceRoot)
+      ? (relativeUncPath(parsedUnc, workspaceRoot) ?? localPath)
+      : localPath;
+    return {
+      kind: "file_rpc",
+      cwd: workspaceRoot,
+      path: targetPath,
+    };
   }
 
   const readTarget = resolveFilePreviewReadTarget({

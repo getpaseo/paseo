@@ -1,3 +1,8 @@
+import {
+  isUncPathWithinRoot,
+  parseUncPath,
+  stripLocalImageQueryAndFragment,
+} from "@getpaseo/protocol/path-utils";
 import { normalizeLocalImagePath } from "@/utils/assistant-image-source";
 import { isAbsolutePath } from "@/utils/path";
 
@@ -126,16 +131,10 @@ export function resolveMarkdownPreviewImageSource(input: {
     return source;
   }
 
-  // Unwrap extended-length local drive paths (\\?\C:\...) before stripping URL query/fragment
-  // markers so the prefix's `?` is not mistaken for a query separator.
-  const extendedDrive = /^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$/.exec(source)?.[1];
-  if (!extendedDrive && /^[\\/]{2}/.test(source)) {
-    return null;
-  }
-
-  const pathSource = (extendedDrive ?? source).replace(/[?#].*$/, "");
+  const pathSource = stripLocalImageQueryAndFragment(source);
   const path = normalizeLocalImagePath(
     /^file:/i.test(pathSource) ? pathSource : decodeRelativeSource(pathSource),
+    { workspaceRoot: input.workspaceRoot },
   );
   if (!path) {
     return null;
@@ -153,5 +152,13 @@ export function resolveMarkdownPreviewImageSource(input: {
     return path;
   }
 
-  return joinAbsolute(directory, path);
+  const joined = joinAbsolute(directory, path);
+  if (!joined) {
+    return null;
+  }
+  const joinedUnc = parseUncPath(joined);
+  if (joinedUnc && !isUncPathWithinRoot(joinedUnc, input.workspaceRoot)) {
+    return null;
+  }
+  return joined;
 }

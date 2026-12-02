@@ -201,6 +201,45 @@ describe("resolveMarkdownPreviewImageSource", () => {
       }),
     ).toBeNull();
   });
+
+  it("allows UNC and relative images inside a UNC workspace while rejecting paths outside it", () => {
+    const uncRoot = "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj";
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBe("\\\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png");
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "file://wsl.localhost/Ubuntu/home/me/proj/shot.png?v=1#top",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBe("\\\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png");
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "./images/hero.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBe("//wsl.localhost/Ubuntu/home/me/proj/docs/images/hero.png");
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "../../../../outside.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBeNull();
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "\\\\other\\share\\leak.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("local assistant Markdown images", () => {
