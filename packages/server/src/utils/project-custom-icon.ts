@@ -83,7 +83,14 @@ interface CachedProjectIconSnapshot {
   expiresAt: number;
 }
 
-/** Keeps the icon bytes served by a session aligned with its advertised revision. */
+export interface SessionProjectIcons {
+  snapshot(project: PersistedProjectRecord): Promise<ProjectIconSnapshot>;
+  read(project: PersistedProjectRecord): Promise<ProjectIcon | null>;
+  invalidate(projectId: string): void;
+  forget(projectId: string): void;
+}
+
+/** Shares filesystem scans across sessions while keeping their advertised icons independent. */
 export class ProjectIconReader {
   private readonly snapshots = new Map<string, CachedProjectIconSnapshot>();
   private readonly inFlight = new Map<
@@ -144,12 +151,21 @@ export class ProjectIconReader {
     return promise;
   }
 
-  async read(project: PersistedProjectRecord): Promise<ProjectIcon | null> {
-    const cached = this.snapshots.get(project.projectId);
-    if (cached && cached.key === projectIconCacheKey(project)) {
-      return cached.snapshot.icon;
-    }
-    return (await this.snapshot(project)).icon;
+  forSession(): SessionProjectIcons {
+    const advertised = new Map<string, ProjectIconSnapshot>();
+    return {
+      snapshot: async (project) => {
+        const snapshot = await this.snapshot(project);
+        advertised.set(project.projectId, snapshot);
+        return snapshot;
+      },
+      read: async (project) =>
+        (advertised.get(project.projectId) ?? (await this.snapshot(project))).icon,
+      invalidate: (projectId) => this.invalidate(projectId),
+      forget: (projectId) => {
+        advertised.delete(projectId);
+      },
+    };
   }
 }
 

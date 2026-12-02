@@ -54,7 +54,7 @@ async function project() {
       return record;
     },
   } as unknown as ProjectRegistry;
-  const reader = new ProjectIconReader(paseoHome);
+  const reader = new ProjectIconReader(paseoHome).forSession();
 
   return {
     paseoHome,

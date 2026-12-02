@@ -225,6 +225,7 @@ import { wrapSpokenInput } from "./voice-config.js";
 import { isVoicePermissionAllowed } from "./voice-permission-policy.js";
 import {
   ProjectIconReader,
+  type SessionProjectIcons,
   removeProjectCustomIcon,
   setProjectCustomIcon,
 } from "../utils/project-custom-icon.js";
@@ -783,8 +784,8 @@ function resolveWorkspaceLabelService(
 function resolveProjectIcons(
   paseoHome: string,
   projectIcons: ProjectIconReader | undefined,
-): ProjectIconReader {
-  return projectIcons ?? new ProjectIconReader(paseoHome);
+): SessionProjectIcons {
+  return (projectIcons ?? new ProjectIconReader(paseoHome)).forSession();
 }
 
 function hasInitialCreationPrompt(
@@ -902,7 +903,7 @@ export class Session {
     | null;
   private readonly sessionLogger: pino.Logger;
   private readonly paseoHome: string;
-  private readonly projectIcons: ProjectIconReader;
+  private readonly projectIcons: SessionProjectIcons;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonState: DaemonStateGuard;
   private readonly rewindInitiators = new Map<string, object | undefined>();
@@ -1794,6 +1795,9 @@ export class Session {
   }
 
   emitProjectUpdate(update: ProjectUpdate): Promise<void> {
+    if (update.kind === "remove") {
+      this.projectIcons.forget(update.projectId);
+    }
     if (!this.wantsEvent("project.update")) return Promise.resolve();
     const queued = this.projectUpdateQueue
       .catch(() => undefined)

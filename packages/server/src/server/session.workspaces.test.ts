@@ -11403,7 +11403,8 @@ test("shared ProjectIconReader reuses automatic icon cache across sessions and i
     archive: async () => {},
     remove: async () => {},
   };
-  const sharedReader = new ProjectIconReader(paseoHome);
+  let now = 0;
+  const sharedReader = new ProjectIconReader(paseoHome, { now: () => now });
   const emittedA: SessionOutboundMessage[] = [];
   const emittedB: SessionOutboundMessage[] = [];
   const sessionA = asTestSession(
@@ -11433,6 +11434,28 @@ test("shared ProjectIconReader reuses automatic icon cache across sessions and i
     await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b" });
     const second = findByType(emittedB, "project.list.response")?.payload.projects[0];
     expect(second?.projectIconRevision).toBe(first?.projectIconRevision);
+
+    now += 30_000;
+    emittedB.length = 0;
+    await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b-refreshed" });
+    const refreshed = findByType(emittedB, "project.list.response")?.payload.projects[0];
+    expect(refreshed?.projectIconRevision).not.toBe(first?.projectIconRevision);
+
+    await sessionA.handleMessage({
+      type: "project.icon.get.request",
+      requestId: "get-a-original",
+      projectId: project.projectId,
+    });
+    expect(findByType(emittedA, "project.icon.get.response")?.payload.icon).toEqual({
+      data: png.toString("base64"),
+      mimeType: "image/png",
+    });
+    await sessionB.handleMessage({
+      type: "project.icon.get.request",
+      requestId: "get-b-refreshed",
+      projectId: project.projectId,
+    });
+    expect(findByType(emittedB, "project.icon.get.response")?.payload.icon).toBeNull();
 
     // Setting a custom icon on session A invalidates the shared cache for session B.
     await sessionA.handleMessage({
