@@ -96,21 +96,71 @@ describe("isProviderImageMarkdown", () => {
     expect(markdown).toBe("\n\n![Image](file:///tmp/screenshot%231%3Fdraft.png)\n\n");
   });
 
-  test("preserves double-leading slashes in POSIX file paths", async () => {
-    const markdown = await renderImageMarkdown("//tmp/screenshot#1.png");
-
-    expect(markdown).toBe("\n\n![Image](file:////tmp/screenshot%231.png)\n\n");
+  test.each([
+    ["drive path", "C:\\foo\\bar.png", "file:///C:/foo/bar.png"],
+    ["extended-length local drive path", "\\\\?\\C:\\foo\\bar.png", "file:///C:/foo/bar.png"],
+    [
+      "UNC backslash path",
+      "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+    ],
+    [
+      "UNC forward-slash path",
+      "//wsl.localhost/Ubuntu/home/me/proj/shot.png",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+    ],
+    [
+      "extended UNC path",
+      "\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+    ],
+    [
+      "UNC file URI",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+    ],
+  ])("formats %s in provider markdown output", async (_label, imagePath, expectedUri) => {
+    expect(await renderImageMarkdown(imagePath)).toBe(`\n\n![Image](${expectedUri})\n\n`);
   });
 
   test.each([
-    ["UNC", "\\\\server\\share\\shot#1.png", "file://server/share/shot%231.png"],
-    [
-      "extended UNC",
-      "\\\\?\\UNC\\server\\share\\shot?draft.png",
-      "file://server/share/shot%3Fdraft.png",
-    ],
-  ])("encodes %s image paths as file URIs", async (_label, imagePath, expectedSource) => {
-    expect(await renderImageMarkdown(imagePath)).toBe(`\n\n![Image](${expectedSource})\n\n`);
+    ["Win32 device pipe path", "\\\\.\\pipe\\foo"],
+    ["Win32 forward-slash device pipe path", "//./pipe/foo"],
+    ["Win32 volume device path", "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}"],
+    ["Win32 globalroot device path", "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x.png"],
+    ["malformed file URI without share", "file://host"],
+    ["single-slash file URI", "file:/tmp/x.png"],
+    ["device path in file URI", "file:///\\\\.\\pipe\\foo"],
+  ])("omits %s in provider markdown output", async (_label, imagePath) => {
+    expect(await renderProviderImageOutputAsAssistantMarkdown({ path: imagePath })).toEqual({
+      type: "assistant_message",
+      text: "Image output was omitted because it was not available as a file path or URL.",
+    });
+  });
+
+  test("returns null when no path, url, or data is provided", async () => {
+    expect(await renderProviderImageOutputAsAssistantMarkdown({})).toBeNull();
+  });
+
+  test("preserves local drive file URIs and HTTPS URLs in provider markdown output", async () => {
+    expect(await renderImageMarkdown("file:///C:/foo/bar.png")).toBe(
+      "\n\n![Image](file:///C:/foo/bar.png)\n\n",
+    );
+    expect(await renderImageMarkdown("file:///tmp/chart.png?v=1#preview")).toBe(
+      "\n\n![Image](file:///tmp/chart.png)\n\n",
+    );
+    expect(await renderImageMarkdown("file:///tmp/screenshot%231%3Fdraft.png?v=2#preview")).toBe(
+      "\n\n![Image](file:///tmp/screenshot%231%3Fdraft.png)\n\n",
+    );
+    expect(await renderImageMarkdown("\\\\?\\C:\\foo\\bar.png")).toBe(
+      "\n\n![Image](file:///C:/foo/bar.png)\n\n",
+    );
+    expect(
+      await renderProviderImageOutputAsAssistantMarkdown({ url: "https://example.com/a.png" }),
+    ).toEqual({
+      type: "assistant_message",
+      text: "\n\n![Image](https://example.com/a.png)\n\n",
+    });
   });
 
   test("rejects user-authored markdown that is not a materialized attachment", () => {

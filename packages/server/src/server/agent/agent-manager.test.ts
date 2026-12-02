@@ -18164,3 +18164,247 @@ describe("unattended Hub execution permission auto-deny", () => {
     }
   });
 });
+
+test("concurrent archiveAgent calls are idempotent while session close is in flight", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-concurrent-archive-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const closeStarted = deferred<void>();
+  const closeAllowed = deferred<void>();
+  let closeCalls = 0;
+
+  class SlowCloseClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new (class extends TestAgentSession {
+        override async close(): Promise<void> {
+          closeCalls += 1;
+          closeStarted.resolve();
+          await closeAllowed.promise;
+        }
+      })(config);
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new SlowCloseClient() },
+    registry: storage,
+    logger,
+  });
+
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, title: "Slow close agent" },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    const firstArchive = manager.archiveAgent(agent.id);
+    await closeStarted.promise;
+    const secondArchive = manager.archiveAgent(agent.id);
+
+    closeAllowed.resolve();
+    const [firstResult, secondResult] = await Promise.all([firstArchive, secondArchive]);
+
+    expect(firstResult.archivedAt).toEqual(expect.any(String));
+    expect(secondResult).toEqual(firstResult);
+    expect(closeCalls).toBe(1);
+    expect(manager.getAgent(agent.id)).toBeNull();
+    expect((await storage.get(agent.id))?.archivedAt).toBe(firstResult.archivedAt);
+  } finally {
+    closeAllowed.resolve();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("concurrent archiveAgent calls on an internal agent are idempotent while close is in flight", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-concurrent-archive-internal-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const closeStarted = deferred<void>();
+  const closeAllowed = deferred<void>();
+  let closeCalls = 0;
+
+  class SlowCloseClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new (class extends TestAgentSession {
+        override async close(): Promise<void> {
+          closeCalls += 1;
+          closeStarted.resolve();
+          await closeAllowed.promise;
+        }
+      })(config);
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new SlowCloseClient() },
+    registry: storage,
+    logger,
+  });
+
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, title: "Internal slow close", internal: true },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    const firstArchive = manager.archiveAgent(agent.id);
+    await closeStarted.promise;
+    const secondArchive = manager.archiveAgent(agent.id);
+
+    closeAllowed.resolve();
+    const [firstResult, secondResult] = await Promise.all([firstArchive, secondArchive]);
+
+    expect(firstResult.archivedAt).toEqual(expect.any(String));
+    expect(secondResult).toEqual(firstResult);
+    expect(closeCalls).toBe(1);
+    expect(manager.getAgent(agent.id)).toBeNull();
+    expect(await storage.get(agent.id)).toBeNull();
+  } finally {
+    closeAllowed.resolve();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("archiveAgent queued behind closeAgent archives the stored snapshot", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-archive-after-close-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const closeStarted = deferred<void>();
+  const closeAllowed = deferred<void>();
+
+  class SlowCloseClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new (class extends TestAgentSession {
+        override async close(): Promise<void> {
+          closeStarted.resolve();
+          await closeAllowed.promise;
+        }
+      })(config);
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new SlowCloseClient() },
+    registry: storage,
+    logger,
+  });
+
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, title: "Close before archive" },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    const closeOp = manager.closeAgent(agent.id);
+    await closeStarted.promise;
+    const archiveOp = manager.archiveAgent(agent.id);
+
+    closeAllowed.resolve();
+    await closeOp;
+    const result = await archiveOp;
+
+    expect(result.archivedAt).toEqual(expect.any(String));
+    expect(manager.getAgent(agent.id)).toBeNull();
+    expect((await storage.get(agent.id))?.archivedAt).toBe(result.archivedAt);
+  } finally {
+    closeAllowed.resolve();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("archiveAgent still rejects unknown agent ids", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-archive-missing-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+
+  try {
+    await expect(manager.archiveAgent("00000000-0000-4000-8000-000000000404")).rejects.toThrow(
+      "Unknown agent '00000000-0000-4000-8000-000000000404'",
+    );
+  } finally {
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  {
+    event: { type: "thread_started", provider: "codex", sessionId: randomUUID() },
+    expectedUsage: undefined,
+  },
+  {
+    event: { type: "usage_updated", provider: "codex", usage: { contextWindowUsedTokens: 175 } },
+    expectedUsage: { contextWindowUsedTokens: 175 },
+  },
+] satisfies Array<{ event: AgentStreamEvent; expectedUsage: ManagedAgent["lastUsage"] }>)(
+  "reopening a Codex agent preserves last activity on $event.type",
+  async ({ event, expectedUsage }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-resume-updated-at-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const initialSession = new TestAgentSession({ provider: "codex", cwd: workdir });
+    const resumedSession = new (class extends TestAgentSession {
+      override subscribe(callback: Parameters<TestAgentSession["subscribe"]>[0]): () => void {
+        const unsubscribe = super.subscribe(callback);
+        callback(event);
+        return unsubscribe;
+      }
+    })({ provider: "codex", cwd: workdir });
+    const client = new (class extends TestAgentClient {
+      override async createSession(): Promise<AgentSession> {
+        return initialSession;
+      }
+
+      override async resumeSession(): Promise<AgentSession> {
+        return resumedSession;
+      }
+    })();
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    const historicalActivity = "2026-10-31T02:59:32.574Z";
+    let agentId: string | undefined;
+    try {
+      const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      agentId = created.id;
+      await manager.closeAgent(agentId);
+      await storage.flush();
+      const record = await storage.get(agentId);
+      expect(record).not.toBeNull();
+      await storage.upsert({
+        ...record!,
+        updatedAt: historicalActivity,
+        lastActivityAt: historicalActivity,
+      });
+
+      const reopened = await ensureAgentLoaded(agentId, {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+      });
+      await storage.flush();
+
+      expect(reopened.updatedAt.toISOString()).toBe(historicalActivity);
+      expect(await storage.get(agentId)).toMatchObject({
+        updatedAt: historicalActivity,
+        lastActivityAt: historicalActivity,
+      });
+      expect(reopened.lastUsage).toEqual(expectedUsage);
+
+      await manager.runAgent(agentId, "Continue this conversation");
+      expect(manager.getAgent(agentId)?.updatedAt.getTime()).toBeGreaterThan(
+        Date.parse(historicalActivity),
+      );
+    } finally {
+      if (agentId) await manager.closeAgent(agentId);
+      await storage.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);

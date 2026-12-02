@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
@@ -13,6 +15,7 @@ import {
   type SchemaModule,
   type WriteSql,
 } from "./index.js";
+import { SqliteDaemonDatabase } from "./internal/daemon-database.js";
 import { WalCheckpointer } from "./internal/wal-checkpointer.js";
 
 let directory: string;
@@ -364,5 +367,61 @@ describe("the WAL checkpointer", () => {
     });
     await vi.waitFor(() => expect(exited).toBe(true), { timeout: 10_000, interval: 20 });
     expect(checkpointer.stop()).toBe(true);
+  });
+
+  it("backs off and exits after repeated checkpoint failures instead of looping forever", async () => {
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      { write: (line: string) => void warnings.push(JSON.parse(line).msg) },
+    );
+    const blocker = new DatabaseSync(databasePath);
+    blocker.exec("CREATE TABLE notes_items (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+    blocker.exec("PRAGMA locking_mode = EXCLUSIVE");
+    blocker.exec("BEGIN EXCLUSIVE");
+    blocker.exec("INSERT INTO notes_items (text) VALUES ('locked')");
+
+    let exited = false;
+    const checkpointer = new WalCheckpointer({
+      path: databasePath,
+      logger,
+      onExit: () => {
+        exited = true;
+      },
+      intervalMs: 25,
+      maxConsecutiveFailures: 3,
+    });
+    try {
+      await vi.waitFor(() => expect(exited).toBe(true), { timeout: 5_000, interval: 20 });
+      expect(warnings.filter((msg) => msg === "Database WAL checkpoint failed")).toHaveLength(3);
+      expect(checkpointer.stop()).toBe(true);
+    } finally {
+      checkpointer.stop();
+      blocker.exec("ROLLBACK");
+      blocker.close();
+    }
+  });
+});
+
+describe("a checkpointer that ends while the database cannot take the fallback", () => {
+  it("logs a warning instead of throwing from the worker's exit event", async () => {
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      { write: (line: string) => void warnings.push(JSON.parse(line).msg) },
+    );
+    const connection = new DatabaseSync(databasePath);
+    connection.exec("PRAGMA journal_mode = WAL");
+    connection.exec("CREATE TABLE notes_items (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+    const database = new SqliteDaemonDatabase(connection, logger);
+    // The worker opens a file that does not exist, so it ends on its own after the first write.
+    database.checkpointOffThread(path.join(directory, "missing", "paseo.db"));
+    database.write((sql) => insert(sql, "a"));
+    // The connection closes before the worker's exit event reaches the daemon thread.
+    connection.close();
+    await vi.waitFor(
+      () => expect(warnings).toContain("Database could not resume its own WAL checkpoints"),
+      { timeout: 10_000, interval: 20 },
+    );
   });
 });

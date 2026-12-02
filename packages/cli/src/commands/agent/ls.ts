@@ -5,6 +5,7 @@ import { fetchAllAgents } from "../../utils/agent-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 import { collectMultiple } from "../../utils/command-options.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
+import { resolveDisplayModel } from "./display-model.js";
 
 type FetchAgentsOptions = NonNullable<
   Parameters<Awaited<ReturnType<typeof connectToDaemon>>["fetchAgents"]>[0]
@@ -64,13 +65,6 @@ function shortenPath(path: string): string {
   return path;
 }
 
-function normalizeModelId(modelId: string | null | undefined): string | null {
-  if (typeof modelId !== "string") return null;
-  const normalized = modelId.trim();
-  if (!normalized || normalized.toLowerCase() === "default") return null;
-  return normalized;
-}
-
 /** Schema for agent ls output */
 export const agentLsSchema: OutputSchema<AgentListItem> = {
   idField: "shortId",
@@ -106,7 +100,7 @@ const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
 
 /** Transform agent snapshot to AgentListItem */
 function toListItem(agent: AgentSnapshotPayload): AgentListItem {
-  const model = normalizeModelId(agent.runtimeInfo?.model) ?? normalizeModelId(agent.model);
+  const model = resolveDisplayModel(agent);
   return {
     id: agent.id,
     shortId: agent.id.slice(0, 7),

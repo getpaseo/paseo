@@ -122,9 +122,18 @@ export function openDaemonDatabase(input: {
     if (input.path !== ":memory:") database.checkpointOffThread(input.path);
     return database;
   } catch (error) {
-    connection?.close();
+    closeAfterFailedOpen({ connection, logger: input.logger });
     if (error instanceof DatabaseSchemaTooNewError) throw error;
     throw new DatabaseOpenError(input.path, error);
+  }
+}
+
+/** The open already failed; a failing close must not replace that error. */
+function closeAfterFailedOpen(input: { connection: DatabaseSync | undefined; logger: Logger }) {
+  try {
+    input.connection?.close();
+  } catch (error) {
+    input.logger.warn({ err: error }, "Database connection did not close after a failed open");
   }
 }
 
@@ -211,7 +220,7 @@ interface OpenIteration {
   close(): void;
 }
 
-class SqliteDaemonDatabase implements DaemonDatabase {
+export class SqliteDaemonDatabase implements DaemonDatabase {
   private state: TransactionState = "none";
   private savepoints = 0;
   private closed = false;
@@ -391,12 +400,19 @@ class SqliteDaemonDatabase implements DaemonDatabase {
     }
   }
 
-  /** The worker ended on its own: let SQLite checkpoint again, so the WAL stays bounded. */
+  /**
+   * The worker ended on its own: let SQLite checkpoint again, so the WAL stays bounded. Runs from
+   * the worker's exit event, where a throw would be an uncaught exception that ends the daemon.
+   */
   private checkpointOnThread(): void {
     if (this.closed) return;
     this.logger.warn("Database WAL checkpointer exited; checkpointing on the daemon thread");
     this.checkpointer = { kind: "on_thread" };
-    this.connection.exec(`PRAGMA wal_autocheckpoint = ${SQLITE_DEFAULT_AUTOCHECKPOINT_PAGES}`);
+    try {
+      this.connection.exec(`PRAGMA wal_autocheckpoint = ${SQLITE_DEFAULT_AUTOCHECKPOINT_PAGES}`);
+    } catch (error) {
+      this.logger.warn({ err: error }, "Database could not resume its own WAL checkpoints");
+    }
   }
 
   private statement(sql: string): StatementSync {

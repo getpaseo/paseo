@@ -113,6 +113,17 @@
         "name": "Tom Lundy",
         "github": "dorasto"
       },
+      "funding": [
+        { "platform": "github", "url": "https://github.com/sponsors/dorasto" },
+        { "platform": "kofi", "url": "https://ko-fi.com/dorasto" },
+        { "platform": "buymeacoffee", "url": "https://buymeacoffee.com/dorasto" },
+        { "platform": "opencollective", "url": "https://opencollective.com/dorasto" },
+        { "platform": "patreon", "url": "https://patreon.com/dorasto" },
+        { "platform": "polar", "url": "https://polar.sh/dorasto" },
+        { "platform": "liberapay", "url": "https://liberapay.com/dorasto" },
+        { "platform": "paypal", "url": "https://paypal.me/dorasto" },
+        { "url": "https://ifdian.net/a/dorasto" }
+      ],
       "media": [
         "https://raw.githubusercontent.com/dorasto/sayr/main/packages/paseo-plugin/assets/sayr-plguin-1.png",
         "https://raw.githubusercontent.com/dorasto/sayr/main/packages/paseo-plugin/assets/paseo-plugin-2.png"
