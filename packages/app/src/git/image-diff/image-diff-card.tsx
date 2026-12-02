@@ -30,7 +30,7 @@ interface ImageDetails {
 }
 
 const CHECKERBOARD_SVG =
-  'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="16" height="16"%3E%3Crect width="8" height="8" fill="%2322272e"/%3E%3Crect x="8" width="8" height="8" fill="%231c2128"/%3E%3Crect y="8" width="8" height="8" fill="%231c2128"/%3E%3Crect x="8" y="8" width="8" height="8" fill="%2322272e"/%3E%3C/svg%3E';
+  'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"%3E%3Cdefs%3E%3Cpattern id="c" width="16" height="16" patternUnits="userSpaceOnUse"%3E%3Crect width="8" height="8" fill="%2322272e"/%3E%3Crect x="8" width="8" height="8" fill="%231c2128"/%3E%3Crect y="8" width="8" height="8" fill="%231c2128"/%3E%3Crect x="8" y="8" width="8" height="8" fill="%2322272e"/%3E%3C/pattern%3E%3C/defs%3E%3Crect width="100%25" height="100%25" fill="url(%23c)"/%3E%3C/svg%3E';
 const CHECKERBOARD_SVG_SOURCE = { uri: CHECKERBOARD_SVG };
 
 function formatFileSize(bytes: number): string {
@@ -168,7 +168,8 @@ const DiffSideCard = memo(function DiffSideCard({
           <Image
             source={CHECKERBOARD_SVG_SOURCE}
             style={RNStyleSheet.absoluteFill}
-            contentFit="cover"
+            contentFit="none"
+            contentPosition="top left"
           />
           {imageSource ? (
             <Image source={imageSource} style={styles.image} contentFit="contain" />
