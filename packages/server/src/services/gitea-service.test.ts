@@ -3443,7 +3443,7 @@ describe("detectGiteaFamilySoftware", () => {
     expect(software).toBe("gitea");
   });
 
-  it("resolves gitea when tea login has an ssh_host with port", async () => {
+  it("resolves forgejo when tea login has an ssh_host with port", async () => {
     const runTea = async (args: string[]): Promise<{ stdout: string; stderr: string }> => {
       if (args[0] === "login") {
         return {
@@ -3458,12 +3458,12 @@ describe("detectGiteaFamilySoftware", () => {
           stderr: "",
         };
       }
-      return { stdout: "Not found.", stderr: "HTTP/1.1 404 Not Found\nServer: Caddy\n" };
+      return { stdout: '{"version":"1.0+gitea"}', stderr: "HTTP/1.1 200 OK\nServer: Caddy\n" };
     };
     const software = await detectGiteaFamilySoftware("ssh.example.internal", {
       runTea,
     });
-    expect(software).toBe("gitea");
+    expect(software).toBe("forgejo");
   });
 });
 
