@@ -1,5 +1,6 @@
 export type {
   PluginHostProps,
+  PluginNavigableHostProps,
   PluginHostNavigationActions,
   PluginTab,
   PluginPanelProps,

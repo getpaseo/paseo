@@ -375,7 +375,7 @@ Call the function directly from a user interaction so the browser permits a new 
 
 #### Open a workspace browser
 
-Use `navigation.openBrowser` from a surface or panel. Check availability before rendering
+Use `navigation.openBrowser` from any surface that receives `navigation`. Check availability before rendering
 the action. This workspace panel chooses an external link on other platforms:
 
 ```tsx
@@ -1220,12 +1220,13 @@ of its items, else the first host.
 | Field                     | Meaning                                                                                       |
 | ------------------------- | --------------------------------------------------------------------------------------------- |
 | `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                    |
+| `navigation`              | As in `PluginScreenProps`. Opening a target closes the item's popover and compact sidebar.    |
 | `currentScreen`           | `{ screenId, params }` of this plugin's screen open on the item's host, or `null`.            |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.        |
 | `openPopover(Content)`    | Opens `Content` anchored to the pressed row on wide layouts and as a bottom sheet on compact. |
 
-`Content` receives `theme`, `host`, `layout`, `close()`, and `openScreen(input)`. Opening a screen
-closes the popover.
+`Content` receives `theme`, `host`, `layout`, `navigation`, `close()`, and `openScreen(input)`.
+Opening a screen, agent, workspace, or browser closes the popover.
 
 Render the item with the sidebar kit from `@getpaseo/plugin/client/ui`:
 
@@ -1740,7 +1741,7 @@ when OMP records no intent. OMP 19 and later do not record it for Paseo agents u
 OMP's `tools.intentTracing` setting or set `PI_INTENT_TRACING`. Paseo's built-in timeline does not
 display it.
 
-Renderers receive `agentId`, `item`, `timestamp`, `theme`, `host`, and `layout`. Paseo validates
+Renderers receive `agentId`, `item`, `timestamp`, `theme`, `host`, `layout`, and `navigation`. Paseo validates
 `item.data` with the registered schema before rendering. Keep transformers synchronous and
 deterministic. Paseo memoizes results by source-item reference and derives replacement identity from
 the source row, so updates to one streaming item do not remount its renderer. Render `<StreamedText text={item.data.text} phase={item.data.phase} />` from
@@ -3083,7 +3084,8 @@ Choosing an action closes the menu; opening another page keeps it open.
 Render a React Native icon or indicator within the supplied size. Paseo bounds the icon slot and
 owns all pointer interaction. The icon component can use plugin hooks.
 
-`PluginButtonContentProps` contains `theme`, `host`, `layout`, the target context, and `close()`.
+`PluginButtonContentProps` contains `theme`, `host`, `layout`, `navigation`, the target context,
+and `close()`. Opening a target through `navigation` closes the popover.
 Render the body only; Paseo owns anchoring, scrolling, padding, and sheet presentation. Content can
 use `usePaseo`, `useRpc`, `useWorkspace`, `useAgent`, and the installation's React Query cache.
 

@@ -12,7 +12,10 @@ export const BOTS_PLUGIN_ID = "sidebar-bots";
 export const WIDE = { width: 1440, height: 900 };
 export const COMPACT = { width: 390, height: 844 };
 
-/** A plugin written against the current API: a screen, header and footer items, a command. */
+/**
+ * A plugin written against the current API: a screen, header and footer items, a command. The
+ * footer popover opens each workspace through `navigation`.
+ */
 const SHOWCASE_SOURCE = `import React from "react";
 import { Pressable, Text, View } from "react-native";
 import { useWorkspaces } from "@getpaseo/plugin/client";
@@ -52,12 +55,14 @@ function DeploysItem({ theme, currentScreen, openScreen }) {
   );
 }
 
-function SyncDetails({ theme, layout, close, openScreen }) {
+function SyncDetails({ theme, layout, close, openScreen, navigation }) {
+  const workspaces = useWorkspaces();
   return (
     <View style={{ gap: 8 }}>
       <Text style={{ color: theme.colors.foreground }}>Sync details</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>Presentation: {layout.compact ? "compact" : "wide"}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Open deploys from popover" onPress={() => openScreen({ screenId: "deploys" })}><Text style={{ color: theme.colors.foreground }}>Open deploys</Text></Pressable>
+      {navigation ? workspaces.map((ref) => <Pressable key={ref.id} accessibilityRole="button" accessibilityLabel={"Open workspace " + ref.id + " from popover"} onPress={() => navigation.openWorkspace({ workspaceId: ref.id })}><Text style={{ color: theme.colors.foreground }}>{"Open workspace " + ref.id}</Text></Pressable>) : null}
       <Pressable accessibilityRole="button" accessibilityLabel="Close sync details" onPress={close}><Text style={{ color: theme.colors.foreground }}>Done</Text></Pressable>
     </View>
   );

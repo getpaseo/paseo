@@ -293,7 +293,7 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Call `openPopover(Content)` from an item to open a popover instead of a screen. Paseo owns the route, the header, the host picker, and the error boundary of a screen.
+Call `openPopover(Content)` from an item to open a popover instead of a screen. Screens, panels, sidebar items, popovers, and timeline items receive an optional `navigation` with `openAgent`, `openWorkspace`, and `openBrowser` (Electron only); hide the action when it is absent. Paseo owns the route, the header, the host picker, and the error boundary of a screen.
 
 ### Add a composer control
 
