@@ -6,7 +6,9 @@ import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import type { UploadedFileAttachment, UploadedImage } from "@getpaseo/protocol/messages";
+import type { Logger } from "pino";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
+import { DEFAULT_SESSION_UPLOAD_LIMITS, UploadBudget, type UploadLimits } from "./upload-budget.js";
 
 export const MAX_UPLOADED_IMAGE_BYTES = 50 * 1024 * 1024;
 const READ_UPLOAD_OPEN_FLAGS =
@@ -100,9 +102,12 @@ export async function writeUploadedImage(input: {
   };
 }
 
-interface FileUploadStoreOptions {
+export interface FileUploadStoreOptions {
   paseoHome: string;
   staleUploadTimeoutMs?: number;
+  limits?: UploadLimits;
+  principalBudget?: UploadBudget;
+  logger?: Pick<Logger, "warn" | "info">;
 }
 
 interface PendingUpload {
@@ -127,13 +132,30 @@ export class FileUploadStore {
 
   private readonly paseoHome: string;
   private readonly staleUploadTimeoutMs: number;
+  private readonly budget: UploadBudget;
+  private readonly principalBudget?: UploadBudget;
+  private readonly logger?: Pick<Logger, "warn" | "info">;
+  private droppedFramesInBurst = 0;
   private readonly defaultSource = {};
   private readonly pending = new Map<object, Map<string, PendingUpload>>();
 
   constructor(options: FileUploadStoreOptions) {
     this.paseoHome = options.paseoHome;
+    this.budget = new UploadBudget({
+      maxUploads: options.limits?.maxUploads ?? DEFAULT_SESSION_UPLOAD_LIMITS.maxUploads,
+      maxBufferBytes:
+        options.limits?.maxBufferBytes ?? DEFAULT_SESSION_UPLOAD_LIMITS.maxBufferBytes,
+    });
+    this.principalBudget = options.principalBudget;
+    this.logger = options.logger;
     this.staleUploadTimeoutMs =
       options.staleUploadTimeoutMs ?? FileUploadStore.defaultStaleUploadTimeoutMs;
+  }
+
+  get usage(): { openUploads: number; bufferedBytes: number } {
+    let openUploads = 0;
+    for (const uploads of this.pending.values()) openUploads += uploads.size;
+    return { openUploads, bufferedBytes: this.budget.buffer.bufferedBytes };
   }
 
   beginUpload(
@@ -143,7 +165,13 @@ export class FileUploadStore {
   ): () => Promise<void> {
     const existingUpload = this.pending.get(source)?.get(request.requestId);
     if (existingUpload) void this.cancel(existingUpload).catch(() => {});
+    if (this.budget.open.atCapacity || this.principalBudget?.open.atCapacity) {
+      finished(buildResourceLimitResponse(request.requestId, "Too many concurrent uploads"));
+      return async () => {};
+    }
     const fileName = sanitizeFileName(request.fileName);
+    this.budget.open.tryAcquire();
+    this.principalBudget?.open.tryAcquire();
     const id = `upload_${randomUUID()}`;
     const uploadDir = join(this.paseoHome, "uploads", id);
     const upload: PendingUpload = {
@@ -173,11 +201,26 @@ export class FileUploadStore {
   ): Promise<FileUploadResponse | null> {
     const upload = this.pending.get(source)?.get(frame.requestId);
     if (!upload) {
+      if (++this.droppedFramesInBurst === 1) {
+        this.logger?.warn({ requestId: frame.requestId }, "Dropping frames for unknown uploads");
+      }
       return null;
     }
+    const bytes = frame.payload.byteLength;
+    if (!this.acquireBufferedBytes(bytes)) {
+      const response = buildResourceLimitResponse(frame.requestId, "Upload queue limit exceeded");
+      void this.cancel(upload, response).catch(() => {});
+      return response;
+    }
     this.refreshStaleUploadTimeout(upload);
-
-    const operation = upload.queue.then(() => this.applyFrame(upload, frame));
+    const { opcode, payload } = frame;
+    const operation = upload.queue
+      .then(() => this.applyFrame(upload, opcode, payload))
+      .finally(() => {
+        this.budget.buffer.release(bytes);
+        this.principalBudget?.buffer.release(bytes);
+        this.rearmUnknownFrameWarning();
+      });
     void operation.then(
       (response) => {
         if (response) upload.finished(response);
@@ -192,21 +235,36 @@ export class FileUploadStore {
     return operation;
   }
 
+  private rearmUnknownFrameWarning(): void {
+    if (this.droppedFramesInBurst === 0 || !this.budget.buffer.idle) return;
+    const droppedFrames = this.droppedFramesInBurst;
+    this.droppedFramesInBurst = 0;
+    this.logger?.info({ droppedFrames }, "Unknown upload frame burst ended");
+  }
+
+  private acquireBufferedBytes(bytes: number): boolean {
+    if (!this.budget.buffer.tryAcquire(bytes)) return false;
+    if (!this.principalBudget || this.principalBudget.buffer.tryAcquire(bytes)) return true;
+    this.budget.buffer.release(bytes);
+    return false;
+  }
+
   private async applyFrame(
     upload: PendingUpload,
-    frame: FileTransferFrame,
+    opcode: FileTransferOpcode,
+    payload: Uint8Array,
   ): Promise<FileUploadResponse | null> {
     if (this.pending.get(upload.source)?.get(upload.requestId) !== upload) {
       return null;
     }
 
     try {
-      if (frame.opcode === FileTransferOpcode.FileBegin) {
+      if (opcode === FileTransferOpcode.FileBegin) {
         await this.startWriting(upload);
         return null;
       }
-      if (frame.opcode === FileTransferOpcode.FileChunk) {
-        await this.writeChunk(upload, frame.payload);
+      if (opcode === FileTransferOpcode.FileChunk) {
+        await this.writeChunk(upload, payload);
         return null;
       }
       return await this.completeUpload(upload);
@@ -266,22 +324,25 @@ export class FileUploadStore {
     upload.staleTimeout = this.createStaleUploadTimeout(upload.source, upload.requestId);
   }
 
-  private cancel(upload: PendingUpload): Promise<void> {
+  private cancel(upload: PendingUpload, response: FileUploadResponse | null = null): Promise<void> {
     if (upload.cleanup) return upload.cleanup;
     this.clearPendingUpload(upload);
     upload.cleanup = upload.queue.then(async () => {
       if (!upload.completed) await this.removeUploadDirectory(upload);
       return undefined;
     });
-    upload.finished(null);
+    upload.finished(response);
     return upload.cleanup;
   }
 
   private clearPendingUpload(upload: PendingUpload): void {
     clearTimeout(upload.staleTimeout);
     const uploads = this.pending.get(upload.source);
-    if (uploads?.get(upload.requestId) === upload) uploads.delete(upload.requestId);
-    if (uploads?.size === 0) this.pending.delete(upload.source);
+    if (uploads?.get(upload.requestId) !== upload) return;
+    uploads.delete(upload.requestId);
+    this.budget.open.release();
+    this.principalBudget?.open.release();
+    if (uploads.size === 0) this.pending.delete(upload.source);
   }
 
   private async removeFailedUpload(upload: PendingUpload): Promise<void> {
@@ -292,6 +353,13 @@ export class FileUploadStore {
   private async removeUploadDirectory(upload: PendingUpload): Promise<void> {
     await rm(join(this.paseoHome, "uploads", upload.id), { recursive: true, force: true });
   }
+}
+
+function buildResourceLimitResponse(requestId: string, error: string): FileUploadResponse {
+  return {
+    type: "file.upload.response",
+    payload: { requestId, file: null, error, code: "resource_limit" },
+  };
 }
 
 function buildUploadResponse(upload: PendingUpload, error: string | null): FileUploadResponse {

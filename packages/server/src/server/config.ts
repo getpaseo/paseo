@@ -662,6 +662,16 @@ export function resolveConfigFromPersisted(
     maxPrincipalInflightRequests: parsePositiveIntegerEnv(
       env.PASEO_MAX_PRINCIPAL_INFLIGHT_REQUESTS,
     ),
+    uploadLimits: {
+      session: {
+        maxUploads: parsePositiveIntegerEnv(env.PASEO_MAX_SESSION_UPLOADS),
+        maxBufferBytes: parsePositiveIntegerEnv(env.PASEO_MAX_SESSION_UPLOAD_BUFFER_BYTES),
+      },
+      principal: {
+        maxUploads: parsePositiveIntegerEnv(env.PASEO_MAX_PRINCIPAL_UPLOADS),
+        maxBufferBytes: parsePositiveIntegerEnv(env.PASEO_MAX_PRINCIPAL_UPLOAD_BUFFER_BYTES),
+      },
+    },
     isDev: resolvePaseoNodeEnv(env) === "development",
     agentStoragePath: path.join(paseoHome, "agents"),
     staticDir: "public",

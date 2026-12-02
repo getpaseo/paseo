@@ -253,7 +253,10 @@ import {
   SpeechModelsSession,
   type SpeechModelsSessionOptions,
 } from "./session/speech/speech-models-session.js";
-import { WorkspaceFilesSession } from "./session/files/workspace-files-session.js";
+import {
+  WorkspaceFilesSession,
+  type WorkspaceFilesSessionOptions,
+} from "./session/files/workspace-files-session.js";
 import { AgentConfigSession } from "./session/agent-config/agent-config-session.js";
 import { ProjectConfigSession } from "./session/project-config/project-config-session.js";
 import { DaemonSession, type DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
@@ -570,6 +573,7 @@ export interface SessionOptions {
   maxInflightRequests?: number;
   sharedInflightBudget?: InflightBudget;
   principalInflightBudget?: InflightBudget;
+  fileUploadOptions?: WorkspaceFilesSessionOptions["fileUploadOptions"];
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
   sourceId?: string;
@@ -1142,6 +1146,7 @@ export class Session {
       sessionId: this.sessionId,
     });
     this.workspaceFilesSession = new WorkspaceFilesSession({
+      fileUploadOptions: options.fileUploadOptions,
       host: {
         emit: (msg, source) => this.emitForSource(msg, source),
         emitBinary: (frame, source) => this.emitBinaryReply(frame, source),
