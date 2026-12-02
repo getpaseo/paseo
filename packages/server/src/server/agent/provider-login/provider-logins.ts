@@ -96,6 +96,8 @@ export class ProviderLogins {
     this.logger.info({ provider, loginId: login.id }, "Provider login started");
     try {
       const prompt = await this.waitForPrompt(login);
+      // The person sees the link already; a failure only needs what the command says after it.
+      login.output = "";
       this.logger.debug({ provider, loginId: login.id, url: prompt.url }, "Provider login prompt");
       return {
         id: login.id,

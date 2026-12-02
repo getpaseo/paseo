@@ -137,6 +137,8 @@ describe("ProviderLogins", () => {
     expect(result.error).toContain("The login command exited with code 1.");
     expect(result.error).toContain("Invalid code: [code]");
     expect(result.error).not.toContain("bad-code");
+    // The sign-in link is on screen already; the error does not repeat it.
+    expect(result.error).not.toContain("https://");
   });
 
   test("a login the command finished by itself completes without a code", async () => {
