@@ -285,6 +285,7 @@ const GiteaCurrentPullRequestApiSchema = z
       .default([]),
     head: z
       .object({
+        label: z.string().optional(),
         ref: z.string(),
         sha: z.string(),
         repo: GiteaPullRequestRepoSchema.nullable().optional(),
@@ -852,11 +853,26 @@ function parseGiteaRepoFromUrl(url: string): { owner?: string; name?: string } {
   return {};
 }
 
+function resolveGiteaHeadRef(head: GiteaCurrentPullRequestApi["head"], baseOwner?: string): string {
+  const headOwner = head.repo?.owner?.login;
+  const isFork = headOwner !== undefined && baseOwner !== undefined && headOwner !== baseOwner;
+
+  // Gitea overwrites head.ref to `refs/pull/<n>/head` after merging while keeping
+  // the original branch (optionally prefixed with `owner:`) in head.label.
+  let bareRef = head.ref;
+  if (bareRef.startsWith("refs/pull/") && head.label) {
+    bareRef = stripHeadOwner(head.label);
+  }
+  if (bareRef.startsWith("refs/heads/")) {
+    bareRef = bareRef.slice("refs/heads/".length);
+  }
+
+  return isFork ? `${headOwner}:${bareRef}` : bareRef;
+}
+
 function currentPullRequestApiToListItem(item: GiteaCurrentPullRequestApi): GiteaPrListItem {
-  const headOwner = item.head.repo?.owner?.login;
   const baseOwner = item.base.repo?.owner?.login;
-  const head =
-    headOwner && headOwner !== baseOwner ? `${headOwner}:${item.head.ref}` : item.head.ref;
+  const head = resolveGiteaHeadRef(item.head, baseOwner);
   return {
     index: String(item.number),
     state: item.merged ? "merged" : item.state,
@@ -1509,12 +1525,19 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     });
     const match =
       candidates.find((item) => mapGiteaState(item.state) === "open") ??
-      candidates.find(
-        (item) =>
-          mapGiteaState(item.state) !== "open" &&
-          input.headSha !== undefined &&
-          item.head.sha === input.headSha,
-      ) ??
+      candidates.find((item) => {
+        if (mapGiteaState(item.state) === "open") {
+          return false;
+        }
+        if (input.headSha !== undefined) {
+          return item.head.sha === input.headSha;
+        }
+        return matchesCurrentHeadRef(
+          currentPullRequestApiToListItem(item),
+          input.headRef,
+          expectedHeadOwner,
+        );
+      }) ??
       candidates[0] ??
       null;
     if (match && mapGiteaState(match.state) !== "open") {
