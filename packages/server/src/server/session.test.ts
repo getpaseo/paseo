@@ -7681,11 +7681,22 @@ describe("session agent_update and agent_stream ordering", () => {
 
       if (!listener) throw new Error("Agent event listener was not installed");
 
-      // Mirror Antigravity turn end: usage_updated emits running state, then finalizeForegroundTurn
-      // emits idle state, then dispatchStream emits turn_completed, followed by a fast next turn.
+      // Mirror Antigravity turn end with interleaved stream events:
+      // U1 (running, usage_updated) -> S1 (timeline) -> U2 (idle) -> S2 (turn_completed) -> S3 (turn_started).
       listener({
         type: "agent_state",
         agent: makeManaged("running", "turn-1", { inputTokens: 100, outputTokens: 20 }),
+      });
+      listener({
+        type: "agent_stream",
+        agentId: record.id,
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          item: { type: "assistant_message", text: "ok" },
+          turnId: "turn-1",
+        },
+        timestamp: "2026-12-02T12:00:04.999Z",
       });
       listener({
         type: "agent_state",
@@ -7704,7 +7715,7 @@ describe("session agent_update and agent_stream ordering", () => {
         timestamp: "2026-12-02T12:00:05.001Z",
       });
 
-      // While the first storage read is still pending, turn_completed must not have cut ahead.
+      // While the first storage read is still pending, no stream event may cut ahead.
       await expect.poll(() => storageReads.length).toBe(1);
       expect(messages.filter((m) => m.type === "agent_stream")).toEqual([]);
 
@@ -7715,7 +7726,7 @@ describe("session agent_update and agent_stream ordering", () => {
 
       const relevantMessages = () =>
         messages.filter((m) => m.type === "agent_update" || m.type === "agent_stream");
-      await expect.poll(() => relevantMessages().length).toBe(4);
+      await expect.poll(() => relevantMessages().length).toBe(5);
 
       const sequence = relevantMessages().map((m) =>
         m.type === "agent_update"
@@ -7725,6 +7736,7 @@ describe("session agent_update and agent_stream ordering", () => {
 
       expect(sequence).toEqual([
         "agent_update:running:turn-1",
+        "agent_stream:timeline:turn-1",
         "agent_update:idle:null",
         "agent_stream:turn_completed:turn-1",
         "agent_stream:turn_started:turn-2",

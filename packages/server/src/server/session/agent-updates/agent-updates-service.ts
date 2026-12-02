@@ -63,10 +63,11 @@ export interface AgentUpdatesService {
   /** Await all currently queued agent update emissions so callers can order follow-up broadcasts after them. */
   flushPendingUpdates(): Promise<void>;
   /**
-   * Returns a promise that resolves once all currently queued `agent_update` emissions for this
-   * agent have been sent, or `null` when none are in flight. Does not wait on workspace broadcasts.
+   * Runs a per-agent outbound step (such as forwarding an `agent_stream` event) in strict FIFO
+   * order with queued `agent_update` frames for that agent. Runs synchronously when nothing is
+   * queued for the agent, and never waits on workspace broadcasts.
    */
-  pendingAgentUpdate(agentId: string): Promise<void> | null;
+  runAfterUpdates(agentId: string, action: () => void): void;
   dispose(): void;
 }
 
@@ -443,8 +444,12 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     }
   }
 
-  function pendingAgentUpdate(agentId: string): Promise<void> | null {
-    return liveAgentUpdateTails.get(agentId) ?? null;
+  function runAfterUpdates(agentId: string, action: () => void): void {
+    if (!liveAgentUpdateTails.has(agentId)) {
+      action();
+      return;
+    }
+    void enqueueAgentUpdate(agentId, action);
   }
 
   function dispose(): void {
@@ -462,7 +467,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     emitStoredRecord,
     removeAgent,
     flushPendingUpdates,
-    pendingAgentUpdate,
+    runAfterUpdates,
     dispose,
   };
 }

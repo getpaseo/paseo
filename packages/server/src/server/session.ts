@@ -951,7 +951,6 @@ export class Session {
   >();
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
-  private readonly agentStreamTails = new Map<string, Promise<void>>();
   private readonly workspaceUpdatesSubscriptions = new Map<
     string,
     WorkspaceUpdatesSubscriptionState
@@ -1686,36 +1685,6 @@ export class Session {
     else if (item.type === "provider_switch") capability = CLIENT_CAPS.timelineProviderSwitches;
     else return true;
     return source ? this.supportsForSource(capability, source) : this.supports(capability);
-  }
-
-  /**
-   * Preserves per-agent causal order between asynchronous `agent_update` snapshots and
-   * `agent_stream` events. When no `agent_update` or earlier stream emission is queued for the
-   * agent, `deliver` runs synchronously with zero async overhead.
-   */
-  private emitOrderedAgentStream(agentId: string, deliver: () => void): void {
-    const pendingUpdate = this.agentUpdates.pendingAgentUpdate(agentId);
-    const previousStream = this.agentStreamTails.get(agentId);
-    if (!pendingUpdate && !previousStream) {
-      deliver();
-      return;
-    }
-    const barrier =
-      pendingUpdate && previousStream
-        ? Promise.all([previousStream, pendingUpdate]).then(() => undefined)
-        : (previousStream ?? pendingUpdate)!;
-    const next = barrier
-      .catch(() => undefined)
-      .then(() => {
-        if (!this.isCleanedUp) deliver();
-        return undefined;
-      });
-    this.agentStreamTails.set(agentId, next);
-    void next.finally(() => {
-      if (this.agentStreamTails.get(agentId) === next) {
-        this.agentStreamTails.delete(agentId);
-      }
-    });
   }
 
   private forwardAgentStream(
@@ -2504,7 +2473,8 @@ export class Session {
         const internal = this.agentManager.getAgent(event.agentId)?.internal === true;
         const streamEventWithTimestamp =
           event.timestamp !== undefined ? event : { ...event, timestamp: new Date().toISOString() };
-        this.emitOrderedAgentStream(event.agentId, () => {
+        this.agentUpdates.runAfterUpdates(event.agentId, () => {
+          if (this.isCleanedUp) return;
           this.forwardAgentStream(streamEventWithTimestamp, serializedEvent);
 
           if (event.event.type === "permission_requested" && !internal) {
@@ -10705,7 +10675,6 @@ export class Session {
     this.unsubscribeBeforeWorkspacePublish?.();
     this.unsubscribeBeforeWorkspacePublish = null;
     this.agentUpdates.dispose();
-    this.agentStreamTails.clear();
     await this.hubExecutionController?.cleanup();
     if (this.unsubscribeTerminalWorkspaceContributionEvents) {
       this.unsubscribeTerminalWorkspaceContributionEvents();
