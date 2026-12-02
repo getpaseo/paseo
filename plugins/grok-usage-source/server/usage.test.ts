@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { discover, discoverSession, fetchUsage } from "./usage.js";
+import { discover, discoverSession, extractGrokTokenFromAuth, fetchUsage } from "./usage.js";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
 
 function writeGrokAuth(home: string, auth: Record<string, unknown>): void {
@@ -192,6 +192,74 @@ describe("grok usage source", () => {
         }),
       ],
     });
+  });
+
+  it("ignores Cursor OIDC sessions in ~/.grok/auth.json", async () => {
+    const cursorAuth = {
+      "cursor::session": {
+        key: "cursor_oidc_jwt",
+        auth_mode: "oidc",
+        user_id: "auth0|user_cursor",
+        oidc_issuer: "https://cursor.com",
+      },
+    };
+    writeGrokAuth(homeDir, cursorAuth);
+
+    expect(extractGrokTokenFromAuth(cursorAuth)).toBeNull();
+    expect(await discover()).toEqual([]);
+    expect(
+      await discoverSession({
+        kind: "session",
+        provider: "grok",
+        env: { HOME: homeDir },
+      }),
+    ).toEqual([]);
+  });
+
+  it("ignores Cursor-issuer entries and picks the xAI login when both exist in ~/.grok/auth.json", async () => {
+    const mixedAuth = {
+      "cursor::session": {
+        key: "cursor_oidc_jwt",
+        auth_mode: "oidc",
+        oidc_issuer: "https://cursor.com",
+      },
+      "custom::cursor-entry": {
+        key: "cursor_sh_jwt",
+        oidc_issuer: "https://authentication.cursor.sh",
+      },
+      "https://auth.x.ai::test-user-id": {
+        key: "xai_jwt_token",
+      },
+    };
+    writeGrokAuth(homeDir, mixedAuth);
+
+    expect(extractGrokTokenFromAuth(mixedAuth)).toBe("xai_jwt_token");
+    expect(
+      extractGrokTokenFromAuth({
+        "custom::cursor-entry": {
+          key: "cursor_sh_jwt",
+          oidc_issuer: "https://authentication.cursor.sh",
+        },
+      }),
+    ).toBeNull();
+    expect(
+      extractGrokTokenFromAuth({
+        "https://cursor.com.example.test::user": {
+          key: "non_cursor_token",
+          oidc_issuer: "https://cursor.com.example.test",
+        },
+      }),
+    ).toBe("non_cursor_token");
+
+    let authorization: string | null = null;
+    fetchApi = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      authorization = (init?.headers as Record<string, string> | undefined)?.Authorization ?? null;
+      return jsonResponse({ config: { monthlyLimit: { val: 100 }, used: { val: 10 } } });
+    }) as typeof fetch;
+
+    const grok = findProvider(await service().listUsage(), "grok");
+    expect(authorization).toBe("Bearer xai_jwt_token");
+    expect(grok.status).toBe("available");
   });
 
   it("still accepts legacy Grok usage.creditUsage when config.used is absent", async () => {

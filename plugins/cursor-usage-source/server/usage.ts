@@ -194,11 +194,63 @@ async function readCursorTokenFromSqlite(path: string): Promise<string | null> {
   }
 }
 
+function isCursorHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "cursor.com" ||
+    host.endsWith(".cursor.com") ||
+    host === "cursor.sh" ||
+    host.endsWith(".cursor.sh")
+  );
+}
+
+function isCursorIssuerUrl(value: unknown): boolean {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    return isCursorHostname(new URL(value.trim()).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isCursorGrokAuthEntry(entryKey: string, value: unknown): boolean {
+  if (entryKey.toLowerCase().startsWith("cursor::")) return true;
+  const separator = entryKey.indexOf("::");
+  if (separator > 0 && isCursorIssuerUrl(entryKey.slice(0, separator))) return true;
+  if (value != null && typeof value === "object" && !Array.isArray(value)) {
+    return isCursorIssuerUrl((value as Record<string, unknown>)["oidc_issuer"]);
+  }
+  return false;
+}
+
+function extractCursorTokenFromAuthJson(auth: unknown): string | null {
+  if (auth == null || typeof auth !== "object" || Array.isArray(auth)) return null;
+  const direct = CursorAuthStatusSchema.safeParse(auth);
+  if (direct.success) {
+    const token = usableCursorToken(direct.data.accessToken);
+    if (token) return token;
+  }
+
+  // Grok Build switched from Cursor CLI stores Cursor OIDC logins in `~/.grok/auth.json`
+  // under `cursor::session` (or another Cursor-scoped entry) with a nested `key` JWT.
+  const entries = Object.entries(auth as Record<string, unknown>).filter(([key, value]) =>
+    isCursorGrokAuthEntry(key, value),
+  );
+  const preferred = entries.filter(([key]) => key === "cursor::session");
+  const candidates = preferred.length > 0 ? preferred : entries;
+  for (const [, value] of candidates) {
+    if (value == null || typeof value !== "object" || Array.isArray(value)) continue;
+    const nestedKey = (value as Record<string, unknown>)["key"];
+    const token = typeof nestedKey === "string" ? usableCursorToken(nestedKey) : null;
+    if (token) return token;
+  }
+  return null;
+}
+
 async function readCursorTokenFromAuthJson(path: string): Promise<string | null> {
   if (!existsSync(path)) return null;
   try {
-    const parsed = CursorAuthStatusSchema.parse(JSON.parse(await readFile(path, "utf8")));
-    return usableCursorToken(parsed.accessToken);
+    return extractCursorTokenFromAuthJson(JSON.parse(await readFile(path, "utf8")));
   } catch {
     return null;
   }
@@ -379,6 +431,9 @@ function globalCandidates(lookup: CursorCredentialLookup): UsageInput[] {
   add({ store: "file", locator: join(home, ".config", "cursor", "auth.json") });
   if (platform === "darwin") {
     add({ store: "file", locator: join(home, ".cursor", "auth.json") });
+  }
+  add({ store: "file", locator: join(home, ".grok", "auth.json") });
+  if (platform === "darwin") {
     add({ store: "keychain", locator: CURSOR_KEYCHAIN_SERVICE });
   }
 
@@ -403,11 +458,39 @@ export async function discoverSession(
   platform: NodeJS.Platform = process.platform,
   readKeychain: CursorKeychainReader = readCursorAgentKeychainToken,
 ): Promise<UsageAccount[]> {
+  const inputs = sessionCandidates(scope, platform);
+  if (inputs.length === 0) return [];
+  const accounts: UsageAccount[] = [];
+  const seenTokens = new Set<string>();
+  for (const input of inputs) {
+    const token = await readToken(input, { platform, env: scope.env, readKeychain });
+    if (!token || seenTokens.has(token)) continue;
+    seenTokens.add(token);
+    accounts.push(cursorAccount(token, input));
+  }
+  return accounts;
+}
+
+function sessionCandidates(
+  scope: Extract<UsageScope, { kind: "session" }>,
+  platform: NodeJS.Platform,
+): UsageInput[] {
+  const home = scope.env.HOME || scope.env.USERPROFILE || homedir();
+  const grokAuthInput: UsageInput = { store: "file", locator: join(home, ".grok", "auth.json") };
+  if (scope.provider === "grok") {
+    if (scope.env.GROK_API_KEY || scope.env.GROK_TOKEN) return [];
+    return [grokAuthInput];
+  }
   if (scope.provider !== "cursor") return [];
-  const input = cursorAgentLogin(scope.env, platform);
-  if (!input) return [];
-  const token = await readToken(input, { platform, env: scope.env, readKeychain });
-  return token ? [cursorAccount(token, input)] : [];
+  const agentLogin = cursorAgentLogin(scope.env, platform);
+  if (!agentLogin) return [];
+  // Explicit cursor-agent store overrides isolate that session from ~/.grok/auth.json.
+  if (scope.env.XDG_CONFIG_HOME || scope.env.APPDATA || scope.env.AGENT_CLI_CREDENTIAL_STORE) {
+    return [agentLogin];
+  }
+  // A default Cursor CLI switched to Grok Build stores its active Cursor OIDC login in
+  // ~/.grok/auth.json, ahead of any older cursor-agent file or macOS Keychain entry.
+  return [grokAuthInput, agentLogin];
 }
 
 // Mirrors cursor-agent's credential store. Env credentials win over the stored login and

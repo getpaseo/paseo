@@ -50,6 +50,35 @@ const GrokUsageResponseSchema = z.object({
     .nullish(),
 });
 
+function isCursorHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "cursor.com" ||
+    host.endsWith(".cursor.com") ||
+    host === "cursor.sh" ||
+    host.endsWith(".cursor.sh")
+  );
+}
+
+function isCursorIssuerUrl(value: unknown): boolean {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    return isCursorHostname(new URL(value.trim()).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isCursorAuthEntry(entryKey: string, value: unknown): boolean {
+  if (entryKey.toLowerCase().startsWith("cursor::")) return true;
+  const separator = entryKey.indexOf("::");
+  if (separator > 0 && isCursorIssuerUrl(entryKey.slice(0, separator))) return true;
+  if (value != null && typeof value === "object" && !Array.isArray(value)) {
+    return isCursorIssuerUrl((value as Record<string, unknown>)["oidc_issuer"]);
+  }
+  return false;
+}
+
 /** Resolve a Grok CLI token from ~/.grok/auth.json (legacy or current nested shape). */
 export function extractGrokTokenFromAuth(auth: unknown): string | null {
   if (auth == null || typeof auth !== "object" || Array.isArray(auth)) return null;
@@ -60,7 +89,9 @@ export function extractGrokTokenFromAuth(auth: unknown): string | null {
     return topLevel;
   }
 
-  const entries = Object.entries(record);
+  // Grok Build switched from Cursor CLI stores Cursor OIDC logins (e.g. `cursor::session`)
+  // in `~/.grok/auth.json`; those tokens belong to Cursor and always 401 on xAI billing.
+  const entries = Object.entries(record).filter(([key, value]) => !isCursorAuthEntry(key, value));
   const preferred = entries.filter(([key]) => key.startsWith("https://auth.x.ai::"));
   const candidates = preferred.length > 0 ? preferred : entries;
 
