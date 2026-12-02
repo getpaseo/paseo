@@ -1259,6 +1259,35 @@ client.addSidebarFooterItem({ id: "sync", title: "Sync", Component: SyncItem });
 
 An item that throws renders nothing; the rest of the sidebar keeps working.
 
+#### Show and hide sidebar rows {#show-and-hide-sidebar-rows}
+
+`client.sidebarItems` reads and sets the row switches of Settings > Sidebar on this device, for
+Paseo's rows and every plugin's. It is undefined on apps before Paseo 0.18.3; hide a control that
+needs it.
+
+| Member                     | Meaning                                                                                                                                  |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `get()`                    | `{ header, footer }`, each a list of `{ key, visible }` in display order. Returns the same object until a row or its visibility changes. |
+| `subscribe(listener)`      | Calls `listener` after `get()` changes; returns the unsubscribe function.                                                                |
+| `setVisible(key, visible)` | Flips a row's switch. Rejects for a key in neither list.                                                                                 |
+
+Paseo's rows have the keys `new-workspace`, `history`, `search`, `schedules` and `usage`. A plugin
+row's key is `plugin:<pluginId>:<id>`. Change a row only on the user's action, such as a button or
+a command; never on your own.
+
+```tsx
+import { useSyncExternalStore } from "react";
+
+const rows = client.sidebarItems;
+function NewWorkspaceSwitch() {
+  const state = useSyncExternalStore(rows.subscribe, rows.get);
+  const row = state.header.find((item) => item.key === "new-workspace");
+  return (
+    <Switch value={row?.visible} onValueChange={(on) => rows.setVisible("new-workspace", on)} />
+  );
+}
+```
+
 #### Several rows in one item
 
 An item's `Component` may return a fragment, an array, or `null`, so one item can render a list

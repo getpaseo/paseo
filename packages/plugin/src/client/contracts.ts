@@ -6,6 +6,7 @@ import type { AgentTimelineItem, JsonValue } from "@getpaseo/protocol/agent-type
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginFile } from "./file.js";
 import type { PluginWorkspaceLayout } from "./workspace-layout.js";
+import type { PluginSidebarItems } from "./sidebar-items.js";
 import type {
   PluginComposer,
   PluginComposerItemContribution,
@@ -285,6 +286,11 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
    * host. Components use `useWorkspaceLayout`, which returns the same handle.
    */
   workspaceLayout(workspaceId: string): PluginWorkspaceLayout;
+  /**
+   * The rows of Paseo's sidebar on this client and their visibility. Undefined on apps that
+   * predate it.
+   */
+  readonly sidebarItems?: PluginSidebarItems;
   // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
   /**
    * @deprecated Use `workspaceLayout(workspaceId).open({ panelId }, { placement })`, then

@@ -54,7 +54,18 @@ function ModalBody({ onSaved }) {
   </View>;
 }
 
-function Surface({ host, theme, playAudio }) {
+function SidebarRows({ items }) {
+  const state = React.useSyncExternalStore(items.subscribe, items.get);
+  const row = state.header.find((item) => item.key === "new-workspace");
+  return <View>
+    <Text>{row.visible ? "New workspace row shown" : "New workspace row hidden"}</Text>
+    <Pressable accessibilityRole="button" onPress={() => void items.setVisible("new-workspace", !row.visible)}>
+      <Text>Toggle New workspace row</Text>
+    </Pressable>
+  </View>;
+}
+
+function Surface({ host, theme, playAudio, sidebarItems }) {
   const [audioStatus, setAudioStatus] = useState("Audio ready");
   async function play(base64) {
     setAudioStatus("Playing audio");
@@ -76,6 +87,7 @@ function Surface({ host, theme, playAudio }) {
       <Icon name="Bot" size={18} color={theme.colors.foreground} />
     </View>
     <Text>{audioStatus}</Text>
+    {sidebarItems ? <SidebarRows items={sidebarItems} /> : null}
     <Markdown>{"![Before](" + SCREENSHOT_PATH + ")\\n\\n![After](" + SCREENSHOT_FILE_URL + ")"}</Markdown>
     <Pressable accessibilityRole="button" onPress={() => play(AUDIO_BASE64)}><Text>Play plugin audio</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => play("UklGRg==")}><Text>Play invalid audio</Text></Pressable>
@@ -99,7 +111,9 @@ function Surface({ host, theme, playAudio }) {
 }
 
 export default function contribute(plugin) {
-  plugin.addSurface("main", (props) => <Surface {...props} playAudio={plugin.playAudio} />);
+  plugin.addSurface("main", (props) => (
+    <Surface {...props} playAudio={plugin.playAudio} sidebarItems={plugin.sidebarItems} />
+  ));
   plugin.addSidebarItem({
     id: "main",
     title: "Host UI",
@@ -234,6 +248,18 @@ test("plugin host UI renders provider icons and preserves modal contexts", async
       await playPluginAudio(page, "Play plugin audio", "Audio finished");
       await playPluginAudio(page, "Play invalid audio", "Audio rejected");
       await playPluginAudio(page, "Play plugin audio", "Audio finished");
+    });
+
+    await test.step("plugin hides and shows Paseo's New workspace row", async () => {
+      const newWorkspaceRow = page.locator('[data-testid="sidebar-global-new-workspace"]:visible');
+      await expect(page.getByText("New workspace row shown", { exact: true })).toBeVisible();
+      await expect(newWorkspaceRow).toHaveCount(1);
+      await page.getByRole("button", { name: "Toggle New workspace row", exact: true }).click();
+      await expect(page.getByText("New workspace row hidden", { exact: true })).toBeVisible();
+      await expect(newWorkspaceRow).toHaveCount(0);
+      await page.getByRole("button", { name: "Toggle New workspace row", exact: true }).click();
+      await expect(page.getByText("New workspace row shown", { exact: true })).toBeVisible();
+      await expect(newWorkspaceRow).toHaveCount(1);
     });
 
     await test.step("non-compact layouts use a centered dialog", async () => {

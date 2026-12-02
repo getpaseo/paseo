@@ -12,6 +12,7 @@ import type { PluginClientRuntime } from "./evaluate";
 import { createPluginNavigation } from "./navigation";
 import { pluginButtonStore } from "./buttons";
 import type { InstalledPlugin } from "./types";
+import { createPluginSidebarItems } from "./sidebar-items/settings";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 
 export function createPluginClientRuntime(
@@ -35,6 +36,7 @@ export function createPluginClientRuntime(
       return pluginButtonStore.addHeaderButton(installation, contribution);
     },
     workspaceLayout: (workspaceId) => pluginWorkspaceLayoutSource(installation).layout(workspaceId),
+    sidebarItems: createPluginSidebarItems(installation.lifetime.signal),
     openPanel(panelId, options) {
       openClientPanel({ installation, state, panelId, options });
     },
