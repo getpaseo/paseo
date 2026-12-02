@@ -2628,14 +2628,19 @@ test("createAgent forwards request env into the spawned provider process", async
 });
 
 test("normalizeConfig preserves an explicit Cursor Auto selection after another model was used", async () => {
-  const client = new TestAgentClient("cursor");
-  vi.spyOn(client, "fetchCatalog").mockResolvedValue({
-    models: [
-      { provider: "cursor", id: "gpt-5.4-mini", label: "GPT-5.4 Mini", isDefault: true },
-      { provider: "cursor", id: "default", label: "Auto" },
-    ],
-    modes: [],
-  });
+  class CursorClient extends TestAgentClient {
+    override async fetchCatalog() {
+      return {
+        models: [
+          { provider: "cursor", id: "gpt-5.4-mini", label: "GPT-5.4 Mini", isDefault: true },
+          { provider: "cursor", id: "default", label: "Auto" },
+        ],
+        modes: [],
+      };
+    }
+  }
+
+  const client = new CursorClient("cursor");
   const manager = new AgentManager({ clients: { cursor: client }, logger });
   const config = { provider: "cursor", cwd: process.cwd() };
   try {
