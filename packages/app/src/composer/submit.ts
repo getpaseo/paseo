@@ -17,6 +17,7 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
+  getDraftRevision: () => number;
   setSendError: (message: string | null) => void;
   setIsProcessing: (isProcessing: boolean) => void;
   onSubmitError?: (error: unknown) => void;
@@ -50,18 +51,21 @@ export async function submitAgentInput<TAttachment>(
     input.setUserInput("");
     input.setAttachments([]);
   }
+  const submittedRevision = shouldClearOnSubmit ? input.getDraftRevision() : null;
   input.setSendError(null);
   input.setIsProcessing(true);
 
   try {
     const deliver = shouldQueue ? input.queueMessage : input.submitMessage;
     await deliver({ message: trimmedMessage, attachments });
-    input.clearDraft("sent");
+    if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
+      input.clearDraft("sent");
+    }
     input.setIsProcessing(false);
     return shouldQueue ? "queued" : "submitted";
   } catch (error) {
     input.onSubmitError?.(error);
-    if (shouldClearOnSubmit) {
+    if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
       input.setUserInput(trimmedMessage);
       input.setAttachments(attachments);
     }
