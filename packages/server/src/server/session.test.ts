@@ -2,7 +2,6 @@ import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
-import { ensureDirectory } from "./ensure-directory.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
@@ -258,14 +257,6 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-vi.mock("./ensure-directory.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./ensure-directory.js")>();
-  return {
-    ...actual,
-    ensureDirectory: vi.fn(actual.ensureDirectory),
-  };
-});
-
 vi.mock("../utils/checkout-git.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils/checkout-git.js")>();
   return {
@@ -366,6 +357,7 @@ interface SessionForTestOptions {
   pluginRuntime?: SessionOptions["pluginRuntime"];
   orchestrationSkills?: SessionOptions["orchestrationSkills"];
   workspaceLabelService?: WorkspaceLabelService;
+  filesystem?: SessionOptions["filesystem"];
   agentMessages?: SessionOptions["agentMessages"];
   messageReceipts?: SessionOptions["messageReceipts"];
 }
@@ -452,6 +444,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       list: vi.fn().mockResolvedValue([]),
     },
     workspaceLabelService: options.workspaceLabelService,
+    filesystem: options.filesystem,
     scheduleService: asScheduleService(),
     checkoutDiffManager: asCheckoutDiffManager(checkoutDiffManager),
     github: asGitHubService(github),
@@ -1069,8 +1062,13 @@ describe("project command-center RPCs", () => {
     const targetDirectory = parse(resolvePath(tmpdir())).root;
     const checkoutPath = resolvePath(targetDirectory, "repo");
     const messages: SessionOutboundMessage[] = [];
-    const session = createSessionForTest({ messages });
-    vi.mocked(ensureDirectory).mockRejectedValueOnce(new Error("stop after containment check"));
+    const ensureDirectory = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("stop after containment check"));
+    const session = createSessionForTest({
+      messages,
+      filesystem: { isDirectory: async () => true, ensureDirectory },
+    });
 
     await session.handleMessage({
       type: "project.github.clone.request",
