@@ -59,8 +59,13 @@ describe("file uploads", () => {
 
   it("limits open uploads and queued bytes across a session and principal", async () => {
     const paseoHome = makePaseoHome();
-    const principalBudget = new UploadBudget({ maxUploads: 2, maxBufferBytes: 5 });
-    const limits = { maxUploads: 1, maxBufferBytes: 4 };
+    const firstQueuedBytes = 2 * (64 + Buffer.byteLength("first")) + 4;
+    const secondBeginBytes = 64 + Buffer.byteLength("second");
+    const principalBudget = new UploadBudget({
+      maxUploads: 2,
+      maxBufferBytes: firstQueuedBytes + secondBeginBytes,
+    });
+    const limits = { maxUploads: 1, maxBufferBytes: firstQueuedBytes };
     const first = new FileUploadStore({ paseoHome, limits, principalBudget });
     const second = new FileUploadStore({ paseoHome, limits, principalBudget });
     const third = new FileUploadStore({ paseoHome, limits, principalBudget });
@@ -103,14 +108,18 @@ describe("file uploads", () => {
 
     const beginWrite = first.receiveFrame(uploadBegins("first"), source);
     const queuedWrite = first.receiveFrame(uploadChunk("first", "1234"), source);
-    expect(first.usage).toEqual({ openUploads: 1, bufferedBytes: 4 });
+    expect(first.usage).toEqual({ openUploads: 1, bufferedBytes: firstQueuedBytes });
 
     const secondBeginWrite = second.receiveFrame(uploadBegins("second"), source);
     const overBudget = second.receiveFrame(uploadChunk("second", "12"), source);
-    expect(second.usage).toEqual({ openUploads: 0, bufferedBytes: 0 });
-    expect(principalBudget.buffer.bufferedBytes).toBe(4);
+    expect(second.usage).toEqual({ openUploads: 0, bufferedBytes: secondBeginBytes });
+    expect(principalBudget.buffer.bufferedBytes).toBe(firstQueuedBytes + secondBeginBytes);
     const overSessionBudget = first.receiveFrame(uploadChunk("first", "1"), source);
-    expect(first.usage).toEqual({ openUploads: 0, bufferedBytes: 4 });
+    expect(first.usage).toEqual({ openUploads: 0, bufferedBytes: firstQueuedBytes });
+    const rejectedDuringCleanup = vi.fn();
+    begin(first, "first", rejectedDuringCleanup);
+    begin(third, "third", rejectedDuringCleanup);
+    expect(rejectedDuringCleanup).toHaveBeenCalledTimes(2);
     await expect(overBudget).resolves.toMatchObject({
       type: "file.upload.response",
       payload: { requestId: "second", file: null, code: "resource_limit" },
@@ -123,6 +132,10 @@ describe("file uploads", () => {
     await Promise.all([beginWrite, queuedWrite, secondBeginWrite, cancelFirst(), cancelSecond()]);
     expect(first.usage).toEqual({ openUploads: 0, bufferedBytes: 0 });
     expect(principalBudget.idle).toBe(true);
+    const acceptedAfterCleanup = vi.fn();
+    const cancelReplacement = begin(first, "first", acceptedAfterCleanup);
+    expect(acceptedAfterCleanup).not.toHaveBeenCalled();
+    await cancelReplacement();
   });
 
   it("keeps the original file name for non-ASCII and punctuated names", async () => {

@@ -11,6 +11,8 @@ import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
 import { DEFAULT_SESSION_UPLOAD_LIMITS, UploadBudget, type UploadLimits } from "./upload-budget.js";
 
 export const MAX_UPLOADED_IMAGE_BYTES = 50 * 1024 * 1024;
+const UPLOAD_FRAME_OVERHEAD_BYTES = 64;
+const DROPPED_FRAME_QUIET_INTERVAL_MS = 5000;
 const READ_UPLOAD_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
 
@@ -114,7 +116,7 @@ interface PendingUpload {
   requestId: string;
   id: string;
   source: object;
-  completed: boolean;
+  slotReleased: boolean;
   finished(response: FileUploadResponse | null): void;
   fileName: string;
   mimeType: string;
@@ -136,6 +138,7 @@ export class FileUploadStore {
   private readonly principalBudget?: UploadBudget;
   private readonly logger?: Pick<Logger, "warn" | "info">;
   private droppedFramesInBurst = 0;
+  private lastDroppedFrameAt?: number;
   private readonly defaultSource = {};
   private readonly pending = new Map<object, Map<string, PendingUpload>>();
 
@@ -178,7 +181,7 @@ export class FileUploadStore {
       requestId: request.requestId,
       id,
       source,
-      completed: false,
+      slotReleased: false,
       finished,
       fileName,
       mimeType: request.mimeType,
@@ -201,12 +204,11 @@ export class FileUploadStore {
   ): Promise<FileUploadResponse | null> {
     const upload = this.pending.get(source)?.get(frame.requestId);
     if (!upload) {
-      if (++this.droppedFramesInBurst === 1) {
-        this.logger?.warn({ requestId: frame.requestId }, "Dropping frames for unknown uploads");
-      }
+      this.recordDroppedFrame(frame.requestId);
       return null;
     }
-    const bytes = frame.payload.byteLength;
+    const bytes =
+      frame.payload.byteLength + Buffer.byteLength(frame.requestId) + UPLOAD_FRAME_OVERHEAD_BYTES;
     if (!this.acquireBufferedBytes(bytes)) {
       const response = buildResourceLimitResponse(frame.requestId, "Upload queue limit exceeded");
       void this.cancel(upload, response).catch(() => {});
@@ -219,7 +221,6 @@ export class FileUploadStore {
       .finally(() => {
         this.budget.buffer.release(bytes);
         this.principalBudget?.buffer.release(bytes);
-        this.rearmUnknownFrameWarning();
       });
     void operation.then(
       (response) => {
@@ -235,11 +236,20 @@ export class FileUploadStore {
     return operation;
   }
 
-  private rearmUnknownFrameWarning(): void {
-    if (this.droppedFramesInBurst === 0 || !this.budget.buffer.idle) return;
-    const droppedFrames = this.droppedFramesInBurst;
-    this.droppedFramesInBurst = 0;
-    this.logger?.info({ droppedFrames }, "Unknown upload frame burst ended");
+  private recordDroppedFrame(requestId: string): void {
+    const now = Date.now();
+    if (
+      this.lastDroppedFrameAt === undefined ||
+      now - this.lastDroppedFrameAt > DROPPED_FRAME_QUIET_INTERVAL_MS
+    ) {
+      this.logger?.warn(
+        { requestId, previousBurstDroppedFrames: this.droppedFramesInBurst },
+        "Dropping frames for unknown uploads",
+      );
+      this.droppedFramesInBurst = 0;
+    }
+    this.lastDroppedFrameAt = now;
+    this.droppedFramesInBurst++;
   }
 
   private acquireBufferedBytes(bytes: number): boolean {
@@ -276,8 +286,8 @@ export class FileUploadStore {
 
   private async startWriting(upload: PendingUpload): Promise<void> {
     await mkdir(join(this.paseoHome, "uploads", upload.id), { recursive: true });
-    await writeFile(upload.path, new Uint8Array());
     upload.started = true;
+    await writeFile(upload.path, new Uint8Array());
   }
 
   private async writeChunk(upload: PendingUpload, bytes: Uint8Array): Promise<void> {
@@ -298,12 +308,13 @@ export class FileUploadStore {
     this.clearPendingUpload(upload);
     if (upload.receivedBytes !== upload.size) {
       await this.removeUploadDirectory(upload);
+      this.releaseOpenSlot(upload);
       return buildUploadResponse(
         upload,
         `Upload size mismatch: expected ${upload.size}, received ${upload.receivedBytes}.`,
       );
     }
-    upload.completed = true;
+    this.releaseOpenSlot(upload);
     return buildUploadResponse(upload, null);
   }
 
@@ -326,31 +337,42 @@ export class FileUploadStore {
 
   private cancel(upload: PendingUpload, response: FileUploadResponse | null = null): Promise<void> {
     if (upload.cleanup) return upload.cleanup;
-    this.clearPendingUpload(upload);
-    upload.cleanup = upload.queue.then(async () => {
-      if (!upload.completed) await this.removeUploadDirectory(upload);
-      return undefined;
-    });
+    if (!this.clearPendingUpload(upload)) return upload.queue;
+    upload.cleanup = upload.queue
+      .then(() => this.removeUploadDirectory(upload))
+      .finally(() => this.releaseOpenSlot(upload));
     upload.finished(response);
     return upload.cleanup;
   }
 
-  private clearPendingUpload(upload: PendingUpload): void {
+  private clearPendingUpload(upload: PendingUpload): boolean {
     clearTimeout(upload.staleTimeout);
     const uploads = this.pending.get(upload.source);
-    if (uploads?.get(upload.requestId) !== upload) return;
+    if (uploads?.get(upload.requestId) !== upload) return false;
     uploads.delete(upload.requestId);
+    if (uploads.size === 0) this.pending.delete(upload.source);
+    return true;
+  }
+
+  private releaseOpenSlot(upload: PendingUpload): void {
+    if (upload.slotReleased) return;
+    upload.slotReleased = true;
     this.budget.open.release();
     this.principalBudget?.open.release();
-    if (uploads.size === 0) this.pending.delete(upload.source);
   }
 
   private async removeFailedUpload(upload: PendingUpload): Promise<void> {
+    if (upload.cleanup) return;
     this.clearPendingUpload(upload);
-    await this.removeUploadDirectory(upload);
+    try {
+      await this.removeUploadDirectory(upload);
+    } finally {
+      this.releaseOpenSlot(upload);
+    }
   }
 
   private async removeUploadDirectory(upload: PendingUpload): Promise<void> {
+    if (!upload.started) return;
     await rm(join(this.paseoHome, "uploads", upload.id), { recursive: true, force: true });
   }
 }
