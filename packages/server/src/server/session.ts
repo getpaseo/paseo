@@ -546,6 +546,23 @@ type AgentMcpTransportFactory = () => Promise<unknown>;
 
 export const DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS = 256;
 
+// Cancellation and teardown can use reserved capacity while ordinary work is saturated.
+const INFLIGHT_CONTROL_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new Set([
+  "abort_request",
+  "cancel_agent_request",
+  "agent.background_work.stop.request",
+  "close_items_request",
+  "subscription.release.request",
+  "diff.unsubscribe.request",
+  "fs.file.unsubscribe.request",
+  "unsubscribe_checkout_diff_request",
+  "unsubscribe_terminal_request",
+  "unsubscribe_terminals_request",
+  "workspace.script.stop.request",
+  "workspace.script.tunnel.close.request",
+  "dictation_stream_cancel",
+]);
+
 export interface SessionOptions {
   maxInflightRequests?: number;
   sharedInflightBudget?: InflightBudget;
@@ -2682,19 +2699,22 @@ export class Session {
 
   private async handleRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
     const requestId = sessionRequestId(msg);
-    const cap = this.maxInflightRequests;
-    const sharedBudget = requestId === null ? undefined : this.sharedInflightBudget;
+    const isControl = INFLIGHT_CONTROL_TYPES.has(msg.type);
+    const cap = this.maxInflightRequests * (isControl ? 2 : 1);
+    const sharedBudget = this.sharedInflightBudget;
+    const sharedAtCapacity = sharedBudget?.atCapacity ?? false;
     const atSessionLimit = this.inflightRequests >= cap;
-    if (requestId !== null && (atSessionLimit || sharedBudget?.tryAcquire() === false)) {
+    if (atSessionLimit || sharedBudget?.tryAcquire(isControl) === false) {
       const limit = atSessionLimit ? "session" : "host_link";
       this.rejectInflightRequest({ requestId, requestType: msg.type, limit });
       return;
     }
-    this.inflightRequests++;
+    const previousInflight = this.inflightRequests++;
     if (this.inflightRequests > this.peakInflightRequests) {
       this.peakInflightRequests = this.inflightRequests;
     }
     try {
+      this.rearmInflightWarning(previousInflight, sharedAtCapacity);
       // Stringifying a binary plugin input costs its size; test logger stubs lack isLevelEnabled.
       if (this.sessionLogger.isLevelEnabled?.("trace"))
         this.sessionLogger.trace(
@@ -2762,7 +2782,7 @@ export class Session {
     requestType,
     limit,
   }: {
-    requestId: string;
+    requestId: string | null;
     requestType: SessionInboundMessage["type"];
     limit: "session" | "host_link";
   }): void {
@@ -2781,6 +2801,7 @@ export class Session {
         "Too many concurrent requests",
       );
     }
+    if (requestId === null) return;
     this.emit({
       type: "rpc_error",
       payload: {
@@ -2795,9 +2816,16 @@ export class Session {
   private finishInflightRequest(sharedBudget: InflightBudget | undefined): void {
     sharedBudget?.release();
     this.inflightRequests--;
+    this.rearmInflightWarning(
+      this.inflightRequests,
+      this.sharedInflightBudget?.atCapacity ?? false,
+    );
+  }
+
+  private rearmInflightWarning(inflight: number, sharedAtCapacity: boolean): void {
     if (this.inflightLimitWarned === null) return;
-    if (this.inflightRequests > Math.floor(this.maxInflightRequests / 2)) return;
-    if (this.inflightLimitWarned === "host_link" && this.sharedInflightBudget?.atCapacity) return;
+    if (inflight > Math.floor(this.maxInflightRequests / 2)) return;
+    if (this.inflightLimitWarned === "host_link" && sharedAtCapacity) return;
 
     const rejectedInflightRequests = this.rejectedInflightRequestsInBurst;
     this.inflightLimitWarned = null;

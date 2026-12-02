@@ -7,8 +7,8 @@ export class InflightBudget {
     return this.inflight >= this.cap;
   }
 
-  tryAcquire(): boolean {
-    if (this.atCapacity) return false;
+  tryAcquire(allowOverflow = false): boolean {
+    if (this.inflight >= this.cap * (allowOverflow ? 2 : 1)) return false;
     this.inflight++;
     return true;
   }

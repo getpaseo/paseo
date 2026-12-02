@@ -36,6 +36,7 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { Session } from "./session.js";
+import { InflightBudget } from "./session/inflight-budget.js";
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import {
   createAgentMessageDelivery,
@@ -4412,6 +4413,89 @@ describe("session workspace descriptors", () => {
       pendingWorkspaces.resolve([]);
       await Promise.allSettled(requests);
       await session.cleanup();
+    }
+  });
+
+  test("bounds ID-less work and reserves inflight capacity for controls on a shared link", async () => {
+    const pending = deferred<void>();
+    const clearAgentAttention = vi.fn(() => pending.promise);
+    const cancelAgentRun = vi.fn(async () => {
+      await pending.promise;
+      return { status: "settled" };
+    });
+    const logs: Array<{ msg: string; clientId: string }> = [];
+    const logger = pino({}, { write: (line) => logs.push(JSON.parse(line)) });
+    const messages: SessionOutboundMessage[] = [];
+    const options = {
+      maxInflightRequests: 4,
+      logger,
+      agentManager: {
+        getAgent: vi.fn(() => ({ lifecycle: "running" })),
+        hasInFlightRun: vi.fn(() => true),
+        clearAgentAttention,
+        cancelAgentRun,
+      },
+    };
+    const session = createSessionForTest(options);
+    const sibling = createSessionForTest({
+      ...options,
+      clientId: "sibling",
+      messages,
+      agentManager: { ...options.agentManager, getAgent: vi.fn() },
+      agentStorage: { get: vi.fn().mockResolvedValue({}) },
+    });
+    const budget = new InflightBudget(4);
+    session.setSharedInflightBudget(budget);
+    sibling.setSharedInflightBudget(budget);
+
+    const clearAttention = { type: "clear_agent_attention", agentId: "agent" } as const;
+    const cancel = { type: "cancel_agent_request", agentId: "agent" } as const;
+    const requests = Array.from({ length: 10 }, () => session.handleMessage(clearAttention));
+    try {
+      expect.soft(session.getRuntimeMetrics()).toMatchObject({
+        inflightRequests: 4,
+        rejectedInflightRequests: 6,
+      });
+      expect.soft(clearAgentAttention).toHaveBeenCalledTimes(4);
+      expect
+        .soft(logs.filter((log) => log.msg === "Too many concurrent requests"))
+        .toEqual([expect.objectContaining({ requestType: clearAttention.type, limit: "session" })]);
+
+      requests.push(sibling.handleMessage({ ...clearAttention, requestId: "link-soft-cap" }));
+      requests.push(...Array.from({ length: 5 }, () => session.handleMessage(cancel)));
+      expect.soft(cancelAgentRun).toHaveBeenCalledTimes(4);
+      expect.soft(session.getRuntimeMetrics()).toMatchObject({
+        inflightRequests: 8,
+        rejectedInflightRequests: 7,
+      });
+      requests.push(sibling.handleMessage({ ...cancel, requestId: "link-hard-cap" }));
+      expect.soft(messages).toEqual(
+        ["link-soft-cap", "link-hard-cap"].map((requestId) =>
+          expect.objectContaining({
+            type: "rpc_error",
+            payload: expect.objectContaining({ requestId, code: "resource_limit" }),
+          }),
+        ),
+      );
+      expect.soft(sibling.getRuntimeMetrics().rejectedInflightRequests).toBe(2);
+
+      pending.resolve(undefined);
+      await Promise.all(requests);
+      expect
+        .soft(logs)
+        .not.toContainEqual(
+          expect.objectContaining({ clientId: "sibling", msg: "Concurrent request burst ended" }),
+        );
+      requests.push(sibling.handleMessage(clearAttention));
+      expect
+        .soft(logs)
+        .toContainEqual(
+          expect.objectContaining({ clientId: "sibling", msg: "Concurrent request burst ended" }),
+        );
+    } finally {
+      pending.resolve(undefined);
+      await Promise.allSettled(requests);
+      await Promise.all([session.cleanup(), sibling.cleanup()]);
     }
   });
 
