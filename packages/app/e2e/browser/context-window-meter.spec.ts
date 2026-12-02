@@ -545,11 +545,14 @@ test("Find remains available after dismissing context details", async ({ page, a
 });
 
 /**
- * Presents a desktop browser surface beside the chat the way the Electron app does: a
- * body-level host on the browser plane, painted above app content.
+ * Presents desktop browser surfaces the way the Electron app does: a body-level host on the
+ * browser plane, painted above app content, with one surface per presented browser pane.
  */
-async function presentBrowserSurfaceFrom(page: Page, left: number): Promise<void> {
-  await page.evaluate((surfaceLeft) => {
+async function presentBrowserSurfaces(
+  page: Page,
+  surfaces: { left: number; right: number }[],
+): Promise<void> {
+  await page.evaluate((bounds) => {
     const host = document.createElement("div");
     host.id = "paseo-browser-resident-webviews";
     Object.assign(host.style, {
@@ -558,39 +561,70 @@ async function presentBrowserSurfaceFrom(page: Page, left: number): Promise<void
       zIndex: "0",
       pointerEvents: "none",
     });
-    const surface = document.createElement("div");
-    surface.setAttribute("data-paseo-browser-surface", "fixture-browser");
-    surface.setAttribute("aria-hidden", "false");
-    Object.assign(surface.style, {
-      position: "fixed",
-      left: `${surfaceLeft}px`,
-      top: "0",
-      width: `${window.innerWidth - surfaceLeft}px`,
-      height: "100vh",
-      background: "rgb(128, 128, 128)",
-      pointerEvents: "none",
+    bounds.forEach(({ left, right }, index) => {
+      const surface = document.createElement("div");
+      surface.setAttribute("data-paseo-browser-surface", `fixture-browser-${index}`);
+      surface.setAttribute("aria-hidden", "false");
+      Object.assign(surface.style, {
+        position: "fixed",
+        left: `${left}px`,
+        top: "0",
+        width: `${right - left}px`,
+        height: "100vh",
+        background: "rgb(128, 128, 128)",
+        pointerEvents: "none",
+      });
+      host.appendChild(surface);
     });
-    host.appendChild(surface);
     document.body.appendChild(host);
-  }, left);
+  }, surfaces);
 }
 
-test("context details stay beside a desktop browser pane instead of under it", async ({
-  page,
-  agent,
-}) => {
+/** Opens the agent with a usage report, so the details card takes its full usage width. */
+async function openAgentWithUsage(page: Page, agent: MockAgentSession) {
   const [claude] = claudeAndCodexReports();
   await installUsageReportsFixture(page, { lists: [[onPersonalLogin(claude!)]] });
   await page.setViewportSize(DESKTOP);
   await openAgent(page, agent);
   const meter = await page.getByTestId("context-window-meter").boundingBox();
   if (!meter) throw new Error("The context window meter must be on screen.");
-  const browserLeft = Math.round(meter.x + meter.width + 24);
-  await presentBrowserSurfaceFrom(page, browserLeft);
+  return meter;
+}
 
-  const card = await hoverContextWindowMeter(page);
+async function cardBox(card: Locator) {
   const box = await card.boundingBox();
   if (!box) throw new Error("The context window details must be on screen.");
+  return box;
+}
+
+test("context details stay beside a desktop browser pane instead of under it", async ({
+  page,
+  agent,
+}) => {
+  const meter = await openAgentWithUsage(page, agent);
+  const browserLeft = Math.round(meter.x + meter.width + 24);
+  await presentBrowserSurfaces(page, [{ left: browserLeft, right: DESKTOP.width }]);
+
+  const box = await cardBox(await hoverContextWindowMeter(page));
   await qaScreenshot(page, "context-window-beside-browser");
   expect(box.x + box.width).toBeLessThanOrEqual(browserLeft);
+});
+
+test("context details narrow to fit a chat pane between two browser panes", async ({
+  page,
+  agent,
+}) => {
+  const meter = await openAgentWithUsage(page, agent);
+  // A chat pane about 280px wide, narrower than the details card, with a browser on each side.
+  const gapRight = Math.round(meter.x + meter.width + 24);
+  const gapLeft = gapRight - 280;
+  await presentBrowserSurfaces(page, [
+    { left: 0, right: gapLeft },
+    { left: gapRight, right: DESKTOP.width },
+  ]);
+
+  const box = await cardBox(await hoverContextWindowMeter(page));
+  await qaScreenshot(page, "context-window-between-browsers");
+  expect(box.x).toBeGreaterThanOrEqual(gapLeft);
+  expect(box.x + box.width).toBeLessThanOrEqual(gapRight);
 });
