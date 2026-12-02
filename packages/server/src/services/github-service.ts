@@ -2775,20 +2775,20 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     async createPullRequest(input) {
-      const [origin, repo] = await Promise.all([
-        deps.resolveOriginRepository(input.cwd),
-        getGitHubRepoView({ cwd: input.cwd, run }),
-      ]);
-      let slug = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
-      if (!slug && origin) {
-        // A selected default remote is also available locally when the repo view fails.
+      const origin = await deps.resolveOriginRepository(input.cwd);
+      let slug = origin;
+      if (origin) {
+        // Only a configured default overrides origin. gh repo view also
+        // selects remotes by name, even when the user has set no default.
         try {
           const selected = await run(["repo", "set-default", "--view"], { cwd: input.cwd });
           slug = parseGitHubRemoteIdentity(selected)?.repo ?? origin;
         } catch (error) {
           if (!(error instanceof GitHubCommandError)) throw error;
-          slug = origin;
         }
+      } else {
+        const repo = await getGitHubRepoView({ cwd: input.cwd, run });
+        slug = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
       }
       if (!slug) {
         throw new Error("Unable to resolve GitHub repository for pull request creation");

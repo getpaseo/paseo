@@ -163,6 +163,9 @@ if [ "$1" = "auth" ] && [ "$2" = "status" ] && [ "$3" = "--hostname" ]; then
       ;;
   esac
 fi
+if [ "$1" = "repo" ] && [ "$2" = "set-default" ]; then
+  exit 0
+fi
 if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
   echo '{"owner":{"login":"acme"},"name":"repo"}'
   exit 0
@@ -4926,30 +4929,25 @@ describe("ForgeService", () => {
 
   it.each([
     {
-      repoViewAvailable: true,
       selectedBase: "acme/repo",
       expectedBase: "acme/repo",
       expectedHead: "fork-owner:feature",
     },
     {
-      repoViewAvailable: false,
-      selectedBase: "acme/repo",
-      expectedBase: "acme/repo",
-      expectedHead: "fork-owner:feature",
-    },
-    {
-      repoViewAvailable: false,
       selectedBase: null,
       expectedBase: "fork-owner/repo",
       expectedHead: "feature",
     },
   ])(
-    "creates a PR in $expectedBase with repo view available=$repoViewAvailable and selected base '$selectedBase'",
-    async ({ repoViewAvailable, selectedBase, expectedBase, expectedHead }) => {
+    "creates a PR in $expectedBase with an upstream remote and selected base '$selectedBase'",
+    async ({ selectedBase, expectedBase, expectedHead }) => {
       const cwd = mkdtempSync(join(tmpdir(), "gh-fork-pr-"));
       try {
         execFileSync("git", ["init", "-q"], { cwd });
         execFileSync("git", ["remote", "add", "origin", "https://github.com/fork-owner/repo.git"], {
+          cwd,
+        });
+        execFileSync("git", ["remote", "add", "upstream", "https://github.com/acme/repo.git"], {
           cwd,
         });
         const calls: string[][] = [];
@@ -4958,11 +4956,8 @@ describe("ForgeService", () => {
           runner: async (args) => {
             calls.push(args);
             if (args[1] === "set-default") {
-              if (selectedBase === null)
-                throw new Error("No default remote repository has been set");
-              return { stdout: selectedBase, stderr: "" };
+              return { stdout: selectedBase ?? "", stderr: "" };
             }
-            if (args[1] === "view" && !repoViewAvailable) throw new Error("repo view timed out");
             const result =
               args[0] === "repo"
                 ? { owner: { login: "acme" }, name: "repo" }
@@ -5056,7 +5051,7 @@ describe("ForgeService", () => {
         expect(readFakeGitHubCliLog(fixture.logPath)).toEqual(
           expect.arrayContaining([
             "auth status --hostname github.acme.internal|",
-            "repo view --json owner,name,parent,defaultBranchRef|github.acme.internal",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );
@@ -5101,7 +5096,7 @@ describe("ForgeService", () => {
         ).toHaveLength(2);
         expect(log).toEqual(
           expect.arrayContaining([
-            "repo view --json owner,name,parent,defaultBranchRef|github.acme.internal",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );
