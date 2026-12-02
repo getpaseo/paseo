@@ -244,8 +244,9 @@ export class SessionAuthorization {
     return this.permissions.has(permission);
   }
 
-  allows(requirement: PermissionRequirement): boolean {
+  allows(requirement: PermissionRequirement | undefined): boolean {
     if (requirement === null) return true;
+    if (requirement === undefined) return false;
     if (typeof requirement === "string") return this.permissions.has(requirement);
     if (Array.isArray(requirement)) {
       return requirement.some((permission) => this.permissions.has(permission));

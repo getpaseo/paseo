@@ -282,4 +282,9 @@ describe("SessionAuthorization", () => {
       true,
     );
   });
+
+  test("allows returns false when requirement is undefined", () => {
+    const authorization = new SessionAuthorization(OWNER_PERMISSIONS);
+    expect(authorization.allows(undefined)).toBe(false);
+  });
 });
