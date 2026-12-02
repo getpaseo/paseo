@@ -1,6 +1,7 @@
 import React, {
   act,
   Profiler,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -19,7 +20,12 @@ import {
   FloatingPanelPortalHost,
   FloatingPanelPortalHostNameProvider,
 } from "@/components/ui/floating-panel-portal";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+  useHoverCardOpen,
+} from "@/components/ui/hover-card";
 import { RetainedChatContent as NativeChat } from "./retained-chat-content.native";
 import { RetainedChatContent as WebChat } from "./retained-chat-content.web";
 import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
@@ -318,6 +324,56 @@ for (const [runtime, Chat] of [
   });
 }
 
+function observeNextFadeOutClone(host: Element, options?: { pause?: boolean }) {
+  let resolveClone!: (info: { animationName: string; animationDuration: string }) => void;
+  const promise = new Promise<{ animationName: string; animationDuration: string }>((resolve) => {
+    resolveClone = resolve;
+  });
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of Array.from(record.addedNodes)) {
+        if (!(node instanceof HTMLElement)) continue;
+        const dialog = node.matches('[role="dialog"]')
+          ? node
+          : node.querySelector<HTMLElement>('[role="dialog"]');
+        if (dialog?.style.animationName) {
+          if (options?.pause) {
+            dialog.style.animationPlayState = "paused";
+          }
+          observer.disconnect();
+          resolveClone({
+            animationName: dialog.style.animationName,
+            animationDuration: dialog.style.animationDuration,
+          });
+          return;
+        }
+      }
+    }
+  });
+  observer.observe(host, { childList: true, subtree: true });
+  return { promise, disconnect: () => observer.disconnect() };
+}
+
+function createFrameSampler<T>(sample: () => T, frameCount = 3) {
+  let resolveFrames!: (frames: T[]) => void;
+  const promise = new Promise<T[]>((resolve) => {
+    resolveFrames = resolve;
+  });
+  const start = () => {
+    const recorded: T[] = [];
+    const step = () => {
+      recorded.push(sample());
+      if (recorded.length < frameCount) {
+        requestAnimationFrame(step);
+      } else {
+        resolveFrames(recorded);
+      }
+    };
+    requestAnimationFrame(step);
+  };
+  return { start, promise };
+}
+
 it("web removes an open hover card portal before passive effects flush and across live host changes", async () => {
   act(() =>
     root.render(
@@ -336,6 +392,25 @@ it("web removes an open hover card portal before passive effects flush and acros
   let deactivate!: () => void;
   let switchHost!: (next: string) => void;
   let onActiveTabCommitted: (() => void) | null = null;
+  let onCardClose: (() => void) | null = null;
+  let hookOpen = false;
+
+  function TriggerLabel() {
+    hookOpen = useHoverCardOpen();
+    return <span>trigger</span>;
+  }
+
+  function CardBody() {
+    useLayoutEffect(
+      () => () => {
+        const callback = onCardClose;
+        onCardClose = null;
+        callback?.();
+      },
+      [],
+    );
+    return <span>25% used</span>;
+  }
 
   function ActiveTabProbe() {
     useLayoutEffect(() => {
@@ -353,15 +428,20 @@ it("web removes an open hover card portal before passive effects flush and acros
     switchHost = setHostName;
     return (
       <PortalProvider shouldAddRootHost={false}>
+        <button type="button">Outside</button>
         <FloatingPanelPortalHostNameProvider hostName={hostName}>
           <RetainedPanelActivity active={active}>
             <WebChat>
               <HoverCard>
                 <HoverCardTrigger focusable accessibilityLabel="Context window">
-                  <span>trigger</span>
+                  <TriggerLabel />
                 </HoverCardTrigger>
-                <HoverCardContent placement="top" role="dialog" accessibilityLabel="Context window">
-                  <span>25% used</span>
+                <HoverCardContent
+                  placement="bottom"
+                  role="dialog"
+                  accessibilityLabel="Context window"
+                >
+                  <CardBody />
                 </HoverCardContent>
               </HoverCard>
             </WebChat>
@@ -383,16 +463,75 @@ it("web removes an open hover card portal before passive effects flush and acros
   act(() => root.render(<Harness />));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   try {
+    const hostA = container.querySelector('[data-testid="host-a"]')!;
+    const hostB = container.querySelector('[data-testid="host-b"]')!;
+
     await page.getByRole("button", { name: "Context window" }).hover();
     await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
-    expect(container.querySelector('[data-testid="host-a"] [role="dialog"]')).not.toBeNull();
+    expect(hostA.querySelector('[role="dialog"]')).not.toBeNull();
 
-    // Switch portal host while the card is open so key={portalHostName} remounts into host-b.
+    // Switch portal host while the card is open so key={portalHostName} remounts into host-b
+    // without leaving an exiting clone behind in host-a.
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     act(() => switchHost("host-b"));
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
-    expect(container.querySelector('[data-testid="host-a"] [role="dialog"]')).toBeNull();
-    expect(container.querySelector('[data-testid="host-b"] [role="dialog"]')).not.toBeNull();
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(hostA.querySelector('[role="dialog"]')).toBeNull();
+    expect(hostB.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Dismiss via Escape, reopen while the earlier FadeOut clone is still in host-b, then migrate
+    // back to host-a: both the earlier FadeOut clone and the unmounting surface clone must leave host-b.
+    const hostBFade = observeNextFadeOutClone(hostB, { pause: true });
+    try {
+      await userEvent.keyboard("{Escape}");
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+      await expect(hostBFade.promise).resolves.toEqual({
+        animationName: "FadeOut",
+        animationDuration: "0.08s",
+      });
+    } finally {
+      hostBFade.disconnect();
+    }
+    await page.getByRole("button", { name: "Outside" }).hover();
+    await page.getByRole("button", { name: "Context window" }).hover();
+    await expect.poll(() => hookOpen).toBe(true);
+    expect(hostB.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    act(() => switchHost("host-a"));
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    expect(hostB.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+    expect(Array.from(hostA.querySelectorAll('[role="dialog"]')).map((d) => d.textContent)).toEqual(
+      ["25% used"],
+    );
+    for (let frame = 0; frame < 3; frame++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      expect(hostB.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+      expect(
+        Array.from(hostA.querySelectorAll('[role="dialog"]')).map((d) => d.textContent),
+      ).toEqual(["25% used"]);
+    }
+
+    // Closing in host-a and migrating portalHostName to host-b before Reanimated's MutationObserver
+    // reattaches the detached clone leaves zero dialogs in host-a, then reopens cleanly in host-b.
+    const cascadeHostFrames = createFrameSampler(() => ({
+      hostA: Array.from(hostA.querySelectorAll('[role="dialog"]')).map((d) => d.textContent),
+      hostB: Array.from(hostB.querySelectorAll('[role="dialog"]')).map((d) => d.textContent),
+    }));
+    onCardClose = () => {
+      switchHost("host-b");
+      cascadeHostFrames.start();
+    };
+    await userEvent.keyboard("{Escape}");
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    for (const frame of await cascadeHostFrames.promise) {
+      expect(frame.hostA).toEqual([]);
+      expect(frame.hostB.length).toBeLessThanOrEqual(1);
+    }
+    await page.getByRole("button", { name: "Outside" }).hover();
+    await page.getByRole("button", { name: "Context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+    expect(hostB.querySelector('[role="dialog"]')).not.toBeNull();
 
     // Sample at the microtask checkpoint right after the non-discrete deactivation commit finishes
     // (after commitRoot + sync PortalHost flush, before React's queued MessageChannel passive flush).
@@ -465,8 +604,342 @@ it("web keeps a pointer-hovered card open across external focus shifts after re-
     await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
 
     buttons[1]!.blur();
-    await new Promise((resolve) => setTimeout(resolve, 160));
-    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    // Wait past the 100 ms close grace plus the 80 ms FadeOut duration so an erroneous dismissal
+    // finishes removing its exiting clone as well.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const openDialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    expect(openDialog).not.toBeNull();
+    expect(openDialog?.style.animationName).not.toBe("FadeOut");
+  } finally {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+  }
+});
+
+it("web preserves the 80 ms fade-out on normal dismissal while clearing exiting clones on panel deactivation", async () => {
+  let activeTabState = "first";
+  let setActiveTab!: (next: "first" | "second") => void;
+  let onSecondTabCommit: (() => void) | null = null;
+  let onFirstCardClose: (() => void) | null = null;
+  let firstOpenState = false;
+
+  function FirstTriggerLabel() {
+    firstOpenState = useHoverCardOpen();
+    return <span>first trigger</span>;
+  }
+
+  function FirstCardBody() {
+    useLayoutEffect(
+      () => () => {
+        const callback = onFirstCardClose;
+        onFirstCardClose = null;
+        callback?.();
+      },
+      [],
+    );
+    return <span>25% used</span>;
+  }
+
+  function SecondTabProbe() {
+    useLayoutEffect(() => {
+      const notify = onSecondTabCommit;
+      onSecondTabCommit = null;
+      if (notify) queueMicrotask(() => queueMicrotask(notify));
+    }, []);
+    return null;
+  }
+
+  function FadeHarness() {
+    const [tab, setTab] = useState<"first" | "second">("first");
+    activeTabState = tab;
+    setActiveTab = setTab;
+    return (
+      <PortalProvider shouldAddRootHost={false}>
+        <button type="button">Outside</button>
+        <HoverCard>
+          <HoverCardTrigger focusable accessibilityLabel="Sidebar workspace">
+            <span>sidebar trigger</span>
+          </HoverCardTrigger>
+          <HoverCardContent placement="right" role="dialog" accessibilityLabel="Sidebar workspace">
+            <span>Workspace preview</span>
+          </HoverCardContent>
+        </HoverCard>
+        <RetainedPanelActivity active={tab === "first"}>
+          <WebChat>
+            <HoverCard>
+              <HoverCardTrigger focusable accessibilityLabel="First context window">
+                <FirstTriggerLabel />
+              </HoverCardTrigger>
+              <HoverCardContent placement="top" role="dialog" accessibilityLabel="Context window">
+                <FirstCardBody />
+              </HoverCardContent>
+            </HoverCard>
+          </WebChat>
+        </RetainedPanelActivity>
+        <RetainedPanelActivity active={tab === "second"}>
+          <WebChat>
+            <HoverCard>
+              <HoverCardTrigger focusable accessibilityLabel="Second context window">
+                <span>second trigger</span>
+              </HoverCardTrigger>
+              <HoverCardContent placement="top" role="dialog" accessibilityLabel="Context window">
+                <span>50% used</span>
+              </HoverCardContent>
+            </HoverCard>
+          </WebChat>
+        </RetainedPanelActivity>
+        {tab === "second" ? <SecondTabProbe /> : null}
+        <div data-testid="portal-host">
+          <FloatingPanelPortalHost />
+        </div>
+      </PortalProvider>
+    );
+  }
+
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+    .IS_REACT_ACT_ENVIRONMENT;
+  act(() => root.render(<FadeHarness />));
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    const host = container.querySelector('[data-testid="portal-host"]')!;
+
+    // 1. Cards outside retained panels keep Reanimated's 80 ms FadeOut on pointer dismissal.
+    await page.getByRole("button", { name: "Sidebar workspace" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Sidebar workspace" })).toBeVisible();
+    const outsideFade = observeNextFadeOutClone(host);
+    try {
+      await page.getByRole("button", { name: "Outside" }).hover();
+      await expect(outsideFade.promise).resolves.toEqual({
+        animationName: "FadeOut",
+        animationDuration: "0.08s",
+      });
+    } finally {
+      outsideFade.disconnect();
+    }
+    await expect.poll(() => host.querySelector('[role="dialog"]')).toBeNull();
+
+    // 2. Normal dismissal inside an active retained panel also keeps the 80 ms FadeOut clone.
+    await page.getByRole("button", { name: "First context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+    const activeEscapeFade = observeNextFadeOutClone(host);
+    try {
+      await userEvent.keyboard("{Escape}");
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+      await expect(activeEscapeFade.promise).resolves.toEqual({
+        animationName: "FadeOut",
+        animationDuration: "0.08s",
+      });
+    } finally {
+      activeEscapeFade.disconnect();
+    }
+    await expect.poll(() => host.querySelector('[role="dialog"]')).toBeNull();
+
+    // 3. Switching away while an already-dismissed clone is mid-FadeOut removes that clone before paint.
+    await page.getByRole("button", { name: "Outside" }).hover();
+    await page.getByRole("button", { name: "First context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+    const midFade = observeNextFadeOutClone(host, { pause: true });
+    try {
+      await page.getByRole("button", { name: "Outside" }).hover();
+      await expect(midFade.promise).resolves.toEqual({
+        animationName: "FadeOut",
+        animationDuration: "0.08s",
+      });
+    } finally {
+      midFade.disconnect();
+    }
+    expect(host.querySelector<HTMLElement>('[role="dialog"]')?.style.animationName).toBe("FadeOut");
+
+    await new Promise<void>((resolve) => {
+      onSecondTabCommit = resolve;
+      setTimeout(() => setActiveTab("second"), 0);
+    });
+    expect(activeTabState).toBe("second");
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+
+    // Return to first tab cleanly.
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    act(() => setActiveTab("first"));
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+
+    // 4. Escape -> re-hover during the 80 ms FadeOut -> switch tabs and hover second meter leaves zero 25% clones.
+    await page.getByRole("button", { name: "First context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+    const reopenFade = observeNextFadeOutClone(host, { pause: true });
+    try {
+      await userEvent.keyboard("{Escape}");
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+      await expect(reopenFade.promise).resolves.toEqual({
+        animationName: "FadeOut",
+        animationDuration: "0.08s",
+      });
+    } finally {
+      reopenFade.disconnect();
+    }
+    await page.getByRole("button", { name: "Outside" }).hover();
+    await page.getByRole("button", { name: "First context window" }).hover();
+    await expect.poll(() => firstOpenState).toBe(true);
+    // Both the in-flight Escape FadeOut clone and the reopened live card are mounted right before switching.
+    expect(host.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+
+    await new Promise<void>((resolve) => {
+      onSecondTabCommit = resolve;
+      setTimeout(() => setActiveTab("second"), 0);
+    });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+
+    await page.getByRole("button", { name: "Second context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+    for (let frame = 0; frame < 3; frame++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const dialogs = Array.from(host.querySelectorAll('[role="dialog"]'));
+      expect(dialogs.map((d) => d.textContent)).toEqual(["50% used"]);
+    }
+
+    // 5. Closing the card and switching tabs in back-to-back commits before Reanimated's
+    // MutationObserver reattaches the detached clone never leaks 25% used or overlaps cards.
+    await page.getByRole("button", { name: "Outside" }).hover();
+    await expect.poll(() => host.querySelector('[role="dialog"]')).toBeNull();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    act(() => setActiveTab("first"));
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+
+    await page.getByRole("button", { name: "First context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+    const cascadeTabFrames = createFrameSampler(() =>
+      Array.from(host.querySelectorAll('[role="dialog"]')).map((d) => d.textContent),
+    );
+    onFirstCardClose = () => {
+      setActiveTab("second");
+      cascadeTabFrames.start();
+    };
+    await userEvent.keyboard("{Escape}");
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    expect(activeTabState).toBe("second");
+    for (const texts of await cascadeTabFrames.promise) {
+      expect(texts).not.toContain("25% used");
+      expect(texts.length).toBeLessThanOrEqual(1);
+    }
+
+    await page.getByRole("button", { name: "Second context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+    for (let frame = 0; frame < 3; frame++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const dialogs = Array.from(host.querySelectorAll('[role="dialog"]'));
+      expect(dialogs.map((d) => d.textContent)).toEqual(["50% used"]);
+    }
+  } finally {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+  }
+});
+
+it("web restores an open hover card after a Suspense boundary temporarily hides the portal host", async () => {
+  let setSuspendedState!: (next: boolean) => void;
+  let resumeSuspense: (() => void) | null = null;
+  let suspensePromise: Promise<void> | null = null;
+  let hookOpen = false;
+
+  function TriggerStateProbe() {
+    hookOpen = useHoverCardOpen();
+    return <span>trigger</span>;
+  }
+
+  function MaybeSuspend({ suspended }: { suspended: boolean }) {
+    if (suspended) {
+      suspensePromise ??= new Promise<void>((resolve) => {
+        resumeSuspense = () => {
+          suspensePromise = null;
+          resumeSuspense = null;
+          resolve();
+        };
+      });
+      throw suspensePromise;
+    }
+    return null;
+  }
+
+  function SuspenseHarness() {
+    const [suspended, setSuspended] = useState(false);
+    const [nullFallback, setNullFallback] = useState(false);
+    setSuspendedState = setSuspended;
+    setNullFallbackState = setNullFallback;
+    return (
+      <PortalProvider shouldAddRootHost={false}>
+        <RetainedPanelActivity active>
+          <WebChat>
+            <HoverCard>
+              <HoverCardTrigger focusable accessibilityLabel="Context window">
+                <TriggerStateProbe />
+              </HoverCardTrigger>
+              <HoverCardContent placement="top" role="dialog" accessibilityLabel="Context window">
+                <span>25% used</span>
+              </HoverCardContent>
+            </HoverCard>
+          </WebChat>
+        </RetainedPanelActivity>
+        <div data-testid="portal-host">
+          <Suspense fallback={nullFallback ? null : "loading"}>
+            <MaybeSuspend suspended={suspended} />
+            <FloatingPanelPortalHost />
+          </Suspense>
+        </div>
+      </PortalProvider>
+    );
+  }
+
+  let setNullFallbackState!: (next: boolean) => void;
+  const visibleDialogs = (host: Element) =>
+    Array.from(host.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(
+      (el) => el.offsetParent !== null,
+    );
+
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+    .IS_REACT_ACT_ENVIRONMENT;
+  act(() => root.render(<SuspenseHarness />));
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    const host = container.querySelector('[data-testid="portal-host"]')!;
+    await page.getByRole("button", { name: "Context window" }).hover();
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+    expect(hookOpen).toBe(true);
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    act(() => setSuspendedState(true));
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    await expect.element(page.getByText("loading")).toBeVisible();
+    expect(visibleDialogs(host)).toHaveLength(0);
+    expect(hookOpen).toBe(true);
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () => {
+      setSuspendedState(false);
+      resumeSuspense?.();
+    });
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+
+    expect(hookOpen).toBe(true);
+    expect(visibleDialogs(host).map((d) => d.textContent)).toEqual(["25% used"]);
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
+
+    // Also cover fallback={null} where no fallback node insertion follows the hide commit.
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    act(() => {
+      setNullFallbackState(true);
+      setSuspendedState(true);
+    });
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    expect(visibleDialogs(host)).toHaveLength(0);
+    expect(hookOpen).toBe(true);
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () => {
+      setSuspendedState(false);
+      resumeSuspense?.();
+    });
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+
+    expect(hookOpen).toBe(true);
+    expect(visibleDialogs(host).map((d) => d.textContent)).toEqual(["25% used"]);
+    await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
   } finally {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
   }

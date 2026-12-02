@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -14,7 +15,7 @@ import {
   type RefObject,
 } from "react";
 import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "react-native";
-import { FadeIn } from "react-native-reanimated";
+import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal, usePortal } from "@gorhom/portal";
 import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
@@ -31,12 +32,21 @@ const CLOSE_GRACE_MS = 100;
 // a second one beside it for the grace period. Nested cards open on a higher layer.
 const openCardCloseByLayer = new Map<number, () => void>();
 
+// Setting removedAfterAnimation matches Reanimated's own guard in domUtils so its global
+// MutationObserver never reattaches a suppressed clone even when clone.remove() is the last record.
+function suppressExitClone(clone: HTMLElement): void {
+  (clone as HTMLElement & { removedAfterAnimation?: boolean }).removedAfterAnimation = true;
+  clone.remove();
+}
+
 interface HoverCardContextValue {
   open: boolean;
   layer: number;
   setTriggerRef: (node: View | null) => void;
   triggerRef: RefObject<View | null>;
   contentRef: RefObject<View | null>;
+  onExitClone: (clone: HTMLElement) => void;
+  clearExitClones: () => void;
   openNow: () => void;
   scheduleClose: () => void;
 }
@@ -82,6 +92,54 @@ function WebHoverCard({
   const [open, setOpen] = useState(false);
   // Closed in the inactive commit, so the portal leaves before a retained chat freezes.
   const isOpen = enabled && open;
+  const cardId = useId();
+  const panelActiveRef = useRef(panelActive);
+  const isOpenRef = useRef(isOpen);
+  const exitEpochRef = useRef(0);
+
+  const clearExitClones = useCallback(() => {
+    exitEpochRef.current += 1;
+    for (const clone of document.querySelectorAll<HTMLElement>("[data-hover-card-exit]")) {
+      if (clone.dataset.hoverCardExit === cardId) {
+        suppressExitClone(clone);
+      }
+    }
+  }, [cardId]);
+
+  // Updated in insertion phase so portal unmount cleanups in the same commit see the new state.
+  useInsertionEffect(() => {
+    panelActiveRef.current = panelActive;
+    isOpenRef.current = isOpen;
+    return () => {
+      isOpenRef.current = false;
+    };
+  }, [isOpen, panelActive]);
+
+  useLayoutEffect(() => {
+    if (!panelActive) {
+      clearExitClones();
+    }
+  }, [clearExitClones, panelActive]);
+
+  const onExitClone = useCallback(
+    (clone: HTMLElement) => {
+      if (!panelActiveRef.current || isOpenRef.current) {
+        suppressExitClone(clone);
+        return;
+      }
+      const epoch = exitEpochRef.current;
+      clone.dataset.hoverCardExit = cardId;
+      // If a synchronous follow-up commit deactivates the panel or changes portalHostName before
+      // Reanimated's MutationObserver reattaches this detached clone, clearExitClones' DOM query
+      // cannot see it yet; checking the epoch in the microtask suppresses it before paint.
+      queueMicrotask(() => {
+        if (exitEpochRef.current !== epoch) {
+          suppressExitClone(clone);
+        }
+      });
+    },
+    [cardId],
+  );
   const graceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Read when focus arrives: by focusout the element losing focus no longer matches :focus-visible.
   const keyboardFocusedRef = useRef(false);
@@ -283,10 +341,12 @@ function WebHoverCard({
       setTriggerRef,
       triggerRef,
       contentRef,
+      onExitClone,
+      clearExitClones,
       openNow,
       scheduleClose,
     }),
-    [isOpen, layer, setTriggerRef, openNow, scheduleClose],
+    [isOpen, layer, setTriggerRef, onExitClone, clearExitClones, openNow, scheduleClose],
   );
 
   return (
@@ -343,6 +403,16 @@ interface HoverCardContentProps {
 export function HoverCardContent(props: HoverCardContentProps): ReactElement | null {
   const ctx = useContext(HoverCardContext);
   const portalHostName = useFloatingPanelPortalHostName();
+  const prevHostNameRef = useRef(portalHostName);
+  const clearExitClones = ctx?.clearExitClones;
+
+  useLayoutEffect(() => {
+    if (prevHostNameRef.current !== portalHostName) {
+      prevHostNameRef.current = portalHostName;
+      clearExitClones?.();
+    }
+  }, [clearExitClones, portalHostName]);
+
   if (!ctx?.open) return null;
   return (
     <HoverCardPortal key={portalHostName} hostName={portalHostName}>
@@ -351,6 +421,7 @@ export function HoverCardContent(props: HoverCardContentProps): ReactElement | n
         layer={ctx.layer}
         triggerRef={ctx.triggerRef}
         contentRef={ctx.contentRef}
+        onExitClone={ctx.onExitClone}
       />
     </HoverCardPortal>
   );
@@ -401,6 +472,7 @@ function HoverCardSurface({
   layer,
   triggerRef,
   contentRef,
+  onExitClone,
   placement,
   alignment = "center",
   offset = 4,
@@ -413,9 +485,21 @@ function HoverCardSurface({
   layer: number;
   triggerRef: RefObject<View | null>;
   contentRef: RefObject<View | null>;
+  onExitClone: (clone: HTMLElement) => void;
 }): ReactElement {
   const overlayRef = useRef<View>(null);
+  const surfaceNodesRef = useRef<{ overlay: HTMLElement | null; surface: HTMLElement | null }>({
+    overlay: null,
+    surface: null,
+  });
   const [position, setPosition] = useState<CardPosition | null>(null);
+
+  useLayoutEffect(() => {
+    surfaceNodesRef.current = {
+      overlay: overlayRef.current as unknown as HTMLElement | null,
+      surface: contentRef.current as unknown as HTMLElement | null,
+    };
+  }, [contentRef]);
 
   const place = useCallback(() => {
     const triggerRect = readDomRect(triggerRef.current);
@@ -454,11 +538,10 @@ function HoverCardSurface({
       pointerEvents="box-none"
       style={[styles.portalOverlay, { zIndex: layer }]}
     >
-      {/* Web-only: omit Reanimated's exiting animation, which clones the unmounted node onto the
-          portal host and paints stale cards across tab switches and sibling replacements. */}
       <FloatingSurface
         ref={contentRef}
         entering={FadeIn.duration(80)}
+        exiting={FadeOut.duration(80)}
         collapsable={false}
         onLayout={place}
         role={role}
@@ -468,9 +551,35 @@ function HoverCardSurface({
         frameStyle={frameStyle}
       >
         {children}
+        <HoverCardExitTracker surfaceNodesRef={surfaceNodesRef} onExitClone={onExitClone} />
       </FloatingSurface>
     </View>
   );
+}
+
+// Rendered as a child of FloatingSurface so its layout cleanup runs right after Reanimated's
+// componentWillUnmount appends an exiting clone to the overlay, without touching the live surface
+// itself (which stays mounted across Suspense hide/reveal while Reanimated restores its children).
+function HoverCardExitTracker({
+  surfaceNodesRef,
+  onExitClone,
+}: {
+  surfaceNodesRef: RefObject<{ overlay: HTMLElement | null; surface: HTMLElement | null }>;
+  onExitClone: (clone: HTMLElement) => void;
+}): null {
+  useLayoutEffect(() => {
+    const nodes = surfaceNodesRef;
+    return () => {
+      const { overlay, surface } = nodes.current;
+      if (!overlay) return;
+      for (const child of Array.from(overlay.children)) {
+        if (child instanceof HTMLElement && child !== surface) {
+          onExitClone(child);
+        }
+      }
+    };
+  }, [onExitClone, surfaceNodesRef]);
+  return null;
 }
 
 const styles = StyleSheet.create((theme) => ({
