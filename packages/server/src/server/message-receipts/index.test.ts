@@ -10,6 +10,35 @@ afterEach(async () => {
     directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
 });
+
+test("status reconciles a host queue entry and completed receipt without dispatch", async () => {
+  const { requests, directory } = await fixture();
+  const request = { prompt: "queued" };
+  const fingerprint = fingerprintRequest(request);
+  let queued: string | undefined;
+  const input = {
+    agentId: "agent",
+    messageId: "status",
+    request,
+    queuedFingerprint: async () => queued,
+  };
+  expect(await requests.getStatus(input)).toEqual({ status: "unknown" });
+  queued = "different";
+  await expect(requests.getStatus(input)).rejects.toThrow("agent_request_key_conflict");
+  queued = fingerprint;
+  expect(await requests.getStatus(input)).toEqual({ status: "accepted" });
+  queued = undefined;
+  expect(await requests.getStatus(input)).toEqual({ status: "unknown" });
+  await requests.complete({ ...input, fingerprint });
+  expect(
+    await new MessageReceipts(directory).getStatus({
+      ...input,
+      queuedFingerprint: async () => {
+        throw Error("must not inspect queue");
+      },
+    }),
+  ).toEqual({ status: "accepted" });
+});
 async function fixture() {
   const directory = await mkdtemp(path.join(tmpdir(), "agent-requests-"));
   directories.push(directory);
