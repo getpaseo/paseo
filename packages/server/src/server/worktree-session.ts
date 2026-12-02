@@ -19,7 +19,6 @@ import {
   getWorktreeSetupProgressResults,
 } from "./worktree-bootstrap.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
-import type { ServiceProxySubsystem } from "./service-proxy.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import {
   getWorktreeSetupCommands,
@@ -59,11 +58,9 @@ interface CreatePaseoWorktreeInBackgroundDependencies {
   emit: EmitSessionMessage;
   sessionLogger: Logger;
   terminalManager: TerminalManager | null;
-  serviceProxy: ServiceProxySubsystem | null;
   scriptRuntimeStore: WorkspaceScriptRuntimeStore | null;
   getDaemonTcpPort: (() => number | null) | null;
   getDaemonTcpHost: (() => string | null) | null;
-  serviceProxyPublicBaseUrl?: string | null;
   onScriptsChanged: ((workspaceId: string, workspaceDirectory: string) => void) | null;
   /** Plugins' lifecycle, for `command.run.before` on setup commands. */
   lifecycle: Pick<PluginLifecycle, "before"> | null;
@@ -218,6 +215,7 @@ export async function handlePaseoWorktreeArchiveRequest(
       branchName: msg.branchName,
       workspaceId: msg.workspaceId,
       scope: msg.scope,
+      force: msg.force,
     });
     if (!result.ok) {
       dependencies.emit({
@@ -240,6 +238,8 @@ export async function handlePaseoWorktreeArchiveRequest(
       payload: {
         success: true,
         removedAgents: result.removedAgents,
+        removedDirectory: result.removedDirectory,
+        directoryLeftBehind: result.directoryLeftBehind,
         error: null,
         requestId,
       },

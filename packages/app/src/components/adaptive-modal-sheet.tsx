@@ -26,6 +26,7 @@ import {
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { AdaptiveTextInput } from "@/components/adaptive-text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
@@ -55,9 +56,14 @@ export interface SheetHeaderSearch {
   resetKey?: string | number;
   placeholder?: string;
   autoFocus?: boolean;
+  inputRef?: React.RefObject<EditingTextInputHandle | null>;
   testID?: string;
 }
 
+/**
+ * One step back inside the sheet, such as from a page to the one before it. Android Back takes
+ * this step too, and closes the sheet only when the header has no back.
+ */
 export interface SheetHeaderBack {
   onPress: () => void;
   label?: string;
@@ -410,6 +416,29 @@ export function SheetHeaderIconButton({
   );
 }
 
+/** The header's overflow trigger. Place it inside the `DropdownMenu` that holds its rows. */
+export function SheetHeaderMenuButton({
+  icon,
+  label,
+  testID,
+}: {
+  icon: LucideIcon;
+  /** The accessible name, also shown as the desktop tooltip. */
+  label: string;
+  testID?: string;
+}) {
+  const compact = useIsCompactFormFactor();
+  return (
+    <ToolbarButton kind="menu" label={label} compact={compact} testID={testID}>
+      <ThemedHeaderGlyph
+        icon={icon}
+        size={iconButtonChromeGlyphSize("large", compact)}
+        uniProps={mutedIconColorMapping}
+      />
+    </ToolbarButton>
+  );
+}
+
 function SheetHeaderBackButton({ back }: { back: SheetHeaderBack }) {
   const { t } = useTranslation();
   return (
@@ -489,6 +518,7 @@ export function SheetHeaderView({
         <View style={styles.searchRow}>
           <Search size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
           <AdaptiveTextInput
+            ref={search.inputRef}
             // @ts-expect-error - outlineStyle is web-only
             style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
             placeholder={search.placeholder ?? t("common.actions.search")}
@@ -530,6 +560,7 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
         <View style={styles.inlineSearchRow}>
           <Search size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
           <AdaptiveTextInput
+            ref={header.search.inputRef}
             // @ts-expect-error - outlineStyle is web-only
             style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
             placeholder={header.search.placeholder ?? t("common.actions.search")}
@@ -597,8 +628,8 @@ export interface AdaptiveModalSheetProps {
   /** Re-establishes caller-owned contexts inside the native or compact sheet portal. */
   contextBridge?: ContextBridge | null;
   /**
-   * Keys the body handles while the sheet is the top overlay, such as list navigation. Escape
-   * always closes the sheet. Return true from `onKeyDown` to claim the key.
+   * Keys the body handles while the sheet is the top overlay, such as list navigation. Return true
+   * from `onKeyDown` to claim the key. Escape closes the sheet unless the body lists it and claims it.
    */
   keyboard?: SheetKeyboard;
 }
@@ -711,10 +742,17 @@ export function AdaptiveModalSheet({
     }
   }, [visible]);
 
+  const headerBack = header?.back?.onPress;
+  const handleBack = useCallback(() => {
+    if (!headerBack) return false;
+    headerBack();
+    return true;
+  }, [headerBack]);
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible,
     isEnabled: isSheet,
     onClose,
+    onBack: handleBack,
   });
   const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);
   const [isWebClosing, setIsWebClosing] = useState(false);
@@ -756,12 +794,18 @@ export function AdaptiveModalSheet({
       }
       event.preventDefault();
       event.stopPropagation();
+      // A body that lists Escape among its keys undoes its own step first, such as a page that
+      // returns to the one before it; Escape closes the sheet when the body has nothing to undo.
+      if (keyboard?.keys.includes("Escape") && keyboard.onKeyDown(event)) return true;
       onClose();
       return true;
     },
     [keyboard, onClose],
   );
-  const overlayKeys = useMemo(() => ["Escape", ...(keyboard?.keys ?? [])], [keyboard?.keys]);
+  const overlayKeys = useMemo(
+    () => ["Escape", ...(keyboard?.keys ?? []).filter((key) => key !== "Escape")],
+    [keyboard?.keys],
+  );
   const setOverlayScope = useOverlayRegistration({
     keys: overlayKeys,
     active: visible,

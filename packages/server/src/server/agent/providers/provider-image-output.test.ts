@@ -1,18 +1,45 @@
 import { AsyncLocalStorage, createHook } from "node:async_hooks";
-import { existsSync, rmSync, statSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  statSync,
+  readFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import MarkdownIt from "markdown-it";
 import { projectTimelineRows } from "../timeline-projection.js";
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   MAX_PROVIDER_IMAGE_BYTES,
   isProviderImageMarkdown,
-  materializeProviderImage,
   renderProviderImageOutputAsAssistantMarkdown,
 } from "./provider-image-output.js";
 
 const HASH = "a".repeat(64);
+
+// Materialized images live under the paseo home now, so without this every test
+// run would read and delete the developer's real provider images.
+const originalPaseoHome = process.env.PASEO_HOME;
+let testHome: string | null = null;
+let materializeProviderImage: typeof import("./provider-image-output.js").materializeProviderImage;
+
+function useTempPaseoHome(): string {
+  testHome = mkdtempSync(path.join(os.tmpdir(), "paseo-provider-images-"));
+  process.env.PASEO_HOME = testHome;
+  return testHome;
+}
+
+function attachmentsDir(): string {
+  if (!testHome) {
+    throw new Error("useTempPaseoHome() must run before reading the attachments dir.");
+  }
+  return path.join(testHome, "paseo-attachments");
+}
 
 async function renderImageMarkdown(imagePath: string): Promise<string> {
   const item = await renderProviderImageOutputAsAssistantMarkdown({ path: imagePath });
@@ -69,21 +96,71 @@ describe("isProviderImageMarkdown", () => {
     expect(markdown).toBe("\n\n![Image](file:///tmp/screenshot%231%3Fdraft.png)\n\n");
   });
 
-  test("preserves double-leading slashes in POSIX file paths", async () => {
-    const markdown = await renderImageMarkdown("//tmp/screenshot#1.png");
-
-    expect(markdown).toBe("\n\n![Image](file:////tmp/screenshot%231.png)\n\n");
+  test.each([
+    ["drive path", "C:\\foo\\bar.png", "file:///C:/foo/bar.png"],
+    ["extended-length local drive path", "\\\\?\\C:\\foo\\bar.png", "file:///C:/foo/bar.png"],
+    [
+      "UNC backslash path",
+      "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+    ],
+    [
+      "UNC forward-slash path",
+      "//wsl.localhost/Ubuntu/home/me/proj/shot.png",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+    ],
+    [
+      "extended UNC path",
+      "\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+    ],
+    [
+      "UNC file URI",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
+    ],
+  ])("formats %s in provider markdown output", async (_label, imagePath, expectedUri) => {
+    expect(await renderImageMarkdown(imagePath)).toBe(`\n\n![Image](${expectedUri})\n\n`);
   });
 
   test.each([
-    ["UNC", "\\\\server\\share\\shot#1.png", "file://server/share/shot%231.png"],
-    [
-      "extended UNC",
-      "\\\\?\\UNC\\server\\share\\shot?draft.png",
-      "file://server/share/shot%3Fdraft.png",
-    ],
-  ])("encodes %s image paths as file URIs", async (_label, imagePath, expectedSource) => {
-    expect(await renderImageMarkdown(imagePath)).toBe(`\n\n![Image](${expectedSource})\n\n`);
+    ["Win32 device pipe path", "\\\\.\\pipe\\foo"],
+    ["Win32 forward-slash device pipe path", "//./pipe/foo"],
+    ["Win32 volume device path", "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}"],
+    ["Win32 globalroot device path", "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x.png"],
+    ["malformed file URI without share", "file://host"],
+    ["single-slash file URI", "file:/tmp/x.png"],
+    ["device path in file URI", "file:///\\\\.\\pipe\\foo"],
+  ])("omits %s in provider markdown output", async (_label, imagePath) => {
+    expect(await renderProviderImageOutputAsAssistantMarkdown({ path: imagePath })).toEqual({
+      type: "assistant_message",
+      text: "Image output was omitted because it was not available as a file path or URL.",
+    });
+  });
+
+  test("returns null when no path, url, or data is provided", async () => {
+    expect(await renderProviderImageOutputAsAssistantMarkdown({})).toBeNull();
+  });
+
+  test("preserves local drive file URIs and HTTPS URLs in provider markdown output", async () => {
+    expect(await renderImageMarkdown("file:///C:/foo/bar.png")).toBe(
+      "\n\n![Image](file:///C:/foo/bar.png)\n\n",
+    );
+    expect(await renderImageMarkdown("file:///tmp/chart.png?v=1#preview")).toBe(
+      "\n\n![Image](file:///tmp/chart.png)\n\n",
+    );
+    expect(await renderImageMarkdown("file:///tmp/screenshot%231%3Fdraft.png?v=2#preview")).toBe(
+      "\n\n![Image](file:///tmp/screenshot%231%3Fdraft.png)\n\n",
+    );
+    expect(await renderImageMarkdown("\\\\?\\C:\\foo\\bar.png")).toBe(
+      "\n\n![Image](file:///C:/foo/bar.png)\n\n",
+    );
+    expect(
+      await renderProviderImageOutputAsAssistantMarkdown({ url: "https://example.com/a.png" }),
+    ).toEqual({
+      type: "assistant_message",
+      text: "\n\n![Image](https://example.com/a.png)\n\n",
+    });
   });
 
   test("rejects user-authored markdown that is not a materialized attachment", () => {
@@ -95,28 +172,95 @@ describe("isProviderImageMarkdown", () => {
   });
 });
 
+beforeEach(async () => {
+  useTempPaseoHome();
+  vi.resetModules();
+  ({ materializeProviderImage } = await import("./provider-image-output.js"));
+});
+
+afterEach(() => {
+  if (originalPaseoHome === undefined) {
+    delete process.env.PASEO_HOME;
+  } else {
+    process.env.PASEO_HOME = originalPaseoHome;
+  }
+  if (testHome) {
+    rmSync(testHome, { recursive: true, force: true });
+    testHome = null;
+  }
+});
+
 describe("materializeProviderImage", () => {
-  test("recreates the private temp directory if the cached directory is removed", async () => {
+  test("recreates the private directory if the cached directory is removed", async () => {
     const first = await materializeProviderImage({
       data: "YWJjMTIz",
       mimeType: "image/png",
     });
-    const firstDir = path.dirname(first.path);
     expect(existsSync(first.path)).toBe(true);
 
-    rmSync(firstDir, { recursive: true, force: true });
+    rmSync(path.dirname(first.path), { recursive: true, force: true });
 
     const second = await materializeProviderImage({
       data: "ZGVmNDU2",
       mimeType: "image/png",
     });
-    const secondDir = path.dirname(second.path);
 
-    try {
-      expect(existsSync(second.path)).toBe(true);
-    } finally {
-      rmSync(secondDir, { recursive: true, force: true });
+    expect(existsSync(second.path)).toBe(true);
+  });
+
+  test("stores images in a stable directory under the paseo home", async () => {
+    const result = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
+
+    // A fixed directory, not a per-process mkdtemp one — the old shape is what
+    // let the OS reap these images out from under the app after ~3 days.
+    expect(path.dirname(result.path)).toBe(attachmentsDir());
+    expect(path.basename(path.dirname(result.path))).toBe("paseo-attachments");
+    // Mode assertions live in the .posix suite: Windows ignores mkdir/writeFile
+    // modes and reports 0o666, so asserting them here fails on that runner.
+  });
+
+  test("is idempotent for the same bytes across daemon restarts", async () => {
+    const first = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
+
+    // Reload the module while retaining the files from the previous instance.
+    vi.resetModules();
+    const restarted = await import("./provider-image-output.js");
+    const second = await restarted.materializeProviderImage({
+      data: "YWJjMTIz",
+      mimeType: "image/png",
+    });
+
+    expect(second.path).toBe(first.path);
+    expect(readdirSync(attachmentsDir())).toHaveLength(1);
+  });
+
+  test("emits markdown that isProviderImageMarkdown still recognizes", async () => {
+    const item = await renderProviderImageOutputAsAssistantMarkdown(
+      { data: "YWJjMTIz", mimeType: "image/png" },
+      { materialize: materializeProviderImage },
+    );
+
+    if (!item || item.type !== "assistant_message") {
+      throw new Error("Expected provider image output to render as assistant markdown.");
     }
+    expect(isProviderImageMarkdown(item.text)).toBe(true);
+  });
+
+  // The whole point of moving out of the temp dir is that nothing deletes these
+  // behind the user's back. An age-based sweep would reintroduce that on a
+  // longer fuse, because mtime cannot tell a referenced image from an abandoned
+  // one and reading a transcript never touches the file.
+  test("keeps images no matter how old they are", async () => {
+    const image = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
+    const longAgoSeconds = Date.now() / 1000 - 365 * 24 * 60 * 60;
+    utimesSync(image.path, longAgoSeconds, longAgoSeconds);
+
+    // Reloading the module must not sweep images referenced by older transcripts.
+    vi.resetModules();
+    const restarted = await import("./provider-image-output.js");
+    await restarted.materializeProviderImage({ data: "Z2hpNzg5", mimeType: "image/png" });
+
+    expect(existsSync(image.path)).toBe(true);
   });
 });
 

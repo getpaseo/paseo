@@ -72,22 +72,33 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
   return violations;
 }
 
+const typeCheckConfigPath = path.resolve(sourceDirectory, "../tsconfig.examples.json");
+const typeCheckOptions = ts.parseJsonConfigFileContent(
+  ts.readConfigFile(typeCheckConfigPath, ts.sys.readFile).config,
+  ts.sys,
+  path.dirname(typeCheckConfigPath),
+).options;
+const typeCheckFile = path.resolve(
+  sourceDirectory,
+  "../../../plugin-examples/skill-example/client/example.tsx",
+);
+// Every snippet compiles against the same SDK, library, and dependency declarations. Parsing them
+// once keeps each check to the snippet itself; a fresh parse per check can pass the test timeout
+// on a slow runner.
+const sharedSourceFiles = new Map<string, ts.SourceFile | undefined>();
+
 function typeErrors(code: string): string[] {
-  const configPath = path.resolve(sourceDirectory, "../tsconfig.examples.json");
-  const { config } = ts.readConfigFile(configPath, ts.sys.readFile);
-  const { options } = ts.parseJsonConfigFileContent(config, ts.sys, path.dirname(configPath));
-  const file = path.resolve(
-    sourceDirectory,
-    "../../../plugin-examples/skill-example/client/example.tsx",
-  );
-  const host = ts.createCompilerHost(options);
+  const host = ts.createCompilerHost(typeCheckOptions);
   const getSourceFile = host.getSourceFile;
-  host.getSourceFile = (name, language, ...rest) =>
-    path.resolve(name) === file
-      ? ts.createSourceFile(name, code, language)
-      : getSourceFile.call(host, name, language, ...rest);
-  host.fileExists = (name) => path.resolve(name) === file || ts.sys.fileExists(name);
-  const program = ts.createProgram([file], options, host);
+  host.getSourceFile = (name, language, ...rest) => {
+    if (path.resolve(name) === typeCheckFile) return ts.createSourceFile(name, code, language);
+    if (!sharedSourceFiles.has(name)) {
+      sharedSourceFiles.set(name, getSourceFile.call(host, name, language, ...rest));
+    }
+    return sharedSourceFiles.get(name);
+  };
+  host.fileExists = (name) => path.resolve(name) === typeCheckFile || ts.sys.fileExists(name);
+  const program = ts.createProgram([typeCheckFile], typeCheckOptions, host);
   return ts
     .getPreEmitDiagnostics(program)
     .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
@@ -208,6 +219,129 @@ describe("plugin panel SDK boundary", () => {
         client.addWorkspacePanel({ id: "old-agent", title: "Old", icon: "File", context: "agent", Component: OldAgent });
         client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", Component: OldWorkspace });
         client.addAgentPanel({ id: "agent", title: "Agent", icon: "File", Component: Agent });
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin workspace layout SDK boundary", () => {
+  it("lets a panel arrange and read a workspace through one handle", () => {
+    expect(
+      typeErrors(`
+      import {
+        PluginWorkspaceUnavailableError,
+        useWorkspaceLayout,
+        type PluginAgentPanelProps,
+        type PluginClientContext,
+        type PluginLayoutTab,
+        type PluginOpenTabOptions,
+        type PluginPane,
+        type PluginPanelLocation,
+        type PluginPanelTarget,
+        type PluginPanelTargetParams,
+        type PluginTabLocation,
+        type PluginTabPlacement,
+        type PluginWorkspaceLayout,
+        type PluginWorkspaceLayoutEvent,
+        type PluginWorkspaceLayoutState,
+      } from "@getpaseo/plugin/client";
+      function focusedFile(state: PluginWorkspaceLayoutState): string | null {
+        const tab: PluginLayoutTab | undefined = state.tabs.find((entry) => entry.id === state.focusedTabId);
+        return tab?.panelId === "paseo/file" ? String(tab.params.path) : null;
+      }
+      function ReviewPanel({ workspaceId, params }: PluginAgentPanelProps) {
+        const layout: PluginWorkspaceLayout = useWorkspaceLayout(workspaceId);
+        const path: string | null = useWorkspaceLayout(workspaceId, focusedFile);
+        function arrange() {
+          const agentParams: PluginPanelTargetParams = { agentId: params.agentId };
+          const target: PluginPanelTarget = { panelId: "paseo/agent", params: agentParams };
+          const agent: PluginTabLocation = layout.open(target);
+          if (!agent.paneId) return;
+          const placement: PluginTabPlacement = { type: "split", paneId: agent.paneId, side: "right", size: 0.4 };
+          const options: PluginOpenTabOptions = { placement };
+          const review = layout.open({ panelId: "review", params: agentParams }, options);
+          layout.open({ panelId: "paseo/diff" }, { placement: { type: "pane", paneId: agent.paneId }, intent: "background" });
+          layout.open({ panelId: "acme-coverage/report" }, { placement: { type: "beside" }, intent: "new" });
+          layout.open({ panelId: "findings" }, { placement: { type: "explorer" }, intent: "reveal" });
+          const moved: PluginTabLocation = layout.move(review.tabId, { type: "focused" });
+          layout.focus(moved.tabId);
+          layout.close(moved.tabId);
+          layout.closePane(agent.paneId);
+          layout.explorer.show();
+          layout.explorer.hide();
+          layout.explorer.toggle();
+          const stop: () => void = layout.subscribe((event: PluginWorkspaceLayoutEvent) => {
+            const type: "changed" = event.type;
+          });
+          const state = layout.get();
+          const pane: PluginPane | undefined = state.panes[0];
+          const kind: "main" | "explorer" | undefined = pane?.kind;
+          const locations: readonly PluginPanelLocation[] = state.tabs[0]?.locations ?? [];
+          // @ts-expect-error reads are not writable
+          state.tabs = [];
+          // @ts-expect-error the split tree is not exposed
+          state.root;
+          // @ts-expect-error arranging is not navigating
+          layout.navigate();
+          // @ts-expect-error placements name places a user can see
+          layout.open({ panelId: "findings" }, { placement: { type: "group" } });
+          // @ts-expect-error params are strings and numbers
+          layout.open({ panelId: "findings", params: { nested: {} } });
+        }
+        function guarded() {
+          try {
+            arrange();
+          } catch (error) {
+            if (!(error instanceof PluginWorkspaceUnavailableError)) throw error;
+          }
+        }
+        return null;
+      }
+      export default function contribute(client: PluginClientContext) {
+        client.addAgentPanel({ id: "review", title: "Review", icon: "File", Component: ReviewPanel });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin workspace layout reach SDK boundary", () => {
+  it("reaches the handle from the entry context, workspace and agent commands, and a tab", () => {
+    expect(
+      typeErrors(`
+      import {
+        type PluginClientContext,
+        type PluginWorkspaceLayout,
+        type PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      function Panel({ tab }: PluginWorkspacePanelProps) {
+        const id: string = tab.id;
+        // @ts-expect-error the host names the tab
+        tab.id = "other";
+        return null;
+      }
+      export default function contribute(client: PluginClientContext) {
+        client.addWorkspacePanel({ id: "panel", title: "Panel", icon: "File", Component: Panel });
+        const layout: PluginWorkspaceLayout = client.workspaceLayout("workspace-1");
+        client.addCommandCenterItem({ id: "workspace", title: "Workspace", icon: "File", context: "workspace",
+          onSelect({ workspaceLayout }) { workspaceLayout.open({ panelId: "panel" }); } });
+        client.addSlashCommand({ name: "aside", description: "Aside", argumentHint: "<message>", context: "agent",
+          async onSubmit({ args, agent, workspace, paseo, workspaceLayout }) {
+            const aside = await paseo.workspaces.ref(workspace.id).agents.create({
+              config: { provider: \`\${agent.provider}/\${agent.model}\` },
+              parent: agent.id,
+              prompt: args,
+            });
+            workspaceLayout.open({ panelId: "paseo/agent", params: { agentId: aside.id } }, { placement: { type: "explorer" } });
+          } });
+        client.addCommandCenterItem({ id: "global", title: "Global", icon: "File", context: "global",
+          onSelect(context) {
+            // @ts-expect-error a global command has no workspace to arrange
+            context.workspaceLayout;
+          } });
+        return () => {};
       }
     `),
     ).toEqual([]);
@@ -507,6 +641,7 @@ describe("agent session reload SDK boundary", () => {
         const agent = paseo.agents.ref("chosen-agent");
         const read: PaseoAgentRefetchResult | null = await agent.refresh("read-snapshot");
         const reopened: PaseoAgentRefetchResult | null = await agent.reload({ requestId: "reload-session" });
+        await agent.send("Answer decision", { activeTurnBehavior: "queue" });
         await agent.reload();
         // @ts-expect-error reload options can grow without a positional signature change
         await agent.reload("reload-session");
@@ -589,6 +724,8 @@ describe("sidebar data SDK boundary", () => {
       import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
       function Panel({ workspace, agent }: { workspace: WorkspaceRef; agent: AgentRef }) {
         const snapshot: PluginWorkspaceSnapshot | null = useWorkspace(workspace);
+        const workspaceIssues: unknown = snapshot?.metadata.issues;
+        void workspaceIssues;
         const title: string | null = useWorkspace("workspace", item => item.name);
         const status = useAgent(agent, item => ({ status: item.status }), (a, b) => a?.status === b?.status);
         const agentSnapshot = useAgent(agent);
@@ -600,6 +737,7 @@ describe("sidebar data SDK boundary", () => {
         const paseo = usePaseo();
         void paseo.workspaces.ref(workspace).setPinned(true);
         void paseo.workspaces.ref(workspace).setLabel("Later", { assigned: true });
+        void paseo.workspaces.ref(workspace).setMetadata({ issues: ["https://github.com/getpaseo/paseo/issues/1"], body: null });
         void paseo.workspaces.ref("old-id").setTitle("Title");
         if (projects[0]) { paseo.projects.ref(projects[0]).open(); void paseo.projects.ref(projects[0]).createWorkspace(); }
         if (terminals[0]) { paseo.terminals.ref(terminals[0]).focus(); void paseo.terminals.ref(terminals[0]).kill(); }
@@ -688,6 +826,164 @@ describe("worktree manager SDK boundary", () => {
             return { path: "/tmp/wt" };
           },
         });
+        return dispose;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin notifications SDK boundary", () => {
+  it("types server notification sends and client tap handlers with capabilities and cleanup", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginServerContext,
+        PluginNotifications,
+        PluginNotificationSendInput,
+        PluginNotificationSendResult,
+        PluginNotificationOpenTarget,
+      } from "@getpaseo/plugin/server";
+      import type {
+        PluginClientContext,
+        PluginHostNavigationActions,
+        PluginNotificationOpenContext,
+        PluginNotificationOpenEvent,
+        PluginNotificationOpenHandler,
+      } from "@getpaseo/plugin/client";
+
+      export async function sendFromServer(server: PluginServerContext) {
+        const notifications: PluginNotifications = server.notifications;
+        const target: PluginNotificationOpenTarget = {
+          type: "screen",
+          screenId: "details",
+          params: { id: "42" },
+        };
+        const input: PluginNotificationSendInput = {
+          title: "Build failed",
+          body: "Check the logs",
+          key: "build:42",
+          open: target,
+          data: { buildId: 42, ok: false, tags: ["ci"] },
+        };
+        const result: PluginNotificationSendResult = await notifications.send(input);
+        if (result.status === "sent") {
+          const id: string = result.notificationId;
+          void id;
+        }
+        await server.notifications.send({
+          title: "Agent ready",
+          body: "Done",
+          open: { type: "agent", agentId: "agent-1" },
+        });
+        await server.notifications.send({
+          title: "Workspace ready",
+          body: "Done",
+          open: { type: "workspace", workspaceId: "ws-1" },
+        });
+        // @ts-expect-error data must be JSON values
+        await server.notifications.send({ title: "Bad", body: "Bad", data: { fn: () => {} } });
+        // @ts-expect-error open target requires a known type discriminant
+        await server.notifications.send({ title: "Bad", body: "Bad", open: { type: "unknown" } });
+      }
+
+      export function contributeClient(client: PluginClientContext) {
+        const handler: PluginNotificationOpenHandler = (context: PluginNotificationOpenContext) => {
+          const navigation: PluginHostNavigationActions = context.navigation;
+          void navigation;
+          const event: PluginNotificationOpenEvent = context.event;
+          const kind: "opened" = event.type;
+          const id: string = event.notificationId;
+          void kind;
+          void id;
+          // @ts-expect-error event fields are read-only
+          event.notificationId = "other";
+          if (event.data) {
+            // @ts-expect-error event data record is read-only
+            event.data.extra = "nope";
+          }
+          if (typeof event.data?.agentId === "string") {
+            context.navigation.openAgent({ agentId: event.data.agentId, focusHost: true });
+          } else if (typeof event.data?.workspaceId === "string") {
+            context.navigation.openWorkspace({ workspaceId: event.data.workspaceId });
+          } else {
+            context.openScreen({ screenId: "main", params: { from: "notification" } });
+          }
+        };
+        const cleanup = client.onNotificationOpen(handler);
+        return cleanup;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("tunnel provider SDK boundary", () => {
+  it("types tunnel provider registration, status union, lifecycle events, and cleanup", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginServerContext,
+        TunnelEvent,
+        TunnelOpenContext,
+        TunnelProviderRegistration,
+        TunnelProviderStatus,
+        TunnelStability,
+        TunnelStatusContext,
+        TunnelTarget,
+      } from "@getpaseo/plugin/server";
+
+      export default function contribute(server: PluginServerContext) {
+        const provider: TunnelProviderRegistration = {
+          id: "acme-tunnel",
+          label: "Acme Tunnel",
+          description: "Expose local HTTP targets through Acme.",
+          docsUrl: "https://example.com/docs/tunnel",
+          async status({ paseo, signal }: TunnelStatusContext): Promise<TunnelProviderStatus> {
+            void paseo;
+            if (signal.aborted) {
+              return {
+                status: "unavailable",
+                reason: "Probe aborted",
+                installUrl: "https://example.com/install",
+                fixHint: "Retry the probe.",
+              };
+            }
+            return { status: "available", detail: "v1.0.0" };
+          },
+          async open(target: TunnelTarget, { paseo, signal, report }: TunnelOpenContext) {
+            const id: string = target.id;
+            const host: string = target.host;
+            const port: number = target.port;
+            const label: string | undefined = target.label;
+            const slug: string | undefined = target.slug;
+            void [id, host, port, label, slug, paseo];
+            // @ts-expect-error target fields are read-only
+            target.port = 8080;
+            const stability: TunnelStability = "ephemeral";
+            const connecting: TunnelEvent = { type: "connecting" };
+            const ready: TunnelEvent = {
+              type: "ready",
+              url: "https://demo.example.com",
+              stability,
+            };
+            const reconnecting: TunnelEvent = { type: "reconnecting", reason: "network changed" };
+            const error: TunnelEvent = { type: "error", message: "dropped", recoverable: true };
+            const closed: TunnelEvent = { type: "closed", reason: "aborted" };
+            report(connecting);
+            report(ready);
+            report(reconnecting);
+            report(error);
+            report(closed);
+            // @ts-expect-error ready event requires a url
+            report({ type: "ready" });
+            // @ts-expect-error status requires a valid discriminant
+            const badStatus: TunnelProviderStatus = { available: true };
+            void badStatus;
+            void signal;
+          },
+        };
+        const dispose: () => void = server.registerTunnelProvider(provider);
         return dispose;
       }
     `),

@@ -171,6 +171,26 @@ export const en = {
       dictation: "Dictation",
       interruptBeforeVoice: "Interrupt the agent before starting voice mode",
     },
+    queue: {
+      title: "Queued messages",
+      edit: "Edit queued message",
+      sendNow: "Send queued message now",
+      cancel: "Cancel queued message",
+      paused: "Queue paused until you send a message",
+      sentBy: "Sent by {{title}}",
+      agentFinished: "{{title}} finished",
+      agentErrored: "{{title}} errored",
+      agentNeedsPermission: "{{title}} needs permission",
+      agentClosed: "{{title}} closed",
+      changeRequestUpdate: "PR update",
+      changeRequestUpdate_mr: "MR update",
+      switchesTo: "Switches to {{provider}}",
+      attachmentCount_one: "{{count}} attachment",
+      attachmentCount_other: "{{count}} attachments",
+      alreadySending: "Message is already sending",
+      loadFailed: "Couldn't load the queue",
+      retry: "Retry",
+    },
     attachments: {
       addImage: "Add image",
       pasteImage: "Paste image",
@@ -179,9 +199,8 @@ export const en = {
       addIssueOrPr_mr: "Add issue or MR",
       dropImagesHere: "Drop images here",
       dropFilesHere: "Drop files here",
-      editQueuedMessage: "Edit queued message",
-      sendQueuedMessageNow: "Send queued message now",
       openImage: "Open image attachment",
+      removeAttachment: "Remove attachment",
       removeImage: "Remove image attachment",
       removeFile: "Remove file attachment",
       openGithub: "Open {{kind}} {{number}}",
@@ -193,6 +212,7 @@ export const en = {
       removeReview: "Remove review attachment",
     },
     errors: {
+      removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
       failedToSend: "Failed to send message",
       failedToCreateAgent: "Failed to create agent",
       noHostSelected: "No host selected",
@@ -202,6 +222,10 @@ export const en = {
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+    },
+    providerSwitch: {
+      switchingNextMessage: "Switching to {{provider}} on next message",
+      switchingAfterTurn: "Will switch to {{provider}} after this turn",
     },
     clientCommands: {
       archiveAgent: "Archive the current agent",
@@ -242,6 +266,9 @@ export const en = {
       searchPlaceholder: "Search modes...",
       selectWithValue: "Select agent mode ({{value}})",
     },
+    sheet: {
+      title: "Agent settings",
+    },
     hints: {
       thinking: "Thinking mode",
       model: "Change model",
@@ -273,6 +300,8 @@ export const en = {
       failedToLoad: "Failed to load agent",
       reconnecting: "Reconnecting",
       updating: "Updating messages",
+      loadingAgent: "Loading agent",
+      loadingHistory: "Loading agent history",
       timelineSyncFailed: "Couldn't refresh agent history.",
       timelineSyncRetrying: "Retrying…",
       archivingTitle: "Archiving agent...",
@@ -293,6 +322,7 @@ export const en = {
     archived: {
       callout: "This agent is archived",
       unarchive: "Unarchive",
+      unarchiving: "Unarchiving...",
     },
   },
   sessions: {
@@ -435,6 +465,13 @@ export const en = {
     turnFooter: {
       workedFor: "Worked for {{duration}}",
     },
+    providerSwitch: {
+      switched: "Switched from {{from}} to {{to}}",
+      contextSummary: "{{count}} items transferred ({{chars}} / {{budget}} chars)",
+      trimmed: "Trimmed: {{reasons}}",
+      reasonTailWindow: "older history beyond window",
+      reasonCharBudget: "character budget",
+    },
     compaction: {
       loading: "Compacting...",
       auto: "Context automatically compacted",
@@ -510,7 +547,20 @@ export const en = {
       copyBranchName: "Copy branch name",
       copied: "Copied",
     },
+    linkActions: {
+      openInPaseo: "Open in Paseo",
+      openInDefaultBrowser: "Open in default browser",
+      copyLink: "Copy link",
+      linkCopiedLabel: "Link",
+    },
     fileActions: {
+      revealInFiles: "Reveal in Files",
+      openInDefaultApp: "Open in default app",
+      pathCopiedLabel: "Path",
+      relativePathCopiedLabel: "Relative path",
+      openInDefaultAppFailed: "Couldn't open the file in its default app",
+      outsideWorkspace: "This file is outside the workspace",
+      notFoundInFiles: "File not found in Files",
       openFile: "Open file",
       openIn: "Open in {{target}}",
       openToSide: "Open to the side",
@@ -543,6 +593,12 @@ export const en = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "Search files",
+        clear: "Clear search",
+        loading: "Searching files...",
+        empty: "No matching files",
+      },
       sort: {
         name: "Name",
         modified: "Modified",
@@ -622,6 +678,21 @@ export const en = {
         subtitle: "Open this workspace in Electron to use the built-in browser.",
       },
       session: "Browser session {{browserId}}",
+      profiles: {
+        default: "Default",
+        label: "Browser profile: {{profile}}",
+        newProfile: "New profile",
+        createProfile: "Create profile",
+        namePlaceholder: "Profile name",
+        creating: "Creating...",
+        create: "Create",
+        duplicateName: "A profile with this name already exists",
+        reservedName: "This name is reserved",
+        invalidName: "Use up to 80 characters",
+        notFound: "Profile not found",
+        saveFailed: "Unable to save profile",
+        attachFailed: "Unable to open browser profile",
+      },
       controls: {
         back: "Back",
         forward: "Forward",
@@ -653,6 +724,22 @@ export const en = {
         failedToLoad: "Failed to load page",
         invalidUrl: "Invalid browser URL",
         unsupportedProtocol: "Blocked unsupported browser URL: {{protocol}}",
+      },
+      routing: {
+        tooltipHost: "Browsing through {{hostName}}. Click to browse locally.",
+        tooltipLocal: "Browsing locally. Click to browse through {{hostName}}.",
+        switchToLocal: "Switch browser routing from {{hostName}} to Local",
+        switchToHost: "Switch browser routing from Local to {{hostName}}",
+      },
+      proxy: {
+        connecting: "Connecting to {{hostName}}...",
+        reconnecting: "Reconnecting to {{hostName}}...",
+        updateTitle: "Update {{hostName}} to browse through this host",
+        updateDescription: "This host does not support browser proxying yet.",
+        offlineTitle: "{{hostName}} is offline",
+        offlineDescription: "Wait for the host to reconnect or browse locally.",
+        errorTitle: "Could not connect browser proxy",
+        browseLocally: "Browse locally",
       },
     },
     terminal: {
@@ -735,11 +822,12 @@ export const en = {
         agentIdCopiedLabel: "Agent ID",
         terminalIdCopiedLabel: "Terminal ID",
         resumeCommandCopiedLabel: "resume command",
-        filePathCopiedLabel: "File path",
         resumeIdUnavailable: "Resume ID not available",
         resumeCommandUnavailable: "Resume command not available",
         reloadingAgent: "Reloading agent...",
         reloadedAgent: "Reloaded agent",
+        reloadedAgentHistoryDiverged:
+          "Reloaded agent, but the provider's history doesn't match this chat, so it wasn't synced",
         failedToReloadAgent: "Failed to reload agent",
         failedToCloseAgent: "Failed to close agent",
       },
@@ -798,7 +886,6 @@ export const en = {
     scripts: {
       title: "Scripts",
       actions: {
-        chooseUrl: "Choose URL",
         copyUrl: "Copy URL",
         openService: "View service",
         restart: "Restart",
@@ -814,13 +901,28 @@ export const en = {
         stopScript: "Stop {{scriptName}}",
         restartScript: "Restart {{scriptName}}",
         copyUrl: "Copy {{scriptName}} URL",
-        chooseUrl: "Choose URL for {{scriptName}}",
+        openTunnelUrl: "Open {{scriptName}} tunnel URL",
+        copyTunnelUrl: "Copy {{scriptName}} tunnel URL",
+        stopTunnel: "Stop {{scriptName}} tunnel",
+        tunnel: "{{scriptName}} tunnel",
         script: "{{scriptName}} script",
       },
-      routes: {
-        public: "Reverse proxy",
-        paseo: "Memorable",
-        direct: "Direct",
+      tunnel: {
+        title: "Tunnel",
+        connecting: "Connecting...",
+        reconnecting: "Reconnecting...",
+        ephemeralNote: "Temporary URL",
+        openUrl: "Open tunnel URL",
+        copyUrl: "Copy tunnel URL",
+        stop: "Stop tunnel",
+        loadingProviders: "Checking tunnel providers...",
+        noProviders: "No tunnel providers available.",
+        providersLoadFailed: "Failed to load tunnel providers.",
+        retry: "Retry",
+        openFailed: "Failed to open tunnel for {{scriptName}}",
+        stopFailed: "Failed to stop tunnel for {{scriptName}}",
+        errorFallback: "Tunnel failed.",
+        unavailable: "Unavailable",
       },
       states: {
         exitCode: "exit {{code}}",
@@ -1877,6 +1979,11 @@ export const en = {
     searchAllPlaceholder: "Search all models...",
     searchPlaceholder: "Search models...",
     openProviderSettings: "Open {{provider}} settings",
+    searchModelsAndProfilesPlaceholder: "Search models and profiles...",
+    olderModels: "Older models ({{count}})",
+    allModels: "All models ({{count}})",
+    olderTag: "Older",
+    allModelsTag: "All models",
   },
   providerCatalog: {
     title: "Add provider",
@@ -1920,12 +2027,13 @@ export const en = {
     waysToConnect: "Ways to connect",
     docs: "Docs",
     docsAccessibility: "Open connectivity documentation",
-    recommended: "Recommended",
-    relay: { title: "Relay", hint: "End-to-end encrypted, scan a QR code" },
+    relay: { title: "Relay", hint: "No setup, end-to-end encrypted, scan a QR code" },
     tailscale: {
       hint: "Direct over your tailnet, enter an address",
       unavailable: "Tailscale is not running on this host",
       install: "Get Tailscale",
+      refresh: "Refresh",
+      refreshing: "Refreshing...",
       waiting: "Waiting for Tailscale to start on this host",
       alwaysOn: "Always on, because this host already accepts Tailscale connections",
       socket: "Off, because this host listens on a local socket",
@@ -1940,6 +2048,71 @@ export const en = {
       confirmMessage:
         "This device is connected through Tailscale and will lose its connection to the host.",
       confirmAction: "Turn off",
+    },
+    connected: {
+      title: "Connected clients",
+      thisDevice: "This device",
+      loading: "Loading connected clients...",
+      empty: "No connected clients",
+      unavailable: "Unable to load connected clients",
+      updateTitle: "Update this host to view connected clients",
+      updateHint: "This host does not report connected clients yet",
+      permissionTitle: "Access management required",
+      permissionHint: "Your session does not have permission to view connected clients",
+      errorTitle: "Could not load connected clients",
+    },
+    hosts: {
+      title: "Connected hosts",
+      inbound: "Inbound",
+      outbound: "Outbound",
+      unnamed: "Connected host",
+      routedCount: "{{count}} routed",
+      routedSession: "Routed session",
+    },
+    scopes: {
+      fullAccess: "Full access",
+      readOnly: "Read-only",
+      countOne: "1 scope",
+      countOther: "{{count}} scopes",
+      none: "None",
+    },
+    transport: {
+      local: "Local",
+      tailscale: "Tailscale",
+      relay: "Relay",
+      hub: "Hub",
+      via: "Via {{host}}",
+      viaHost: "Via host",
+      direct: "Direct",
+    },
+    kind: {
+      desktop: "Desktop",
+      web: "Web",
+      mobile: "Mobile",
+      hub: "Hub",
+      plugin: "Plugin",
+      client: "Client",
+    },
+    details: {
+      permissions: "Permissions",
+      connected: "Connected",
+      lastSeen: "Last online",
+      status: "Status",
+      version: "Version",
+      error: "Error",
+    },
+    status: {
+      connecting: "Connecting",
+      reconnecting: "Reconnecting",
+      offline: "Offline",
+      disabled: "Disabled",
+      error: "Error",
+    },
+    time: {
+      justNow: "Just now",
+      minutesAgo: "{{count}}m ago",
+      hoursAgo: "{{count}}h ago",
+      daysAgo: "{{count}}d ago",
     },
   },
   pairing: {
@@ -1957,6 +2130,17 @@ export const en = {
       fingerprintLabel: "Key fingerprint",
       relayLabel: "Relay",
       connect: "Connect",
+      savedHostLabel: "Saved host",
+      keyChanged: {
+        title: "Host identity changed",
+        description:
+          "This link uses the same host ID as “{{label}}”, but a different encryption key. This happens if you reset Paseo on that machine, or if someone is trying to impersonate your host.",
+        passwordNote:
+          "Replacing the identity clears any saved password for this host. Only continue if you reset this host yourself.",
+        savedKeyLabel: "Saved key",
+        newKeyLabel: "New key",
+        replace: "Replace host identity",
+      },
     },
     connectionMethods: {
       title: "Add connection",
@@ -1979,7 +2163,6 @@ export const en = {
     },
     direct: {
       title: "Direct connection",
-      helper: "Enter the address of a Paseo server.",
       fields: {
         host: "Host",
         port: "Port",
@@ -1988,10 +2171,10 @@ export const en = {
         useSsl: "Use SSL",
         connectionUri: "Connection URI",
       },
-      advanced: {
-        label: "Advanced",
-        show: "Show advanced",
-        hide: "Hide advanced",
+      modes: {
+        form: "Form",
+        uri: "URI",
+        uriOnlyLink: "Pairing links only work as a URI",
       },
       passwordVisibility: {
         show: "Show password",
@@ -2333,6 +2516,7 @@ export const en = {
     options: "Settings",
     host: "Host",
     refreshFailed: "Unable to refresh usage",
+    notFetched: "Not checked yet. {{source}} usage updates only when you refresh it.",
     noHosts: "No connected hosts",
     agentError: "Unable to load usage: {{reason}}",
     pin: "Pin",
@@ -2392,6 +2576,7 @@ export const en = {
       resetTimePassed: "Reset time passed",
       resettingNow: "resetting now",
       resetsIn: "resets in {{duration}}",
+      retryingIn: "Retrying in {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Limit reached",
@@ -2408,7 +2593,7 @@ export const en = {
     title: "Settings",
     loading: "Loading settings...",
     groups: {
-      app: "App",
+      app: "This device",
       host: "Host",
     },
     hostPicker: {
@@ -2426,7 +2611,9 @@ export const en = {
     groupInfo: "About {{title}}",
     sections: {
       general: "General",
+      hosts: "Hosts",
       chat: "Chat",
+      chatAndPanes: "Chat & panes",
       appearance: "Appearance",
       sidebar: "Sidebar",
       editor: "Editor",
@@ -2439,6 +2626,16 @@ export const en = {
       permissions: "Permissions",
       diagnostics: "Diagnostics",
       about: "About",
+    },
+    clientHosts: {
+      title: "Saved hosts",
+      info: "Hosts this device connects to. Names, icons, badges, and routes here only affect this device.",
+      backToHosts: "Back to hosts",
+      routesTitle: "How this device connects",
+      routesInfo:
+        "Saved routes this device uses to reach this host. Paseo picks the fastest available route.",
+      addRoute: "Add route",
+      activeRoute: "Active",
     },
     layout: {
       openInSidePane: {
@@ -2494,6 +2691,48 @@ export const en = {
     },
     notifications: {
       title: "Notifications",
+      enabled: {
+        label: "Enable notifications",
+        description: "Receive notifications from agents, terminals, and plugins on this device",
+        pausedDescription: "All notifications, including plugins, are paused on this device",
+      },
+      events: {
+        title: "Events",
+        agentPermission: {
+          label: "Agent needs permission",
+          description: "Approvals, plans, and questions",
+        },
+        agentError: {
+          label: "Agent errored",
+          description: "When an agent stops with an error",
+        },
+        agentFinished: {
+          label: "Agent finished",
+          description: "When an agent completes a turn",
+        },
+        terminalNeedsInput: {
+          label: "Terminal needs input",
+          description: "When a terminal command is waiting for input",
+        },
+        terminalFinished: {
+          label: "Terminal finished",
+          description: "When a terminal command finishes",
+        },
+      },
+      plugins: {
+        title: "Plugins",
+        enabled: {
+          label: "Plugin notifications",
+          description: "Allow installed plugins to send notifications",
+        },
+        empty: "Installed plugins appear here so you can mute them individually",
+      },
+      legacyHostTitle: "Update host for push preferences",
+      legacyHostHint:
+        "Update connected hosts to sync custom push notification preferences from this device",
+      desktop: {
+        title: "System",
+      },
       permission: "Notification permission",
       refreshAccessibility: "Refresh notification permission",
       playSound: "Play sound",
@@ -2511,6 +2750,7 @@ export const en = {
       projects: "Projects",
       connections: "Connections",
       agents: "Agents",
+      tools: "Tools & prompts",
       agentProfiles: "Agent profiles",
       metadata: "Metadata",
       voice: "Voice",
@@ -2520,6 +2760,7 @@ export const en = {
       terminals: "Terminals",
       plugins: "Plugins",
       host: "Overview",
+      daemon: "Daemon",
     },
     plugins: {
       gallery: pluginGallery.en,
@@ -2590,7 +2831,7 @@ export const en = {
     metadataGeneration: {
       title: "Metadata generation",
       description:
-        "Choose the model Paseo uses for workspace titles, branch names, commit messages, and pull request drafts",
+        "Choose the model and instructions Paseo uses for workspace titles, branch names, commit messages, and pull request drafts",
       selection: "Model selection",
       automatic: "Automatic",
       preferred: "Manual",
@@ -2598,6 +2839,10 @@ export const en = {
       preferredHint: "Choose the model Paseo uses",
       model: "Model",
       modelHint: "Only this model is used. If it fails, Paseo does not try another model",
+      instructions: "Instructions",
+      instructionsHint: "Applied to all generated metadata on this host",
+      instructionsPlaceholder:
+        "Example: Write in Simplified Chinese. Keep phrasing consistent across titles and commits. Do not use em dashes.",
       docs: "Docs",
       saveError: "Unable to update metadata generation",
     },
@@ -2674,14 +2919,35 @@ export const en = {
       },
       browserData: {
         title: "Browser data",
+        profilesTitle: "Browser profiles",
         siteData: "Cookies and site data",
-        description: "Browser tabs share sign-ins and site data across Paseo.",
+        description: "Tabs using the same profile share sign-ins and site data",
+        defaultHint: "Used by new browser tabs",
+        defaultWithTabsHint: "Used by new browser tabs · {{count}} open",
+        openTabs: "{{count}} open",
         clear: "Clear browser data",
+        clearData: "Clear data",
         clearing: "Clearing...",
+        profileActions: "Actions for {{name}}",
+        edit: "Edit",
+        remove: "Remove",
+        editProfileTitle: "Edit profile",
+        nameLabel: "Name",
+        colorLabel: "Color",
         confirmTitle: "Clear browser data?",
         confirmMessage: "Sites will be signed out and open browser tabs will reload.",
-        success: "Browser data cleared.",
-        error: "Couldn't clear browser data.",
+        confirmProfileClearTitle: "Clear data for {{name}}?",
+        confirmProfileClearMessage:
+          "Sites will be signed out and open tabs using {{name}} will reload.",
+        confirmRemoveTitle: "Remove profile {{name}}?",
+        confirmRemoveMessage:
+          "This permanently deletes its cookies, cache, and site data from disk.",
+        confirmRemoveWithTabsMessage:
+          "This permanently deletes its cookies, cache, and site data from disk. {{count}} open browser tabs using this profile will close.",
+        success: "Browser data cleared",
+        error: "Unable to clear browser data",
+        removeSuccess: "Removed {{name}}",
+        removeError: "Unable to remove browser profile",
       },
       defaultSend: {
         label: "Default send",
@@ -3084,9 +3350,9 @@ export const en = {
         rowTitle: "Pair a device",
       },
       skills: {
-        sectionTitle: "Orchestration skills",
-        title: "Orchestration skills",
-        description: "Teach your agents how to use Paseo tools",
+        sectionTitle: "Skills",
+        title: "Paseo skills",
+        description: "Install bundled help, plugin, and orchestration skills",
         docs: "Skills",
         openDocs: "Open skills documentation",
         unavailable: "Connect to this host to manage orchestration skills",
@@ -3124,14 +3390,38 @@ export const en = {
           delete: "Delete skill",
         },
       },
+      tools: {
+        instructionsTitle: "Instructions",
+        toolsTitle: "Agent tools",
+        pluginNote: "Tools added by plugins also follow Enable tools",
+        updateHostForGroups: "Update this host to configure individual tool groups",
+        groups: {
+          orchestration: {
+            title: "Orchestration",
+            hint: "Manage workspaces, agents, terminals, and scripts",
+          },
+          schedules: {
+            title: "Schedules",
+            hint: "Create and manage schedules and heartbeats",
+          },
+          changeRequests: {
+            title: "PR watching",
+            hint: "Watch pull requests and merge requests for updates",
+          },
+          browser: {
+            title: "Browser",
+            hint: "Control Paseo browser tabs, including logged-in state. Enable only for agents you trust.",
+          },
+        },
+      },
       orchestration: {
         title: "Orchestration",
         unavailable: "Connect to this host to manage orchestration",
         enableTools: {
-          title: "Enable Paseo tools",
-          hint: "Agents will be able to manage worktrees, agents and schedules",
-          accessibilityLabel: "Inject Paseo tools",
-          updateFailed: "Unable to update Paseo tools.",
+          title: "Enable tools",
+          hint: "Let Paseo and plugins give tools to agents.",
+          accessibilityLabel: "Enable tools",
+          updateFailed: "Unable to update tools.",
         },
         systemPrompt: {
           title: "System prompt",
@@ -3190,6 +3480,8 @@ export const en = {
       },
       agentProfiles: {
         sectionTitle: "Agent profiles",
+        sectionDescription:
+          "Save agent settings that you can pick quickly and that agents can use to delegate work",
         unavailable: "Connect to this host to manage agent profiles",
         unsupported: "This host runs a daemon that does not support agent profiles yet",
         emptyState: "No profiles yet. Add one to start agents from a saved provider and model.",
@@ -3213,6 +3505,9 @@ export const en = {
         featuresLabel: "Features",
         featureCount: "{{count}} features",
         featureCountOne: "{{count}} feature",
+        systemPromptLabel: "System prompt",
+        systemPromptPlaceholder: "Focus on layout, accessibility, and design tokens.",
+        systemPromptHint: "Applies to new agents only",
         notesLabel: "When to use",
         notesPlaceholder: "Use for UI work — components, layout and design tokens.",
         notesHint: "Tells agents when to pick this profile",
@@ -3250,6 +3545,7 @@ export const en = {
         },
       },
       daemon: {
+        runtimeTitle: "Agent runtime",
         rename: {
           editLabel: "Edit label",
           title: "Rename host",
@@ -3385,6 +3681,13 @@ export const en = {
         retrying: "Retrying...",
         noSearchMatches: "No models match your search",
         noneDetected: "No models detected",
+        shownInfo: "Checked models show first in pickers. Search still finds the rest.",
+        shownCount: "Shown ({{count}})",
+        allShown: "All models shown",
+        resetShown: "Reset",
+        resetShownLabel: "Show all models in pickers",
+        shownReset: "Showing all models",
+        failedToSaveShown: "Couldn't save shown models",
         noCustom: "No custom models",
         title: "Models",
         custom: "Custom models",

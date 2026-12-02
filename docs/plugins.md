@@ -1,7 +1,7 @@
 # Plugins
 
 Local plugins contribute daemon RPCs, native app surfaces, workspace panels, Command Center items,
-client slash commands, timeline items, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
+client slash commands, timeline items, notifications, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
 Paseo executes `index.server.ts` in a subprocess and `index.client.tsx` in every connected app.
 
 > **Trust every plugin you add.** `paseo plugin add` and `paseo plugin install` mean “I trust this codebase.” Plugins are unsandboxed: server code and preparation commands run with the daemon user's access on the daemon host, and client contributions run inside Paseo. The repository's dependencies and future updates are part of that trust decision. With `--host`, preparation runs on that remote daemon host.
@@ -102,6 +102,13 @@ checks cover that registry. Unlisted directories do not load.
 The `worktree-include` built-in copies gitignored files selected by
 [`.worktreeinclude`](../public-docs/worktrees.md#copy-local-files-with-worktreeinclude)
 before setup and agents, through `worktree.create.after`.
+
+The `cloudflared-tunnel` and `tailscale-funnel` built-ins register tunnel providers through
+`server.registerTunnelProvider()`. Both start without installed binaries or credentials and report
+availability through `status()`. `cloudflared-tunnel` runs quick tunnels only, with `--url` set to
+the exposure target. Named Cloudflare tunnels are not supported: the Cloudflare dashboard sets
+their routing, so their URL does not serve the exposure target. `tailscale-funnel` runs `tailscale funnel` in the foreground: with
+`--bg`, tailscaled keeps the Funnel public after a crash with no owner.
 
 Desktop packaging ships the entire built-in plugin directory as an external resource,
 including declarations. The external esbuild compiler cannot read Electron's `app.asar`
@@ -259,6 +266,10 @@ Its controlled modal keeps presentation metadata on `<Modal title="…" icon={�
 Plugin UI runs on desktop and mobile across multiple themes: color every `Text` from
 `theme.colors.foreground` or `theme.colors.foregroundMuted`, and size layout from `layout.compact`.
 See `public-docs/plugins/reference.md`.
+
+A plugin reads and arranges panes and tabs through `PluginWorkspaceLayout`. Its host,
+`packages/app/src/plugins/workspace-layout/`, is a facade over the layout store and `workspace-tabs`,
+so add behavior to those owners and keep layout mechanics out of the SDK types.
 
 ### SDK import boundaries
 
@@ -549,6 +560,26 @@ The same holds for a hook that runs inside an agent's lifecycle lane: an `agent.
 an option, model, thinking or mode change) waits on the open, which waits on the hook. The hooks
 reference tells plugin authors to start such a write without awaiting it.
 
+## Send notifications
+
+Server plugins call `server.notifications.send(input)` over the `notification.send` /
+`notification.result` / `notification.error` IPC messages. `PluginNotificationDispatcher` in
+`packages/server/src/server/plugins/notifications.ts` trims and truncates `title` (<= 160 chars)
+and `body` (<= 500 chars), validates `key` (<= 128 chars), `open` (IDs <= 256 chars, serialized
+<= 1,024 UTF-8 bytes), and `data` (<= 1,024 UTF-8 bytes so APNs and FCM envelopes stay within
+4 KiB), drops duplicate `(pluginId, key)` pairs for 60 seconds, and enforces a per-plugin token
+bucket (burst 10, refill 1 per 6 seconds). Stopping a plugin clears its deduplication and
+rate-limit state.
+
+`WebSocketServer.sendPluginNotification` stamps the runtime `pluginId`, `serverId`, and
+`notificationId`, runs `computeNotificationPlan` (using `open.agentId` as the focus target when
+`open.type === "agent"`), filters Expo pushes per token with `{ kind: "plugin", pluginId }`, and
+publishes `plugin.notification` to sessions subscribed to that event category. Clients gate their
+`"plugin.notification"` subscription on `server_info.features.pluginNotifications` (`COMPAT(pluginNotifications)`).
+See [notifications.md](notifications.md) for tap routing and cold-launch catalog readiness, and the
+[public notifications reference](../public-docs/plugins/reference.md#notifications) for the author
+contract.
+
 ## Contribute a provider
 
 Register a provider from `index.server.ts`. The provider connection is callback-based and owns all
@@ -611,6 +642,12 @@ workspace target plus the resolved `launch` when a command is declared. Return a
 effective configuration and execution environment, or
 `undefined` for target-specific caching. Ignore `force` when choosing identity. Existing providers
 need no change. See [catalogue ownership](providers.md#provider-snapshot-refresh-contract).
+
+Both sides of the provider protocol ignore fields they do not know. A list element of an unknown
+kind, such as a prompt content block, a command kind, or a timeline item, is dropped and the rest of
+the input or event is kept. The daemon drops an event of a kind it does not know and keeps the
+connection open. Paseo supplies the SDK at runtime, so both sides read with the daemon's parser. An
+input the provider must act on still needs a connection capability, as `session.launch_wrap` does.
 
 `send()` resolves after acceptance. Publish operation completion, prompt disposition, turn state,
 configuration, permissions, persistence, and complete timeline snapshots through `onEvent()`.
@@ -952,6 +989,10 @@ reply text once, forks at its message, and shows its duration and stats. Read th
 `getAssistantReply` (`packages/app/src/types/stream.ts`) instead of checking `kind ===
 "assistant_message"`.
 
+A provider-only fact about a tool call goes in the item's `metadata`, which transformers already
+receive. Do not add a shared tool-call field for it. OMP's intent string is
+[`metadata.intent`](../public-docs/plugins/reference.md#timeline-items).
+
 Transformers run synchronously and must be deterministic. When several transformers match, the
 first one that returns a result owns that source item. Plugin and registration ordering is stable.
 See `plugin-examples/timeline-items` for the complete contract.
@@ -981,8 +1022,8 @@ payload that cannot be rendered intact. The daemon advertises this RPC through
 
 `addSlashCommand` registers an agent- or workspace-context command in the composer. The
 callback runs in the app, receives the trimmed text after the command name as `args`, and receives
-the same `paseo`, `rpc`, `openScreen`, workspace, agent, and `openPanel` capabilities as the matching
-Command Center callback.
+the same `paseo`, `rpc`, `openScreen`, workspace, agent, and `workspaceLayout` capabilities as the
+matching Command Center callback.
 
 ```ts
 client.addSlashCommand({

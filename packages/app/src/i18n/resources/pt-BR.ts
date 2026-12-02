@@ -174,6 +174,26 @@ export const ptBR: TranslationResources = {
       dictation: "Ditado",
       interruptBeforeVoice: "Interrompa o agente antes de iniciar o modo de voz",
     },
+    queue: {
+      title: "Mensagens na fila",
+      edit: "Editar mensagem na fila",
+      sendNow: "Enviar agora a mensagem na fila",
+      cancel: "Cancelar mensagem na fila",
+      paused: "Fila pausada até você enviar uma mensagem",
+      sentBy: "Enviada por {{title}}",
+      agentFinished: "{{title}} concluiu",
+      agentErrored: "{{title}} falhou",
+      agentNeedsPermission: "{{title}} precisa de permissão",
+      agentClosed: "{{title}} foi encerrado",
+      changeRequestUpdate: "Atualização de PR",
+      changeRequestUpdate_mr: "Atualização de MR",
+      switchesTo: "Muda para {{provider}}",
+      attachmentCount_one: "{{count}} anexo",
+      attachmentCount_other: "{{count}} anexos",
+      alreadySending: "A mensagem já está sendo enviada",
+      loadFailed: "Não foi possível carregar a fila",
+      retry: "Tentar novamente",
+    },
     attachments: {
       addImage: "Adicionar imagem",
       pasteImage: "Colar imagem",
@@ -182,9 +202,8 @@ export const ptBR: TranslationResources = {
       addIssueOrPr_mr: "Adicionar issue ou MR",
       dropImagesHere: "Solte imagens aqui",
       dropFilesHere: "Solte arquivos aqui",
-      editQueuedMessage: "Editar mensagem na fila",
-      sendQueuedMessageNow: "Enviar mensagem da fila agora",
       openImage: "Abrir anexo de imagem",
+      removeAttachment: "Remover anexo",
       removeImage: "Remover anexo de imagem",
       removeFile: "Remover anexo de arquivo",
       openGithub: "Abrir {{kind}} {{number}}",
@@ -196,6 +215,7 @@ export const ptBR: TranslationResources = {
       removeReview: "Remover anexo de revisão",
     },
     errors: {
+      removePluginCommandAttachments: "Remova os anexos para executar /{{command}}.",
       failedToSend: "Falha ao enviar mensagem",
       failedToCreateAgent: "Falha ao criar agente",
       noHostSelected: "Nenhum host selecionado",
@@ -205,6 +225,10 @@ export const ptBR: TranslationResources = {
       noClipboardImage: "Não há imagem na área de transferência atual. Tente colar pelo teclado.",
       pasteImageFailed: "Falha ao colar a imagem",
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
+    },
+    providerSwitch: {
+      switchingNextMessage: "Trocando para {{provider}} na próxima mensagem",
+      switchingAfterTurn: "Trocará para {{provider}} após este turno",
     },
     clientCommands: {
       archiveAgent: "Arquivar o agente atual",
@@ -245,6 +269,9 @@ export const ptBR: TranslationResources = {
       searchPlaceholder: "Buscar modos...",
       selectWithValue: "Selecionar modo do agente ({{value}})",
     },
+    sheet: {
+      title: "Configurações do agente",
+    },
     hints: {
       thinking: "Modo de raciocínio",
       model: "Alterar modelo",
@@ -276,6 +303,8 @@ export const ptBR: TranslationResources = {
       failedToLoad: "Falha ao carregar agente",
       reconnecting: "Reconectando",
       updating: "Atualizando mensagens",
+      loadingAgent: "Carregando agente",
+      loadingHistory: "Carregando histórico do agente",
       timelineSyncFailed: "Não foi possível atualizar o histórico do agente.",
       timelineSyncRetrying: "Tentando novamente…",
       archivingTitle: "Arquivando agente...",
@@ -298,6 +327,7 @@ export const ptBR: TranslationResources = {
     archived: {
       callout: "Este agente está arquivado",
       unarchive: "Desarquivar",
+      unarchiving: "Desarquivando...",
     },
   },
   sessions: {
@@ -440,6 +470,13 @@ export const ptBR: TranslationResources = {
     turnFooter: {
       workedFor: "Trabalhou por {{duration}}",
     },
+    providerSwitch: {
+      switched: "Trocado de {{from}} para {{to}}",
+      contextSummary: "{{count}} itens transferidos ({{chars}} / {{budget}} caracteres)",
+      trimmed: "Cortado: {{reasons}}",
+      reasonTailWindow: "histórico anterior além da janela",
+      reasonCharBudget: "limite de caracteres",
+    },
     compaction: {
       loading: "Compactando...",
       auto: "Contexto compactado automaticamente",
@@ -516,7 +553,20 @@ export const ptBR: TranslationResources = {
       copyBranchName: "Copiar nome da branch",
       copied: "Copiado",
     },
+    linkActions: {
+      openInPaseo: "Abrir no Paseo",
+      openInDefaultBrowser: "Abrir no navegador padrão",
+      copyLink: "Copiar link",
+      linkCopiedLabel: "Link",
+    },
     fileActions: {
+      revealInFiles: "Mostrar em Arquivos",
+      openInDefaultApp: "Abrir no app padrão",
+      pathCopiedLabel: "Caminho",
+      relativePathCopiedLabel: "Caminho relativo",
+      openInDefaultAppFailed: "Não foi possível abrir o arquivo no app padrão",
+      outsideWorkspace: "Este arquivo está fora do workspace",
+      notFoundInFiles: "Arquivo não encontrado em Arquivos",
       openFile: "Abrir arquivo",
       openIn: "Abrir no {{target}}",
       openToSide: "Abrir ao lado",
@@ -549,6 +599,12 @@ export const ptBR: TranslationResources = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "Buscar arquivos",
+        clear: "Limpar busca",
+        loading: "Buscando arquivos...",
+        empty: "Nenhum arquivo correspondente",
+      },
       sort: {
         name: "Nome",
         modified: "Modificado",
@@ -628,6 +684,21 @@ export const ptBR: TranslationResources = {
         subtitle: "Abra este workspace no Electron para usar o navegador integrado.",
       },
       session: "Sessão do navegador {{browserId}}",
+      profiles: {
+        default: "Padrão",
+        label: "Perfil do navegador: {{profile}}",
+        newProfile: "Novo perfil",
+        createProfile: "Criar perfil",
+        namePlaceholder: "Nome do perfil",
+        creating: "Criando...",
+        create: "Criar",
+        duplicateName: "Já existe um perfil com este nome.",
+        reservedName: "Este nome é reservado. Escolha outro nome.",
+        invalidName: "Informe um nome com até 80 caracteres.",
+        notFound: "Este perfil não existe mais.",
+        saveFailed: "Não foi possível salvar o perfil. Tente novamente.",
+        attachFailed: "Não foi possível abrir esta aba no seu perfil do navegador.",
+      },
       controls: {
         back: "Voltar",
         forward: "Avançar",
@@ -659,6 +730,22 @@ export const ptBR: TranslationResources = {
         failedToLoad: "Falha ao carregar página",
         invalidUrl: "URL de navegador inválida",
         unsupportedProtocol: "URL de navegador sem suporte bloqueada: {{protocol}}",
+      },
+      routing: {
+        tooltipHost: "Navegando por {{hostName}}. Clique para navegar localmente.",
+        tooltipLocal: "Navegando localmente. Clique para navegar por {{hostName}}.",
+        switchToLocal: "Alternar roteamento do navegador de {{hostName}} para Local",
+        switchToHost: "Alternar roteamento do navegador de Local para {{hostName}}",
+      },
+      proxy: {
+        connecting: "Conectando a {{hostName}}...",
+        reconnecting: "Reconectando a {{hostName}}...",
+        updateTitle: "Atualize {{hostName}} para navegar por este host",
+        updateDescription: "Este host ainda não oferece suporte ao proxy do navegador.",
+        offlineTitle: "{{hostName}} está offline",
+        offlineDescription: "Aguarde o host reconectar ou navegue localmente.",
+        errorTitle: "Não foi possível conectar o proxy do navegador",
+        browseLocally: "Navegar localmente",
       },
     },
     terminal: {
@@ -741,11 +828,12 @@ export const ptBR: TranslationResources = {
         agentIdCopiedLabel: "ID do agente",
         terminalIdCopiedLabel: "ID do terminal",
         resumeCommandCopiedLabel: "comando de retomada",
-        filePathCopiedLabel: "Caminho do arquivo",
         resumeIdUnavailable: "ID de retomada indisponível",
         resumeCommandUnavailable: "Comando de retomada indisponível",
         reloadingAgent: "Recarregando agente...",
         reloadedAgent: "Agente recarregado",
+        reloadedAgentHistoryDiverged:
+          "Agente recarregado, mas o histórico do provedor não corresponde a este chat, então não foi sincronizado",
         failedToReloadAgent: "Falha ao recarregar agente",
         failedToCloseAgent: "Falha ao fechar agente",
       },
@@ -805,7 +893,6 @@ export const ptBR: TranslationResources = {
     scripts: {
       title: "Scripts",
       actions: {
-        chooseUrl: "Escolher URL",
         copyUrl: "Copiar URL",
         openService: "Ver serviço",
         restart: "Reiniciar",
@@ -821,13 +908,28 @@ export const ptBR: TranslationResources = {
         stopScript: "Parar {{scriptName}}",
         restartScript: "Reiniciar {{scriptName}}",
         copyUrl: "Copiar URL de {{scriptName}}",
-        chooseUrl: "Escolher URL para {{scriptName}}",
+        openTunnelUrl: "Abrir URL do túnel de {{scriptName}}",
+        copyTunnelUrl: "Copiar URL do túnel de {{scriptName}}",
+        stopTunnel: "Parar túnel de {{scriptName}}",
+        tunnel: "Túnel de {{scriptName}}",
         script: "script {{scriptName}}",
       },
-      routes: {
-        public: "Proxy reverso",
-        paseo: "Memorable",
-        direct: "Direta",
+      tunnel: {
+        title: "Túnel",
+        connecting: "Conectando...",
+        reconnecting: "Reconectando...",
+        ephemeralNote: "URL temporária",
+        openUrl: "Abrir URL do túnel",
+        copyUrl: "Copiar URL do túnel",
+        stop: "Parar túnel",
+        loadingProviders: "Verificando provedores de túnel...",
+        noProviders: "Nenhum provedor de túnel disponível.",
+        providersLoadFailed: "Falha ao carregar provedores de túnel.",
+        retry: "Tentar novamente",
+        openFailed: "Falha ao abrir túnel para {{scriptName}}",
+        stopFailed: "Falha ao parar túnel para {{scriptName}}",
+        errorFallback: "Falha no túnel.",
+        unavailable: "Indisponível",
       },
       states: {
         exitCode: "saída {{code}}",
@@ -1882,6 +1984,11 @@ export const ptBR: TranslationResources = {
     searchAllPlaceholder: "Buscar em todos os modelos...",
     searchPlaceholder: "Buscar modelos...",
     openProviderSettings: "Abrir configurações de {{provider}}",
+    searchModelsAndProfilesPlaceholder: "Buscar modelos e perfis...",
+    olderModels: "Modelos anteriores ({{count}})",
+    allModels: "Todos os modelos ({{count}})",
+    olderTag: "Anterior",
+    allModelsTag: "Todos os modelos",
   },
   providerCatalog: {
     title: "Adicionar provedor",
@@ -1925,12 +2032,16 @@ export const ptBR: TranslationResources = {
     waysToConnect: "Formas de conexão",
     docs: "Docs",
     docsAccessibility: "Abrir documentação de conectividade",
-    recommended: "Recomendado",
-    relay: { title: "Relay", hint: "Criptografia de ponta a ponta, escaneie um código QR" },
+    relay: {
+      title: "Relay",
+      hint: "Sem configuração, criptografia de ponta a ponta, escaneie um código QR",
+    },
     tailscale: {
       hint: "Conexão direta pela sua tailnet, digite um endereço",
       unavailable: "O Tailscale não está em execução neste host",
       install: "Baixar o Tailscale",
+      refresh: "Atualizar",
+      refreshing: "Atualizando...",
       waiting: "Aguardando o Tailscale iniciar neste host",
       alwaysOn: "Sempre ativado, porque este host já aceita conexões do Tailscale",
       socket: "Desativado, porque este host escuta em um socket local",
@@ -1945,6 +2056,71 @@ export const ptBR: TranslationResources = {
       confirmMessage:
         "Este dispositivo está conectado pelo Tailscale e perderá a conexão com o host.",
       confirmAction: "Desativar",
+    },
+    connected: {
+      title: "Clientes conectados",
+      thisDevice: "Este dispositivo",
+      loading: "Carregando clientes conectados...",
+      empty: "Nenhum cliente conectado",
+      unavailable: "Não foi possível carregar os clientes conectados",
+      updateTitle: "Atualize este host para ver clientes conectados",
+      updateHint: "Este host ainda não informa clientes conectados",
+      permissionTitle: "Gerenciamento de acesso necessário",
+      permissionHint: "Sua sessão não tem permissão para ver clientes conectados",
+      errorTitle: "Não foi possível carregar os clientes conectados",
+    },
+    hosts: {
+      title: "Hosts conectados",
+      inbound: "Entrada",
+      outbound: "Saída",
+      unnamed: "Host conectado",
+      routedCount: "{{count}} roteadas",
+      routedSession: "Sessão roteada",
+    },
+    scopes: {
+      fullAccess: "Acesso total",
+      readOnly: "Somente leitura",
+      countOne: "1 escopo",
+      countOther: "{{count}} escopos",
+      none: "Nenhum",
+    },
+    transport: {
+      local: "Local",
+      tailscale: "Tailscale",
+      relay: "Relay",
+      hub: "Hub",
+      via: "Via {{host}}",
+      viaHost: "Via host",
+      direct: "Direto",
+    },
+    kind: {
+      desktop: "Desktop",
+      web: "Web",
+      mobile: "Celular",
+      hub: "Hub",
+      plugin: "Plugin",
+      client: "Cliente",
+    },
+    details: {
+      permissions: "Permissões",
+      connected: "Conectado",
+      lastSeen: "Última vez online",
+      status: "Status",
+      version: "Versão",
+      error: "Erro",
+    },
+    status: {
+      connecting: "Conectando",
+      reconnecting: "Reconectando",
+      offline: "Offline",
+      disabled: "Desativado",
+      error: "Erro",
+    },
+    time: {
+      justNow: "Agora mesmo",
+      minutesAgo: "há {{count}}m",
+      hoursAgo: "há {{count}}h",
+      daysAgo: "há {{count}}d",
     },
   },
   pairing: {
@@ -1962,6 +2138,17 @@ export const ptBR: TranslationResources = {
       fingerprintLabel: "Impressão da chave",
       relayLabel: "Relay",
       connect: "Conectar",
+      savedHostLabel: "Host salvo",
+      keyChanged: {
+        title: "A identidade do host mudou",
+        description:
+          "Este link usa o mesmo ID de host que “{{label}}”, mas uma chave de criptografia diferente. Isso acontece se você redefiniu o Paseo nessa máquina, ou se alguém está tentando se passar pelo seu host.",
+        passwordNote:
+          "Substituir a identidade apaga a senha salva deste host. Continue apenas se você mesmo redefiniu este host.",
+        savedKeyLabel: "Chave salva",
+        newKeyLabel: "Nova chave",
+        replace: "Substituir identidade do host",
+      },
     },
     connectionMethods: {
       title: "Adicionar conexão",
@@ -1984,7 +2171,6 @@ export const ptBR: TranslationResources = {
     },
     direct: {
       title: "Conexão direta",
-      helper: "Informe o endereço de um servidor Paseo.",
       fields: {
         host: "Host",
         port: "Porta",
@@ -1993,10 +2179,10 @@ export const ptBR: TranslationResources = {
         useSsl: "Usar SSL",
         connectionUri: "URI da conexão",
       },
-      advanced: {
-        label: "Avançado",
-        show: "Mostrar avançado",
-        hide: "Ocultar avançado",
+      modes: {
+        form: "Formulário",
+        uri: "URI",
+        uriOnlyLink: "Links de pareamento só funcionam como URI",
       },
       passwordVisibility: {
         show: "Mostrar senha",
@@ -2340,6 +2526,7 @@ export const ptBR: TranslationResources = {
     options: "Configurações",
     host: "Host",
     refreshFailed: "Não foi possível atualizar o uso",
+    notFetched: "Ainda não verificado. O uso de {{source}} só é atualizado quando você o atualiza.",
     noHosts: "Nenhum host conectado",
     agentError: "Não foi possível carregar o uso: {{reason}}",
     pin: "Fixar",
@@ -2399,6 +2586,7 @@ export const ptBR: TranslationResources = {
       resetTimePassed: "O horário de redefinição passou",
       resettingNow: "redefinindo agora",
       resetsIn: "redefine em {{duration}}",
+      retryingIn: "Nova tentativa em {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Limite atingido",
@@ -2415,7 +2603,7 @@ export const ptBR: TranslationResources = {
     title: "Configurações",
     loading: "Carregando configurações...",
     groups: {
-      app: "App",
+      app: "Este dispositivo",
       host: "Host",
     },
     hostPicker: {
@@ -2433,7 +2621,9 @@ export const ptBR: TranslationResources = {
     groupInfo: "Sobre {{title}}",
     sections: {
       general: "Geral",
+      hosts: "Hosts",
       chat: "Chat",
+      chatAndPanes: "Chat e painéis",
       appearance: "Aparência",
       sidebar: "Barra lateral",
       terminal: "Terminal",
@@ -2446,6 +2636,16 @@ export const ptBR: TranslationResources = {
       permissions: "Permissões",
       diagnostics: "Diagnósticos",
       about: "Sobre",
+    },
+    clientHosts: {
+      title: "Hosts salvos",
+      info: "Hosts aos quais este dispositivo se conecta. Nomes, ícones, selos e rotas aqui afetam apenas este dispositivo.",
+      backToHosts: "Voltar para hosts",
+      routesTitle: "Como este dispositivo se conecta",
+      routesInfo:
+        "Rotas salvas que este dispositivo usa para alcançar este host. O Paseo escolhe a mais rápida disponível.",
+      addRoute: "Adicionar rota",
+      activeRoute: "Ativa",
     },
     layout: en.settings.layout,
     editor: {
@@ -2463,6 +2663,50 @@ export const ptBR: TranslationResources = {
     },
     notifications: {
       title: "Notificações",
+      enabled: {
+        label: "Ativar notificações",
+        description: "Receba notificações de agentes, terminais e plugins neste dispositivo",
+        pausedDescription:
+          "Todas as notificações, incluindo as de plugins, estão pausadas neste dispositivo",
+      },
+      events: {
+        title: "Eventos",
+        agentPermission: {
+          label: "Agente precisa de permissão",
+          description: "Aprovações, planos e perguntas",
+        },
+        agentError: {
+          label: "Erro no agente",
+          description: "Quando um agente para com erro",
+        },
+        agentFinished: {
+          label: "Agente concluiu",
+          description: "Quando um agente conclui um turno",
+        },
+        terminalNeedsInput: {
+          label: "Terminal aguarda entrada",
+          description: "Quando um comando do terminal aguarda entrada",
+        },
+        terminalFinished: {
+          label: "Terminal concluiu",
+          description: "Quando um comando do terminal termina",
+        },
+      },
+      plugins: {
+        title: "Plugins",
+        enabled: {
+          label: "Notificações de plugins",
+          description: "Permitir que plugins instalados enviem notificações",
+        },
+        empty:
+          "Os plugins instalados aparecem aqui para que você possa silenciá-los individualmente",
+      },
+      legacyHostTitle: "Atualize o host para preferências de push",
+      legacyHostHint:
+        "Atualize os hosts conectados para sincronizar as preferências de notificações push deste dispositivo",
+      desktop: {
+        title: "Sistema",
+      },
       permission: "Permissão de notificações",
       refreshAccessibility: "Atualizar permissão de notificações",
       playSound: "Reproduzir som",
@@ -2480,6 +2724,7 @@ export const ptBR: TranslationResources = {
       projects: "Projetos",
       connections: "Conexões",
       agents: "Agentes",
+      tools: "Ferramentas e instruções",
       agentProfiles: "Perfis de agente",
       metadata: "Metadados",
       voice: "Voz",
@@ -2489,12 +2734,13 @@ export const ptBR: TranslationResources = {
       terminals: "Terminais",
       plugins: "Plugins",
       host: "Visão geral",
+      daemon: "Daemon",
     },
     plugins: pluginSettings["pt-BR"],
     metadataGeneration: {
       title: "Geração de metadados",
       description:
-        "Escolha o modelo usado pelo Paseo para títulos de espaços de trabalho, nomes de branches, mensagens de commit e rascunhos de pull request",
+        "Escolha o modelo e as instruções usados pelo Paseo para títulos de espaços de trabalho, nomes de branches, mensagens de commit e rascunhos de pull request",
       selection: "Seleção de modelo",
       automatic: "Automática",
       preferred: "Manual",
@@ -2502,6 +2748,10 @@ export const ptBR: TranslationResources = {
       preferredHint: "Escolha o modelo que o Paseo usa",
       model: "Modelo",
       modelHint: "Somente este modelo é usado. Se ele falhar, o Paseo não tenta outro modelo",
+      instructions: "Instruções",
+      instructionsHint: "Aplicadas a todos os metadados gerados neste host",
+      instructionsPlaceholder:
+        "Exemplo: Escreva em português. Mantenha o estilo coerente entre títulos e commits. Não use travessões.",
       docs: "Documentação",
       saveError: "Não foi possível atualizar a geração de metadados",
     },
@@ -2578,15 +2828,36 @@ export const ptBR: TranslationResources = {
       },
       browserData: {
         title: "Dados do navegador",
+        profilesTitle: "Perfis do navegador",
         siteData: "Cookies e dados de sites",
-        description: "As abas do navegador compartilham logins e dados de sites no Paseo.",
+        description: "Abas usando o mesmo perfil compartilham logins e dados de sites.",
+        defaultHint: "Usado por novas abas do navegador",
+        defaultWithTabsHint: "Usado por novas abas · {{count}} abertas",
+        openTabs: "{{count}} abertas",
         clear: "Limpar dados do navegador",
+        clearData: "Limpar dados",
         clearing: "Limpando...",
+        profileActions: "Ações para {{name}}",
+        edit: "Editar",
+        remove: "Remover",
+        editProfileTitle: "Editar perfil do navegador",
+        nameLabel: "Nome",
+        colorLabel: "Cor",
         confirmTitle: "Limpar dados do navegador?",
         confirmMessage:
-          "Você será desconectado dos sites e as abas abertas do navegador serão recarregadas.",
+          "Os sites serão desconectados e as abas abertas do navegador serão recarregadas.",
+        confirmProfileClearTitle: "Limpar dados de {{name}}?",
+        confirmProfileClearMessage:
+          "Os sites serão desconectados e as abas abertas usando {{name}} serão recarregadas.",
+        confirmRemoveTitle: "Remover o perfil {{name}}?",
+        confirmRemoveMessage:
+          "Isso exclui permanentemente seus cookies, cache e dados de sites do disco.",
+        confirmRemoveWithTabsMessage:
+          "Isso exclui permanentemente seus cookies, cache e dados de sites do disco. {{count}} abas abertas serão fechadas.",
         success: "Dados do navegador limpos.",
         error: "Não foi possível limpar os dados do navegador.",
+        removeSuccess: "Perfil {{name}} removido.",
+        removeError: "Não foi possível remover o perfil do navegador.",
       },
       defaultSend: {
         label: "Envio padrão",
@@ -3033,14 +3304,38 @@ export const ptBR: TranslationResources = {
           delete: "Excluir skill",
         },
       },
+      tools: {
+        instructionsTitle: "Instruções",
+        toolsTitle: "Ferramentas de agentes",
+        pluginNote: "Ferramentas adicionadas por plugins também seguem Ativar ferramentas",
+        updateHostForGroups: "Atualize este host para configurar grupos de ferramentas",
+        groups: {
+          orchestration: {
+            title: "Orquestração",
+            hint: "Gerencie workspaces, agentes, terminais e scripts",
+          },
+          schedules: {
+            title: "Agendamentos",
+            hint: "Crie e gerencie agendamentos e heartbeats",
+          },
+          changeRequests: {
+            title: "Monitoramento de PR",
+            hint: "Acompanhe atualizações de pull requests e merge requests",
+          },
+          browser: {
+            title: "Navegador",
+            hint: "Controle abas do navegador do Paseo, incluindo sessões conectadas. Ative apenas para agentes confiáveis.",
+          },
+        },
+      },
       orchestration: {
         title: "Orquestração",
         unavailable: "Conecte-se a este host para gerenciar a orquestração",
         enableTools: {
-          title: "Ativar ferramentas do Paseo",
-          hint: "Agentes poderão gerenciar worktrees, agentes e agendamentos",
-          accessibilityLabel: "Injetar ferramentas do Paseo",
-          updateFailed: "Não foi possível atualizar as ferramentas do Paseo.",
+          title: "Ativar ferramentas",
+          hint: "Permite que o Paseo e plugins forneçam ferramentas aos agentes.",
+          accessibilityLabel: "Ativar ferramentas",
+          updateFailed: "Não foi possível atualizar as ferramentas.",
         },
         systemPrompt: {
           title: "Prompt do sistema",
@@ -3100,6 +3395,8 @@ export const ptBR: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "Perfis de agente",
+        sectionDescription:
+          "Salve configurações de agente para escolher rapidamente e para outros agentes usarem ao delegar trabalho",
         unavailable: "Conecte-se a este host para gerenciar perfis de agente",
         unsupported: "Este host executa um daemon que ainda não é compatível com perfis de agente",
         emptyState:
@@ -3124,6 +3421,9 @@ export const ptBR: TranslationResources = {
         featuresLabel: "Recursos",
         featureCount: "{{count}} recursos",
         featureCountOne: "{{count}} recurso",
+        systemPromptLabel: "Prompt do sistema",
+        systemPromptPlaceholder: "Foque em layout, acessibilidade e tokens de design.",
+        systemPromptHint: "Aplica-se apenas a novos agentes",
         notesLabel: "Quando usar",
         notesPlaceholder: "Use para trabalho de UI — componentes, layout e tokens de design.",
         notesHint: "Ajuda os agentes a escolher este perfil ao iniciar outro agente.",
@@ -3161,6 +3461,7 @@ export const ptBR: TranslationResources = {
         },
       },
       daemon: {
+        runtimeTitle: "Execução de agentes",
         rename: {
           editLabel: "Editar rótulo",
           title: "Renomear host",
@@ -3297,6 +3598,14 @@ export const ptBR: TranslationResources = {
         retrying: "Tentando novamente...",
         noSearchMatches: "Nenhum modelo corresponde à sua busca",
         noneDetected: "Nenhum modelo detectado",
+        shownInfo:
+          "Os modelos marcados aparecem primeiro nos seletores. A busca ainda encontra o restante.",
+        shownCount: "Exibidos ({{count}})",
+        allShown: "Todos os modelos exibidos",
+        resetShown: "Redefinir",
+        resetShownLabel: "Exibir todos os modelos nos seletores",
+        shownReset: "Exibindo todos os modelos",
+        failedToSaveShown: "Não foi possível salvar os modelos exibidos",
         noCustom: "Nenhum modelo personalizado",
         title: "Modelos",
         custom: "Modelos personalizados",

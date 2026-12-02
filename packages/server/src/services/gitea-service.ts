@@ -174,6 +174,7 @@ const GiteaPrListItemSchema = z
     url: z.string(),
     title: z.string(),
     body: z.string().optional().default(""),
+    draft: z.union([z.boolean(), z.string()]).optional(),
     mergeable: z.string().optional(),
     base: z.string().optional(),
     head: z.string().optional(),
@@ -274,6 +275,7 @@ const GiteaCurrentPullRequestApiSchema = z
     title: z.string(),
     body: z.string().nullable().optional(),
     state: z.string(),
+    draft: z.boolean().optional(),
     merged: z.boolean().optional(),
     mergeable: z.boolean().nullable().optional(),
     updated_at: z.string().optional(),
@@ -644,11 +646,30 @@ function mapGiteaState(state: string): string {
   return "closed";
 }
 
-function mapGiteaMergeable(item: GiteaPrListItem): PullRequestMergeable {
+const GITEA_WIP_TITLE_PREFIX_RE = /^(?:wip:|\[wip\])/i;
+
+function isGiteaDraftPr(item: GiteaPrListItem): boolean {
+  if (typeof item.draft === "boolean") {
+    return item.draft;
+  }
+  if (typeof item.draft === "string" && item.draft.trim().length > 0) {
+    return parseGiteaBool(item.draft);
+  }
+  // tea does not expose draft status. Use the forge defaults unless it
+  // reports that the pull request is mergeable.
+  return !parseGiteaBool(item.mergeable) && GITEA_WIP_TITLE_PREFIX_RE.test(item.title);
+}
+
+function mapGiteaMergeable(item: GiteaPrListItem, isDraft: boolean): PullRequestMergeable {
   if (item.mergeable === undefined) {
     return "UNKNOWN";
   }
-  return parseGiteaBool(item.mergeable) ? "MERGEABLE" : "CONFLICTING";
+  if (parseGiteaBool(item.mergeable)) {
+    return "MERGEABLE";
+  }
+  // Gitea reports mergeable=false for WIP/Draft PRs even without Git merge conflicts;
+  // avoid misreporting draft PRs as CONFLICTING.
+  return isDraft ? "UNKNOWN" : "CONFLICTING";
 }
 
 function mapGiteaCiStatus(ci: string | undefined): PullRequestChecksStatus {
@@ -842,6 +863,7 @@ function currentPullRequestApiToListItem(item: GiteaCurrentPullRequestApi): Gite
     url: item.html_url,
     title: item.title,
     body: item.body ?? "",
+    ...(item.draft !== undefined ? { draft: item.draft } : {}),
     ...(item.mergeable != null ? { mergeable: String(item.mergeable) } : {}),
     base: item.base.ref,
     head,
@@ -908,6 +930,7 @@ function toGiteaStatusFacts(item: GiteaPrListItem): GiteaStatusFacts {
 function toCurrentPullRequestStatus(item: GiteaPrListItem): CurrentPullRequestStatus {
   const { owner, name } = parseGiteaRepoFromUrl(item.url);
   const state = mapGiteaState(item.state);
+  const isDraft = state === "open" && isGiteaDraftPr(item);
   return {
     number: parseGiteaInt(item.index) ?? undefined,
     ...(owner ? { repoOwner: owner } : {}),
@@ -919,8 +942,9 @@ function toCurrentPullRequestStatus(item: GiteaPrListItem): CurrentPullRequestSt
     baseRefName: item.base ?? "",
     headRefName: stripHeadOwner(item.head),
     ...(item.headSha ? { headSha: item.headSha } : {}),
+    isDraft,
     isMerged: state === "merged",
-    mergeable: mapGiteaMergeable(item),
+    mergeable: mapGiteaMergeable(item, isDraft),
     checks: [],
     checksStatus: mapGiteaCiStatus(item.ci),
     reviewDecision: null,

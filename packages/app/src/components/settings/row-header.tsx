@@ -34,6 +34,10 @@ export interface SettingsRowHeaderProps {
   hintStatus?: SettingsRowHintStatus;
   /** A short status shown before the chevron. */
   summary?: string;
+  /** An icon drawn directly before the summary text, such as a provider glyph beside a model name. */
+  summaryLeading?: ReactNode;
+  /** Passive trailing element (such as a status pill) shown before the chevron; lets presses pass through to the row. */
+  trailing?: ReactNode;
   onPress: () => void;
   disabled?: boolean;
   /** Turns the chevron down, for a row whose children are revealed in place. */
@@ -72,6 +76,8 @@ export function SettingsRowHeader({
   hint,
   hintStatus,
   summary,
+  summaryLeading,
+  trailing,
   onPress,
   disabled,
   expanded = false,
@@ -132,7 +138,22 @@ export function SettingsRowHeader({
           <ControlSizeProvider size={layout.controlSize}>{control}</ControlSizeProvider>
         </View>
       ) : null}
-      <RowTrailing hinted={hinted} external={external} hovered={hovered} summary={summary} />
+      {trailing ? (
+        <View
+          style={[styles.trailingAccessory, styles.passThrough]}
+          {...HIDDEN_FROM_ASSISTIVE_TECH}
+        >
+          {trailing}
+        </View>
+      ) : null}
+      <RowTrailing
+        hinted={hinted}
+        external={external}
+        hovered={hovered}
+        summary={summary}
+        summaryLeading={summaryLeading}
+        titleStyle={layout.title}
+      />
       {external || disabled ? null : (
         <View style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
           <ThemedChevron
@@ -157,19 +178,27 @@ function RowTrailing({
   external,
   hovered,
   summary,
+  summaryLeading,
+  titleStyle,
 }: {
   hinted: boolean;
   external: boolean;
   hovered: boolean;
   summary: string | undefined;
+  summaryLeading: ReactNode;
+  titleStyle: SettingsRowLayout["title"];
 }) {
   const style = hinted ? styles.hintedTrailing : styles.labelTrailing;
+  const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
   return (
     <View style={[style, styles.passThrough]} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
       {external ? <ExternalLinkLabel hovered={hovered}>{summary}</ExternalLinkLabel> : null}
+      {!external && summaryLeading && summary ? (
+        <View style={styles.summaryLeading}>{summaryLeading}</View>
+      ) : null}
       {!external && summary ? (
-        <Text style={styles.summary} numberOfLines={1}>
+        <Text style={summaryStyle} numberOfLines={1}>
           {summary}
         </Text>
       ) : null}
@@ -232,6 +261,10 @@ const styles = StyleSheet.create((theme) => ({
   control: {
     marginRight: theme.spacing[3],
   },
+  trailingAccessory: {
+    marginRight: theme.spacing[2],
+    flexShrink: 0,
+  },
   // The button under the row's content; it fills the row, padding included.
   pressTarget: {
     ...StyleSheet.absoluteFill,
@@ -293,10 +326,14 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.sm,
     backgroundColor: theme.colors.surface2,
   },
+  summaryLeading: {
+    marginRight: theme.spacing[1.5],
+    alignItems: "center",
+    justifyContent: "center",
+  },
   summary: {
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
     marginRight: theme.spacing[2],
   },
   hovered: {

@@ -26,6 +26,24 @@ async function centerMockup(mockup: Locator) {
   );
 }
 
+/**
+ * Plays the scene clock until `shows` is visible. Bringing the mockup on screen starts the opening
+ * scene a few page tasks later: the start line's IntersectionObserver fires, then React runs the
+ * effect that starts the player. A clock advance sent right after the scroll can run before that.
+ */
+async function playUntilVisible(page: Page, shows: Locator) {
+  await expect
+    .poll(
+      async () => {
+        await page.clock.runFor(1000);
+        return shows.isVisible();
+      },
+      // The page clock is paused, so waiting between checks only spends the test's time.
+      { intervals: [0], timeout: 15_000 },
+    )
+    .toBe(true);
+}
+
 async function finishPanelSwap(page: Page, mockup: Locator, outgoingPanel: Locator) {
   await expect
     .poll(async () => {
@@ -178,8 +196,7 @@ test("the opening scene waits until most of the mockup is on screen", async ({ p
 
   await centerMockup(mockup);
   await expect(mockup).toBeInViewport({ ratio: 0.6 });
-  await page.clock.runFor(4500);
-  await expect(request).toBeVisible();
+  await playUntilVisible(page, request);
 });
 
 test("the opening scene starts in a window shorter than most of the mockup", async ({ page }) => {
@@ -189,8 +206,7 @@ test("the opening scene starts in a window shorter than most of the mockup", asy
   await centerMockup(mockup);
   await expect(mockup).toBeInViewport();
   await expect(mockup).not.toBeInViewport({ ratio: 0.6 });
-  await page.clock.runFor(4500);
-  await expect(request).toBeVisible();
+  await playUntilVisible(page, request);
 });
 
 test("the plugins scene installs the panel, then changes it on request", async ({ page }) => {
@@ -220,7 +236,7 @@ test("the plugins scene installs the panel, then changes it on request", async (
 test("the code review scene comments on a line and sends the feedback to an agent", async ({
   page,
 }) => {
-  await openHomepage(page);
+  await openHomepageWithSceneClock(page);
   const mockup = page.getByRole("img", { name: desktopName, exact: true });
   const comment = mockup.getByText("Add “write”. The agent edits files too.", { exact: true });
   const sendFeedback = mockup.getByText("Send feedback (1)", { exact: true });
@@ -232,18 +248,17 @@ test("the code review scene comments on a line and sends the feedback to an agen
   await expect(comment).toHaveCount(0);
 
   // The pointer opens the editor on a line, and the typed comment is saved under that line.
-  await expect(sendFeedback).toBeVisible({ timeout: 10_000 });
+  await page.clock.runFor(3500);
+  await expect(sendFeedback).toBeVisible();
   await expect(comment).toBeVisible();
 
   // Send feedback asks which agent, and the sent comment leaves the diff.
-  await expect(mockup.getByText("Claude Code", { exact: true })).toHaveCount(2, {
-    timeout: 10_000,
-  });
-  await expect(mockup.getByText("Feedback sent to Codex", { exact: true })).toBeVisible({
-    timeout: 10_000,
-  });
-  await expect(sendFeedback).toHaveCount(0);
-  await expect(comment).toHaveCount(0);
+  await page.clock.runFor(1300);
+  await expect(mockup.getByText("Claude Code", { exact: true })).toHaveCount(2);
+  await page.clock.runFor(1500);
+  await expect(mockup.getByText("Feedback sent to Codex", { exact: true })).toBeVisible();
+  await finishPanelSwap(page, mockup, sendFeedback);
+  await finishPanelSwap(page, mockup, comment);
 });
 
 test("picking a scene brings the pills and the whole mockup on screen", async ({ page }) => {
@@ -349,10 +364,14 @@ test("the plugin demo shows its finished state when motion is reduced", async ({
   const builtPanelRow = page.getByText("Add Gruvbox theme", { exact: true });
   const panel = builtPanelRow.locator("xpath=ancestor::div[contains(@class, 'md:border-l')]");
   const heading = page.getByRole("heading", { name: "Ask Paseo to change Paseo" });
+  const section = heading.locator("xpath=ancestor::section[1]");
 
+  // The section fades in when it scrolls into view. The demo inside must already be finished
+  // when that fade ends; the staged demo would still be hiding the row for seconds.
   await expect(async () => {
     await heading.scrollIntoViewIfNeeded();
-    expect(await renderedOpacity(builtPanelRow)).toBe(1);
-  }).toPass({ timeout: 2_000 });
+    expect(await renderedOpacity(section)).toBe(1);
+  }).toPass();
+  expect(await renderedOpacity(builtPanelRow)).toBe(1);
   expect(await panel.evaluate((element) => getComputedStyle(element).transform)).toBe("none");
 });

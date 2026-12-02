@@ -1139,6 +1139,8 @@ export async function isPaseoOwnedWorktreeCwd(
     }
   }
 
+  const worktreesBaseRoot = resolvePaseoWorktreesBaseRoot(options);
+
   // Worktrees placed at plugin-chosen paths are
   // proven by the marker createWorktree writes unconditionally: a
   // paseo/worktree.json in the worktree's git admin dir, with the path
@@ -1146,7 +1148,12 @@ export async function isPaseoOwnedWorktreeCwd(
   // is not proof — it lives in a git admin dir a user can copy into a
   // hand-made directory that git does not know about.
   if (options?.knownGitCommonDir !== null) {
-    const metadataProof = await resolveMetadataOwnedWorktree(cwd, repoRoot, options);
+    const metadataProof = await resolveMetadataOwnedWorktree(
+      cwd,
+      repoRoot,
+      worktreesBaseRoot,
+      options,
+    );
     if (metadataProof) {
       return {
         allowed: true,
@@ -1157,7 +1164,6 @@ export async function isPaseoOwnedWorktreeCwd(
     }
   }
 
-  const worktreesBaseRoot = resolvePaseoWorktreesBaseRoot(options);
   const relativePath = await getOwnershipRelativePath(worktreesBaseRoot, resolvedCwd);
 
   // Ownership is defined by the path living under <worktrees-root>/<hash>/<slug>[/...].
@@ -1187,6 +1193,7 @@ export async function isPaseoOwnedWorktreeCwd(
 async function resolveMetadataOwnedWorktree(
   cwd: string,
   repoRoot: string | undefined,
+  worktreesBaseRoot: string,
   options?: PaseoWorktreeOwnershipOptions,
 ): Promise<{ worktreePath: string; worktreeRoot: string } | null> {
   try {
@@ -1194,6 +1201,15 @@ async function resolveMetadataOwnedWorktree(
     if (!root) return null;
     const candidate = await normalizePathForOwnership(root);
     if (repoRoot !== undefined && (await areEquivalentOwnershipPaths(candidate, repoRoot)))
+      return null;
+    // The marker search walks up from a deleted worktree to any Paseo worktree
+    // above it. For a path under the worktrees root, one that holds the root,
+    // such as a daemon home kept inside another Paseo worktree, owns none of
+    // the worktrees beneath it. The path shape below decides those.
+    if (
+      (await getOwnershipRelativePath(worktreesBaseRoot, cwd)) !== null &&
+      (await getOwnershipRelativePath(candidate, worktreesBaseRoot)) !== null
+    )
       return null;
     return (await isRegisteredGitWorktree(candidate, options))
       ? { worktreePath: candidate, worktreeRoot: dirname(candidate) }
@@ -1473,6 +1489,7 @@ export interface DeletePaseoWorktreeOptions {
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
   removeReason?: "archive" | "rollback";
+  force?: boolean;
   untrusted?: boolean;
   signal?: AbortSignal;
 }
@@ -1538,6 +1555,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   worktreeManagers,
   worktreeManagerPluginId,
   removeReason = "archive",
+  force = true,
   untrusted = false,
   signal,
 }: DeletePaseoWorktreeOptions): Promise<void> {
@@ -1587,6 +1605,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
       worktreeManagers,
       worktreeManagerPluginId,
       removeReason,
+      force,
       untrusted,
       signal,
     });
@@ -1595,6 +1614,8 @@ async function deletePaseoWorktreeAtRepositoryRoot({
       return;
     }
   }
+
+  if (!force) return removeCleanWorktree(cwd, resolvedWorktree);
 
   if (cwd) {
     try {
@@ -1612,6 +1633,44 @@ async function deletePaseoWorktreeAtRepositoryRoot({
 
   await removeDirectoryWithRetries(resolvedWorktree);
   await pruneWorktreesBestEffort(cwd);
+}
+
+async function assertCleanWorktree(worktreePath: string): Promise<void> {
+  if (!(await pathExists(join(worktreePath, ".git")))) {
+    throw new Error("Git could not check the worktree for uncommitted changes.");
+  }
+  const status = await runGitCommand(
+    ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
+  ).catch(() => {
+    throw new Error("Git could not check the worktree for uncommitted changes.");
+  });
+  if (status.stdout.length > 0) {
+    throw new Error("The worktree has uncommitted changes.");
+  }
+}
+
+async function removeCleanWorktree(cwd: string | null, worktreePath: string): Promise<void> {
+  if (!(await pathExists(worktreePath))) return;
+  if (!cwd) throw new Error("The worktree repository could not be located.");
+  const options = { cwd, timeout: 120_000, envOverlay: { LC_ALL: "C" } };
+  try {
+    await runGitCommand(["worktree", "remove", worktreePath], options);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !error.message.endsWith(
+        "\nfatal: working trees containing submodules cannot be moved or removed",
+      )
+    ) {
+      throw error;
+    }
+    // Git refuses even a clean initialized submodule. Recheck the contents
+    // before using Git's submodule removal path, without a recursive fallback.
+    await assertNoNestedLinkedWorktrees(worktreePath);
+    await assertCleanWorktree(worktreePath);
+    await runGitCommand(["worktree", "remove", "--force", worktreePath], options);
+  }
 }
 
 async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void> {
@@ -1668,6 +1727,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
   removeReason: "archive" | "rollback";
+  force: boolean;
   untrusted: boolean;
   signal?: AbortSignal;
 }): Promise<boolean> {
@@ -1678,6 +1738,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
     worktreeManagers,
     worktreeManagerPluginId,
     removeReason,
+    force,
     untrusted,
     signal,
   } = options;
@@ -1687,6 +1748,8 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       teardownCwd,
     });
   }
+  if (!force) await assertCleanWorktree(resolvedWorktree);
+
   const effectiveManagerPluginId =
     worktreeManagerPluginId !== undefined
       ? worktreeManagerPluginId
@@ -1713,7 +1776,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       path: resolvedWorktree,
       branch,
       reason: removeReason,
-      force: true,
+      force,
       untrusted,
     },
     { preferredPluginId: effectiveManagerPluginId, signal },
