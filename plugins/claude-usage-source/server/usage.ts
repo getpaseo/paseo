@@ -16,6 +16,7 @@ import {
   hashAccountKey,
   toneFromUsedPct,
   unavailable,
+  usedPctOf,
   type UsageAccount,
   type UsageScope,
   windowFromUsedPct,
@@ -610,6 +611,23 @@ function toCredentialRecord(credentials: ClaudeCredentials): ClaudeCredentialRec
     : null;
 }
 
+function extraUsageSummaryWindow(
+  extraUsage: ClaudeUsageResponse["extra_usage"],
+): UsageWindow | null {
+  if (!extraUsage || extraUsage.is_enabled === false) return null;
+  const usedPct = usedPctOf(extraUsage.used_credits, extraUsage.monthly_limit);
+  if (usedPct === null) return null;
+  return windowFromUsedPct({
+    id: "extra_usage_monthly",
+    label: "Monthly spend",
+    shortLabel: "mo",
+    summary: true,
+    utilizationPct: usedPct,
+    resetsAt: null,
+    tone: toneFromUsedPct(usedPct),
+  });
+}
+
 function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
   if (extraUsage?.currency?.toUpperCase() !== "USD") return [];
   const used = extraUsage.used_credits == null ? undefined : extraUsage.used_credits / 100;
@@ -630,39 +648,61 @@ function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
   ];
 }
 
+/**
+ * Scoped limits carried by `limits[]`.
+ *
+ * Entries are validated one at a time so a single malformed or newly-shaped entry
+ * cannot fail the whole response and take the windows that already parsed with it.
+ */
+function scopedLimitsFromResponse(limits: ClaudeUsageResponse["limits"]): ScopedLimit[] {
+  if (!limits) return [];
+
+  const parsed: ScopedLimit[] = [];
+  for (const entry of limits) {
+    const result = ClaudeLimitSchema.safeParse(entry);
+    if (!result.success) {
+      console.warn({ err: result.error }, "Skipping unparseable Claude usage limit entry");
+      continue;
+    }
+    if (result.data.kind !== SCOPED_WEEKLY_KIND) continue;
+
+    const limit = scopedLimitFromEntry(result.data);
+    if (!limit) {
+      console.warn("Skipping scoped Claude usage limit with no resolvable scope name");
+      continue;
+    }
+    parsed.push(limit);
+  }
+  return parsed;
+}
+
+function usageWindows(resp: ClaudeUsageResponse): UsageWindow[] {
+  const scoped = reconcileScopedLimits(
+    legacyScopedLimits(resp),
+    scopedLimitsFromResponse(resp.limits),
+  );
+  const windows = [...unscopedWindows(resp), ...scopedWindows(scoped)];
+  if (windows.length > 0) return windows;
+  const summaryWindow = extraUsageSummaryWindow(resp.extra_usage);
+  return summaryWindow ? [summaryWindow] : [];
+}
+
+function extraUsageDetails(extraUsage: ClaudeUsageResponse["extra_usage"]): UsageDetail[] {
+  if (extraUsage?.is_enabled === undefined) return [];
+  return [
+    {
+      id: "extra_usage",
+      label: "Extra usage",
+      value: extraUsage.is_enabled ? "Enabled" : "Disabled",
+    },
+  ];
+}
+
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
   credentialLookup: ClaudeCredentialLookup = {},
 ): Promise<UsageReport> {
-  /**
-   * Scoped limits carried by `limits[]`.
-   *
-   * Entries are validated one at a time so a single malformed or newly-shaped entry
-   * cannot fail the whole response and take the windows that already parsed with it.
-   */
-  function scopedLimitsFromResponse(limits: ClaudeUsageResponse["limits"]): ScopedLimit[] {
-    if (!limits) return [];
-
-    const parsed: ScopedLimit[] = [];
-    for (const entry of limits) {
-      const result = ClaudeLimitSchema.safeParse(entry);
-      if (!result.success) {
-        console.warn({ err: result.error }, "Skipping unparseable Claude usage limit entry");
-        continue;
-      }
-      if (result.data.kind !== SCOPED_WEEKLY_KIND) continue;
-
-      const limit = scopedLimitFromEntry(result.data);
-      if (!limit) {
-        console.warn("Skipping scoped Claude usage limit with no resolvable scope name");
-        continue;
-      }
-      parsed.push(limit);
-    }
-    return parsed;
-  }
-
   async function callClaudeApi(
     token: string,
     login: string,
@@ -718,36 +758,22 @@ export async function fetchUsage(
   if (typeof resp === "number") return unavailable({ kind: "rejected", status: resp, refreshedBy });
   const planLabel = resolvePlanLabel(verification.profile, oauth);
 
-  const scoped = reconcileScopedLimits(
-    legacyScopedLimits(resp),
-    scopedLimitsFromResponse(resp.limits),
-  );
-  const windows = [...unscopedWindows(resp), ...scopedWindows(scoped)];
+  const windows = usageWindows(resp);
+  const balances = extraUsageBalances(resp.extra_usage);
 
-  if (windows.length === 0) {
+  if (windows.length === 0 && balances.length === 0) {
     // The response parsed but described nothing. That silence is how the previous
     // shape change went unnoticed, so make it greppable. `warn` and not `debug`
     // because file logging defaults to `info`.
     console.warn("Claude usage response parsed but produced no windows");
   }
 
-  const details: UsageDetail[] = [];
-  const extraUsage = resp.extra_usage;
-  if (extraUsage?.is_enabled !== undefined) {
-    details.push({
-      id: "extra_usage",
-      label: "Extra usage",
-      value: extraUsage.is_enabled ? "Enabled" : "Disabled",
-    });
-  }
-  const balances = extraUsageBalances(extraUsage);
-
   return {
     status: "available",
     planLabel,
     windows,
     balances,
-    details,
+    details: extraUsageDetails(resp.extra_usage),
   };
 }
 
