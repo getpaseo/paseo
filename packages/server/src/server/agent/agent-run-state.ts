@@ -19,6 +19,7 @@ export interface PendingForegroundRun {
   token: string;
   kind: "foreground";
   stagedEvents: AgentStreamEvent[];
+  modeStart?: "preparing" | "canceled" | "submitting";
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
@@ -344,6 +345,11 @@ function settleTrackedRun(run: TrackedAgentRun): void {
   run.resolveSettled();
 }
 
+export interface ForegroundPromptMode {
+  id: string;
+  beforeDispatch?: () => Promise<void>;
+}
+
 /**
  * Follows one sender's prompt to the foreground run that starts it. Each run created for the
  * prompt, including a stale-session retry, is bound here, so `started` settles for this
@@ -360,6 +366,7 @@ export class ForegroundPromptStart {
     private readonly agentId: string,
     readonly admit?: () => boolean,
     readonly switchReservationToken?: string,
+    readonly mode?: ForegroundPromptMode,
   ) {
     this.started = new Promise<void>((resolve, reject) => {
       this.resolveStarted = resolve;

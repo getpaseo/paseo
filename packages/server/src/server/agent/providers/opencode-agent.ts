@@ -5002,6 +5002,19 @@ class OpenCodeAgentSession implements AgentSession {
     return await listOpenCodeCommandsFromSdk(this.client, this.config.cwd);
   }
 
+  preparePromptModeChange(modeId: string): (() => Promise<void>) | undefined {
+    // The legacy alias also turns on Auto Accept, which switching modes cannot undo.
+    if (normalizeOpenCodeModeId(modeId) === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID) {
+      throw new Error(
+        "OpenCode's legacy full-access setting must be changed outside prompt startup.",
+      );
+    }
+    if (this.currentMode === null) {
+      // An omitted agent lets OpenCode pick its configured default on every prompt.
+      return () => this.setMode("default");
+    }
+  }
+
   async setMode(modeId: string): Promise<void> {
     const normalizedModeId = normalizeOpenCodeModeId(modeId);
     if (normalizedModeId === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID) {

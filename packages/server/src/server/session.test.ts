@@ -6836,6 +6836,55 @@ test("deduplicates repeated command names in list_commands_response for live age
   });
 });
 
+test("send_agent_message reports a conflicting mode steer and leaves the queue in place", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const agentMessages = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    getActiveTurnMode: () => "mode-a",
+    onError: (error) => {
+      throw error;
+    },
+    dispatch: async () => {
+      throw new Error("Unexpected queued dispatch");
+    },
+  });
+  const session = createSessionForTest({
+    messages,
+    agentMessages,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getActiveTurnMode: () => "mode-a",
+      getAgent: () => ({ id: "agent-1", config: { title: "Existing title" } }),
+    },
+    agentStorage: {
+      get: async () =>
+        createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/repo", title: "Existing title" }),
+    },
+  });
+  try {
+    await agentMessages.enqueue({ recipientId: "agent-1", text: "Keep me queued" });
+    const original = await agentMessages.list("agent-1");
+    await session.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "conflicting-steer",
+      agentId: "agent-1",
+      text: "Conflicting mode",
+      activeTurnBehavior: "steer",
+      sessionMode: "mode-b",
+    });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "conflicting-steer",
+      accepted: false,
+      error: expect.stringContaining("A steer cannot change the mode of a running turn"),
+    });
+    expect(await agentMessages.list("agent-1")).toEqual(original);
+  } finally {
+    await session.cleanup();
+    await agentMessages.close();
+  }
+});
+
 describe("non-agent activeTurnBehavior queue in Session", () => {
   test("queues behind a running turn, preserves title/mode/attachments/dedup, and dispatches unwrapped", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-session-queue-"));

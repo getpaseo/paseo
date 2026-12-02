@@ -43,7 +43,12 @@ import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
 } from "./agent-messages/index.js";
-import { AgentTurnBusyError, sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
+import {
+  AgentTurnBusyError,
+  sendPreparedPromptToAgent,
+  sendPromptToAgent,
+  startAgentRun,
+} from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
@@ -17415,6 +17420,454 @@ test("an idle-only prompt waits for idle and checks admission before handoff", a
   } finally {
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+class PromptModeTestSession extends SteeringTestSession {
+  mode: string | null = "mode-a";
+  readonly modeAtStart: (string | null)[] = [];
+  readonly modeAtInterrupt: (string | null)[] = [];
+  readonly setModeCalls: string[] = [];
+  canRestoreDefault = false;
+  applyMode?: (mode: string) => Promise<void>;
+  startError?: Error;
+
+  override async getCurrentMode() {
+    return this.mode;
+  }
+
+  preparePromptModeChange() {
+    if (!this.canRestoreDefault || this.mode !== null) return;
+    return async () => {
+      this.mode = null;
+    };
+  }
+
+  override async setMode(mode?: string) {
+    if (!mode) throw new Error("Mode required");
+    this.setModeCalls.push(mode);
+    this.mode = mode;
+    await this.applyMode?.(mode);
+  }
+
+  override async startTurn(prompt: AgentPromptInput) {
+    this.modeAtStart.push(this.mode);
+    if (this.startError) throw this.startError;
+    this.startPrompts.push(prompt);
+    const turnId = `active-turn-${++this.startCount}`;
+    this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+    return { turnId };
+  }
+
+  override async interrupt() {
+    this.modeAtInterrupt.push(this.mode);
+    await super.interrupt();
+  }
+}
+
+async function createPromptModeScenario({
+  mode = "mode-a",
+  canRestoreDefault = false,
+}: { mode?: string | null; canRestoreDefault?: boolean } = {}) {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-mode-"));
+  const session = new PromptModeTestSession({ provider: "codex", cwd: workdir });
+  session.mode = mode;
+  session.canRestoreDefault = canRestoreDefault;
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  return {
+    session,
+    manager,
+    sendParams: { agentId: agent.id, agentManager: manager, agentStorage: storage, logger },
+    cleanup: async () => {
+      await manager.closeAgent(agent.id);
+      rmSync(workdir, { recursive: true, force: true });
+    },
+  };
+}
+
+test("a prompt can select a mode from a restorable provider default", async () => {
+  const { session, sendParams, cleanup } = await createPromptModeScenario({
+    mode: null,
+    canRestoreDefault: true,
+  });
+  try {
+    await dispatchStarted(
+      await sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "first prompt",
+        sessionMode: "mode-b",
+        idleOnly: true,
+      }),
+    );
+    expect(session.modeAtStart).toEqual(["mode-b"]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("a failed start restores the provider default before the next prompt", async () => {
+  const { session, manager, sendParams, cleanup } = await createPromptModeScenario({
+    mode: null,
+    canRestoreDefault: true,
+  });
+  session.startError = new Error("Prompt rejected by provider");
+  try {
+    await expect(
+      sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "rejected prompt",
+        sessionMode: "mode-b",
+        idleOnly: true,
+      }).then(dispatchStarted),
+    ).rejects.toThrow("Prompt rejected by provider");
+    expect(session.mode).toBeNull();
+    expect(manager.getAgent(sendParams.agentId)?.config.modeId).toBeUndefined();
+
+    session.startError = undefined;
+    await dispatchStarted(
+      await sendPreparedPromptToAgent({ ...sendParams, prompt: "next prompt", idleOnly: true }),
+    );
+    expect(session.modeAtStart).toEqual(["mode-b", null]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("a prompt cannot change an unnamed mode the provider cannot restore", async () => {
+  const { session, sendParams, cleanup } = await createPromptModeScenario({ mode: null });
+  try {
+    await expect(
+      sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "rejected prompt",
+        sessionMode: "mode-b",
+        idleOnly: true,
+      }).then(dispatchStarted),
+    ).rejects.toThrow("the provider cannot restore its current mode");
+    expect(session.setModeCalls).toEqual([]);
+
+    await dispatchStarted(
+      await sendPreparedPromptToAgent({ ...sendParams, prompt: "next prompt", idleOnly: true }),
+    );
+    expect(session.modeAtStart).toEqual([null]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("a prompt changing mode owns the foreground slot through provider startup", async () => {
+  const { session, manager, sendParams, cleanup } = await createPromptModeScenario();
+  const settingMode = deferred<void>();
+  const finishModeChange = deferred<void>();
+  session.applyMode = async (mode) => {
+    if (mode === "mode-b") {
+      settingMode.resolve();
+      await finishModeChange.promise;
+    }
+  };
+  const send = (prompt: string, sessionMode: string) =>
+    sendPreparedPromptToAgent({ ...sendParams, prompt, sessionMode, idleOnly: true });
+
+  const first = send("first prompt", "mode-b").then(dispatchStarted);
+  void first.catch(() => undefined);
+  try {
+    await Promise.race([settingMode.promise, first]);
+    expect(manager.hasInFlightRun(sendParams.agentId)).toBe(true);
+    await expect(send("second prompt", "mode-a")).rejects.toBeInstanceOf(AgentTurnBusyError);
+    expect(session.startPrompts).toEqual([]);
+
+    finishModeChange.resolve();
+    await first;
+    expect(session.modeAtStart).toEqual(["mode-b"]);
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await vi.waitFor(() => expect(manager.hasInFlightRun(sendParams.agentId)).toBe(false));
+
+    await dispatchStarted(await send("second prompt", "mode-a"));
+    expect(session.startPrompts).toEqual(["first prompt", "second prompt"]);
+    expect(session.modeAtStart).toEqual(["mode-b", "mode-a"]);
+  } finally {
+    finishModeChange.resolve();
+    await first.catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test.each(["mode change", "turn start"] as const)(
+  "a rejected %s restores the previous mode before releasing the slot",
+  async (failure) => {
+    const { session, manager, sendParams, cleanup } = await createPromptModeScenario();
+    const restoring = deferred<void>();
+    const finishRestore = deferred<void>();
+    const originalError = new Error(`Rejected ${failure}`);
+    session.applyMode = async (mode) => {
+      if (mode === "mode-b" && failure === "mode change") throw originalError;
+      if (mode === "mode-a") {
+        restoring.resolve();
+        await finishRestore.promise;
+      }
+    };
+    if (failure === "turn start") session.startError = originalError;
+
+    const outcome = sendPreparedPromptToAgent({
+      ...sendParams,
+      prompt: "rejected prompt",
+      sessionMode: "mode-b",
+      idleOnly: true,
+    }).then(dispatchStarted);
+    const rejected = expect(outcome).rejects.toThrow(originalError.message);
+    void rejected.catch(() => undefined);
+    try {
+      // If the failure settles without beginning rollback, fail immediately.
+      await Promise.race([restoring.promise, outcome.catch(() => undefined)]);
+      expect(session.setModeCalls).toEqual(["mode-b", "mode-a"]);
+      expect(manager.hasInFlightRun(sendParams.agentId)).toBe(true);
+      finishRestore.resolve();
+      await rejected;
+      expect(session.mode).toBe("mode-a");
+      expect(manager.getAgent(sendParams.agentId)?.config.modeId).toBe("mode-a");
+      expect(manager.hasInFlightRun(sendParams.agentId)).toBe(false);
+
+      session.startError = undefined;
+      await dispatchStarted(
+        await sendPreparedPromptToAgent({ ...sendParams, prompt: "next prompt", idleOnly: true }),
+      );
+      expect(session.modeAtStart.at(-1)).toBe("mode-a");
+    } finally {
+      finishRestore.resolve();
+      await outcome.catch(() => undefined);
+      await cleanup();
+    }
+  },
+);
+
+test("a failed rollback blocks prompts and persists the previous approved mode", async () => {
+  const { session, manager, sendParams, cleanup } = await createPromptModeScenario();
+  session.startError = new Error("Prompt rejected by provider");
+  session.applyMode = async (mode) => {
+    if (mode === "mode-a") {
+      session.mode = "mode-b";
+      throw new Error("Provider refused the rollback");
+    }
+  };
+  const send = (prompt: string, sessionMode?: string) =>
+    sendPreparedPromptToAgent({ ...sendParams, prompt, sessionMode, idleOnly: true }).then(
+      dispatchStarted,
+    );
+  try {
+    await expect(send("rejected prompt", "mode-b")).rejects.toThrow("failed to restore");
+    await expect(send("blocked prompt")).rejects.toThrow("Session mode could not be restored");
+    expect(session.modeAtStart).toEqual(["mode-b"]);
+
+    session.pushEvent({
+      type: "mode_changed",
+      provider: "codex",
+      currentModeId: "mode-b",
+      availableModes: [],
+    });
+    await manager.flush();
+    const stored = await sendParams.agentStorage.get(sendParams.agentId);
+    expect(stored?.lastModeId).toBe("mode-a");
+    expect(stored?.config?.modeId).toBe("mode-a");
+
+    session.applyMode = async () => {
+      session.mode = "mode-b";
+    };
+    await expect(manager.setAgentMode(sendParams.agentId, "mode-a")).rejects.toThrow(
+      "Provider did not select mode",
+    );
+    await expect(send("still blocked")).rejects.toThrow("Session mode could not be restored");
+
+    session.applyMode = undefined;
+    session.startError = undefined;
+    await manager.setAgentMode(sendParams.agentId, "mode-a");
+    await send("next prompt");
+    expect(session.modeAtStart).toEqual(["mode-b", "mode-a"]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("Stop cancels mode setup without releasing the slot before rollback", async () => {
+  const { session, manager, sendParams, cleanup } = await createPromptModeScenario();
+  const settingMode = deferred<void>();
+  const finishModeChange = deferred<void>();
+  session.applyMode = async (mode) => {
+    if (mode === "mode-b") {
+      settingMode.resolve();
+      await finishModeChange.promise;
+    }
+  };
+
+  const start = sendPreparedPromptToAgent({
+    ...sendParams,
+    prompt: "stopped prompt",
+    sessionMode: "mode-b",
+    idleOnly: true,
+  }).then(dispatchStarted);
+  const rejected = expect(start).rejects.toThrow("canceled before its turn started");
+  void rejected.catch(() => undefined);
+  try {
+    await Promise.race([settingMode.promise, start]);
+    expect(manager.hasInFlightRun(sendParams.agentId)).toBe(true);
+    await expect(manager.cancelAgentRun(sendParams.agentId)).resolves.toEqual({
+      status: "settled",
+    });
+    expect(manager.hasInFlightRun(sendParams.agentId)).toBe(true);
+    finishModeChange.resolve();
+    await rejected;
+    expect(session.setModeCalls).toEqual(["mode-b", "mode-a"]);
+    expect(session.startPrompts).toEqual([]);
+    expect(session.interruptCount).toBe(0);
+    expect(manager.hasInFlightRun(sendParams.agentId)).toBe(false);
+  } finally {
+    finishModeChange.resolve();
+    await start.catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("a direct interrupt settles the old turn before changing its session mode", async () => {
+  const { session, manager, sendParams, cleanup } = await createPromptModeScenario();
+  const { agentId } = sendParams;
+  const agentMessages = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: (id) => manager.hasInFlightRun(id),
+    dispatch: async () => {
+      throw new Error("Unexpected queued dispatch");
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await dispatchStarted(await startAgentRun(manager, agentId, "old prompt", logger));
+    await dispatchStarted(
+      await sendPromptToAgent({
+        ...sendParams,
+        agentMessages,
+        prompt: "replacement",
+        sessionMode: "mode-b",
+        activeTurnBehavior: "interrupt",
+      }),
+    );
+    expect(session.modeAtInterrupt).toEqual(["mode-a"]);
+    expect(session.modeAtStart).toEqual(["mode-a", "mode-b"]);
+
+    const steer = await sendPromptToAgent({
+      ...sendParams,
+      agentMessages,
+      prompt: "same mode steer",
+      sessionMode: "mode-b",
+      activeTurnBehavior: "steer",
+    });
+    expect(steer.disposition).toBe("steered");
+    expect(session.setModeCalls).toEqual(["mode-b"]);
+  } finally {
+    await agentMessages.close();
+    await cleanup();
+  }
+});
+
+test("a conflicting steer preserves the active turn, mode, and queued messages", async () => {
+  const { session, manager, sendParams, cleanup } = await createPromptModeScenario();
+  const { agentId } = sendParams;
+  const agentMessages = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: (id) => manager.hasInFlightRun(id),
+    getActiveTurnMode: (id) => manager.getActiveTurnMode(id),
+    dispatch: async () => {
+      throw new Error("Unexpected queued dispatch");
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const queuedChanged = vi.fn();
+  const unsubscribe = agentMessages.onChange(queuedChanged);
+  const steer = (sessionMode?: string) =>
+    sendPromptToAgent({
+      ...sendParams,
+      agentMessages,
+      prompt: "steer this turn",
+      activeTurnBehavior: "steer",
+      sessionMode,
+    });
+
+  try {
+    await dispatchStarted(await startAgentRun(manager, agentId, "original prompt", logger));
+    const turnId = manager.getAgent(agentId)?.activeTurnId;
+    await agentMessages.enqueue({
+      recipientId: agentId,
+      text: "later prompt",
+      sessionMode: "mode-b",
+    });
+    const queued = await agentMessages.list(agentId);
+    queuedChanged.mockClear();
+
+    const steerConflict = "A steer cannot change the mode of a running turn";
+    await expect(steer("mode-b")).rejects.toThrow(steerConflict);
+    await expect(
+      agentMessages.enqueue({
+        recipientId: agentId,
+        text: "agent steer",
+        activeTurnBehavior: "steer",
+        sessionMode: "mode-b",
+      }),
+    ).rejects.toThrow(steerConflict);
+    await expect(
+      sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "prepared steer",
+        activeTurnBehavior: "steer",
+        sessionMode: "mode-b",
+      }),
+    ).rejects.toThrow(steerConflict);
+    expect(await agentMessages.list(agentId)).toEqual(queued);
+    expect(queuedChanged).not.toHaveBeenCalled();
+    expect(manager.getAgent(agentId)?.activeTurnId).toBe(turnId);
+    expect(session.setModeCalls).toEqual([]);
+
+    await expect(steer("mode-a")).resolves.toMatchObject({ disposition: "steered" });
+    await expect(steer()).resolves.toMatchObject({ disposition: "steered" });
+    expect(manager.getAgent(agentId)?.activeTurnId).toBe(turnId);
+    expect(session.startPrompts).toEqual(["original prompt"]);
+    expect(session.steerCount).toBe(2);
+    expect(session.interruptCount).toBe(0);
+    expect(session.setModeCalls).toEqual([]);
+    expect(session.mode).toBe("mode-a");
+    expect(await agentMessages.list(agentId)).toEqual(queued);
+  } finally {
+    unsubscribe();
+    await agentMessages.close();
+    await cleanup();
+  }
+});
+
+test("a mode-bearing steer starts atomically when the recipient is idle", async () => {
+  const { session, sendParams, cleanup } = await createPromptModeScenario();
+  try {
+    await dispatchStarted(
+      await sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "start from idle",
+        activeTurnBehavior: "steer",
+        sessionMode: "mode-b",
+      }),
+    );
+    expect(session.modeAtStart).toEqual(["mode-b"]);
+    expect(session.setModeCalls).toEqual(["mode-b"]);
+    expect(session.interruptCount).toBe(0);
+  } finally {
+    await cleanup();
   }
 });
 
