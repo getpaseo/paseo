@@ -8,6 +8,8 @@
  * because the user is recalling a title from memory.
  */
 
+import { toNfc, type NfcText } from "./nfc.js";
+
 export interface MatchScore {
   tier: number;
   offset: number;
@@ -33,9 +35,12 @@ const TIER_SUBSTRING = 4;
 const TIER_SUBSEQUENCE = 5;
 const TIER_FUZZY = 6;
 
+/** Letters, digits and combining marks in any script, so Japanese and Korean words are words. */
+const WORD_CHARACTER = /[\p{L}\p{N}\p{M}]/u;
+
 function isWordBoundaryChar(ch: string | undefined): boolean {
   if (ch === undefined) return true;
-  return !/[a-z0-9]/.test(ch);
+  return !WORD_CHARACTER.test(ch);
 }
 
 function scoreSubstringMatch(query: string, text: string): MatchScore | null {
@@ -169,7 +174,7 @@ function scoreFuzzyMatch(query: string, text: string, policy: FuzzyPolicy): Matc
   if (policy.maxEdits <= 0 || query.length <= policy.maxEdits) return null;
 
   let best: MatchScore | null = null;
-  const wordPattern = /[a-z0-9]+/g;
+  const wordPattern = /[\p{L}\p{N}\p{M}]+/gu;
   let word = wordPattern.exec(text);
   while (word !== null) {
     // Compare against the whole word and against its leading slices, so a typo
@@ -201,8 +206,9 @@ export function scoreMatch(
   options: MatchOptions = {},
 ): MatchScore | null {
   if (!query) return { tier: TIER_EXACT, offset: 0 };
-  const q = query.toLowerCase();
-  const t = text.toLowerCase();
+  // Offsets in the score are positions in the NFC text; `matchRanges` maps them back.
+  const q = toNfc(query).value.toLowerCase();
+  const t = toNfc(text).value.toLowerCase();
   if (t === q) return { tier: TIER_EXACT, offset: 0 };
 
   const substring = scoreSubstringMatch(q, t);
@@ -221,10 +227,14 @@ interface CompactText {
 function compactText(value: string): CompactText {
   let compact = "";
   const offsets: number[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    if (!/[a-z0-9]/i.test(value[index])) continue;
-    compact += value[index].toLowerCase();
-    offsets.push(index);
+  let index = 0;
+  for (const character of value) {
+    if (WORD_CHARACTER.test(character)) {
+      const lowered = character.toLowerCase();
+      compact += lowered;
+      for (let unit = 0; unit < lowered.length; unit += 1) offsets.push(index);
+    }
+    index += character.length;
   }
   return { value: compact, offsets };
 }
@@ -234,8 +244,8 @@ export function scorePathMatch(query: string, path: string): MatchScore | null {
   const direct = scoreMatch(query, path);
   if (direct) return direct;
 
-  const compactQuery = compactText(query);
-  const compactPath = compactText(path);
+  const compactQuery = compactText(toNfc(query).value);
+  const compactPath = compactText(toNfc(path).value);
   if (!compactQuery.value || !compactPath.value) return null;
 
   const compactScore = scoreMatch(compactQuery.value, compactPath.value);
@@ -266,7 +276,7 @@ function mergeAdjacentRanges(indices: readonly number[]): MatchRange[] {
 
 function wordRangeAt(text: string, offset: number): MatchRange {
   let end = offset;
-  while (end < text.length && /[a-z0-9]/.test(text[end])) end += 1;
+  while (end < text.length && WORD_CHARACTER.test(text[end])) end += 1;
   return { start: offset, length: Math.max(end - offset, 1) };
 }
 
@@ -281,10 +291,17 @@ function wordRangeAt(text: string, offset: number): MatchRange {
  */
 export function matchRanges(query: string, text: string, score: MatchScore): MatchRange[] {
   if (!query) return [];
-  const q = query.toLowerCase();
-  const t = text.toLowerCase();
-
   if (score.tier === TIER_EXACT) return [{ start: 0, length: text.length }];
+
+  // The score's offset is a position in the NFC text. Find the ranges there, then point them at
+  // the text the caller actually has.
+  const nfc = toNfc(text);
+  const q = toNfc(query).value.toLowerCase();
+  const t = nfc.value.toLowerCase();
+  return toOriginalRanges(nfc, nfcMatchRanges(q, t, score));
+}
+
+function nfcMatchRanges(q: string, t: string, score: MatchScore): MatchRange[] {
   if (score.tier === TIER_FUZZY) return [wordRangeAt(t, score.offset)];
   if (score.tier === TIER_SUBSEQUENCE) {
     const indices: number[] = [];
@@ -301,6 +318,20 @@ export function matchRanges(query: string, text: string, score: MatchScore): Mat
     return mergeAdjacentRanges(indices);
   }
   return [{ start: score.offset, length: q.length }];
+}
+
+function toOriginalRanges(nfc: NfcText, ranges: readonly MatchRange[]): MatchRange[] {
+  const mapped: MatchRange[] = [];
+  for (const range of ranges) {
+    const span = nfc.originalSpan(range.start, range.start + range.length);
+    const last = mapped.at(-1);
+    if (last && span.start <= last.start + last.length) {
+      last.length = Math.max(last.length, span.end - last.start);
+      continue;
+    }
+    mapped.push({ start: span.start, length: span.end - span.start });
+  }
+  return mapped;
 }
 
 export function compareMatchScores(a: MatchScore, b: MatchScore): number {

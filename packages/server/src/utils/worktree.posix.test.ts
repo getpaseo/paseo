@@ -976,6 +976,30 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       expect(events).toEqual(["command_started", "output", "command_completed"]);
     });
 
+    it("keeps a CJK character whole when setup output splits it across reads", async () => {
+      const script =
+        'const b = Buffer.from("日本語テスト"); process.stdout.write(b.subarray(0, 4)); setTimeout(() => process.stdout.write(b.subarray(4)), 150);';
+      writeFileSync(
+        join(repoDir, "paseo.json"),
+        JSON.stringify({ worktree: { setup: [`node -e '${script}'`] } }),
+      );
+      const results = await runWorktreeSetupCommands({
+        worktreePath: repoDir,
+        branchName: "main",
+        runtimeEnv: {
+          PASEO_SOURCE_CHECKOUT_PATH: repoDir,
+          PASEO_ROOT_PATH: repoDir,
+          PASEO_WORKTREE_PATH: repoDir,
+          PASEO_BRANCH_NAME: "main",
+          PASEO_WORKTREE_PORT: "12345",
+        },
+        signal: new AbortController().signal,
+        onEvent: () => undefined,
+      });
+
+      expect(results[0]?.stdout).toBe("日本語テスト");
+    });
+
     it("runs string setup scripts from paseo.json as a single shell command", async () => {
       const paseoConfig = {
         worktree: {

@@ -1326,3 +1326,128 @@ describe("filesystem threads held by concurrent searches", () => {
     expect(peak).toBe(1);
   });
 });
+
+// macOS stores filenames decomposed (NFD) while an IME types them composed (NFC). Linux keeps the
+// bytes it is given, so writing NFD names here reproduces what a Mac user's tree looks like.
+describe("searchDirectoryEntries with NFD filenames", () => {
+  const nfd = (value: string) => value.normalize("NFD");
+  let root: string;
+
+  beforeEach(() => {
+    root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-search-nfd-")));
+    mkdirSync(path.join(root, nfd("설정")), { recursive: true });
+    writeFileSync(path.join(root, nfd("한글.md")), "");
+    writeFileSync(path.join(root, nfd("ページ.md")), "");
+    writeFileSync(path.join(root, nfd("バージョン.ts")), "");
+    writeFileSync(path.join(root, nfd("설정"), nfd("파일.txt")), "");
+    writeFileSync(path.join(root, "unrelated.ts"), "");
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["한글", "한글.md"],
+    ["ページ", "ページ.md"],
+    ["バージョン", "バージョン.ts"],
+    ["파일", "설정/파일.txt"],
+  ])("finds %s and returns the on-disk spelling of the path", async (query, expected) => {
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query,
+      includeFiles: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([expected.split("/").map(nfd).join("/")]);
+  });
+
+  it("finds an NFC file with an NFD query", async () => {
+    writeFileSync(path.join(root, "한국어.md".normalize("NFC")), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: nfd("한국어"),
+      includeFiles: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual(["한국어.md"]);
+  });
+
+  it("matches a typed path through an NFD directory", async () => {
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "설정/파일",
+      includeFiles: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([nfd("설정/파일.txt")]);
+  });
+
+  it("matches a suffix query against NFD segments", async () => {
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "설정/파일.txt",
+      includeFiles: true,
+      matchMode: "suffix",
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([nfd("설정/파일.txt")]);
+  });
+
+  it("matches non-contiguous Japanese characters", async () => {
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "バジョン",
+      includeFiles: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([nfd("バージョン.ts")]);
+  });
+});
+
+// On macOS Git reports paths precomposed (core.precomposeunicode) while readdir reports them
+// decomposed, so the ignored set and the walk disagree on spelling. The shim makes Git print what
+// Git on macOS prints.
+describe.skipIf(isWindows)("searchDirectoryEntries with Git reporting precomposed paths", () => {
+  const nfd = (value: string) => value.normalize("NFD");
+  let root: string;
+  let shimDirectory: string;
+  let originalPath: string | undefined;
+
+  beforeEach(() => {
+    root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-search-nfd-git-")));
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    shimDirectory = mkdtempSync(path.join(tmpdir(), "git-precompose-shim-"));
+    writeFileSync(
+      path.join(shimDirectory, "git"),
+      `#!/bin/sh\n"${realGit}" "$@" | "${process.execPath}" -e 'process.stdin.setEncoding("utf8");let t="";process.stdin.on("data",c=>t+=c).on("end",()=>process.stdout.write(t.normalize("NFC")))'\n`,
+      { mode: 0o755 },
+    );
+    originalPath = process.env.PATH;
+    process.env.PATH = `${shimDirectory}${path.delimiter}${originalPath ?? ""}`;
+  });
+
+  afterEach(() => {
+    process.env.PATH = originalPath;
+    rmSync(shimDirectory, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("still prunes an ignored NFD directory", async () => {
+    initGitRepo(root, `${nfd("무시")}/\n`);
+    mkdirSync(path.join(root, nfd("무시")));
+    writeFileSync(path.join(root, nfd("무시"), nfd("파일.txt")), "");
+    mkdirSync(path.join(root, nfd("설정")));
+    writeFileSync(path.join(root, nfd("설정"), nfd("파일.txt")), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "파일",
+      includeFiles: true,
+      respectGitIgnore: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([nfd("설정/파일.txt")]);
+  });
+});

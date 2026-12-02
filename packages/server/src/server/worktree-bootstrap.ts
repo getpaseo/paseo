@@ -28,6 +28,7 @@ import {
   refreshWorkspaceServicePort,
 } from "./workspace-service-port-registry.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
+import { sliceUtf8Prefix, sliceUtf8Suffix } from "../utils/utf8.js";
 
 const MAX_WORKTREE_SETUP_COMMAND_OUTPUT_BYTES = 64 * 1024;
 const WORKTREE_SETUP_TRUNCATION_MARKER = "\n...<output truncated in the middle>...\n";
@@ -48,28 +49,6 @@ export interface WorktreeSetupProgressAccumulator {
 
 function byteLength(text: string): number {
   return Buffer.byteLength(text, "utf8");
-}
-
-function sliceFirstBytes(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || text.length === 0) {
-    return "";
-  }
-  const bytes = Buffer.from(text, "utf8");
-  if (bytes.length <= maxBytes) {
-    return text;
-  }
-  return bytes.subarray(0, maxBytes).toString("utf8");
-}
-
-function sliceLastBytes(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || text.length === 0) {
-    return "";
-  }
-  const bytes = Buffer.from(text, "utf8");
-  if (bytes.length <= maxBytes) {
-    return text;
-  }
-  return bytes.subarray(bytes.length - maxBytes).toString("utf8");
 }
 
 export function createWorktreeSetupOutputAccumulator(): WorktreeSetupOutputAccumulator {
@@ -105,14 +84,14 @@ export function appendWorktreeSetupOutputAccumulator(
       return;
     }
     const { headBytes, tailBytes } = getHeadTailBudgets(MAX_WORKTREE_SETUP_COMMAND_OUTPUT_BYTES);
-    accumulator.head = sliceFirstBytes(combined, headBytes);
-    accumulator.tail = sliceLastBytes(combined, tailBytes);
+    accumulator.head = sliceUtf8Prefix(combined, headBytes);
+    accumulator.tail = sliceUtf8Suffix(combined, tailBytes);
     accumulator.truncated = true;
     return;
   }
 
   const { tailBytes } = getHeadTailBudgets(MAX_WORKTREE_SETUP_COMMAND_OUTPUT_BYTES);
-  accumulator.tail = sliceLastBytes(`${accumulator.tail}${chunk}`, tailBytes);
+  accumulator.tail = sliceUtf8Suffix(`${accumulator.tail}${chunk}`, tailBytes);
 }
 
 function truncateTextInMiddle(
@@ -127,7 +106,7 @@ function truncateTextInMiddle(
   }
   const { headBytes, tailBytes } = getHeadTailBudgets(maxBytes);
   return {
-    text: `${sliceFirstBytes(text, headBytes)}${WORKTREE_SETUP_TRUNCATION_MARKER}${sliceLastBytes(text, tailBytes)}`,
+    text: `${sliceUtf8Prefix(text, headBytes)}${WORKTREE_SETUP_TRUNCATION_MARKER}${sliceUtf8Suffix(text, tailBytes)}`,
     truncated: true,
   };
 }

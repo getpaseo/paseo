@@ -460,7 +460,7 @@ function shouldDiscover(entry: ChildEntry, input: SearchInput): boolean {
 // resolves to a path with different ancestors, so it still needs the full walk.
 function isNewlyGitIgnored(entry: ChildEntry, input: SearchInput): boolean {
   if (entry.viaSymlink) return isGitIgnoredPath(entry.resolvedPath, input);
-  return input.gitIgnoredPaths.has(entry.resolvedPath);
+  return input.gitIgnoredPaths.has(entry.resolvedPath.normalize("NFC"));
 }
 
 // Same reasoning as Git-ignored paths: only a symlink can land inside an excluded path without
@@ -481,7 +481,7 @@ function isInsideExcludedPath(absolutePath: string, input: SearchInput): boolean
 function isGitIgnoredPath(absolutePath: string, input: SearchInput): boolean {
   let candidate = absolutePath;
   while (candidate !== input.root && isPathInsideRoot(input.root, candidate)) {
-    if (input.gitIgnoredPaths.has(candidate)) return true;
+    if (input.gitIgnoredPaths.has(candidate.normalize("NFC"))) return true;
     candidate = path.dirname(candidate);
   }
   return false;
@@ -498,7 +498,9 @@ function shouldSuggest(entry: TraversedEntry, input: SearchInput): boolean {
 }
 
 function rank(entry: TraversedEntry, input: SearchInput): RankedEntry {
-  const relativePath = normalizeRelativePath(input.root, entry.visiblePath);
+  // Names come back from the disk in whatever form it stores them (NFD on macOS) and queries
+  // from an IME (NFC), so they are compared in NFC. `entry.visiblePath` keeps the disk spelling.
+  const relativePath = normalizeRelativePath(input.root, entry.visiblePath).normalize("NFC");
   const lowerPath = relativePath.toLowerCase();
   const query = getRankQuery(input);
   const segments = lowerPath === "." ? [] : lowerPath.split("/");
@@ -515,9 +517,9 @@ function rank(entry: TraversedEntry, input: SearchInput): RankedEntry {
 }
 
 function getRankQuery(input: SearchInput): string {
-  return (
-    input.plan.isPathQuery ? input.plan.normalizedQuery : input.plan.searchTerm
-  ).toLowerCase();
+  return (input.plan.isPathQuery ? input.plan.normalizedQuery : input.plan.searchTerm)
+    .normalize("NFC")
+    .toLowerCase();
 }
 
 function rankPathMatch(pathScore: MatchScore | null): RankFields {
@@ -661,9 +663,10 @@ function hasConfidentResult(entries: RankedEntry[], query: string): boolean {
 }
 
 function suffixMatches(visiblePath: string, root: string, query: string): boolean {
-  const querySegments = query.toLowerCase().split("/").filter(Boolean);
+  const querySegments = query.normalize("NFC").toLowerCase().split("/").filter(Boolean);
   if (querySegments.length === 0) return false;
   const pathSegments = normalizeRelativePath(root, visiblePath)
+    .normalize("NFC")
     .toLowerCase()
     .split("/")
     .filter(Boolean);
@@ -817,7 +820,11 @@ async function loadGitIgnoredPaths(root: string): Promise<Set<string>> {
           result.stdout
             .split("\0")
             .filter(Boolean)
-            .map((relativePath) => path.resolve(root, relativePath.replace(/\/$/, ""))),
+            // Git reports precomposed (NFC) names on macOS while readdir reports NFD, so the set
+            // is keyed by NFC and every lookup normalizes.
+            .map((relativePath) =>
+              path.resolve(root, relativePath.replace(/\/$/, "")).normalize("NFC"),
+            ),
         ),
     )
     .catch(() => new Set<string>());

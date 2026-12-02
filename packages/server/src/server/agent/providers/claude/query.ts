@@ -8,6 +8,7 @@ import {
 import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
 import { execCommand, spawnProcess } from "../../../../utils/spawn.js";
 import type { AgentLaunchContext } from "../../agent-sdk-types.js";
+import { onUtf8Text } from "../../../../utils/utf8.js";
 
 // Keep the raw SDK query import in this module only. Claude process launch behavior
 // must stay shared between production and tests so Windows .cmd/.bat handling cannot
@@ -132,9 +133,7 @@ function applyRuntimeSettingsToClaudeOptions(
       });
       onChildProcess?.(child);
       if (typeof options.stderr === "function") {
-        child.stderr?.on("data", (chunk: Buffer | string) => {
-          options.stderr?.(chunk.toString());
-        });
+        if (child.stderr) onUtf8Text(child.stderr, (text) => options.stderr?.(text));
       }
       if (!isChildProcessWithStreams(child)) {
         throw new Error("Claude process was spawned without stdio streams");

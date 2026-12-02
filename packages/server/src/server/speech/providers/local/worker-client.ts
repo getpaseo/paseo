@@ -24,6 +24,7 @@ import type {
   LocalSpeechWorkerToParentMessage,
 } from "./worker-protocol.js";
 import { bufferToWorkerBytes, workerBytesToBuffer } from "./worker-bytes.js";
+import { onUtf8Text } from "../../../../utils/utf8.js";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
@@ -370,14 +371,13 @@ export class LocalSpeechWorkerClient {
       },
       "Local speech worker spawned",
     );
-    worker.stderr?.on("data", (chunk: Buffer | string) => this.handleWorkerStderr(chunk));
+    if (worker.stderr) onUtf8Text(worker.stderr, (text) => this.handleWorkerStderr(text));
     worker.on("message", (message) => this.handleWorkerMessage(message));
     worker.on("close", (code, signal) => this.handleWorkerExit(worker, code, signal));
     return worker;
   }
 
-  private handleWorkerStderr(chunk: Buffer | string): void {
-    const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : chunk;
+  private handleWorkerStderr(text: string): void {
     this.stderrTail = truncateStart(this.stderrTail + text, STDERR_TAIL_MAX_CHARS);
 
     this.stderrLineBuffer += text;

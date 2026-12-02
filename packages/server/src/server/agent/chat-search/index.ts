@@ -41,8 +41,11 @@ function searchableBlocks(text: string): string[] {
     .filter(Boolean);
 }
 
+// Chat text and queries reach the daemon in either Unicode form (macOS output is NFD, an IME
+// types NFC), so both are compared in NFC. Only counts leave this module, never offsets.
 function searchPattern(query: string): RegExp {
   const source = query
+    .normalize("NFC")
     .trim()
     .split(/\s+/)
     .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
@@ -65,7 +68,7 @@ export async function searchTimeline({ rows, query, cursor = 0 }: SearchInput) {
     if (entry.seqEnd <= cursor) continue;
     const item = entry.item;
     if (item.type !== "user_message" && item.type !== "assistant_message") continue;
-    const raw = item.text.replace(/\r/g, "");
+    const raw = item.text.replace(/\r/g, "").normalize("NFC");
     const blocks = item.type === "assistant_message" ? searchableBlocks(raw) : [raw];
     const count = blocks.reduce((sum, block) => sum + countMatches(block, pattern), 0);
     if (count) {

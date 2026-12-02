@@ -56,6 +56,23 @@ describe("Codex app-server transport", () => {
     child.stdin.end();
   });
 
+  test("keeps a multi-byte stderr character that arrives in two chunks whole", async () => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const request = client.request("initialize", {});
+    const bytes = Buffer.from("日本語テスト");
+    child.stderr.write(bytes.subarray(0, 4));
+    child.stderr.write(bytes.subarray(4));
+    await new Promise((resolve) => setImmediate(resolve));
+    child.exitCode = 1;
+    child.emit("exit", 1, null);
+
+    await expect(request).rejects.toMatchObject({ stderr: "日本語テスト" });
+    child.stdout.end();
+    child.stderr.end();
+    child.stdin.end();
+  });
+
   test("ignores non-JSON stdout lines without dropping pending requests", async () => {
     const child = createCodexAppServerChildProcess();
     const client = new CodexAppServerClient(child, createTestLogger());

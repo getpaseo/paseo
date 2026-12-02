@@ -86,3 +86,27 @@ it("counts occurrences per rendered block rather than across block boundaries", 
   // neither does a match, however contiguous the Markdown source looks.
   expect((await searchTimeline({ rows: source, query: "one target" })).locations).toEqual([]);
 });
+
+it("finds NFD text with an NFC query and NFC text with an NFD query", async () => {
+  const result = await searchTimeline({
+    rows: rows([
+      { type: "user_message", text: "バージョン".normalize("NFD") },
+      { type: "assistant_message", text: "한글 한글".normalize("NFD") },
+      { type: "user_message", text: "ページ" },
+    ]),
+    query: "バージョン",
+  });
+  expect(result.locations).toEqual([{ seq: 1, role: "user", count: 1 }]);
+
+  const korean = await searchTimeline({
+    rows: rows([
+      { type: "assistant_message", text: "한글 한글".normalize("NFD") },
+      { type: "user_message", text: "한글".normalize("NFC") },
+    ]),
+    query: "한글".normalize("NFD"),
+  });
+  expect(korean.locations).toEqual([
+    { seq: 1, role: "assistant", count: 2 },
+    { seq: 2, role: "user", count: 1 },
+  ]);
+});

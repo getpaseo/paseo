@@ -311,6 +311,38 @@ describe("LocalSpeechWorkerClient", () => {
     });
   });
 
+  it("keeps a multi-byte stderr character that arrives in two chunks whole", async () => {
+    const { logger, records } = createCapturingLogger();
+    const workers: FakeLocalSpeechWorker[] = [];
+    const client = new LocalSpeechWorkerClient({
+      logger,
+      config: {
+        modelsDir: "/tmp/models",
+        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+        dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+        voiceTtsModel: "kokoro-en-v0_19",
+      },
+      forkWorker: () => {
+        const worker = new FakeLocalSpeechWorker();
+        workers.push(worker);
+        return worker;
+      },
+    });
+    const provider = new WorkerBackedSpeechToTextProvider(client, "dictationStt");
+    const session = provider.createSession({ logger: pino({ level: "silent" }) });
+
+    const connect = session.connect();
+    const bytes = Buffer.from("モデルが見つかりません\n");
+    workers[0].stderr.emit("data", bytes.subarray(0, 4));
+    workers[0].stderr.emit("data", bytes.subarray(4));
+    workers[0].emit("close", 1, null);
+
+    await expect(connect).rejects.toThrow("モデルが見つかりません");
+    expect(records.find((record) => record.msg === "Local speech worker stderr")).toMatchObject({
+      stderr: "モデルが見つかりません",
+    });
+  });
+
   it("does not log intentional shutdowns as worker crashes", async () => {
     const { logger, records } = createCapturingLogger();
     const workers: FakeLocalSpeechWorker[] = [];

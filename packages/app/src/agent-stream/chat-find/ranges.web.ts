@@ -1,3 +1,5 @@
+import { toNfc } from "@getpaseo/protocol/search/nfc";
+
 const BLOCKS = ["p", "pre", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6"]
   .flatMap((tag) => [tag, `[data-paseo-markdown-tag="${tag}"]`])
   .join(",");
@@ -64,6 +66,7 @@ function renderedTextGroups(row: HTMLElement): Text[][] {
 export function findRenderedMatches(row: HTMLElement, query: string): Range[] {
   if (!query.trim()) return [];
   const pattern = query
+    .normalize("NFC")
     .trim()
     .split(/\s+/)
     .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
@@ -77,14 +80,17 @@ export function findRenderedMatches(row: HTMLElement, query: string): Range[] {
       text += point.node.data;
       point.end = text.length;
     }
-    for (const match of text.matchAll(new RegExp(pattern, "giu"))) {
-      const start = points.find((point) => point.start <= match.index && point.end > match.index);
-      const endOffset = match.index + match[0].length;
-      const end = points.find((point) => point.start < endOffset && point.end >= endOffset);
+    // Matching runs on NFC, so a match is mapped back to the rendered characters it came from
+    // before it becomes a DOM range.
+    const nfc = toNfc(text);
+    for (const match of nfc.value.matchAll(new RegExp(pattern, "giu"))) {
+      const span = nfc.originalSpan(match.index, match.index + match[0].length);
+      const start = points.find((point) => point.start <= span.start && point.end > span.start);
+      const end = points.find((point) => point.start < span.end && point.end >= span.end);
       if (!start || !end) continue;
       const range = document.createRange();
-      range.setStart(start.node, match.index - start.start);
-      range.setEnd(end.node, endOffset - end.start);
+      range.setStart(start.node, span.start - start.start);
+      range.setEnd(end.node, span.end - end.start);
       ranges.push(range);
     }
   }

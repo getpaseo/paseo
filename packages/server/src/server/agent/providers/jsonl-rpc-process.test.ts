@@ -224,6 +224,21 @@ describe("JsonlRpcProcess", () => {
     }
   });
 
+  test("keeps a multi-byte stderr character that arrives in two chunks whole", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child, defaultRequestTimeoutMs: 50 });
+    const bytes = Buffer.from("日本語テスト");
+
+    try {
+      child.stderr.write(bytes.subarray(0, 4));
+      child.stderr.write(bytes.subarray(4));
+
+      await expect(transport.request({ type: "hang" })).rejects.toThrow(/\n日本語テスト$/);
+    } finally {
+      await transport.close();
+    }
+  });
+
   test("null timeout waits past short wall-clock limits until the response arrives", async () => {
     const transport = startProcess();
 

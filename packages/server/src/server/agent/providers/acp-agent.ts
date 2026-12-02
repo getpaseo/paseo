@@ -142,6 +142,7 @@ import {
   truncateForDiagnostic,
 } from "./diagnostic-utils.js";
 import { withTimeout } from "../../../utils/promise-timeout.js";
+import { onUtf8Text, utf8SafeSuffix } from "../../../utils/utf8.js";
 
 const ACP_AUTO_ACCEPT_FEATURE_ID = "auto_accept";
 
@@ -3433,12 +3434,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       rejectExit,
     };
 
-    child.stdout!.on("data", (chunk: Buffer | string) =>
-      appendTerminalOutput(entry, chunk.toString()),
-    );
-    child.stderr!.on("data", (chunk: Buffer | string) =>
-      appendTerminalOutput(entry, chunk.toString()),
-    );
+    onUtf8Text(child.stdout!, (text) => appendTerminalOutput(entry, text));
+    onUtf8Text(child.stderr!, (text) => appendTerminalOutput(entry, text));
     child.once("error", (error) => {
       const spawnError = error instanceof Error ? error : new Error(String(error));
       appendTerminalOutput(entry, `${spawnError.message}\n`);
@@ -4817,11 +4814,7 @@ function appendTerminalOutput(entry: TerminalEntry, chunk: string): void {
   if (output.length <= limit) {
     return;
   }
-  let start = output.length - limit;
-  while (start < output.length && (output[start] & 0xc0) === 0x80) {
-    start += 1;
-  }
-  entry.output = output.subarray(start).toString("utf8");
+  entry.output = utf8SafeSuffix(output, limit).toString("utf8");
   entry.truncated = true;
 }
 

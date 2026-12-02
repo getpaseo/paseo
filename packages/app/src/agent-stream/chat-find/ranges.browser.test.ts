@@ -122,3 +122,20 @@ it("keeps text around nested plugin blocks in separate occurrences", () => {
   expect(findRenderedMatches(row, "details").map((range) => range.toString())).toEqual(["details"]);
   expect(findRenderedMatches(row, "beta").map((range) => range.toString())).toEqual(["beta"]);
 });
+it("matches NFD rendered text with an NFC query and ranges over the NFD characters", () => {
+  const text = "バージョン 한글".normalize("NFD");
+  const row = content(`<div data-paseo-markdown-tag="p">${text}</div>`);
+
+  const matches = findRenderedMatches(row, "ージョ");
+  expect(matches.map((range) => range.toString())).toEqual(["ージョ".normalize("NFD")]);
+  expect(matches[0]!.startOffset).toBe("バ".normalize("NFD").length);
+
+  const korean = findRenderedMatches(row, "한글");
+  expect(korean.map((range) => range.toString())).toEqual(["한글".normalize("NFD")]);
+});
+it("matches NFC rendered text with an NFD query", () => {
+  const row = content('<div data-paseo-markdown-tag="p">ページ 설정</div>');
+  expect(
+    findRenderedMatches(row, "설정".normalize("NFD")).map((range) => range.toString()),
+  ).toEqual(["설정"]);
+});

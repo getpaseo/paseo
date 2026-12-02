@@ -68,6 +68,7 @@ import { PluginSessionSocket } from "./session-socket.js";
 import { InternalPluginChild } from "./internal-child.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
 import { PluginNotificationDispatcher, type ValidatedPluginNotification } from "./notifications.js";
+import { sliceUtf8Prefix, utf8SafePrefix } from "../../utils/utf8.js";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const WORKTREE_MANAGER_TIMEOUT_MS = 120_000;
@@ -260,11 +261,11 @@ class PluginOutputCapture {
 
   private append(stream: PluginLogEntry["stream"], chunk: Buffer): void {
     if (chunk.length > 0) this.lastActivity.set(stream, ++this.activitySequence);
+    if (this.overflowed.has(stream)) return;
     const current = this.pending.get(stream) ?? Buffer.alloc(0);
-    const remaining = MAX_LOG_LINE_BYTES - current.length;
-    if (chunk.length > remaining) this.overflowed.add(stream);
-    if (remaining <= 0) return;
-    this.pending.set(stream, Buffer.concat([current, chunk.subarray(0, remaining)]));
+    const joined = Buffer.concat([current, chunk]);
+    if (joined.length > MAX_LOG_LINE_BYTES) this.overflowed.add(stream);
+    this.pending.set(stream, utf8SafePrefix(joined, MAX_LOG_LINE_BYTES));
   }
 
   private emitLine(stream: PluginLogEntry["stream"]): void {
@@ -1867,7 +1868,7 @@ export class PluginRuntime {
   }
 
   private appendLog(pluginId: string, stream: PluginLogEntry["stream"], message: string): void {
-    const boundedMessage = Buffer.from(message).subarray(0, MAX_LOG_LINE_BYTES).toString("utf8");
+    const boundedMessage = sliceUtf8Prefix(message, MAX_LOG_LINE_BYTES);
     let tail = this.logTails.get(pluginId);
     if (!tail) {
       tail = { entries: [], bytes: 0, nextSequence: 1 };
