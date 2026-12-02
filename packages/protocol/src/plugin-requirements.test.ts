@@ -53,23 +53,28 @@ describe.each(["daemon", "app"] as const)("plugin requirements on %s", (runtime)
       }),
     ).toThrow(`Paseo ${runtime} version is unknown`);
   });
+});
 
-  it("checks requirements.app on the app and requirements.paseo on the daemon when both are set", () => {
-    const requirements = { paseo: ">=0.18.2", app: ">=0.10.0" };
+describe("requirements.app", () => {
+  const requirements = { paseo: ">=0.18.2", app: ">=0.10.0" };
+
+  it("is the range the app checks when both keys are set", () => {
     const check = (version: string) =>
-      assertPluginCompatibility({ id: "test", requirements, version, runtime });
-    if (runtime === "app") {
-      expect(() => check("0.10.0")).not.toThrow();
-      expect(() => check("0.9.0")).toThrow(
-        'Plugin "test" requires Paseo app >=0.10.0. Your app is 0.9.0.',
-      );
-    } else {
-      expect(() => check("0.18.2")).not.toThrow();
-      expect(() => check("0.10.0")).toThrow("requires Paseo >=0.18.2");
-    }
+      assertPluginCompatibility({ id: "test", requirements, version, runtime: "app" });
+    expect(() => check("0.10.0")).not.toThrow();
+    expect(() => check("0.9.0")).toThrow(
+      'Plugin "test" requires Paseo app >=0.10.0. Your app is 0.9.0.',
+    );
   });
 
-  it("rejects a malformed requirements.app", () => {
+  it("is ignored by the daemon, which checks requirements.paseo", () => {
+    const check = (version: string) =>
+      assertPluginCompatibility({ id: "test", requirements, version, runtime: "daemon" });
+    expect(() => check("0.18.2")).not.toThrow();
+    expect(() => check("0.10.0")).toThrow("requires Paseo >=0.18.2");
+  });
+
+  it("rejects a malformed range", () => {
     expect(() => validatePluginRequirements({ paseo: ">=0.8.0", app: "latest" })).toThrow(
       "Invalid requirements.app",
     );
