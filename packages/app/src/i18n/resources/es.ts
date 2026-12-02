@@ -2842,6 +2842,15 @@ export const es: TranslationResources = {
           "Vuelve a recorrer apariencia, proveedores, proyectos y emparejamiento del teléfono",
         action: "Mostrar configuración de nuevo",
       },
+      pluginExecutionBypass: {
+        label: "Ejecutar plugins sin preguntar",
+        description:
+          "Cualquier host conectado puede ejecutar código de plugins en Paseo y acceder a tus otros hosts",
+        confirmTitle: "¿Ejecutar plugins sin preguntar?",
+        confirmMessage:
+          "Cualquier host conectado puede ejecutar código de plugins en Paseo y acceder a tus otros hosts conectados. Actívalo solo si confías en cada host al que te conectas.",
+        confirmAction: "Activar",
+      },
       browserData: {
         title: "Datos del navegador",
         profilesTitle: "Perfiles del navegador",

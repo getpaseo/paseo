@@ -73,21 +73,28 @@ export default function contribute(client) {
   };
 }
 
+export interface InstalledClientPluginsContext {
+  install: (spec: ClientProbePluginSpec) => Promise<void>;
+}
+
 export async function withInstalledClientPlugins<T>(
   specs: readonly ClientProbePluginSpec[],
-  run: () => Promise<T>,
+  run: (ctx: InstalledClientPluginsContext) => Promise<T>,
 ): Promise<T> {
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previous = await client.getDaemonConfig();
   const created: Array<{ id: string; cleanup: () => Promise<void> }> = [];
+  const install = async (spec: ClientProbePluginSpec) => {
+    const fixture = await createClientProbePlugin(spec);
+    created.push({ id: spec.id, cleanup: fixture.cleanup });
+    await client.installDirectoryPlugin(fixture.directory);
+  };
   try {
     await client.patchDaemonConfig({ pluginsEnabled: true });
     for (const spec of specs) {
-      const fixture = await createClientProbePlugin(spec);
-      created.push({ id: spec.id, cleanup: fixture.cleanup });
-      await client.installDirectoryPlugin(fixture.directory);
+      await install(spec);
     }
-    return await run();
+    return await run({ install });
   } finally {
     for (const item of created.toReversed()) {
       await client.removePlugin(item.id).catch(() => undefined);
@@ -100,6 +107,56 @@ export async function withInstalledClientPlugins<T>(
       await item.cleanup().catch(() => undefined);
     }
   }
+}
+
+export function pluginExecutionBypassSwitch(page: Page): Locator {
+  return page.getByRole("switch", { name: "Run plugins without asking", exact: true });
+}
+
+export function pluginExecutionBypassConfirmModal(page: Page): Locator {
+  return page.getByTestId("plugin-execution-bypass-confirm-modal");
+}
+
+export async function expectPluginExecutionBypass(page: Page, enabled: boolean): Promise<void> {
+  const toggle = pluginExecutionBypassSwitch(page);
+  await expect(toggle).toBeVisible({ timeout: 30_000 });
+  await expect(toggle).toHaveAttribute("aria-checked", String(enabled));
+}
+
+export async function openPluginExecutionBypassConfirm(page: Page): Promise<void> {
+  const toggle = pluginExecutionBypassSwitch(page);
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await expect(pluginExecutionBypassConfirmModal(page)).toBeVisible();
+}
+
+export async function cancelPluginExecutionBypassConfirm(page: Page): Promise<void> {
+  const modal = pluginExecutionBypassConfirmModal(page);
+  await expect(modal).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+  await expectPluginExecutionBypass(page, false);
+}
+
+export async function confirmPluginExecutionBypass(page: Page): Promise<void> {
+  const modal = pluginExecutionBypassConfirmModal(page);
+  await expect(modal).toBeVisible();
+  await page.getByRole("button", { name: "Turn on", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+  await expectPluginExecutionBypass(page, true);
+}
+
+export async function setPluginExecutionBypass(page: Page, enabled: boolean): Promise<void> {
+  if (enabled) {
+    await openPluginExecutionBypassConfirm(page);
+    await confirmPluginExecutionBypass(page);
+    return;
+  }
+  const toggle = pluginExecutionBypassSwitch(page);
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await toggle.click();
+  await expect(pluginExecutionBypassConfirmModal(page)).toHaveCount(0);
+  await expectPluginExecutionBypass(page, false);
 }
 
 export function pluginApprovalSheet(page: Page): Locator {

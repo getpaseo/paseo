@@ -897,3 +897,29 @@ it("clears saved decisions after external uninstall while preserving decisions f
   await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("alpha");
   expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["beta"]);
 });
+
+it("activates queued and declined plugins immediately when bypass turns on, and disposes unapproved plugins when turned off", async () => {
+  const h = approvalHarness({ host: { approved: "approved", declined: "declined" } });
+  h.client.catalog = [probeEntry("approved"), probeEntry("declined"), probeEntry("pending")];
+  h.sync();
+
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("pending");
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["approved"]);
+
+  // Bypass ON: pending prompt dismisses and all compatible client plugins activate immediately.
+  h.approvals.setBypassEnabled(true);
+  expect(h.approvals.getQueueState().current).toBeNull();
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual([
+    "approved",
+    "declined",
+    "pending",
+  ]);
+  expect(h.client.fetches).toBe(1);
+
+  // Bypass OFF: declined and unreviewed plugins dispose immediately, unreviewed prompts again.
+  h.approvals.setBypassEnabled(false);
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["approved"]);
+  expect(h.disposals()).toBe(2);
+  expect(h.approvals.getQueueState().current?.pluginId).toBe("pending");
+  expect(h.approvals.getQueueState().pendingCount).toBe(1);
+});

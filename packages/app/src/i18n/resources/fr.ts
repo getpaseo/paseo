@@ -2843,6 +2843,15 @@ export const fr: TranslationResources = {
           "Reprendre l'apparence, les fournisseurs, les projets et l'appairage du téléphone",
         action: "Afficher la configuration",
       },
+      pluginExecutionBypass: {
+        label: "Exécuter les plugins sans demander",
+        description:
+          "Tout hôte connecté peut exécuter du code de plugin dans Paseo et accéder à vos autres hôtes",
+        confirmTitle: "Exécuter les plugins sans demander ?",
+        confirmMessage:
+          "Tout hôte connecté peut exécuter du code de plugin dans Paseo et accéder à vos autres hôtes connectés. Activez cette option uniquement si vous faites confiance à chaque hôte auquel vous vous connectez.",
+        confirmAction: "Activer",
+      },
       browserData: {
         title: "Données du navigateur",
         profilesTitle: "Profils du navigateur",

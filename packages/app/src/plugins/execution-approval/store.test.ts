@@ -257,4 +257,109 @@ describe("PluginExecutionApprovals", () => {
     expect(reloaded.getDecision("host-a", "alpha")).toBeNull();
     expect(reloaded.getDecision("host-a", "disabled-plugin")).toBe("declined");
   });
+
+  it("supports bypassing approval prompts, dismisses pending prompts without declining them, and restores enforcement when turned off", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    expect(approvals.getBypassState()).toBeNull();
+    expect(approvals.isBypassEnabled()).toBe(false);
+
+    await approvals.load();
+    expect(approvals.getBypassState()).toBe(false);
+    expect(approvals.isBypassEnabled()).toBe(false);
+
+    approvals.setDecision("host-a", "approved-plugin", "approved");
+    approvals.setDecision("host-a", "declined-plugin", "declined");
+    approvals.reconcileHostPlugins("host-a", [
+      "approved-plugin",
+      "declined-plugin",
+      "pending-plugin",
+    ]);
+    expect(approvals.getQueueState().current?.pluginId).toBe("pending-plugin");
+
+    // Enabling bypass dismisses the pending queue cleanly without marking pending plugins declined.
+    approvals.setBypassEnabled(true);
+    expect(approvals.getBypassState()).toBe(true);
+    expect(approvals.isBypassEnabled()).toBe(true);
+    expect(approvals.getQueueState().current).toBeNull();
+    expect(approvals.getDecision("host-a", "pending-plugin")).toBeNull();
+    expect(approvals.getDecision("host-a", "declined-plugin")).toBe("declined");
+    expect(approvals.getEffectiveDecision("host-a", "declined-plugin")).toBeNull();
+    expect(approvals.getEffectiveDecision("host-a", "approved-plugin")).toBeNull();
+    expect(approvals.isApproved("host-a", "approved-plugin")).toBe(true);
+    expect(approvals.isApproved("host-a", "declined-plugin")).toBe(true);
+    expect(approvals.isApproved("host-a", "pending-plugin")).toBe(true);
+
+    // Reconciling new unreviewed plugins while bypass is on does not enqueue prompts.
+    approvals.reconcileHostPlugins("host-a", ["approved-plugin", "pending-plugin", "new-plugin"]);
+    expect(approvals.getQueueState().current).toBeNull();
+
+    // Bypass persists across reloads and fails closed until storage hydrates.
+    await approvals.flushPersistence();
+    const reloaded = new PluginExecutionApprovals(storage);
+    expect(reloaded.getBypassState()).toBeNull();
+    expect(reloaded.isApproved("host-a", "pending-plugin")).toBe(false);
+
+    await reloaded.load();
+    expect(reloaded.getBypassState()).toBe(true);
+    expect(reloaded.isBypassEnabled()).toBe(true);
+    expect(reloaded.isApproved("host-a", "pending-plugin")).toBe(true);
+    expect(reloaded.isApproved("host-a", "declined-plugin")).toBe(true);
+
+    // Turning bypass off restores per-host, per-plugin enforcement and preserves saved decisions.
+    reloaded.setBypassEnabled(false);
+    expect(reloaded.getBypassState()).toBe(false);
+    expect(reloaded.getEffectiveDecision("host-a", "approved-plugin")).toBe("approved");
+    expect(reloaded.getEffectiveDecision("host-a", "declined-plugin")).toBe("declined");
+    expect(reloaded.isApproved("host-a", "approved-plugin")).toBe(true);
+    expect(reloaded.isApproved("host-a", "declined-plugin")).toBe(false);
+    expect(reloaded.isApproved("host-a", "pending-plugin")).toBe(false);
+    reloaded.reconcileHostPlugins("host-a", [
+      "approved-plugin",
+      "declined-plugin",
+      "pending-plugin",
+    ]);
+    expect(reloaded.getQueueState().current?.pluginId).toBe("pending-plugin");
+
+    await reloaded.flushPersistence();
+    const reloadedOff = new PluginExecutionApprovals(storage);
+    await reloadedOff.load();
+    expect(reloadedOff.isBypassEnabled()).toBe(false);
+    expect(reloadedOff.isApproved("host-a", "approved-plugin")).toBe(true);
+    expect(reloadedOff.isApproved("host-a", "pending-plugin")).toBe(false);
+  });
+
+  it("fails closed on corrupt bypass storage and preserves pre-hydration bypass edits", async () => {
+    const storage = new MemoryStorage();
+    storage.values.set(
+      "@paseo:plugin-execution-approvals",
+      JSON.stringify({ "host-a": { alpha: "approved" } }),
+    );
+    storage.values.set("@paseo:plugin-execution-approval-bypass", "{bad json");
+
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+    expect(approvals.isBypassEnabled()).toBe(false);
+    expect(approvals.isApproved("host-a", "alpha")).toBe(true);
+    expect(storage.values.has("@paseo:plugin-execution-approval-bypass")).toBe(false);
+
+    // Pre-hydration toggle wins over older stored value.
+    const deferred = Promise.withResolvers<string | null>();
+    const asyncStorage: PluginExecutionApprovalStorage = {
+      getItem: async (key) =>
+        key === "@paseo:plugin-execution-approval-bypass" ? deferred.promise : null,
+      setItem: async () => undefined,
+      removeItem: async () => undefined,
+    };
+    const racing = new PluginExecutionApprovals(asyncStorage);
+    const loading = racing.load();
+    racing.setBypassEnabled(true);
+    expect(racing.getBypassState()).toBe(true);
+    expect(racing.isApproved("host-a", "beta")).toBe(true);
+
+    deferred.resolve(JSON.stringify(false));
+    await loading;
+    expect(racing.isBypassEnabled()).toBe(true);
+    expect(racing.isApproved("host-a", "beta")).toBe(true);
+  });
 });

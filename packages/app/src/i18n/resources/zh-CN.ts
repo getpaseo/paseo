@@ -2757,6 +2757,14 @@ export const zhCN: TranslationResources = {
         description: "重新设置外观、提供方、项目和手机配对",
         action: "再次显示设置",
       },
+      pluginExecutionBypass: {
+        label: "无需询问直接运行插件",
+        description: "任何已连接的主机都可以在 Paseo 内运行插件代码，并访问您的其他主机",
+        confirmTitle: "无需询问直接运行插件？",
+        confirmMessage:
+          "任何已连接的主机都可以在 Paseo 内运行插件代码，并访问您连接的其他主机。仅在信任您连接的每个主机时开启此选项。",
+        confirmAction: "开启",
+      },
       browserData: {
         title: "浏览器数据",
         profilesTitle: "浏览器配置文件",

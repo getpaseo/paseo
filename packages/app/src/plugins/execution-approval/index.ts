@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { PluginExecutionDecision } from "./storage";
 import {
   PluginExecutionApprovals,
@@ -24,12 +24,31 @@ export function usePluginExecutionApprovalQueue(): PluginExecutionApprovalQueueS
   );
 }
 
+/**
+ * Returns whether per-plugin client execution prompts are bypassed on this device,
+ * or `null` while storage hydration is still in flight.
+ */
+export function usePluginExecutionApprovalBypass(): boolean | null {
+  useEffect(() => {
+    void pluginExecutionApprovals.load();
+  }, []);
+  return useSyncExternalStore(
+    pluginExecutionApprovals.subscribe,
+    pluginExecutionApprovals.getBypassState,
+    pluginExecutionApprovals.getBypassState,
+  );
+}
+
+/**
+ * Returns the active per-plugin decision enforced on this device, or `null` when
+ * unreviewed or when per-plugin approval prompts are bypassed on this device.
+ */
 export function usePluginExecutionDecision(
   serverId: string,
   pluginId: string,
 ): PluginExecutionDecision | null {
   const read = useCallback(
-    () => pluginExecutionApprovals.getDecision(serverId, pluginId),
+    () => pluginExecutionApprovals.getEffectiveDecision(serverId, pluginId),
     [pluginId, serverId],
   );
   return useSyncExternalStore(pluginExecutionApprovals.subscribe, read, read);

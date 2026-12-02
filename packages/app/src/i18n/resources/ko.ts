@@ -2795,6 +2795,15 @@ export const ko: TranslationResources = {
         description: "모양, 제공자, 프로젝트, 휴대폰 페어링을 다시 진행합니다",
         action: "설정 다시 보기",
       },
+      pluginExecutionBypass: {
+        label: "확인 없이 플러그인 실행",
+        description:
+          "연결된 모든 호스트가 Paseo 내에서 플러그인 코드를 실행하고 다른 호스트에 접근할 수 있습니다",
+        confirmTitle: "확인 없이 플러그인을 실행할까요?",
+        confirmMessage:
+          "연결된 모든 호스트가 Paseo 내에서 플러그인 코드를 실행하고 연결된 다른 호스트에 접근할 수 있습니다. 연결하는 모든 호스트를 신뢰하는 경우에만 켜세요.",
+        confirmAction: "켜기",
+      },
       browserData: {
         title: "브라우저 데이터",
         profilesTitle: "브라우저 프로필",

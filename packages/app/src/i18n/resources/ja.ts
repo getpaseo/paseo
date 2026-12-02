@@ -2810,6 +2810,15 @@ export const ja: TranslationResources = {
           "外観、プロバイダー、プロジェクト、スマートフォンのペアリングをもう一度設定します",
         action: "セットアップを再表示",
       },
+      pluginExecutionBypass: {
+        label: "確認せずにプラグインを実行",
+        description:
+          "接続中のどのホストも Paseo 内でプラグインコードを実行し、他のホストにアクセスできます",
+        confirmTitle: "確認せずにプラグインを実行しますか？",
+        confirmMessage:
+          "接続中のどのホストも Paseo 内でプラグインコードを実行し、接続中の他のホストにアクセスできます。接続するすべてのホストを信頼する場合にのみオンにしてください。",
+        confirmAction: "オンにする",
+      },
       browserData: {
         title: "ブラウザーデータ",
         profilesTitle: "ブラウザープロファイル",

@@ -2935,6 +2935,15 @@ export const en = {
         description: "Walk through appearance, providers, projects and phone pairing again",
         action: "Show setup again",
       },
+      pluginExecutionBypass: {
+        label: "Run plugins without asking",
+        description:
+          "Any connected host can run plugin code inside Paseo and reach your other hosts",
+        confirmTitle: "Run plugins without asking?",
+        confirmMessage:
+          "Any connected host can run plugin code inside Paseo and reach your other connected hosts. Only turn this on if you trust every host you connect to.",
+        confirmAction: "Turn on",
+      },
       browserData: {
         title: "Browser data",
         profilesTitle: "Browser profiles",

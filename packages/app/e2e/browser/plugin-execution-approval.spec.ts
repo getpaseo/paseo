@@ -7,14 +7,21 @@ import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import { openPluginPage, openPluginPageActions } from "../support/helpers/plugin-gallery";
 import {
   allowPluginExecution,
+  cancelPluginExecutionBypassConfirm,
+  confirmPluginExecutionBypass,
   declinePluginExecution,
   ensureArtifactsDir,
   expectExecutedPluginMarkers,
   expectExecutedPluginMarkersContain,
   expectPluginApprovalPrompt,
+  expectPluginExecutionBypass,
   getExecutedPluginMarkers,
+  openPluginExecutionBypassConfirm,
   pluginApprovalSheet,
+  pluginExecutionBypassConfirmModal,
+  pluginExecutionBypassSwitch,
   reloadKeepingPersistedState,
+  setPluginExecutionBypass,
   withInstalledClientPlugins,
   type ClientProbePluginSpec,
 } from "../support/helpers/plugin-execution-approval";
@@ -154,6 +161,119 @@ test("presents the queued approval bottom sheet cleanly on compact viewports and
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await expect(pluginApprovalSheet(page)).toHaveCount(0);
       expect(await getExecutedPluginMarkers(page)).toEqual([ALPHA.markerKey]);
+    });
+  });
+});
+
+test("lets Settings -> General toggle bypass client plugin approval, persists across reload, and restores prompting when turned off", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const artifacts = await ensureArtifactsDir(REPO_ROOT);
+
+  await withInstalledClientPlugins([ALPHA, BETA], async ({ install }) => {
+    await gotoAppShell(page);
+
+    await test.step("approve one plugin and decline the other before opening Settings -> General", async () => {
+      await expectPluginApprovalPrompt(page, { pluginId: ALPHA.id, progress: "1 of 2" });
+      await allowPluginExecution(page);
+      await expectPluginApprovalPrompt(page, { pluginId: BETA.id, progress: "2 of 2" });
+      await declinePluginExecution(page);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+      await expectExecutedPluginMarkers(page, [ALPHA.markerKey]);
+    });
+
+    await test.step("General settings shows the minimal bypass toggle off by default", async () => {
+      await openSettings(page);
+      const row = page.getByTestId("settings-plugin-execution-bypass-row");
+      await expect(row).toBeVisible();
+      await expect(row).toContainText("Run plugins without asking");
+      await expect(row).not.toContainText("Unsafe");
+      await expect(row).toContainText(
+        "Any connected host can run plugin code inside Paseo and reach your other hosts",
+      );
+      await expectPluginExecutionBypass(page, false);
+      await page.screenshot({
+        path: path.join(artifacts, "settings-general-plugin-bypass-off-desktop.png"),
+      });
+    });
+
+    await test.step("turning bypass on requires confirmation and canceling keeps it off", async () => {
+      await openPluginExecutionBypassConfirm(page);
+      const modal = pluginExecutionBypassConfirmModal(page);
+      await expect(modal).toContainText("Run plugins without asking?");
+      await expect(modal).toContainText(
+        "Any connected host can run plugin code inside Paseo and reach your other connected hosts.",
+      );
+      await expectPluginExecutionBypass(page, false);
+      await expect(modal.getByRole("dialog")).toHaveCSS("opacity", "1");
+      await page.screenshot({
+        path: path.join(artifacts, "settings-general-plugin-bypass-confirm-desktop.png"),
+      });
+
+      await cancelPluginExecutionBypassConfirm(page);
+      expect(await getExecutedPluginMarkers(page)).toEqual([ALPHA.markerKey]);
+    });
+
+    await test.step("confirming turns bypass on and runs declined and newly installed plugins without prompting", async () => {
+      await openPluginExecutionBypassConfirm(page);
+      await confirmPluginExecutionBypass(page);
+      await expectExecutedPluginMarkersContain(page, BETA.markerKey);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+
+      await install(GAMMA);
+      await expectExecutedPluginMarkersContain(page, GAMMA.markerKey);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+      // Let the 180ms switch track animation settle before capturing the ON screenshot.
+      await page.waitForTimeout(300);
+      await page.screenshot({
+        path: path.join(artifacts, "settings-general-plugin-bypass-on-desktop.png"),
+      });
+    });
+
+    await test.step("reloading preserves bypass on and runs all plugins without prompting", async () => {
+      await reloadKeepingPersistedState(page);
+      await expectPluginExecutionBypass(page, true);
+      await expectExecutedPluginMarkersContain(page, ALPHA.markerKey);
+      await expectExecutedPluginMarkersContain(page, BETA.markerKey);
+      await expectExecutedPluginMarkersContain(page, GAMMA.markerKey);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+    });
+
+    await test.step("turning bypass off needs no confirmation, restores prompting for unreviewed plugins, and persists across reload", async () => {
+      await setPluginExecutionBypass(page, false);
+      await expectPluginApprovalPrompt(page, { pluginId: GAMMA.id });
+      await declinePluginExecution(page);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+
+      await reloadKeepingPersistedState(page);
+      await expectPluginExecutionBypass(page, false);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+      await expectExecutedPluginMarkers(page, [ALPHA.markerKey]);
+    });
+
+    await test.step("compact mobile viewport renders the General toggle and confirm sheet cleanly", async () => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const row = page.getByTestId("settings-plugin-execution-bypass-row");
+      const toggle = pluginExecutionBypassSwitch(page);
+      await expect(row).toBeVisible();
+      await expect(toggle).toBeVisible();
+      const rowBox = await row.boundingBox();
+      const toggleBox = await toggle.boundingBox();
+      expect(rowBox).not.toBeNull();
+      expect(toggleBox).not.toBeNull();
+      expect(toggleBox!.x + toggleBox!.width).toBeLessThanOrEqual(390);
+      await page.screenshot({
+        path: path.join(artifacts, "settings-general-plugin-bypass-compact.png"),
+      });
+
+      await openPluginExecutionBypassConfirm(page);
+      await waitForSettledPosition(pluginExecutionBypassConfirmModal(page));
+      await page.screenshot({
+        path: path.join(artifacts, "settings-general-plugin-bypass-confirm-compact.png"),
+      });
+      await cancelPluginExecutionBypassConfirm(page);
     });
   });
 });

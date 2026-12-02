@@ -1,6 +1,8 @@
 import {
   loadPluginExecutionApprovals,
+  loadPluginExecutionBypass,
   savePluginExecutionApprovals,
+  savePluginExecutionBypass,
   type PluginExecutionApprovalStorage,
   type PluginExecutionDecision,
   type StoredPluginExecutionApprovals,
@@ -50,10 +52,12 @@ export class PluginExecutionApprovals {
   private nextRequestId = 1;
   private completedInBatch = 0;
   private hydrated = false;
+  private bypass = false;
   private loadPromise: Promise<void> | null = null;
   /** Local edits recorded before storage hydration finishes win over older stored entries. */
   private readonly preHydrationOverrides = new Map<string, PluginExecutionDecision | null>();
   private readonly preHydrationClearedHosts = new Set<string>();
+  private preHydrationBypass: boolean | null = null;
   private persistChain: Promise<void> = Promise.resolve();
   private persistPending = false;
 
@@ -78,8 +82,33 @@ export class PluginExecutionApprovals {
 
   getQueueState = (): PluginExecutionApprovalQueueState => this.queueState;
 
+  isBypassEnabled(): boolean {
+    return this.bypass;
+  }
+
+  /** Returns `null` before storage hydrates unless modified locally so switches avoid flashing. */
+  getBypassState = (): boolean | null =>
+    !this.hydrated && this.preHydrationBypass === null ? null : this.bypass;
+
+  setBypassEnabled(enabled: boolean): void {
+    const previous = this.bypass;
+    const recordedPreHydration = !this.hydrated && this.preHydrationBypass !== enabled;
+    if (!this.hydrated) {
+      this.preHydrationBypass = enabled;
+    }
+    this.bypass = enabled;
+    const removedPending = enabled ? this.pruneQueue(() => true) : false;
+    if (previous === enabled && !removedPending && !recordedPreHydration) return;
+    this.schedulePersist();
+    this.publish();
+  }
+
   getDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
     return this.decisions.get(serverId)?.get(pluginId) ?? null;
+  }
+
+  getEffectiveDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
+    return this.bypass ? null : this.getDecision(serverId, pluginId);
   }
 
   getDecidedPluginIds(serverId: string): string[] {
@@ -88,8 +117,17 @@ export class PluginExecutionApprovals {
   }
 
   isApproved(serverId: string, pluginId: string): boolean {
-    if (!this.hydrated && !this.preHydrationOverrides.has(pluginKey(serverId, pluginId))) {
-      return false;
+    if (!this.hydrated) {
+      if (this.preHydrationBypass === true) {
+        return true;
+      }
+      if (!this.preHydrationOverrides.has(pluginKey(serverId, pluginId))) {
+        return false;
+      }
+      return this.getDecision(serverId, pluginId) === "approved";
+    }
+    if (this.bypass) {
+      return true;
     }
     return this.getDecision(serverId, pluginId) === "approved";
   }
@@ -100,6 +138,12 @@ export class PluginExecutionApprovals {
    */
   reconcileHostPlugins(serverId: string, pluginIds: readonly string[]): void {
     if (!this.hydrated) return;
+    if (this.bypass) {
+      if (this.pruneQueue((item) => item.serverId === serverId)) {
+        this.publish();
+      }
+      return;
+    }
     const activeIds = new Set(pluginIds);
     let changed = this.pruneQueue(
       (item) => item.serverId === serverId && !activeIds.has(item.pluginId),
@@ -224,12 +268,16 @@ export class PluginExecutionApprovals {
   }
 
   private async hydrate(): Promise<void> {
-    let loaded: StoredPluginExecutionApprovals = {};
-    try {
-      loaded = await loadPluginExecutionApprovals(this.storage);
-    } catch (error) {
-      console.warn("[Plugins] Failed to load client execution approvals", error);
-    }
+    const [loaded, loadedBypass] = await Promise.all([
+      loadPluginExecutionApprovals(this.storage).catch((error) => {
+        console.warn("[Plugins] Failed to load client execution approvals", error);
+        return {} as StoredPluginExecutionApprovals;
+      }),
+      loadPluginExecutionBypass(this.storage).catch((error) => {
+        console.warn("[Plugins] Failed to load client execution approval bypass", error);
+        return false;
+      }),
+    ]);
     for (const [serverId, entries] of Object.entries(loaded)) {
       if (this.preHydrationClearedHosts.has(serverId)) continue;
       for (const [pluginId, decision] of Object.entries(entries)) {
@@ -237,10 +285,18 @@ export class PluginExecutionApprovals {
         this.writeDecisionToMap(serverId, pluginId, decision);
       }
     }
+    const hadPreHydrationBypass = this.preHydrationBypass !== null;
+    this.bypass = this.preHydrationBypass ?? loadedBypass;
     const hadPreHydrationEdits =
-      this.preHydrationOverrides.size > 0 || this.preHydrationClearedHosts.size > 0;
+      this.preHydrationOverrides.size > 0 ||
+      this.preHydrationClearedHosts.size > 0 ||
+      hadPreHydrationBypass;
     this.preHydrationOverrides.clear();
     this.preHydrationClearedHosts.clear();
+    this.preHydrationBypass = null;
+    if (this.bypass) {
+      this.pruneQueue(() => true);
+    }
     this.hydrated = true;
     if (hadPreHydrationEdits) {
       this.schedulePersist();
@@ -318,7 +374,10 @@ export class PluginExecutionApprovals {
       .then(async () => {
         while (this.persistPending) {
           this.persistPending = false;
-          await savePluginExecutionApprovals(this.storage, this.serializeDecisions());
+          await Promise.all([
+            savePluginExecutionApprovals(this.storage, this.serializeDecisions()),
+            savePluginExecutionBypass(this.storage, this.bypass),
+          ]);
         }
         return undefined;
       })
