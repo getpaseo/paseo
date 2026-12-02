@@ -362,4 +362,44 @@ describe("PluginExecutionApprovals", () => {
     expect(racing.isBypassEnabled()).toBe(true);
     expect(racing.isApproved("host-a", "beta")).toBe(true);
   });
+
+  it("rolls back turning bypass on and surfaces errors when bypass persistence fails", async () => {
+    let failSet = true;
+    let failRemove = true;
+    const values = new Map<string, string>();
+    const flakyStorage: PluginExecutionApprovalStorage = {
+      getItem: async (key) => values.get(key) ?? null,
+      setItem: async (key, value) => {
+        if (failSet) throw new Error("disk full");
+        values.set(key, value);
+      },
+      removeItem: async (key) => {
+        if (failRemove) throw new Error("io error");
+        values.delete(key);
+      },
+    };
+    const approvals = new PluginExecutionApprovals(flakyStorage);
+    await approvals.load();
+
+    // Turning ON rolls back to fail-closed when persistence fails.
+    await expect(approvals.setBypassEnabled(true)).rejects.toThrow("disk full");
+    expect(approvals.isBypassEnabled()).toBe(false);
+    expect(approvals.isApproved("host-a", "alpha")).toBe(false);
+
+    // Turning ON succeeds once storage recovers.
+    failSet = false;
+    await expect(approvals.setBypassEnabled(true)).resolves.toBeUndefined();
+    expect(approvals.isBypassEnabled()).toBe(true);
+    expect(values.get("@paseo:plugin-execution-approval-bypass")).toBe("true");
+
+    // Turning OFF enforces fail-closed in memory even when removeItem fails, and surfaces the error for retry.
+    await expect(approvals.setBypassEnabled(false)).rejects.toThrow("io error");
+    expect(approvals.isBypassEnabled()).toBe(false);
+    expect(approvals.isApproved("host-a", "alpha")).toBe(false);
+
+    // Retrying OFF succeeds and clears persisted bypass once storage recovers.
+    failRemove = false;
+    await expect(approvals.setBypassEnabled(false)).resolves.toBeUndefined();
+    expect(values.has("@paseo:plugin-execution-approval-bypass")).toBe(false);
+  });
 });

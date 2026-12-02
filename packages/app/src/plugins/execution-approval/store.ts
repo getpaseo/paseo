@@ -60,6 +60,9 @@ export class PluginExecutionApprovals {
   private preHydrationBypass: boolean | null = null;
   private persistChain: Promise<void> = Promise.resolve();
   private persistPending = false;
+  private bypassPersistChain: Promise<void> = Promise.resolve();
+  private bypassWriteGeneration = 0;
+  private bypassPersistDirty = false;
 
   constructor(private readonly storage: PluginExecutionApprovalStorage) {}
 
@@ -90,7 +93,7 @@ export class PluginExecutionApprovals {
   getBypassState = (): boolean | null =>
     !this.hydrated && this.preHydrationBypass === null ? null : this.bypass;
 
-  setBypassEnabled(enabled: boolean): void {
+  setBypassEnabled(enabled: boolean): Promise<void> {
     const previous = this.bypass;
     const recordedPreHydration = !this.hydrated && this.preHydrationBypass !== enabled;
     if (!this.hydrated) {
@@ -98,9 +101,43 @@ export class PluginExecutionApprovals {
     }
     this.bypass = enabled;
     const removedPending = enabled ? this.pruneQueue(() => true) : false;
-    if (previous === enabled && !removedPending && !recordedPreHydration) return;
-    this.schedulePersist();
+    if (
+      previous === enabled &&
+      !removedPending &&
+      !recordedPreHydration &&
+      !this.bypassPersistDirty
+    ) {
+      return Promise.resolve();
+    }
     this.publish();
+    const generation = ++this.bypassWriteGeneration;
+    const run = this.bypassPersistChain.then(async () => {
+      if (generation !== this.bypassWriteGeneration) return undefined;
+      await savePluginExecutionBypass(this.storage, enabled);
+      if (generation === this.bypassWriteGeneration) {
+        this.bypassPersistDirty = false;
+      }
+      return undefined;
+    });
+    this.bypassPersistChain = run.catch(() => undefined);
+    return run.catch((error) => {
+      console.warn("[Plugins] Failed to save client execution approval bypass", error);
+      if (generation === this.bypassWriteGeneration) {
+        if (enabled) {
+          // Enabling bypass failed to persist; roll back to fail-closed.
+          this.bypass = false;
+          if (!this.hydrated) {
+            this.preHydrationBypass = false;
+          }
+          this.bypassPersistDirty = false;
+          this.publish();
+        } else {
+          // Disabling bypass stays enforced in memory; mark dirty so a retry persists cleanly.
+          this.bypassPersistDirty = true;
+        }
+      }
+      throw error;
+    });
   }
 
   getDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
@@ -264,7 +301,7 @@ export class PluginExecutionApprovals {
 
   /** Waits for any queued storage writes to settle; useful in tests. */
   flushPersistence(): Promise<void> {
-    return this.persistChain;
+    return Promise.all([this.persistChain, this.bypassPersistChain]).then(() => undefined);
   }
 
   private async hydrate(): Promise<void> {
@@ -285,12 +322,9 @@ export class PluginExecutionApprovals {
         this.writeDecisionToMap(serverId, pluginId, decision);
       }
     }
-    const hadPreHydrationBypass = this.preHydrationBypass !== null;
     this.bypass = this.preHydrationBypass ?? loadedBypass;
-    const hadPreHydrationEdits =
-      this.preHydrationOverrides.size > 0 ||
-      this.preHydrationClearedHosts.size > 0 ||
-      hadPreHydrationBypass;
+    const hadPreHydrationDecisionEdits =
+      this.preHydrationOverrides.size > 0 || this.preHydrationClearedHosts.size > 0;
     this.preHydrationOverrides.clear();
     this.preHydrationClearedHosts.clear();
     this.preHydrationBypass = null;
@@ -298,7 +332,7 @@ export class PluginExecutionApprovals {
       this.pruneQueue(() => true);
     }
     this.hydrated = true;
-    if (hadPreHydrationEdits) {
+    if (hadPreHydrationDecisionEdits) {
       this.schedulePersist();
     }
     this.publish();
@@ -374,10 +408,7 @@ export class PluginExecutionApprovals {
       .then(async () => {
         while (this.persistPending) {
           this.persistPending = false;
-          await Promise.all([
-            savePluginExecutionApprovals(this.storage, this.serializeDecisions()),
-            savePluginExecutionBypass(this.storage, this.bypass),
-          ]);
+          await savePluginExecutionApprovals(this.storage, this.serializeDecisions());
         }
         return undefined;
       })
