@@ -141,8 +141,9 @@ they never show a version message. Always set `requirements.paseo` to that relea
 use `app`; `paseo` remains the daemon minimum and the fallback for apps that predate `app`, which
 ignore it and keep applying `paseo`.
 
-For example: `Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` Use a compatible plugin
-revision or update the named runtime. Releases before 0.8 do not understand this manifest field
+For example: `Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` When `requirements.app`
+is the failing range, the message reads `requires Paseo app >=0.12.0. Your app is 0.11.0.` Use a
+compatible plugin revision or update the named runtime. Releases before 0.8 do not understand this manifest field
 and cannot show this new diagnostic.
 
 ### Runtime entries

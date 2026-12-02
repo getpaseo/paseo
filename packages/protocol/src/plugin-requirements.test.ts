@@ -60,7 +60,9 @@ describe.each(["daemon", "app"] as const)("plugin requirements on %s", (runtime)
       assertPluginCompatibility({ id: "test", requirements, version, runtime });
     if (runtime === "app") {
       expect(() => check("0.10.0")).not.toThrow();
-      expect(() => check("0.9.0")).toThrow("requires Paseo >=0.10.0");
+      expect(() => check("0.9.0")).toThrow(
+        'Plugin "test" requires Paseo app >=0.10.0. Your app is 0.9.0.',
+      );
     } else {
       expect(() => check("0.18.2")).not.toThrow();
       expect(() => check("0.10.0")).toThrow("requires Paseo >=0.18.2");
