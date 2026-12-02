@@ -166,7 +166,7 @@ test("opens plugin pages without empty markdown collapse, stacked back flash, or
   await openDirectory(page, directoryHost);
 
   await expectStableUncachedListingOpen(page);
-  await expectInstantPrefetchedRelatedOpen(page);
+  await expectInstantPrefetchedRelatedOpen(page, directoryHost);
   await expectStableDesktopBackToListing(page);
   await expectStackedFirstFrameOnNarrowDesktop(page);
 });

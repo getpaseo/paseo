@@ -32,7 +32,12 @@ export const LISTING = {
 };
 
 export const test = base.extend<{
-  directoryHost: { serverId: string; port: number; setDetailDelayMs: (ms: number) => void };
+  directoryHost: {
+    serverId: string;
+    port: number;
+    setDetailDelayMs: (ms: number) => void;
+    waitForDetailServed: (listingId: string) => Promise<void>;
+  };
 }>({
   directoryHost: async ({ e2eWorker }, provide) => {
     void e2eWorker;
@@ -48,6 +53,7 @@ export const test = base.extend<{
           serverId: host.serverId,
           port: host.port,
           setDetailDelayMs: registry.setDetailDelayMs,
+          waitForDetailServed: registry.waitForDetailServed,
         });
       } finally {
         await host.dispose();
@@ -316,6 +322,19 @@ async function startRegistry(listing: Record<string, unknown>) {
     };
   }
   let detailDelayMs = 0;
+  const servedDetails = new Set<string>();
+  const detailWaiters = new Map<string, Array<() => void>>();
+  const markDetailServed = (requestUrl: string | undefined) => {
+    const match = requestUrl ? /^\/plugins\/(.+)\.json$/.exec(requestUrl) : null;
+    if (!match) return;
+    const id = match[1]!;
+    servedDetails.add(id);
+    const waiters = detailWaiters.get(id);
+    if (waiters) {
+      detailWaiters.delete(id);
+      for (const resolve of waiters) resolve();
+    }
+  };
   const server = createServer((request, response) => {
     const document = request.url ? documents[request.url] : undefined;
     if (!document) {
@@ -324,7 +343,7 @@ async function startRegistry(listing: Record<string, unknown>) {
     }
     const respond = () => {
       response.setHeader("Content-Type", "application/json");
-      response.end(JSON.stringify(document));
+      response.end(JSON.stringify(document), () => markDetailServed(request.url));
     };
     if (detailDelayMs > 0 && request.url?.startsWith("/plugins/")) {
       setTimeout(respond, detailDelayMs);
@@ -339,6 +358,14 @@ async function startRegistry(listing: Record<string, unknown>) {
     url: `http://127.0.0.1:${address.port}`,
     setDetailDelayMs: (ms: number) => {
       detailDelayMs = ms;
+    },
+    waitForDetailServed: (listingId: string) => {
+      if (servedDetails.has(listingId)) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const list = detailWaiters.get(listingId) ?? [];
+        list.push(resolve);
+        detailWaiters.set(listingId, list);
+      });
     },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
@@ -566,10 +593,15 @@ export async function expectStableUncachedListingOpen(page: Page) {
 }
 
 /** Hovers a related plugin to prefetch it, clicks it, and asserts Markdown lands on frame 1. */
-export async function expectInstantPrefetchedRelatedOpen(page: Page) {
+export async function expectInstantPrefetchedRelatedOpen(
+  page: Page,
+  { waitForDetailServed }: { waitForDetailServed: (listingId: string) => Promise<void> },
+) {
   const relatedCard = page.getByTestId("plugin-related-acme/pr-radar").filter({ visible: true });
   await relatedCard.hover();
-  await page.waitForTimeout(350);
+  await waitForDetailServed("acme/pr-radar");
+  // Allow the local daemon WebSocket response to reach the browser query cache.
+  await page.waitForTimeout(200);
   const frames = await sampleFramesDuring(page, {
     action: async () => {
       await relatedCard.click();
