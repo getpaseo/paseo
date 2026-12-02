@@ -7371,6 +7371,8 @@ export const ProviderInstallationSchema = z.object({
   inspection: ProviderInstallationInspectionSchema.optional(),
   /** True when the provider can run its own update through `provider.installation.update`. */
   canUpdate: z.boolean().optional(),
+  /** True when the host can run the provider's login through `provider.login.start`. */
+  canLogin: z.boolean().optional(),
 });
 
 export const ProviderInstallationInspectResponseMessageSchema = z.object({

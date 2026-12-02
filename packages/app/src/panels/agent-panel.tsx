@@ -96,6 +96,7 @@ import { type DraftConversation, useDraftTimeline } from "@/composer/draft/timel
 import { AgentTracks } from "@/panels/agent-tracks";
 import { OverlayDismissalScope } from "@/components/ui/overlay-dismissal";
 import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
+import { ProviderLoginCallout } from "@/provider-login/provider-login-callout";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
 import {
@@ -1314,6 +1315,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       {showHistorySyncError ? (
         <TimelineSyncErrorCallout isRetrying={isRetryingHistorySync} onRetry={retryTimelineSync} />
       ) : null}
+      {draft ? null : <ProviderLoginCallout serverId={serverId} agentId={agentId} />}
     </View>
   );
 

@@ -919,6 +919,20 @@ describe("provider updates", () => {
     expect(plain.getUpdate("codex")).toBeNull();
   });
 
+  test("advertises the login only when the provider declares one", async () => {
+    const withLogin = new ProviderInstallations({
+      logger: createTestLogger(),
+      resolveClient: () => ({
+        ...builtinClient({ updateUrl: "https://example.com/update" }),
+        login: { resolve: async () => null },
+      }),
+    });
+    await expect(withLogin.inspect("codex")).resolves.toEqual({
+      updateUrl: "https://example.com/update",
+      canLogin: true,
+    });
+  });
+
   test("close aborts a running update, which settles with the provider's answer", async () => {
     function failOnAbort(signal: AbortSignal): Promise<ProviderUpdateResult> {
       return new Promise((resolve) => {

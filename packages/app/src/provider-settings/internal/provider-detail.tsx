@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { readAcpProviderInstallGuide } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostFeature } from "@/runtime/host-features";
+import { ProviderLoginSheet } from "@/provider-login/provider-login-sheet";
 import { settingsStyles } from "@/styles/settings";
 import { openExternalUrl } from "@/utils/open-external-url";
 import {
@@ -96,6 +98,7 @@ export function ProviderDetail({
   const { provider, presence, label } = detail;
   const { refresh, isRefreshing } = useProvidersSnapshot(serverId);
   const installation = useProviderInstallation({ serverId, provider, visible: true });
+  const loginSupported = useHostFeature(serverId, "providerLogin");
   const refreshInstallation = installation.refresh;
   const handleRefresh = useCallback(() => {
     void refresh([provider]);
@@ -110,6 +113,9 @@ export function ProviderDetail({
     installGuide: readAcpProviderInstallGuide(provider),
   });
   const sections = readDetailSections(entry, shownInstallation);
+  const reported = installation.state.status === "ready" ? installation.state.installation : null;
+  const canLogin =
+    loginSupported && reported?.canLogin === true && reported.inspection?.status === "installed";
   const listsModels = sections.models === "all";
   const providerRefresh: ProviderRefresh = {
     checkedAt: entry.fetchedAt,
@@ -138,6 +144,7 @@ export function ProviderDetail({
         serverId={serverId}
         entry={entry}
         refresh={listsModels ? null : providerRefresh}
+        canLogin={canLogin}
       />
       {/* Config no longer owns a provider whose removal has succeeded. */}
       {detail.removing || detail.canRemove(entry) ? (
@@ -197,13 +204,19 @@ function Troubleshooting({
   serverId,
   entry,
   refresh,
+  canLogin,
 }: {
   serverId: string;
   entry: ProviderEntry;
   /** Null when the model list carries Refresh. */
   refresh: ProviderRefresh | null;
+  /** The host can run the provider's login. */
+  canLogin: boolean;
 }) {
   const { t } = useTranslation();
+  const [loginOpen, setLoginOpen] = useState(false);
+  const openLogin = useCallback(() => setLoginOpen(true), []);
+  const closeLogin = useCallback(() => setLoginOpen(false), []);
   const [diagnosticOpen, setDiagnosticOpen] = useState(false);
   const openDiagnostic = useCallback(() => setDiagnosticOpen(true), []);
   const closeDiagnostic = useCallback(() => setDiagnosticOpen(false), []);
@@ -216,6 +229,16 @@ function Troubleshooting({
     <SettingsSection title={t("settings.providers.detail.troubleshooting")}>
       <SettingsCard>
         {refresh ? <ProviderStatusRow refresh={refresh} /> : null}
+        {canLogin ? (
+          <SettingsRow
+            label={t("providerLogin.settingsLabel")}
+            hint={t("providerLogin.settingsHint")}
+          >
+            <Button variant="outline" onPress={openLogin} testID="provider-login-open-sheet">
+              {t("providerLogin.logIn")}
+            </Button>
+          </SettingsRow>
+        ) : null}
         <SettingsDetailRow
           label={t("settings.providers.detail.diagnosticReport")}
           onPress={openDiagnostic}
@@ -236,6 +259,15 @@ function Troubleshooting({
         visible={diagnosticOpen}
         onClose={closeDiagnostic}
       />
+      {canLogin ? (
+        <ProviderLoginSheet
+          serverId={serverId}
+          provider={entry.provider}
+          label={entry.label ?? entry.provider}
+          visible={loginOpen}
+          onClose={closeLogin}
+        />
+      ) : null}
     </SettingsSection>
   );
 }

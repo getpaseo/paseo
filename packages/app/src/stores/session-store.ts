@@ -98,6 +98,8 @@ export interface Agent {
   /** What the provider reports about the session, as label and value rows. */
   sessionMetrics?: AgentMetric[];
   lastError?: string | null;
+  /** The last error says the provider's login on the host expired or is missing. */
+  lastErrorAuthRequired?: boolean;
   title: string | null;
   cwd: string;
   workspaceId?: string;

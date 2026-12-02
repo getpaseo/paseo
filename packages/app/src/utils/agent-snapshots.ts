@@ -57,6 +57,16 @@ export function derivePendingPermissionKey(
   return `${agentId}:${fallbackId}`;
 }
 
+function projectLastError(
+  agent: Agent,
+): Pick<AgentSnapshotPayload, "lastError" | "lastErrorAuthRequired"> {
+  if (!agent.lastError) return {};
+  return {
+    lastError: agent.lastError,
+    ...(agent.lastErrorAuthRequired ? { lastErrorAuthRequired: true } : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
@@ -82,7 +92,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...(agent.usageScopeKey ? { usageScopeKey: agent.usageScopeKey } : {}),
     ...(agent.lastUsage ? { lastUsage: agent.lastUsage } : {}),
     ...(agent.sessionMetrics ? { sessionMetrics: agent.sessionMetrics } : {}),
-    ...(agent.lastError ? { lastError: agent.lastError } : {}),
+    ...projectLastError(agent),
     title: agent.title,
     labels: agent.labels,
     ...(agent.metadata ? { metadata: agent.metadata } : {}),
@@ -132,6 +142,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     lastUsage: snapshot.lastUsage,
     sessionMetrics: snapshot.sessionMetrics,
     lastError: snapshot.lastError ?? null,
+    ...(snapshot.lastErrorAuthRequired ? { lastErrorAuthRequired: true } : {}),
     title: snapshot.title ?? null,
     cwd: snapshot.cwd,
     workspaceId: snapshot.workspaceId,
