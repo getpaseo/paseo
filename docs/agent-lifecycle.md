@@ -178,9 +178,9 @@ the switch. Promoting the switch cuts the running turn once the target is known 
 already on the target takes the message and its settings as a plain prompt. A switch that fails keeps
 the message and holds the queue; the reason is in the daemon log.
 
-The queue is saved in `$PASEO_HOME/agent-queues/` ([data model](data-model.md#directory-layout)),
+The queue is saved in `$PASEO_HOME/paseo.db` ([data model](data-model.md#agent-message-queues)),
 and a message is saved before its receipt is sent. Inline images are first saved as uploads, so the
-queue file holds references. An empty message is refused, and a recipient holds at most 100
+queue holds references. An empty message is refused, and a recipient holds at most 100
 messages.
 
 A message is marked `dispatching` before the provider can receive it and removed when the provider
