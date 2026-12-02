@@ -245,6 +245,10 @@ describe("plugin registry helpers", () => {
     expect(
       normalizePluginFundingPlatform(undefined, "https://example.com/sponsor"),
     ).toBeUndefined();
+    expect(
+      normalizePluginFundingPlatform("constructor", "https://example.com/sponsor"),
+    ).toBeUndefined();
+    expect(normalizePluginFundingPlatform("toString", "https://ko-fi.com/acme")).toBe("kofi");
 
     expect(
       pluginFundingLinks({
@@ -254,6 +258,10 @@ describe("plugin registry helpers", () => {
           { platform: "CUSTOM", url: "https://www.paypal.com/paypalme/acme" },
           { platform: "CUSTOM", url: "https://ifdian.net/a/xrsec" },
           { url: "https://buymeacoff.ee/acme", label: "   " },
+          { url: "https://example.com/#/donate/alice" },
+          { url: "https://example.com/#/donate/bob" },
+          { url: "https://example.com:8443/donate" },
+          { url: "https://example.com/donate" },
         ],
       }),
     ).toEqual([
@@ -261,6 +269,10 @@ describe("plugin registry helpers", () => {
       { url: "https://www.paypal.com/paypalme/acme", platform: "paypal" },
       { url: "https://ifdian.net/a/xrsec" },
       { url: "https://buymeacoff.ee/acme", platform: "buymeacoffee" },
+      { url: "https://example.com/#/donate/alice" },
+      { url: "https://example.com/#/donate/bob" },
+      { url: "https://example.com:8443/donate" },
+      { url: "https://example.com/donate" },
     ]);
   });
 

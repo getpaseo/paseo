@@ -94,6 +94,9 @@ test("renders branded sponsor buttons for single and stacked platforms in light 
   const singleGithub = page.getByTestId("funding-button-github");
   await expect(singleGithub).toBeVisible();
   await expect(singleGithub).toContainText("Sponsor on GitHub");
+  await expect(singleGithub).toHaveCSS("background-color", "rgba(219, 97, 162, 0.1)");
+  await expect(singleGithub).toHaveCSS("border-top-color", "rgba(219, 97, 162, 0.32)");
+  await expect(singleGithub.locator("svg")).toHaveAttribute("fill", "#ea7bb3");
 
   if (captureDir) {
     await page.waitForTimeout(300);
@@ -102,6 +105,9 @@ test("renders branded sponsor buttons for single and stacked platforms in light 
 
   await page.emulateMedia({ colorScheme: "light" });
   await expect(singleGithub).toBeVisible();
+  await expect(singleGithub).toHaveCSS("background-color", "rgba(191, 57, 137, 0.08)");
+  await expect(singleGithub).toHaveCSS("border-top-color", "rgba(191, 57, 137, 0.3)");
+  await expect(singleGithub.locator("svg")).toHaveAttribute("fill", "#bf3989");
   if (captureDir) {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(captureDir, "app-gallery-single-light.png") });
@@ -125,6 +131,9 @@ test("renders branded sponsor buttons for single and stacked platforms in light 
     await expect(btn).toBeVisible();
     await expect(btn).toContainText(label);
   }
+  const stackedKofi = page.getByTestId("funding-button-kofi").filter({ visible: true });
+  await expect(stackedKofi).toHaveCSS("background-color", "rgba(217, 67, 64, 0.08)");
+  await expect(stackedKofi.locator("svg")).toHaveAttribute("fill", "#d94340");
   if (captureDir) {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(captureDir, "app-gallery-stacked-light.png") });
@@ -136,6 +145,8 @@ test("renders branded sponsor buttons for single and stacked platforms in light 
       page.getByTestId(`funding-button-${platform}`).filter({ visible: true }),
     ).toBeVisible();
   }
+  await expect(stackedKofi).toHaveCSS("background-color", "rgba(255, 94, 91, 0.1)");
+  await expect(stackedKofi.locator("svg")).toHaveAttribute("fill", "#ff7a78");
   if (captureDir) {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(captureDir, "app-gallery-stacked-dark.png") });

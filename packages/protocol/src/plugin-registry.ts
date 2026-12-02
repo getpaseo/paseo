@@ -349,23 +349,23 @@ export interface ResolvedPluginFundingLink {
   label?: string;
 }
 
-const FUNDING_PLATFORM_ALIASES: Record<string, KnownPluginFundingPlatform> = {
-  github: "github",
-  githubsponsors: "github",
-  gh: "github",
-  ghsponsors: "github",
-  kofi: "kofi",
-  buymeacoffee: "buymeacoffee",
-  bmc: "buymeacoffee",
-  opencollective: "opencollective",
-  oc: "opencollective",
-  patreon: "patreon",
-  polar: "polar",
-  polarsh: "polar",
-  liberapay: "liberapay",
-  paypal: "paypal",
-  paypalme: "paypal",
-};
+const FUNDING_PLATFORM_ALIASES = new Map<string, KnownPluginFundingPlatform>([
+  ["github", "github"],
+  ["githubsponsors", "github"],
+  ["gh", "github"],
+  ["ghsponsors", "github"],
+  ["kofi", "kofi"],
+  ["buymeacoffee", "buymeacoffee"],
+  ["bmc", "buymeacoffee"],
+  ["opencollective", "opencollective"],
+  ["oc", "opencollective"],
+  ["patreon", "patreon"],
+  ["polar", "polar"],
+  ["polarsh", "polar"],
+  ["liberapay", "liberapay"],
+  ["paypal", "paypal"],
+  ["paypalme", "paypal"],
+]);
 
 const CASE_INSENSITIVE_FUNDING_HOSTS = new Set([
   "github.com",
@@ -424,17 +424,21 @@ export function normalizePluginFundingPlatform(
       ?.trim()
       .toLowerCase()
       .replace(/[^a-z0-9]/g, "") ?? "";
-  if (key && FUNDING_PLATFORM_ALIASES[key]) return FUNDING_PLATFORM_ALIASES[key];
+  const aliased = key ? FUNDING_PLATFORM_ALIASES.get(key) : undefined;
+  if (aliased) return aliased;
   if (url) return inferPluginFundingPlatformFromUrl(url);
   return undefined;
 }
 
 function canonicalFundingUrlKey(url: string): string {
   const parsed = new URL(url);
-  const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+  const hostname = parsed.hostname.replace(/^www\./, "").toLowerCase();
+  const host = parsed.port ? `${hostname}:${parsed.port}` : hostname;
   const trimmedPath = parsed.pathname.replace(/\/+$/, "");
-  const path = CASE_INSENSITIVE_FUNDING_HOSTS.has(host) ? trimmedPath.toLowerCase() : trimmedPath;
-  return `${host}${path}${parsed.search}`;
+  const path = CASE_INSENSITIVE_FUNDING_HOSTS.has(hostname)
+    ? trimmedPath.toLowerCase()
+    : trimmedPath;
+  return `${host}${path}${parsed.search}${parsed.hash}`;
 }
 
 /**
