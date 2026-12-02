@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import Terminal from "lucide-react-native/icons/terminal";
@@ -18,6 +18,11 @@ import { showExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectory, useWorkspaceFields } from "@/stores/session-store-hooks";
+import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
+import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
+import type { TerminalLocalFileLinkTarget } from "@/terminal/local-links/terminal-local-link-provider";
+import type { OpenFileDisposition } from "@/workspace/file-open";
+import { createInlinePathOpener } from "@/assistant-file-links";
 
 // The pane pulls in xterm, so it loads the first time a terminal tab renders instead of
 // shipping in the entry bundle.
@@ -85,6 +90,40 @@ function TerminalPanel() {
   }));
   const workspaceDirectory = workspaceFields?.workspaceDirectory || null;
   const isCompact = useIsCompactFormFactor();
+  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+  const openOutsideDirectory = useOpenOutsideWorkspaceFolder(serverId);
+  const openDirectory = useCallback(
+    (directoryPath: string) =>
+      openWorkspaceExplorerDirectory({
+        workspace,
+        workspaceRoot: workspaceDirectory,
+        directoryPath,
+        isCompact,
+        onOutsideDirectory: openOutsideDirectory,
+      }),
+    [workspace, workspaceDirectory, isCompact, openOutsideDirectory],
+  );
+  const pathOpener = useMemo(
+    () =>
+      createInlinePathOpener({
+        workspaceRoot: workspaceDirectory ?? "",
+        client,
+        openFile: (location, disposition) => openFileInWorkspace({ location, disposition }),
+        openDirectory,
+        openOutsideDirectory,
+      }),
+    [client, openDirectory, openFileInWorkspace, openOutsideDirectory, workspaceDirectory],
+  );
+  useEffect(() => {
+    return () => pathOpener.cancel();
+  }, [pathOpener, isWorkspaceFocused]);
+  const handleOpenPath = useCallback(
+    (linkTarget: TerminalLocalFileLinkTarget, disposition: OpenFileDisposition) => {
+      if (isWorkspaceFocused)
+        void pathOpener.open({ ...linkTarget, raw: linkTarget.path }, disposition);
+    },
+    [isWorkspaceFocused, pathOpener],
+  );
   const handleOpenFileExplorer = useCallback(() => {
     if (!workspaceDirectory) {
       return;
@@ -116,7 +155,7 @@ function TerminalPanel() {
       isWorkspaceFocused={isWorkspaceFocused}
       isPaneFocused={isPaneFocused}
       onOpenFileExplorer={handleOpenFileExplorer}
-      onOpenWorkspaceFile={openFileInWorkspace}
+      onOpenPath={handleOpenPath}
       onOpenBrowserUrl={handleOpenBrowserUrl}
     />
   );
