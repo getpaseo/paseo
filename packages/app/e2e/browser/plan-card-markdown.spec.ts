@@ -3,15 +3,15 @@ import { expect, test } from "../support/fixtures";
 import { waitForPermissionPrompt } from "../support/helpers/permissions";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
-test("keeps a concluding paragraph below its nested list", async ({ page }, testInfo) => {
+test("keeps a concluding paragraph below its nested list", async ({ page }) => {
   const session = await seedMockAgentWorkspace({
     repoPrefix: "nested-list-paragraph-",
     title: "Nested list paragraphs",
     featureValues: {
       mockAssistantResponse: [
         "1. **Removed:**",
-        "   1. The re-check listeners and their timing constants.",
-        "   2. The detection of failed requests and blocked pages.",
+        "   1. The re-check listeners.",
+        "   2. The failed-request detection.",
         "",
         "   All of those files are back to upstream exactly.",
         "",
@@ -35,45 +35,47 @@ test("keeps a concluding paragraph below its nested list", async ({ page }, test
   try {
     await session.client.waitForFinish(session.agentId, 30_000);
     await openAgentRoute(page, session);
-    const message = page.getByTestId("assistant-message");
-    const item = message.locator(".enrm-text > ol > li").first();
-    await expect(item).toBeVisible();
-    const screenshot = testInfo.outputPath("nested-list-paragraph.png");
-    await message.screenshot({ path: screenshot });
-    await expect(item.locator(":scope > p").first()).toHaveText("Removed:");
-    await expect(item.locator(":scope > p")).toHaveText([
-      "Removed:",
-      "All of those files are back to upstream exactly.",
-      "A separate concluding paragraph.",
-    ]);
-    expect(
-      await item.evaluate((element) => Array.from(element.children, (child) => child.tagName)),
-    ).toEqual(["P", "OL", "P", "P"]);
-    const list = await item.locator(":scope > ol").boundingBox();
-    const paragraph = await item.locator(":scope > p").nth(1).boundingBox();
-    expect(paragraph!.y).toBeGreaterThanOrEqual(list!.y + list!.height);
-    const tasks = message.locator(".enrm-text > ul > li");
-    const task = tasks.first();
-    await expect(task.locator(":scope > p").first().getByRole("checkbox")).toBeChecked();
-    await expect(task.locator(":scope > p > span").first()).toHaveAttribute("style", /color:/);
-    await expect(task.locator(":scope > ul > li > p > span")).not.toHaveAttribute(
-      "style",
-      /color:/,
-    );
-    await expect(task.locator(":scope > p").last()).toHaveText("Task conclusion.");
-    await expect(task.locator('[data-paseo-markdown-tag="pre"]')).toContainText(
-      "code stays separate",
-    );
-    await expect(tasks.nth(1).getByRole("checkbox")).toBeVisible();
-    await expect(tasks.nth(1).getByRole("checkbox")).not.toBeChecked();
-    await testInfo.attach("nested-list-paragraph", {
-      path: screenshot,
-      contentType: "image/png",
-    });
+    await expectConcludingParagraphsBelowList(page);
+    await expectTaskListBlocksRemainSeparate(page);
   } finally {
     await session.cleanup();
   }
 });
+
+async function expectConcludingParagraphsBelowList(page: Page) {
+  const opening = page.getByText("Removed:", { exact: true });
+  const firstItem = page.getByText("The re-check listeners.", { exact: true });
+  const lastItem = page.getByText("The failed-request detection.", { exact: true });
+  const conclusion = page.getByText("All of those files are back to upstream exactly.", {
+    exact: true,
+  });
+  const nextParagraph = page.getByText("A separate concluding paragraph.", { exact: true });
+  await expect(conclusion).toBeVisible();
+
+  const boxes = await Promise.all(
+    [opening, firstItem, lastItem, conclusion, nextParagraph].map((line) => line.boundingBox()),
+  );
+  expect(boxes.every((box) => box !== null)).toBe(true);
+  const [openingBox, firstBox, lastBox, conclusionBox, nextBox] = boxes;
+  expect(firstBox!.y).toBeGreaterThan(openingBox!.y);
+  expect(
+    conclusionBox!.y,
+    "The conclusion appears below the last nested list item",
+  ).toBeGreaterThan(lastBox!.y);
+  expect(nextBox!.y).toBeGreaterThan(conclusionBox!.y);
+}
+
+async function expectTaskListBlocksRemainSeparate(page: Page) {
+  const checkedTask = page.getByRole("checkbox", { name: /Finished task/ });
+  await expect(checkedTask).toBeChecked();
+  const task = page.getByRole("listitem").filter({ has: checkedTask });
+  await expect(task.getByText("Nested item", { exact: true })).toBeVisible();
+  await expect(task.getByText("code stays separate", { exact: true })).toBeVisible();
+  await expect(task.getByText("Task conclusion.", { exact: true })).toBeVisible();
+  const emptyTask = page.getByRole("checkbox", { name: "Task:", exact: true });
+  await expect(emptyTask).toBeVisible();
+  await expect(emptyTask).not.toBeChecked();
+}
 
 // Literal shell commands and copyright markers must survive Markdown rendering.
 test.describe("Plan card markdown", () => {

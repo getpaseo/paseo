@@ -111,7 +111,7 @@ Keep generated screenshots, recordings, and run logs outside the repository.
 confirmation. It first types without tapping the input to verify autofocus, then cancels the
 confirmation, closes and reopens the underlying sheet, confirms again,
 and completes the password retry. `stacked-settings.ad` checks the same return and retry through
-Settings → add host → Direct connection → Advanced. Run both on phones and tablets so both the
+Settings → add host → Direct connection → URI. Run both on phones and tablets so both the
 bottom sheet and centered dialog are exercised.
 
 These integration journeys require the host-confirmation flow in the test app. Include both the
@@ -146,10 +146,32 @@ Android uses the same journeys: copy each script outside the repository, change 
 artifacts, and sessions separate from other runs. These host-dependent journeys remain outside the
 default mobile suite, alongside the existing modal-sheet scripts.
 
-On iPhone, bulk replacement or bulk keyboard entry of the advanced URI field triggers a
+On iPhone, bulk replacement or bulk keyboard entry of the Connection URI field triggers a
 repeated-update error with both the parent and stacked-sheet implementations. Entering the complete
 URI one character at a time passed with both implementations; faster typing remains unverified.
 On iPad, replacing the field a second time appends text. For this Settings journey, use the
 native clipboard Paste menu, then continue the assertions manually. Dismiss the password keyboard
 with Done to submit when the Connect button is below the keyboard. The welcome pairing regression
 runs end to end without these adjustments.
+
+## Sheet footer keyboard safe-area clearance
+
+`footer-keyboard.android.sh` records the **Add project** sheet on an Android device or emulator
+across repeated keyboard open/dismiss transitions, then runs `assert-sheet-footer-keyboard.mjs`
+over every recorded frame. Configure three-button navigation, `show_ime_with_hard_keyboard=1`, and
+a visible soft keyboard (such as Gboard) on the test device before running so the script does not
+mutate device settings. The assertion checks both settled positions against the navigation bar
+height and fails if any frame drops the **Open project** button into the navigation bar or
+overshoots above its open-keyboard position.
+
+```sh
+ANDROID_SERIAL=emulator-5554 \
+  packages/app/e2e/mobile/modal-sheet/footer-keyboard.android.sh
+```
+
+You can also validate an existing screen recording directly (optionally passing pixel tolerance and
+navigation bar height in pixels):
+
+```sh
+node packages/app/e2e/mobile/modal-sheet/assert-sheet-footer-keyboard.mjs /path/to/recording.mp4 4 96
+```
