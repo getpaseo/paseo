@@ -1,12 +1,15 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
 import {
+  agentMessageQueueSchema,
   createAgentMessageDelivery,
-  createJsonAgentMessageQueueStore,
+  createSqliteAgentMessageQueueStore,
   MAX_AGENT_QUEUE_DEPTH,
   projectAgentMessages,
   type AgentMessageDelivery,
@@ -19,6 +22,23 @@ async function createHome(): Promise<string> {
   const paseoHome = await mkdtemp(join(tmpdir(), "paseo-queue-durability-"));
   onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
   return paseoHome;
+}
+
+const openDatabases: DaemonDatabase[] = [];
+
+function openQueueDatabase(paseoHome: string): DaemonDatabase {
+  const database = openDaemonDatabase({
+    path: join(paseoHome, "paseo.db"),
+    modules: [agentMessageQueueSchema],
+    logger: createTestLogger(),
+  });
+  openDatabases.push(database);
+  onTestFinished(() => {
+    database.close();
+    const index = openDatabases.indexOf(database);
+    if (index >= 0) openDatabases.splice(index, 1);
+  });
+  return database;
 }
 
 interface DaemonOptions {
@@ -58,9 +78,10 @@ function trackWrites(store: AgentMessageQueueStore) {
   return { store: tracked, settle };
 }
 
-/** One daemon process over the queue files in `paseoHome`. Open another to restart it. */
+/** One daemon process over `paseo.db` in `paseoHome`. Open another to restart it. */
 function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
-  const { store, settle } = trackWrites(createJsonAgentMessageQueueStore(paseoHome));
+  const database = openQueueDatabase(paseoHome);
+  const { store, settle } = trackWrites(createSqliteAgentMessageQueueStore(database));
   const sent: Array<{ ids: readonly string[]; behavior: string; prompt: AgentPromptInput }> = [];
   const withdrawn: string[] = [];
   const errors: unknown[] = [];
@@ -466,6 +487,7 @@ test("splitting an urgent release persists the urgency downgrade so a restart wa
   await first.delivery.close();
 
   // After restart while the first group's turn is running, direct-1 must NOT interrupt it.
+  await expect(access(join(home, "agent-queues"))).rejects.toMatchObject({ code: "ENOENT" });
   const second = openDaemon(home, { running: true });
   await second.delivery.start();
   await second.settle();
