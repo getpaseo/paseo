@@ -1,6 +1,11 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toNativeLinkRecognition } from "react-native-enriched-markdown/src/utils/regexParser";
-import { parseMarkdown } from "react-native-enriched-markdown/src/web/parseMarkdown";
+import {
+  isMarkdownParserReady,
+  parseMarkdown,
+  parseMarkdownSync,
+  preloadMarkdownParser,
+} from "react-native-enriched-markdown/src/web/parseMarkdown";
 import { recognizeTextLinks } from "react-native-enriched-markdown/src/web/recognizeTextLinks";
 import { matchCommandLink } from "@/agent-commands";
 import { createForgeShorthand } from "@/git/forge-shorthand";
@@ -1364,5 +1369,15 @@ describe("external Markdown", () => {
     expect(external("![Demo](media/demo.png) ![Shot](https://x/a.png)").render()).toBe(
       "Demo ![Shot](https://x/a.png)",
     );
+  });
+});
+
+describe("web Markdown parser preload", () => {
+  it("marks the WASM parser ready and enables synchronous parsing after preload", async () => {
+    await preloadMarkdownParser();
+    expect(isMarkdownParserReady()).toBe(true);
+    const ast = parseMarkdownSync("# Heading\n\nBody");
+    expect(ast).not.toBeNull();
+    expect(ast?.children?.map((node) => node.type)).toEqual(["Heading", "Paragraph"]);
   });
 });

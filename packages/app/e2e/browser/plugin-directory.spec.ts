@@ -2,6 +2,10 @@ import path from "node:path";
 import { expect } from "../support/fixtures";
 import {
   test,
+  expectInstantPrefetchedRelatedOpen,
+  expectStableDesktopBackToListing,
+  expectStableUncachedListingOpen,
+  expectStackedFirstFrameOnNarrowDesktop,
   expectStillBrowsing,
   installFromPage,
   installListingFromRow,
@@ -151,4 +155,18 @@ test("renders branded sponsor buttons for single and stacked platforms in light 
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(captureDir, "app-gallery-stacked-dark.png") });
   }
+});
+
+test("opens plugin pages without empty markdown collapse, stacked back flash, or layout shift", async ({
+  page,
+  directoryHost,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 960 });
+  directoryHost.setDetailDelayMs(250);
+  await openDirectory(page, directoryHost);
+
+  await expectStableUncachedListingOpen(page);
+  await expectInstantPrefetchedRelatedOpen(page, directoryHost);
+  await expectStableDesktopBackToListing(page);
+  await expectStackedFirstFrameOnNarrowDesktop(page);
 });
