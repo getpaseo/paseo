@@ -17,9 +17,45 @@ function stripAnsi(str: string): string {
   return str.replace(ANSI_REGEX, "");
 }
 
-/** Get visible string length (excluding ANSI codes) */
-function visibleLength(str: string): number {
-  return stripAnsi(str).length;
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const ZERO_WIDTH_REGEX = /^[\p{Mn}\p{Me}\p{Cf}\p{Cc}]/u;
+const EMOJI_REGEX = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\uFE0F/u;
+
+/** East Asian Wide and Fullwidth code point ranges. */
+const WIDE_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x1100, 0x115f],
+  [0x2e80, 0x303e],
+  [0x3041, 0x33ff],
+  [0x3400, 0x4dbf],
+  [0x4e00, 0x9fff],
+  [0xa000, 0xa4cf],
+  [0xa960, 0xa97f],
+  [0xac00, 0xd7a3],
+  [0xf900, 0xfaff],
+  [0xfe30, 0xfe4f],
+  [0xff00, 0xff60],
+  [0xffe0, 0xffe6],
+  [0x20000, 0x3fffd],
+];
+
+function isWideCodePoint(cp: number): boolean {
+  return WIDE_RANGES.some(([start, end]) => cp >= start && cp <= end);
+}
+
+/** Terminal columns taken by one grapheme cluster. */
+function graphemeWidth(grapheme: string): number {
+  if (ZERO_WIDTH_REGEX.test(grapheme)) return 0;
+  if (EMOJI_REGEX.test(grapheme)) return 2;
+  return isWideCodePoint(grapheme.codePointAt(0) ?? 0) ? 2 : 1;
+}
+
+/** Get terminal display width (excluding ANSI codes, counting wide and combining characters) */
+export function visibleLength(str: string): number {
+  let width = 0;
+  for (const { segment } of graphemeSegmenter.segment(stripAnsi(str))) {
+    width += graphemeWidth(segment);
+  }
+  return width;
 }
 
 /** Pad a cell to the specified width with alignment */
@@ -110,7 +146,7 @@ function renderHeader<T>(
 function calculateWidths<T>(data: T[], columns: ColumnDef<T>[], includeHeaders: boolean): number[] {
   return columns.map((col) => {
     // Start with header width if including headers
-    let maxWidth = includeHeaders ? col.header.length : 0;
+    let maxWidth = includeHeaders ? visibleLength(col.header) : 0;
 
     // Check all data values
     for (const item of data) {
