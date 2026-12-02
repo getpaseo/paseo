@@ -2,7 +2,8 @@
   "schemaVersion": 1,
   "registry": {
     "name": "Paseo plugins",
-    "url": "https://plugins.paseo.sh"
+    "url": "https://plugins.paseo.sh",
+    "reviewPolicyUrl": "https://github.com/getpaseo/plugins/blob/main/REVIEW.md"
   },
   "generatedAt": "2026-10-04T15:55:47.882Z",
   "featured": [
@@ -112,6 +113,17 @@
         "name": "Tom Lundy",
         "github": "dorasto"
       },
+      "funding": [
+        { "platform": "github", "url": "https://github.com/sponsors/dorasto" },
+        { "platform": "kofi", "url": "https://ko-fi.com/dorasto" },
+        { "platform": "buymeacoffee", "url": "https://buymeacoffee.com/dorasto" },
+        { "platform": "opencollective", "url": "https://opencollective.com/dorasto" },
+        { "platform": "patreon", "url": "https://patreon.com/dorasto" },
+        { "platform": "polar", "url": "https://polar.sh/dorasto" },
+        { "platform": "liberapay", "url": "https://liberapay.com/dorasto" },
+        { "platform": "paypal", "url": "https://paypal.me/dorasto" },
+        { "url": "https://ifdian.net/a/dorasto" }
+      ],
       "media": [
         "https://raw.githubusercontent.com/dorasto/sayr/main/packages/paseo-plugin/assets/sayr-plguin-1.png",
         "https://raw.githubusercontent.com/dorasto/sayr/main/packages/paseo-plugin/assets/paseo-plugin-2.png"
@@ -441,6 +453,9 @@
         "integrity": "sha512-WRarzdfTbrZ36JfzmvX9HfnIYh6Pp+GV9TkoeVwM7I6f1MAEZ4gzPEmT51lWuUyMGvwTs2HFB7LthCa+VYs7IA=="
       },
       "license": "MIT",
+      "requirements": {
+        "paseo": ">=0.8.0"
+      },
       "repository": {
         "url": "https://github.com/omercnet/paseo-plugins/tree/HEAD/fresh-worktrees",
         "commit": "d7b3e654f364b5be72edf6fd1d914a3750b53082"
@@ -449,8 +464,121 @@
       "author": {
         "npm": "omercnet",
         "name": "Omer Cohen",
-        "github": "omercnet"
+        "github": "omercnet",
+        "bio": "Building developer tools and community plugins for Paseo.",
+        "website": "https://omerc.dev"
       },
+      "links": [
+        {
+          "label": "Documentation",
+          "url": "https://github.com/omercnet/paseo-plugins#fresh-worktrees",
+          "icon": "book"
+        },
+        {
+          "label": "Changelog",
+          "url": "https://github.com/omercnet/paseo-plugins/releases",
+          "icon": "changelog"
+        }
+      ],
+      "funding": [{ "platform": "github", "url": "https://github.com/sponsors/omercnet" }],
+      "scorecardSummary": {
+        "health": { "grade": "excellent" },
+        "review": { "status": "passed", "score": 4, "noteCount": 0 }
+      },
+      "health": {
+        "grade": "excellent",
+        "summary": "This plugin is actively maintained.",
+        "signals": [
+          {
+            "id": "hygiene",
+            "summary": "Overview, 2 screenshots, MIT license, and Paseo version requirement present."
+          },
+          {
+            "id": "maintenance",
+            "summary": "Last commit 2 days ago. 148 commits in the past year. Last update 4 days ago."
+          },
+          {
+            "id": "responsiveness",
+            "summary": "Closed 91% of 34 issues. 3 contributors active in the past year."
+          },
+          {
+            "id": "adoption",
+            "summary": "1.4k installations, 128 stars."
+          }
+        ]
+      },
+      "review": {
+        "status": "passed",
+        "score": 4,
+        "reviewedAt": "2026-09-18T00:00:00.000Z",
+        "reviewUrl": "https://github.com/getpaseo/plugins/pull/1842",
+        "policyUrl": "https://github.com/getpaseo/plugins/blob/main/REVIEW.md",
+        "platforms": ["desktop", "web", "ios", "android"],
+        "notes": [],
+        "passed": [
+          {
+            "id": "integrity",
+            "summary": "Artifact 2.2.0 matches pinned npm SHA-512 integrity hash."
+          },
+          {
+            "id": "lockfile",
+            "summary": "Dependencies pinned by lockfile with no unexpected install scripts."
+          },
+          {
+            "id": "obfuscation",
+            "summary": "No obfuscation detected."
+          },
+          {
+            "id": "network",
+            "summary": "No suspicious network or exfiltration patterns found."
+          },
+          {
+            "id": "dom-gated",
+            "summary": "Cross-platform client bundle with no ungated web DOM APIs."
+          }
+        ],
+        "capabilities": [
+          {
+            "id": "cap.subprocesses",
+            "label": "Local commands",
+            "summary": "Runs git fetch and fast-forward commands on the daemon host before creating worktrees.",
+            "details": "Executes git via execFile without a shell in src/server/fresh-worktrees.ts:48."
+          },
+          {
+            "id": "cap.lifecycle",
+            "label": "Workspace lifecycle hooks",
+            "summary": "Hooks into Paseo branch-off worktree creation to verify clean base branches.",
+            "details": "Registers onBeforeWorktreeCreate via @getpaseo/plugin/server."
+          }
+        ]
+      },
+      "history": [
+        {
+          "label": "2.2.0",
+          "kind": "npm",
+          "version": "2.2.0",
+          "commit": "d7b3e654f364b5be72edf6fd1d914a3750b53082",
+          "publishedAt": "2026-09-18T00:00:00.000Z",
+          "url": "https://github.com/omercnet/paseo-plugins/releases/tag/fresh-worktrees-v2.2.0",
+          "reviewUrl": "https://github.com/getpaseo/plugins/pull/1842"
+        },
+        {
+          "label": "2.1.0",
+          "kind": "npm",
+          "version": "2.1.0",
+          "publishedAt": "2026-09-10T00:00:00.000Z",
+          "url": "https://github.com/omercnet/paseo-plugins/releases/tag/fresh-worktrees-v2.1.0",
+          "reviewUrl": "https://github.com/getpaseo/plugins/pull/1604"
+        },
+        {
+          "label": "2.0.0",
+          "kind": "npm",
+          "version": "2.0.0",
+          "publishedAt": "2026-09-01T00:00:00.000Z",
+          "url": "https://www.npmjs.com/package/@omercnet/paseo-fresh-worktrees/v/2.0.0",
+          "reviewUrl": "https://github.com/getpaseo/plugins/pull/1320"
+        }
+      ],
       "media": [
         "https://raw.githubusercontent.com/omercnet/paseo-plugins/main/fresh-worktrees/docs/images/fresh-worktrees-behind.png",
         "https://raw.githubusercontent.com/omercnet/paseo-plugins/main/fresh-worktrees/docs/images/fresh-worktrees-settings.png"

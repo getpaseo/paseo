@@ -1,10 +1,13 @@
 import { expect, test } from "../support/fixtures";
 import { composerLocator, expectComposerVisible } from "../support/helpers/composer";
 import {
+  dictationDaemonConfig,
   installDictationTranscriptHarness,
   installSyntheticMicrophone,
 } from "../support/helpers/dictation";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+
+test.use({ e2eDaemonConfig: dictationDaemonConfig });
 
 const TRANSCRIPT = "Recovered on the second attempt";
 

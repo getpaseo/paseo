@@ -17,11 +17,23 @@ import {
 } from "../support/helpers/composer";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import {
+  dictationDaemonConfig,
   enableDictationCapability,
   installSyntheticMicrophone,
   sendSessionMessage,
   sessionMessage,
 } from "../support/helpers/dictation";
+import {
+  seedTerminalProfiles,
+  selectLaunchOption,
+  terminalPromptInput,
+} from "../support/helpers/new-workspace-launch";
+
+test.use({
+  channel: "chromium",
+  launchOptions: { args: ["--use-fake-device-for-media-stream"] },
+  e2eDaemonConfig: dictationDaemonConfig,
+});
 
 const TRANSCRIPT = "Keep this spoken prompt visible while creating the workspace";
 const CREATE_FAILURE = "Synthetic workspace creation failure";
@@ -149,7 +161,7 @@ test.describe("New Workspace dictation submit", () => {
 });
 
 async function startDictationWithShortcut(page: Page): Promise<void> {
-  await composerLocator(page).press("Control+d");
+  await composerLocator(page).press("ControlOrMeta+d");
 }
 
 test("dictation shortcut leaves retained fullscreen and exposes recording controls", async ({
@@ -186,7 +198,7 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     await resizeComposerViewport(page, "portrait");
     await enterComposerFullscreen(page);
     await resizeComposerViewport(page, "landscape");
-    await composerLocator(page).press("Control+Shift+d");
+    await composerLocator(page).press("ControlOrMeta+Shift+d");
     await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toHaveCount(0);
     await expect(
       page.getByText("Realtime voice is disabled in this test.", { exact: true }),
@@ -194,5 +206,84 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     await expect(composerLocator(page)).toHaveValue(draft);
   } finally {
     await agent.cleanup();
+  }
+});
+
+async function controlMicrophonePermission(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const { targetInfo } = await cdp.send("Target.getTargetInfo");
+  const origin = new URL(page.url()).origin;
+  return async (setting: "denied" | "granted") => {
+    await cdp.send("Browser.setPermission", {
+      permission: { name: "microphone" },
+      setting,
+      origin,
+      browserContextId: targetInfo.browserContextId,
+    });
+  };
+}
+
+function startDictationByMic(page: Page) {
+  return page.getByRole("button", { name: "Start dictation", exact: true }).click();
+}
+
+function expectDictationPermissionError(page: Page) {
+  return expect(page.getByTestId("message-input-root").getByRole("alert")).toHaveText(
+    "Allow microphone access and try again.",
+  );
+}
+
+test("keeps the draft and retries from the mic after access is restored", async ({ page }) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "dictation-permission-",
+    title: "Dictation permission",
+  });
+  const draft = "Keep my draft";
+  await installDictationFailureHarness(page);
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    await fillComposerDraft(page, draft);
+
+    const setMicrophonePermission = await controlMicrophonePermission(page);
+    await setMicrophonePermission("denied");
+    await startDictationByMic(page);
+    await expectDictationPermissionError(page);
+    await expect(composerLocator(page)).toHaveValue(draft);
+
+    await setMicrophonePermission("granted");
+    await startDictationByMic(page);
+    await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeVisible();
+    await expect(page.getByText("Allow microphone access and try again.")).toHaveCount(0);
+    await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
+    await expect(composerLocator(page)).toHaveValue(draft);
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+test("shows dictation failure when the terminal prompt starts it by shortcut", async ({ page }) => {
+  const workspace = await seedWorkspace({ repoPrefix: "terminal-dictation-permission-" });
+  const profile = {
+    id: "echo-prompt",
+    name: "Echo prompt",
+    command: "echo",
+    args: ["{{{prompt}}}"],
+  };
+  const profiles = await seedTerminalProfiles([profile]);
+  await installDictationFailureHarness(page);
+  try {
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await openNewWorkspaceComposer(page, workspace);
+    await selectLaunchOption(page, profile.id);
+
+    const setMicrophonePermission = await controlMicrophonePermission(page);
+    await setMicrophonePermission("denied");
+    await terminalPromptInput(page).press("ControlOrMeta+d");
+    await expectDictationPermissionError(page);
+  } finally {
+    await profiles.restore();
+    await workspace.cleanup();
   }
 });
