@@ -11,6 +11,7 @@ import {
   type ToolHosts,
 } from "../host-operations/index.js";
 import { AgentDirectory } from "../directory.js";
+import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -2123,6 +2124,8 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
       const notifying = Boolean(callerAgentId && notifyOnFinish);
+      // Named before it is queued, so the subscription can follow this message across restarts.
+      const messageId = callerAgentId ? randomUUID() : undefined;
       const notification =
         notifying && callerAgentId
           ? await (() => {
@@ -2130,7 +2133,7 @@ function createToolCatalog(
                 throw new Error("Finish subscriptions are not configured");
               return options
                 .finishSubscriptions()
-                .register({ childAgentId: agentId, callerAgentId }, true);
+                .register({ childAgentId: agentId, callerAgentId, messageId }, true);
             })()
           : undefined;
       function confirmDispatch(_disposition: PromptDispatchDisposition): void {
@@ -2148,25 +2151,24 @@ function createToolCatalog(
       }
 
       if (callerAgentId) {
-        const receipt = (() => {
-          try {
-            return agentMessages().enqueue({
-              recipientId: agentId,
-              prompt,
-              source: {
-                kind: "agent-message",
-                agentId: callerAgentId,
-                title: resolveCallerAgent()?.config.title ?? undefined,
-              },
-              sessionMode,
-              activeTurnBehavior,
-              onDispatch: confirmDispatch,
-            });
-          } catch (error) {
+        const receipt = await agentMessages()
+          .enqueue({
+            recipientId: agentId,
+            messageId,
+            text: prompt,
+            source: {
+              kind: "agent-message",
+              agentId: callerAgentId,
+              title: resolveCallerAgent()?.config.title ?? undefined,
+            },
+            sessionMode,
+            activeTurnBehavior,
+            onDispatch: confirmDispatch,
+          })
+          .catch((error) => {
             rejectNotification();
             throw error;
-          }
-        })();
+          });
         void receipt.dispatched.catch(() => {
           rejectNotification();
         });
@@ -2601,7 +2603,7 @@ function createToolCatalog(
     {
       title: "List workspace scripts",
       description:
-        "List configured workspace scripts and their lifecycle, service port, proxy URL, health, and terminal ID.",
+        "List configured workspace scripts and their lifecycle, service port, active tunnel, health, and terminal ID.",
       inputSchema: {
         workspaceId: z.string().describe("Workspace ID whose configured scripts to list."),
       },

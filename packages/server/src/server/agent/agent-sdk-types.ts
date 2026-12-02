@@ -532,7 +532,6 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       /** The usage source whose report the windows belong to. */
       sourceId: string;
-      /** Empty when the provider saw usage move but not by how much: the report is refetched. */
       windows: import("@getpaseo/plugin/server/usage").UsageWindow[];
       balances?: import("@getpaseo/plugin/server/usage").UsageBalance[];
       planLabel?: string;
@@ -768,6 +767,11 @@ export interface AgentLaunchContext {
   env?: Record<string, string>;
   /** Spawn the harness as `[...wrap, command, ...args]`. Selected by a plugin hook; never persisted. */
   wrap?: readonly [string, ...string[]];
+  /**
+   * Runtime-only permission for project-controlled Pi resources. This must be
+   * derived from the owning workspace, never persisted in AgentSessionConfig.
+   */
+  approveProjectResources?: boolean;
   /**
    * Runtime-only internal Paseo tools. This must never be persisted into
    * AgentSessionConfig; providers may adapt it to their native tool surface.

@@ -631,6 +631,29 @@ test("usage login errors are additive and older reports still parse", () => {
   expect(SessionOutboundMessageSchema.parse(oldMessage)).toEqual(oldMessage);
   expect(SessionOutboundMessageSchema.parse(newMessage)).toEqual(newMessage);
   expect(legacy.parse(newMessage)).toEqual(oldMessage);
+
+  // A failure's retry time is additive: older clients still see the failure and its text.
+  const rateLimited = {
+    status: "error",
+    error: "Rate limited by Claude. Try again in 5m.",
+    retryAt: "2026-10-05T00:05:00.000Z",
+  };
+  const retryMessage = {
+    ...oldMessage,
+    payload: {
+      ...oldMessage.payload,
+      report: {
+        ...entry,
+        report: rateLimited,
+        loginErrors: [{ harness: "Claude", report: rateLimited }],
+      },
+    },
+  };
+  expect(SessionOutboundMessageSchema.parse(retryMessage)).toEqual(retryMessage);
+  expect(legacy.parse(retryMessage).payload.report.report).toEqual({
+    status: "error",
+    error: rateLimited.error,
+  });
 });
 
 test("usage entries accept older failures and additive successful snapshots", () => {
@@ -856,6 +879,30 @@ describe("provider metrics", () => {
         turnMetrics: [{ label: "Cache", value: "82%", tone: "sparkly" }],
       }).success,
     ).toBe(false);
+  });
+
+  test("send_agent_message_response accepts messageId while older apps ignore it", () => {
+    const withMessageId = {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-1",
+        agentId: "agent-1",
+        accepted: true,
+        deliveryStatus: "queued" as const,
+        messageId: "msg-1",
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(withMessageId)).toEqual(withMessageId);
+
+    const legacyPayload = z.object({
+      requestId: z.string(),
+      agentId: z.string(),
+      accepted: z.boolean(),
+      deliveryStatus: z.literal("queued").optional(),
+      error: z.string().nullable(),
+    });
+    expect(legacyPayload.parse(withMessageId.payload)).not.toHaveProperty("messageId");
   });
 });
 

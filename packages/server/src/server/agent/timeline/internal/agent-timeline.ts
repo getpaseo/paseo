@@ -447,9 +447,8 @@ export class AgentTimeline {
   }
 
   /**
-   * The text of the trailing run of assistant messages, joined in order (providers stream one
-   * reply as several messages). Non-assistant items after the run are skipped; the first one
-   * before it ends the run. Null when the history has no assistant message.
+   * The newest assistant reply, with its streamed chunks joined in order. Notifications within
+   * an identified reply can sit between its chunks. Null when there is no assistant message.
    */
   lastAssistantMessage(scope: TimelineScope): Promise<string | null> {
     return this.run(scope, () => this.backendFor(scope).lastAssistantMessage(scope));

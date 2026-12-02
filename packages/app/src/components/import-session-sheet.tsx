@@ -1,6 +1,12 @@
 import React, { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, type PressableStateCallbackType, Text, View } from "react-native";
-import { useMutation, useQueries, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useMutation,
+  useQueries,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type {
   DaemonClient,
@@ -42,6 +48,7 @@ import {
   PER_PROVIDER_LIMIT,
   previousPageLimit,
   type ProviderErrorRow,
+  type SessionsListing,
   resolveImportTarget,
   resolveProvidersToFetch,
   requiresImportSessionsHostUpgrade,
@@ -73,10 +80,6 @@ interface ImportSessionSheetProps {
   onImported?: (agent: ImportedAgent) => void;
 }
 
-type RecentSessionsResponse = Awaited<
-  ReturnType<RecentProviderSessionsClient["fetchRecentProviderSessions"]>
->;
-
 type SessionsQueryKey = ReadonlyArray<string | number | null>;
 
 function buildSessionsQueryRoot(serverId: string | null, cwd: string | null) {
@@ -98,18 +101,6 @@ function buildSessionsQueryKey(input: {
   ];
 }
 
-interface SessionsQueryConfig {
-  queryKey: SessionsQueryKey;
-  enabled: boolean;
-  // A provider that cannot answer stays broken until the user asks again. React
-  // Query's default retry would keep the header spinner turning and pile up
-  // in-flight daemon requests behind a dead provider (#2512).
-  retry: false;
-  refetchOnMount: true;
-  placeholderData: () => RecentSessionsResponse | undefined;
-  queryFn: () => Promise<RecentSessionsResponse>;
-}
-
 function buildSessionsQueriesConfig(args: {
   queryClient: QueryClient;
   providersToFetch: AgentProvider[] | null;
@@ -120,39 +111,63 @@ function buildSessionsQueriesConfig(args: {
   query: string;
   limit: number;
   hostDisconnectedMessage?: string;
-}): SessionsQueryConfig[] {
+}) {
   const { queryClient, providersToFetch, visible, client, serverId, cwd, query, limit } = args;
   const { hostDisconnectedMessage } = args;
   if (providersToFetch === null) return [];
   const enabled = visible && Boolean(client);
   const previousLimit = previousPageLimit(limit);
-  return providersToFetch.map((provider) => ({
-    queryKey: buildSessionsQueryKey({ serverId, cwd, query, limit, provider }),
-    enabled,
-    retry: false as const,
-    // An import can invalidate an inactive host. Refresh its listing when observed again.
-    refetchOnMount: true as const,
-    // While Load more fetches the next page, keep showing the page it grew from. React Query's
-    // keepPreviousData cannot do this here: useQueries gives a changed key a new observer, which
-    // has no previous data, so the rows would vanish and the list would remount at the top.
-    placeholderData: () =>
-      previousLimit === null
-        ? undefined
-        : queryClient.getQueryData<RecentSessionsResponse>(
-            buildSessionsQueryKey({ serverId, cwd, query, limit: previousLimit, provider }),
-          ),
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(hostDisconnectedMessage ?? i18n.t("workspace.terminal.hostDisconnected"));
-      }
-      return await client.fetchRecentProviderSessions({
-        ...(cwd ? { cwd } : {}),
-        providers: [provider],
-        limit,
-        ...(query ? { query } : {}),
-      });
-    },
-  }));
+  const defaultStaleTime = queryClient.getDefaultOptions().queries?.staleTime;
+  return providersToFetch.map((provider) => {
+    const queryKey = buildSessionsQueryKey({ serverId, cwd, query, limit, provider });
+    return queryOptions({
+      queryKey,
+      enabled,
+      // Let the user retry a failed listing without an automatic retry loop.
+      retry: false,
+      // An import can invalidate an inactive host. Refresh its listing when observed again.
+      refetchOnMount: true,
+      // While Load more fetches the next page, keep showing the page it grew from. React Query's
+      // keepPreviousData cannot do this here: useQueries gives a changed key a new observer, which
+      // has no previous data, so the rows would vanish and the list would remount at the top.
+      placeholderData: () => {
+        if (previousLimit === null) return undefined;
+        const previous = queryClient.getQueryData<SessionsListing>(
+          buildSessionsQueryKey({ serverId, cwd, query, limit: previousLimit, provider }),
+        );
+        return previous?.response ? { response: previous.response, requestError: null } : undefined;
+      },
+      // Refetch failed listings when the sheet reopens.
+      staleTime: (listingQuery) => {
+        if (listingQuery.state.data?.requestError != null) return 0;
+        if (typeof defaultStaleTime !== "function") return defaultStaleTime ?? 0;
+        const cachedQuery = queryClient.getQueryCache().get(listingQuery.queryHash);
+        return cachedQuery ? defaultStaleTime(cachedQuery) : 0;
+      },
+      queryFn: async (): Promise<SessionsListing> => {
+        try {
+          if (!client) {
+            throw new Error(
+              hostDisconnectedMessage ?? i18n.t("workspace.terminal.hostDisconnected"),
+            );
+          }
+          const response = await client.fetchRecentProviderSessions({
+            ...(cwd ? { cwd } : {}),
+            providers: [provider],
+            limit,
+            ...(query ? { query } : {}),
+          });
+          return { response, requestError: null };
+        } catch (error) {
+          // Cache the last outcome so a new fetch cannot clear the error row.
+          return {
+            response: queryClient.getQueryData<SessionsListing>(queryKey)?.response,
+            requestError: error instanceof Error ? error.message : String(error),
+          };
+        }
+      },
+    });
+  });
 }
 
 interface SheetStatusMessagesProps {
@@ -808,7 +823,8 @@ export function ImportSessionSheet({
     (isQueryingProviders &&
       queries.some((providerQuery) => providerQuery.isLoading || providerQuery.isPending));
   const allQueriesErrored =
-    isQueryingProviders && queries.every((providerQuery) => providerQuery.isError);
+    isQueryingProviders &&
+    queries.every((providerQuery) => providerQuery.data?.requestError != null);
   const allQueriesSettled =
     isQueryingProviders &&
     queries.every((providerQuery) => !providerQuery.isLoading && !providerQuery.isPending);

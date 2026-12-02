@@ -117,6 +117,46 @@ test("coerces credit balance and marks a 96 percent window dangerous", async () 
   ]);
 });
 
+test.each([null, "", "   ", undefined])(
+  "omits credits balance when reported as %j instead of coercing to zero",
+  async (balance) => {
+    const report = await fetchUsage(authInput(fixtureHome), async () =>
+      Response.json({
+        plan_type: "business",
+        spend_control: {
+          individual_limit: { used_percent: 1, remaining_percent: 99, reset_at: 1795996800 },
+        },
+        credits: { balance },
+      }),
+    );
+
+    expect(report).toMatchObject({
+      status: "available",
+      planLabel: "business",
+      windows: [expect.objectContaining({ id: "individual_limit", usedPct: 1 })],
+      balances: [],
+    });
+  },
+);
+
+test("does not coerce null window metrics to zero or Unix epoch", async () => {
+  const report = await fetchUsage(authInput(fixtureHome), async () =>
+    Response.json({
+      rate_limit: {
+        primary_window: { used_percent: null, reset_at: null, limit_window_seconds: 18000 },
+      },
+      credits: { balance: "12.5" },
+    }),
+  );
+
+  expect(report.windows).toEqual([
+    expect.objectContaining({ id: "five_hour", usedPct: null, resetsAt: null }),
+  ]);
+  expect(report.balances).toEqual([
+    expect.objectContaining({ id: "credits", remaining: 12.5, unit: "credits", tone: "ok" }),
+  ]);
+});
+
 test("reports enterprise individual spend limit percentage and reset", async () => {
   const report = await fetchUsage(authInput(fixtureHome), async () =>
     Response.json({
