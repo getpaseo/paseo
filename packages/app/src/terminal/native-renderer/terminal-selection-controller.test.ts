@@ -122,7 +122,8 @@ it("swipes outside handles without clearing selection and clears on an outside t
     onLongPress: () => actions.push("long"),
     onTap: () => actions.push("tap"),
     onScroll: () => actions.push("scroll"),
-    onSwipe: (direction, rows, point) => actions.push(`${direction}:${rows}@${point.x},${point.y}`),
+    onSwipe: ({ direction, rows, point }) =>
+      actions.push(`${direction}:${rows}@${point.x},${point.y}`),
     schedule: () => 1,
     cancel: () => {},
   });

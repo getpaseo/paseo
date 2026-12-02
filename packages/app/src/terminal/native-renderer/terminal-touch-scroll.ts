@@ -48,10 +48,15 @@ export function routeTerminalTouchScroll(
 
 function encodeWheelReport(input: TerminalTouchScrollInput): string | null {
   const { cellWidth, cellHeight } = input.metrics;
-  const x = clamp(Math.floor(input.point.x), 0, Math.ceil(input.viewport.cols * cellWidth) - 1);
-  const y = clamp(Math.floor(input.point.y), 0, Math.ceil(input.viewport.rows * cellHeight) - 1);
-  const col = Math.min(input.viewport.cols, Math.floor(x / cellWidth) + 1);
-  const row = Math.min(input.viewport.rows, Math.floor(y / cellHeight) + 1);
+  const width = input.viewport.cols * cellWidth;
+  const height = input.viewport.rows * cellHeight;
+  // Cells can be fractional points wide, so pick the cell before rounding the point.
+  const pointX = clamp(input.point.x, 0, width);
+  const pointY = clamp(input.point.y, 0, height);
+  const col = Math.min(input.viewport.cols, Math.floor(pointX / cellWidth) + 1);
+  const row = Math.min(input.viewport.rows, Math.floor(pointY / cellHeight) + 1);
+  const x = Math.min(Math.floor(pointX), Math.ceil(width) - 1);
+  const y = Math.min(Math.floor(pointY), Math.ceil(height) - 1);
   const button = input.direction === "up" ? WHEEL_UP : WHEEL_DOWN;
   switch (input.mode.mouseEncoding) {
     case "SGR":

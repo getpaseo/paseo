@@ -55,6 +55,15 @@ describe("routeTerminalTouchScroll", () => {
     });
   });
 
+  it("picks the touched cell when cells are a fractional number of points wide", async () => {
+    expect(
+      await route(CLAUDE_CODE_FULLSCREEN, {
+        point: { x: 7.5, y: 14.5 },
+        metrics: { cellWidth: 22 / 3, cellHeight: 43 / 3 },
+      }),
+    ).toEqual({ kind: "input", data: `${ESC}[<64;2;2M` });
+  });
+
   it("uses the encoding the app selected", async () => {
     expect(await route(`${ESC}[?1000h`)).toEqual({
       kind: "input",

@@ -15,6 +15,13 @@ interface Geometry {
   viewport: TerminalSelectionViewport;
   metrics: TerminalGridCellMetrics;
 }
+
+/** A vertical swipe that crossed `rows` cell heights; `point` is where the finger is now. */
+export interface TerminalSwipe {
+  direction: "up" | "down";
+  rows: number;
+  point: TerminalSelectionPoint;
+}
 interface Ports {
   getGeometry(): Geometry | null;
   onBeginHandle(endpoint: Endpoint, cols: number): void;
@@ -23,8 +30,7 @@ interface Ports {
   onTap(): void;
   /** Moves local scrollback while a selection handle is held at the edge. */
   onScroll(direction: "up" | "down", rows: number): void;
-  /** A vertical swipe crossed `rows` cell heights; `point` is where the finger is now. */
-  onSwipe(direction: "up" | "down", rows: number, point: TerminalSelectionPoint): void;
+  onSwipe(swipe: TerminalSwipe): void;
   schedule(callback: () => void, delay: number): number;
   cancel(timer: number): void;
 }
@@ -194,7 +200,8 @@ export function createTerminalSelectionController(ports: Ports) {
         if (press.scrolling && height > 0) {
           const rows = Math.trunc(press.remainder / height);
           press.remainder -= rows * height;
-          if (rows) ports.onSwipe(rows > 0 ? "up" : "down", Math.abs(rows), point);
+          if (rows)
+            ports.onSwipe({ direction: rows > 0 ? "up" : "down", rows: Math.abs(rows), point });
         }
       }
     },

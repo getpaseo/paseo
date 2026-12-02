@@ -49,6 +49,7 @@ import {
   createTerminalSelectionController,
   terminalSelectionHandles,
   TERMINAL_SELECTION_GRIP_SIZE,
+  type TerminalSwipe,
 } from "../terminal/native-renderer/terminal-selection-controller";
 import { routeTerminalTouchScroll } from "../terminal/native-renderer/terminal-touch-scroll";
 import { resolveNativeTerminalMountAction } from "../terminal/native-renderer/terminal-mount-policy";
@@ -610,7 +611,7 @@ function NativeTerminalEmulator({
 
   // A fullscreen app such as Claude Code owns its own scrolling, so the swipe goes to it as input.
   const handleSwipe = useCallback(
-    (direction: "up" | "down", rows: number, point: { x: number; y: number }) => {
+    ({ direction, rows, point }: TerminalSwipe) => {
       const terminal = terminalRef.current;
       const metrics = metricsRef.current;
       const viewport = resolveSelectionViewport();
