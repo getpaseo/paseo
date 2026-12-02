@@ -1533,3 +1533,189 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+describe("claude planLabel resolution", () => {
+  const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+  const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
+
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "usage-claude-plan-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function setupAccount(opts: {
+    token: string;
+    credentialSubscription?: string;
+    credentialTier?: string;
+    profile: {
+      account: { uuid: string; email?: string };
+      organization: {
+        uuid: string;
+        organization_type?: string | null;
+        rate_limit_tier?: string | null;
+      };
+    };
+  }) {
+    writeFileSync(
+      join(dir, ".credentials.json"),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: opts.token,
+          refreshToken: "rt_plan",
+          ...(opts.credentialSubscription !== undefined
+            ? { subscriptionType: opts.credentialSubscription }
+            : {}),
+          ...(opts.credentialTier !== undefined ? { rateLimitTier: opts.credentialTier } : {}),
+        },
+      }),
+    );
+    let currentProfile = opts.profile;
+    let now = Date.parse("2026-10-10T12:00:00Z");
+    const api = mockFetch(
+      new Map([
+        [PROFILE_URL, () => jsonResponse(currentProfile)],
+        [USAGE_URL, () => jsonResponse(makeClaudeResponse())],
+      ]),
+    );
+    const lookup = {
+      home: dir,
+      claudeHome: dir,
+      env: { HOME: dir },
+      platform: "linux" as const,
+      now: () => now,
+    };
+    return {
+      api,
+      lookup,
+      setProfile: (next: typeof opts.profile) => {
+        currentProfile = next;
+      },
+      advance: (ms: number) => {
+        now += ms;
+      },
+    };
+  }
+
+  it("prefers live /api/oauth/profile subscription over stale .credentials.json and refreshes after cache TTL", async () => {
+    const env = setupAccount({
+      token: "plan-refresh-token",
+      credentialSubscription: "max",
+      credentialTier: "default_claude_max_5x",
+      profile: {
+        account: { uuid: "acct-plan-1", email: "plan@example.test" },
+        organization: {
+          uuid: "org-plan-1",
+          organization_type: "claude_max",
+          rate_limit_tier: "default_claude_max_5x",
+        },
+      },
+    });
+
+    const [account] = await discover({ kind: "global" }, env.lookup, env.api);
+    expect(account).toBeDefined();
+    expect("plan" in account!).toBe(false);
+
+    const first = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(first).toMatchObject({ status: "available", planLabel: "Max 5x" });
+
+    env.setProfile({
+      account: { uuid: "acct-plan-1", email: "plan@example.test" },
+      organization: {
+        uuid: "org-plan-1",
+        organization_type: "claude_pro",
+        rate_limit_tier: "default_claude_ai",
+      },
+    });
+    env.advance(5 * 60_000);
+
+    const refreshed = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(refreshed).toMatchObject({ status: "available", planLabel: "Pro" });
+  });
+
+  it("does not mix stale credential rateLimitTier with live profile organization_type", async () => {
+    const env = setupAccount({
+      token: "plan-no-mix-token",
+      credentialSubscription: "max",
+      credentialTier: "default_claude_max_5x",
+      profile: {
+        account: { uuid: "acct-plan-2" },
+        organization: {
+          uuid: "org-plan-2",
+          organization_type: "claude_pro",
+          rate_limit_tier: null,
+        },
+      },
+    });
+
+    const [account] = await discover({ kind: "global" }, env.lookup, env.api);
+    const report = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(report).toMatchObject({ status: "available", planLabel: "Pro" });
+  });
+
+  it("omits non-multiplier rateLimitTier suffixes such as default_claude_ai while keeping multipliers", async () => {
+    writeClaudeCredentials(dir, "tier-pro-ai", "rt", "pro", "default_claude_ai");
+    const api = mockFetch(new Map([[USAGE_URL, () => jsonResponse(makeClaudeResponse())]]));
+    const proReport = await fetchUsage(credentialInput(dir), api);
+    expect(proReport).toMatchObject({ status: "available", planLabel: "Pro" });
+
+    writeClaudeCredentials(dir, "tier-max-20x", "rt", "max", "default_claude_max_20x");
+    const maxReport = await fetchUsage(credentialInput(dir), api);
+    expect(maxReport).toMatchObject({ status: "available", planLabel: "Max 20x" });
+  });
+
+  it("falls back to .credentials.json when /api/oauth/profile omits or sends non-claude organization_type", async () => {
+    const env = setupAccount({
+      token: "plan-fallback-token",
+      credentialSubscription: "max",
+      credentialTier: "default_claude_max_5x",
+      profile: {
+        account: { uuid: "acct-plan-3" },
+        organization: { uuid: "org-plan-3", organization_type: "api", rate_limit_tier: null },
+      },
+    });
+
+    const [account] = await discover({ kind: "global" }, env.lookup, env.api);
+    const report = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(report).toMatchObject({ status: "available", planLabel: "Max 5x" });
+  });
+
+  it("populates planLabel from /api/oauth/profile for harness stores without local subscription fields", async () => {
+    const piDir = join(dir, ".pi", "agent");
+    mkdirSync(piDir, { recursive: true });
+    writeFileSync(
+      join(piDir, "auth.json"),
+      JSON.stringify({ anthropic: { type: "oauth", access: "pi-plan-token" } }),
+    );
+    const api = mockFetch(
+      new Map([
+        [
+          PROFILE_URL,
+          () =>
+            jsonResponse({
+              account: { uuid: "acct-pi-1", email: "pi@example.test" },
+              organization: {
+                uuid: "org-pi-1",
+                organization_type: "claude_max",
+                rate_limit_tier: "default_claude_max_20x",
+              },
+            }),
+        ],
+        [USAGE_URL, () => jsonResponse(makeClaudeResponse())],
+      ]),
+    );
+    const lookup = {
+      home: dir,
+      claudeHome: join(dir, "missing"),
+      env: { HOME: dir },
+      platform: "linux" as const,
+    };
+
+    const accounts = await discover({ kind: "global" }, lookup, api);
+    expect(accounts).toHaveLength(1);
+    const report = await fetchUsage(accounts[0]!.input as UsageInput, api, lookup);
+    expect(report).toMatchObject({ status: "available", planLabel: "Max 20x" });
+  });
+});

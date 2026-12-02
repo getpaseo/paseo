@@ -81,25 +81,54 @@ const ClaudeUsageResponseSchema = z.object({
     .nullish(),
 });
 
+const ClaudeProfileResponseSchema = z.object({
+  account: z.object({
+    uuid: z.string().min(1),
+    email: z.string().optional(),
+  }),
+  organization: z.object({
+    uuid: z.string().min(1),
+    organization_type: z.string().nullish(),
+    rate_limit_tier: z.string().nullish(),
+  }),
+});
+
 type ClaudeCredentials = z.infer<typeof ClaudeCredentialsSchema>;
 type ClaudeUsageResponse = z.infer<typeof ClaudeUsageResponseSchema>;
 type ClaudeLimit = z.infer<typeof ClaudeLimitSchema>;
 
 const SCOPED_WEEKLY_KIND = "weekly_scoped";
+const CLAUDE_PLAN_PREFIX = "claude_";
+const RATE_LIMIT_MULTIPLIER = /^\d+x$/i;
 
 interface ClaudeCredentialRecord {
   expires?: number;
   oauth: { accessToken: string } & NonNullable<ClaudeCredentials["claudeAiOauth"]>;
 }
 
+function subscriptionTypeFromOrganization(
+  organizationType: string | null | undefined,
+): string | undefined {
+  const trimmed = organizationType?.trim();
+  if (!trimmed?.startsWith(CLAUDE_PLAN_PREFIX)) return undefined;
+  return trimmed.slice(CLAUDE_PLAN_PREFIX.length) || undefined;
+}
+
 function buildClaudePlan(
   subscriptionType: string | undefined,
-  rateLimitTier: string | undefined,
+  rateLimitTier: string | null | undefined,
 ): string | null {
   if (!subscriptionType) return null;
   const label = subscriptionType.charAt(0).toUpperCase() + subscriptionType.slice(1);
   const tier = rateLimitTier?.split("_").pop();
-  return tier ? `${label} ${tier}` : label;
+  return tier && RATE_LIMIT_MULTIPLIER.test(tier) ? `${label} ${tier}` : label;
+}
+
+function resolvePlanLabel(
+  profile: ClaudeAccountIdentity | undefined,
+  oauth: ClaudeCredentialRecord["oauth"],
+): string | undefined {
+  return profile?.plan ?? buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier) ?? undefined;
 }
 
 /**
@@ -403,8 +432,9 @@ export async function discover(
       continue;
     }
     const login = loginKey(input);
-    const identified = (profile: ClaudeAccountIdentity) => ({
-      ...profile,
+    const identified = (profile: ClaudeAccountIdentity): UsageAccount => ({
+      key: profile.key,
+      ...(profile.label ? { label: profile.label } : {}),
       harness,
       provider,
       input: { ...input, accountKey: profile.key },
@@ -663,17 +693,18 @@ export async function fetchUsage(
   const { oauth } = credentials;
   const now = credentialLookup.now ?? Date.now;
   const login = loginKey(input);
+  let verification: LoginVerification;
   let resp: ClaudeUsageResponse | number;
   try {
-    const rejected = await verifyLoginAccount({
+    verification = await verifyLoginAccount({
       token: oauth.accessToken,
       login,
       accountKey: input.accountKey,
       fetchApi,
       now,
     });
-    if (rejected !== undefined)
-      return unavailable({ kind: "rejected", status: rejected, refreshedBy });
+    if (!verification.ok)
+      return unavailable({ kind: "rejected", status: verification.status, refreshedBy });
     resp = await callClaudeApi(oauth.accessToken, login, now());
   } catch (error) {
     if (!(error instanceof RateLimitedError)) throw error;
@@ -684,8 +715,8 @@ export async function fetchUsage(
     };
   }
 
-  const plan = buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier);
   if (typeof resp === "number") return unavailable({ kind: "rejected", status: resp, refreshedBy });
+  const planLabel = resolvePlanLabel(verification.profile, oauth);
 
   const scoped = reconcileScopedLimits(
     legacyScopedLimits(resp),
@@ -713,7 +744,7 @@ export async function fetchUsage(
 
   return {
     status: "available",
-    planLabel: plan ?? undefined,
+    planLabel,
     windows,
     balances,
     details,
@@ -759,8 +790,12 @@ async function callOAuthApi({
 interface ClaudeAccountIdentity {
   key: string;
   label?: string;
+  plan?: string;
 }
 type ClaudeIdentity = ClaudeAccountIdentity | { status: number };
+type LoginVerification =
+  | { ok: true; profile?: ClaudeAccountIdentity }
+  | { ok: false; status: number };
 const PROFILE_TTL_MS = 300_000;
 const PROFILE_CACHE_LIMIT = 128;
 const profileCache = new Map<string, { at: number; result: Promise<ClaudeIdentity> }>();
@@ -782,16 +817,18 @@ async function verifyLoginAccount({
   accountKey,
   fetchApi,
   now,
-}: VerifyLoginAccount): Promise<number | undefined> {
+}: VerifyLoginAccount): Promise<LoginVerification> {
   pruneProfileCache(now());
   const profile = accountKey
     ? await readProfile(token, login, fetchApi, now)
     : await profileCache.get(hashAccountKey(token))?.result;
-  if (profile && "status" in profile) return profile.status;
-  if (accountKey && profile?.key !== accountKey)
+  if (!profile) return { ok: true };
+  if ("status" in profile) return { ok: false, status: profile.status };
+  if (accountKey && profile.key !== accountKey)
     throw new Error(
       "This Claude login now belongs to a different account. Refresh the usage list.",
     );
+  return { ok: true, profile };
 }
 
 function pruneProfileCache(now: number): void {
@@ -819,16 +856,16 @@ async function readProfile(
     const response = await callOAuthApi({ path: "profile", token, login, fetchApi, now: now() });
     if (response.status === 401 || response.status === 403) return { status: response.status };
     if (!response.ok) throw new Error(`Claude profile API returned ${response.status}`);
-    const profile = z
-      .object({
-        account: z.object({ uuid: z.string().min(1), email: z.string().optional() }),
-        organization: z.object({ uuid: z.string().min(1) }),
-      })
-      .parse(await response.json());
+    const profile = ClaudeProfileResponseSchema.parse(await response.json());
     const account = profile.account;
+    const plan = buildClaudePlan(
+      subscriptionTypeFromOrganization(profile.organization.organization_type),
+      profile.organization.rate_limit_tier,
+    );
     return {
       key: `${account.uuid}.${profile.organization.uuid}`,
       ...(account.email ? { label: account.email } : {}),
+      ...(plan ? { plan } : {}),
     };
   })();
   profileCache.set(tokenHash, { at: now(), result: request });
