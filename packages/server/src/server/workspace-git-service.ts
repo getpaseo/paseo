@@ -1806,11 +1806,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const ignore = this.workingTreeIgnoreList(target);
     let abandoned = false;
     let activeSubscription: FileObserverSubscription | null = null;
-    let watcherErrored = false;
+    let watcherError: Error | null = null;
+    let retryAfterLimit = false;
     let subscribeSettled = false;
     const markSubscribeSettled = () => {
       subscribeSettled = true;
-      if (watcherErrored) {
+      if (watcherError && !retryAfterLimit) {
         this.scheduleWorkingTreeWatchRecovery(target);
       }
     };
@@ -1826,13 +1827,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             return;
           }
           if (error) {
-            if (watcherErrored) {
+            if (watcherError) {
               return;
             }
-            watcherErrored = true;
-            // The recovery attempt below then subscribes without the inventory
-            this.adoptChangesPrecisionAfterLimit(target, error);
+            watcherError = error;
             this.watcherErrorCallbackCount += 1;
+            retryAfterLimit = this.adoptChangesPrecisionAfterLimit(target, error);
+            if (retryAfterLimit) {
+              if (activeSubscription) {
+                void this.replaceLimitedWorkingTreeWatch(target, activeSubscription);
+              }
+              return;
+            }
             this.logger.warn(
               { err: error, cwd: target.cwd },
               "Working tree watcher error; using degraded polling",
@@ -1843,7 +1849,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             }
             return;
           }
-          if (watcherErrored) {
+          if (watcherError) {
             return;
           }
           // Without the inventory, an update of the root itself is a burst the platform dropped
@@ -1866,10 +1872,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         { ignore, precision: target.precision },
         markSubscribeSettled,
       );
-      if (watcherErrored) {
+      if (watcherError) {
         abandoned = true;
         await this.unsubscribeWatcherSubscription(subscription, target.watchPath);
-        return false;
+        throw watcherError;
       }
       if (
         target.closed ||
@@ -1900,15 +1906,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return true;
     } catch (error) {
       abandoned = true;
-      if (watcherErrored) {
-        return false;
-      }
       if (this.disposed || target.closed) {
         return false;
       }
-      if (this.adoptChangesPrecisionAfterLimit(target, error)) {
+      if (retryAfterLimit || this.adoptChangesPrecisionAfterLimit(target, error)) {
         return this.startWorkingTreeSubscription(target, options);
       }
+      if (watcherError) return false;
       this.logger.warn(
         { err: error, cwd: target.cwd },
         "Failed to start working tree watcher; using degraded polling",
@@ -1920,6 +1924,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.scheduleWorkingTreeWatchRecovery(target);
       return false;
     }
+  }
+
+  private async replaceLimitedWorkingTreeWatch(
+    target: WorkingTreeWatchTarget,
+    subscription: FileObserverSubscription,
+  ): Promise<void> {
+    target.subscription = null;
+    await this.unsubscribeWatcherSubscription(subscription, target.watchPath);
+    this.scheduleWorkingTreeWatchRecovery(target, 0);
   }
 
   /**
@@ -2237,7 +2250,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.closed || target.subscription) {
       return;
     }
-    const recovered = await this.startWorkingTreeSubscription(target, { replaceFallback: true });
+    const recovered = await this.startWorkingTreeSubscription(target, {
+      replaceFallback: target.fallbackPolling,
+    });
     if (!recovered) {
       this.scheduleWorkingTreeWatchRecovery(target);
       return;
@@ -2542,6 +2557,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       await subscription.updateIgnore(next);
       target.appliedIgnoreList = next;
     } catch (error) {
+      // The observer can deliver the same failure through its callback first.
+      if (target.subscription !== subscription) return;
       target.subscription = null;
       if (!target.closed && !target.fallbackPolling) {
         this.startWorkingTreeWatchFallback(target, "watcher_update_failed");

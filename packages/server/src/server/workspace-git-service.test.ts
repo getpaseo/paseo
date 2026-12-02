@@ -2291,6 +2291,43 @@ describe("WorkspaceGitServiceImpl", () => {
     service.dispose();
   });
 
+  test("a live working tree that outgrows exact observation switches without polling", async () => {
+    const exact = createAsyncSubscription();
+    const changes = createAsyncSubscription();
+    const callbacks: WatchCallback[] = [];
+    const subscribe = vi.fn(async (_path: string, callback: WatchCallback) => {
+      callbacks.push(callback);
+      return callbacks.length === 1 ? exact : changes;
+    });
+    const logger = createLogger();
+    const service = createService({ subscribe, logger });
+    const listener = vi.fn();
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, listener);
+    try {
+      callbacks[0]?.(new FileObservationLimitError(REPO_CWD, 250_000), []);
+      expect(logger.warn).not.toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "watcher_error" }),
+        "Working tree watcher unavailable; using bounded polling fallback",
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      await settle(() => expect(listener).toHaveBeenCalledTimes(1));
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      expect(subscribe).toHaveBeenLastCalledWith(REPO_CWD, expect.any(Function), {
+        ignore: [join(REPO_CWD, ".git")],
+        precision: "changes",
+        signal: expect.any(AbortSignal),
+      });
+      expect(exact.unsubscribe).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      callbacks[1]?.(null, [{ path: join(REPO_CWD, "file.ts"), type: "update" }]);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
   test("working tree changes notify watch listeners immediately", async () => {
     const watchCallbacks: Array<
       (error: Error | null, events: Array<{ path: string; type: "update" }>) => void
