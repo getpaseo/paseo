@@ -16,7 +16,7 @@ import {
   type PiExtensionEventOutput,
   type PiExtensionHost,
 } from "./extensions/index.js";
-import type { PiAgentMessage, PiImageContent, PiTextContent } from "./rpc-types.js";
+import type { PiAgentMessage, PiCustomEntry, PiImageContent, PiTextContent } from "./rpc-types.js";
 import {
   extractTextFromToolResult,
   mapToolDetail,
@@ -111,7 +111,11 @@ export class PiHistoryMapper {
   }
 
   async hydrate(): Promise<AgentStreamEvent[]> {
-    return (await Promise.all(this.hydrations)).flat();
+    return (await Promise.all(this.hydrations.splice(0))).flat();
+  }
+
+  mapCustomEntry(entry: PiCustomEntry): AgentStreamEvent[] {
+    return this.extensionEvents(this.extensionHost.mapCustomEntry(entry));
   }
 
   private mapUserMessage(message: Extract<PiAgentMessage, { role: "user" }>): AgentStreamEvent[] {
@@ -319,6 +323,7 @@ export async function* streamPiHistory(
   // At most eight 2 MiB child files per replay; remaining cards keep their summaries.
   extensionHost: PiExtensionHost = createPiExtensionHost(undefined, undefined, 16 * 1024 * 1024),
   signal?: AbortSignal,
+  customEntries: readonly PiCustomEntry[] = [],
 ): AsyncGenerator<AgentStreamEvent, PiHistoryReplay> {
   const mapper = new PiHistoryMapper(provider, userEntries, hooks, extensionHost);
   const turns = piReplayedTurns();
@@ -343,7 +348,33 @@ export async function* streamPiHistory(
     if (signal?.aborted) return replay;
     yield event;
   }
+  // Live background entries can arrive during getHistory or child hydration.
+  // Drain the growing replay buffer last so an old snapshot cannot win the replay.
+  yield* streamCustomEntryHistory({ mapper, customEntries, signal });
   return replay;
+}
+
+interface PiCustomEntryHistoryInput {
+  mapper: PiHistoryMapper;
+  customEntries: readonly PiCustomEntry[];
+  signal?: AbortSignal;
+}
+
+async function* streamCustomEntryHistory({
+  mapper,
+  customEntries,
+  signal,
+}: PiCustomEntryHistoryInput): AsyncGenerator<AgentStreamEvent> {
+  for (const entry of customEntries) {
+    for (const event of mapper.mapCustomEntry(entry)) {
+      if (signal?.aborted) return;
+      yield event;
+    }
+    for (const event of await mapper.hydrate()) {
+      if (signal?.aborted) return;
+      yield event;
+    }
+  }
 }
 
 export interface PiHistoryReplay {
