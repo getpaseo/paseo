@@ -1,6 +1,8 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
@@ -13,6 +15,7 @@ import {
   type SchemaModule,
   type WriteSql,
 } from "./index.js";
+import { SqliteDaemonDatabase } from "./internal/daemon-database.js";
 import { WalCheckpointer } from "./internal/wal-checkpointer.js";
 
 let directory: string;
@@ -71,16 +74,59 @@ function versions(database: DaemonDatabase) {
 }
 
 describe("opening the daemon database", () => {
-  it("creates the file in WAL mode with foreign keys on", () => {
+  it("creates the file in WAL mode with production PRAGMAs and incremental auto_vacuum", () => {
     const database = open([notes]);
     expect(
       database.read((sql) => ({
         journal: sql.get<{ journal_mode: string }>("PRAGMA journal_mode")!.journal_mode,
         foreignKeys: sql.get<{ foreign_keys: number }>("PRAGMA foreign_keys")!.foreign_keys,
         synchronous: sql.get<{ synchronous: number }>("PRAGMA synchronous")!.synchronous,
+        checkpointFullfsync: sql.get<{ checkpoint_fullfsync: number }>(
+          "PRAGMA checkpoint_fullfsync",
+        )!.checkpoint_fullfsync,
+        tempStore: sql.get<{ temp_store: number }>("PRAGMA temp_store")!.temp_store,
+        busyTimeout: sql.get<{ timeout: number }>("PRAGMA busy_timeout")!.timeout,
+        autoVacuum: sql.get<{ auto_vacuum: number }>("PRAGMA auto_vacuum")!.auto_vacuum,
+        walAutocheckpoint: sql.get<{ wal_autocheckpoint: number }>("PRAGMA wal_autocheckpoint")!
+          .wal_autocheckpoint,
       })),
-    ).toEqual({ journal: "wal", foreignKeys: 1, synchronous: 1 });
+    ).toEqual({
+      journal: "wal",
+      foreignKeys: 1,
+      synchronous: 1,
+      checkpointFullfsync: 1,
+      tempStore: 2,
+      busyTimeout: 5000,
+      autoVacuum: 2,
+      walAutocheckpoint: 10_000,
+    });
     expect(versions(database)).toEqual([{ module: "notes", version: 1, min_reader_version: 1 }]);
+    const reopened = reopen(database, [notes]);
+    expect(
+      reopened.read((sql) => sql.get<{ auto_vacuum: number }>("PRAGMA auto_vacuum")!.auto_vacuum),
+    ).toBe(2);
+  });
+
+  it("opens an existing auto_vacuum = NONE database without forcing a full vacuum", () => {
+    const existing = new DatabaseSync(databasePath);
+    try {
+      existing.exec("CREATE TABLE legacy_items (id INTEGER PRIMARY KEY, label TEXT NOT NULL)");
+      existing.prepare("INSERT INTO legacy_items (label) VALUES (?)").run("preserved");
+      expect(existing.prepare("PRAGMA auto_vacuum").get()).toEqual({ auto_vacuum: 0 });
+    } finally {
+      existing.close();
+    }
+
+    const database = open([notes]);
+    expect(
+      database.read((sql) => ({
+        autoVacuum: sql.get<{ auto_vacuum: number }>("PRAGMA auto_vacuum")!.auto_vacuum,
+        legacy: sql.all<{ label: string }>("SELECT label FROM legacy_items"),
+      })),
+    ).toEqual({
+      autoVacuum: 0,
+      legacy: [{ label: "preserved" }],
+    });
   });
 
   it("keeps committed rows across a reopen and runs no migration twice", () => {
@@ -188,6 +234,39 @@ describe("opening the daemon database", () => {
     expect(error).toBeInstanceOf(DatabaseSchemaTooNewError);
     expect(error).toMatchObject({ module: "notes", minReaderVersion: 2, knownVersion: 1 });
     expect((error as Error).message).toContain(databasePath);
+  });
+
+  it("refuses a database a newer daemon changed without mutating journal_mode or creating WAL sidecars", () => {
+    const future = new DatabaseSync(databasePath);
+    try {
+      future.exec("PRAGMA journal_mode = DELETE");
+      future.exec(
+        "CREATE TABLE schema_versions (" +
+          "module TEXT PRIMARY KEY, version INTEGER NOT NULL, min_reader_version INTEGER NOT NULL)",
+      );
+      future
+        .prepare(
+          "INSERT INTO schema_versions (module, version, min_reader_version) VALUES (?, ?, ?)",
+        )
+        .run("notes", 2, 2);
+    } finally {
+      future.close();
+    }
+    const bytesBefore = readFileSync(databasePath);
+    expect(readdirSync(directory)).toEqual(["paseo.db"]);
+
+    expect(() =>
+      openDaemonDatabase({ path: databasePath, modules: [notes], logger: createTestLogger() }),
+    ).toThrow(DatabaseSchemaTooNewError);
+
+    expect(readdirSync(directory)).toEqual(["paseo.db"]);
+    expect(readFileSync(databasePath).equals(bytesBefore)).toBe(true);
+    const probe = new DatabaseSync(databasePath);
+    try {
+      expect(probe.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
+    } finally {
+      probe.close();
+    }
   });
 
   it("fails with the path when the file is not a database", () => {
@@ -313,11 +392,208 @@ it("refuses to reuse a statement that an unfinished iterator holds", () => {
   database.read(reuse);
 });
 
-it("checkpoints the WAL off the daemon thread, never during a write", async () => {
+it.skipIf(process.platform === "win32")(
+  "creates a brand-new database and its WAL files with 0o600 permissions under a permissive umask",
+  () => {
+    const umask = process.umask(0o022);
+    try {
+      const database = open([notes]);
+      database.write((sql) => insert(sql, "secret"));
+      for (const file of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
+        expect({ file, mode: statSync(file).mode & 0o777 }).toEqual({ file, mode: 0o600 });
+      }
+    } finally {
+      process.umask(umask);
+    }
+  },
+);
+
+it("preserves the original error when SQLite auto-rolls back the outer transaction inside a savepoint", () => {
+  const strict: SchemaModule = {
+    name: "strict",
+    migrations: [
+      {
+        up: (sql) =>
+          sql.exec(
+            "CREATE TABLE strict_items (id INTEGER PRIMARY KEY, code TEXT UNIQUE ON CONFLICT ROLLBACK)",
+          ),
+      },
+    ],
+  };
+  const database = open([strict]);
+  database.write((sql) => sql.run("INSERT INTO strict_items (code) VALUES (?)", "dup"));
+
+  let caught: unknown;
+  try {
+    database.write((outer) => {
+      outer.run("INSERT INTO strict_items (code) VALUES (?)", "rolled-back");
+      database.write((inner) => {
+        inner.run("INSERT INTO strict_items (code) VALUES (?)", "dup");
+      });
+    });
+  } catch (error) {
+    caught = error;
+  }
+
+  expect(caught).toBeInstanceOf(Error);
+  expect((caught as Error).message).toMatch(/UNIQUE constraint failed/i);
+  expect((caught as Error).message).not.toMatch(/no such savepoint/i);
+  expect(
+    database.read((sql) =>
+      sql.all<{ code: string }>("SELECT code FROM strict_items ORDER BY id").map((row) => row.code),
+    ),
+  ).toEqual(["dup"]);
+  database.write((sql) => sql.run("INSERT INTO strict_items (code) VALUES (?)", "after"));
+  expect(
+    database.read((sql) =>
+      sql.all<{ code: string }>("SELECT code FROM strict_items ORDER BY id").map((row) => row.code),
+    ),
+  ).toEqual(["dup", "after"]);
+});
+
+describe("statement cache hardening", () => {
+  const MAX_CACHED_PARAM_BYTES = 64 * 1024;
+
+  it("bypasses the statement cache when bound parameters exceed 64 KiB", () => {
+    const blobs: SchemaModule = {
+      name: "blobs",
+      migrations: [
+        {
+          up: (sql) =>
+            sql.exec("CREATE TABLE blobs_items (id INTEGER PRIMARY KEY, text TEXT, raw BLOB)"),
+        },
+      ],
+    };
+    const database = open([blobs]);
+    const largeString = "a".repeat(MAX_CACHED_PARAM_BYTES + 1);
+    const largeMultibyte = "€".repeat(30_000); // 30k chars, 90k UTF-8 bytes > 64 KiB
+    const largeUint8 = new Uint8Array(MAX_CACHED_PARAM_BYTES + 1);
+    largeUint8[0] = 7;
+    const largeBuffer = Buffer.alloc(MAX_CACHED_PARAM_BYTES + 1, 9);
+    const boundaryString = "b".repeat(MAX_CACHED_PARAM_BYTES);
+
+    database.write((sql) => {
+      sql.run("INSERT INTO blobs_items (text) VALUES (?)", largeString);
+      sql.run("INSERT INTO blobs_items (text) VALUES (?)", largeMultibyte);
+      sql.run("INSERT INTO blobs_items (raw) VALUES (?)", largeUint8);
+      sql.run("INSERT INTO blobs_items (raw) VALUES (?)", largeBuffer);
+      sql.run("INSERT INTO blobs_items (text) VALUES (?)", boundaryString);
+    });
+
+    const rows = database.read((sql) =>
+      sql.all<{ text: string | null; raw: Uint8Array | null }>(
+        "SELECT text, raw FROM blobs_items ORDER BY id",
+      ),
+    );
+    expect(rows[0].text?.length).toBe(MAX_CACHED_PARAM_BYTES + 1);
+    expect(rows[1].text?.length).toBe(30_000);
+    expect(rows[2].raw?.byteLength).toBe(MAX_CACHED_PARAM_BYTES + 1);
+    expect(rows[2].raw?.[0]).toBe(7);
+    expect(rows[3].raw?.byteLength).toBe(MAX_CACHED_PARAM_BYTES + 1);
+    expect(rows[3].raw?.[0]).toBe(9);
+    expect(rows[4].text?.length).toBe(MAX_CACHED_PARAM_BYTES);
+
+    // An open cached iterator blocks re-entry on the same SQL, whereas bypassed (>64 KiB) calls
+    // prepare a one-shot statement and do not collide with the cached statement.
+    const probeQuery = "SELECT id FROM blobs_items WHERE id = 1 AND ? IS NOT NULL";
+    function reuseCachedIterator(sql: ReadSql): void {
+      sql.iterate(probeQuery, "small")[Symbol.iterator]().next();
+      expect(() => sql.all(probeQuery, "small")).toThrow(/already iterating/);
+      expect(() => sql.all(probeQuery, boundaryString)).toThrow(/already iterating/);
+      expect(sql.all<{ id: number }>(probeQuery, largeString)).toEqual([{ id: 1 }]);
+      expect(sql.all<{ id: number }>(probeQuery, largeMultibyte)).toEqual([{ id: 1 }]);
+      expect(sql.all<{ id: number }>(probeQuery, largeUint8)).toEqual([{ id: 1 }]);
+      expect(sql.all<{ id: number }>(probeQuery, largeBuffer)).toEqual([{ id: 1 }]);
+    }
+    database.read(reuseCachedIterator);
+
+    // Conversely, iterating with a >64 KiB param does not occupy the cached entry for that SQL.
+    function iterateLargeThenSmall(sql: ReadSql): void {
+      sql.iterate(probeQuery, largeString)[Symbol.iterator]().next();
+      expect(sql.all<{ id: number }>(probeQuery, "small")).toEqual([{ id: 1 }]);
+    }
+    database.read(iterateLargeThenSmall);
+  });
+
+  it("handles more distinct statements than the LRU limit while protecting active iterators", () => {
+    const database = open([notes]);
+    const query = (index: number) => `SELECT ${index} AS n`;
+
+    function saturateCacheWithActiveIterator(sql: ReadSql): void {
+      const first = sql.iterate<{ n: number }>(query(0))[Symbol.iterator]().next();
+      expect(first).toEqual({ done: false, value: { n: 0 } });
+      for (let index = 1; index <= 300; index++) {
+        expect(sql.get<{ n: number }>(query(index))).toEqual({ n: index });
+      }
+      // Active iterator was never evicted by the 300 newer queries.
+      expect(() => sql.all(query(0))).toThrow(/already iterating/);
+    }
+    database.read(saturateCacheWithActiveIterator);
+
+    // Re-running older queries after saturation succeeds cleanly.
+    expect(database.read((sql) => sql.get<{ n: number }>(query(0)))).toEqual({ n: 0 });
+    expect(database.read((sql) => sql.get<{ n: number }>(query(1)))).toEqual({ n: 1 });
+  });
+
+  it("evicts a cached statement when run, get, all, or iterate throws so reuse succeeds cleanly", () => {
+    const database = open([notes]);
+
+    const insertById = "INSERT INTO notes_items (id, text) VALUES (?, ?)";
+    function insertDuplicate(sql: WriteSql): void {
+      sql.run(insertById, 1, "dup");
+    }
+    database.write((sql) => sql.run(insertById, 1, '{"a":1}'));
+    expect(() => database.write(insertDuplicate)).toThrow(/UNIQUE/);
+    database.write((sql) => sql.run(insertById, 2, '{"a":2}'));
+
+    const getJson = "SELECT json_extract(?, '$.a') AS a /* get */";
+    function getInvalidJson(sql: ReadSql): unknown {
+      return sql.get(getJson, "not json");
+    }
+    expect(database.read((sql) => sql.get<{ a: number }>(getJson, '{"a":1}'))).toEqual({ a: 1 });
+    expect(() => database.read(getInvalidJson)).toThrow(/malformed JSON/i);
+    expect(database.read((sql) => sql.get<{ a: number }>(getJson, '{"a":3}'))).toEqual({ a: 3 });
+
+    const allJson = "SELECT json_extract(?, '$.a') AS a /* all */";
+    function allInvalidJson(sql: ReadSql): unknown {
+      return sql.all(allJson, "not json");
+    }
+    expect(database.read((sql) => sql.all<{ a: number }>(allJson, '{"a":1}'))).toEqual([{ a: 1 }]);
+    expect(() => database.read(allInvalidJson)).toThrow(/malformed JSON/i);
+    expect(database.read((sql) => sql.all<{ a: number }>(allJson, '{"a":4}'))).toEqual([{ a: 4 }]);
+
+    const iterateJson = "SELECT json_extract(text, '$.a') AS a FROM notes_items ORDER BY id";
+    expect(database.read((sql) => Array.from(sql.iterate<{ a: number }>(iterateJson)))).toEqual([
+      { a: 1 },
+      { a: 2 },
+    ]);
+
+    database.write((sql) => sql.run(insertById, 3, "not json"));
+    function failMidIterationThenReuseInSameTx(sql: ReadSql): void {
+      const iterator = sql.iterate<{ a: number }>(iterateJson)[Symbol.iterator]();
+      expect(iterator.next()).toEqual({ done: false, value: { a: 1 } });
+      expect(iterator.next()).toEqual({ done: false, value: { a: 2 } });
+      expect(() => iterator.next()).toThrow(/malformed JSON/i);
+      // After throwing mid-iteration, the statement is closed and evicted, so starting a fresh
+      // iteration in the same transaction does not throw "already iterating".
+      const retry = sql.iterate<{ a: number }>(iterateJson)[Symbol.iterator]();
+      expect(retry.next()).toEqual({ done: false, value: { a: 1 } });
+    }
+    database.read(failMidIterationThenReuseInSameTx);
+
+    database.write((sql) => sql.run("DELETE FROM notes_items WHERE id = ?", 3));
+    expect(database.read((sql) => Array.from(sql.iterate<{ a: number }>(iterateJson)))).toEqual([
+      { a: 1 },
+      { a: 2 },
+    ]);
+  });
+});
+
+it("checkpoints the WAL off the daemon thread with a 10,000-page writer backstop", async () => {
   const database = open([notes]);
   expect(
     database.read((sql) => sql.get<{ wal_autocheckpoint: number }>("PRAGMA wal_autocheckpoint")),
-  ).toEqual({ wal_autocheckpoint: 0 });
+  ).toEqual({ wal_autocheckpoint: 10_000 });
   const fileSize = () => statSync(databasePath).size;
   const before = fileSize();
   const writeBatch = (sql: WriteSql) => {
@@ -329,6 +605,23 @@ it("checkpoints the WAL off the daemon thread, never during a write", async () =
     timeout: 10_000,
     interval: 50,
   });
+});
+
+it("keeps checkpointing on-thread when the database does not enter WAL mode", () => {
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [notes],
+    logger: createTestLogger(),
+  });
+  opened.push(database);
+  database.write((sql) => insert(sql, "in-memory"));
+  expect(
+    database.read((sql) => ({
+      journalMode: sql.get<{ journal_mode: string }>("PRAGMA journal_mode")!.journal_mode,
+      walAutocheckpoint: sql.get<{ wal_autocheckpoint: number }>("PRAGMA wal_autocheckpoint")!
+        .wal_autocheckpoint,
+    })),
+  ).toEqual({ journalMode: "memory", walAutocheckpoint: 1000 });
 });
 
 it("rejects every call after close", () => {
@@ -364,5 +657,138 @@ describe("the WAL checkpointer", () => {
     });
     await vi.waitFor(() => expect(exited).toBe(true), { timeout: 10_000, interval: 20 });
     expect(checkpointer.stop()).toBe(true);
+  });
+
+  it("backs off and exits after repeated checkpoint failures instead of looping forever", async () => {
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      { write: (line: string) => void warnings.push(JSON.parse(line).msg) },
+    );
+    const blocker = new DatabaseSync(databasePath);
+    blocker.exec("CREATE TABLE notes_items (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+    blocker.exec("PRAGMA locking_mode = EXCLUSIVE");
+    blocker.exec("BEGIN EXCLUSIVE");
+    blocker.exec("INSERT INTO notes_items (text) VALUES ('locked')");
+
+    let exited = false;
+    const checkpointer = new WalCheckpointer({
+      path: databasePath,
+      logger,
+      onExit: () => {
+        exited = true;
+      },
+      intervalMs: 25,
+      maxConsecutiveFailures: 3,
+      busyTimeoutMs: 0,
+    });
+    try {
+      await vi.waitFor(() => expect(exited).toBe(true), { timeout: 5_000, interval: 20 });
+      expect(warnings.filter((msg) => msg === "Database WAL checkpoint failed")).toHaveLength(3);
+      expect(checkpointer.stop()).toBe(true);
+    } finally {
+      checkpointer.stop();
+      blocker.exec("ROLLBACK");
+      blocker.close();
+    }
+  });
+
+  it("opens with hardened PRAGMAs and waits through an exclusive lock before resuming checkpoints", async () => {
+    const writer = new DatabaseSync(databasePath);
+    writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+    writer.exec("CREATE TABLE notes_items (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+    const sizeBefore = statSync(databasePath).size;
+
+    writer.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
+    const insertRow = writer.prepare("INSERT INTO notes_items (text) VALUES (?)");
+    for (let row = 0; row < 400; row++) insertRow.run(`locked-${"z".repeat(1000)}`);
+
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      { write: (line: string) => void warnings.push(JSON.parse(line).msg) },
+    );
+    let exited = false;
+    const checkpointer = new WalCheckpointer({
+      path: databasePath,
+      logger,
+      onExit: () => {
+        exited = true;
+      },
+      intervalMs: 20,
+    });
+
+    try {
+      // Spawn two sequential 0ms-timeout probes while the exclusive lock is held: proves the lock
+      // rejects immediate open/PRAGMA attempts and ensures the 5000ms worker started earlier has
+      // entered SQLite's busy wait before we release the lock.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const probeWarnings: string[] = [];
+        let probeExited = false;
+        const probe = new WalCheckpointer({
+          path: databasePath,
+          logger: pino(
+            { level: "warn" },
+            { write: (line: string) => void probeWarnings.push(JSON.parse(line).error ?? "") },
+          ),
+          onExit: () => {
+            probeExited = true;
+          },
+          intervalMs: 20,
+          maxConsecutiveFailures: 1,
+          busyTimeoutMs: 0,
+        });
+        try {
+          await vi.waitFor(() => expect(probeExited).toBe(true), { timeout: 10_000, interval: 20 });
+          expect(probeWarnings.some((message) => /locked/i.test(message))).toBe(true);
+        } finally {
+          probe.stop();
+        }
+      }
+
+      // Release the exclusive lock and verify the 5000ms checkpointer completes its PRAGMAs and
+      // checkpoints the WAL into the database file without warnings or exiting.
+      writer.exec("COMMIT");
+      writer.exec("PRAGMA locking_mode = NORMAL; SELECT 1 FROM notes_items LIMIT 1;");
+
+      await vi.waitFor(
+        () => expect(statSync(databasePath).size).toBeGreaterThan(sizeBefore + 200_000),
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(checkpointer.stop()).toBe(true);
+      expect(exited).toBe(false);
+      expect(warnings).toEqual([]);
+    } finally {
+      checkpointer.stop();
+      try {
+        if (writer.isTransaction) writer.exec("ROLLBACK");
+        writer.close();
+      } catch {
+        // Already closed.
+      }
+    }
+  });
+});
+
+describe("a checkpointer that ends while the database cannot take the fallback", () => {
+  it("logs a warning instead of throwing from the worker's exit event", async () => {
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      { write: (line: string) => void warnings.push(JSON.parse(line).msg) },
+    );
+    const connection = new DatabaseSync(databasePath);
+    connection.exec("PRAGMA journal_mode = WAL");
+    connection.exec("CREATE TABLE notes_items (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+    const database = new SqliteDaemonDatabase(connection, logger);
+    // The worker opens a file that does not exist, so it ends on its own after the first write.
+    database.checkpointOffThread(path.join(directory, "missing", "paseo.db"));
+    database.write((sql) => insert(sql, "a"));
+    // The connection closes before the worker's exit event reaches the daemon thread.
+    connection.close();
+    await vi.waitFor(
+      () => expect(warnings).toContain("Database could not resume its own WAL checkpoints"),
+      { timeout: 10_000, interval: 20 },
+    );
   });
 });
