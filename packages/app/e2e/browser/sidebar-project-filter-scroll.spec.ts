@@ -126,8 +126,6 @@ test("the project filter stays inside the window and scrolls to its last row", a
     expect(lastRowAfterScroll.y + lastRowAfterScroll.height).toBeLessThanOrEqual(
       afterScroll.y + afterScroll.height,
     );
-
-    await page.screenshot({ path: "/tmp/paseo-project-filter-scroll.png" });
   } finally {
     await projects.cleanup();
   }
