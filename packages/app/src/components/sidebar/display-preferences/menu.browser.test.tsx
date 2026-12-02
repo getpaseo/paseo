@@ -149,20 +149,32 @@ describe("sidebar display preferences", () => {
     expect(flyoutRect.bottom).toBeLessThanOrEqual(window.innerHeight);
     expect(flyoutRect.height).toBeLessThan(window.innerHeight);
 
+    // The menu focuses its first item on the frame after placement, and that focus scrolls the
+    // page. Wait for it before reading or scrolling the list, or it resets the scroll under us.
+    await expect
+      .poll(() => document.activeElement?.getAttribute("data-testid"))
+      .toBe("sidebar-project-filter-all");
+
     // The last project is below the fold until the page scrolls, which is the bug: before the
     // surface scrolled, every row past the window edge rendered outside it and could not be hit.
     const lastRow = element(`sidebar-project-filter-project-${mocks.projects.length - 1}`);
     expect(lastRow.getBoundingClientRect().bottom).toBeGreaterThan(window.innerHeight);
 
+    // The flyout's height came from the window it opened in. Shrinking the window has to shrink
+    // and reposition it too, or it stays clipped at the new bottom edge.
+    await page.viewport(1280, 540);
+    await expect.poll(() => flyout.getBoundingClientRect().bottom).toBeLessThanOrEqual(540);
+
     const scroller = scrollerInside(flyout);
     act(() => {
       scroller.scrollTop = scroller.scrollHeight;
     });
-    await wait(100);
-
-    const settledRect = lastRow.getBoundingClientRect();
-    const settledFlyoutRect = flyout.getBoundingClientRect();
-    expect(settledRect.top).toBeGreaterThanOrEqual(settledFlyoutRect.top);
-    expect(settledRect.bottom).toBeLessThanOrEqual(settledFlyoutRect.bottom + 1);
+    await expect
+      .poll(() => {
+        const row = lastRow.getBoundingClientRect();
+        const surface = flyout.getBoundingClientRect();
+        return row.top >= surface.top && row.bottom <= surface.bottom + 1;
+      })
+      .toBe(true);
   });
 });
