@@ -1058,12 +1058,12 @@ function WorkspaceScreenContent({
       normalizedWorkspaceId,
     );
   }, [isRouteFocused, normalizedServerId, normalizedWorkspaceId]);
-  useWorkspacePortForwardLifetime(
-    normalizedServerId,
-    normalizedWorkspaceId,
-    workspaceDescriptor,
-    isRouteFocused,
-  );
+  useWorkspacePortForwardLifetime({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    workspace: workspaceDescriptor,
+    focused: isRouteFocused,
+  });
   const workspaceScripts = getWorkspaceScripts(workspaceDescriptor);
   const { handleRetryHost, handleManageHost, handleDismissMissingWorkspace } =
     useWorkspaceRouteActions(normalizedServerId);

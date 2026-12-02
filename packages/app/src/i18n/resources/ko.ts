@@ -931,6 +931,12 @@ export const ko: TranslationResources = {
         unavailable: "사용할 수 없음",
       },
       states: {
+        forwardStartFailed:
+          "포트 전달을 시작하지 못했습니다. 호스트 연결을 확인한 후 다시 시도하세요.",
+        forwardStopFailed: "포트 전달을 중지하지 못했습니다. 다시 시도하세요.",
+        forwardStatusFailed:
+          "포트 전달 상태를 확인하지 못했습니다. 스크립트 메뉴를 다시 열어 주세요.",
+        forwardCopyFailed: "로컬 주소를 복사하지 못했습니다. 다시 시도하세요.",
         exitCode: "종료 {{code}}",
         startFailed: "{{scriptName}}을(를) 시작하지 못했습니다",
         stopFailed: "{{scriptName}}를 중지하지 못했습니다.",

@@ -1,3 +1,4 @@
+import type { WorkspacePortForwardRequest } from "@getpaseo/protocol/workspace-port-forward";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { BrowserKeyboardPolicy } from "./features/browser-keyboard/index.js";
 import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
@@ -165,7 +166,7 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       ) as Promise<BrowserProxyStatusSnapshot | null>,
     releaseHostProxy: (serverId: string) =>
       ipcRenderer.invoke("paseo:browser-proxy:release-host", serverId),
-    workspacePortForward: (input: Record<string, unknown>) =>
+    workspacePortForward: (input: WorkspacePortForwardRequest) =>
       ipcRenderer.invoke("paseo:browser-proxy:workspace-forward", input) as Promise<number | null>,
     deliverProxyTicket: (input: { requestId: string; ticket?: string; error?: string }) =>
       ipcRenderer.invoke("paseo:browser-proxy:deliver-ticket", input),

@@ -1,8 +1,7 @@
-import { parseHostTarget } from "@getpaseo/protocol/host-target";
+import { workspacePortForwardRequestSchema } from "@getpaseo/protocol/workspace-port-forward";
 import { randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, session as electronSession, type WebContents } from "electron";
 import log from "electron-log/main";
-import { z } from "zod";
 import {
   getHostBrowserProxyPartition,
   isHostBrowserProxyPartition,
@@ -14,31 +13,11 @@ import {
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
-import { parseBrowserProxyTarget } from "./internal/target.js";
+import { isWorkspaceForwardTarget, parseBrowserProxyTarget } from "./internal/target.js";
 import {
   openTunnelWireConnection,
   type LocalCredentialReader,
 } from "./internal/tunnel-transport.js";
-
-const forwardId = z.string().min(1).max(255);
-const forwardScope = z.object({ serverId: forwardId, workspaceId: forwardId });
-const forwardEndpoint = z.object({
-  terminalId: forwardId,
-  port: z.number().int().min(1).max(65535),
-});
-const forwardRequest = z.discriminatedUnion("action", [
-  forwardScope.extend({ ...forwardEndpoint.shape, action: z.literal("get") }),
-  forwardScope.extend({ ...forwardEndpoint.shape, action: z.literal("stop") }),
-  forwardScope.extend({
-    ...forwardEndpoint.shape,
-    action: z.literal("start"),
-    target: z.string().trim().min(1),
-  }),
-  forwardScope.extend({
-    action: z.literal("prune"),
-    endpoints: z.array(forwardEndpoint).max(4096),
-  }),
-]);
 
 export {
   createBrowserProxyManager,
@@ -149,7 +128,7 @@ export function createElectronBrowserProxyController(deps: {
       ) {
         throw new Error("Only the Paseo window can manage workspace forwards");
       }
-      const request = forwardRequest.parse(raw);
+      const request = workspacePortForwardRequestSchema.parse(raw);
       const owner = event.sender.id;
       if (!forwardOwners.has(owner)) {
         forwardOwners.add(owner);
@@ -165,14 +144,11 @@ export function createElectronBrowserProxyController(deps: {
         });
       }
       if (request.action !== "start") return await manager.workspacePortForward(owner, request);
-      const host = parseHostTarget(request.target);
-      if (
-        host.kind === "socket" &&
-        (host.socketPath || (host.offer && host.offer.serverId !== request.serverId))
-      ) {
+      const target = parseBrowserProxyTarget(request.target);
+      if (!target || !isWorkspaceForwardTarget(request.serverId, target)) {
         throw new Error("Invalid workspace forward target");
       }
-      return await manager.workspacePortForward(owner, request);
+      return await manager.workspacePortForward(owner, { ...request, target });
     });
 
     ipcMain.handle("paseo:browser-proxy:ensure-host", async (_event, rawInput: unknown) => {

@@ -940,6 +940,12 @@ export const fr: TranslationResources = {
         unavailable: "Indisponible",
       },
       states: {
+        forwardStartFailed:
+          "Impossible de démarrer la redirection. Vérifiez la connexion à l’hôte et réessayez.",
+        forwardStopFailed: "Impossible d’arrêter la redirection. Réessayez.",
+        forwardStatusFailed:
+          "Impossible de vérifier la redirection. Rouvrez Scripts pour réessayer.",
+        forwardCopyFailed: "Impossible de copier l’adresse locale. Réessayez.",
         exitCode: "sortie {{code}}",
         startFailed: "Impossible de démarrer {{scriptName}}",
         stopFailed: "Impossible d’arrêter {{scriptName}}",

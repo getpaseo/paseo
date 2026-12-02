@@ -4,7 +4,7 @@ import {
   findDarwinLoopbackSocketUid,
   findLinuxLoopbackSocketUid,
   parseWindowsLoopbackSocketOwner,
-} from "@getpaseo/client/internal/node-network-tunnel";
+} from "./socket-owner.js";
 
 describe("OS loopback socket owner verification", () => {
   test("parses Linux /proc/net/tcp for matching 127.0.0.1 client->server connection UID", () => {

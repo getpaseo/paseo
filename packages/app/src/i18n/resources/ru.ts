@@ -940,6 +940,12 @@ export const ru: TranslationResources = {
         unavailable: "Недоступно",
       },
       states: {
+        forwardStartFailed:
+          "Не удалось запустить перенаправление. Проверьте подключение к хосту и повторите попытку.",
+        forwardStopFailed: "Не удалось остановить перенаправление. Повторите попытку.",
+        forwardStatusFailed:
+          "Не удалось проверить состояние перенаправления. Откройте меню сценариев снова.",
+        forwardCopyFailed: "Не удалось скопировать локальный адрес. Повторите попытку.",
         exitCode: "Код выхода: {{code}}",
         startFailed: "Не удалось запустить скрипт {{scriptName}}",
         stopFailed: "Не удалось остановить скрипт {{scriptName}}",

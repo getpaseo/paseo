@@ -221,6 +221,7 @@ async function startLocalRelayBridge() {
   const clientSockets = new Map();
   const pendingClientMessages = new Map();
   const statsByServerId = new Map();
+  const rejectNextClient = new Set();
   let nextConnSeq = 0;
 
   function getStats(serverId) {
@@ -250,6 +251,10 @@ async function startLocalRelayBridge() {
     }
 
     if (role === "client") {
+      if (rejectNextClient.delete(serverId)) {
+        ws.close(1011, "Fixture relay unavailable");
+        return;
+      }
       const id = `conn-${++nextConnSeq}`;
       const connStats = { id, clientToServerBytes: 0, serverToClientBytes: 0, binaryFrames: 0 };
       const stats = getStats(serverId);
@@ -321,6 +326,7 @@ async function startLocalRelayBridge() {
   return {
     port,
     getStats,
+    rejectNextClient: (serverId) => rejectNextClient.add(serverId),
     waitForServerControl: (serverId) => {
       if (controlByServerId.has(serverId)) return Promise.resolve();
       return new Promise((resolve, reject) => {
@@ -691,32 +697,94 @@ async function openNewBrowserTabAndNavigate(page, url) {
   await urlInput.press("Enter");
 }
 
-async function verifyServiceForward(page, artifactDir) {
-  await page.getByTestId("workspace-scripts-button").click();
-  await page.getByTestId("workspace-scripts-start-web").click();
+async function openScriptsMenu(page, workspace) {
+  await page
+    .getByTestId(`workspace-deck-entry-${workspace}`)
+    .getByTestId("workspace-scripts-button")
+    .click();
   const menu = page.getByTestId("workspace-scripts-menu");
-  if (!(await menu.isVisible())) await page.getByTestId("workspace-scripts-button").click();
-  const startForward = menu.getByRole("button", { name: "Forward to this computer" });
-  await expect(startForward).toBeVisible();
-  await menu.screenshot({ path: path.join(artifactDir, "05-service-menu.png") });
-  await startForward.click();
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+async function startService(menu) {
+  await menu.getByTestId("workspace-scripts-start-web").click();
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("button", { name: "Forward to this computer" })).toBeVisible();
+}
+
+async function openServiceForward(menu, serviceResponse) {
+  await menu.getByRole("button", { name: "Forward to this computer" }).click();
   const addressButton = menu.getByRole("button", { name: /^Copy 127\.0\.0\.1:/ });
   await expect(addressButton).toBeVisible();
-  const address = (await addressButton.textContent()).trim();
+  const url = `http://${(await addressButton.textContent()).trim()}`;
   await expect
     .poll(async () => {
       try {
-        return await (await fetch(`http://${address}`)).text();
+        return await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
       } catch {
         return "";
       }
     })
-    .toBe("remote service");
+    .toBe(serviceResponse);
+  return url;
+}
+
+async function expectLocalForwardClosed(url) {
+  await expect
+    .poll(async () => {
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
+        await response.body?.cancel();
+        return response.status;
+      } catch (error) {
+        return error.cause?.code;
+      }
+    })
+    .toBe("ECONNREFUSED");
+}
+
+async function verifyServiceForward(page, artifactDir) {
+  const menu = await openScriptsMenu(page, "e2e-remote-host:wks-remote-proxy");
+  await startService(menu);
+  await menu.screenshot({ path: path.join(artifactDir, "05-service-menu.png") });
+  const url = await openServiceForward(menu, "remote service");
   await menu.screenshot({ path: path.join(artifactDir, "05-forward-to-computer.png") });
   await menu.getByRole("button", { name: "Stop forwarding" }).click();
-  await expect(startForward).toBeVisible();
-  await expect(fetch(`http://${address}`)).rejects.toThrow();
-  await page.getByTestId("workspace-scripts-stop-web").click();
+  await expect(menu.getByRole("button", { name: "Forward to this computer" })).toBeVisible();
+  await expectLocalForwardClosed(url);
+  await menu.getByTestId("workspace-scripts-stop-web").click();
+}
+
+async function verifyRoutedServiceForward(page, nextWorkspace) {
+  const menu = await openScriptsMenu(page, "e2e-routed-host:wks-routed-proxy");
+  await startService(menu);
+  const stoppedUrl = await openServiceForward(menu, "routed service");
+  await menu.getByTestId("workspace-scripts-stop-web").click();
+  await expect(menu.getByRole("button", { name: "Forward to this computer" })).toBeHidden();
+  await expectLocalForwardClosed(stoppedUrl);
+
+  await startService(menu);
+  const navigatedUrl = await openServiceForward(menu, "routed service");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await nextWorkspace.click();
+  await expectLocalForwardClosed(navigatedUrl);
+}
+
+async function verifyServiceForwardRecovery(page, relayBridge) {
+  const menu = await openScriptsMenu(page, "e2e-remote-host:wks-remote-proxy");
+  await startService(menu);
+  relayBridge.rejectNextClient("e2e-remote-host");
+  await menu.getByRole("button", { name: "Forward to this computer" }).click();
+  const error = menu.getByRole("alert");
+  await expect(error).toHaveText(
+    "Couldn’t start forwarding. Check the host connection and try again.",
+  );
+  const url = await openServiceForward(menu, "remote service");
+  await expect(error).toBeHidden();
+  await menu.getByRole("button", { name: "Stop forwarding" }).click();
+  await expectLocalForwardClosed(url);
 }
 
 /**
@@ -858,14 +926,6 @@ async function main() {
         useTls: false,
       },
     });
-    writeJson(path.join(workspaceRoot, "wks-remote-proxy", "paseo.json"), {
-      scripts: {
-        web: {
-          type: "service",
-          command: `node -e "require('node:http').createServer((req,res) => res.end('remote service')).listen(Number(process.env.PASEO_PORT),'127.0.0.1')"`,
-        },
-      },
-    });
     seedPaseoHome({
       paseoHome: oldHome,
       listen: `127.0.0.1:${oldDaemonPort}`,
@@ -880,6 +940,20 @@ async function main() {
       workspaceId: "wks-routed-proxy",
       workspaceTitle: "Routed Proxy Workspace",
     });
+
+    for (const [workspace, response] of [
+      ["wks-remote-proxy", "remote service"],
+      ["wks-routed-proxy", "routed service"],
+    ]) {
+      writeJson(path.join(workspaceRoot, workspace, "paseo.json"), {
+        scripts: {
+          web: {
+            type: "service",
+            command: `node -e "require('node:http').createServer((req,res) => res.end('${response}')).listen(Number(process.env.PASEO_PORT),'127.0.0.1')"`,
+          },
+        },
+      });
+    }
 
     const baseEnv = {
       ...process.env,
@@ -1100,10 +1174,8 @@ async function main() {
     await remoteWsButton.click();
 
     if (process.env.PASEO_DESKTOP_SERVICE_FORWARD_ONLY === "1") {
-      await verifyServiceForward(page, artifactDir);
-      console.log(
-        "PASS: enabled Desktop forwarding over the protected relay, fetched the service from outside Electron and closed the listener.",
-      );
+      await verifyServiceForwardRecovery(page, relayBridge);
+      console.log("PASS: displayed a translated forwarding error and recovered on retry.");
       return;
     }
 
@@ -1284,7 +1356,7 @@ async function main() {
     });
     await page.screenshot({ path: path.join(artifactDir, "05-routed-host-loaded.png") });
 
-    await remoteWsButton.click();
+    await verifyRoutedServiceForward(page, remoteWsButton);
     await verifyServiceForward(page, artifactDir);
 
     console.log(

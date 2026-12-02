@@ -1,3 +1,7 @@
+import type {
+  WorkspacePortForwardRequest,
+  WorkspacePortForwardResponse,
+} from "@getpaseo/protocol/workspace-port-forward";
 import { Platform } from "react-native";
 import { getElectronHost } from "@/desktop/electron/host";
 import type { BrowserKeyboardPolicy } from "@/keyboard";
@@ -224,12 +228,8 @@ export interface DesktopBrowserBridge {
   getHostProxyStatus?: (serverId: string) => Promise<DesktopBrowserProxyStatusSnapshot | null>;
   releaseHostProxy?: (serverId: string) => Promise<void>;
   workspacePortForward?: (
-    input: { serverId: string; workspaceId: string } & (
-      | { action: "get" | "stop"; terminalId: string; port: number }
-      | { action: "start"; terminalId: string; port: number; target: string }
-      | { action: "prune"; endpoints: readonly { terminalId: string; port: number }[] }
-    ),
-  ) => Promise<number | null>;
+    input: WorkspacePortForwardRequest,
+  ) => Promise<WorkspacePortForwardResponse>;
   deliverProxyTicket?: (input: {
     requestId: string;
     ticket?: string;

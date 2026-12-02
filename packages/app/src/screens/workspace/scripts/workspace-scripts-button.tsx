@@ -205,19 +205,28 @@ function ServiceForwardControls({
   const key = ["workspace-port-forward", target] as const;
   const current = useFetchQuery({
     queryKey: key,
-    queryFn: () => invokeWorkspacePortForward("get", target),
+    queryFn: async () => {
+      try {
+        return await invokeWorkspacePortForward("get", target);
+      } catch (error) {
+        console.warn("Could not read workspace forward status", error);
+        throw error;
+      }
+    },
     dataShape: "value",
     staleTimeMs: 0,
-    refetchInterval: 2000,
+    refetchInterval: (query) => (query.state.status === "error" ? false : 2000),
     retry: false,
   });
   const {
     mutate,
     error: mutationError,
+    variables: lastAction,
     isPending,
   } = useMutation({
     mutationFn: (action: "start" | "stop") => invokeWorkspacePortForward(action, target),
     onSuccess: (port) => client.setQueryData(key, port),
+    onError: (error, action) => console.warn("Could not change workspace forward", action, error),
   });
   const address = current.data ? `127.0.0.1:${current.data}` : null;
   const label = t(
@@ -225,13 +234,20 @@ function ServiceForwardControls({
       ? "workspace.scripts.actions.stopForwarding"
       : "workspace.scripts.actions.forwardLocally",
   );
+  const actionErrorLabel =
+    lastAction === "stop"
+      ? "workspace.scripts.states.forwardStopFailed"
+      : "workspace.scripts.states.forwardStartFailed";
   const toggle = useCallback(() => mutate(address ? "stop" : "start"), [address, mutate]);
   const copy = useCallback(() => {
     if (address)
       void copyToClipboard(address)
         .then(() => toast.copied(address))
-        .catch((error) => toast.show(String(error), { variant: "error" }));
-  }, [address, toast]);
+        .catch((error) => {
+          console.warn("Could not copy workspace forward address", error);
+          toast.show(t("workspace.scripts.states.forwardCopyFailed"), { variant: "error" });
+        });
+  }, [address, t, toast]);
   return (
     <View style={styles.hostList}>
       <Pressable
@@ -256,7 +272,7 @@ function ServiceForwardControls({
       )}
       {(mutationError || current.error) && (
         <Text accessibilityRole="alert" style={styles.hostLabel}>
-          {(mutationError ?? current.error)?.message}
+          {t(mutationError ? actionErrorLabel : "workspace.scripts.states.forwardStatusFailed")}
         </Text>
       )}
     </View>
@@ -554,12 +570,7 @@ function resolveForwardTarget(
   )
     return null;
   const routing = readHostBrowserRouting(serverId);
-  if (
-    routing.kind !== "remote" ||
-    routing.support !== "supported" ||
-    typeof routing.target !== "string"
-  )
-    return null;
+  if (routing.kind !== "remote" || routing.support !== "supported") return null;
   return { serverId, workspaceId, port: script.port, terminalId: script.terminalId };
 }
 

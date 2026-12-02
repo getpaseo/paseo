@@ -939,6 +939,12 @@ export const es: TranslationResources = {
         unavailable: "No disponible",
       },
       states: {
+        forwardStartFailed:
+          "No se pudo iniciar el reenvío. Comprueba la conexión con el host y vuelve a intentarlo.",
+        forwardStopFailed: "No se pudo detener el reenvío. Vuelve a intentarlo.",
+        forwardStatusFailed:
+          "No se pudo comprobar el reenvío. Vuelve a abrir Scripts para reintentarlo.",
+        forwardCopyFailed: "No se pudo copiar la dirección local. Vuelve a intentarlo.",
         exitCode: "salir de{{code}}",
         startFailed: "No se pudo iniciar{{scriptName}}",
         stopFailed: "No se pudo detener{{scriptName}}",

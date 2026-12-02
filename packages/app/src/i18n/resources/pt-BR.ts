@@ -935,6 +935,12 @@ export const ptBR: TranslationResources = {
         unavailable: "Indisponível",
       },
       states: {
+        forwardStartFailed:
+          "Não foi possível iniciar o encaminhamento. Verifique a conexão com o host e tente novamente.",
+        forwardStopFailed: "Não foi possível parar o encaminhamento. Tente novamente.",
+        forwardStatusFailed:
+          "Não foi possível verificar o encaminhamento. Reabra o menu Scripts para tentar novamente.",
+        forwardCopyFailed: "Não foi possível copiar o endereço local. Tente novamente.",
         exitCode: "saída {{code}}",
         startFailed: "Falha ao iniciar {{scriptName}}",
         stopFailed: "Falha ao parar {{scriptName}}",

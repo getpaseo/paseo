@@ -928,6 +928,10 @@ export const en = {
         unavailable: "Unavailable",
       },
       states: {
+        forwardStartFailed: "Couldn’t start forwarding. Check the host connection and try again.",
+        forwardStopFailed: "Couldn’t stop forwarding. Try again.",
+        forwardStatusFailed: "Couldn’t check forwarding. Reopen Scripts to retry.",
+        forwardCopyFailed: "Couldn’t copy the local address. Try again.",
         exitCode: "exit {{code}}",
         startFailed: "Failed to start {{scriptName}}",
         stopFailed: "Failed to stop {{scriptName}}",

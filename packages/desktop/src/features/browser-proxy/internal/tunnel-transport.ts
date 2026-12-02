@@ -9,10 +9,7 @@ import {
 } from "@getpaseo/client/internal/node-network-tunnel";
 import { buildSshSpawnEnv } from "../../../daemon/ssh-proxy.js";
 
-export {
-  TunnelHandshakeError,
-  type TunnelWireConnection,
-} from "@getpaseo/client/internal/node-network-tunnel";
+export { type TunnelWireConnection } from "@getpaseo/client/internal/node-network-tunnel";
 
 /** Returns the desktop-managed daemon's local credential when `listen` is that daemon. */
 export type LocalCredentialReader = NonNullable<HostTransportOptions["localCredential"]>;

@@ -25,11 +25,7 @@ import { hashDaemonPassword } from "../../../../../server/src/server/auth.js";
 import { loadOrCreateDaemonKeyPair } from "../../../../../server/src/server/daemon-keypair.js";
 import { readLocalCredential } from "../../../../../server/src/server/local-credential.js";
 import { createBrowserProxyManager, type BrowserProxySessionLike } from "./proxy-manager.js";
-import {
-  openTunnelWireConnection,
-  TunnelHandshakeError,
-  type TunnelWireConnection,
-} from "./tunnel-transport.js";
+import { openTunnelWireConnection, type TunnelWireConnection } from "./tunnel-transport.js";
 
 const cleanup: (() => Promise<unknown> | unknown)[] = [];
 afterEach(async () => {
@@ -336,8 +332,7 @@ describe("openTunnelWireConnection", () => {
       target: { ...target, via: `tcp://${forwarder.endpoint}` },
       ticket: "not-a-valid-ticket",
     }).catch((error: unknown) => error);
-    expect(rejected).toBeInstanceOf(TunnelHandshakeError);
-    expect(rejected).toMatchObject({ code: "invalid_ticket" });
+    expect(rejected).toMatchObject({ name: "TunnelHandshakeError", code: "invalid_ticket" });
     await expect.poll(() => forwarder.live()).toBe(0);
     const wire = await open(target, await pair.mintTicket());
     expect(wire.ready.maxFramePayloadBytes).toBe(64 * 1024);

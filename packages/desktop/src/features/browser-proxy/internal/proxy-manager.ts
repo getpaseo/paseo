@@ -1,3 +1,9 @@
+import type {
+  WorkspacePortForwardRequest,
+  WorkspacePortForwardResponse,
+  WorkspacePortForwardScope,
+  WorkspacePortForwardEndpoint,
+} from "@getpaseo/protocol/workspace-port-forward";
 import net, { type AddressInfo, type Server, type Socket } from "node:net";
 import { getHostBrowserProxyPartition, isHostBrowserProxyPartition } from "./partition.js";
 import {
@@ -68,26 +74,14 @@ export interface BrowserProxyManager {
   listKnownPartitions(): string[];
   releaseHostProxy(serverId: string): Promise<void>;
   disposeAll(): Promise<void>;
-  workspacePortForward(owner: number, request: WorkspacePortForwardRequest): Promise<number | null>;
+  workspacePortForward(
+    owner: number,
+    request: WorkspacePortForwardRequest,
+  ): Promise<WorkspacePortForwardResponse>;
   closeWorkspaceForwardsForOwner(owner: number): Promise<void>;
 }
 
-interface ForwardScope {
-  serverId: string;
-  workspaceId: string;
-}
-interface ForwardEndpoint {
-  terminalId: string;
-  port: number;
-}
-export type WorkspacePortForwardRequest = ForwardScope &
-  (
-    | ({ action: "get" | "stop" } & ForwardEndpoint)
-    | ({ action: "start"; target: string } & ForwardEndpoint)
-    | { action: "prune"; endpoints: ForwardEndpoint[] }
-  );
-
-interface ForwardEntry extends ForwardScope, ForwardEndpoint {
+interface ForwardEntry extends WorkspacePortForwardScope, WorkspacePortForwardEndpoint {
   owner: number;
   listener: Promise<LocalForward>;
 }
@@ -163,7 +157,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
   async function workspacePortForward(
     owner: number,
     request: WorkspacePortForwardRequest,
-  ): Promise<number | null> {
+  ): Promise<WorkspacePortForwardResponse> {
     const { serverId, workspaceId } = request;
     if (request.action === "prune") {
       const live = new Set(
@@ -186,7 +180,6 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       if (existing) await closeForwards((forward) => forward === existing);
       return null;
     }
-    if (request.action !== "start") return null;
     if (existing) return (await existing.listener).port;
     if (forwards.size >= 32) throw new Error("Too many local forwards. Stop one to continue.");
     const host = getOrCreateEntry(serverId, request.target);

@@ -18,7 +18,7 @@ export interface TunnelWireConnection {
   close(): void;
 }
 
-export class TunnelHandshakeError extends Error {
+class TunnelHandshakeError extends Error {
   public readonly code: string;
 
   public constructor(code: string, message: string) {
