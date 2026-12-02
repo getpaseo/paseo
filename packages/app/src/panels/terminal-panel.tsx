@@ -7,8 +7,10 @@ import invariant from "tiny-invariant";
 import type { ListTerminalsResponse } from "@getpaseo/protocol/messages";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
 import { TerminalPane } from "@/components/terminal-pane";
+import { openUrlInWorkspaceBrowser } from "@/desktop/browser/open-url-in-workspace";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
+import { terminalTabLabel } from "@/panels/tab-labels";
 import { queryClient } from "@/data/query-client";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { showExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
@@ -25,14 +27,6 @@ const CENTERED_PADDED_STYLE = {
   justifyContent: "center",
   padding: 16,
 } as const;
-
-function trimNonEmpty(value: string | null | undefined): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
 
 function useTerminalPanelDescriptor(
   target: { kind: "terminal"; terminalId: string },
@@ -63,9 +57,7 @@ function useTerminalPanelDescriptor(
   );
   const terminal =
     terminalsQuery.data?.terminals.find((entry) => entry.id === target.terminalId) ?? null;
-  const label =
-    trimNonEmpty(terminal?.title ?? terminal?.name ?? null) ??
-    t("workspace.tabs.fallback.terminal");
+  const label = terminalTabLabel(terminal, t("workspace.tabs.fallback.terminal"));
 
   return {
     label,
@@ -94,6 +86,10 @@ function TerminalPanel() {
       workspaceKey: buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
     });
   }, [isCompact, serverId, workspaceId, workspaceDirectory]);
+  const handleOpenBrowserUrl = useCallback(
+    (url: string) => openUrlInWorkspaceBrowser({ serverId, workspaceId, url }),
+    [serverId, workspaceId],
+  );
   invariant(target.kind === "terminal", "TerminalPanel requires terminal target");
 
   if (!workspaceDirectory) {
@@ -113,6 +109,7 @@ function TerminalPanel() {
       isPaneFocused={isPaneFocused}
       onOpenFileExplorer={handleOpenFileExplorer}
       onOpenWorkspaceFile={openFileInWorkspace}
+      onOpenBrowserUrl={handleOpenBrowserUrl}
     />
   );
 }

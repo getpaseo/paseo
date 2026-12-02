@@ -11,6 +11,7 @@ import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
 } from "../../../provider-subagents/store.js";
+import { AgentTimeline } from "../../../timeline/index.js";
 import { ClaudeTaskProtocolSource } from "./live-source.js";
 import { foldSubagentObservations, type SubagentObservation } from "./observation.js";
 import {
@@ -19,6 +20,9 @@ import {
   type ClaudeReplayEntry,
   type ClaudeReplayParentFacts,
 } from "./replay-source.js";
+import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.js";
+
+isolatePaseoHome();
 
 const TOOL_USE_ID = "toolu_01DgLoPMW9";
 const AGENT_ID = "a1730a6215e1f5cf6";
@@ -36,15 +40,17 @@ function parentWithTaskCall(failed = false): ClaudeReplayParentFacts {
       ],
     ]),
     linksByAgentId: new Map(),
-    outcomesByToolCallId: new Map([[TOOL_USE_ID, { failed }]]),
+    outcomesByToolCallId: new Map([[TOOL_USE_ID, { status: failed ? "failed" : "completed" }]]),
   };
 }
 
-function applyToStore(observations: SubagentObservation[]): ProviderSubagentDescriptor | null {
-  const store = new ProviderSubagentStore();
+async function applyToStore(
+  observations: SubagentObservation[],
+): Promise<ProviderSubagentDescriptor | null> {
+  const store = new ProviderSubagentStore(new AgentTimeline());
   let descriptor: ProviderSubagentDescriptor | null = null;
   for (const event of foldSubagentObservations(observations)) {
-    const applied = store.apply("parent", "claude", event);
+    const applied = await store.apply("parent", "claude", event);
     if (applied.type === "upsert") descriptor = applied.subagent;
   }
   return descriptor;
@@ -85,6 +91,50 @@ describe("parseClaudeSubagentMeta", () => {
 });
 
 describe("observeReplaySubagents", () => {
+  it("restores a resumed child on its original row after consuming async history", async () => {
+    async function* entries(): AsyncGenerator<ClaudeReplayEntry> {
+      yield { type: "assistant", message: { model: "claude-opus-5" } };
+      yield {
+        type: "assistant",
+        effort: "high",
+        message: { model: "claude-sonnet-5", usage: { input_tokens: 10, output_tokens: 2 } },
+      };
+    }
+    const replay = await observeReplaySubagents({
+      subagents: [{ agentId: AGENT_ID, meta: { toolUseId: TOOL_USE_ID }, entries: entries() }],
+      parent: parentWithTaskCall(),
+      convertEntry: async () => [],
+    });
+    expect(replay.restored).toEqual([
+      {
+        taskId: AGENT_ID,
+        id: TOOL_USE_ID,
+        presentation: {
+          title: "general-purpose",
+          model: "claude-sonnet-5",
+          effort: "high",
+          usage: { totalTokens: 12 },
+        },
+      },
+    ]);
+    const live = new ClaudeTaskProtocolSource();
+    live.restore(replay.restored);
+    expect(
+      live.observe({
+        type: "system",
+        subtype: "task_started",
+        task_id: AGENT_ID,
+        tool_use_id: "resumed-tool",
+        description: "Resume the captured task",
+        task_type: "local_agent",
+        is_backgrounded: true,
+        uuid: "00000000-0000-0000-0000-000000000000",
+        session_id: "reopened-session",
+      }),
+    ).toEqual([{ kind: "status", id: TOOL_USE_ID, status: "running" }]);
+    expect(live.resolveSubagentId("resumed-tool")).toBe(TOOL_USE_ID);
+  });
+
   it("links a subagent to its Task call through meta.toolUseId", async () => {
     const observations = (
       await observeReplaySubagents({
@@ -117,7 +167,7 @@ describe("observeReplaySubagents", () => {
                 [nestedToolUseId, { title: "Explore", description: "Nested audit" }],
               ]),
               linksByAgentId: new Map(),
-              outcomesByToolCallId: new Map([[nestedToolUseId, { failed: false }]]),
+              outcomesByToolCallId: new Map([[nestedToolUseId, { status: "completed" }]]),
             },
           },
           {
@@ -173,8 +223,8 @@ describe("observeReplaySubagents", () => {
   it("falls back to the scraped link when there is no meta file", async () => {
     const parent: ClaudeReplayParentFacts = {
       toolCalls: new Map([[TOOL_USE_ID, { title: "Explore" }]]),
-      linksByAgentId: new Map([[AGENT_ID, { toolCallId: TOOL_USE_ID, failed: false }]]),
-      outcomesByToolCallId: new Map(),
+      linksByAgentId: new Map([[AGENT_ID, { toolCallId: TOOL_USE_ID }]]),
+      outcomesByToolCallId: new Map([[TOOL_USE_ID, { status: "completed" }]]),
     };
 
     const [declared, ...rest] = (
@@ -203,7 +253,7 @@ describe("observeReplaySubagents", () => {
   it("drops a terminal subagent the parent has no Task call for", async () => {
     // A legacy grandchild: its toolUseId names a Task call made inside a sibling's transcript, so
     // no tool_result for it can ever reach the parent. Left running, it never stops.
-    const descriptor = applyToStore(
+    const descriptor = await applyToStore(
       (
         await observeReplaySubagents({
           subagents: [
@@ -231,7 +281,7 @@ describe("observeReplaySubagents", () => {
   it("drops a terminal skill-spawned subagent that has no link at all", async () => {
     // A /code-review run: no Task tool_use exists to name it, so its sidecar carries only
     // agentType and its id appears nowhere in the parent transcript.
-    const descriptor = applyToStore(
+    const descriptor = await applyToStore(
       (
         await observeReplaySubagents({
           subagents: [
@@ -257,14 +307,14 @@ describe("observeReplaySubagents", () => {
   });
 
   it("reports a scraped link's failure as failed", async () => {
-    const descriptor = applyToStore(
+    const descriptor = await applyToStore(
       (
         await observeReplaySubagents({
           subagents: [{ agentId: AGENT_ID, meta: null, entries: [] }],
           parent: {
             toolCalls: new Map([[TOOL_USE_ID, { title: "Explore" }]]),
-            linksByAgentId: new Map([[AGENT_ID, { toolCallId: TOOL_USE_ID, failed: true }]]),
-            outcomesByToolCallId: new Map(),
+            linksByAgentId: new Map([[AGENT_ID, { toolCallId: TOOL_USE_ID }]]),
+            outcomesByToolCallId: new Map([[TOOL_USE_ID, { status: "failed" }]]),
           },
           convertEntry: () => [],
         })
@@ -299,7 +349,7 @@ describe("observeReplaySubagents", () => {
   });
 
   it("finishes a terminal Task child when the parent has not recorded its outcome", async () => {
-    const descriptor = applyToStore(
+    const descriptor = await applyToStore(
       (
         await observeReplaySubagents({
           subagents: [
@@ -575,7 +625,7 @@ describe("replay usage", () => {
   });
 
   it("lands the complete provider-owned subtitle on the descriptor", async () => {
-    const store = new ProviderSubagentStore();
+    const store = new ProviderSubagentStore(new AgentTimeline());
     const observations = (
       await observeReplaySubagents({
         subagents: [
@@ -596,10 +646,10 @@ describe("replay usage", () => {
       })
     ).observations;
     for (const event of foldSubagentObservations(observations)) {
-      store.apply("parent", "claude", event);
+      await store.apply("parent", "claude", event);
     }
 
-    expect(store.get("parent", TOOL_USE_ID)?.subtitle).toBe("general-purpose · 7 tokens");
+    expect((await store.get("parent", TOOL_USE_ID))?.subtitle).toBe("general-purpose · 7 tokens");
   });
 });
 
@@ -645,8 +695,8 @@ describe("live and replay agree", () => {
       })
     ).observations;
 
-    const fromWire = applyToStore(liveObservations);
-    const fromDisk = applyToStore(replayObservations);
+    const fromWire = await applyToStore(liveObservations);
+    const fromDisk = await applyToStore(replayObservations);
 
     const identity = (descriptor: ProviderSubagentDescriptor | null) => ({
       id: descriptor?.id,

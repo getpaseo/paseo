@@ -9,7 +9,7 @@ import {
 } from "@getpaseo/protocol/binary-frames/index";
 import {
   getDaemonAuthFailureReason,
-  type DaemonClient as HostClient,
+  DaemonClient as HostClient,
 } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { describe, expect, test } from "vitest";
@@ -593,7 +593,114 @@ async function waitForCapturedLog(
     }
   }, 90000);
 
-  test("oversized attachments fail without disconnecting or resubmitting over the relay", async () => {
+  test.each([true, false])(
+    "large messages cross the relay with unpaced upload admission preserved (supportsDrain=%s)",
+    async (supportsDrain) => {
+      await startRelay({ useLocalRelay: true });
+      const daemon = await createTestPaseoDaemon({
+        relayEnabled: true,
+        relayEndpoint: `127.0.0.1:${relayPort}`,
+        relayUseTls: false,
+        relayPublicUseTls: false,
+      });
+      let client: HostClient | null = null;
+      try {
+        const offerUrl = await getPairingOfferUrl({
+          paseoHome: daemon.paseoHome,
+          relayEnabled: true,
+          relayEndpoint: daemon.config.relayEndpoint,
+        });
+        const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
+        client = new HostClient({
+          clientId: "paced-relay-regression",
+          webSocketFactory: Object.assign((url: string) => new WebSocket(url), { supportsDrain }),
+          url: buildRelayWebSocketUrl({
+            endpoint: `127.0.0.1:${relayPort}`,
+            useTls: false,
+            serverId,
+            role: "client",
+          }),
+          e2ee: { enabled: true, daemonPublicKeyB64 },
+          reconnect: { baseDelayMs: 100, maxDelayMs: 100 },
+        });
+        await client.connect();
+        const statuses: string[] = [];
+        client.subscribeConnectionStatus((state) => statuses.push(state.status));
+        for (const imageMiB of [30, 61]) {
+          const images = [
+            {
+              data: "A".repeat(4 * Math.ceil((imageMiB * 1024 * 1024) / 3)),
+              mimeType: "image/png",
+            },
+          ];
+          const creation = client.createWorkspace({
+            source: { kind: "directory", path: daemon.staticDir },
+            agent: {
+              provider: "claude",
+              cwd: daemon.staticDir,
+              initialPrompt: "Describe these screens.",
+              images,
+            },
+          });
+          if (supportsDrain)
+            await withTimeout(creation, 30000, "Chunked workspace creation did not settle");
+          else await expect(creation).rejects.toThrow(/too large.*32\.0 MiB/);
+        }
+        expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 2 : 0);
+        await expect(
+          client.createWorkspace({
+            source: { kind: "directory", path: daemon.staticDir },
+            agent: {
+              provider: "claude",
+              cwd: daemon.staticDir,
+              initialPrompt: "Describe these screens.",
+              images: [{ data: "A".repeat(101 * 1024 * 1024), mimeType: "image/png" }],
+            },
+          }),
+        ).rejects.toThrow(/too large.*100\.0 MiB/);
+        expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 2 : 0);
+        const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
+        const attachment = client.sendMessage(agent.id, "Describe these screens.", {
+          images: [{ data: "A".repeat(40 * 1024 * 1024), mimeType: "image/png" }],
+        });
+        if (supportsDrain) await attachment;
+        else await expect(attachment).rejects.toThrow(/too large.*32\.0 MiB/);
+        await expect(
+          client.sendMessage(agent.id, "Describe these screens.", {
+            images: [{ data: "A".repeat(101 * 1024 * 1024), mimeType: "image/png" }],
+          }),
+        ).rejects.toThrow(/too large.*100\.0 MiB/);
+        await client.sendMessage(agent.id, "A small follow-up still works.");
+        expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 3 : 1);
+        // Respect the per-item content budget while exceeding the relay frame limit.
+        const text = "x".repeat(240 * 1024);
+        for (let row = 0; row < 220; row++)
+          await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
+            type: "user_message",
+            text,
+          });
+        const timeline = await client.fetchAgentTimeline(agent.id, {
+          projection: "canonical",
+          limit: 0,
+          timeout: 30000,
+        });
+        const delivered = timeline.entries.filter(
+          (row) => row.item.type === "user_message" && row.item.text === text,
+        );
+        expect(delivered).toHaveLength(220);
+        expect(delivered.length * Buffer.byteLength(text)).toBeGreaterThan(50 * 1024 * 1024);
+        await client.ping();
+        expect(statuses).toEqual(["connected"]);
+      } finally {
+        await client?.close();
+        await daemon.close();
+        await stopRelay();
+      }
+    },
+    120000,
+  );
+
+  test("multi-photo >24 MiB batch crosses encrypted relay via file.upload.request with supportsDrain=false", async () => {
     await startRelay({ useLocalRelay: true });
     const daemon = await createTestPaseoDaemon({
       relayEnabled: true,
@@ -601,7 +708,8 @@ async function waitForCapturedLog(
       relayUseTls: false,
       relayPublicUseTls: false,
     });
-    let client: DaemonClient | null = null;
+    let client: HostClient | null = null;
+    let maxOutboundFrameBytes = 0;
     try {
       const offerUrl = await getPairingOfferUrl({
         paseoHome: daemon.paseoHome,
@@ -609,7 +717,28 @@ async function waitForCapturedLog(
         relayEndpoint: daemon.config.relayEndpoint,
       });
       const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
-      client = new DaemonClient({
+      client = new HostClient({
+        clientId: "uploaded-images-relay-mobile",
+        webSocketFactory: Object.assign(
+          (url: string) => {
+            const ws = new WebSocket(url);
+            const origSend = ws.send.bind(ws);
+            ws.send = ((data: Parameters<WebSocket["send"]>[0], ...rest: unknown[]) => {
+              let byteLength = 0;
+              if (typeof data === "string") {
+                byteLength = Buffer.byteLength(data, "utf8");
+              } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+                byteLength = data.byteLength;
+              }
+              if (byteLength > maxOutboundFrameBytes) {
+                maxOutboundFrameBytes = byteLength;
+              }
+              return (origSend as (...args: unknown[]) => unknown)(data, ...rest);
+            }) as WebSocket["send"];
+            return ws;
+          },
+          { supportsDrain: false },
+        ),
         url: buildRelayWebSocketUrl({
           endpoint: `127.0.0.1:${relayPort}`,
           useTls: false,
@@ -622,43 +751,60 @@ async function waitForCapturedLog(
       await client.connect();
       const statuses: string[] = [];
       client.subscribeConnectionStatus((state) => statuses.push(state.status));
-      for (const imageMiB of [30, 61]) {
-        // Attachments are base64 in the JSON, then E2EE base64 expands the frame again.
-        const images = [
-          { data: "A".repeat(4 * Math.ceil((imageMiB * 1024 * 1024) / 3)), mimeType: "image/png" },
-        ];
-        await expect(
-          withTimeout(
-            client.createWorkspace({
-              source: { kind: "directory", path: daemon.staticDir },
-              agent: {
-                provider: "claude",
-                cwd: daemon.staticDir,
-                initialPrompt: "Describe these screens.",
-                images,
-              },
-            }),
-            10000,
-            "Workspace creation did not settle",
-          ),
-        ).rejects.toThrow(/too large.*32\.0 MiB/);
-        expect((await client.fetchAgents()).entries).toEqual([]);
-      }
+
       const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
-      await expect(
-        client.sendMessage(agent.id, "Describe these screens.", {
-          images: [{ data: "A".repeat(40 * 1024 * 1024), mimeType: "image/png" }],
-        }),
-      ).rejects.toThrow(/too large.*32\.0 MiB/);
-      await client.sendMessage(agent.id, "A small follow-up still works.");
-      expect((await client.fetchAgents()).entries).toHaveLength(1);
+
+      // 13 photos × 2 MiB = 26 MiB (> 24 MiB) uploaded sequentially over encrypted relay
+      const photoCount = 13;
+      const photoSize = 2 * 1024 * 1024;
+      const uploadedImageAttachments = [];
+      for (let index = 0; index < photoCount; index += 1) {
+        const bytes = new Uint8Array(photoSize);
+        bytes.fill((index + 17) & 0xff);
+        bytes[0] = 0xff;
+        bytes[1] = 0xd8;
+        bytes[photoSize - 1] = index;
+
+        const upload = await client.uploadFile({
+          fileName: `relay-photo-${index + 1}.jpg`,
+          mimeType: "image/jpeg",
+          bytes,
+        });
+        expect(upload.error).toBeNull();
+        expect(upload.file).not.toBeNull();
+        uploadedImageAttachments.push({
+          ...upload.file!,
+          role: "image" as const,
+        });
+      }
+
+      await client.sendMessage(agent.id, "Check all 13 relay photos", {
+        messageId: "relay-batch-13",
+        attachments: uploadedImageAttachments,
+      });
+
+      // Every frame stayed tiny (well under 16 MiB OkHttp and 32 MiB relay caps).
+      expect(maxOutboundFrameBytes).toBeLessThan(256 * 1024);
+
+      // Connection never dropped or reconnected.
+      await client.ping();
       expect(statuses).toEqual(["connected"]);
+
+      const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
+      const userRow = timeline.entries.find(
+        (entry) =>
+          entry.item.type === "user_message" && entry.item.clientMessageId === "relay-batch-13",
+      );
+      expect(userRow?.item.type).toBe("user_message");
+      if (userRow?.item.type === "user_message") {
+        expect(userRow.item.images).toHaveLength(photoCount);
+      }
     } finally {
       await client?.close();
       await daemon.close();
       await stopRelay();
     }
-  }, 60000);
+  }, 120000);
 
   test("daemon connects to relay and client ping/pong works through relay", async () => {
     process.env.PASEO_PRIMARY_LAN_IP = "192.168.1.12";
