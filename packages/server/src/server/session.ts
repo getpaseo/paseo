@@ -40,7 +40,10 @@ import {
 } from "./agent/background-work/index.js";
 import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
-import type { InflightBudget } from "./session/inflight-budget.js";
+import {
+  DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS,
+  type InflightBudget,
+} from "./session/inflight-budget.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
 import {
   createAgentQueueBackend,
@@ -544,7 +547,7 @@ const nodeSessionFileSystem: SessionFileSystem = {
 // Stub types for features under development (modules not yet available)
 type AgentMcpTransportFactory = () => Promise<unknown>;
 
-export const DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS = 256;
+type InflightLimit = "session" | "host_link" | "principal";
 
 // Cancellation and teardown can use reserved capacity while ordinary work is saturated.
 const INFLIGHT_CONTROL_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new Set([
@@ -566,6 +569,7 @@ const INFLIGHT_CONTROL_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new S
 export interface SessionOptions {
   maxInflightRequests?: number;
   sharedInflightBudget?: InflightBudget;
+  principalInflightBudget?: InflightBudget;
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
   sourceId?: string;
@@ -995,10 +999,11 @@ export class Session {
   private readonly terminalController: TerminalSessionController;
   private readonly maxInflightRequests: number;
   private sharedInflightBudget?: InflightBudget;
+  private readonly principalInflightBudget?: InflightBudget;
   private inflightRequests = 0;
   private rejectedInflightRequests = 0;
   private rejectedInflightRequestsInBurst = 0;
-  private inflightLimitWarned: "session" | "host_link" | null = null;
+  private inflightLimitWarned: InflightLimit | null = null;
   private peakInflightRequests = 0;
   private readonly workspaceSetupObservation: WorkspaceSetupObservation;
   private readonly unsubscribeSetupObservation: () => void;
@@ -1092,6 +1097,7 @@ export class Session {
     this.clientId = clientId;
     this.maxInflightRequests = options.maxInflightRequests ?? DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS;
     this.sharedInflightBudget = options.sharedInflightBudget;
+    this.principalInflightBudget = options.principalInflightBudget;
     this.authorization = new SessionAuthorization(permissions);
 
     this.appVersion = appVersion ?? null;
@@ -2701,20 +2707,20 @@ export class Session {
     const requestId = sessionRequestId(msg);
     const isControl = INFLIGHT_CONTROL_TYPES.has(msg.type);
     const cap = this.maxInflightRequests * (isControl ? 2 : 1);
-    const sharedBudget = this.sharedInflightBudget;
-    const sharedAtCapacity = sharedBudget?.atCapacity ?? false;
-    const atSessionLimit = this.inflightRequests >= cap;
-    if (atSessionLimit || sharedBudget?.tryAcquire(isControl) === false) {
-      const limit = atSessionLimit ? "session" : "host_link";
-      this.rejectInflightRequest({ requestId, requestType: msg.type, limit });
+    if (this.inflightRequests >= cap) {
+      this.rejectInflightRequest({ requestId, requestType: msg.type, limit: "session", cap });
       return;
     }
+    const sharedAtCapacity = this.sharedInflightBudget?.atCapacity ?? false;
+    const principalAtCapacity = this.principalInflightBudget?.atCapacity ?? false;
+    const acquiredBudgets = this.acquireSharedInflightBudgets(requestId, msg.type, isControl);
+    if (!acquiredBudgets) return;
     const previousInflight = this.inflightRequests++;
     if (this.inflightRequests > this.peakInflightRequests) {
       this.peakInflightRequests = this.inflightRequests;
     }
     try {
-      this.rearmInflightWarning(previousInflight, sharedAtCapacity);
+      this.rearmInflightWarning(previousInflight, sharedAtCapacity, principalAtCapacity);
       // Stringifying a binary plugin input costs its size; test logger stubs lack isLevelEnabled.
       if (this.sessionLogger.isLevelEnabled?.("trace"))
         this.sessionLogger.trace(
@@ -2773,18 +2779,46 @@ export class Session {
         });
       }
     } finally {
-      this.finishInflightRequest(sharedBudget);
+      this.finishInflightRequest(acquiredBudgets);
     }
+  }
+
+  private acquireSharedInflightBudgets(
+    requestId: string | null,
+    requestType: SessionInboundMessage["type"],
+    isControl: boolean,
+  ): InflightBudget[] | null {
+    const acquiredBudgets: InflightBudget[] = [];
+    for (const [limit, budget] of [
+      ["host_link", this.sharedInflightBudget],
+      ["principal", this.principalInflightBudget],
+    ] as const) {
+      if (!budget) continue;
+      if (!budget.tryAcquire(isControl)) {
+        for (const acquired of acquiredBudgets) acquired.release();
+        this.rejectInflightRequest({
+          requestId,
+          requestType,
+          limit,
+          cap: budget.cap * (isControl ? 2 : 1),
+        });
+        return null;
+      }
+      acquiredBudgets.push(budget);
+    }
+    return acquiredBudgets;
   }
 
   private rejectInflightRequest({
     requestId,
     requestType,
     limit,
+    cap,
   }: {
     requestId: string | null;
     requestType: SessionInboundMessage["type"];
-    limit: "session" | "host_link";
+    limit: InflightLimit;
+    cap: number;
   }): void {
     this.rejectedInflightRequests++;
     this.rejectedInflightRequestsInBurst++;
@@ -2794,7 +2828,7 @@ export class Session {
         {
           clientId: this.clientId,
           inflight: this.inflightRequests,
-          cap: this.maxInflightRequests,
+          cap,
           requestType,
           limit,
         },
@@ -2813,19 +2847,25 @@ export class Session {
     });
   }
 
-  private finishInflightRequest(sharedBudget: InflightBudget | undefined): void {
-    sharedBudget?.release();
+  private finishInflightRequest(acquiredBudgets: readonly InflightBudget[]): void {
+    for (const budget of acquiredBudgets) budget.release();
     this.inflightRequests--;
     this.rearmInflightWarning(
       this.inflightRequests,
       this.sharedInflightBudget?.atCapacity ?? false,
+      this.principalInflightBudget?.atCapacity ?? false,
     );
   }
 
-  private rearmInflightWarning(inflight: number, sharedAtCapacity: boolean): void {
+  private rearmInflightWarning(
+    inflight: number,
+    sharedAtCapacity: boolean,
+    principalAtCapacity: boolean,
+  ): void {
     if (this.inflightLimitWarned === null) return;
     if (inflight > Math.floor(this.maxInflightRequests / 2)) return;
     if (this.inflightLimitWarned === "host_link" && sharedAtCapacity) return;
+    if (this.inflightLimitWarned === "principal" && principalAtCapacity) return;
 
     const rejectedInflightRequests = this.rejectedInflightRequestsInBurst;
     this.inflightLimitWarned = null;

@@ -19,7 +19,11 @@ import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
-import { InflightBudget } from "./session/inflight-budget.js";
+import {
+  DEFAULT_MAX_PRINCIPAL_INFLIGHT_REQUESTS,
+  DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS,
+  InflightBudget,
+} from "./session/inflight-budget.js";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
 import {
@@ -85,7 +89,6 @@ import {
   Session,
   type SessionLifecycleIntent,
   type SessionOptions,
-  DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS,
   type SessionRuntimeMetrics,
 } from "./session.js";
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
@@ -222,6 +225,7 @@ interface WebSocketConnectionIdentity {
 
 interface WebSocketServerConfig {
   maxInflightRequests?: number;
+  maxPrincipalInflightRequests?: number;
   allowedOrigins?: Set<string>;
   hostnames?: HostnamesConfig;
   getAllowedOrigins?: () => Set<string>;
@@ -542,6 +546,11 @@ interface PluginSessionConnection extends SessionConnectionBase {
 
 type SessionConnection = ReconnectableSessionConnection | PluginSessionConnection;
 
+interface PrincipalInflightBudget {
+  budget: InflightBudget;
+  sessions: Set<Session>;
+}
+
 interface SocketSessionOptions {
   sharedInflightBudget?: InflightBudget;
   principalId: string;
@@ -717,6 +726,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly hubRelationships: HubRelationshipManagement | null;
   private connectionLifecycle: "starting" | "accepting" | "stopping" = "accepting";
   private readonly maxInflightRequests?: number;
+  private readonly maxPrincipalInflightRequests?: number;
+  private readonly principalInflightBudgets = new Map<string, PrincipalInflightBudget>();
   private readonly advertiseDaemonStatusRpc: boolean;
   private readonly advertiseRelayConfig: boolean;
   private readonly directorySync = new DirectorySyncService();
@@ -797,6 +808,7 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
     this.maxInflightRequests = wsConfig.maxInflightRequests;
+    this.maxPrincipalInflightRequests = wsConfig.maxPrincipalInflightRequests;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
@@ -1376,7 +1388,7 @@ export class VoiceAssistantWebSocketServer {
         connection.externalDisconnectCleanupTimeout = null;
       }
 
-      cleanupPromises.push(Promise.resolve(connection.session.cleanup()));
+      cleanupPromises.push(this.destroySession(connection));
       for (const ws of connection.sockets) {
         cleanupPromises.push(
           new Promise<void>((resolve) => {
@@ -1841,7 +1853,19 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private createSocketSession(options: SocketSessionOptions): Session {
-    return new Session({
+    const { principalId } = options;
+    let principal = this.principalInflightBudgets.get(principalId);
+    if (!principal) {
+      principal = {
+        budget: new InflightBudget(
+          this.maxPrincipalInflightRequests ?? DEFAULT_MAX_PRINCIPAL_INFLIGHT_REQUESTS,
+          () => this.prunePrincipalInflightBudget(principalId),
+        ),
+        sessions: new Set(),
+      };
+    }
+    const session = new Session({
+      principalInflightBudget: principal.budget,
       maxInflightRequests: this.maxInflightRequests,
       sharedInflightBudget: options.sharedInflightBudget,
       connectedHosts: this.connectedHosts,
@@ -1960,6 +1984,22 @@ export class VoiceAssistantWebSocketServer {
       listConnectedClients: options.listConnectedClients,
       observeConnectedClients: options.observeConnectedClients,
     });
+    principal.sessions.add(session);
+    this.principalInflightBudgets.set(principalId, principal);
+    return session;
+  }
+
+  private prunePrincipalInflightBudget(principalId: string): void {
+    const principal = this.principalInflightBudgets.get(principalId);
+    if (principal?.sessions.size === 0 && principal.budget.idle) {
+      this.principalInflightBudgets.delete(principalId);
+    }
+  }
+
+  private async destroySession({ principalId, session }: SessionConnection): Promise<void> {
+    this.principalInflightBudgets.get(principalId)?.sessions.delete(session);
+    this.prunePrincipalInflightBudget(principalId);
+    await session.cleanup();
   }
 
   private toConnectedClientIdentity(
@@ -2786,7 +2826,7 @@ export class VoiceAssistantWebSocketServer {
       { clientId: connection.clientId, totalSessions: this.sessions.size },
       logMessage,
     );
-    await connection.session.cleanup();
+    await this.destroySession(connection);
     this.connectedClientsNotifier.notify();
   }
 

@@ -1,7 +1,18 @@
+export const DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS = 256;
+// Owner spans local clients. Healthy peaks were at most 43, versus 6.5k–13k during floods.
+export const DEFAULT_MAX_PRINCIPAL_INFLIGHT_REQUESTS = 1024;
+
 export class InflightBudget {
   private inflight = 0;
 
-  constructor(private readonly cap: number) {}
+  constructor(
+    readonly cap: number,
+    private readonly onIdle?: () => void,
+  ) {}
+
+  get idle(): boolean {
+    return this.inflight === 0;
+  }
 
   get atCapacity(): boolean {
     return this.inflight >= this.cap;
@@ -15,5 +26,6 @@ export class InflightBudget {
 
   release(): void {
     this.inflight--;
+    if (this.idle) this.onIdle?.();
   }
 }
