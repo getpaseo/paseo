@@ -841,7 +841,7 @@ describe("ClaudeAgentSession persisted history load", () => {
     },
   );
 
-  test("resets history readiness after a failed transcript read during rebind so retry loads history", async () => {
+  test("rejects waiting readers and resets history readiness when rebind transcript load fails, then succeeds on retry", async () => {
     const entries = [
       { type: "user", uuid: "u1", message: { content: "first" } },
       { type: "assistant", uuid: "a1", message: { content: "first reply" } },
@@ -855,15 +855,66 @@ describe("ClaudeAgentSession persisted history load", () => {
     // Make the forked transcript unreadable on the initial rebind read.
     mkdirSync(forkFile, { recursive: true });
 
-    const session = await resume(replyFactory("live reply"), {
+    let releaseRetirement!: () => void;
+    const retirementGate = new Promise<void>((resolve) => {
+      releaseRetirement = resolve;
+    });
+    let retirementStarted!: () => void;
+    const retiring = new Promise<void>((resolve) => {
+      retirementStarted = resolve;
+    });
+    let pendingRead: ((value: unknown) => void) | undefined;
+    let firstQuery = true;
+    const queryFactory = ((input) => {
+      if (!firstQuery) return replyFactory("live reply")(input);
+      firstQuery = false;
+      const messages = [
+        { type: "assistant", uuid: "before-rebind", message: { content: "before rebind" } },
+        { type: "result", subtype: "success", total_cost_usd: 0 },
+      ];
+      return {
+        async next() {
+          const value = messages.shift();
+          if (value) return { done: false, value };
+          return new Promise((resolve) => {
+            pendingRead = resolve;
+          });
+        },
+        close() {
+          pendingRead?.({ done: true, value: undefined });
+        },
+        async return() {
+          retirementStarted();
+          await retirementGate;
+          return { done: true, value: undefined };
+        },
+        async supportedCommands() {
+          return [];
+        },
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+      };
+    }) as ClaudeQueryFactory;
+
+    const session = await resume(queryFactory, {
       async forkSession() {
         return { sessionId: forkId };
       },
     });
     try {
       await Array.fromAsync(session.streamHistory());
-      // Rewind switches to forkId; loading forkFile fails with EISDIR during rebind.
-      await session.revertConversation!({ messageId: "u2" });
+      await collectSessionTurnEvents(session, "before rewind");
+
+      const rewind = session.revertConversation!({ messageId: "u2" });
+      await retiring;
+      // Attach a reader while rebind is in flight; it must receive the EISDIR error, not [].
+      const waitingRead = Array.fromAsync(session.streamHistory());
+      releaseRetirement();
+      await rewind;
+      await expect(waitingRead).rejects.toThrow(/EISDIR/);
+
+      // A subsequent read while still unreadable also rejects (no empty latching).
       await expect(Array.fromAsync(session.streamHistory())).rejects.toThrow(/EISDIR/);
 
       // Restoring the transcript lets a retry on the same session load full forked history.
@@ -892,6 +943,7 @@ describe("ClaudeAgentSession persisted history load", () => {
         },
       ]);
     } finally {
+      releaseRetirement();
       await session.close();
     }
   });

@@ -3851,11 +3851,17 @@ class ClaudeAgentSession implements AgentSession {
       }
     })();
     const tracked = rebind.catch((error) => {
-      if (this.historySessionId === sessionId && this.historyReady === tracked) {
-        this.historyReady = null;
-      }
       this.logger.warn({ err: error, sessionId }, "Failed to rebind Claude session");
+      if (this.historySessionId === sessionId) {
+        if (this.historyReady === tracked) {
+          this.historyReady = null;
+        }
+        throw error;
+      }
     });
+    // Avoid an unhandled rejection if no reader is awaiting `historyReady`, while still
+    // propagating the read error to any reader already waiting on the rebound history.
+    tracked.catch(() => {});
     this.historyReady = tracked;
     return rebind;
   }

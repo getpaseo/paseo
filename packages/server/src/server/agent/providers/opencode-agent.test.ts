@@ -2387,17 +2387,52 @@ describe("OpenCode adapter startTurn error handling", () => {
     );
   });
 
-  test("streamHistory throws when session.get fails so reverted messages cannot reappear", async () => {
+  test("streamHistory throws when session.get fails on a reverted session, then filters reverted turns on retry", async () => {
+    let failGet = true;
     let messagesCalls = 0;
     const fakeClient = {
       session: {
-        get: async () => ({
-          data: undefined,
-          error: { name: "NotFoundError", message: "session missing" },
-        }),
+        get: async () =>
+          failGet
+            ? {
+                data: undefined,
+                error: { name: "NotFoundError", message: "session missing" },
+              }
+            : {
+                data: { revert: { messageID: "msg_reverted" } },
+                error: undefined,
+              },
         messages: async () => {
           messagesCalls += 1;
-          return { data: [], error: undefined };
+          return {
+            data: [
+              {
+                info: { id: "msg_kept", sessionID: "ses_get_error", role: "user" },
+                parts: [
+                  {
+                    id: "prt_kept",
+                    sessionID: "ses_get_error",
+                    messageID: "msg_kept",
+                    type: "text",
+                    text: "kept prompt",
+                  },
+                ],
+              },
+              {
+                info: { id: "msg_reverted", sessionID: "ses_get_error", role: "user" },
+                parts: [
+                  {
+                    id: "prt_reverted",
+                    sessionID: "ses_get_error",
+                    messageID: "msg_reverted",
+                    type: "text",
+                    text: "reverted prompt",
+                  },
+                ],
+              },
+            ],
+            error: undefined,
+          };
         },
       },
     } as never;
@@ -2414,6 +2449,15 @@ describe("OpenCode adapter startTurn error handling", () => {
       /Failed to load OpenCode session ses_get_error.*session missing/,
     );
     expect(messagesCalls).toBe(0);
+
+    failGet = false;
+    expect(await Array.fromAsync(session.streamHistory())).toEqual([
+      {
+        type: "timeline",
+        provider: "opencode",
+        item: { type: "user_message", text: "kept prompt", messageId: "msg_kept" },
+      },
+    ]);
   });
 
   test("leaves agent unregistered with no paseo.db row when session.messages fails, then imports on retry", async () => {
