@@ -7,6 +7,14 @@ export interface TerminalCommandOptions extends CommandOptions {
   host?: string;
 }
 
+export async function writeStructuredTerminalOutput(format: "json" | "yaml", data: unknown) {
+  const output =
+    format === "json"
+      ? JSON.stringify(data, null, 2)
+      : (await import("../../output/yaml.js")).renderYamlDoc(data);
+  process.stdout.write(output + "\n");
+}
+
 interface TerminalLike {
   id: string;
   name?: string | null;

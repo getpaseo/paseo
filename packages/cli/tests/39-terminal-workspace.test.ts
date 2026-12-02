@@ -58,13 +58,17 @@ try {
   await waitForTerminalOutput(ctx.paseo, terminal.id, "READY");
   const captureArgs = ["terminal", "capture", terminal.id];
   const capture = await cli(captureArgs);
+  const quietCapture = await ctx.paseo(["-q", ...captureArgs]);
+  assert.equal(quietCapture.exitCode, 0, quietCapture.stderr);
+  assert.equal(quietCapture.stdout, capture.lines.join("\n") + "\n");
+  assert.deepEqual(await cli(["-q", ...captureArgs]), capture);
   const formatted = await ctx.paseo(["--format", "json", ...captureArgs]);
   assert.equal(formatted.exitCode, 0, formatted.stderr);
   assert.deepEqual(JSON.parse(formatted.stdout), capture);
   const blank = await ctx.paseo([...captureArgs, "--start", "-1", "--end", "-1"]);
   assert.equal(blank.exitCode, 0, blank.stderr);
   assert.equal(blank.stdout, "\n");
-  assert.deepEqual(await cli(["terminal", "send-keys", terminal.id, "-l", "Enter"]), {
+  assert.deepEqual(await cli(["-q", "terminal", "send-keys", terminal.id, "-l", "Enter"]), {
     terminalId: terminal.id,
     keysSent: 5,
   });
@@ -76,6 +80,10 @@ try {
     keysSent: 1,
   });
   await waitForTerminalOutput(ctx.paseo, terminal.id, "HEX:456e7465720d");
+  const quietSend = await ctx.paseo(["-q", "terminal", "send-keys", terminal.id, "-l", "A"]);
+  assert.equal(quietSend.exitCode, 0, quietSend.stderr);
+  assert.equal(quietSend.stdout, "");
+  await waitForTerminalOutput(ctx.paseo, terminal.id, "HEX:456e7465720d41");
   assert.deepEqual(await cli(["terminal", "kill", terminal.id]), {
     terminalId: terminal.id,
     success: true,

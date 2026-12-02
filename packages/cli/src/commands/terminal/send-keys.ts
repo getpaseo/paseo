@@ -1,9 +1,11 @@
 import type { Command } from "commander";
-import { terminalIoResult } from "./schema.js";
+import { renderErrorAsync, toCommandError } from "../../output/render-async.js";
+import { extractOutputOptions } from "../../output/with-output.js";
 import {
   connectTerminalClient,
   resolveTerminalId,
   toTerminalCommandError,
+  writeStructuredTerminalOutput,
   type TerminalCommandOptions,
 } from "./shared.js";
 
@@ -16,7 +18,25 @@ export async function runSendKeysCommand(
   keys: string[],
   options: TerminalSendKeysOptions,
   _command: Command,
-) {
+): Promise<void> {
+  const outputOptions = extractOutputOptions(options);
+  try {
+    const payload = await executeSendKeysCommand(terminalId, keys, options);
+    if (outputOptions.format !== "table") {
+      await writeStructuredTerminalOutput(outputOptions.format, payload);
+    }
+  } catch (err) {
+    const output = await renderErrorAsync(toCommandError(err), outputOptions);
+    process.stderr.write(output + "\n");
+    process.exit(1);
+  }
+}
+
+async function executeSendKeysCommand(
+  terminalId: string,
+  keys: string[],
+  options: TerminalSendKeysOptions,
+): Promise<{ terminalId: string; keysSent: number }> {
   const { client, close } = await connectTerminalClient(options.daemonTarget);
 
   try {
@@ -32,7 +52,10 @@ export async function runSendKeysCommand(
     const terminal = client.terminals.ref(resolvedId);
     const keysSent = options.literal ? terminal.write(keys.join("")) : terminal.sendKeys(keys);
 
-    return terminalIoResult({ terminalId: resolvedId, keysSent });
+    return {
+      terminalId: resolvedId,
+      keysSent,
+    };
   } catch (err) {
     throw toTerminalCommandError("TERMINAL_SEND_KEYS_FAILED", "send terminal keys", err);
   } finally {

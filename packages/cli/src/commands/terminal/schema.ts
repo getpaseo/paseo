@@ -1,15 +1,7 @@
 import type { PaseoTerminal } from "@getpaseo/client";
-import type { OutputSchema, SingleResult } from "../../output/index.js";
+import type { OutputSchema } from "../../output/index.js";
 
 export type TerminalRow = PaseoTerminal;
-
-export function terminalIoResult<T extends { terminalId: string }>(data: T): SingleResult<T> {
-  return {
-    type: "single",
-    data,
-    schema: { idField: "terminalId", columns: [], renderHuman: () => "" },
-  };
-}
 
 export interface TerminalKillRow {
   terminalId: string;

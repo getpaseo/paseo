@@ -1,6 +1,10 @@
 import { Command, Option } from "commander";
 import { withOutput } from "../../output/index.js";
-import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
+import {
+  addDaemonHostOption,
+  addJsonAndDaemonHostOptions,
+  withGlobalOptions,
+} from "../../utils/command-options.js";
 import { runCaptureCommand } from "./capture.js";
 import { runCreateCommand } from "./create.js";
 import { runKillCommand } from "./kill.js";
@@ -37,7 +41,7 @@ export function createTerminalCommand(): Command {
       .argument("<terminal-id>", "Terminal ID, ID prefix, or name"),
   ).action(withOutput(runKillCommand));
 
-  addJsonAndDaemonHostOptions(
+  addDaemonHostOption(
     terminal
       .command("capture")
       .description("Capture terminal output")
@@ -45,17 +49,19 @@ export function createTerminalCommand(): Command {
       .option("--start <n>", "Capture start line")
       .option("--end <n>", "Capture end line")
       .option("-S, --scrollback", "Capture from the beginning of scrollback")
-      .option("--ansi", "Preserve ANSI escape codes"),
-  ).action(withOutput(runCaptureCommand));
+      .option("--ansi", "Preserve ANSI escape codes")
+      .option("--json", "Output in JSON format"),
+  ).action(withGlobalOptions(runCaptureCommand));
 
-  addJsonAndDaemonHostOptions(
+  addDaemonHostOption(
     terminal
       .command("send-keys")
       .description("Send keys to a terminal")
       .argument("<terminal-id>", "Terminal ID, ID prefix, or name")
       .argument("<keys...>", "Keys to send")
-      .option("-l, --literal", "Send raw keys without interpreting special tokens"),
-  ).action(withOutput(runSendKeysCommand));
+      .option("-l, --literal", "Send raw keys without interpreting special tokens")
+      .option("--json", "Output in JSON format"),
+  ).action(withGlobalOptions(runSendKeysCommand));
 
   return terminal;
 }
