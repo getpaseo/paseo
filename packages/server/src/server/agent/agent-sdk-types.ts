@@ -863,6 +863,8 @@ export interface AgentSession {
   getAvailableModes(): Promise<AgentMode[]>;
   getCurrentMode(): Promise<string | null>;
   setMode(modeId: string): Promise<void | AgentProviderNotice>;
+  /** Validate a mode change for prompt startup and provide a rollback when the current mode is null. */
+  preparePromptModeChange?(modeId: string): (() => Promise<void>) | undefined;
   getPendingPermissions(): AgentPermissionRequest[];
   respondToPermission(
     requestId: string,

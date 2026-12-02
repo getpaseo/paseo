@@ -500,6 +500,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     getAvailableModes: () => inner.getAvailableModes(),
     getCurrentMode: () => inner.getCurrentMode(),
     setMode: (modeId) => inner.setMode(modeId),
+    preparePromptModeChange: inner.preparePromptModeChange?.bind(inner),
     getPendingPermissions: () => inner.getPendingPermissions(),
     respondToPermission: (requestId, response) => inner.respondToPermission(requestId, response),
     describePersistence: () => mapPersistenceHandle(provider, inner.describePersistence()),

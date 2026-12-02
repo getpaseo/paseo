@@ -17424,15 +17424,23 @@ test("an idle-only prompt waits for idle and checks admission before handoff", a
 });
 
 class PromptModeTestSession extends SteeringTestSession {
-  mode = "mode-a";
-  readonly modeAtStart: string[] = [];
-  readonly modeAtInterrupt: string[] = [];
+  mode: string | null = "mode-a";
+  readonly modeAtStart: (string | null)[] = [];
+  readonly modeAtInterrupt: (string | null)[] = [];
   readonly setModeCalls: string[] = [];
+  canRestoreDefault = false;
   applyMode?: (mode: string) => Promise<void>;
   startError?: Error;
 
   override async getCurrentMode() {
     return this.mode;
+  }
+
+  preparePromptModeChange() {
+    if (!this.canRestoreDefault || this.mode !== null) return;
+    return async () => {
+      this.mode = null;
+    };
   }
 
   override async setMode(mode?: string) {
@@ -17457,9 +17465,14 @@ class PromptModeTestSession extends SteeringTestSession {
   }
 }
 
-async function createPromptModeScenario() {
+async function createPromptModeScenario({
+  mode = "mode-a",
+  canRestoreDefault = false,
+}: { mode?: string | null; canRestoreDefault?: boolean } = {}) {
   const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-mode-"));
   const session = new PromptModeTestSession({ provider: "codex", cwd: workdir });
+  session.mode = mode;
+  session.canRestoreDefault = canRestoreDefault;
   const client = new (class extends TestAgentClient {
     override async createSession(): Promise<AgentSession> {
       return session;
@@ -17480,6 +17493,76 @@ async function createPromptModeScenario() {
     },
   };
 }
+
+test("a prompt can select a mode from a restorable provider default", async () => {
+  const { session, sendParams, cleanup } = await createPromptModeScenario({
+    mode: null,
+    canRestoreDefault: true,
+  });
+  try {
+    await dispatchStarted(
+      await sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "first prompt",
+        sessionMode: "mode-b",
+        idleOnly: true,
+      }),
+    );
+    expect(session.modeAtStart).toEqual(["mode-b"]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("a failed start restores the provider default before the next prompt", async () => {
+  const { session, manager, sendParams, cleanup } = await createPromptModeScenario({
+    mode: null,
+    canRestoreDefault: true,
+  });
+  session.startError = new Error("Prompt rejected by provider");
+  try {
+    await expect(
+      sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "rejected prompt",
+        sessionMode: "mode-b",
+        idleOnly: true,
+      }).then(dispatchStarted),
+    ).rejects.toThrow("Prompt rejected by provider");
+    expect(session.mode).toBeNull();
+    expect(manager.getAgent(sendParams.agentId)?.config.modeId).toBeUndefined();
+
+    session.startError = undefined;
+    await dispatchStarted(
+      await sendPreparedPromptToAgent({ ...sendParams, prompt: "next prompt", idleOnly: true }),
+    );
+    expect(session.modeAtStart).toEqual(["mode-b", null]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("a prompt cannot change an unnamed mode the provider cannot restore", async () => {
+  const { session, sendParams, cleanup } = await createPromptModeScenario({ mode: null });
+  try {
+    await expect(
+      sendPreparedPromptToAgent({
+        ...sendParams,
+        prompt: "rejected prompt",
+        sessionMode: "mode-b",
+        idleOnly: true,
+      }).then(dispatchStarted),
+    ).rejects.toThrow("the provider cannot restore its current mode");
+    expect(session.setModeCalls).toEqual([]);
+
+    await dispatchStarted(
+      await sendPreparedPromptToAgent({ ...sendParams, prompt: "next prompt", idleOnly: true }),
+    );
+    expect(session.modeAtStart).toEqual([null]);
+  } finally {
+    await cleanup();
+  }
+});
 
 test("a prompt changing mode owns the foreground slot through provider startup", async () => {
   const { session, manager, sendParams, cleanup } = await createPromptModeScenario();
@@ -17565,6 +17648,53 @@ test.each(["mode change", "turn start"] as const)(
     }
   },
 );
+
+test("a failed rollback blocks prompts and persists the previous approved mode", async () => {
+  const { session, manager, sendParams, cleanup } = await createPromptModeScenario();
+  session.startError = new Error("Prompt rejected by provider");
+  session.applyMode = async (mode) => {
+    if (mode === "mode-a") {
+      session.mode = "mode-b";
+      throw new Error("Provider refused the rollback");
+    }
+  };
+  const send = (prompt: string, sessionMode?: string) =>
+    sendPreparedPromptToAgent({ ...sendParams, prompt, sessionMode, idleOnly: true }).then(
+      dispatchStarted,
+    );
+  try {
+    await expect(send("rejected prompt", "mode-b")).rejects.toThrow("failed to restore");
+    await expect(send("blocked prompt")).rejects.toThrow("Session mode could not be restored");
+    expect(session.modeAtStart).toEqual(["mode-b"]);
+
+    session.pushEvent({
+      type: "mode_changed",
+      provider: "codex",
+      currentModeId: "mode-b",
+      availableModes: [],
+    });
+    await manager.flush();
+    const stored = await sendParams.agentStorage.get(sendParams.agentId);
+    expect(stored?.lastModeId).toBe("mode-a");
+    expect(stored?.config?.modeId).toBe("mode-a");
+
+    session.applyMode = async () => {
+      session.mode = "mode-b";
+    };
+    await expect(manager.setAgentMode(sendParams.agentId, "mode-a")).rejects.toThrow(
+      "Provider did not select mode",
+    );
+    await expect(send("still blocked")).rejects.toThrow("Session mode could not be restored");
+
+    session.applyMode = undefined;
+    session.startError = undefined;
+    await manager.setAgentMode(sendParams.agentId, "mode-a");
+    await send("next prompt");
+    expect(session.modeAtStart).toEqual(["mode-b", "mode-a"]);
+  } finally {
+    await cleanup();
+  }
+});
 
 test("Stop cancels mode setup without releasing the slot before rollback", async () => {
   const { session, manager, sendParams, cleanup } = await createPromptModeScenario();

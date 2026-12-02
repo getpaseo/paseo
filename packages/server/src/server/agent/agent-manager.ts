@@ -3721,28 +3721,46 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(
         agentId,
-        (agent) => this.setSessionMode(agent, modeId),
+        (agent) => this.setSessionMode({ agent, modeId }),
         options,
       ),
     );
   }
 
-  private async setSessionMode(
-    agent: ActiveManagedAgent,
-    modeId: string,
-  ): Promise<AgentProviderNotice | null> {
+  private async setSessionMode({
+    agent,
+    modeId,
+  }: {
+    agent: ActiveManagedAgent;
+    modeId: string;
+  }): Promise<AgentProviderNotice | null> {
     const notice = (await agent.session.setMode(modeId)) ?? null;
     await this.drainSessionEvents(agent.id);
-    const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
-    this.applyObservedMode(agent, currentMode);
-    if (agent.activeTurnId && notice !== MODE_APPLIES_NEXT_TURN_NOTICE) {
-      agent.activeTurnModeId = currentMode;
+    const observedMode = await agent.session.getCurrentMode();
+    if (this.sessionsWithFailedModeRestore.has(agent.session) && observedMode !== modeId) {
+      throw new Error(`Provider did not select mode '${modeId}'`);
     }
-    if (agent.runtimeInfo) agent.runtimeInfo = { ...agent.runtimeInfo, modeId: currentMode };
+    this.publishSessionMode({ agent, modeId: observedMode ?? modeId, notice });
+    return notice;
+  }
+
+  private publishSessionMode({
+    agent,
+    modeId,
+    notice,
+  }: {
+    agent: ActiveManagedAgent;
+    modeId: string | null;
+    notice: AgentProviderNotice | null;
+  }): void {
     this.sessionsWithFailedModeRestore.delete(agent.session);
+    this.applyObservedMode(agent, modeId);
+    if (agent.activeTurnId && notice !== MODE_APPLIES_NEXT_TURN_NOTICE) {
+      agent.activeTurnModeId = modeId;
+    }
+    if (agent.runtimeInfo) agent.runtimeInfo = { ...agent.runtimeInfo, modeId };
     this.touchUpdatedAt(agent);
     this.emitState(agent);
-    return notice;
   }
 
   async setAgentModel(
@@ -4416,7 +4434,7 @@ export class AgentManager {
     onAccepted?: () => void | Promise<void>,
   ): Promise<boolean> {
     const agent = await this.findOutOfBandRecipient(agentId);
-    if (!agent) return false;
+    if (!agent || this.sessionsWithFailedModeRestore.has(agent.session)) return false;
     // Providers parse slash commands from the raw text, so a command another agent sent
     // must reach them without its sender envelope.
     const agentMessage = typeof prompt === "string" ? parseAgentMessage(prompt) : null;
@@ -4589,13 +4607,19 @@ export class AgentManager {
     }
   }
 
-  private startTurnWithMode(
-    agent: ActiveManagedAgent,
-    pendingRun: PendingForegroundRun,
-    mode: ForegroundPromptMode,
-    admit: ForegroundPromptStart["admit"],
-    start: () => Promise<{ turnId: string }>,
-  ): Promise<{ turnId: string }> {
+  private startTurnWithMode({
+    agent,
+    pendingRun,
+    mode,
+    admit,
+    start,
+  }: {
+    agent: ActiveManagedAgent;
+    pendingRun: PendingForegroundRun;
+    mode: ForegroundPromptMode;
+    admit: ForegroundPromptStart["admit"];
+    start: () => Promise<{ turnId: string }>;
+  }): Promise<{ turnId: string }> {
     // Keep an explicit settings edit or a session reload from overtaking startup or rollback.
     return this.runLifecycleMutation(agent.id, async () => {
       const assertAdmitted = () => {
@@ -4606,18 +4630,20 @@ export class AgentManager {
       assertAdmitted();
       this.assertSettingsMutationAllowedDuringSwitch(agent.id);
       await this.drainSessionEvents(agent.id);
-      const previousMode =
-        agent.currentModeId ?? (await agent.session.getCurrentMode()) ?? agent.config.modeId;
+      const previousMode = await agent.session.getCurrentMode();
       assertAdmitted();
-      if (previousMode == null) {
+      const changeMode = previousMode !== mode.id;
+      const restoreDefault = changeMode
+        ? agent.session.preparePromptModeChange?.(mode.id)
+        : undefined;
+      if (changeMode && previousMode === null && !restoreDefault) {
         throw new Error(
-          `Cannot change the mode for agent ${agent.id}: its current mode is unknown`,
+          "Cannot change mode for this prompt because the provider cannot restore its current mode. Set the session mode explicitly before sending.",
         );
       }
-      const changeMode = previousMode !== mode.id;
       try {
         if (changeMode) {
-          await this.setSessionMode(agent, mode.id);
+          await this.setSessionMode({ agent, modeId: mode.id });
           if (agent.currentModeId !== mode.id) {
             throw new Error(`Provider did not select mode '${mode.id}'`);
           }
@@ -4631,14 +4657,29 @@ export class AgentManager {
         if (changeMode) {
           pendingRun.modeStart = "canceled";
           try {
-            await this.setSessionMode(agent, previousMode);
-            if (agent.currentModeId !== previousMode) {
-              throw new Error(`Provider did not restore mode '${previousMode}'`, { cause: error });
+            if (previousMode !== null) {
+              await this.setSessionMode({ agent, modeId: previousMode });
+            } else {
+              await restoreDefault?.();
+              await this.drainSessionEvents(agent.id);
+            }
+            if ((await agent.session.getCurrentMode()) !== previousMode) {
+              throw new Error(
+                previousMode === null
+                  ? "Provider did not restore its default mode"
+                  : `Provider did not restore mode '${previousMode}'`,
+                { cause: error },
+              );
+            }
+            if (previousMode === null) {
+              agent.config.modeId = undefined;
+              this.publishSessionMode({ agent, modeId: null, notice: null });
             }
           } catch (restoreError) {
             // Recover on an explicit settings edit or by reopening with the saved mode.
             this.sessionsWithFailedModeRestore.add(agent.session);
-            agent.config.modeId = previousMode;
+            agent.currentModeId = null;
+            agent.config.modeId = previousMode ?? undefined;
             this.logger.error(
               { err: restoreError, agentId: agent.id },
               "Failed to restore session mode after a rejected prompt",
@@ -4688,13 +4729,13 @@ export class AgentManager {
         return agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       };
       const result = promptStart?.mode
-        ? await this.startTurnWithMode(
+        ? await this.startTurnWithMode({
             agent,
             pendingRun,
-            promptStart.mode,
-            promptStart.admit,
+            mode: promptStart.mode,
+            admit: promptStart.admit,
             start,
-          )
+          })
         : await start();
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(options);
@@ -4868,16 +4909,22 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions,
     promptStart?: ForegroundPromptStart,
   ): AsyncGenerator<AgentStreamEvent> {
-    return this.reserveForegroundRun(agentId, prompt, options, promptStart);
+    return this.reserveForegroundRun({ agentId, prompt, options, promptStart });
   }
 
-  private reserveForegroundRun(
-    agentId: string,
-    prompt: AgentPromptInput,
-    options?: AgentPromptSubmissionOptions,
-    promptStart?: ForegroundPromptStart,
+  private reserveForegroundRun({
+    agentId,
+    prompt,
+    options,
+    promptStart,
     isReplacement = false,
-  ): AsyncGenerator<AgentStreamEvent> {
+  }: {
+    agentId: string;
+    prompt: AgentPromptInput;
+    options?: AgentPromptSubmissionOptions;
+    promptStart?: ForegroundPromptStart;
+    isReplacement?: boolean;
+  }): AsyncGenerator<AgentStreamEvent> {
     if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
       return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
     const existingAgent = this.requireSessionAgent(agentId);
@@ -4898,7 +4945,7 @@ export class AgentManager {
       "agent.manager.stream.request",
     );
     const switchReservationToken = promptStart?.switchReservationToken;
-    this.assertForegroundSlotAvailable(existingAgent, switchReservationToken, isReplacement);
+    this.assertForegroundSlotAvailable({ existingAgent, switchReservationToken, isReplacement });
 
     const agent = existingAgent;
     agent.lastError = undefined;
@@ -5035,11 +5082,15 @@ export class AgentManager {
     return streamForwarder;
   }
 
-  private assertForegroundSlotAvailable(
-    existingAgent: ActiveManagedAgent,
-    switchReservationToken: string | undefined,
-    isReplacement: boolean,
-  ): void {
+  private assertForegroundSlotAvailable({
+    existingAgent,
+    switchReservationToken,
+    isReplacement,
+  }: {
+    existingAgent: ActiveManagedAgent;
+    switchReservationToken: string | undefined;
+    isReplacement: boolean;
+  }): void {
     const agentId = existingAgent.id;
     if (
       existingAgent.activeForegroundTurnId ||
@@ -5372,7 +5423,13 @@ export class AgentManager {
           }
           return {
             status: "reserved" as const,
-            iterator: this.reserveForegroundRun(agent.id, prompt, options, promptStart, true),
+            iterator: this.reserveForegroundRun({
+              agentId: agent.id,
+              prompt,
+              options,
+              promptStart,
+              isReplacement: true,
+            }),
           };
         } catch (error) {
           agent.pendingReplacement = false;
@@ -6902,6 +6959,8 @@ export class AgentManager {
    * mode from it, so leaving it stale silently downgrades the mode on resume.
    */
   private applyObservedMode(agent: ActiveManagedAgent, modeId: string | null): void {
+    // Keep the last approved mode in storage until the provider confirms an explicit edit.
+    if (this.sessionsWithFailedModeRestore.has(agent.session)) return;
     agent.currentModeId = modeId;
     if (modeId != null) {
       agent.config.modeId = modeId;
