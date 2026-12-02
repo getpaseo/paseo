@@ -19,7 +19,12 @@ import type {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
-import { runAcpProvider, type AcpStreamMessage } from "./acp.js";
+import {
+  runAcpProvider,
+  type AcpStreamMessage,
+  type AcpTransformer,
+  type AcpTurnEndContext,
+} from "./acp.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -7457,6 +7462,46 @@ describe("ACP tool call rows", () => {
     }
   });
 
+  it("returns enough sessions and closes the connection when another page stalls", async () => {
+    const harness = connectorHarness({
+      capabilities: { sessionCapabilities: { list: {} } },
+      handleRequest(runtime, request) {
+        if (request.method !== "session/list") return false;
+        const { cursor } = request.params as { cursor?: string };
+        if (!cursor) {
+          runtime.respond(request, {
+            sessions: [{ sessionId: "s1", cwd: "/repo", title: "First page" }],
+            nextCursor: "stalled",
+          });
+        }
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "stalled-listing",
+      label: "Stalled listing",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.list"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const findListing = () =>
+      harness.instances.find((instance) => countRequests(instance, "session/list") > 0);
+    try {
+      await connection.send({ type: "sessions", requestId: "list", limit: 1 });
+      const listed = await waitForEvent(events, (event) => event.type === "sessions");
+      expect(listed).toMatchObject({ sessions: [{ title: "First page" }] });
+      await expect.poll(findListing).toMatchObject({ readsCanceled: true, writesClosed: true });
+      const requests = findListing()?.requests.filter(
+        (request) => request.method === "session/list",
+      );
+      expect(requests?.map((request) => request.params)).toEqual([{}, { cursor: "stalled" }]);
+    } finally {
+      const listing = findListing();
+      if (listing && !listing.readsCanceled) listing.closeFromAgent();
+      await connection.close();
+    }
+  });
+
   it("resumes the generic ACP adapter's saved Auto Accept toggle in the unattended mode", async () => {
     const harness = connectorHarness({
       configOptions: [
@@ -8677,6 +8722,552 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("turnEnd transformer hook", () => {
+  it("fails an end_turn prompt when turnEnd reports a failure and clears prior text across tool calls", async () => {
+    const contexts: AcpTurnEndContext[] = [];
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const params = request.params as { sessionId: string; prompt: Array<{ text?: string }> };
+        const promptText = params.prompt.map((part) => part.text ?? "").join("");
+        if (promptText === "fail-turn") {
+          instance.notify("session/update", {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "fatal: stream aborted" },
+            },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        if (promptText === "tool-after-message") {
+          instance.notify("session/update", {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "fatal: stream aborted" },
+            },
+          });
+          instance.notify("session/update", {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "t1",
+              title: "Check status",
+              status: "completed",
+            },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        return false;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "turn-end-acp",
+      label: "TurnEnd ACP",
+      connector: harness.connector,
+      transformers: [
+        {
+          turnEnd(context) {
+            contexts.push(context);
+            if (context.lastAssistantMessage === "fatal: stream aborted") {
+              return { state: "failed", error: { message: "stream aborted" } };
+            }
+            return null;
+          },
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "m-fail",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "fail-turn" }] },
+        },
+      });
+      expect(
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:m-fail" &&
+            event.state !== "started",
+        ),
+      ).toEqual({
+        type: "session.turn",
+        sessionId: "session-1",
+        turnId: "acp:m-fail",
+        state: "failed",
+        error: { message: "stream aborted" },
+      });
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "m-tool",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "tool-after-message" }] },
+        },
+      });
+      expect(
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:m-tool" &&
+            event.state !== "started",
+        ),
+      ).toEqual({
+        type: "session.turn",
+        sessionId: "session-1",
+        turnId: "acp:m-tool",
+        state: "completed",
+      });
+
+      expect(contexts).toStrictEqual([
+        {
+          sessionId: "session-1",
+          stopReason: "end_turn",
+          lastAssistantMessage: "fatal: stream aborted",
+        },
+        { sessionId: "session-1", stopReason: "end_turn", lastAssistantMessage: undefined },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  const executorFailure = {
+    message: "Executor failed",
+    code: "executor",
+    diagnostic: "native trace",
+  };
+  const failOnExecutorMessage: AcpTransformer = {
+    turnEnd: ({ lastAssistantMessage }) =>
+      lastAssistantMessage === executorFailure.message
+        ? { state: "failed", error: executorFailure }
+        : null,
+  };
+  const promptInput = (
+    clientMessageId: string,
+    delivery: "auto" | "steer",
+    text: string,
+  ): ProviderInput => ({
+    type: "session.prompt",
+    sessionId: "session-1",
+    prompt: {
+      clientMessageId,
+      delivery,
+      input: { type: "message", content: [{ type: "text", text }] },
+    },
+  });
+  const isTerminalTurn = (event: ProviderEvent) =>
+    event.type === "session.turn" && event.state !== "started";
+
+  it("drops the last assistant message when a tool call update follows it", async () => {
+    const { connector } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const notify = (update: unknown) =>
+          instance.notify("session/update", { sessionId: "connector-session", update });
+        notify({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Build" });
+        notify(textChunk(executorFailure.message));
+        notify({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "tool-update-acp",
+      label: "Tool Update ACP",
+      connector,
+      transformers: [failOnExecutorMessage],
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send(promptInput("tool-update", "auto", "go"));
+      expect(await waitForEvent(events, isTerminalTurn)).toMatchObject({ state: "completed" });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it.each([
+    {
+      secondReply: "Second steer reached the agent",
+      expected: { state: "completed" },
+    },
+    {
+      secondReply: executorFailure.message,
+      expected: { state: "failed", error: executorFailure },
+    },
+  ])(
+    "delivers a queued steer after a failed steer and settles on its reply: $expected.state",
+    async ({ secondReply, expected }) => {
+      const firstSteer = Promise.withResolvers<() => void>();
+      const { connector } = connectorHarness({
+        handleRequest(instance, request) {
+          if (request.method !== "session/prompt") return false;
+          const params = request.params as { prompt: Array<{ text?: string }> };
+          const text = params.prompt[0]?.text;
+          const notify = (update: unknown) =>
+            instance.notify("session/update", { sessionId: "connector-session", update });
+          if (text === "start") {
+            notify({
+              sessionUpdate: "tool_call",
+              toolCallId: "background",
+              title: "Long background job",
+              status: "in_progress",
+            });
+            instance.respond(request, {
+              stopReason: "end_turn",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            });
+          } else if (text === "first steer") {
+            firstSteer.resolve(() => {
+              notify(textChunk(executorFailure.message));
+              instance.respond(request, { stopReason: "end_turn" });
+            });
+          } else {
+            notify({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "background",
+              status: "completed",
+            });
+            notify(textChunk(secondReply));
+            instance.respond(request, { stopReason: "end_turn" });
+          }
+          return true;
+        },
+      });
+      const connection = await runAcpProvider({
+        id: "queued-steer",
+        label: "Queued Steer",
+        connector,
+        acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 10, quietLimitMs: 100 } },
+        transformers: [failOnExecutorMessage],
+      }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer"] });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        await connection.send(openInput());
+        await waitForEvent(events, (event) => event.type === "session.ready");
+        await connection.send(promptInput("queued-turn", "auto", "start"));
+        await waitForEvent(events, (event) => event.type === "session.usage");
+        await connection.send(promptInput("steer-1", "steer", "first steer"));
+        const finishFirstSteer = await firstSteer.promise;
+        await connection.send(promptInput("steer-2", "steer", "second steer"));
+        await waitForEvent(
+          events,
+          (event) => event.type === "session.prompt_result" && event.clientMessageId === "steer-2",
+        );
+        finishFirstSteer();
+
+        expect(await waitForEvent(events, isTerminalTurn)).toMatchObject(expected);
+        expect(events.filter((event) => event.type === "session.notice")).toEqual([
+          {
+            type: "session.notice",
+            sessionId: "session-1",
+            notice: {
+              id: "acp:steer-error:steer-1",
+              severity: "error",
+              title: "Follow-up prompt failed",
+              description: executorFailure.message,
+            },
+          },
+        ]);
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "timeline.item",
+            item: expect.objectContaining({ type: "assistant_message", text: secondReply }),
+          }),
+        );
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+});
+
+describe("includeToolCall", () => {
+  type PermissionEvent = Extract<ProviderEvent, { type: "session.permission" }>;
+  const excludeChildCalls = (toolCall: { id: string }) => !toolCall.id.startsWith("child:");
+  const childRunCommand = {
+    sessionUpdate: "tool_call",
+    toolCallId: "child:1",
+    name: "run_command",
+    title: "Run command",
+    kind: "execute",
+    status: "pending",
+    rawInput: { command: "cat /etc/hostname", cwd: "/repo" },
+  };
+
+  async function runTurn(options: {
+    acpOptions: NonNullable<Parameters<typeof runAcpProvider>[0]["acpOptions"]>;
+    configOptions?: ConnectorHarnessOptions["configOptions"];
+    agent(instance: ConnectorInstance, request: AcpRequestMessage): Promise<void>;
+  }) {
+    const turnEnds: AcpTurnEndContext[] = [];
+    const harness = connectorHarness({
+      configOptions: options.configOptions,
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        void options.agent(instance, request);
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "include-tool-call",
+      label: "Include tool call",
+      connector: harness.connector,
+      acpOptions: options.acpOptions,
+      transformers: [
+        {
+          turnEnd(context) {
+            turnEnds.push(context);
+            return null;
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message", "permission"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Go" }] },
+      },
+    });
+    const timeline = () =>
+      events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+    return {
+      connection,
+      events,
+      turnEnds,
+      agent: () => harness.instances[1]!,
+      toolRows: () => timeline().filter((item) => item.type === "tool_call"),
+      messages: () => {
+        const texts = new Map<string, string>();
+        for (const item of timeline())
+          if (item.type === "assistant_message") texts.set(item.id, item.text);
+        return [...texts.values()];
+      },
+      settledTurns: () =>
+        events.filter((event) => event.type === "session.turn" && event.state !== "started"),
+    };
+  }
+
+  const notify = (instance: ConnectorInstance, update: unknown) =>
+    instance.notify("session/update", { sessionId: "connector-session", update });
+
+  it("keeps excluded tool calls out of the timeline, the streamed message, and the turn", async () => {
+    const turn = await runTurn({
+      acpOptions: {
+        includeToolCall: excludeChildCalls,
+        deferTurnOnRunningTools: { settleDelayMs: 20, quietLimitMs: 500 },
+      },
+      async agent(instance, request) {
+        notify(instance, textChunk("See [local.txt](file:///tmp/pro"));
+        notify(instance, childRunCommand);
+        notify(instance, textChunk("be/local.txt) and `SIG"));
+        notify(instance, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "child:1",
+          status: "completed",
+        });
+        notify(instance, textChunk("INT`."));
+        // A relayed child call still running when the parent ends its reply.
+        notify(instance, { ...childRunCommand, toolCallId: "child:2", status: "in_progress" });
+        instance.respond(request, { stopReason: "end_turn" });
+      },
+    });
+    try {
+      await waitForEvent(
+        turn.events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(turn.messages()).toEqual([
+        "See [local.txt](file:///tmp/probe/local.txt) and `SIGINT`.",
+      ]);
+      expect(turn.toolRows()).toEqual([]);
+      expect(turn.turnEnds.map((context) => context.lastAssistantMessage)).toEqual([
+        "See [local.txt](file:///tmp/probe/local.txt) and `SIGINT`.",
+      ]);
+    } finally {
+      await turn.connection.close();
+    }
+  });
+
+  it("treats included tool calls as message boundaries that keep the turn open", async () => {
+    const turn = await runTurn({
+      acpOptions: {
+        includeToolCall: excludeChildCalls,
+        deferTurnOnRunningTools: { settleDelayMs: 20, quietLimitMs: 500 },
+      },
+      async agent(instance, request) {
+        notify(instance, textChunk("Before"));
+        notify(instance, { ...childRunCommand, toolCallId: "call_1", status: "in_progress" });
+        notify(instance, textChunk("After"));
+        notify(instance, { sessionUpdate: "tool_call_update", toolCallId: "call_1", title: "Run" });
+        instance.respond(request, { stopReason: "end_turn" });
+      },
+    });
+    try {
+      await waitForEvent(
+        turn.events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "assistant_message" &&
+          event.item.text === "After",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(turn.settledTurns()).toEqual([]);
+
+      notify(turn.agent(), {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call_1",
+        status: "completed",
+      });
+      notify(turn.agent(), { sessionUpdate: "usage_update", used: 100, size: 1000 });
+      await waitForEvent(
+        turn.events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(turn.messages()).toEqual(["Before", "After"]);
+      expect(turn.toolRows().map((row) => [row.callId, row.status])).toEqual([
+        ["call_1", "running"],
+        ["call_1", "running"],
+        ["call_1", "completed"],
+      ]);
+      expect(turn.turnEnds[0]?.lastAssistantMessage).toBeUndefined();
+    } finally {
+      await turn.connection.close();
+    }
+  });
+
+  const modeOption = {
+    id: "mode",
+    name: "Mode",
+    category: "mode",
+    type: "select",
+    currentValue: "default",
+    options: [{ value: "default", name: "Default" }],
+  };
+  const permissionOptions = [
+    { optionId: "allow", name: "Allow", kind: "allow_once" },
+    { optionId: "reject", name: "Reject", kind: "reject_once" },
+  ];
+
+  it("auto-accepts a permission request for an excluded tool call", async () => {
+    let outcome: unknown;
+    const turn = await runTurn({
+      configOptions: [modeOption],
+      acpOptions: {
+        includeToolCall: excludeChildCalls,
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access" },
+          nativeMode: "default",
+          default: true,
+        },
+      },
+      async agent(instance, request) {
+        notify(instance, childRunCommand);
+        outcome = await instance.request("session/request_permission", {
+          sessionId: "connector-session",
+          toolCall: { toolCallId: "child:1" },
+          options: permissionOptions,
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "child:1",
+          status: "completed",
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+      },
+    });
+    try {
+      await waitForEvent(
+        turn.events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(outcome).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+      expect(turn.events.some((event) => event.type === "session.permission")).toBe(false);
+      expect(turn.toolRows()).toEqual([]);
+    } finally {
+      await turn.connection.close();
+    }
+  });
+
+  it("shows an excluded tool call's earlier input on its permission card", async () => {
+    let outcome: unknown;
+    const turn = await runTurn({
+      acpOptions: { includeToolCall: excludeChildCalls },
+      async agent(instance, request) {
+        notify(instance, childRunCommand);
+        outcome = await instance.request("session/request_permission", {
+          sessionId: "connector-session",
+          toolCall: { toolCallId: "child:1" },
+          options: permissionOptions,
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "child:1",
+          status: "completed",
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+      },
+    });
+    try {
+      const permission = (await waitForEvent(
+        turn.events,
+        (event) => event.type === "session.permission",
+      )) as PermissionEvent;
+      expect(permission.request.detail).toEqual({
+        type: "shell",
+        command: "cat /etc/hostname",
+        cwd: "/repo",
+      });
+      await turn.connection.send({
+        type: "session.permission",
+        sessionId: "session-1",
+        permissionId: permission.request.id,
+        response: { behavior: "allow" },
+      });
+      await waitForEvent(
+        turn.events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(outcome).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+      expect(turn.toolRows()).toEqual([]);
+    } finally {
+      await turn.connection.close();
     }
   });
 });

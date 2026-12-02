@@ -146,7 +146,8 @@ interface SessionTestAccess {
       preferredId?: string,
       extras?: unknown,
     ): Promise<unknown>;
-    hydrateTimelineFromProvider(agentId: string): Promise<unknown>;
+    hasStoredHistory(agentId: string): Promise<boolean>;
+    reconcileProviderHistory(agentId: string): Promise<unknown>;
     getTimeline(agentId: string): readonly unknown[];
     setTitle(agentId: string, title: string): Promise<unknown>;
   };
@@ -361,7 +362,6 @@ function makeManagedAgent(input: {
     inFlightPermissionResponses: new Set(),
     pendingReplacement: false,
     persistence: null,
-    historyPrimed: true,
     lastUserMessageAt: null,
     attention: {
       requiresAttention: false,
@@ -1769,7 +1769,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
         subscribe: () => () => {},
         listAgents: () => [],
         getAgent: () => null,
-        archiveAgent: async () => {
+        archiveAgentForClient: async () => {
           const archivedAt = new Date().toISOString();
           Object.assign(archivedRecord, {
             archivedAt,
@@ -1777,11 +1777,6 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
           });
           return { archivedAt };
         },
-        archiveSnapshot: async (_agentId: string, archivedAt: string) => {
-          Object.assign(archivedRecord, { archivedAt, updatedAt: archivedAt });
-          return archivedRecord;
-        },
-        clearAgentAttention: async () => {},
         notifyAgentState: () => {},
       }),
       agentStorage: asAgentStorage({
@@ -2205,7 +2200,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
     archivedAt: null,
   };
   const killTerminal = vi.fn();
-  const cancelAgentRun = vi.fn(async () => ({ status: "settled" as const }));
+  const archiveAgentForClient = vi.fn(async () => ({ archivedAt }));
   const session = asTestSession(
     new Session({
       workspaceRuntimeStore: createWorkspaceRuntimeStore(),
@@ -2223,10 +2218,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
         subscribe: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-1" ? { id: agentId } : null),
-        hasInFlightRun: (agentId: string) => agentId === "agent-1",
-        cancelAgentRun,
-        archiveAgent: async () => ({ archivedAt }),
-        clearAgentAttention: async () => {},
+        archiveAgentForClient,
         notifyAgentState: () => {},
       }),
       agentStorage: asAgentStorage({
@@ -2324,7 +2316,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
     requestId: "req-close-items",
   });
 
-  expect(cancelAgentRun).toHaveBeenCalledWith("agent-1");
+  expect(archiveAgentForClient).toHaveBeenCalledWith("agent-1");
   expect(killTerminal).toHaveBeenCalledWith("term-1");
   expect(emitted.find((message) => message.type === "close_items_response")?.payload).toEqual({
     agents: [{ agentId: "agent-1", archivedAt }],
@@ -2398,25 +2390,24 @@ test("close_items_request archives stored agents that are not currently loaded",
         subscribe: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-live" ? { id: agentId } : null),
-        hasInFlightRun: () => false,
-        archiveAgent: async (agentId: string) => {
-          if (agentId !== "agent-live") {
-            throw new Error(`Unexpected live archive: ${agentId}`);
+        archiveAgentForClient: async (agentId: string) => {
+          if (agentId === "agent-live") {
+            liveRecord.archivedAt = liveArchivedAt;
+            liveRecord.updatedAt = liveArchivedAt;
+            return { archivedAt: liveArchivedAt };
           }
-          liveRecord.archivedAt = liveArchivedAt;
-          liveRecord.updatedAt = liveArchivedAt;
-          return { archivedAt: liveArchivedAt };
-        },
-        archiveSnapshot: async (_agentId: string, archivedAt: string) => {
+          if (agentId !== storedAgentId) {
+            throw new Error(`Unexpected archive: ${agentId}`);
+          }
+          const archivedAt = new Date().toISOString();
           storedRecord.archivedAt = archivedAt;
           storedRecord.updatedAt = archivedAt;
           storedRecord.status = "completed";
           storedRecord.requiresAttention = false;
           storedRecord.attentionReason = null;
           storedRecord.attentionTimestamp = null;
-          return storedRecord;
+          return { archivedAt };
         },
-        clearAgentAttention: async () => {},
         notifyAgentState: () => {},
       }),
       agentStorage: asAgentStorage({
@@ -2565,14 +2556,12 @@ test("close_items_request continues after an archive failure", async () => {
         listAgents: () => [],
         getAgent: (agentId: string) =>
           agentId === "agent-bad" || agentId === "agent-good" ? { id: agentId } : null,
-        hasInFlightRun: () => false,
-        archiveAgent: async (agentId: string) => {
+        archiveAgentForClient: async (agentId: string) => {
           if (agentId === "agent-bad") {
             throw new Error("archive failed");
           }
           return { archivedAt };
         },
-        clearAgentAttention: async () => {},
         notifyAgentState: () => {},
       }),
       agentStorage: asAgentStorage({
@@ -5578,7 +5567,8 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -5677,7 +5667,8 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -5769,7 +5760,8 @@ test("refresh_agent_request does not recreate or unarchive a deleted worktree", 
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -5869,7 +5861,8 @@ test("refresh_agent_request does not inspect an archived worktree branch", async
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -5999,7 +5992,8 @@ test("legacy refresh_agent_request restores a real deleted worktree", async () =
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -11064,5 +11058,120 @@ test("newer workspace update supersedes an older pending update during multi-wor
     releaseBootstrapRead?.();
     releaseFirstBootstrapUpdate?.();
     await session.cleanup();
+  }
+});
+
+test("fetch_workspaces_request pre-filters without building unrelated descriptors and still matches live git branch names", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-prefilter-"));
+  const targetDir = path.join(root, "target");
+  const unrelatedDir = path.join(root, "unrelated");
+  mkdirSync(targetDir, { recursive: true });
+  mkdirSync(unrelatedDir, { recursive: true });
+  writeFileSync(
+    path.join(targetDir, "paseo.json"),
+    JSON.stringify({ scripts: { dev: { command: "echo ok" } } }),
+  );
+  // Make unrelated workspace's paseo.json invalid JSON so any read would log a parse failure.
+  writeFileSync(path.join(unrelatedDir, "paseo.json"), "{ invalid json");
+
+  const workspaceRuntimeStore = createWorkspaceRuntimeStore();
+  workspaceRuntimeStore.set(
+    createWorkspaceRuntimeSnapshot(targetDir, {
+      git: { currentBranch: "feature/live-branch-only" },
+    }),
+  );
+  const warnings: Array<Record<string, unknown>> = [];
+  const emitted: SessionOutboundMessage[] = [];
+  const project = createPersistedProjectRecord({
+    projectId: "prj_prefilter",
+    rootPath: root,
+    kind: "git",
+    displayName: "prefilter",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const targetWorkspace = createPersistedWorkspaceRecord({
+    workspaceId: "wks_target_only",
+    projectId: project.projectId,
+    cwd: targetDir,
+    kind: "local_checkout",
+    displayName: "persisted-main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const unrelatedWorkspace = createPersistedWorkspaceRecord({
+    workspaceId: "wks_unrelated_other",
+    projectId: project.projectId,
+    cwd: unrelatedDir,
+    kind: "local_checkout",
+    displayName: "other",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      workspaceRuntimeStore,
+      onMessage: (message) => emitted.push(message),
+    }),
+  );
+  const origWarn = session.sessionLogger.warn.bind(session.sessionLogger);
+  session.sessionLogger.warn = ((...args: unknown[]) => {
+    warnings.push({ args });
+    return (origWarn as (...a: unknown[]) => unknown)(...args);
+  }) as typeof session.sessionLogger.warn;
+  session.listAgentPayloads = async () => [];
+  session.projectRegistry.list = async () => [project];
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    targetWorkspace,
+    unrelatedWorkspace,
+  ];
+  session.workspaceRegistry.get = async (id: string) =>
+    [targetWorkspace, unrelatedWorkspace].find((w) => w.workspaceId === id) ?? null;
+
+  const builtWorkspaceIds: string[] = [];
+  const origBuildDescriptor = session.buildWorkspaceDescriptor.bind(session);
+  session.buildWorkspaceDescriptor = async (input: {
+    workspace: PersistedWorkspaceRecord;
+    projectRecord?: PersistedProjectRecord | null;
+    includeGitData: boolean;
+  }) => {
+    builtWorkspaceIds.push(input.workspace.workspaceId);
+    return origBuildDescriptor(input);
+  };
+
+  try {
+    // 1. Single-ID lookup must build ONLY wks_target_only and never touch unrelatedDir.
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "req-single-id",
+      filter: { query: targetWorkspace.workspaceId, includeBackground: true },
+    });
+    const byIdResponse = findByType(emitted, "fetch_workspaces_response");
+    expect(byIdResponse?.payload.entries.map((entry) => entry.id)).toEqual([
+      targetWorkspace.workspaceId,
+    ]);
+    expect(builtWorkspaceIds).toEqual([targetWorkspace.workspaceId]);
+    expect(warnings).toEqual([]);
+
+    // 2. Query matching the live git branch name (not persisted displayName) must still find it
+    // without building the unrelated workspace.
+    emitted.length = 0;
+    builtWorkspaceIds.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "req-live-branch",
+      filter: { query: "live-branch-only" },
+    });
+    const byBranchResponse = findByType(emitted, "fetch_workspaces_response");
+    expect(byBranchResponse?.payload.entries.map((entry) => [entry.id, entry.name])).toEqual([
+      [targetWorkspace.workspaceId, "feature/live-branch-only"],
+    ]);
+    expect(builtWorkspaceIds).toEqual([targetWorkspace.workspaceId]);
+    expect(warnings).toEqual([]);
+  } finally {
+    await session.cleanup();
+    rmSync(root, { recursive: true, force: true });
   }
 });

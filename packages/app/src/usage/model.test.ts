@@ -301,6 +301,43 @@ describe("nextUsagePollDelayMs", () => {
       nextUsagePollDelayMs({ ...schedule, reports: [failed], updatedAt: 10_000, now: 40_000 }),
     ).toBe(30_000);
   });
+
+  it("polls a failure that waits on its retry time at that time, not sooner", () => {
+    const rateLimited: UsageReportEntry = {
+      ...failed,
+      report: {
+        status: "error",
+        error: "Rate limited by Claude.",
+        retryAt: new Date(3_600_000).toISOString(),
+      },
+    };
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [rateLimited], updatedAt: 0, now: 5 }),
+    ).toBe(300_000);
+    expect(
+      nextUsagePollDelayMs({
+        ...schedule,
+        reports: [rateLimited],
+        updatedAt: 3_500_000,
+        now: 3_500_000,
+      }),
+    ).toBe(100_000);
+    expect(
+      nextUsagePollDelayMs({
+        ...schedule,
+        reports: [rateLimited],
+        updatedAt: 3_600_000,
+        now: 3_600_000,
+      }),
+    ).toBe(60_000);
+  });
+
+  it("never polls sooner for a manual report's error, which waits for the user's Refresh", () => {
+    const manualFailed: UsageReportEntry = { ...failed, refresh: "manual" };
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [manualFailed], updatedAt: 0, now: 5 }),
+    ).toBe(300_000);
+  });
 });
 
 describe("upsertReport", () => {
@@ -429,6 +466,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: true,
     messages: ["Rate limited"],
+    notice: null,
   });
   expect(resolveUsageReport({ ...failure, lastSuccessful: undefined }, i18n.t)).toEqual({
     windows: [],
@@ -439,6 +477,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: false,
     messages: ["Rate limited"],
+    notice: null,
   });
   expect(resolveUsageReport(success, i18n.t)).toEqual({
     windows: success.report.status === "available" ? success.report.windows : [],
@@ -449,6 +488,51 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: success.fetchedAt,
     retained: false,
     messages: [],
+    notice: null,
+  });
+});
+
+it("says when a failure that waits on its retry time is retried, until that time passes", () => {
+  const waiting = {
+    status: "error",
+    error: "Rate limited by Claude.",
+    retryAt: "2026-01-01T01:00:00.000Z",
+  } as const;
+  const rateLimited: UsageReportEntry = { ...entry({}), report: waiting };
+  const at = (iso: string) => Date.parse(iso);
+  expect(resolveUsageReport(rateLimited, i18n.t, at("2026-01-01T00:45:30.000Z")).messages).toEqual([
+    "Rate limited by Claude. Retrying in 14m",
+  ]);
+  expect(resolveUsageReport(rateLimited, i18n.t, at("2026-01-01T01:00:00.000Z")).messages).toEqual([
+    "Rate limited by Claude.",
+  ]);
+  expect(
+    resolveUsageReport(
+      {
+        ...rateLimited,
+        loginErrors: [
+          { harness: "Claude Code", report: waiting },
+          { harness: "Other", report: { status: "error", error: "Boom" } },
+        ],
+      },
+      i18n.t,
+      at("2026-01-01T00:00:00.000Z"),
+    ).messages,
+  ).toEqual(["Claude Code: Rate limited by Claude. Retrying in 1h", "Other: Boom"]);
+});
+
+it("asks for a Refresh, without an error, before a manual report's first fetch", () => {
+  const notFetched: UsageReportEntry = {
+    ...entry({}),
+    sourceLabel: "Antigravity",
+    refresh: "manual",
+    report: { status: "not_fetched" },
+  };
+  expect(resolveUsageReport(notFetched, i18n.t)).toMatchObject({
+    windows: [],
+    successfulAt: null,
+    messages: [],
+    notice: "Not checked yet. Antigravity usage updates only when you refresh it.",
   });
 });
 

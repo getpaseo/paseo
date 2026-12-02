@@ -163,12 +163,15 @@ if [ "$1" = "auth" ] && [ "$2" = "status" ] && [ "$3" = "--hostname" ]; then
       ;;
   esac
 fi
+if [ "$1" = "repo" ] && [ "$2" = "set-default" ]; then
+  exit 0
+fi
 if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
   echo '{"owner":{"login":"acme"},"name":"repo"}'
   exit 0
 fi
 if [ "$1" = "api" ]; then
-  echo '{"url":"https://github.acme.internal/acme/repo/pull/7","number":7}'
+  echo '{"url":"https://github.acme.internal/api/v3/repos/acme/repo/pulls/7","html_url":"https://github.acme.internal/acme/repo/pull/7","number":7}'
   exit 0
 fi
 echo "unexpected gh args: $*" >&2
@@ -2920,6 +2923,63 @@ describe("ForgeService", () => {
     });
   });
 
+  it("keeps check details and other job logs when one failed job log is unavailable", async () => {
+    const repoPath = "repos/acme/repo";
+    const failedJob = { status: "completed", conclusion: "failure" };
+    const responses = new Map<string, unknown>([
+      [`${repoPath}/check-runs/12`, { id: 12, name: "CI", ...failedJob }],
+      [
+        `${repoPath}/check-runs/12/annotations?per_page=20`,
+        [{ path: "src/index.ts", message: "Type error" }],
+      ],
+      [
+        `${repoPath}/actions/runs/34/jobs?per_page=100`,
+        {
+          jobs: [
+            { id: 56, name: "typecheck", ...failedJob },
+            { id: 57, name: "lint", ...failedJob },
+          ],
+        },
+      ],
+    ]);
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      runner: async (args) => {
+        const endpoint = args[1];
+        if (endpoint === `${repoPath}/actions/jobs/56/logs`) {
+          throw new GitHubCommandError({
+            args,
+            cwd: "/repo",
+            exitCode: 1,
+            stderr: "the response contains terminal escape sequences",
+          });
+        }
+        if (endpoint === `${repoPath}/actions/jobs/57/logs`) {
+          return { stdout: "Lint failed", stderr: "" };
+        }
+        return { stdout: JSON.stringify(responses.get(endpoint)), stderr: "" };
+      },
+    });
+
+    const details = await service.getCheckDetails({
+      cwd: "/repo",
+      repoOwner: "acme",
+      repoName: "repo",
+      checkRunId: 12,
+      workflowRunId: 34,
+    });
+
+    expect(details.annotations).toEqual([
+      expect.objectContaining({ path: "src/index.ts", message: "Type error" }),
+    ]);
+    expect(details.failedJobs).toMatchObject([
+      { jobId: 56, name: "typecheck", conclusion: "failure" },
+      { jobId: 57, name: "lint", conclusion: "failure", logTail: "Lint failed" },
+    ]);
+    expect(details.failedJobs[0]?.logTail).toBeUndefined();
+  });
+
   it("fetches GitHub check details with capped failed job log tails and reuses cached logs", async () => {
     const longLog = Array.from({ length: 220 }, (_, index) => `line ${index + 1}`).join("\n");
     const runner = createRunner([
@@ -3056,12 +3116,12 @@ describe("ForgeService", () => {
     expect(second.failedJobs[0]?.logTail).toBe(first.failedJobs[0]?.logTail);
     expect(runner.calls.map((call) => call.args)).toEqual([
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
       ["api", "repos/acme/repo/actions/jobs/789/logs"],
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
     ]);
   });
 
@@ -3122,8 +3182,8 @@ describe("ForgeService", () => {
     ]);
     expect(runner.calls.map((call) => call.args)).toEqual([
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
       ["api", "repos/acme/repo/actions/jobs/800/logs"],
       ["api", "repos/acme/repo/actions/jobs/801/logs"],
       ["api", "repos/acme/repo/actions/jobs/802/logs"],
@@ -4827,7 +4887,11 @@ describe("ForgeService", () => {
   it("resolves the repo slug from the workspace when creating a pull request", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
-      JSON.stringify({ url: "https://github.com/acme/repo/pull/7", number: 7 }),
+      JSON.stringify({
+        url: "https://api.github.com/repos/acme/repo/pulls/7",
+        html_url: "https://github.com/acme/repo/pull/7",
+        number: 7,
+      }),
     ]);
     const service = createGitHubService({
       runner: runner.runner,
@@ -4863,10 +4927,97 @@ describe("ForgeService", () => {
     ]);
   });
 
+  it.each([
+    {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+    {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: null,
+      expectedBase: "fork-owner/repo",
+      expectedHead: "feature",
+    },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "acme",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "feature",
+    },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+  ])(
+    "creates a PR in $expectedBase from $originOwner/repo with selected base $selectedBase",
+    async ({ originOwner, currentOriginOwner, selectedBase, expectedBase, expectedHead }) => {
+      const cwd = mkdtempSync(join(tmpdir(), "gh-fork-pr-"));
+      try {
+        execFileSync("git", ["init", "-q"], { cwd });
+        execFileSync(
+          "git",
+          ["remote", "add", "origin", `https://github.com/${originOwner}/repo.git`],
+          {
+            cwd,
+          },
+        );
+        execFileSync("git", ["remote", "add", "upstream", "https://github.com/acme/repo.git"], {
+          cwd,
+        });
+        const calls: string[][] = [];
+        const service = createGitHubService({
+          resolveRepoHost: async () => null,
+          runner: async (args) => {
+            calls.push(args);
+            if (args[1] === "set-default") {
+              return { stdout: selectedBase ?? "", stderr: "" };
+            }
+            const result =
+              args[0] === "repo" && args[1] === "view" && args[2] === `${originOwner}/repo`
+                ? { owner: { login: currentOriginOwner }, name: "repo" }
+                : {
+                    number: 7,
+                    url: "https://api.github.com/repos/acme/repo/pulls/7",
+                    html_url: "https://github.com/acme/repo/pull/7",
+                  };
+            return { stdout: JSON.stringify(result), stderr: "" };
+          },
+        });
+        await service.createPullRequest({ cwd, title: "Update", base: "main", head: "feature" });
+        expect(calls.at(-1)).toEqual([
+          "api",
+          "-X",
+          "POST",
+          `repos/${expectedBase}/pulls`,
+          "-f",
+          "title=Update",
+          "-f",
+          `head=${expectedHead}`,
+          "-f",
+          "base=main",
+        ]);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("routes gh calls to the resolved GitHub Enterprise host via GH_HOST", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
-      JSON.stringify({ url: "https://github.acme.internal/acme/repo/pull/7", number: 7 }),
+      JSON.stringify({
+        url: "https://github.acme.internal/api/v3/repos/acme/repo/pulls/7",
+        html_url: "https://github.acme.internal/acme/repo/pull/7",
+        number: 7,
+      }),
     ]);
     const service = createGitHubService({
       runner: runner.runner,
@@ -4922,7 +5073,7 @@ describe("ForgeService", () => {
         expect(readFakeGitHubCliLog(fixture.logPath)).toEqual(
           expect.arrayContaining([
             "auth status --hostname github.acme.internal|",
-            "repo view --json owner,name,parent,defaultBranchRef|github.acme.internal",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );
@@ -4967,7 +5118,7 @@ describe("ForgeService", () => {
         ).toHaveLength(2);
         expect(log).toEqual(
           expect.arrayContaining([
-            "repo view --json owner,name,parent,defaultBranchRef|github.acme.internal",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );

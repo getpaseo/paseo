@@ -1,7 +1,10 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import photon from "@silvia-odwyer/photon-node";
 import { afterEach, describe, expect, it } from "vitest";
+import { readImageDimensions } from "./image-dimensions.js";
+import { MAX_IMAGE_DIMENSION } from "./preprocess-image.js";
 
 import {
   buildAgentBranchNameSeed,
@@ -230,7 +233,7 @@ describe("resolveAgentPrompt uploaded images", () => {
       path: join(home, "uploads", "upload_plain", "report.pdf"),
     };
 
-    const prompt = await resolveAgentPrompt({
+    const resolved = await resolveAgentPrompt({
       paseoHome: home,
       text: "What is in this image?",
       attachments: [
@@ -247,21 +250,28 @@ describe("resolveAgentPrompt uploaded images", () => {
       ],
     });
 
-    expect(prompt).toEqual([
+    expect(resolved.prompt).toEqual([
       { type: "text", text: "What is in this image?" },
       {
         type: "image",
         data: rawBytes.toString("base64"),
         mimeType: "image/png",
-        uploadedImage: {
-          id: "upload_1",
-          fileName: "photo.png",
-          mimeType: "image/png",
-          size: rawBytes.byteLength,
-          path: imagePath,
-        },
       },
       plainFileAttachment,
+    ]);
+    expect(Array.isArray(resolved.prompt) ? Object.keys(resolved.prompt[1]!) : []).toEqual([
+      "type",
+      "data",
+      "mimeType",
+    ]);
+    expect(resolved.uploadedImages).toEqual([
+      {
+        id: "upload_1",
+        fileName: "photo.png",
+        mimeType: "image/png",
+        size: rawBytes.byteLength,
+        path: imagePath,
+      },
     ]);
   });
 
@@ -271,7 +281,7 @@ describe("resolveAgentPrompt uploaded images", () => {
     const imagePath = join(home, "uploads", "upload_1", "only.jpg");
     await writeFile(imagePath, rawBytes);
 
-    const prompt = await resolveAgentPrompt({
+    const resolved = await resolveAgentPrompt({
       paseoHome: home,
       text: "   ",
       attachments: [
@@ -287,18 +297,20 @@ describe("resolveAgentPrompt uploaded images", () => {
       ],
     });
 
-    expect(prompt).toEqual([
+    expect(resolved.prompt).toEqual([
       {
         type: "image",
         data: rawBytes.toString("base64"),
         mimeType: "image/jpeg",
-        uploadedImage: {
-          id: "upload_1",
-          fileName: "only.jpg",
-          mimeType: "image/jpeg",
-          size: rawBytes.byteLength,
-          path: imagePath,
-        },
+      },
+    ]);
+    expect(resolved.uploadedImages).toEqual([
+      {
+        id: "upload_1",
+        fileName: "only.jpg",
+        mimeType: "image/jpeg",
+        size: rawBytes.byteLength,
+        path: imagePath,
       },
     ]);
   });
@@ -369,5 +381,90 @@ describe("resolveAgentPrompt uploaded images", () => {
         attachments: [{ ...baseImage, path: join(home, "uploads", "upload_1") }],
       }),
     ).rejects.toThrow(/not a file|regular file/i);
+  });
+
+  it("clamps oversized uploaded PNG screenshots under 2000px and corrects mismatched MIME types", async () => {
+    const home = await makeHome();
+    const raster = new photon.PhotonImage(new Uint8Array(2600 * 1300 * 4).fill(0x80), 2600, 1300);
+    let pngBytes: Uint8Array;
+    try {
+      pngBytes = raster.get_bytes();
+    } finally {
+      raster.free();
+    }
+    const imagePath = join(home, "uploads", "upload_1", "retina.jpg");
+    await writeFile(imagePath, pngBytes);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "Check this screenshot",
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_1",
+          fileName: "retina.jpg",
+          mimeType: "image/jpeg",
+          size: pngBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+
+    if (!Array.isArray(resolved.prompt)) throw new Error("Expected image prompt blocks");
+    const imageBlock = resolved.prompt.find((block) => block.type === "image");
+    if (!imageBlock || imageBlock.type !== "image") throw new Error("Expected an image block");
+    expect(imageBlock.mimeType).toBe("image/png");
+    expect(readImageDimensions(Buffer.from(imageBlock.data, "base64"))).toEqual({
+      width: MAX_IMAGE_DIMENSION,
+      height: 1000,
+    });
+    expect(resolved.uploadedImages[0]?.mimeType).toBe("image/png");
+  });
+
+  it("keeps the stored file MIME type on uploadedImages when provider clamping re-encodes PNG to JPEG", async () => {
+    const home = await makeHome();
+    const width = 2000;
+    const height = 2000;
+    const pixels = new Uint8Array(width * height * 4);
+    let seed = 0x12345678;
+    for (let i = 0; i < pixels.length; i += 4) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      pixels[i] = seed & 0xff;
+      pixels[i + 1] = (seed >>> 8) & 0xff;
+      pixels[i + 2] = (seed >>> 16) & 0xff;
+      pixels[i + 3] = 255;
+    }
+    const raster = new photon.PhotonImage(pixels, width, height);
+    let pngBytes: Uint8Array;
+    try {
+      pngBytes = raster.get_bytes();
+    } finally {
+      raster.free();
+    }
+    const imagePath = join(home, "uploads", "upload_1", "noisy.png");
+    await writeFile(imagePath, pngBytes);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "Check this noisy screenshot",
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_1",
+          fileName: "noisy.png",
+          mimeType: "image/png",
+          size: pngBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+
+    if (!Array.isArray(resolved.prompt)) throw new Error("Expected image prompt blocks");
+    const imageBlock = resolved.prompt.find((block) => block.type === "image");
+    if (!imageBlock || imageBlock.type !== "image") throw new Error("Expected an image block");
+    expect(imageBlock.mimeType).toBe("image/jpeg");
+    expect(resolved.uploadedImages[0]?.mimeType).toBe("image/png");
   });
 });

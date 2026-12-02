@@ -38,7 +38,7 @@ import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
 import {
   ProviderCatalogRefreshModeSchema,
-  ProviderEventSchema,
+  parseProviderEvent,
   type ProviderConnection,
   type ProviderRegistration,
   ProviderStatusSchema,
@@ -266,6 +266,9 @@ export function createPluginWorker(options: {
       typeof source.discover !== "function" ||
       !source.input ||
       typeof source.input.parseAsync !== "function" ||
+      (source.refresh !== undefined &&
+        source.refresh !== "automatic" &&
+        source.refresh !== "manual") ||
       (source.providers !== undefined &&
         (!Array.isArray(source.providers) ||
           source.providers.some((provider) => typeof provider !== "string" || !provider.trim())))
@@ -509,11 +512,10 @@ export function createPluginWorker(options: {
     let unsubscribe = () => {};
     unsubscribe = connection.onEvent((event) => {
       try {
-        send({
-          type: "provider.event",
-          connectionId: message.connectionId,
-          event: ProviderEventSchema.parse(jsonTransportValue(event)),
-        });
+        // An event kind this daemon does not know is dropped; a malformed event closes the connection.
+        const parsed = parseProviderEvent(jsonTransportValue(event));
+        if (!parsed) return;
+        send({ type: "provider.event", connectionId: message.connectionId, event: parsed });
       } catch (error) {
         providerConnections.delete(message.connectionId);
         unsubscribe();
@@ -621,6 +623,7 @@ export function createPluginWorker(options: {
           label: source.label,
           provider: source.provider,
           providers: source.providers ? [...source.providers] : undefined,
+          refresh: source.refresh,
           icon: source.icon
             ? await readPluginProviderIcon(message.pluginDirectory, source.icon)
             : undefined,

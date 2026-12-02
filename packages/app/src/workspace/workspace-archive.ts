@@ -21,32 +21,116 @@ export interface WorkspaceArchiveTarget {
   workspaceId: string;
 }
 
-const pendingArchiveAttempts = new Set<string>();
+export interface WorkspaceArchiveConfirmContext {
+  /** Call before opening a confirmation dialog so waiting-on-host spinners stop. */
+  onAwaitingConfirmation: () => void;
+}
+
+/** Delay before showing the archiving spinner so fast local checks finish without flashing. */
+export const ARCHIVE_PENDING_INDICATOR_DELAY_MS = 150;
+
+interface PendingArchiveAttempt {
+  phase: "checking" | "awaiting-confirmation";
+  showIndicator: boolean;
+  indicatorTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const pendingArchiveAttempts = new Map<string, PendingArchiveAttempt>();
+const archiveAttemptListeners = new Set<() => void>();
+
+function archiveAttemptKey(workspace: WorkspaceArchiveTarget): string {
+  return JSON.stringify([workspace.serverId, workspace.workspaceId]);
+}
+
+function notifyArchiveAttemptListeners(): void {
+  for (const listener of archiveAttemptListeners) listener();
+}
+
+/**
+ * True from the press until the archive starts or you cancel it, including while any
+ * confirmation dialog is open, so duplicate archive triggers stay locked out.
+ */
+export function isWorkspaceArchiveAttemptPending(workspace: WorkspaceArchiveTarget): boolean {
+  return pendingArchiveAttempts.has(archiveAttemptKey(workspace));
+}
+
+/**
+ * True only while waiting on the host's pre-archive check for longer than
+ * `ARCHIVE_PENDING_INDICATOR_DELAY_MS`. Clears as soon as a confirmation dialog opens or the
+ * attempt settles.
+ */
+export function isWorkspaceArchiveIndicatorVisible(workspace: WorkspaceArchiveTarget): boolean {
+  return pendingArchiveAttempts.get(archiveAttemptKey(workspace))?.showIndicator === true;
+}
+
+/** Calls `listener` whenever any workspace's archive attempt starts, updates, or settles. */
+export function subscribeWorkspaceArchiveAttempts(listener: () => void): () => void {
+  archiveAttemptListeners.add(listener);
+  return () => {
+    archiveAttemptListeners.delete(listener);
+  };
+}
 
 /** Checks and starts one archive at a time for a workspace. */
 export async function runWorkspaceArchiveAttempt(input: {
   workspace: WorkspaceArchiveTarget;
-  confirm?: () => Promise<boolean>;
-  archive: () => Promise<void>;
+  confirm?: (context: WorkspaceArchiveConfirmContext) => Promise<{ force: boolean } | null>;
+  archive: (options?: { force: boolean }) => Promise<void>;
 }): Promise<void> {
-  const { serverId, workspaceId } = input.workspace;
-  const key = JSON.stringify([serverId, workspaceId]);
+  const key = archiveAttemptKey(input.workspace);
   if (pendingArchiveAttempts.has(key)) return;
 
-  pendingArchiveAttempts.add(key);
+  const entry: PendingArchiveAttempt = {
+    phase: "checking",
+    showIndicator: false,
+    indicatorTimer: null,
+  };
+  if (input.confirm) {
+    entry.indicatorTimer = setTimeout(() => {
+      if (pendingArchiveAttempts.get(key) !== entry || entry.phase !== "checking") return;
+      entry.indicatorTimer = null;
+      entry.showIndicator = true;
+      notifyArchiveAttemptListeners();
+    }, ARCHIVE_PENDING_INDICATOR_DELAY_MS);
+  }
+  pendingArchiveAttempts.set(key, entry);
+  notifyArchiveAttemptListeners();
   try {
-    if (input.confirm && !(await input.confirm())) return;
+    const confirmed = input.confirm
+      ? await input.confirm({
+          onAwaitingConfirmation: () => {
+            if (pendingArchiveAttempts.get(key) !== entry || entry.phase !== "checking") return;
+            if (entry.indicatorTimer !== null) {
+              clearTimeout(entry.indicatorTimer);
+              entry.indicatorTimer = null;
+            }
+            entry.phase = "awaiting-confirmation";
+            entry.showIndicator = false;
+            notifyArchiveAttemptListeners();
+          },
+        })
+      : undefined;
+    if (confirmed === null) return;
     if (!isWorkspaceListed(input.workspace)) return;
     // Archive hides the row synchronously. Undo can restore it and start a new
     // archive while the previous daemon request is still settling.
-    return input.archive();
+    return input.archive(confirmed);
   } finally {
+    if (entry.indicatorTimer !== null) {
+      clearTimeout(entry.indicatorTimer);
+      entry.indicatorTimer = null;
+    }
     pendingArchiveAttempts.delete(key);
+    notifyArchiveAttemptListeners();
   }
 }
 
-interface WorkspaceArchiveClient {
-  archiveWorkspace: (workspaceId: string) => Promise<{ error: string | null; canceled?: boolean }>;
+export interface WorkspaceArchiveClient {
+  archiveWorkspace: (
+    workspaceId: string,
+    requestId?: string,
+    options?: { force?: boolean },
+  ) => Promise<{ error: string | null; canceled?: boolean }>;
 }
 
 interface WorkspaceArchiveUndoClient {
@@ -158,8 +242,11 @@ function invalidateAgentHistory(serverId: string): void {
 async function archiveWorkspaceOrThrow(input: {
   client: WorkspaceArchiveClient;
   workspaceId: string;
+  force?: boolean;
 }): Promise<WorkspaceArchiveOutcome> {
-  const payload = await input.client.archiveWorkspace(input.workspaceId);
+  const payload = input.force
+    ? await input.client.archiveWorkspace(input.workspaceId, undefined, { force: true })
+    : await input.client.archiveWorkspace(input.workspaceId);
   if (payload.canceled) {
     return "canceled";
   }
@@ -176,6 +263,7 @@ async function archiveWorkspaceOrThrow(input: {
 export function beginOptimisticWorkspaceArchive(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
+  force?: boolean;
 }): OptimisticWorkspaceArchive {
   const snapshot = hideWorkspaceOptimistically(input.workspace);
   const done = (async () => {
@@ -183,6 +271,7 @@ export function beginOptimisticWorkspaceArchive(input: {
       const outcome = await archiveWorkspaceOrThrow({
         client: input.client,
         workspaceId: input.workspace.workspaceId,
+        force: input.force,
       });
       if (outcome === "canceled") {
         restoreOptimisticallyHiddenWorkspace({ serverId: input.workspace.serverId, snapshot });
@@ -201,6 +290,7 @@ export function beginOptimisticWorkspaceArchive(input: {
 export async function archiveWorkspaceOptimistically(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
+  force?: boolean;
 }): Promise<WorkspaceArchiveOutcome> {
   return beginOptimisticWorkspaceArchive(input).done;
 }

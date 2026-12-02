@@ -8,6 +8,10 @@ import {
   JsonlRpcProcess,
   type JsonlRpcLaunch,
 } from "../jsonl-rpc-process.js";
+import {
+  createOmpBackgroundWorkExtensionFile,
+  type OmpBackgroundWorkExtensionFile,
+} from "./background-work-extension.js";
 import { establishOmpProtocol } from "./protocol-session.js";
 import {
   buildOmpLaunch,
@@ -71,15 +75,52 @@ export class OmpCliRuntime implements OmpRuntime {
   }
 
   async startSession(input: OmpStartSessionInput): Promise<OmpRuntimeSession> {
+    const backgroundWorkExtension = await createOmpBackgroundWorkExtensionFile();
+    let env: Record<string, string>;
+    let process: JsonlRpcProcess;
+    try {
+      input.signal?.throwIfAborted();
+      ({ env, process } = this.spawnOmp(input, backgroundWorkExtension.path));
+    } catch (error) {
+      await backgroundWorkExtension.cleanup();
+      throw error;
+    }
+    const handleAbort = () => void process.close(input.signal?.reason).catch(() => undefined);
+    input.signal?.addEventListener("abort", handleAbort, { once: true });
+    try {
+      await establishOmpProtocol(process, this.options.logger, {
+        readyTimeoutMs: this.options.readyTimeoutMs,
+        requestTimeoutMs: this.options.requestTimeoutMs,
+      });
+      input.signal?.throwIfAborted();
+      return new OmpCliRuntimeSession(process, this.commandsRpcName, env, backgroundWorkExtension);
+    } catch (error) {
+      const startupError = error instanceof Error ? error : new Error(String(error));
+      await process.close(startupError);
+      await backgroundWorkExtension.cleanup();
+      throw startupError;
+    } finally {
+      input.signal?.removeEventListener("abort", handleAbort);
+    }
+  }
+
+  private spawnOmp(
+    input: OmpStartSessionInput,
+    extensionPath: string,
+  ): { env: Record<string, string>; process: JsonlRpcProcess } {
     const launch = buildOmpLaunch({
       command: this.command,
       runtimeSettings: this.options.runtimeSettings,
-      session: input,
+      session: {
+        ...input,
+        extraArgs: [...(input.extraArgs ?? []), "--extension", extensionPath],
+      },
     });
-    launch.env = createProviderEnv({
+    const env = createProviderEnv({
       baseEnv: globalThis.process.env,
       overlays: [launch.env],
     });
+    launch.env = env;
     const [command, ...args] = launch.argv;
     const processLaunch: JsonlRpcLaunch = {
       command,
@@ -89,30 +130,14 @@ export class OmpCliRuntime implements OmpRuntime {
       wrap: launch.wrap,
     };
     const spawn = this.spawnProcess;
-    const processOptions = {
+    const process = new JsonlRpcProcess({
       launch: processLaunch,
       logger: this.options.logger,
       diagnosticName: "OMP RPC",
       defaultRequestTimeoutMs: this.options.requestTimeoutMs,
       ...(spawn ? { spawn: () => spawn(launch) } : {}),
-    };
-    const process = new JsonlRpcProcess(processOptions);
-    const handleAbort = () => void process.close(input.signal?.reason).catch(() => undefined);
-    input.signal?.addEventListener("abort", handleAbort, { once: true });
-    try {
-      await establishOmpProtocol(process, this.options.logger, {
-        readyTimeoutMs: this.options.readyTimeoutMs,
-        requestTimeoutMs: this.options.requestTimeoutMs,
-      });
-      input.signal?.throwIfAborted();
-      return new OmpCliRuntimeSession(process, this.commandsRpcName, launch.env);
-    } catch (error) {
-      const startupError = error instanceof Error ? error : new Error(String(error));
-      await process.close(startupError);
-      throw startupError;
-    } finally {
-      input.signal?.removeEventListener("abort", handleAbort);
-    }
+    });
+    return { env, process };
   }
 }
 
@@ -124,6 +149,7 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     private readonly process: JsonlRpcProcess,
     private readonly commandsRpcName: "get_available_commands",
     private readonly launchEnvironment: Record<string, string>,
+    private readonly backgroundWorkExtension: OmpBackgroundWorkExtensionFile,
   ) {
     process.onMessage((message) => {
       const event = parseOmpRuntimeEvent(message);
@@ -131,8 +157,12 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
         this.emit(event);
       }
     });
-    process.onExit(({ error }) => {
-      this.emit({ type: "process_exit", error: error.message });
+    process.onExit(({ error, stopTimedOut }) => {
+      this.emit({
+        type: "process_exit",
+        error: error.message,
+        ...(stopTimedOut ? { stopTimedOut } : {}),
+      });
     });
   }
 
@@ -172,8 +202,8 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     await this.request({ type: "set_auto_compaction", enabled });
   }
 
-  async abort(): Promise<void> {
-    await this.requestStopWork({ type: "abort" });
+  async abort(canRetire?: () => boolean): Promise<void> {
+    await this.requestStopWork({ type: "abort" }, canRetire);
   }
 
   async getState(): Promise<OmpSessionState> {
@@ -301,15 +331,19 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
   }
 
   async close(): Promise<void> {
-    await this.process.close(new Error("OMP RPC session is closed"));
+    try {
+      await this.process.close(new Error("OMP RPC session is closed"));
+    } finally {
+      await this.backgroundWorkExtension.cleanup();
+    }
   }
 
   private request(command: OmpRpcCommand, timeoutMs?: number | null): Promise<unknown> {
     return this.process.request(OmpRpcCommandSchema.parse(command), timeoutMs);
   }
 
-  private requestStopWork(command: OmpRpcCommand): Promise<void> {
-    return this.process.requestStopWork(OmpRpcCommandSchema.parse(command));
+  private requestStopWork(command: OmpRpcCommand, canRetire?: () => boolean): Promise<void> {
+    return this.process.requestStopWork(OmpRpcCommandSchema.parse(command), { canRetire });
   }
 
   private emit(event: OmpRuntimeEvent): void {

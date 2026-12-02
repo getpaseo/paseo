@@ -4,20 +4,22 @@ import type {
   UploadedFileAttachment,
   UploadedImage,
 } from "@getpaseo/protocol/messages";
+import type { Logger } from "pino";
 import { readUploadedImageFile } from "../file-upload/index.js";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
+import { sniffRasterMimeType } from "./image-dimensions.js";
+import { preprocessImages } from "./preprocess-image.js";
 
 const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
 
-export interface ResolvedPromptImage {
-  data: string;
-  mimeType: string;
-  uploadedImage?: UploadedImage;
+export interface ResolvedAgentPrompt {
+  prompt: AgentPromptInput;
+  uploadedImages: UploadedImage[];
 }
 
 export function buildAgentPrompt(
   text: string,
-  images?: Array<ResolvedPromptImage>,
+  images?: Array<{ data: string; mimeType: string }>,
   attachments?: AgentAttachment[],
 ): AgentPromptInput {
   const normalized = text.trim();
@@ -46,7 +48,6 @@ export function buildAgentPrompt(
       type: "image",
       data: image.data,
       mimeType: image.mimeType,
-      ...(image.uploadedImage ? { uploadedImage: image.uploadedImage } : {}),
     });
   }
   blocks.push(...otherAttachments);
@@ -64,8 +65,10 @@ export async function resolveAgentPrompt(input: {
   text: string;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
-}): Promise<AgentPromptInput> {
-  const resolvedImages: ResolvedPromptImage[] = [...(input.images ?? [])];
+  logger?: Logger;
+}): Promise<ResolvedAgentPrompt> {
+  const inlineImages: Array<{ data: string; mimeType: string }> = [...(input.images ?? [])];
+  const uploadedImages: UploadedImage[] = [];
   const uploadedImageAttachments: Array<UploadedFileAttachment & { role: "image" }> = [];
   const remainingAttachments: AgentAttachment[] = [];
   for (const attachment of input.attachments ?? []) {
@@ -76,6 +79,7 @@ export async function resolveAgentPrompt(input: {
     }
   }
 
+  const uploadedPayloads: Array<{ data: string; mimeType: string }> = [];
   if (uploadedImageAttachments.length > 0) {
     if (!input.paseoHome) {
       throw new Error("paseoHome is required to resolve uploaded image attachments.");
@@ -92,18 +96,30 @@ export async function resolveAgentPrompt(input: {
         paseoHome: input.paseoHome,
         uploadedImage,
       });
-      resolvedImages.push({
+      const storedMimeType = sniffRasterMimeType(file.bytes) ?? attachment.mimeType;
+      uploadedPayloads.push({
         data: file.bytes.toString("base64"),
-        mimeType: attachment.mimeType,
-        uploadedImage: {
-          ...uploadedImage,
-          size: file.size,
-          path: file.resolvedPath,
-        },
+        mimeType: storedMimeType,
+      });
+      uploadedImages.push({
+        ...uploadedImage,
+        mimeType: storedMimeType,
+        size: file.size,
+        path: file.resolvedPath,
       });
     }
   }
-  return buildAgentPrompt(input.text, resolvedImages, remainingAttachments);
+
+  const combinedImages = [...inlineImages, ...uploadedPayloads];
+  const processedImages =
+    combinedImages.length > 0
+      ? ((await preprocessImages({ images: combinedImages, logger: input.logger })) ?? [])
+      : [];
+
+  return {
+    prompt: buildAgentPrompt(input.text, processedImages, remainingAttachments),
+    uploadedImages,
+  };
 }
 
 export function renderPromptAttachmentAsText(attachment: AgentAttachment): string {

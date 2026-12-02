@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { identityForeground, type IdentityColorName } from "@/styles/identity-colors";
 import { openSettings } from "./app";
 import { buildSeededHost } from "./daemon-registry";
@@ -76,15 +76,24 @@ export async function addOfflineHostsAndReload(
 
 export async function addConnectedHostAndReload(
   page: Page,
-  input: { serverId: string; label: string; port: number; primaryLabel?: string },
+  input: {
+    serverId: string;
+    label: string;
+    port: number;
+    primaryLabel?: string;
+    destination?: string;
+  },
 ): Promise<void> {
-  await addConnectedHostsAndReload(page, [input], { primaryLabel: input.primaryLabel });
+  await addConnectedHostsAndReload(page, [input], {
+    primaryLabel: input.primaryLabel,
+    destination: input.destination,
+  });
 }
 
 export async function addConnectedHostsAndReload(
   page: Page,
   inputs: Array<{ serverId: string; label: string; port: number }>,
-  options?: { primaryLabel?: string },
+  options?: { primaryLabel?: string; destination?: string },
 ): Promise<void> {
   const connectedHosts = inputs.map((input) =>
     buildSeededHost({
@@ -123,7 +132,8 @@ export async function addConnectedHostsAndReload(
     },
   );
 
-  await page.reload();
+  if (options?.destination) await page.goto(options.destination);
+  else await page.reload();
 }
 
 export async function waitForConnectedHost(
@@ -277,6 +287,20 @@ export async function expectHostAppearancePreview(
     "stroke",
     identityForeground(input.color, "light"),
   );
+}
+
+export async function expectHostSelectorStatusIcon(
+  trigger: Locator,
+  options?: { color?: IdentityColorName },
+): Promise<void> {
+  const icon = trigger.getByTestId("host-status-icon");
+  await expect(icon).toBeVisible({ timeout: 15_000 });
+  await expect(icon.getByTestId("host-status-icon-dot")).toBeVisible();
+  const svg = icon.locator("svg");
+  await expect(svg).toBeVisible();
+  if (options?.color) {
+    await expect(svg).toHaveAttribute("stroke", identityForeground(options.color, "light"));
+  }
 }
 
 // The auto-seed fixture rewrites the host registry on every navigation. Setting the

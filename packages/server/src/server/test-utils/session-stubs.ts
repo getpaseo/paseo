@@ -1,4 +1,7 @@
-import { createAgentMessageDelivery } from "../agent/agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "../agent/agent-messages/index.js";
 import pino from "pino";
 import { randomUUID } from "node:crypto";
 import { afterEach, vi } from "vitest";
@@ -113,12 +116,6 @@ export function asWorkspaceGitService(stub: {
   [K in keyof SessionOptions["workspaceGitService"]]?: unknown;
 }): SessionOptions["workspaceGitService"] {
   return createStub<SessionOptions["workspaceGitService"]>(stub);
-}
-
-export function asServiceProxy(stub: {
-  [K in keyof NonNullable<SessionOptions["serviceProxy"]>]?: unknown;
-}): NonNullable<SessionOptions["serviceProxy"]> {
-  return createStub<NonNullable<SessionOptions["serviceProxy"]>>(stub);
 }
 
 export function asWorkspaceScriptRuntimeStore(stub: {
@@ -307,6 +304,7 @@ export function createProviderSnapshotManagerStub(): {
 export function createMessageReceiptsStub(): SessionOptions["messageReceipts"] {
   return {
     send: (input) => input.send(async () => {}),
+    accept: (input) => input.admit(),
   };
 }
 
@@ -340,6 +338,7 @@ export function createTestCreationService(): SessionOptions["creationService"] {
 /** Session fixtures without agent-originated sends still own the delivery lifetime. */
 export function createAgentMessageDeliveryStub(): SessionOptions["agentMessages"] {
   return createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     dispatch: async () => {
       throw new Error("Unexpected agent message in session fixture");
     },
