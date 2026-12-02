@@ -16,7 +16,7 @@
 
 ### Breaking
 
-- Changed the Paseo CLI and daemon to require Node.js 22.16.0 or later for host chat history and queues, while the desktop app bundles its own runtime ([#11410](https://github.com/getpaseo/paseo/pull/11410))
+- Paseo CLI and daemon now require Node.js 22.16.0 or later ([#11410](https://github.com/getpaseo/paseo/pull/11410))
 
 ### Added
 

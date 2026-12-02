@@ -16,7 +16,7 @@
 
 ### 破坏性变更
 
-- Paseo CLI 和 daemon 现在需要 Node.js 22.16.0 或更高版本，用于在主机上存储对话记录和排队消息；桌面应用自带运行时，无需更新 ([#11410](https://github.com/getpaseo/paseo/pull/11410))
+- Paseo CLI 和 daemon 现在需要 Node.js 22.16.0 或更高版本 ([#11410](https://github.com/getpaseo/paseo/pull/11410))
 
 ### 新增
 
