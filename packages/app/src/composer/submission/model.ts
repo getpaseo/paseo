@@ -2,6 +2,15 @@ export interface PendingMessageSubmission {
   clientMessageId: string;
 }
 
+export function isQueuedDeliveryResult(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    "deliveryStatus" in result &&
+    result.deliveryStatus === "queued"
+  );
+}
+
 export type MessageSubmissionRecord = PendingMessageSubmission & {
   providerAcknowledged: boolean;
   rpcSettled: boolean;

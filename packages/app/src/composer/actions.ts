@@ -1,3 +1,4 @@
+import { isQueuedDeliveryResult } from "@/composer/submission/model";
 import { ComposerMessageSubmissionError } from "@/composer/submission/error";
 import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
@@ -243,15 +244,6 @@ function buildPendingProviderSwitch(
     toModel: input.stagedProviderSwitch.model,
     timestamp,
   });
-}
-
-function isQueuedDeliveryResult(result: unknown): boolean {
-  return (
-    typeof result === "object" &&
-    result !== null &&
-    "deliveryStatus" in result &&
-    result.deliveryStatus === "queued"
-  );
 }
 
 export async function dispatchComposerAgentMessage(

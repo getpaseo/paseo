@@ -65,6 +65,16 @@ const idleClient = (sendAgentMessage = vi.fn(async () => ({}))) => ({
 });
 
 describe("offline message outbox", () => {
+  it("removes an optimistic direct send when the host defers it to its queue", async () => {
+    const { store, item } = await saveMessage("deferred-direct");
+    const client = idleClient(vi.fn(async () => ({ deliveryStatus: "queued" })));
+    await (await import("./delivery")).deliverOutboxItem({ item, client });
+    expect(store.useOutboxStore.getState().items).toEqual([]);
+    const { useSessionStore } = await import("@/stores/session-store");
+    expect(
+      useSessionStore.getState().sessions[item.serverId]?.agentStreamTail.get(item.agentId) ?? [],
+    ).toEqual([]);
+  });
   it("preserves messages saved concurrently by two independent app windows", async () => {
     const first = await import("./store");
     await first.hydrateOutbox();

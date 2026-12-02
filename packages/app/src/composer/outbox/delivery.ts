@@ -3,6 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { ComposerSendClient } from "@/composer/actions";
+import { isQueuedDeliveryResult } from "@/composer/submission/model";
 import { createUserMessage } from "@/types/stream";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { encodeAttachmentsForSend, prepareImageAttachmentsForSend } from "@/attachments/service";
@@ -57,8 +58,8 @@ function beginOutboxSubmission(item: OutboxItem) {
           : {}),
       }),
     );
+    return submission;
   }
-  return submission;
 }
 
 function requestOptions(item: OutboxItem) {
@@ -249,8 +250,8 @@ async function deliverLocked(input: DeliveryInput): Promise<boolean> {
     }
     if (!item.queuedOnHost) submission = beginOutboxSubmission(item);
     invoked = true;
-    await client.sendAgentMessage(item.agentId, item.text, requestOptions(item));
-    submission?.accept(item.agentId, item.id);
+    const result = await client.sendAgentMessage(item.agentId, item.text, requestOptions(item));
+    settleOutboxSubmission(submission, item, result);
     await removeOutboxItem(item.id);
   } catch (error) {
     const failed = !invoked || definitelyUnsent(error);
@@ -267,6 +268,16 @@ async function deliverLocked(input: DeliveryInput): Promise<boolean> {
   }
   await checkLatestUncertainItem(item.id, client);
   return true;
+}
+
+function settleOutboxSubmission(
+  submission: ReturnType<typeof beginOutboxSubmission>,
+  item: OutboxItem,
+  result: unknown,
+) {
+  // A host can defer even a direct send. Only its queue should represent that message.
+  if (isQueuedDeliveryResult(result)) submission?.reject(item.agentId, item.id);
+  else submission?.accept(item.agentId, item.id);
 }
 
 async function checkLatestUncertainItem(id: string, client: OutboxDeliveryClient): Promise<void> {
