@@ -20,7 +20,7 @@ import { usePluginActions } from "./actions";
 import { listingAuthor, listingAuthorAvatar, installedListingId } from "./listing";
 import { updatePlugins, usePluginOperation } from "./operations";
 import { PluginRow } from "./plugin-row";
-import { usePluginUpdates } from "./queries";
+import { usePluginUpdates, usePrefetchPluginListing } from "./queries";
 import { buildPluginPageRoute } from "./routes";
 
 function shortRevision(revision: string | undefined): string | undefined {
@@ -77,12 +77,14 @@ function UpdateRow({
   preview,
   listing,
   onUpdate,
+  onPrepareOpen,
 }: {
   serverId: string;
   plugin: PluginListItem;
   preview: PluginUpdatePreview;
   listing?: PluginListing;
   onUpdate(previews: PluginUpdatePreview[]): void;
+  onPrepareOpen(listingId: string | undefined): void;
 }) {
   const { t } = useTranslation();
   const operation = usePluginOperation(serverId, plugin.id);
@@ -94,6 +96,10 @@ function UpdateRow({
   const open = useCallback(
     () => router.push(buildPluginPageRoute(serverId, plugin.id)),
     [plugin.id, serverId],
+  );
+  const prepare = useCallback(
+    () => onPrepareOpen(installedListingId(plugin)),
+    [onPrepareOpen, plugin],
   );
   const update = useCallback(() => onUpdate([preview]), [onUpdate, preview]);
   let label = t("settings.plugins.gallery.actions.update");
@@ -107,6 +113,7 @@ function UpdateRow({
       meta={current && target ? `${current} → ${target}` : target}
       error={operation?.status === "failed" ? operation.error : undefined}
       onPress={open}
+      onPrepareOpen={prepare}
       accessibilityLabel={name}
       testID={`plugin-update-${plugin.id}`}
     >
@@ -123,12 +130,14 @@ function InstalledRow({
   listing,
   pending,
   onToggle,
+  onPrepareOpen,
 }: {
   serverId: string;
   plugin: PluginListItem;
   listing?: PluginListing;
   pending: boolean;
   onToggle(plugin: PluginListItem, enabled: boolean): void;
+  onPrepareOpen(listingId: string | undefined): void;
 }) {
   const { t } = useTranslation();
   const name = pluginDisplayName(plugin);
@@ -137,6 +146,10 @@ function InstalledRow({
   const open = useCallback(
     () => router.push(buildPluginPageRoute(serverId, plugin.id)),
     [plugin.id, serverId],
+  );
+  const prepare = useCallback(
+    () => onPrepareOpen(installedListingId(plugin)),
+    [onPrepareOpen, plugin],
   );
   const toggle = useCallback((enabled: boolean) => onToggle(plugin, enabled), [onToggle, plugin]);
   const badge = useMemo(
@@ -156,6 +169,7 @@ function InstalledRow({
       authorAvatar={listing && listingAuthorAvatar(listing)}
       error={error}
       onPress={open}
+      onPrepareOpen={prepare}
       accessibilityLabel={name}
       testID={`plugin-row-${plugin.id}`}
     >
@@ -189,6 +203,7 @@ export function InstalledTab({
   const actions = usePluginActions(serverId);
   const updates = usePluginUpdates(serverId);
   const update = useUpdate(serverId);
+  const prefetchListing = usePrefetchPluginListing(serverId);
   const normalizedQuery = query.trim().toLowerCase();
   const shown = plugins.filter((plugin) => matchesQuery(plugin, normalizedQuery));
   const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));
@@ -232,6 +247,7 @@ export function InstalledTab({
                   preview={preview}
                   listing={listingOf(plugin)}
                   onUpdate={update}
+                  onPrepareOpen={prefetchListing}
                 />
               );
             })}
@@ -249,6 +265,7 @@ export function InstalledTab({
                 listing={listingOf(plugin)}
                 pending={actions.pending?.pluginId === plugin.id}
                 onToggle={toggle}
+                onPrepareOpen={prefetchListing}
               />
             ))
           ) : (

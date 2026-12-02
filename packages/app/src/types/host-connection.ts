@@ -2,6 +2,9 @@ import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import {
   normalizeHostPort,
   normalizeLoopbackToLocalhost,
+  parseHostPort,
+  serializeConnectionUri,
+  serializeRelayConnectionUri,
   shouldUseTlsForDefaultHostedRelay,
 } from "@getpaseo/protocol/daemon-endpoints";
 import {
@@ -10,6 +13,7 @@ import {
 } from "@getpaseo/protocol/host-connection-schema";
 import {
   DEFAULT_SSH_DAEMON_PORT,
+  serializeSshTransportUri,
   validatePort,
   validateSshHost,
 } from "@getpaseo/protocol/ssh-transport";
@@ -278,7 +282,7 @@ function hasProfileChanged(input: {
   return (
     input.matchingCount > 1 ||
     previous.serverId !== input.serverId ||
-    (input.password !== undefined && input.password !== previous.password) ||
+    input.password !== previous.password ||
     input.createdAt !== previous.createdAt ||
     input.label !== previous.label ||
     input.preferredConnectionId !== previous.preferredConnectionId ||
@@ -344,10 +348,19 @@ export function upsertHostConnectionInProfiles(input: {
 
   const matchedProfiles = matchingIndexes.map((index) => existing[index]);
   const prev = matchedProfiles.find((daemon) => daemon.serverId === serverId) ?? matchedProfiles[0];
-  const nextConnections = upsertHostConnectionById(
-    matchedProfiles.flatMap((daemon) => daemon.connections),
-    normalizedConnection,
-  );
+  const savedConnections = matchedProfiles.flatMap((daemon) => daemon.connections);
+  // A host has one daemon identity. A relay connection with another key
+  // replaces it: routes to the old key go, and so does the password saved for
+  // the old daemon, so it is never sent to the new one.
+  const identityReplaced =
+    normalizedConnection.type === "relay" &&
+    findReplacedRelayKey(savedConnections, normalizedConnection.daemonPublicKeyB64) !== null;
+  const keptConnections = identityReplaced
+    ? savedConnections.filter((connection) => connection.type !== "relay")
+    : savedConnections;
+  const nextConnections = upsertHostConnectionById(keptConnections, normalizedConnection);
+  const { password: savedPassword, ...prevWithoutPassword } = prev;
+  const nextPassword = password || (identityReplaced ? undefined : savedPassword);
   const nextLifecycle = prev.lifecycle;
   const nextLabel = prev.label === prev.serverId ? derivedLabel : prev.label;
   const nextPreferredConnectionId =
@@ -363,7 +376,7 @@ export function upsertHostConnectionInProfiles(input: {
     matchingCount: matchingIndexes.length,
     previous: prev,
     serverId,
-    password,
+    password: nextPassword,
     createdAt: nextCreatedAt,
     label: nextLabel,
     preferredConnectionId: nextPreferredConnectionId,
@@ -376,8 +389,8 @@ export function upsertHostConnectionInProfiles(input: {
   }
 
   const nextProfile: HostProfile = {
-    ...prev,
-    ...(password ? { password } : {}),
+    ...prevWithoutPassword,
+    ...(nextPassword ? { password: nextPassword } : {}),
     serverId,
     label: nextLabel,
     lifecycle: nextLifecycle,
@@ -435,6 +448,45 @@ export function connectionFromListen(listen: string): HostConnection | null {
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * The host connection string (`@getpaseo/protocol/host-target` grammar) that dials
+ * this connection, or null for a routed connection, which has no address of its own.
+ */
+export function hostConnectionUri(connection: HostConnection, serverId: string): string | null {
+  switch (connection.type) {
+    case "directTcp":
+      return serializeConnectionUri({
+        ...parseHostPort(connection.endpoint),
+        useTls: connection.useTls ?? false,
+      });
+    case "directSocket":
+      return `unix://${connection.path}`;
+    case "directPipe":
+      return `pipe://${connection.path}`;
+    case "remoteSsh":
+      return serializeSshTransportUri(connection);
+    case "relay":
+      if (!serverId || !connection.daemonPublicKeyB64) return null;
+      return serializeRelayConnectionUri({
+        offer: {
+          v: 2,
+          serverId,
+          daemonPublicKeyB64: connection.daemonPublicKeyB64,
+          relay: {
+            endpoint: connection.relayEndpoint,
+            useTls:
+              connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+          },
+          ...(connection.minimumSecurityMode
+            ? { minimumSecurityMode: connection.minimumSecurityMode }
+            : {}),
+        },
+      });
+    case "routed":
+      return null;
   }
 }
 
@@ -719,6 +771,22 @@ export function forgetUnreadableHost(
 function readStoredServerId(entry: unknown): string | null {
   if (typeof entry !== "object" || entry === null || !("serverId" in entry)) return null;
   return typeof entry.serverId === "string" ? entry.serverId.trim() : null;
+}
+
+/**
+ * The saved relay daemon key that `daemonPublicKeyB64` would replace, or null
+ * when every saved relay connection already uses that key (or there is none).
+ */
+export function findReplacedRelayKey(
+  connections: readonly HostConnection[],
+  daemonPublicKeyB64: string,
+): string | null {
+  for (const connection of connections) {
+    if (connection.type === "relay" && connection.daemonPublicKeyB64 !== daemonPublicKeyB64) {
+      return connection.daemonPublicKeyB64;
+    }
+  }
+  return null;
 }
 
 export function hostHasConnection(host: HostProfile, connection: HostConnection): boolean {

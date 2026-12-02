@@ -1,8 +1,10 @@
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
 import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useHostFeature } from "@/runtime/host-features";
+import { useHostFeature, useHostFeatureAvailability } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { pluginListQueryKey } from "./plugin-list";
 import { pluginRegistry } from "./registry";
 import { syncPluginCatalog } from "./catalog-sync-model";
 
@@ -15,7 +17,9 @@ export function PluginCatalogSync({
 }) {
   const audio = useVoiceAudioEngineOptional();
   const connected = useHostRuntimeIsConnected(serverId);
-  const supported = useHostFeature(serverId, "plugins");
+  const supported = useHostFeatureAvailability(serverId, "plugins");
+  const supportsProviderSnapshots = useHostFeature(serverId, "providersSnapshot");
+  const queryClient = useQueryClient();
 
   useEffect(
     () =>
@@ -25,9 +29,13 @@ export function PluginCatalogSync({
         audio,
         connected,
         supported,
+        supportsProviderSnapshots,
         registry: pluginRegistry,
+        onCatalogChanged: () => {
+          void queryClient.invalidateQueries({ queryKey: pluginListQueryKey(serverId) });
+        },
       }),
-    [audio, client, connected, serverId, supported],
+    [audio, client, connected, queryClient, serverId, supported, supportsProviderSnapshots],
   );
 
   useEffect(() => () => pluginRegistry.removeHost(serverId), [serverId]);

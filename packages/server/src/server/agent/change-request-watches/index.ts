@@ -117,12 +117,18 @@ export function createChangeRequestWatches(deps: Dependencies) {
     windows.delete(url);
     clearTimeout(window.timer);
     for (const [recipientId, events] of window.recipients) {
-      deps.messages().enqueue({
-        recipientId,
-        source: { kind: "change-request-update", url },
-        prompt: [`Paseo change request update for ${url}`, ...events].join("\n"),
-        unarchive: false,
-      });
+      // Admission takes the digest's place in line now; the save is not awaited here.
+      void deps
+        .messages()
+        .enqueue({
+          recipientId,
+          source: { kind: "change-request-update", url },
+          text: [`Paseo change request update for ${url}`, ...events].join("\n"),
+          unarchive: false,
+        })
+        .catch((err) =>
+          deps.logger.warn({ err, url, recipientId }, "Could not enqueue change request update"),
+        );
     }
   }
 
@@ -243,6 +249,8 @@ export function createChangeRequestWatches(deps: Dependencies) {
       deps.backgroundWork.setDaemonBackgroundWork({
         ...backgroundWorkKey(watcher.agentId, url),
         kind: "monitor",
+        // A watch waits on the forge, like a heartbeat waits on its cron: listed, not Running.
+        countsAsRunning: false,
         description: describeWatch(forge, url),
         startedAt: watcher.startedAt ?? new Date().toISOString(),
         stop: async () => {

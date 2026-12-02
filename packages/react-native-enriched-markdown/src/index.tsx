@@ -1,6 +1,7 @@
 export type {
   MarkdownRenderers,
   CodeBlockRendererProps,
+  BlockquoteRendererProps,
   LinkRendererProps,
 } from './types/MarkdownRenderers';
 export type { LinkVariantStyle, LinkPillStyle } from './types/MarkdownStyle';
@@ -10,6 +11,12 @@ export type {
   LinkRecognition,
 } from './types/MarkdownTextProps';
 export { default as EnrichedMarkdownText } from './native/EnrichedMarkdownText';
+export function isMarkdownParserReady(): boolean {
+  return true;
+}
+export function preloadMarkdownParser(): Promise<void> {
+  return Promise.resolve();
+}
 export type {
   EnrichedMarkdownTextProps,
   StreamingConfig,

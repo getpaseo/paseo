@@ -1993,8 +1993,141 @@ describe("createGiteaService", () => {
       headRef: "feat/conflict",
     });
 
+    expect(status?.isDraft).toBe(false);
     expect(status?.mergeable).toBe("CONFLICTING");
     expect(status?.checksStatus).toBe("failure");
+  });
+
+  it("reports WIP-titled PRs with mergeable=false as draft and UNKNOWN rather than CONFLICTING", async () => {
+    for (const title of [
+      "WIP: Refactor sidebar layout",
+      "[WIP] Refactor sidebar layout",
+      "wip: Refactor sidebar layout",
+    ]) {
+      const wipPr = {
+        ...CONFLICTING_PR,
+        title,
+        head: "feat/wip-sidebar",
+        ci: "success",
+      };
+      const { service } = makeService(() => ok(JSON.stringify([wipPr])));
+
+      const status = await service.getCurrentPullRequestStatus({
+        cwd: "/repo",
+        headRef: "feat/wip-sidebar",
+      });
+
+      expect(status?.isDraft).toBe(true);
+      expect(status?.mergeable).toBe("UNKNOWN");
+      expect(status?.checksStatus).toBe("success");
+      expect(status?.forgeSpecific).toMatchObject({ forge: "gitea", mergeable: false });
+    }
+  });
+
+  it.each(["Draft: Follow up", "[Draft] Follow up", "wip follow-up"])(
+    "preserves real conflicts for non-default draft titles (%s)",
+    async (title) => {
+      const item = { ...CONFLICTING_PR, title };
+      const { service } = makeService(() => ok(JSON.stringify([item])));
+
+      const status = await service.getCurrentPullRequestStatus({
+        cwd: "/repo",
+        headRef: item.head,
+      });
+
+      expect(status).toMatchObject({ isDraft: false, mergeable: "CONFLICTING" });
+    },
+  );
+
+  it("keeps a mergeable WIP-prefixed PR open when the forge uses custom prefixes", async () => {
+    const item = { ...OPEN_PR, title: "WIP: Follow up" };
+    const { service } = makeService(() => ok(JSON.stringify([item])));
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: item.head,
+    });
+
+    expect(status).toMatchObject({ isDraft: false, mergeable: "MERGEABLE" });
+  });
+
+  it("respects explicit draft=true and draft=false over title prefixes", async () => {
+    const explicitDraft = {
+      ...CONFLICTING_PR,
+      title: "Refactor auth handler",
+      head: "feat/draft-flag",
+      draft: true,
+      ci: "pending",
+    };
+    const { service: draftService } = makeService(() => ok(JSON.stringify([explicitDraft])));
+    const draftStatus = await draftService.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/draft-flag",
+    });
+    expect(draftStatus?.isDraft).toBe(true);
+    expect(draftStatus?.mergeable).toBe("UNKNOWN");
+
+    const explicitReady = {
+      ...CONFLICTING_PR,
+      title: "WIP: Actually marked ready on server",
+      head: "feat/ready-flag",
+      draft: false,
+    };
+    const { service: readyService } = makeService(() => ok(JSON.stringify([explicitReady])));
+    const readyStatus = await readyService.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/ready-flag",
+    });
+    expect(readyStatus?.isDraft).toBe(false);
+    expect(readyStatus?.mergeable).toBe("CONFLICTING");
+  });
+
+  it("maps draft=true from the REST PR fallback without misreporting CONFLICTING", async () => {
+    const openDraftApi = {
+      ...currentPullRequestApi({
+        number: 12,
+        state: "open",
+        headRef: "feat/api-draft",
+        headSha: "1212121212121212121212121212121212121212",
+      }),
+      title: "Feature in progress",
+      draft: true,
+      mergeable: false,
+    };
+    const { service } = makeService((args) => {
+      if (args[0] === "pr" && args[1] === "list") return ok("[]");
+      if (args[0] === "api" && args[1].includes("/pulls?state=all")) {
+        return ok(JSON.stringify([openDraftApi]));
+      }
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/api-draft",
+    });
+
+    expect(status?.isDraft).toBe(true);
+    expect(status?.mergeable).toBe("UNKNOWN");
+    expect(status?.forgeSpecific).toMatchObject({ forge: "gitea", mergeable: false });
+  });
+
+  it("does not mark closed or merged [WIP] pull requests as draft", async () => {
+    const closedWip = {
+      ...CONFLICTING_PR,
+      state: "merged",
+      title: "[WIP] Merged pull request",
+      head: "feat/merged-wip",
+    };
+    const { service } = makeService(() => ok(JSON.stringify([closedWip])));
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/merged-wip",
+    });
+
+    expect(status?.isDraft).toBe(false);
+    expect(status?.isMerged).toBe(true);
   });
 
   it("finds the open current-branch PR even when its remote head SHA differs", async () => {

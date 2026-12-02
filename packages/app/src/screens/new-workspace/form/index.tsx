@@ -12,8 +12,8 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { CheckoutWorktree, TerminalProfile } from "@getpaseo/protocol/messages";
 import { Combobox, type ComboboxOption, type ComboboxProps } from "@/components/ui/combobox";
-import { HostStatusDot } from "@/components/host-status-dot";
 import { HostPicker } from "@/components/hosts/host-picker";
+import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { LaunchTarget } from "@/new-workspace-launch/target";
 import type { HostProjectListItem } from "@/projects/host-projects";
 import type { HostProfile } from "@/types/host-connection";
@@ -30,6 +30,7 @@ import {
   FIELD_BADGE_HEIGHT,
   FIELD_HEIGHT,
   FieldTrigger,
+  type FieldTriggerInteractionState,
   type FieldTriggerVariant,
 } from "./field-trigger";
 import {
@@ -67,6 +68,11 @@ export interface NewWorkspaceFormProps {
   isPending: boolean;
   /** Plugin fields, drawn after the base ref. */
   pluginItems: ReactNode;
+  /**
+   * Where focus goes when a field's picker closes, so the user keeps typing the prompt. Without
+   * one, focus returns to the field that opened the picker.
+   */
+  restoreFocusRef?: RefObject<unknown>;
   project: PickerControl & {
     options: ComboboxOption[];
     projectByOptionId: Map<string, HostProjectListItem>;
@@ -104,7 +110,10 @@ export interface NewWorkspaceFormProps {
     selectedOptionId: string;
     onSelect: (id: string) => void;
     setSearchQuery: (query: string) => void;
-    emptyText: string;
+    /** True while the initial branch list for this project has not arrived yet. */
+    isBranchesLoading: boolean;
+    isBranchesFetching: boolean;
+    isPrsFetching: boolean;
     showRefPicker: boolean;
     /** Every git worktree of the project, to say where a branch is already checked out. */
     worktrees: readonly CheckoutWorktree[];
@@ -291,10 +300,12 @@ function useRefPicker(base: NewWorkspaceFormProps["base"], isPending: boolean) {
   const context = base.changeRequestContext;
   const [list, setList] = useState<RefList>("branch");
   const action = actionFor[list];
-  const options = useMemo(
-    () => refListOptions({ options: allOptions, itemById, selectedOptionId, kind: list, action }),
-    [action, allOptions, itemById, list, selectedOptionId],
-  );
+  const options = useMemo(() => {
+    // Wait for the initial branch list instead of painting a lone base row at index 0 that
+    // jumps down the moment newer branches arrive; the trigger already names the current base.
+    if (list === "branch" && base.isBranchesLoading) return [];
+    return refListOptions({ options: allOptions, itemById, selectedOptionId, kind: list, action });
+  }, [action, allOptions, base.isBranchesLoading, itemById, list, selectedOptionId]);
   // Opens on the list the current pick is in.
   const open = useCallback(() => {
     setList(refListOf(selectedItem));
@@ -346,12 +357,17 @@ function useRefPicker(base: NewWorkspaceFormProps["base"], isPending: boolean) {
               : t("newWorkspace.refPicker.branch"),
           qualifier: undefined,
         };
+  const isCurrentListFetching = list === "github-pr" ? base.isPrsFetching : base.isBranchesFetching;
+  const emptyText = isCurrentListFetching
+    ? t("newWorkspace.refPicker.searching")
+    : t("newWorkspace.refPicker.noMatchingRefs");
   return {
     options,
     open,
     onSelect,
     renderOption,
     toolbar,
+    emptyText,
     searchPlaceholder:
       list === "github-pr"
         ? t("newWorkspace.refPicker.searchPullRequests", { context })
@@ -373,7 +389,17 @@ function useRefPicker(base: NewWorkspaceFormProps["base"], isPending: boolean) {
  */
 export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement {
   const { t } = useTranslation();
-  const { isCompact, isPending, pluginItems, project, host, isolation, base, launch } = props;
+  const {
+    isCompact,
+    isPending,
+    pluginItems,
+    restoreFocusRef,
+    project,
+    host,
+    isolation,
+    base,
+    launch,
+  } = props;
   const variant: FieldTriggerVariant = isCompact ? "field" : "badge";
   const projectPicker = useProjectPicker(project, isPending);
   const isolationPicker = useIsolationPicker({
@@ -403,8 +429,10 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
       ),
     [selectedProject, selectedProjectIconUri],
   );
-  const hostIcon = useMemo(
-    () => <HostStatusDot serverId={host.selectedServerId} />,
+  const hostIcon = useCallback(
+    ({ backdrop }: FieldTriggerInteractionState) => (
+      <HostStatusIcon serverId={host.selectedServerId} size="sm" backdrop={backdrop} />
+    ),
     [host.selectedServerId],
   );
   const { choice } = isolation;
@@ -432,6 +460,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
       open={host.openState}
       onOpenChange={host.onOpenChange}
       anchorRef={host.anchorRef}
+      restoreFocusRef={restoreFocusRef}
       includeAddHost
       onAddHost={host.onAddHost}
       addHostTestID="new-workspace-host-picker-add-host"
@@ -525,6 +554,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
         desktopPlacement="bottom-start"
         desktopMinWidth={360}
         anchorRef={project.anchorRef}
+        restoreFocusRef={restoreFocusRef}
         emptyText="No projects available."
         renderOption={projectPicker.renderOption}
         footer={projectPicker.footer}
@@ -539,6 +569,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
         searchable={false}
         desktopPlacement="bottom-start"
         anchorRef={isolation.anchorRef}
+        restoreFocusRef={restoreFocusRef}
         desktopMinWidth={280}
         renderOption={isolationPicker.renderOption}
       />
@@ -554,8 +585,10 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
         onSearchQueryChange={base.setSearchQuery}
         desktopPlacement="bottom-start"
         desktopMinWidth={440}
+        desktopFixedHeight={400}
         anchorRef={base.anchorRef}
-        emptyText={base.emptyText}
+        restoreFocusRef={restoreFocusRef}
+        emptyText={refPicker.emptyText}
         toolbar={refPicker.toolbar}
         renderOption={refPicker.renderOption}
       />
@@ -571,6 +604,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
         desktopPlacement="bottom-start"
         desktopMinWidth={360}
         anchorRef={worktreePicker.anchorRef}
+        restoreFocusRef={restoreFocusRef}
         emptyText={t("newWorkspace.worktreePicker.empty")}
         renderOption={worktreePicker.renderOption}
       />

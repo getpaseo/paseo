@@ -103,8 +103,9 @@ export function createGitMetadataGenerator(deps: {
   workspaceGitService: GitMetadataDiffSource;
   generation: StructuredTextGeneration;
   logger: GitMetadataLogger;
+  readHostInstructions?: () => string | undefined;
 }): GitMetadataGenerator {
-  const { workspaceGitService, generation, logger } = deps;
+  const { workspaceGitService, generation, logger, readHostInstructions } = deps;
 
   async function generateOrFallback<T>(
     request: StructuredTextGenerationRequest<T>,
@@ -139,6 +140,7 @@ export function createGitMetadataGenerator(deps: {
       ...(input.styleConfigKey === "pullRequest"
         ? { metadataOverrides: { pullRequest: { instructions: input.prInstructions ?? "" } } }
         : {}),
+      hostInstructions: readHostInstructions?.(),
       contract: input.contract,
       styles: [{ configKey: input.styleConfigKey, default: input.styleDefault }],
       after: [
