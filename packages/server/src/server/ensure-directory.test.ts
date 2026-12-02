@@ -1,9 +1,17 @@
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { ensureDirectory } from "./ensure-directory.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    stat: vi.fn(actual.stat),
+  };
+});
 
 describe("ensureDirectory", () => {
   let directory: string;
@@ -35,6 +43,13 @@ describe("ensureDirectory", () => {
     await writeFile(file, "");
 
     await expect(ensureDirectory(file)).rejects.toThrow();
+  });
+
+  test("preserves non-ENOENT stat errors", async () => {
+    const error = Object.assign(new Error("permission denied"), { code: "EACCES" });
+    vi.mocked(stat).mockRejectedValueOnce(error);
+
+    await expect(ensureDirectory("/does-not-matter")).rejects.toBe(error);
   });
 
   // `mkdir(recursive: true)` throws EPERM for an existing drive root on Windows.
