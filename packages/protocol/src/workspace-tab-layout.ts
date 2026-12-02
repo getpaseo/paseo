@@ -87,7 +87,7 @@ export const WorkspaceTabLayoutStateSchema = WorkspaceTabLayoutSchema.extend({
 
 const TabPosition = { after: id.optional(), before: id.optional() };
 
-const WorkspaceTabLayoutOperationSchema = z.discriminatedUnion("kind", [
+export const WorkspaceTabLayoutOperationSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("open"), tab: SharedTabSchema, ...TabPosition }),
   z.strictObject({ kind: z.literal("close"), tabId: id }),
   z.strictObject({ kind: z.literal("move"), tabId: id, ...TabPosition }),

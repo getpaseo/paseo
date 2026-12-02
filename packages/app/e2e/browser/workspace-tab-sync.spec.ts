@@ -8,6 +8,26 @@ import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-
 import { gotoWorkspace, pressNewTabShortcut } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 
+test.use({
+  e2eDaemonConfig: {
+    version: 1,
+    daemon: { usage: { enabled: false } },
+    agents: {
+      providers: {
+        claude: { enabled: false },
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        cursor: { enabled: false },
+        opencode: { enabled: false },
+        pi: { enabled: false },
+        omp: { enabled: false },
+        antigravity: { enabled: false },
+        hoplite: { enabled: false },
+      },
+    },
+  },
+});
+
 async function secondProfile(browser: Browser, page: Page) {
   const storageState = await page.context().storageState();
   for (const origin of storageState.origins) {

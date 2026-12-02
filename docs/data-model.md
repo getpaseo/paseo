@@ -549,8 +549,11 @@ Array of workspace records. A workspace is a specific working directory within a
 
 ### Shared workspace tabs
 
-A workspace record can carry its shared tab layout. The first client to open an unseeded workspace
-offers its local layout. The registry serializes subsequent batches of tab operations with its other
+A workspace record can carry its shared tab layout. The workspace descriptor provides the layout to
+readers. The first writer to open an unseeded workspace offers its local layout. Unsent edits stay
+queued on the device by host and workspace, so moving between workspaces offline keeps those edits.
+The queue stores tab operations with targets and placement, and the daemon checks write permission
+when it receives each batch. The registry serializes batches of tab operations with its other
 mutations and publishes the resulting revision through workspace updates. This keeps initialization
 and updates in the same atomic write as the workspace record.
 
@@ -559,6 +562,7 @@ defaults to `off` and also accepts `desktop` and `all`. Tabs and agent visibilit
 mode. Split replacements contain pane membership and sizes. Focus, per-panel state, Explorer
 chrome, drafts, launcher tabs, commit previews, and embedded browser instances stay on the device.
 When a pane holds only a launcher and receives shared tabs, it opens the first shared tab.
+A file closed elsewhere stays on the editing device until its local changes are saved or discarded.
 
 ### Workspace label catalog
 

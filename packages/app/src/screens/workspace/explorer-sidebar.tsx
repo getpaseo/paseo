@@ -41,7 +41,7 @@ interface ExplorerSidebarDockProps extends Pick<
   closingTabIds: ReadonlySet<string>;
   onSelectTab: (paneId: string, tabId: string) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
-  onReorderTabsInPane: (paneId: string, tabIds: string[]) => void;
+  onReorderTabsInPane: (paneId: string, tabIds: string[], movedTabId: string) => void;
   buildPaneContentModel: (input: {
     paneId: string;
     tab: WorkspaceTabDescriptor;
@@ -95,10 +95,11 @@ export function ExplorerSidebarDock({
     [onSelectTab, pane.id],
   );
   const handleReorderTabs = useCallback(
-    (nextTabs: WorkspaceTabDescriptor[]) => {
+    (nextTabs: WorkspaceTabDescriptor[], movedTabId: string) => {
       onReorderTabsInPane(
         pane.id,
         nextTabs.map((tab) => tab.tabId),
+        movedTabId,
       );
     },
     [onReorderTabsInPane, pane.id],

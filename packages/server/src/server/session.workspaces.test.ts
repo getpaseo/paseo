@@ -569,6 +569,7 @@ class CreateAgentTestClient implements AgentClient {
 function createSessionForWorkspaceTests(
   options: {
     appVersion?: string | null;
+    permissions?: SessionOptions["permissions"];
     onMessage?: (message: SessionOutboundMessage) => void;
     onMessageToSource?: SessionOptions["onMessageToSource"];
     onWorkspaceRecovered?: SessionOptions["onWorkspaceRecovered"];
@@ -661,7 +662,7 @@ function createSessionForWorkspaceTests(
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
       clientId: "test-client",
-      permissions: OWNER_PERMISSIONS,
+      permissions: options.permissions ?? OWNER_PERMISSIONS,
       appVersion: options.appVersion ?? null,
       onMessage: options.onMessage ?? vi.fn(),
       onMessageToSource: options.onMessageToSource,
@@ -11083,6 +11084,7 @@ test("workspace tab operations from two clients share a revision and survive reg
   const workspaceRegistry = new FileBackedWorkspaceRegistry(file, logger);
   const writerEvents: SessionOutboundMessage[] = [];
   const observerEvents: SessionOutboundMessage[] = [];
+  const viewerEvents: SessionOutboundMessage[] = [];
   const writer = createSessionForWorkspaceTests({
     paseoHome,
     projectRegistry,
@@ -11094,6 +11096,13 @@ test("workspace tab operations from two clients share a revision and survive reg
     projectRegistry,
     workspaceRegistry,
     onMessage: (message) => observerEvents.push(message),
+  });
+  const viewer = createSessionForWorkspaceTests({
+    paseoHome,
+    projectRegistry,
+    workspaceRegistry,
+    permissions: ["workspace.read"],
+    onMessage: (message) => viewerEvents.push(message),
   });
   const at = "2026-03-01T12:00:00.000Z";
   const fileTab = { tabId: "file_test.md", target: { kind: "file" as const, path: "test.md" } };
@@ -11144,6 +11153,27 @@ test("workspace tab operations from two clients share a revision and survive reg
       seed: { tabs: [agentTab, fileTab], hiddenAgentIds: [], pinnedAgentIds: ["a"] },
       operations: [],
     });
+    await viewer.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "viewer-initial",
+      subscribe: { subscriptionId: "viewer-tabs" },
+    });
+    const initialViewerLayout = findByType(viewerEvents, "fetch_workspaces_response")?.payload
+      .entries[0]?.tabLayout;
+    expect(initialViewerLayout?.tabs).toEqual([agentTab, fileTab]);
+
+    await viewer.handleMessage({
+      ...request,
+      requestId: "viewer-edit",
+      operations: [{ kind: "close", tabId: fileTab.tabId }],
+    });
+    expect(findByType(viewerEvents, "rpc_error")?.payload).toMatchObject({
+      requestId: "viewer-edit",
+      requestType: request.type,
+      code: "access_denied",
+    });
+    expect((await workspaceRegistry.get("ws"))?.tabLayout).toEqual(initialViewerLayout);
+
     await observer.handleMessage({
       ...request,
       requestId: "seed-later",
@@ -11179,7 +11209,7 @@ test("workspace tab operations from two clients share a revision and survive reg
       hiddenAgentIds: ["a"],
       pinnedAgentIds: [],
     };
-    for (const events of [writerEvents, observerEvents]) {
+    for (const events of [writerEvents, observerEvents, viewerEvents]) {
       const updates = events.flatMap((event) =>
         event.type === "workspace_update" && event.payload.kind === "upsert"
           ? [event.payload.workspace.tabLayout]
@@ -11215,6 +11245,7 @@ test("workspace tab operations from two clients share a revision and survive reg
   } finally {
     await writer.cleanup();
     await observer.cleanup();
+    await viewer.cleanup();
     rmSync(paseoHome, { recursive: true, force: true });
   }
 });

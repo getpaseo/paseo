@@ -1138,7 +1138,19 @@ function WorkspaceScreenContent({
   const hasHydratedWorkspaces = useSessionStore(
     (state) => state.sessions[normalizedServerId]?.hasHydratedWorkspaces ?? false,
   );
+  const hasHydratedWorkspaceLayoutStore = useWorkspaceLayoutStoreHydrated();
+  const { ready: tabSyncReady, allowsAutoOpenTerminal } = useWorkspaceTabSync({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    workspaceKey: persistenceKey,
+    client,
+    connected: isConnected,
+    hydrated: hasHydratedWorkspaceLayoutStore,
+    compact: isMobile,
+    workspace: workspaceDescriptor,
+  });
   const pendingOpenTarget = usePendingWorkspaceOpen({
+    tabSyncReady,
     onOpened: revealWorkspaceTab,
     workspaceKey: persistenceKey,
     hasHydratedWorkspaces,
@@ -1310,17 +1322,6 @@ function WorkspaceScreenContent({
     explorerSidebarPaneId,
   });
   const lastMainPaneId = lastMainPaneRef.current.paneId;
-  const hasHydratedWorkspaceLayoutStore = useWorkspaceLayoutStoreHydrated();
-  const { ready: tabSyncReady, allowsAutoOpenTerminal } = useWorkspaceTabSync({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
-    workspaceKey: persistenceKey,
-    client,
-    connected: isConnected,
-    hydrated: hasHydratedWorkspaceLayoutStore,
-    compact: isMobile,
-    workspace: workspaceDescriptor,
-  });
   const workspaceSetupStatus = getWorkspaceSetupStatus(workspaceDescriptor);
   const claimFailedSetupSurface = useWorkspaceSetupStore((state) => state.claimFailedSetupSurface);
   const supportsSetupObservation = useHostFeature(normalizedServerId, "workspaceSetupObservation");
@@ -2852,11 +2853,11 @@ function WorkspaceScreenContent({
   );
 
   const handleMoveTabToPane = useCallback(
-    function handleMoveTabToPane(tabId: string, toPaneId: string) {
+    function handleMoveTabToPane(tabId: string, toPaneId: string, tabIds?: string[]) {
       if (!persistenceKey) {
         return;
       }
-      moveWorkspaceTabToPane(persistenceKey, tabId, toPaneId);
+      moveWorkspaceTabToPane(persistenceKey, tabId, toPaneId, tabIds);
     },
     [moveWorkspaceTabToPane, persistenceKey],
   );
@@ -2872,23 +2873,24 @@ function WorkspaceScreenContent({
   );
 
   const handleReorderTabsInPane = useCallback(
-    function handleReorderTabsInPane(paneId: string, tabIds: string[]) {
+    function handleReorderTabsInPane(paneId: string, tabIds: string[], movedTabId: string) {
       if (!persistenceKey) {
         return;
       }
-      reorderWorkspaceTabsInPane(persistenceKey, paneId, tabIds);
+      reorderWorkspaceTabsInPane(persistenceKey, paneId, tabIds, movedTabId);
     },
     [persistenceKey, reorderWorkspaceTabsInPane],
   );
 
   const handleReorderTabsInFocusedPane = useCallback(
-    (nextTabs: WorkspaceTabDescriptor[]) => {
+    (nextTabs: WorkspaceTabDescriptor[], movedTabId: string) => {
       if (!focusedPaneId) {
         return;
       }
       handleReorderTabsInPane(
         focusedPaneId,
         nextTabs.map((tab) => tab.tabId),
+        movedTabId,
       );
     },
     [focusedPaneId, handleReorderTabsInPane],

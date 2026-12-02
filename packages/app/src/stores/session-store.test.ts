@@ -11,10 +11,33 @@ import {
   selectAgentTimelineState,
   useSessionStore,
   type Agent,
+  type DaemonServerInfo,
   type WorkspaceDescriptor,
 } from "./session-store";
 import type { StreamItem } from "../types/stream";
 import { reduceTurnLiveness, type TurnLivenessTransition } from "@/timeline/turn-liveness";
+
+it("publishes permission changes from the latest daemon handshake", () => {
+  const serverId = "test-host-permissions";
+  const store = useSessionStore.getState();
+  const writer: DaemonServerInfo = {
+    serverId,
+    hostname: null,
+    version: null,
+    permissions: ["workspace.read", "workspace.write"],
+    features: { workspaceTabSync: true },
+  };
+  store.initializeSession(serverId, null);
+  try {
+    store.updateSessionServerInfo(serverId, writer);
+    expect(store.getSession(serverId)?.serverInfo?.permissions).toEqual(writer.permissions);
+
+    store.updateSessionServerInfo(serverId, { ...writer, permissions: ["workspace.read"] });
+    expect(store.getSession(serverId)?.serverInfo?.permissions).toEqual(["workspace.read"]);
+  } finally {
+    store.clearSession(serverId);
+  }
+});
 
 function createTestAgent(agentId: string): Agent {
   return {

@@ -25,6 +25,7 @@ interface TabLayoutProjection {
 }
 
 function sharedTab(tab: WorkspaceTab, isExplorer: boolean): WorkspaceSharedTab | null {
+  if (tab.retainedAfterRemoteClose) return null;
   switch (tab.target.kind) {
     case "draft":
     case "new_tab":
@@ -89,7 +90,7 @@ export function projectWorkspaceTabLayout(
   };
 }
 
-/** Find the tabs whose relative order stayed the same so a drag moves only the affected IDs. */
+/** Find the stable subsequence for layout changes without a specific moved tab. */
 function unchangedOrder(previous: string[], next: string[]): Set<string> {
   const rank = new Map(previous.map((id, index) => [id, index]));
   const tails: { id: string; rank: number; previous: number }[] = [];
@@ -121,6 +122,7 @@ function unchangedOrder(previous: string[], next: string[]): Set<string> {
 export function diffWorkspaceTabLayout(
   before: WorkspaceTabLayout,
   after: WorkspaceTabLayout,
+  movedTabId?: string,
 ): WorkspaceTabLayoutOperation[] {
   const operations: WorkspaceTabLayoutOperation[] = [];
   const oldTabs = new Map(before.tabs.map((tab) => [tab.tabId, tab]));
@@ -133,10 +135,10 @@ export function diffWorkspaceTabLayout(
   }
   // Work backwards so the right anchor already has its final position in this batch.
   const orderedIds = after.tabs.map((tab) => tab.tabId);
-  const unchanged = unchangedOrder(
-    before.tabs.map((tab) => tab.tabId),
-    orderedIds.filter(stableTarget),
-  );
+  const previousIds = before.tabs.map((tab) => tab.tabId);
+  const unchanged = movedTabId
+    ? null
+    : unchangedOrder(previousIds, orderedIds.filter(stableTarget));
   for (let index = after.tabs.length - 1; index >= 0; index--) {
     const tab = after.tabs[index];
     const position =
@@ -145,8 +147,17 @@ export function diffWorkspaceTabLayout(
         : { after: orderedIds[index - 1], before: orderedIds[index + 1] };
     if (!oldTabs.has(tab.tabId) || !stableTarget(tab.tabId)) {
       operations.push({ kind: "open", tab, ...position });
-    } else if (!unchanged.has(tab.tabId)) {
-      operations.push({ kind: "move", tabId: tab.tabId, ...position });
+    } else if (
+      movedTabId
+        ? tab.tabId === movedTabId && previousIds.indexOf(movedTabId) !== index
+        : !unchanged?.has(tab.tabId)
+    ) {
+      operations.push({
+        kind: "move",
+        tabId: tab.tabId,
+        ...position,
+        ...(movedTabId ? { after: orderedIds[index - 1] } : {}),
+      });
     }
   }
   for (const agentId of new Set([...before.hiddenAgentIds, ...after.hiddenAgentIds])) {
@@ -257,13 +268,12 @@ function distributeSharedTabs(input: {
     if (!paneId) return;
     const previous = priorTabs.get(entry.tabId);
     const target = previous ? sharedTab(previous, false)?.target : undefined;
-    tabsByPane
-      .get(paneId)
-      ?.push(
-        previous && JSON.stringify(target) === JSON.stringify(entry.target)
-          ? previous
-          : { ...entry, createdAt: now },
-      );
+
+    const tab =
+      previous && JSON.stringify(target) === JSON.stringify(entry.target)
+        ? previous
+        : { ...entry, createdAt: now };
+    tabsByPane.get(paneId)?.push(tab);
   });
 }
 
@@ -342,16 +352,54 @@ function populatePanes(
   return { kind: "pane", pane };
 }
 
+function markRetainedFiles(
+  panes: Pane[],
+  sharedIds: Set<string>,
+  isFileModified?: (tabId: string) => boolean,
+): Pane[] {
+  return panes.map((pane) => ({
+    ...pane,
+    tabs: pane.tabs.map((tab) => {
+      if (tab.target.kind !== "file") return tab;
+      if (sharedIds.has(tab.tabId)) {
+        return tab.retainedAfterRemoteClose ? { ...tab, retainedAfterRemoteClose: undefined } : tab;
+      }
+      if (!tab.retainedAfterRemoteClose && isFileModified?.(tab.tabId)) {
+        return { ...tab, retainedAfterRemoteClose: true };
+      }
+      return tab;
+    }),
+  }));
+}
+
+function resolveSyncedSplit(
+  remote: WorkspaceTabLayout,
+  syncSplits: boolean,
+  previousPanes: Pane[],
+) {
+  // Keep the existing pane tree while a closed file still has a live local editor.
+  const hasRetainedFile = previousPanes.some((pane) =>
+    pane.tabs.some((tab) => tab.retainedAfterRemoteClose),
+  );
+  return syncSplits && !hasRetainedFile ? remote.split : undefined;
+}
+
 export function mergeWorkspaceTabLayout(
   input: TabLayoutProjection & {
     remote: WorkspaceTabLayout;
     syncSplits: boolean;
+    isFileModified?: (tabId: string) => boolean;
   },
 ): { layout: WorkspaceLayout; sizes: Record<string, number[]> | undefined } {
   const { layout: current, explorerId, remote } = input;
-  const previousPanes = collectAllPanes(current.root, true);
+  const sharedIds = new Set(remote.tabs.map((tab) => tab.tabId));
+  const previousPanes = markRetainedFiles(
+    collectAllPanes(current.root, true),
+    sharedIds,
+    input.isFileModified,
+  );
   const previousById = new Map(previousPanes.map((pane) => [pane.id, pane]));
-  const split = input.syncSplits ? remote.split : undefined;
+  const split = resolveSyncedSplit(remote, input.syncSplits, previousPanes);
   const syncedRoot = split ? inflateSplit(split) : undefined;
   const explorer = explorerId ? previousById.get(explorerId) : undefined;
   const root = syncedRoot ? attachExplorer(syncedRoot, explorer) : current.root;
@@ -378,7 +426,7 @@ export function mergeWorkspaceTabLayout(
     explorerId,
     focusedPaneId,
     tabsByPane,
-    sharedIds: new Set(remote.tabs.map((tab) => tab.tabId)),
+    sharedIds,
   });
   const focusedTabId = previousFocus?.focusedTabId;
   const focusedTabPaneId = [...tabsByPane].find(
