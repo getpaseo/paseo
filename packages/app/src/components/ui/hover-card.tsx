@@ -21,7 +21,14 @@ import { FloatingSurface } from "@/components/ui/floating";
 import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-portal";
 import { isWeb } from "@/constants/platform";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
-import { computePosition, type Alignment, type Placement, type Rect } from "./anchor";
+import {
+  computePosition,
+  displayAreaBesideObstacles,
+  type Alignment,
+  type Placement,
+  type Rect,
+} from "./anchor";
+import { readPresentedBrowserRects } from "@/desktop/browser/resident-webviews";
 
 const CLOSE_GRACE_MS = 100;
 
@@ -373,10 +380,16 @@ function HoverCardSurface({
     const content = contentRef.current as unknown as HTMLElement | null;
     if (!triggerRect || !overlayRect || !content) return;
     const { width, height } = Dimensions.get("window");
+    // A presented desktop browser paints above this card, so keep the card out of it.
+    const displayArea = displayAreaBesideObstacles({
+      displayArea: { x: 0, y: 0, width, height },
+      triggerRect,
+      obstacles: readPresentedBrowserRects(),
+    });
     const { x, y, actualPlacement } = computePosition({
       triggerRect,
       contentSize: { width: content.offsetWidth, height: content.offsetHeight },
-      displayArea: { x: 0, y: 0, width, height },
+      displayArea,
       placement,
       flipHorizontal: true,
       alignment,

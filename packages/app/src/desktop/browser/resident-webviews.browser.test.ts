@@ -7,6 +7,7 @@ import {
   getResidentBrowserWebview,
   prepareBrowserWebview,
   presentBrowserWebview,
+  readPresentedBrowserRects,
   rememberBrowserWebviewSize,
   releaseResidentBrowserWebview,
   removeResidentBrowserWebview,
@@ -168,6 +169,36 @@ describe("resident browser webviews", () => {
       mode: "responsive",
     });
     expect(webview.parentElement).toBe(permanentParent);
+  });
+
+  it("reports presented browser surfaces and leaves parked ones out", () => {
+    const presented = ensureTestBrowser({
+      browserId: "browser-presented-rect",
+      workspaceId: "workspace-presented-rect",
+      url: "https://example.com",
+    });
+    ensureTestBrowser({
+      browserId: "browser-parked-rect",
+      workspaceId: "workspace-parked-rect",
+      url: "https://example.com",
+    });
+    if (!presented) {
+      throw new Error("Expected resident browser webview");
+    }
+    const anchor = document.createElement("div");
+    Object.defineProperty(anchor, "getBoundingClientRect", {
+      value: () => ({ left: 850, top: 0, width: 600, height: 400 }),
+    });
+
+    expect(readPresentedBrowserRects()).toEqual([]);
+
+    presentBrowserWebview("browser-presented-rect", presented, anchor, anchor, {
+      mode: "responsive",
+    });
+    expect(readPresentedBrowserRects()).toEqual([{ x: 850, y: 0, width: 600, height: 400 }]);
+
+    releaseResidentBrowserWebview("browser-presented-rect", presented);
+    expect(readPresentedBrowserRects()).toEqual([]);
   });
 
   it("clips an oversized fixed viewport to its pane without resizing the webview", () => {
