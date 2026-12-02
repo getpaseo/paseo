@@ -265,7 +265,7 @@ class PluginOutputCapture {
     const current = this.pending.get(stream) ?? Buffer.alloc(0);
     const joined = Buffer.concat([current, chunk]);
     if (joined.length > MAX_LOG_LINE_BYTES) this.overflowed.add(stream);
-    this.pending.set(stream, utf8SafePrefix(joined, MAX_LOG_LINE_BYTES));
+    this.pending.set(stream, utf8SafePrefix({ bytes: joined, maxBytes: MAX_LOG_LINE_BYTES }));
   }
 
   private emitLine(stream: PluginLogEntry["stream"]): void {
@@ -1868,7 +1868,7 @@ export class PluginRuntime {
   }
 
   private appendLog(pluginId: string, stream: PluginLogEntry["stream"], message: string): void {
-    const boundedMessage = sliceUtf8Prefix(message, MAX_LOG_LINE_BYTES);
+    const boundedMessage = sliceUtf8Prefix({ text: message, maxBytes: MAX_LOG_LINE_BYTES });
     let tail = this.logTails.get(pluginId);
     if (!tail) {
       tail = { entries: [], bytes: 0, nextSequence: 1 };

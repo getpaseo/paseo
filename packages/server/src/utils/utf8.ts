@@ -11,7 +11,17 @@ function isContinuationByte(byte: number): boolean {
 }
 
 /** The longest prefix of at most `maxBytes` bytes that ends on a character boundary. */
-export function utf8SafePrefix(bytes: Uint8Array, maxBytes: number): Buffer {
+export interface Utf8ByteBudget {
+  bytes: Uint8Array;
+  maxBytes: number;
+}
+
+export interface Utf8TextBudget {
+  text: string;
+  maxBytes: number;
+}
+
+export function utf8SafePrefix({ bytes, maxBytes }: Utf8ByteBudget): Buffer {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (maxBytes >= buffer.length) return buffer;
   let end = Math.max(maxBytes, 0);
@@ -21,7 +31,7 @@ export function utf8SafePrefix(bytes: Uint8Array, maxBytes: number): Buffer {
 }
 
 /** The longest suffix of at most `maxBytes` bytes that starts on a character boundary. */
-export function utf8SafeSuffix(bytes: Uint8Array, maxBytes: number): Buffer {
+export function utf8SafeSuffix({ bytes, maxBytes }: Utf8ByteBudget): Buffer {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (maxBytes >= buffer.length) return buffer;
   let start = buffer.length - Math.max(maxBytes, 0);
@@ -29,23 +39,28 @@ export function utf8SafeSuffix(bytes: Uint8Array, maxBytes: number): Buffer {
   return buffer.subarray(start);
 }
 
-export function sliceUtf8Prefix(text: string, maxBytes: number): string {
-  return utf8SafePrefix(Buffer.from(text, "utf8"), maxBytes).toString("utf8");
+export function sliceUtf8Prefix({ text, maxBytes }: Utf8TextBudget): string {
+  return utf8SafePrefix({ bytes: Buffer.from(text, "utf8"), maxBytes }).toString("utf8");
 }
 
-export function sliceUtf8Suffix(text: string, maxBytes: number): string {
-  return utf8SafeSuffix(Buffer.from(text, "utf8"), maxBytes).toString("utf8");
+export function sliceUtf8Suffix({ text, maxBytes }: Utf8TextBudget): string {
+  return utf8SafeSuffix({ bytes: Buffer.from(text, "utf8"), maxBytes }).toString("utf8");
+}
+
+export interface Utf8TextSubscription {
+  stream: NodeJS.ReadableStream;
+  onText: (text: string) => void;
 }
 
 /**
  * Text from a byte stream, with characters split across chunks put back together. Bytes still
  * held when the stream ends are flushed, as U+FFFD if they never completed.
  */
-export function onUtf8Text(stream: NodeJS.ReadableStream, onText: (text: string) => void): void {
+export function onUtf8Text({ stream, onText }: Utf8TextSubscription): void {
   const decoder = new StringDecoder("utf8");
-  const emit = (text: string) => {
+  function emit(text: string): void {
     if (text) onText(text);
-  };
+  }
   stream.on("data", (chunk: Buffer | string) => emit(decoder.write(chunk as Buffer)));
   stream.once("end", () => emit(decoder.end()));
 }

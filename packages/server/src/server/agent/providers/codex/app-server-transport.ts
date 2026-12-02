@@ -257,11 +257,14 @@ export class CodexAppServerClient {
       },
     };
 
-    onUtf8Text(child.stderr, (text) => {
-      this.stderrBuffer += text;
-      if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
-        this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
-      }
+    onUtf8Text({
+      stream: child.stderr,
+      onText: (text) => {
+        this.stderrBuffer += text;
+        if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
+          this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
+        }
+      },
     });
 
     child.on("error", (err) => {

@@ -121,11 +121,14 @@ export class JsonlRpcProcess {
     this.child.stdout.on("data", (chunk) => {
       this.handleStdoutChunk(chunk);
     });
-    onUtf8Text(this.child.stderr, (text) => {
-      this.stderrBuffer += text;
-      if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
-        this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
-      }
+    onUtf8Text({
+      stream: this.child.stderr,
+      onText: (text) => {
+        this.stderrBuffer += text;
+        if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
+          this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
+        }
+      },
     });
     this.child.stdin.on("error", (error) => {
       this.handleStdinError(error);

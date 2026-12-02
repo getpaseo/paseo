@@ -839,7 +839,7 @@ async function resolveScopedPath({
     // The path may name an entry spelled differently on disk: a Mac stores `한글.md` decomposed
     // while the client sends it composed. Use the disk's spelling so the entry opens, and so the
     // path reported back is one the disk knows.
-    const onDiskPath = await findOnDiskSpelling(workspacePath, requestedPath);
+    const onDiskPath = await findOnDiskSpelling({ workspacePath, requestedPath });
     if (onDiskPath === requestedPath) return { requestedPath, resolvedPath: requestedPath };
     return resolveScopedPath({ root, relativePath: path.relative(workspacePath, onDiskPath) });
   }
@@ -850,7 +850,13 @@ async function resolveScopedPath({
  * Segments the disk has no match for keep their requested spelling, so a path to be created
  * still lands inside the directory that already exists.
  */
-async function findOnDiskSpelling(workspacePath: string, requestedPath: string): Promise<string> {
+async function findOnDiskSpelling({
+  workspacePath,
+  requestedPath,
+}: {
+  workspacePath: string;
+  requestedPath: string;
+}): Promise<string> {
   const relative = path.relative(workspacePath, requestedPath);
   // Plain ASCII has one spelling, so there is nothing to look up.
   if (!relative || /^[ -~]*$/.test(relative)) return requestedPath;

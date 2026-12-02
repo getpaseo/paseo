@@ -464,7 +464,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         }
       }, OPENCODE_SERVER_STARTUP_TIMEOUT_MS);
 
-      const onStdoutText = (output: string) => {
+      function onStdoutText(output: string): void {
         stdoutBuffer = appendCapped(stdoutBuffer, output);
         if (output.includes("listening on") && !settled) {
           started = true;
@@ -472,14 +472,15 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
           clearTimeout(timeout);
           resolveListening();
         }
-      };
-      if (serverProcess.stdout) onUtf8Text(serverProcess.stdout, onStdoutText);
+      }
+      if (serverProcess.stdout) onUtf8Text({ stream: serverProcess.stdout, onText: onStdoutText });
 
-      const onStderrText = (output: string) => {
+      const logger = this.logger;
+      function onStderrText(output: string): void {
         stderrBuffer = appendCapped(stderrBuffer, output);
-        this.logger.error({ stderr: output.trim() }, "OpenCode server stderr");
-      };
-      if (serverProcess.stderr) onUtf8Text(serverProcess.stderr, onStderrText);
+        logger.error({ stderr: output.trim() }, "OpenCode server stderr");
+      }
+      if (serverProcess.stderr) onUtf8Text({ stream: serverProcess.stderr, onText: onStderrText });
 
       serverProcess.on("error", (error) => {
         const headline = error instanceof Error ? error.message : String(error);

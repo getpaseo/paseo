@@ -3434,8 +3434,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       rejectExit,
     };
 
-    onUtf8Text(child.stdout!, (text) => appendTerminalOutput(entry, text));
-    onUtf8Text(child.stderr!, (text) => appendTerminalOutput(entry, text));
+    onUtf8Text({ stream: child.stdout!, onText: (text) => appendTerminalOutput(entry, text) });
+    onUtf8Text({ stream: child.stderr!, onText: (text) => appendTerminalOutput(entry, text) });
     child.once("error", (error) => {
       const spawnError = error instanceof Error ? error : new Error(String(error));
       appendTerminalOutput(entry, `${spawnError.message}\n`);
@@ -4814,7 +4814,7 @@ function appendTerminalOutput(entry: TerminalEntry, chunk: string): void {
   if (output.length <= limit) {
     return;
   }
-  entry.output = utf8SafeSuffix(output, limit).toString("utf8");
+  entry.output = utf8SafeSuffix({ bytes: output, maxBytes: limit }).toString("utf8");
   entry.truncated = true;
 }
 

@@ -84,14 +84,14 @@ export function appendWorktreeSetupOutputAccumulator(
       return;
     }
     const { headBytes, tailBytes } = getHeadTailBudgets(MAX_WORKTREE_SETUP_COMMAND_OUTPUT_BYTES);
-    accumulator.head = sliceUtf8Prefix(combined, headBytes);
-    accumulator.tail = sliceUtf8Suffix(combined, tailBytes);
+    accumulator.head = sliceUtf8Prefix({ text: combined, maxBytes: headBytes });
+    accumulator.tail = sliceUtf8Suffix({ text: combined, maxBytes: tailBytes });
     accumulator.truncated = true;
     return;
   }
 
   const { tailBytes } = getHeadTailBudgets(MAX_WORKTREE_SETUP_COMMAND_OUTPUT_BYTES);
-  accumulator.tail = sliceUtf8Suffix(`${accumulator.tail}${chunk}`, tailBytes);
+  accumulator.tail = sliceUtf8Suffix({ text: `${accumulator.tail}${chunk}`, maxBytes: tailBytes });
 }
 
 function truncateTextInMiddle(
@@ -106,7 +106,7 @@ function truncateTextInMiddle(
   }
   const { headBytes, tailBytes } = getHeadTailBudgets(maxBytes);
   return {
-    text: `${sliceUtf8Prefix(text, headBytes)}${WORKTREE_SETUP_TRUNCATION_MARKER}${sliceUtf8Suffix(text, tailBytes)}`,
+    text: `${sliceUtf8Prefix({ text, maxBytes: headBytes })}${WORKTREE_SETUP_TRUNCATION_MARKER}${sliceUtf8Suffix({ text, maxBytes: tailBytes })}`,
     truncated: true,
   };
 }

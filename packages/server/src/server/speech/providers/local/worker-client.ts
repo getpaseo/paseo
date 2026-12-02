@@ -371,7 +371,9 @@ export class LocalSpeechWorkerClient {
       },
       "Local speech worker spawned",
     );
-    if (worker.stderr) onUtf8Text(worker.stderr, (text) => this.handleWorkerStderr(text));
+    if (worker.stderr) {
+      onUtf8Text({ stream: worker.stderr, onText: (text) => this.handleWorkerStderr(text) });
+    }
     worker.on("message", (message) => this.handleWorkerMessage(message));
     worker.on("close", (code, signal) => this.handleWorkerExit(worker, code, signal));
     return worker;

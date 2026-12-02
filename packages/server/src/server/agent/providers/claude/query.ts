@@ -133,7 +133,9 @@ function applyRuntimeSettingsToClaudeOptions(
       });
       onChildProcess?.(child);
       if (typeof options.stderr === "function") {
-        if (child.stderr) onUtf8Text(child.stderr, (text) => options.stderr?.(text));
+        if (child.stderr) {
+          onUtf8Text({ stream: child.stderr, onText: (text) => options.stderr?.(text) });
+        }
       }
       if (!isChildProcessWithStreams(child)) {
         throw new Error("Claude process was spawned without stdio streams");

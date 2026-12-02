@@ -654,8 +654,12 @@ async function execSetupCommandStreamed(options: {
       options.signal?.addEventListener("abort", abort, { once: true });
     }
 
-    if (child.stdout) onUtf8Text(child.stdout, (text) => emitOutput("stdout", text));
-    if (child.stderr) onUtf8Text(child.stderr, (text) => emitOutput("stderr", text));
+    if (child.stdout) {
+      onUtf8Text({ stream: child.stdout, onText: (text) => emitOutput("stdout", text) });
+    }
+    if (child.stderr) {
+      onUtf8Text({ stream: child.stderr, onText: (text) => emitOutput("stderr", text) });
+    }
 
     child.on("error", (error) => {
       emitOutput("stderr", error instanceof Error ? error.message : String(error));

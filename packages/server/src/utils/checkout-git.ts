@@ -4002,7 +4002,7 @@ async function readCheckoutDiff(
     }
     const remaining = TOTAL_DIFF_MAX_BYTES - diffBytes;
     if (remaining > 0) {
-      diffText += utf8SafePrefix(buf, remaining).toString("utf8");
+      diffText += utf8SafePrefix({ bytes: buf, maxBytes: remaining }).toString("utf8");
       diffBytes = TOTAL_DIFF_MAX_BYTES;
     }
   };
