@@ -5525,10 +5525,16 @@ class ClaudeAgentSession implements AgentSession {
     const fields = { key: message.key, priority: message.priority, text: message.text };
     if (urgent) this.logger.warn(fields, "claude.notification");
     else this.logger.info(fields, "claude.notification");
+    // Claude Code's transcript shortcut only works in its terminal UI.
+    const transcriptHint = " · ctrl+o to see";
+    const text =
+      message.key === "stop-hook-error" && message.text.endsWith(transcriptHint)
+        ? message.text.slice(0, -transcriptHint.length)
+        : message.text;
     events.push({
       type: "timeline",
       provider: "claude",
-      item: { type: "notification", level: urgent ? "warning" : "info", message: message.text },
+      item: { type: "notification", level: urgent ? "warning" : "info", message: text },
     });
   }
 
