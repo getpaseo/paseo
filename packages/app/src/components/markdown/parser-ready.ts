@@ -19,7 +19,7 @@ export function preloadMarkdownParser(): void {
  * skeleton can keep it visible instead of collapsing to an empty container while
  * WASM compiles on cold start.
  */
-export function useMarkdownParserReady(enabled = true): boolean {
+export function useMarkdownParserReady({ enabled = true }: { enabled?: boolean } = {}): boolean {
   const [ready, setReady] = useState(isMarkdownParserReady);
   useEffect(() => {
     if (!enabled || ready) return;

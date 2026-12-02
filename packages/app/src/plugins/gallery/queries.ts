@@ -36,12 +36,17 @@ export function usePluginDirectory(serverId: string) {
   return { supported, query };
 }
 
-function pluginListingQueryInput(
-  client: ReturnType<typeof useHostRuntimeClient>,
-  serverId: string,
-  listingId: string | undefined,
-  enabled: boolean,
-) {
+function pluginListingQueryInput({
+  client,
+  serverId,
+  listingId,
+  enabled,
+}: {
+  client: ReturnType<typeof useHostRuntimeClient>;
+  serverId: string;
+  listingId: string | undefined;
+  enabled: boolean;
+}) {
   return {
     queryKey: ["plugin-listing", serverId, listingId] as const,
     queryFn: () => {
@@ -61,12 +66,12 @@ export function usePluginListing(serverId: string, listingId: string | undefined
   // COMPAT(pluginRegistry): added in v0.16.0, remove gate after 2027-05-15.
   const supported = useHostFeature(serverId, "pluginRegistry");
   return useFetchQuery(
-    pluginListingQueryInput(
+    pluginListingQueryInput({
       client,
       serverId,
       listingId,
-      ready && supported && listingId !== undefined,
-    ),
+      enabled: ready && supported && listingId !== undefined,
+    }),
   );
 }
 
@@ -81,7 +86,7 @@ export function usePrefetchPluginListing(serverId: string) {
       preloadMarkdownParser();
       if (!ready || !supported || !client || !listingId) return;
       void queryClient.prefetchQuery(
-        fetchQueryOptions(pluginListingQueryInput(client, serverId, listingId, true)),
+        fetchQueryOptions(pluginListingQueryInput({ client, serverId, listingId, enabled: true })),
       );
     },
     [client, queryClient, ready, serverId, supported],

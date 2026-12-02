@@ -77,7 +77,13 @@ const ThemedDownload = withUnistyles(Download);
 const PLUGIN_PAGE_STACKED_WIDTH = 700;
 
 /** Matches PageLayout width="wide" inside SettingsScreen so the first frame picks the final layout. */
-function estimatePluginPageWidth(windowWidth: number, compact: boolean): number {
+function estimatePluginPageWidth({
+  windowWidth,
+  compact,
+}: {
+  windowWidth: number;
+  compact: boolean;
+}): number {
   const paneWidth = compact
     ? windowWidth
     : Math.max(SETTINGS_DESKTOP_DETAIL_MIN_WIDTH, windowWidth - SETTINGS_DESKTOP_SIDEBAR_WIDTH);
@@ -842,7 +848,7 @@ export function PluginPage({
     serverId,
     subject,
   );
-  const markdownReady = useMarkdownParserReady(Boolean(listing));
+  const markdownReady = useMarkdownParserReady({ enabled: Boolean(listing) });
   const settings = usePluginPageSettings(serverId, subject, plugin);
   // COMPAT(pluginRegistryScorecards): added in v0.18.2, remove gate after 2027-06-01.
   const scorecardsSupported = useHostFeature(serverId, "pluginRegistryScorecards");
@@ -860,7 +866,7 @@ export function PluginPage({
   const [installTarget, setInstallTarget] = useState<InstallTarget | null>(null);
   const [chosenTab, setChosenTab] = useState<PluginPageTab | null>(null);
   const narrow = useContainerWidthBelow(PLUGIN_PAGE_STACKED_WIDTH, {
-    initialIsBelow: estimatePluginPageWidth(windowWidth, compact) < PLUGIN_PAGE_STACKED_WIDTH,
+    initialIsBelow: estimatePluginPageWidth({ windowWidth, compact }) < PLUGIN_PAGE_STACKED_WIDTH,
   });
   const stacked = compact || narrow.isBelow;
   const detailPending = detail.isLoading && !detail.data;

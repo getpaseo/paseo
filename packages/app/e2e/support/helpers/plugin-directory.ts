@@ -413,3 +413,232 @@ export async function openFromInstalledTab(page: Page) {
   await selectInstalledTab(page);
   await openPluginPage(page, LISTING.name, "directory-example");
 }
+
+interface PluginFrameSample {
+  url: string;
+  stacked: boolean;
+  hasSkeleton: boolean;
+  updatesLabel: string | null;
+  overviewHeight: number | null;
+  overviewTextLen: number;
+  licenseY: number | null;
+  relatedY: number | null;
+}
+
+async function sampleFramesDuring(
+  page: Page,
+  {
+    action,
+    waitUntilSettled,
+  }: { action: () => Promise<void>; waitUntilSettled: () => Promise<void> },
+): Promise<PluginFrameSample[]> {
+  await page.evaluate(() => {
+    const samples: PluginFrameSample[] = [];
+    const host = window as unknown as {
+      __pluginFrameSamples?: PluginFrameSample[];
+      __stopPluginFrameSampling?: () => void;
+    };
+    host.__pluginFrameSamples = samples;
+    let running = true;
+    host.__stopPluginFrameSampling = () => {
+      running = false;
+    };
+
+    const isVisible = (el: Element): boolean => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const queryVisible = (selector: string): Element | null => {
+      const nodes = Array.from(document.querySelectorAll(selector));
+      for (let i = nodes.length - 1; i >= 0; i -= 1) {
+        if (isVisible(nodes[i]!)) return nodes[i]!;
+      }
+      return null;
+    };
+    const findVisibleText = (text: string): Element | null => {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      let match: Element | null = null;
+      while ((node = walker.nextNode())) {
+        if (
+          node.textContent?.trim() === text &&
+          node.parentElement &&
+          isVisible(node.parentElement)
+        ) {
+          match = node.parentElement;
+        }
+      }
+      return match;
+    };
+    const findOverviewCard = (tabsEl: Element | null, stacked: boolean): Element | null => {
+      if (!tabsEl) return null;
+      const container = stacked
+        ? (tabsEl.closest('[style*="overflow"]')?.parentElement ??
+          tabsEl.parentElement?.parentElement?.parentElement)
+        : tabsEl.parentElement?.parentElement;
+      if (!container) return null;
+      const visibleChildren = Array.from(container.children).filter(isVisible);
+      return visibleChildren[visibleChildren.length - 1] ?? null;
+    };
+    const roundRect = (el: Element | null) => el?.getBoundingClientRect() ?? null;
+
+    const record = () => {
+      const tabsEl = queryVisible('[data-testid="plugin-page-tabs"]');
+      const stacked = Boolean(queryVisible('[data-testid="plugin-page-tab-details"]'));
+      const updatesTabEl = queryVisible('[data-testid="plugin-page-tab-updates"]');
+      const skeletonEl = queryVisible('[data-testid="plugin-overview-skeleton"]');
+      const licenseRect = roundRect(findVisibleText("License"));
+      const relatedRect = roundRect(findVisibleText("Related plugins"));
+      const overviewCard = findOverviewCard(tabsEl, stacked);
+      const overviewRect = roundRect(overviewCard);
+
+      samples.push({
+        url: location.pathname,
+        stacked,
+        hasSkeleton: Boolean(skeletonEl),
+        updatesLabel: updatesTabEl?.textContent?.trim() ?? null,
+        overviewHeight: overviewRect ? Math.round(overviewRect.height) : null,
+        overviewTextLen: overviewCard?.textContent?.trim().length ?? 0,
+        licenseY: licenseRect ? Math.round(licenseRect.y) : null,
+        relatedY: relatedRect ? Math.round(relatedRect.y) : null,
+      });
+
+      if (running) requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  });
+
+  await action();
+  await waitUntilSettled();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  return page.evaluate(() => {
+    const host = window as unknown as {
+      __pluginFrameSamples?: PluginFrameSample[];
+      __stopPluginFrameSampling?: () => void;
+    };
+    host.__stopPluginFrameSampling?.();
+    return host.__pluginFrameSamples ?? [];
+  });
+}
+
+function assertOverviewNeverCollapsed(
+  frames: PluginFrameSample[],
+  { minHeight }: { minHeight: number },
+) {
+  const withOverview = frames.filter((frame) => frame.overviewHeight !== null);
+  expect(withOverview.length).toBeGreaterThan(0);
+  for (const frame of withOverview) {
+    expect(frame.hasSkeleton || frame.overviewTextLen > 0).toBe(true);
+    expect(frame.overviewHeight).toBeGreaterThanOrEqual(minHeight);
+  }
+}
+
+/** Opens the example listing without hovering first and verifies zero collapse or layout shift. */
+export async function expectStableUncachedListingOpen(page: Page) {
+  const frames = await sampleFramesDuring(page, {
+    action: async () => {
+      await listingRow(page).getByText(LISTING.name, { exact: true }).click();
+    },
+    waitUntilSettled: async () => {
+      await expect(page.getByText(LISTING.overview, { exact: true })).toBeVisible();
+    },
+  });
+  const onPage = frames.filter((frame) => frame.url.endsWith(`/${LISTING.id}`));
+  expect(onPage.length).toBeGreaterThan(0);
+  for (const frame of onPage) {
+    expect(frame.stacked).toBe(false);
+    expect(frame.updatesLabel).not.toBe("Updates · 1");
+  }
+  assertOverviewNeverCollapsed(onPage, { minHeight: 200 });
+  const licensePositions = new Set(
+    onPage.map((frame) => frame.licenseY).filter((y): y is number => y !== null),
+  );
+  expect(licensePositions.size).toBe(1);
+  const relatedPositions = new Set(
+    onPage.map((frame) => frame.relatedY).filter((y): y is number => y !== null),
+  );
+  expect(relatedPositions.size).toBe(1);
+}
+
+/** Hovers a related plugin to prefetch it, clicks it, and asserts Markdown lands on frame 1. */
+export async function expectInstantPrefetchedRelatedOpen(page: Page) {
+  const relatedCard = page.getByTestId("plugin-related-acme/pr-radar").filter({ visible: true });
+  await relatedCard.hover();
+  await page.waitForTimeout(350);
+  const frames = await sampleFramesDuring(page, {
+    action: async () => {
+      await relatedCard.click();
+    },
+    waitUntilSettled: async () => {
+      await expect(pluginPageName(page)).toHaveText("PR Radar");
+      await expect(
+        page
+          .getByText("Monitors pull requests and CI checks across connected hosts.")
+          .filter({ visible: true })
+          .nth(1),
+      ).toBeVisible();
+    },
+  });
+  const onPage = frames.filter((frame) => frame.url.endsWith("/acme/pr-radar"));
+  expect(onPage.length).toBeGreaterThan(0);
+  for (const frame of onPage) {
+    expect(frame.hasSkeleton).toBe(false);
+    expect(frame.overviewTextLen).toBeGreaterThan(0);
+  }
+}
+
+/** Goes back to the previous plugin page and asserts it stays two-column on every frame. */
+export async function expectStableDesktopBackToListing(page: Page) {
+  const frames = await sampleFramesDuring(page, {
+    action: async () => {
+      await page.goBack();
+    },
+    waitUntilSettled: async () => {
+      await expect(pluginPageName(page)).toHaveText(LISTING.name);
+    },
+  });
+  const onPage = frames.filter((frame) => frame.url.endsWith(`/${LISTING.id}`));
+  expect(onPage.length).toBeGreaterThan(0);
+  for (const frame of onPage) {
+    expect(frame.stacked).toBe(false);
+  }
+}
+
+/** Opens a listing in a narrow desktop split (< 700px detail width) and asserts stacked frame 1. */
+export async function expectStackedFirstFrameOnNarrowDesktop(page: Page) {
+  await page
+    .getByRole("button", { name: "Back to plugins", exact: true })
+    .filter({ visible: true })
+    .click();
+  await expect(listingRow(page)).toBeVisible();
+  await page.setViewportSize({ width: 920, height: 960 });
+  const frames = await sampleFramesDuring(page, {
+    action: async () => {
+      await page
+        .getByTestId("plugin-listing-acme/commit-diff")
+        .filter({ visible: true })
+        .getByText("Commit Diff", { exact: true })
+        .click();
+    },
+    waitUntilSettled: async () => {
+      await expect(pluginPageName(page)).toHaveText("Commit Diff");
+      await expect(
+        page
+          .getByText("Compact commit history and inline file tree diff viewer.")
+          .filter({ visible: true })
+          .nth(1),
+      ).toBeVisible();
+    },
+  });
+  const onPage = frames.filter((frame) => frame.url.endsWith("/acme/commit-diff"));
+  expect(onPage.length).toBeGreaterThan(0);
+  for (const frame of onPage) {
+    expect(frame.stacked).toBe(true);
+  }
+  assertOverviewNeverCollapsed(onPage, { minHeight: 80 });
+}
