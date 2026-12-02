@@ -552,6 +552,7 @@ declare function defineAgentTool<Input extends z.ZodType>(tool: {
   name: string;
   title?: string;
   description: string;
+  alwaysLoad?: boolean;
   input: Input;
   execute(
     input: z.output<Input>,
@@ -585,6 +586,12 @@ omitted, Paseo formats that value as text for the model. Set `isError: true` to 
 Paseo delivers attached tools through its agent tool transport, using MCP or native registration
 as the provider supports. The same definition and callback work with either. Attached tools obey
 the [same gates as Paseo tools](/docs/mcp#limit-paseo-tools-by-provider). Only that agent sees them.
+
+Claude Code defers MCP tools behind tool search: until the agent searches, it sees a deferred
+tool's name but not its description. Set `alwaysLoad: true` on a tool the agent must know about
+from the start, such as one it should call on its own at a given moment. Paseo then marks it with
+Claude Code's `anthropic/alwaysLoad` tool metadata, so its description stays in context while the
+other Paseo tools stay deferred. Providers that load every tool upfront ignore the option.
 
 Names must match `/^[a-z][a-z0-9_]*$/` and be at most 64 characters. A name colliding with a Paseo
 tool or another plugin's tool on the same agent fails the session open and names both owners.

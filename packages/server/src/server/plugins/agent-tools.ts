@@ -16,6 +16,7 @@ export const agentToolMetadataSchema = z
       .max(64),
     title: z.string().optional(),
     description: z.string(),
+    alwaysLoad: z.boolean().optional(),
     inputSchema: z.record(z.string(), z.unknown()),
     pluginId: z.string().optional(),
     pluginInstanceId: z.string().optional(),
@@ -82,6 +83,7 @@ export function serializeAgentTool(tool: AgentToolDefinition): AgentToolMetadata
     name: tool.name,
     title: tool.title,
     description: tool.description,
+    ...(tool.alwaysLoad ? { alwaysLoad: true } : {}),
     inputSchema: toJsonSchemaCompat(tool.input, { strictUnions: true, pipeStrategy: "input" }),
   });
 }

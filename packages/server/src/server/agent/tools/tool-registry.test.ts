@@ -1,4 +1,6 @@
 import { DAEMON_PERMISSIONS } from "@getpaseo/protocol/messages";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import pino from "pino";
 import { describe, expect, test } from "vitest";
 import { createAgentMcpServer } from "../mcp-server.js";
@@ -19,6 +21,14 @@ function createMinimalDeps(
       name: "demo_plugin_tool",
       title: "Demo plugin tool",
       description: "Contributed by plugin",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      pluginId: "demo-plugin",
+      pluginInstanceId: "inst-1",
+      name: "demo_eager_tool",
+      description: "Contributed by plugin, loaded upfront",
+      alwaysLoad: true,
       inputSchema: { type: "object", properties: {} },
     },
   ];
@@ -197,7 +207,11 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       }),
     );
 
-    expect([...catalog.tools.keys()].sort()).toEqual(["demo_plugin_tool", "speak"]);
+    expect([...catalog.tools.keys()].sort()).toEqual([
+      "demo_eager_tool",
+      "demo_plugin_tool",
+      "speak",
+    ]);
   });
 
   test("keeps only speak for an active voice session when master tools.enabled is false", () => {
@@ -269,5 +283,20 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     for (const tool of readOnlyTopLevel.tools.values()) {
       expect(["daemon.read", "workspace.read"]).toContain(tool.permission);
     }
+  });
+
+  test("marks only alwaysLoad plugin tools with Claude Code's alwaysLoad _meta over MCP", async () => {
+    const server = await createAgentMcpServer(createMinimalDeps({ callerAgentId: "agent-1" }));
+    const client = new Client({ name: "tool-registry-test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    const { tools } = await client.listTools();
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    expect(byName.get("demo_eager_tool")?._meta).toEqual({ "anthropic/alwaysLoad": true });
+    expect(byName.get("demo_plugin_tool")?._meta).toBeUndefined();
+    expect(byName.get("list_agents")?._meta).toBeUndefined();
+    await client.close();
   });
 });
