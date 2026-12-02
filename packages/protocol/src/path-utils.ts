@@ -147,8 +147,9 @@ export function parseLocalImagePath(source: string): ParsedLocalImagePath | null
   }
 
   if (/^file:/i.test(trimmed)) {
-    if (/^file:\/\/\//i.test(trimmed)) {
-      const decoded = decodeFileUriComponentOnce(trimmed.slice("file://".length));
+    const withoutQueryOrFragment = trimmed.replace(/[?#].*$/, "");
+    if (/^file:\/\/\//i.test(withoutQueryOrFragment)) {
+      const decoded = decodeFileUriComponentOnce(withoutQueryOrFragment.slice("file://".length));
       if (/^\/[\\/]/.test(decoded)) {
         return parseUncPath(decoded.startsWith("/\\") ? decoded.slice(1) : decoded);
       }
@@ -158,8 +159,8 @@ export function parseLocalImagePath(source: string): ParsedLocalImagePath | null
       }
       return { kind: "posix", path: decoded };
     }
-    if (/^file:\/\//i.test(trimmed)) {
-      const decoded = decodeFileUriComponentOnce(trimmed.slice("file://".length));
+    if (/^file:\/\//i.test(withoutQueryOrFragment)) {
+      const decoded = decodeFileUriComponentOnce(withoutQueryOrFragment.slice("file://".length));
       return parseUncPath(`//${decoded}`);
     }
     return null;

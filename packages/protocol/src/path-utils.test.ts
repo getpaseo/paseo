@@ -21,6 +21,14 @@ describe("parseLocalImagePath", () => {
       kind: "drive",
       path: "C:/foo/bar.png",
     });
+    expect(parseLocalImagePath("file:///tmp/chart.png?v=1#preview")).toEqual({
+      kind: "posix",
+      path: "/tmp/chart.png",
+    });
+    expect(parseLocalImagePath("file:///tmp/screenshot%231%3Fdraft.png?v=2#preview")).toEqual({
+      kind: "posix",
+      path: "/tmp/screenshot#1?draft.png",
+    });
   });
 
   it("normalizes UNC paths and host-based file URIs", () => {

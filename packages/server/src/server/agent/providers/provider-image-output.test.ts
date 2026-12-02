@@ -146,6 +146,12 @@ describe("isProviderImageMarkdown", () => {
     expect(await renderImageMarkdown("file:///C:/foo/bar.png")).toBe(
       "\n\n![Image](file:///C:/foo/bar.png)\n\n",
     );
+    expect(await renderImageMarkdown("file:///tmp/chart.png?v=1#preview")).toBe(
+      "\n\n![Image](file:///tmp/chart.png)\n\n",
+    );
+    expect(await renderImageMarkdown("file:///tmp/screenshot%231%3Fdraft.png?v=2#preview")).toBe(
+      "\n\n![Image](file:///tmp/screenshot%231%3Fdraft.png)\n\n",
+    );
     expect(await renderImageMarkdown("\\\\?\\C:\\foo\\bar.png")).toBe(
       "\n\n![Image](file:///C:/foo/bar.png)\n\n",
     );
