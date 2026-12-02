@@ -7600,6 +7600,177 @@ test("archiveSnapshot restoring an earlier archive time on a loaded agent keeps 
   expect(events.at(-1)?.updatedAt.getTime()).toBeGreaterThanOrEqual(unarchivedAt);
 });
 
+async function setupFailedInteractiveRestore() {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-history-archive-rollback-"));
+  const cwd = join(workdir, "checkout");
+  mkdirSync(cwd);
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const pluginSessions = instructionPluginSessions(() => []);
+  const interactiveOpenStarted = Promise.withResolvers<void>();
+  const releaseInteractiveOpen = Promise.withResolvers<void>();
+  const manager = new (class extends AgentManager {
+    override withAgentRestoreForSend(agentId: string, prepare: () => Promise<void>): Promise<void> {
+      return super.withAgentRestoreForSend(agentId, async () => {
+        // Reproduce a history read between restore and interactive load while the checkout is absent.
+        await ensureAgentLoaded(agentId, {
+          agentManager: this,
+          agentStorage: storage,
+          logger,
+          purpose: "history",
+        });
+        mkdirSync(cwd);
+        await prepare();
+      });
+    }
+  })({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+    pluginSessions: {
+      ...pluginSessions,
+      async openSession(request) {
+        if (request.reason === "refresh" && request.purpose === "interactive") {
+          interactiveOpenStarted.resolve();
+          await releaseInteractiveOpen.promise;
+          throw new Error("Interactive session refused");
+        }
+        return pluginSessions.openSession(request);
+      },
+    },
+  });
+  const cleanup = async () => {
+    releaseInteractiveOpen.resolve();
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  };
+
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    const { archivedAt } = await manager.archiveAgent(agent.id, "2024-01-01T00:00:00.000Z");
+    rmSync(cwd, { recursive: true });
+    await ensureAgentLoaded(agent.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      purpose: "history",
+    });
+    expect(manager.getAgent(agent.id)).not.toBeNull();
+    expect((await storage.get(agent.id))?.archivedAt).toBe(archivedAt);
+
+    return {
+      agentId: agent.id,
+      archivedAt,
+      cleanup,
+      manager,
+      storage,
+      release: releaseInteractiveOpen.resolve,
+      async beginSend() {
+        const send = sendPreparedPromptToAgent({
+          agentManager: manager,
+          agentStorage: storage,
+          agentId: agent.id,
+          prompt: "Continue",
+          logger,
+        });
+        await Promise.race([
+          interactiveOpenStarted.promise,
+          send.then(() => {
+            throw new Error("Send finished before the interactive open");
+          }),
+        ]);
+        return { send };
+      },
+    };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
+test("a send restores the archive timestamp when upgrading a history session fails", async () => {
+  const fixture = await setupFailedInteractiveRestore();
+  try {
+    const { send } = await fixture.beginSend();
+    fixture.release();
+    await expect(send).rejects.toThrow("Interactive session refused");
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
+    expect(fixture.manager.getAgent(fixture.agentId)).toBeNull();
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a failed send preserves a newer archive queued during interactive open", async () => {
+  const fixture = await setupFailedInteractiveRestore();
+  try {
+    const { send } = await fixture.beginSend();
+    const newerArchivedAt = "2024-02-01T00:00:00.000Z";
+    const archive = fixture.manager.archiveAgent(fixture.agentId, newerArchivedAt);
+    fixture.release();
+    await expect(archive).resolves.toEqual({ archivedAt: newerArchivedAt });
+    await expect(send).rejects.toThrow("Interactive session refused");
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBe(newerArchivedAt);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a failed send preserves a later restore after a competing archive", async () => {
+  const fixture = await setupFailedInteractiveRestore();
+  try {
+    const { send } = await fixture.beginSend();
+    const archive = fixture.manager.archiveAgent(fixture.agentId, "2024-02-01T00:00:00.000Z");
+    const restore = fixture.manager.unarchiveSnapshot(fixture.agentId);
+    fixture.release();
+    await archive;
+    await expect(restore).resolves.toBe(true);
+    await expect(send).rejects.toThrow("Interactive session refused");
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBeNull();
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a failed interactive restore leaves independently admitted messages queued", async () => {
+  const fixture = await setupFailedInteractiveRestore();
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: () => () => {},
+    dispatch: async () => {
+      throw new Error("Unexpected dispatch");
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const onArchive = vi.fn((agentId: string) => delivery.clearRecipient(agentId));
+  fixture.manager.setAgentArchivedCallback(onArchive);
+  try {
+    const { send } = await fixture.beginSend();
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBeNull();
+    const receipt = await delivery.enqueue({
+      recipientId: fixture.agentId,
+      text: "Independent work",
+      source: { kind: "agent-message", agentId: "other-agent" },
+    });
+    void receipt.dispatched.catch(() => {});
+    fixture.release();
+    await expect(send).rejects.toThrow("Interactive session refused");
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
+    expect((await delivery.list(fixture.agentId)).items).toMatchObject([
+      { id: receipt.messageId, text: "Independent work" },
+    ]);
+    expect(onArchive).not.toHaveBeenCalled();
+    expect(fixture.manager.getAgent(fixture.agentId)).toBeNull();
+  } finally {
+    await fixture.cleanup();
+    await delivery.close();
+  }
+});
+
 test("a turn ends even when the timeline fails to record how it ended", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-terminal-record-failure-"));
   class FailingTurnClient extends TestAgentClient {

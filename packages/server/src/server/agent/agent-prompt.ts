@@ -511,29 +511,22 @@ export async function sendPreparedPromptToAgent(
   const unarchive = params.unarchive ?? true;
 
   const record = await params.agentStorage.get(params.agentId);
-  let archivedAtToRestore: string | null = null;
-  if (record?.archivedAt) {
-    if (!unarchive) {
-      return { disposition: "turn_started", started: Promise.resolve() };
-    }
-    if (await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId)) {
-      archivedAtToRestore = record.archivedAt;
-    }
+  if (record?.archivedAt && !unarchive) {
+    return { disposition: "turn_started", started: Promise.resolve() };
   }
 
-  try {
+  const prepare = async () => {
     await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
       agentStorage: params.agentStorage,
       logger: params.logger,
     });
-  } catch (error) {
-    // A send that could not load the agent leaves it where it was: still archived.
-    // Concurrent sends share this load, so none of them holds a live session.
-    if (archivedAtToRestore) {
-      await params.agentManager.archiveSnapshot(params.agentId, archivedAtToRestore);
-    }
-    throw error;
+    await params.agentManager.prepareInteractiveSession?.(params.agentId);
+  };
+  if (record?.archivedAt) {
+    await params.agentManager.withAgentRestoreForSend(params.agentId, prepare);
+  } else {
+    await prepare();
   }
 
   if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {

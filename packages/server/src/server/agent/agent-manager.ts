@@ -1252,6 +1252,7 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
+  private readonly sendRestoreAttempts = new Map<string, symbol>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly runtimeCleanupIdentities = new WeakMap<
     AgentSession,
@@ -3680,6 +3681,7 @@ export class AgentManager {
   ): Promise<ArchivedStoredAgentRecord> {
     const archivedRecord = buildArchivedAgentRecord(record, options);
     await this.requireRegistry().upsert(archivedRecord);
+    this.sendRestoreAttempts.delete(record.id);
     if (!record.archivedAt && !record.internal) {
       this.pluginLifecycle?.emit("agent.archive.after", {
         agent: describeHookAgent(archivedRecord),
@@ -4278,19 +4280,20 @@ export class AgentManager {
     agentId: string,
     updates?: { workspaceId?: string; labels?: AgentLabelPatch },
   ): Promise<boolean> {
-    return this.runLifecycleMutation(agentId, () =>
+    const archivedAt = await this.runLifecycleMutation(agentId, () =>
       this.unarchiveSnapshotUnlocked(agentId, updates),
     );
+    return archivedAt !== null;
   }
 
   private async unarchiveSnapshotUnlocked(
     agentId: string,
     updates?: { workspaceId?: string; labels?: AgentLabelPatch },
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
     if (!record || !record.archivedAt) {
-      return false;
+      return null;
     }
 
     // Close and native restore share the lifecycle lane with persisted resume.
@@ -4313,6 +4316,7 @@ export class AgentManager {
         updatedAt: new Date().toISOString(),
       };
       await registry.upsert(nextRecord);
+      this.sendRestoreAttempts.delete(agentId);
     } catch (error) {
       if (closedAgent) {
         this.emitState(closedAgent, { persist: false });
@@ -4326,7 +4330,58 @@ export class AgentManager {
       // Same publication archiveSnapshot makes, so a stored-only agent reappears for every client.
       this.dispatchStoredAgentState(nextRecord);
     }
-    return true;
+    return record.archivedAt;
+  }
+
+  async withAgentRestoreForSend(agentId: string, prepare: () => Promise<void>): Promise<void> {
+    const attempt = Symbol();
+    const archivedAt = await this.runLifecycleMutation(agentId, async () => {
+      const timestamp = await this.unarchiveSnapshotUnlocked(agentId);
+      if (timestamp !== null) this.sendRestoreAttempts.set(agentId, attempt);
+      return timestamp;
+    });
+    if (archivedAt === null) return prepare();
+
+    try {
+      await prepare();
+    } catch (error) {
+      try {
+        await this.runLifecycleMutation(agentId, async () => {
+          if (this.sendRestoreAttempts.get(agentId) !== attempt) return;
+          await this.rollbackSendRestoreUnlocked(agentId, archivedAt);
+        });
+      } catch (rollbackError) {
+        this.logger.warn({ err: rollbackError, agentId }, "Failed to roll back agent send restore");
+      }
+      throw error;
+    } finally {
+      if (this.sendRestoreAttempts.get(agentId) === attempt) {
+        this.sendRestoreAttempts.delete(agentId);
+      }
+    }
+  }
+
+  private async rollbackSendRestoreUnlocked(agentId: string, archivedAt: string): Promise<void> {
+    const registry = this.requireRegistry();
+    let record = await registry.get(agentId);
+    if (!record || record.archivedAt) return;
+
+    const agent = this.agents.get(agentId);
+    // Another caller may have succeeded in opening an interactive session.
+    if (agent && !this.historySessions.has(agent.session)) return;
+    if (agent) {
+      await this.closeAgentRuntime(agentId, undefined, { emitState: false });
+      record = await registry.get(agentId);
+      if (!record || record.archivedAt) return;
+    }
+
+    // Restore visibility and native archive state without running the archive
+    // hooks that withdraw queued work and cascade to children.
+    const restoredArchive = { ...record, archivedAt, updatedAt: this.nextStoredUpdatedAt(record) };
+    await registry.upsert(restoredArchive);
+    this.paseoToolPolicies.delete(agentId);
+    await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
+    if (!restoredArchive.internal) this.dispatchStoredAgentState(restoredArchive);
   }
 
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
@@ -4744,6 +4799,13 @@ export class AgentManager {
         this.runs.settleForegroundRun(agentId, pendingRun.token);
       }
       throw error;
+    }
+  }
+
+  async prepareInteractiveSession(agentId: string): Promise<void> {
+    const session = this.agents.get(agentId)?.session;
+    if (session && this.historySessions.has(session)) {
+      await this.ensureInteractiveSession(agentId);
     }
   }
 
