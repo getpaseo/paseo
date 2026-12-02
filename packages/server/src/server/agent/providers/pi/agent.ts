@@ -22,7 +22,6 @@ import {
   type McpServerConfig,
   type AgentPermissionRequest,
   type AgentPermissionResponse,
-  type AgentPermissionResponseOptions,
   type AgentProviderNotice,
   type AgentClientInstallation,
   type AgentPersistenceHandle,
@@ -50,7 +49,6 @@ import {
   type ConversationRewindCut,
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
-import { envelopeMessage } from "../../agent-messages/envelope.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { StaleProviderSessionError } from "../../stale-provider-session-error.js";
 import { createCliInstallation } from "../cli-installation.js";
@@ -143,20 +141,6 @@ const PASEO_PI_SUBMITTED_USER_ENTRY_MARKER = "PASEO_SUBMITTED_USER_ENTRY";
 const PASEO_PI_COMMAND_RESULT_MARKER = "PASEO_COMMAND_RESULT";
 const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
-const PI_PERMISSION_DENIAL_STEER_TIMEOUT_MS = 5_000;
-const MAX_STEERED_DENIAL_REASON_CHARS = 2048;
-const STEER_CLEARED_PERMISSION_MESSAGE =
-  "The user answered with a message instead of approving. Their message follows.";
-// Fixed internal / UI dismissal strings that carry no user-authored denial reason to steer.
-const FIXED_PERMISSION_DENY_MESSAGES = new Set([
-  "Denied by user",
-  "Dismissed by user",
-  "Permission request denied",
-  "Permission request canceled",
-  "Interrupted",
-  "Removed by rewind",
-  STEER_CLEARED_PERMISSION_MESSAGE,
-]);
 
 export const PiProviderOptionsSchema = z
   .object({
@@ -1111,33 +1095,6 @@ function buildExtensionUiQuestionPermission(
   };
 }
 
-function denialReasonToSteer(
-  response: AgentPermissionResponse,
-  options?: AgentPermissionResponseOptions,
-): string | null {
-  if (response.behavior !== "deny" || response.interrupt) {
-    return null;
-  }
-  const reason = response.message?.trim();
-  if (!reason || FIXED_PERMISSION_DENY_MESSAGES.has(reason)) {
-    return null;
-  }
-  const capped =
-    reason.length > MAX_STEERED_DENIAL_REASON_CHARS
-      ? `${reason.slice(0, MAX_STEERED_DENIAL_REASON_CHARS)}... [truncated]`
-      : reason;
-  const labeled = `Permission response denial reason (supplied via permission response, not typed in chat): ${capped}`;
-  if (options?.callerAgentId) {
-    const wrapped = envelopeMessage(labeled, {
-      kind: "agent-message",
-      agentId: options.callerAgentId,
-      ...(options.callerAgentTitle ? { title: options.callerAgentTitle } : {}),
-    }).prompt;
-    return typeof wrapped === "string" ? wrapped : labeled;
-  }
-  return labeled;
-}
-
 function buildExtensionUiResponse(
   request: AgentPermissionRequest,
   response: AgentPermissionResponse,
@@ -1366,7 +1323,6 @@ export class PiRpcAgentSession implements AgentSession {
     }
 
     const turnId = randomUUID();
-    const piRunLive = this.activeTurnStarted || this.autonomousTurnId !== null;
     this.activeTurnId = turnId;
     this.turnMeter.begin(Date.now());
     this.usagePoller.startTurn();
@@ -1378,10 +1334,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.autonomousTurnId = null;
     this.pendingSettledMessages = null;
     this.activePromptRequestId = null;
-    if (!piRunLive) {
-      this.activeToolCalls.clear();
-      this.pendingSteerSubmissions.length = 0;
-    }
+    this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
     // tryHandleOutOfBand decides synchronously, so learn the extension commands before a
     // slash command can arrive mid-turn.
@@ -1444,7 +1397,6 @@ export class PiRpcAgentSession implements AgentSession {
         this.autonomousTurnId = null;
         this.pendingSettledMessages = null;
         this.activeAssistantMessageId = null;
-        this.activeToolCalls.clear();
         this.pendingSteerSubmissions.length = 0;
         this.clearNoTurnBuffers();
         if (isPiRequestAbortError(error)) {
@@ -1513,7 +1465,7 @@ export class PiRpcAgentSession implements AgentSession {
       if (!this.pendingExtensionUiRequests.has(requestId)) continue;
       await this.respondToPermission(requestId, {
         behavior: "deny",
-        message: STEER_CLEARED_PERMISSION_MESSAGE,
+        message: "The user answered with a message instead of approving. Their message follows.",
       });
     }
   }
@@ -1587,79 +1539,21 @@ export class PiRpcAgentSession implements AgentSession {
     throw new Error("Pi does not expose selectable modes");
   }
 
-  private hasLiveAgentLoop(): boolean {
-    return this.activeTurnStarted || this.activeToolCalls.size > 0;
-  }
-
   getPendingPermissions(): AgentPermissionRequest[] {
     return [...this.pendingExtensionUiRequests.values()];
   }
 
-  async respondToPermission(
-    requestId: string,
-    response: AgentPermissionResponse,
-    options?: AgentPermissionResponseOptions,
-  ): Promise<void> {
+  async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
     const request = this.pendingExtensionUiRequests.get(requestId);
     if (!request) {
       throw new Error(`No pending permission request with id '${requestId}'`);
     }
 
-    // Resolve every reply before consuming the request, so an answer that cannot be delivered
-    // leaves the request pending and answerable.
     const mapped = this.extensionHost.respondToPermission(request, response);
     const replies = mapped?.responses ?? [
       { id: requestId, response: buildExtensionUiResponse(request, response) },
     ];
     this.pendingExtensionUiRequests.delete(requestId);
-
-    // Pi's extension_ui_response cancel carries no reason field. Steer the user-supplied reason
-    // BEFORE cancelling while Pi is still parked inside tool execution, so the steering queue
-    // holds it deterministically before the next LLM turn runs.
-    const steerText = denialReasonToSteer(response, options);
-    if (
-      steerText &&
-      replies.length > 0 &&
-      this.hasLiveAgentLoop() &&
-      !this.closed &&
-      this.runtimeExit === null
-    ) {
-      const expectedTurnId = this.currentTurnIdForEvent();
-      const submission: PiPendingSteerSubmission = { text: steerText, clientMessageId: null };
-      const removeSubmission = () => {
-        const index = this.pendingSteerSubmissions.indexOf(submission);
-        if (index >= 0) {
-          this.pendingSteerSubmissions.splice(index, 1);
-        }
-      };
-      // Register before awaiting so that a timed-out steer whose frame already reached Pi's stdin
-      // still correlates with clientMessageId: null instead of hijacking the original prompt row.
-      this.pendingSteerSubmissions.push(submission);
-      try {
-        await this.runtimeSession.steer(
-          steerText,
-          undefined,
-          PI_PERMISSION_DENIAL_STEER_TIMEOUT_MS,
-        );
-      } catch (error) {
-        if (isPiDefinitiveSteerRejection(error)) {
-          removeSubmission();
-        } else {
-          this.logger.warn(
-            { err: error, requestId },
-            "Failed to steer Pi denial reason before cancelling dialog",
-          );
-        }
-      }
-      if (
-        this.closed ||
-        !this.hasLiveAgentLoop() ||
-        this.currentTurnIdForEvent() !== expectedTurnId
-      ) {
-        removeSubmission();
-      }
-    }
-
     for (const reply of replies) {
       this.runtimeSession.respondToExtensionUiRequest(reply.id, reply.response);
     }
@@ -1722,7 +1616,6 @@ export class PiRpcAgentSession implements AgentSession {
         this.autonomousTurnId = null;
         this.pendingSettledMessages = null;
         this.activeAssistantMessageId = null;
-        this.activeToolCalls.clear();
         this.pendingSteerSubmissions.length = 0;
         this.clearNoTurnBuffers();
         this.emit({
@@ -1749,7 +1642,6 @@ export class PiRpcAgentSession implements AgentSession {
       this.autonomousTurnId = null;
       this.pendingSettledMessages = null;
       this.activeAssistantMessageId = null;
-      this.activeToolCalls.clear();
       this.pendingSteerSubmissions.length = 0;
       this.clearNoTurnBuffers();
       this.emit({
@@ -2416,7 +2308,6 @@ export class PiRpcAgentSession implements AgentSession {
 
   private handleProcessExit(error: string, stopped: boolean): void {
     this.runtimeExit = stopped ? "stopped" : "unexpected";
-    this.activeToolCalls.clear();
     this.rejectAllExtensionResults(new Error(error));
     this.interruptingTurn = null;
     if (!this.activeTurnId && !this.activeTurnStarted) {
@@ -2836,7 +2727,6 @@ export class PiRpcAgentSession implements AgentSession {
     this.activeTurnStartedEmitted = false;
     this.autonomousTurnId = null;
     this.pendingSettledMessages = null;
-    this.activeToolCalls.clear();
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
     const measured = this.turnMeter.finish(Date.now());
