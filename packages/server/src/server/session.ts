@@ -1,3 +1,8 @@
+import {
+  HUB_TRIGGER_EXECUTION_ENV,
+  readHubTriggerExecution,
+  type HubTriggerRelationship,
+} from "./hub/trigger-execution.js";
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
@@ -662,6 +667,7 @@ export interface SessionOptions {
   terminalManager: TerminalManager | null;
   providerSnapshotManager: ProviderSnapshotManager;
   hubExecutionAgents?: HubExecutionAgents;
+  hubTriggerRelationship?: HubTriggerRelationship;
   hubRelationships?: HubRelationshipManagement;
   scriptRuntimeStore?: WorkspaceScriptRuntimeStore;
   workspaceSetupObservation?: WorkspaceSetupObservation;
@@ -879,6 +885,7 @@ export class Session {
   private readonly createNetworkTunnelTicket: SessionOptions["createNetworkTunnelTicket"];
   private readonly clientId: string;
   private readonly authorization: SessionAuthorization;
+  private readonly hubTriggerRelationship?: HubTriggerRelationship;
   private appVersion: string | null;
   private clientCapabilities: ReadonlySet<ClientCapability>;
   private readonly sessionId: string;
@@ -1355,6 +1362,7 @@ export class Session {
       hubRelationships: options.hubRelationships,
       reloadConfig: () => daemonConfigStore.reload(),
     });
+    this.hubTriggerRelationship = options.hubTriggerRelationship;
     this.hubExecutionController = options.hubExecutionAgents
       ? new HubExecutionController({
           agents: options.hubExecutionAgents,
@@ -5232,6 +5240,14 @@ export class Session {
       );
   }
 
+  private readAgentLaunchEnv(env: CreateAgentRequestMessage["env"]) {
+    const { [HUB_TRIGGER_EXECUTION_ENV]: envelope, ...launchEnv } = env ?? {};
+    const relationship = this.authorization.allowsPermission("hub.execute")
+      ? this.hubTriggerRelationship
+      : undefined;
+    return { owner: readHubTriggerExecution(envelope, relationship), env: env && launchEnv };
+  }
+
   private async createSessionAgent(
     msg: CreateAgentRequestMessage,
     agentId?: string,
@@ -5250,6 +5266,7 @@ export class Session {
       attachments,
       env,
     } = msg;
+    const launch = this.readAgentLaunchEnv(env);
     this.sessionLogger.info(
       { cwd: config.cwd, provider: config.provider, worktreeName },
       `Creating agent in ${config.cwd} (${config.provider})${
@@ -5334,7 +5351,7 @@ export class Session {
           resolvedPrompt,
           labels: resolvedIntent.intent.labels,
           metadata: msg.metadata,
-          env,
+          ...launch,
           provisionalTitle,
           firstAgentContext,
         },

@@ -126,6 +126,10 @@ await paseo.workspaces.ref(workspaceId).setMetadata({ "linear.issue": { id: "ENG
 
 元数据在 daemon 重启后仍然保留。所有钩子载荷都带有元数据：`workspace.create.before` 和 `agent.create.before` 收到调用方发送的元数据，`after` 钩子和 `agent.open.before` 收到已保存的元数据。主机版本过旧时，这些调用会抛出 “Update the host to use metadata.”。
 
+## Hub 触发器执行身份 {#hub-trigger-execution}
+
+在 `agent.open.before` 中使用 `request.hubExecution`，在接收 Agent 描述的钩子中使用 `agent.hubExecution`，即可关联对应的 Hub 触发器运行。daemon 根据已认证的 Hub 关系提供这个只读字段，其中包含 Hub 来源、daemon、组织、触发器、执行和运行的 ID，以及配置摘要。普通 Agent 和未提供触发器身份的 Hub 请求会保留字段未设置的状态。调用方可以写入 Agent 元数据，因此需要可信身份的关联应使用钩子的专用字段。
+
 ## 启动包装 {#launch-wraps}
 
 `agent.open.before`、`terminal.create.before` 和 `command.run.before` 可以返回 `wrap: [executable, ...args]`，即 `PluginLaunchWrap`。Paseo 随后以 `[...wrap, command, ...args]` 启动进程，例如在沙盒中运行：

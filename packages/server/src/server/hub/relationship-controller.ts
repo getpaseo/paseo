@@ -173,6 +173,7 @@ export interface HubRelationshipControllerOptions {
     options: {
       daemonId: string;
       principalId: string;
+      hubOrigin: string;
       permissions: readonly DaemonPermission[];
       agents: HubExecutionAgents;
       sessionProtocol: "legacy" | "session-v1";
@@ -493,6 +494,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
     void this.options.attachSocket(socket, {
       daemonId: record.relationship.daemonId,
       principalId: hubPrincipalId(record),
+      hubOrigin: record.relationship.hubOrigin,
       permissions: record.relationship.permissions,
       agents: this.executionAgentsFor(record.relationship.daemonId),
       sessionProtocol,

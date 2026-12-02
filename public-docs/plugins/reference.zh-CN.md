@@ -765,6 +765,8 @@ export default function contribute(client: PluginClientContext) {
 
 清理函数可以是异步的。请释放插件创建的计时器、监听器、套接字和其他资源。重新加载、停用和移除会销毁受影响的插件安装。停止服务端插件还会关闭它的 daemon 会话并停止其子进程。客户端安装遵循[主机与生命周期](#hosts-and-lifecycle)中的规则，包括在暂时断开连接时保留安装。
 
+入口函数安排的后台任务可以通过 `server.paseo` 调用限定在该插件作用域内的 daemon SDK。
+
 ## 通知 {#notifications}
 
 **需要 Paseo 0.18**。在服务端钩子、RPC 处理函数或后台监听器中调用 `server.notifications.send()`，可在用户当前活跃的桌面/Web 客户端上发送系统通知，或在用户离开时发送移动端推送通知。

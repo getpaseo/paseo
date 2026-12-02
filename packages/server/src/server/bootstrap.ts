@@ -1435,6 +1435,7 @@ async function assemblePaseoDaemon({
           principalId: options.principalId,
           permissions: options.permissions,
           hubExecutionAgents: options.agents,
+          hubTriggerRelationship: { daemonId: options.daemonId, origin: options.hubOrigin },
         },
         options.sessionProtocol === "legacy"
           ? {

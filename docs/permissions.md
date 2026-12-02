@@ -61,3 +61,5 @@ The Hub authenticates as a service principal. Its locally selected grants decide
 Hub user and role identifiers remain opaque external subjects. The Hub may create and revoke linked daemon principals when granted `access.manage`; the daemon does not interpret accounts, organizations, or roles.
 
 Hub enrollment and permission updates exchange these semantic permissions directly. Legacy persisted Hub relationships that contain `hub.execution.*` migrate once to `hub.execute` when the daemon loads them; new relationships never persist or emit transport scopes as authority.
+
+On session-based Agent creation, the daemon consumes the optional `PASEO_HUB_TRIGGER_EXECUTION_V1` entry in the existing request `env` map. Only an admitted Hub relationship with `hub.execute` can supply the identity. The daemon takes the origin from that relationship and checks that the envelope targets its daemon ID before persisting the ownership record. The reserved entry is removed from the launch environment.

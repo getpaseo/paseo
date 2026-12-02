@@ -1,3 +1,4 @@
+import type { HubTriggerRelationship } from "./hub/trigger-execution.js";
 import {
   ChunkedTransport,
   ChunkedTransportProtocolError,
@@ -187,6 +188,7 @@ export interface ExternalSocketMetadata {
 }
 
 export interface SessionAdmission {
+  hubTriggerRelationship?: HubTriggerRelationship;
   principalId: string;
   permissions: readonly DaemonPermission[];
   hubExecutionAgents?: HubExecutionAgents;
@@ -538,6 +540,7 @@ interface PluginSessionConnection extends SessionConnectionBase {
 type SessionConnection = ReconnectableSessionConnection | PluginSessionConnection;
 
 interface SocketSessionOptions {
+  hubTriggerRelationship?: HubTriggerRelationship;
   principalId: string;
   sourceId?: string;
   clientId: string;
@@ -1803,6 +1806,7 @@ export class VoiceAssistantWebSocketServer {
         this.onLifecycleIntent?.(intent);
       },
       hubExecutionAgents: admission.hubExecutionAgents,
+      hubTriggerRelationship: admission.hubTriggerRelationship,
       hubRelationships: this.hubRelationships ?? undefined,
     });
 
@@ -1905,6 +1909,7 @@ export class VoiceAssistantWebSocketServer {
       terminalManager: this.terminalManager,
       providerSnapshotManager: this.providerSnapshotManager,
       hubExecutionAgents: options.hubExecutionAgents,
+      hubTriggerRelationship: options.hubTriggerRelationship,
       hubRelationships: options.hubRelationships,
       scriptRuntimeStore: this.scriptRuntimeStore ?? undefined,
       workspaceSetupObservation: this.workspaceSetupObservation,

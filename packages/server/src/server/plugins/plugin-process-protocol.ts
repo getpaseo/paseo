@@ -1,3 +1,4 @@
+import { HubTriggerExecutionOwnerSchema } from "../agent/agent-owner.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
   PluginHookAgent,
@@ -342,6 +343,7 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         agent: z
           .object({
             id: z.string(),
+            hubExecution: HubTriggerExecutionOwnerSchema.optional(),
             workspaceId: z.string().nullable(),
             parentAgentId: z.string().nullable(),
             provider: z.string(),

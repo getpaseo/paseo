@@ -1,4 +1,7 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { resolveDaemonVersion } from "../daemon-version.js";
 import type { SessionOutboundMessage } from "../messages.js";
 import { HubRelationshipHarness } from "./test-utils/relationship-harness.js";
 
@@ -153,6 +156,119 @@ test("Hub execute can title the workspace created with an agent", async () => {
     },
   });
 });
+
+test("only an admitted Hub trigger supplies trusted identity to plugin hooks", async () => {
+  const hub = await launchRelationship();
+  const { daemonId, hubOrigin } = hub.relationshipFile()!.relationship;
+  const identity = {
+    daemonId,
+    organizationId: "31d944a1-f157-4e47-a608-9c426702a002",
+    triggerId: "31d944a1-f157-4e47-a608-9c426702a003",
+    executionId: "31d944a1-f157-4e47-a608-9c426702a004",
+    runId: "31d944a1-f157-4e47-a608-9c426702a005",
+    configurationDigest: "2".repeat(64),
+  };
+  const metadata = { hubExecution: { ...identity, hubOrigin, kind: "hub-trigger" } };
+  const env = { PASEO_HUB_TRIGGER_EXECUTION_V1: JSON.stringify(identity), EXAMPLE_ENV: "kept" };
+  const pluginDirectory = path.join(hub.repoRoot(), "test-plugin");
+  await mkdir(pluginDirectory);
+  await writeFile(
+    path.join(pluginDirectory, "paseo-plugin.json"),
+    JSON.stringify({
+      id: "hub-execution-hooks",
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(
+    path.join(pluginDirectory, "index.server.ts"),
+    `export default function contribute(server) {
+      if (!server.paseo || process.env.PASEO_PLUGIN_HOST_HUB_EXECUTION_IDENTITY !== "1") {
+        throw new Error("Hub trigger identity support is unavailable");
+      }
+      server.addHook("agent.open.before", async ({ request }) => {
+        const { hubExecution, agentId, env, metadata, ...legacyRequest } = request;
+        console.log(JSON.stringify({ hook: "open", agentId, hubExecution, env, metadata }));
+        return { ...legacyRequest, agentId, env };
+      });
+      server.addHook("agent.turn.after", async ({ agent }) => {
+        console.log(JSON.stringify({ hook: "turn", agentId: agent.id, hubExecution: agent.hubExecution }));
+      });
+      return () => {};
+    }`,
+  );
+  await hub.withTrustedClient(async (client) => {
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(pluginDirectory);
+
+    const triggered = await hub.requestOrdinary({
+      type: "create_agent_request",
+      requestId: "create-trigger",
+      idempotencyKey: "create-trigger",
+      config: { provider: "codex", cwd: hub.repoRoot() },
+      env,
+    });
+    if (triggered.type !== "status" || triggered.payload.status !== "agent_created") {
+      throw new Error("Hub trigger agent was not created");
+    }
+    const triggerAgentId = triggered.payload.agentId;
+    expect(
+      await hub.requestOrdinary({
+        type: "send_agent_message_request",
+        requestId: "run-trigger",
+        agentId: triggerAgentId,
+        messageId: "trigger-turn",
+        text: "Run the trigger",
+      }),
+    ).toMatchObject({ payload: { accepted: true } });
+
+    const ordinary = await client.createAgent({
+      provider: "codex",
+      cwd: hub.repoRoot(),
+      env,
+      metadata,
+    });
+    await client.sendMessage(ordinary.id, "Run an ordinary turn");
+    const legacy = await hub.requestOrdinary({
+      type: "create_agent_request",
+      requestId: "create-legacy",
+      config: { provider: "codex", cwd: hub.repoRoot() },
+    });
+    if (legacy.type !== "status" || legacy.payload.status !== "agent_created") {
+      throw new Error("Legacy Hub agent was not created");
+    }
+
+    const hookLog = async () =>
+      (await client.getPluginLogs("hub-execution-hooks"))
+        .filter(({ message }) => message.startsWith('{"hook":'))
+        .map(({ message }) => JSON.parse(message));
+    await expect.poll(hookLog).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          hook: "open",
+          agentId: triggerAgentId,
+          hubExecution: expect.objectContaining({ ...identity, hubOrigin }),
+        }),
+        expect.objectContaining({
+          hook: "turn",
+          agentId: triggerAgentId,
+          hubExecution: expect.objectContaining({ ...identity, hubOrigin }),
+        }),
+        expect.objectContaining({ hook: "open", agentId: ordinary.id, metadata }),
+        expect.objectContaining({ hook: "turn", agentId: ordinary.id }),
+        expect.objectContaining({ hook: "open", agentId: legacy.payload.agentId }),
+      ]),
+    );
+    const calls = await hookLog();
+    for (const entry of calls.filter((call) => call.agentId !== triggerAgentId)) {
+      expect(entry.hubExecution).toBeUndefined();
+    }
+    for (const agentId of [triggerAgentId, ordinary.id]) {
+      const open = calls.find((call) => call.hook === "open" && call.agentId === agentId);
+      expect(open?.env).toMatchObject({ EXAMPLE_ENV: "kept" });
+      expect(open?.env).not.toHaveProperty("PASEO_HUB_TRIGGER_EXECUTION_V1");
+    }
+  });
+}, 60_000);
 
 test("ordinary Hub create and message retries do not duplicate agents or prompts", async () => {
   const hub = await launchRelationship();

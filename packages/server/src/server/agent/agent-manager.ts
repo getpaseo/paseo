@@ -106,7 +106,7 @@ import {
   promptHasChatHistoryAttachment,
   renderProviderPromptText,
 } from "./provider-switch/index.js";
-import type { AgentOwner } from "./agent-owner.js";
+import { getHubTriggerExecution, type AgentOwner } from "./agent-owner.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -1456,6 +1456,7 @@ export class AgentManager {
       workspaceId: agent.workspaceId ?? null,
       title: await this.resolveInitialPersistedTitle(agentId, agent.config, null),
       background: agent.background === true,
+      hubExecution: getHubTriggerExecution(agent.owner),
       ...agentEntityData(agent),
     };
   }
@@ -2163,6 +2164,7 @@ export class AgentManager {
         background: options.background,
         labels: options.labels ?? {},
         metadata: options.metadata ?? {},
+        owner: options.owner,
         approveProjectResources: options.approveProjectResources === true,
         internal: storedConfig.internal === true,
       },
@@ -2263,6 +2265,7 @@ export class AgentManager {
     const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
 
     const launchEnv = record?.launchEnv;
+    const launchAgent = record ?? options;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
@@ -2289,9 +2292,10 @@ export class AgentManager {
         workspaceId,
         title: record?.title ?? mergedConfig.title ?? null,
         background: options?.background,
-        ...agentEntityData(record ?? options),
+        ...agentEntityData(launchAgent),
+        owner: launchAgent?.owner,
         approveProjectResources: options?.approveProjectResources === true,
-        internal: (record ?? options)?.internal,
+        internal: launchAgent?.internal,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
@@ -2312,6 +2316,7 @@ export class AgentManager {
       ...(record
         ? {
             metadata: record.metadata,
+            owner: record.owner,
             attention: extractAttention(record),
             // Shown until the reopened session reports its own.
             sessionMetrics: record.sessionMetrics,
@@ -2873,6 +2878,7 @@ export class AgentManager {
           background: source.background,
           labels: source.labels,
           metadata: source.metadata,
+          owner: source.owner,
           approveProjectResources: true,
           internal: source.internal,
         },
@@ -3091,6 +3097,7 @@ export class AgentManager {
         background: existing.background,
         labels: existing.labels,
         metadata: existing.metadata,
+        owner: existing.owner,
         approveProjectResources: !existing.internal,
         internal: existing.internal === true,
       },
@@ -8177,6 +8184,7 @@ export class AgentManager {
       background?: boolean;
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
+      owner?: AgentOwner;
       approveProjectResources?: boolean;
       internal?: boolean;
     },
@@ -8196,6 +8204,7 @@ export class AgentManager {
         env: { ...env },
         title: opening?.title ?? null,
         background: opening?.background === true,
+        hubExecution: getHubTriggerExecution(opening?.owner),
         ...agentEntityData(opening),
         tools: [],
         mcpServers: {},

@@ -72,6 +72,7 @@ export interface CreateAgentFromSessionInput {
   resolvedPrompt?: ResolvedAgentPrompt;
   labels: Record<string, string>;
   metadata?: CreateAgentOptions["metadata"];
+  owner?: AgentOwner;
   env?: Record<string, string>;
   provisionalTitle: string | null;
   firstAgentContext: FirstAgentContext;
@@ -277,6 +278,7 @@ async function resolveSessionCreateAgent(
       approveProjectResources: true,
       labels: input.labels,
       metadata: input.metadata,
+      owner: input.owner,
       initialPrompt: trimmedPrompt,
       env: input.env,
       initialTitle: input.provisionalTitle,

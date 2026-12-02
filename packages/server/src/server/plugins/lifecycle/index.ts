@@ -1,3 +1,8 @@
+import {
+  getHubTriggerExecution,
+  HubTriggerExecutionOwnerSchema,
+  type AgentOwner,
+} from "../../agent/agent-owner.js";
 import { validateBranchSlug } from "@getpaseo/protocol/branch-slug";
 import {
   createLifecycleRegistration,
@@ -111,6 +116,7 @@ const beforeSchemas = {
   "agent.open.before": z
     .object({
       agentId: z.string(),
+      hubExecution: HubTriggerExecutionOwnerSchema.optional(),
       workspaceId: z.string().nullable(),
       provider: z.string(),
       cwd: z.string(),
@@ -250,6 +256,7 @@ export function describeHookAgent(agent: {
   background?: boolean;
   labels: Record<string, string>;
   metadata: Record<string, JsonValue>;
+  owner?: AgentOwner;
 }): PluginHookAgent {
   return {
     id: agent.id,
@@ -260,6 +267,7 @@ export function describeHookAgent(agent: {
     title: agent.title ?? null,
     background: agent.background === true,
     metadata: agent.metadata,
+    hubExecution: getHubTriggerExecution(agent.owner),
   };
 }
 
@@ -301,10 +309,12 @@ export function publishAgentStream(
 
 type SessionOpenRequest = z.infer<(typeof beforeSchemas)["agent.open.before"]>;
 
-// Omitted `background` and `metadata` mean unchanged, so a hook returning its own object keeps working.
+// Older hooks can omit read-only fields added after they were written.
 function changesSessionOpenTarget(previous: SessionOpenRequest, next: SessionOpenRequest): boolean {
   return (
     previous.agentId !== next.agentId ||
+    (next.hubExecution !== undefined &&
+      !isDeepStrictEqual(previous.hubExecution, next.hubExecution)) ||
     previous.workspaceId !== next.workspaceId ||
     previous.provider !== next.provider ||
     previous.cwd !== next.cwd ||
@@ -357,6 +367,7 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
       ...withWrap(result, keepSelectedWrap(name, previous.wrap, next.wrap)),
       background: previous.background,
       metadata: previous.metadata,
+      hubExecution: previous.hubExecution,
       ...(next.appendSystemPrompt === undefined && previous.appendSystemPrompt !== undefined
         ? { appendSystemPrompt: previous.appendSystemPrompt }
         : {}),

@@ -115,7 +115,18 @@ export interface PluginCommandRunRequest {
   wrap?: PluginLaunchWrap;
 }
 
+export interface PluginHubTriggerExecution {
+  readonly hubOrigin: string;
+  readonly daemonId: string;
+  readonly organizationId: string;
+  readonly triggerId: string;
+  readonly executionId: string;
+  readonly runId: string;
+  readonly configurationDigest: string;
+}
+
 export interface PluginHookAgent {
+  readonly hubExecution?: PluginHubTriggerExecution;
   id: string;
   workspaceId: string | null;
   parentAgentId: string | null;
@@ -129,6 +140,7 @@ export interface PluginHookAgent {
 }
 
 export interface PluginSessionOpenRequest {
+  readonly hubExecution?: PluginHubTriggerExecution;
   agentId: string;
   workspaceId: string | null;
   provider: string;

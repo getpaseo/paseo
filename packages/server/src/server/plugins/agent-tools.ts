@@ -35,7 +35,7 @@ export type PluginSessionOpenResult = SessionOpenWireRequest & {
 /** What an open request says about the agent that can change while its session runs. Plugins cannot change it. */
 export type SessionOpenAgentFacts = Pick<
   SessionOpenWireRequest,
-  "workspaceId" | "title" | "background" | "labels" | "metadata"
+  "workspaceId" | "title" | "background" | "labels" | "metadata" | "hubExecution"
 >;
 
 export interface PluginSessionRefreshOptions {

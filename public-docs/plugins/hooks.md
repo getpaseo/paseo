@@ -128,6 +128,10 @@ await paseo.workspaces.ref(workspaceId).setMetadata({ "linear.issue": { id: "ENG
 
 Metadata survives a daemon restart. Every hook payload carries it: `workspace.create.before` and `agent.create.before` receive the metadata the caller sent, and the `after` hooks and `agent.open.before` receive what is stored. Against a host that predates metadata, these calls throw "Update the host to use metadata."
 
+## Hub trigger execution
+
+Use `request.hubExecution` in `agent.open.before` and `agent.hubExecution` in hooks that receive an agent descriptor to correlate work with a Hub trigger run. The daemon supplies this read-only field from the authenticated Hub relationship. It carries the Hub origin, daemon, organization, trigger, execution and run IDs, and the configuration digest. Ordinary agents and Hub requests without a trigger identity leave the field unset. Use the hook field for correlation that requires trusted identity because callers can write agent metadata.
+
 ## Launch wraps {#launch-wraps}
 
 `agent.open.before`, `terminal.create.before`, and `command.run.before` can return `wrap: [executable, ...args]`, a `PluginLaunchWrap`. Paseo then starts the process as `[...wrap, command, ...args]`, for example under a sandbox:

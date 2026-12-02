@@ -325,6 +325,7 @@ function resolveWorkerExecArgv(): string[] {
 function spawnPluginChild(): PluginChild {
   return fork(fileURLToPath(resolveWorkerUrl()), [], {
     execArgv: resolveWorkerExecArgv(),
+    env: { ...process.env, PASEO_PLUGIN_HOST_HUB_EXECUTION_IDENTITY: "1" },
     serialization: "advanced",
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   }) as PluginChild;

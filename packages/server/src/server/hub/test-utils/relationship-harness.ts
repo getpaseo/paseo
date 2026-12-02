@@ -1467,7 +1467,7 @@ export class HubRelationshipHarness {
       hubRelationshipRemote: this.remote,
       hubRelationshipClock: this.clock,
       hubRelationshipRetryPolicy: this.clock,
-      createHubDaemonId: () => "daemon-test",
+      createHubDaemonId: () => "31d944a1-f157-4e47-a608-9c426702a001",
     });
     await this.daemon.start();
     const target = this.daemon.getListenTarget();
