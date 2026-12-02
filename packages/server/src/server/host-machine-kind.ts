@@ -151,33 +151,38 @@ export function parseMacIoregProductName(output: string): string | null {
   return modelMatch?.[1]?.trim() ?? null;
 }
 
-async function readMacModel(): Promise<string | null> {
-  // Apple Silicon Macs report generic "Mac15,6" in sysctl hw.model, while IOPlatformExpertDevice
-  // exposes the human product name ("MacBook Pro", "Mac mini", "Mac Studio", etc.).
-  try {
-    const { stdout } = await execFileAsync(
-      "/usr/sbin/ioreg",
-      ["-rd1", "-c", "IOPlatformExpertDevice"],
-      {
+type RunMacProbe = (
+  file: string,
+  args: string[],
+  options: { encoding: "utf8"; timeout: number },
+) => Promise<{ stdout: string }>;
+
+async function detectMacMachineKind(runProbe: RunMacProbe): Promise<HostMachineKind | null> {
+  // On Apple Silicon the expert node can return a generic identifier while
+  // the IOPlatformDevice product node carries the product name (issue #10997).
+  const probes: string[][] = [
+    ["-rd1", "-c", "IOPlatformExpertDevice"],
+    ["-r", "-c", "IOPlatformDevice", "-k", "product-name", "-d", "1"],
+  ];
+  for (const args of probes) {
+    try {
+      const { stdout } = await runProbe("/usr/sbin/ioreg", args, {
         encoding: "utf8",
         timeout: PROBE_TIMEOUT_MS,
-      },
-    );
-    const parsed = parseMacIoregProductName(stdout);
-    if (parsed && classifyMacModel(parsed)) {
-      return parsed;
+      });
+      const kind = classifyMacModel(parseMacIoregProductName(stdout));
+      if (kind) return kind;
+    } catch {
+      // Try the next probe.
     }
-  } catch {
-    // Fall back to sysctl below.
   }
 
   try {
-    const { stdout } = await execFileAsync("/usr/sbin/sysctl", ["-n", "hw.model"], {
+    const { stdout } = await runProbe("/usr/sbin/sysctl", ["-n", "hw.model"], {
       encoding: "utf8",
       timeout: PROBE_TIMEOUT_MS,
     });
-    const trimmed = stdout.trim();
-    return trimmed || null;
+    return classifyMacModel(stdout);
   } catch {
     return null;
   }
@@ -185,9 +190,10 @@ async function readMacModel(): Promise<string | null> {
 
 export async function detectHostMachineKind(
   platform: NodeJS.Platform = process.platform,
+  runMacProbe: RunMacProbe = execFileAsync,
 ): Promise<HostMachineKind | null> {
   if (platform === "darwin") {
-    return classifyMacModel(await readMacModel());
+    return detectMacMachineKind(runMacProbe);
   }
   if (platform === "linux") {
     const [
