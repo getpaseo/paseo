@@ -4,7 +4,7 @@ import {
   type WorktreeCheckoutRef,
   type WorktreeSource,
 } from "../utils/worktree.js";
-import { runGitCommand } from "../utils/run-git-command.js";
+import { readGitFetchMappings, resolveTrackingRefOwnership } from "../utils/git-fetch-ref.js";
 import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
 
 export type WorktreeCreationIntent = Exclude<
@@ -396,18 +396,16 @@ async function resolveBranchCheckoutSource({
     if (refName.startsWith("refs/")) throw new UnsupportedBranchCheckoutRefError(refName);
     return { kind: "checkout-branch", branchName: refName };
   }
-  const { stdout } = await runGitCommand(["remote"], { cwd: repoRoot });
-  // Remote names can contain slashes; match the configured name before taking the branch suffix.
-  const remote = stdout
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length)
-    .find((name) => refName.startsWith(`refs/remotes/${name}/`));
-  if (!remote) throw new UnknownBranchError({ branchName: refName, cwd: repoRoot });
+  const owner = resolveTrackingRefOwnership({
+    trackingRef: refName,
+    mappings: await readGitFetchMappings(repoRoot),
+  });
+  if (!owner) throw new UnknownBranchError({ branchName: refName, cwd: repoRoot });
+  if (!owner.sourceRef.startsWith("refs/heads/"))
+    throw new UnsupportedBranchCheckoutRefError(refName);
   return {
     kind: "checkout-branch",
-    branchName: refName.slice(`refs/remotes/${remote}/`.length),
+    branchName: owner.sourceRef.slice("refs/heads/".length),
     remoteRef: refName,
   };
 }

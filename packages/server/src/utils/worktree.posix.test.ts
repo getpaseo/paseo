@@ -31,6 +31,7 @@ import {
   writePaseoWorktreeFirstAgentBranchAutoNameMetadata,
 } from "./worktree-metadata.js";
 import {
+  listBranchSuggestions,
   getCheckoutDiff,
   getCheckoutStatus,
   listCheckoutCommits,
@@ -515,6 +516,64 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
             encoding: "utf8",
           }).trim(),
         ).toBe(mapping);
+      },
+    );
+
+    it.each(["topic", "release/topic"])(
+      "derives exact checkout ownership from fetch destinations for %s",
+      async (sourceBranch) => {
+        function git(args: string[]): string {
+          return execFileSync("git", args, {
+            cwd: repoDir,
+            encoding: "utf8",
+            stdio: "pipe",
+          }).trim();
+        }
+        const selected = join(tempDir, "selected.git");
+        const unrelated = join(tempDir, "unrelated.git");
+        git(["init", "--bare", selected]);
+        git(["init", "--bare", unrelated]);
+        git(["remote", "add", "origin", selected]);
+        const mapping =
+          sourceBranch === "topic"
+            ? "+refs/heads/*:refs/remotes/cache/*"
+            : `+refs/heads/${sourceBranch}:refs/remotes/cache/topic`;
+        git(["config", "remote.origin.fetch", mapping]);
+        git(["remote", "add", "cache", unrelated]);
+        git(["config", "remote.cache.fetch", "+refs/heads/*:refs/vendor/cache/*"]);
+        git(["push", "origin", `main:refs/heads/${sourceBranch}`]);
+        git(["fetch", "origin"]);
+        const staleTip = git(["rev-parse", "HEAD"]);
+        git(["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "selected tip"]);
+        const selectedTip = git(["rev-parse", "HEAD"]);
+        git(["push", "origin", `HEAD:refs/heads/${sourceBranch}`]);
+        git(["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "unrelated tip"]);
+        const unrelatedTip = git(["rev-parse", "HEAD"]);
+        git(["push", "cache", "HEAD:refs/heads/topic"]);
+        const refName = "refs/remotes/cache/topic";
+        // Leave a stale selected ref, so the checkout must refresh the owning remote.
+        git(["update-ref", refName, staleTip]);
+        expect(new Set([staleTip, selectedTip, unrelatedTip]).size).toBe(3);
+        expect(
+          await listBranchSuggestions(repoDir, { refMode: "exact", query: refName }),
+        ).toMatchObject([{ name: refName, branchName: sourceBranch, remoteName: "origin" }]);
+        const result = await createWorktreePrimitive({
+          cwd: repoDir,
+          worktreeSlug: "mapped-owner",
+          paseoHome,
+          source: { kind: "checkout-branch", branchName: sourceBranch, remoteRef: refName },
+        });
+        expect(
+          execFileSync("git", ["rev-parse", "HEAD"], {
+            cwd: result.worktreePath,
+            encoding: "utf8",
+          }).trim(),
+        ).toBe(selectedTip);
+        expect(git(["rev-parse", refName])).toBe(selectedTip);
+        expect(git(["config", `branch.${sourceBranch}.remote`])).toBe("origin");
+        expect(git(["config", `branch.${sourceBranch}.merge`])).toBe(`refs/heads/${sourceBranch}`);
+        expect(git(["config", "remote.origin.fetch"])).toBe(mapping);
+        expect(git(["rev-parse", "refs/vendor/cache/topic"])).toBe(unrelatedTip);
       },
     );
 

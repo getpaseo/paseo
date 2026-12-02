@@ -155,6 +155,39 @@ describe("resolveWorktreeCreationIntent", () => {
     },
   );
 
+  test.each(["topic", "release/topic"])(
+    "resolves exact checkout branch %s from the owning fetch destination",
+    async (branchName) => {
+      const root = mkdtempSync(join(tmpdir(), "paseo-checkout-ref-"));
+      try {
+        function git(args: string[]) {
+          execFileSync("git", args, { cwd: root, stdio: "pipe" });
+        }
+        git(["init", "-b", "main"]);
+        git(["remote", "add", "origin", "."]);
+        git([
+          "config",
+          "remote.origin.fetch",
+          branchName === "topic"
+            ? "+refs/heads/*:refs/remotes/cache/*"
+            : `+refs/heads/${branchName}:refs/remotes/cache/topic`,
+        ]);
+        git(["remote", "add", "cache", "."]);
+        git(["config", "remote.cache.fetch", "+refs/heads/*:refs/vendor/cache/*"]);
+        const refName = "refs/remotes/cache/topic";
+        await expect(
+          resolveWorktreeCreationIntent(
+            { action: "checkout", refName, refMode: "exact" },
+            root,
+            createResolverHarness(),
+          ),
+        ).resolves.toEqual({ kind: "checkout-branch", branchName, remoteRef: refName });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("rejects an unsupported exact ref with a branch-off alternative", async () => {
     await expect(
       resolveWorktreeCreationIntent(

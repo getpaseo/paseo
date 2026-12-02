@@ -1,3 +1,4 @@
+import { readGitFetchMappings, resolveTrackingRefOwnership } from "./git-fetch-ref.js";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import { resolve, dirname, basename } from "path";
 import {
@@ -356,7 +357,10 @@ export async function listBranchSuggestions(
   const query = normalizeBranchSuggestionName(rawQuery) ?? rawQuery;
 
   if (options.refMode === "exact") {
-    const [refs, remotes] = await Promise.all([listGitRefs(cwd, "refs"), listGitRemoteNames(cwd)]);
+    const [refs, mappings] = await Promise.all([
+      listGitRefs(cwd, "refs"),
+      readGitFetchMappings(cwd),
+    ]);
     const branches = refs.filter((ref) => {
       const isBranch = ref.name.startsWith("refs/heads/") || ref.name.startsWith("refs/remotes/");
       return isBranch && !ref.name.endsWith("/HEAD") && ref.name.toLowerCase().includes(rawQuery);
@@ -369,7 +373,9 @@ export async function listBranchSuggestions(
     );
     return branches.slice(0, limit).map((ref) => {
       const hasLocal = ref.name.startsWith("refs/heads/");
-      const remoteName = remotes.find((remote) => ref.name.startsWith(`refs/remotes/${remote}/`));
+      const owner = hasLocal
+        ? null
+        : resolveTrackingRefOwnership({ trackingRef: ref.name, mappings });
       const suggestion: BranchSuggestion = {
         name: ref.name,
         committerDate: ref.committerDate,
@@ -377,9 +383,9 @@ export async function listBranchSuggestions(
         hasRemote: !hasLocal,
       };
       if (hasLocal) suggestion.branchName = ref.name.slice("refs/heads/".length);
-      if (remoteName) {
-        suggestion.remoteName = remoteName;
-        suggestion.branchName = ref.name.slice(`refs/remotes/${remoteName}/`.length);
+      if (owner?.sourceRef.startsWith("refs/heads/")) {
+        suggestion.remoteName = owner.remoteName;
+        suggestion.branchName = owner.sourceRef.slice("refs/heads/".length);
       }
       return suggestion;
     });

@@ -1,3 +1,4 @@
+import { readGitFetchMappings, resolveTrackingRefOwnership } from "./git-fetch-ref.js";
 import { promisify } from "util";
 import { constants as fsConstants, type Dirent, realpath } from "fs";
 import { copyFile, mkdir, readdir, rm, stat } from "fs/promises";
@@ -2982,47 +2983,6 @@ async function resolveBaseBranchForWorktree(
   throw new Error(`Base branch not found: ${normalized}`);
 }
 
-function captureFetchRefPattern({ pattern, ref }: { pattern: string; ref: string }): string | null {
-  const wildcard = pattern.indexOf("*");
-  if (wildcard === -1) return pattern === ref ? "" : null;
-  if (pattern.indexOf("*", wildcard + 1) !== -1) return null;
-  const prefix = pattern.slice(0, wildcard);
-  const suffix = pattern.slice(wildcard + 1);
-  if (
-    !ref.startsWith(prefix) ||
-    !ref.endsWith(suffix) ||
-    ref.length < prefix.length + suffix.length
-  )
-    return null;
-  return ref.slice(prefix.length, ref.length - suffix.length);
-}
-
-function resolveFetchSourceRef({
-  trackingRef,
-  refspecs,
-  fallbackSource,
-}: {
-  trackingRef: string;
-  refspecs: string[];
-  fallbackSource: string;
-}): string | null {
-  const sources = new Set<string>();
-  for (const refspec of refspecs) {
-    const normalized = refspec.trim().replace(/^\+/, "");
-    if (normalized.startsWith("^")) continue;
-    const separator = normalized.indexOf(":");
-    if (separator === -1) continue;
-    const source = normalized.slice(0, separator);
-    const destination = normalized.slice(separator + 1);
-    const captured = captureFetchRefPattern({ pattern: destination, ref: trackingRef });
-    if (captured !== null) sources.add(source.replace("*", captured));
-  }
-  // Ad-hoc tracking refs outside a clone's configured mapping retain their conventional source.
-  if (sources.size === 0) return fallbackSource;
-  // Multiple sources for one tracking ref cannot safely determine which remote tip to refresh.
-  return sources.size === 1 ? [...sources][0] : null;
-}
-
 // Clients give up on a create request after 60s. A remote that accepts the connection and never
 // answers (a VPN-only host while off the VPN) must fall back to the cached ref well before that.
 const REMOTE_BASE_REFRESH_TIMEOUT_MS = 15_000;
@@ -3035,30 +2995,12 @@ async function refreshRemoteTrackingBaseRef(cwd: string, baseRef: string): Promi
     return;
   }
   try {
-    // Remote names may contain slashes, so the owning remote is looked up rather than parsed.
-    const { stdout } = await runGitCommand(["remote"], { cwd });
-    const remoteName = stdout
-      .split("\n")
-      .map((name) => name.trim())
-      .sort((a, b) => b.length - a.length)
-      .find((name) => name.length > 0 && baseRef.startsWith(`refs/remotes/${name}/`));
-    if (!remoteName) {
-      return;
-    }
-    const remoteBranch = baseRef.slice(`refs/remotes/${remoteName}/`.length);
-    const { stdout: fetchConfig } = await runGitCommand(
-      ["config", "--get-all", `remote.${remoteName}.fetch`],
-      {
-        cwd,
-        acceptExitCodes: [0, 1],
-      },
-    );
-    const sourceRef = resolveFetchSourceRef({
+    const owner = resolveTrackingRefOwnership({
       trackingRef: baseRef,
-      refspecs: fetchConfig.split("\n"),
-      fallbackSource: `refs/heads/${remoteBranch}`,
+      mappings: await readGitFetchMappings(cwd),
     });
-    if (sourceRef === null) return;
+    if (!owner) return;
+    const { remoteName, sourceRef } = owner;
     // No refspec is added to remote.<name>.fetch: one left behind breaks later fetches once the
     // branch is deleted on the remote.
     await runGitCommand(["fetch", remoteName, `+${sourceRef}:${baseRef}`], {
