@@ -2270,6 +2270,7 @@ function createToolCatalog(
         status: AgentStatusEnum,
         snapshot: AgentSnapshotPayloadSchema,
         queue: AgentQueueSummarySchema.optional(),
+        queueWarning: z.string().optional(),
       },
     },
     async ({ agentId }) => {
@@ -2299,7 +2300,7 @@ function createToolCatalog(
         structuredContent: ensureValidJson({
           status: structuredSnapshot.status,
           snapshot: structuredSnapshot,
-          ...(options.agentMessages
+          ...(structuredSnapshot.archivedAt == null && options.agentMessages
             ? { queue: await readAgentQueueSummary(agentMessages(), agentId) }
             : {}),
         }),

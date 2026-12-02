@@ -246,8 +246,15 @@ export async function runInspectCommand(
 
     const inspectData = toInspectData(fetchResult.agent);
     // COMPAT(agentMessageQueue): omit the queue when inspecting an older host.
-    if (client.getLastServerInfoMessage()?.features?.agentMessageQueue === true) {
-      inspectData.Queue = summarizeAgentQueue(await client.listAgentQueue(fetchResult.agent.id));
+    if (
+      !inspectData.Archived &&
+      client.getLastServerInfoMessage()?.features?.agentMessageQueue === true
+    ) {
+      try {
+        inspectData.Queue = summarizeAgentQueue(await client.listAgentQueue(fetchResult.agent.id));
+      } catch {
+        console.warn("Warning: Could not read the agent's message queue.");
+      }
     }
     await client.close();
 

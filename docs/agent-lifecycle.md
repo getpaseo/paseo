@@ -467,6 +467,10 @@ turn start can also hold the queue. From the CLI or MCP, `paseo agent queue resu
 `resume_agent_queue` clear the saved hold and let the queue dispatch normally when the agent is idle.
 See the [CLI queue commands](../public-docs/cli.md#managing-queued-messages).
 
+CLI inspection and MCP status return saved agent details after archive. Queue reads require an
+active agent. If the optional queue read fails, CLI inspection and connected-host status return
+the snapshot with a queue warning.
+
 A host without `server_info.features.agentMessageQueue` has no queue track. The composer offers no
 Queue action there, and a `queue` send behavior sends as `steer`, so it does not cut the running
 turn.

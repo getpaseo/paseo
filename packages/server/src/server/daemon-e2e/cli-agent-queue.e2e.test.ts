@@ -3,9 +3,10 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { parseAgentMessages } from "../agent/agent-messages/index.js";
 import type { AgentPromptInput } from "../agent/agent-sdk-types.js";
+import { createHostResolver, type HostOperations } from "../agent/host-operations/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -132,6 +133,70 @@ test("CLI lists and cancels queue items, reports a stop hold, and resumes normal
   const emptyStop = await cli("agent", "stop", id);
   expect(emptyStop.split("\n").map((line) => line.trim())).toEqual(["INTERRUPTED", "1"]);
 }, 120_000);
+
+test("CLI inspect returns saved details for an archived agent on a queue-capable host", async () => {
+  const { id, client, cli } = await setupQueue();
+  expect(client.getLastServerInfoMessage()?.features?.agentMessageQueue).toBe(true);
+  const { archivedAt } = await client.archiveAgent(id);
+
+  const inspect = JSON.parse(await cli("inspect", id, "--json"));
+  expect(inspect).toMatchObject({
+    Id: id,
+    Name: "Queue recipient",
+    Archived: true,
+    ArchivedAt: archivedAt,
+  });
+  expect(inspect).not.toHaveProperty("Queue");
+}, 35_000);
+
+async function connectedStatus(client: DaemonClient, agentId: string) {
+  const resolver = createHostResolver({
+    serverId: "local",
+    caller: () => null,
+    local: {} as HostOperations,
+    hosts: () => ({
+      directory: async () => ({ self: { serverId: "local", label: "Local" }, hosts: [] }),
+      use: (_serverId, action) => action(client),
+    }),
+  });
+
+  return resolver.use("connected", (host) => host.getStatus({ agentId }, {} as never));
+}
+
+test("connected-host status returns saved details for an archived agent on a queue-capable host", async () => {
+  const { id, client } = await setupQueue();
+  expect(client.getLastServerInfoMessage()?.features?.agentMessageQueue).toBe(true);
+  const { archivedAt } = await client.archiveAgent(id);
+  const status = await connectedStatus(client, id);
+  expect(status.structuredContent).toMatchObject({
+    snapshot: { id, title: "Queue recipient", archivedAt },
+  });
+  expect(status.structuredContent).not.toHaveProperty("queue");
+  expect(status.structuredContent).not.toHaveProperty("queueWarning");
+}, 35_000);
+
+test("connected-host status preserves the active snapshot if reading the queue fails", async () => {
+  const { id, client } = await setupQueue();
+  vi.spyOn(client, "listAgentQueue").mockRejectedValueOnce(
+    new Error("Queue temporarily unavailable"),
+  );
+
+  const status = await connectedStatus(client, id);
+  expect(status.structuredContent).toMatchObject({
+    snapshot: { id, title: "Queue recipient" },
+    queueWarning: "Could not read the agent's message queue.",
+  });
+  expect(status.structuredContent).not.toHaveProperty("queue");
+});
+
+test("local MCP status omits the queue for an archived agent", async () => {
+  const { id, client, mcp } = await setupQueue();
+  const { archivedAt } = await client.archiveAgent(id);
+
+  const status = await mcp.callTool({ name: "get_agent_status", arguments: { agentId: id } });
+  expect(status.structuredContent).toMatchObject({ snapshot: { id, archivedAt } });
+  expect(status.structuredContent).not.toHaveProperty("queue");
+});
 
 test("CLI send-now defaults to steering the running turn", async () => {
   const { id, client, started, steered, start, enqueue, cli } = await setupQueue();

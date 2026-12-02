@@ -315,12 +315,23 @@ export function createHostResolver(input: {
           async getStatus(args) {
             const agent = (await client.fetchAgent(args.agentId as string))?.agent;
             if (!agent) throw new Error(`Agent ${args.agentId} not found`);
+            const details = { status: agent.status, snapshot: agent };
             // COMPAT(agentMessageQueue): omit the queue for older connected hosts.
-            const queue =
-              client.getLastServerInfoMessage()?.features?.agentMessageQueue === true
-                ? summarizeAgentQueue(await client.listAgentQueue(agent.id))
-                : undefined;
-            return result({ status: agent.status, snapshot: agent, ...(queue ? { queue } : {}) });
+            if (
+              agent.archivedAt != null ||
+              client.getLastServerInfoMessage()?.features?.agentMessageQueue !== true
+            ) {
+              return result(details);
+            }
+            try {
+              const queue = summarizeAgentQueue(await client.listAgentQueue(agent.id));
+              return result({ ...details, queue });
+            } catch {
+              return result({
+                ...details,
+                queueWarning: "Could not read the agent's message queue.",
+              });
+            }
           },
           async getActivity(args) {
             const agentId = args.agentId as string;
