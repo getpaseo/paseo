@@ -314,6 +314,33 @@ test("keeps the prepaid credits balance next to the spend credits balance", asyn
   });
 });
 
+test("keeps the windows when the spend amounts or unit are unreadable", async () => {
+  const report = await usageWith({
+    spend_control: {
+      individual_limit: {
+        unit: 5,
+        used: "abc",
+        limit: "unlimited",
+        remaining: {},
+        used_percent: 1,
+      },
+    },
+  });
+  expect(report).toMatchObject({
+    windows: [expect.objectContaining({ id: "individual_limit", usedPct: 1 })],
+    balances: [],
+  });
+});
+
+test("keeps the spend credits balance when only the limit is unreadable", async () => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { unit: "credit", used: "2500", limit: "unlimited" } },
+  });
+  expect(report).toMatchObject({
+    balances: [expect.objectContaining({ id: "individual_limit_credits", used: 2500 })],
+  });
+});
+
 test.each(["+5", ".5", "5."])("accepts the numeric string %j", async (value) => {
   const report = await usageWith({
     spend_control: { individual_limit: { used_percent: value } },

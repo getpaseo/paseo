@@ -40,6 +40,8 @@ const optionalNumber = z.preprocess(
     value == null || (typeof value === "string" && value.trim() === "") ? undefined : value,
   z.coerce.number().finite().optional(),
 );
+/** For optional extras such as spend amounts: an unreadable value is "not reported", not a failed report. */
+const lenientNumber = optionalNumber.catch(undefined);
 const windowSchema = z.object({
   used_percent: optionalNumber,
   reset_at: optionalNumber,
@@ -55,10 +57,10 @@ const spendControlSchema = z.object({
       used_percent: optionalNumber,
       remaining_percent: optionalNumber,
       reset_at: optionalNumber,
-      unit: z.string().nullish(),
-      used: optionalNumber,
-      limit: optionalNumber,
-      remaining: optionalNumber,
+      unit: z.string().nullish().catch(undefined),
+      used: lenientNumber,
+      limit: lenientNumber,
+      remaining: lenientNumber,
     })
     .nullish(),
 });
