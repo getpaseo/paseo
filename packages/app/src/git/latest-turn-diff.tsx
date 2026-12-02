@@ -175,10 +175,16 @@ function TurnDiffDocument({
   if (!diff || diff.phase === "loading")
     return <Text style={styles.message}>{t("common.loading")}</Text>;
   if (diff.phase === "error") return <Text style={styles.message}>{diff.error.message}</Text>;
-  if (diff.diffTooLarge)
-    return <Text style={styles.message}>{t("workspace.git.diff.tooLarge")}</Text>;
-  if (diff.files.length === 0) return <Text style={styles.message}>{t("diffViewer.empty")}</Text>;
-  return <DiffDocument files={diff.files} displayPreferences={displayPreferences} mode={mode} />;
+  if (diff.files.length === 0 && !diff.diffTooLarge)
+    return <Text style={styles.message}>{t("diffViewer.empty")}</Text>;
+  return (
+    <>
+      {diff.diffTooLarge && <Text style={styles.message}>{t("workspace.git.diff.tooLarge")}</Text>}
+      {diff.files.length > 0 && (
+        <DiffDocument files={diff.files} displayPreferences={displayPreferences} mode={mode} />
+      )}
+    </>
+  );
 }
 
 const styles = StyleSheet.create((theme) => ({

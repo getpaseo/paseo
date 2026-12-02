@@ -1104,6 +1104,7 @@ async function assemblePaseoDaemon({
     agentStorage,
   );
   await agentStorage.initialize();
+  await agentManager.recoverTurnBaselines();
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
     settings: () => ({

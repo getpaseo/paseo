@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTurnChanges } from "@getpaseo/protocol/messages";
@@ -17,7 +17,7 @@ const env = {
   GIT_OPTIONAL_LOCKS: "0",
 };
 
-interface TurnTreeSnapshot {
+export interface TurnTreeSnapshot {
   checkoutRoot: string;
   commit: string;
 }
@@ -56,10 +56,16 @@ export async function captureTurnTree(cwd: string): Promise<TurnTreeSnapshot | n
       const skippedPaths = entries
         .filter((entry) => entry.startsWith("S "))
         .map((entry) => entry.slice(entry.indexOf("\t") + 1));
-      if (skippedPaths.length > 0) {
+      const omittedPaths: string[] = [];
+      for (let offset = 0; offset < skippedPaths.length; offset += 128) {
+        const batch = skippedPaths.slice(offset, offset + 128);
+        const present = await Promise.all(batch.map((path) => isMaterialized(join(root, path))));
+        omittedPaths.push(...batch.filter((_, index) => !present[index]));
+      }
+      if (omittedPaths.length > 0) {
         await git(["update-index", "--skip-worktree", "-z", "--stdin"], {
           ...snapshot,
-          input: skippedPaths.join("\0") + "\0",
+          input: omittedPaths.join("\0") + "\0",
         });
       }
     }
@@ -80,6 +86,17 @@ export async function captureTurnTree(cwd: string): Promise<TurnTreeSnapshot | n
   }
 }
 
+async function isMaterialized(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
 function refPrefix(agentId: string) {
   const key = createHash("sha256").update(agentId).digest("hex");
   return `refs/paseo/turn-changes/${key}`;
@@ -89,10 +106,10 @@ export async function retainTurnBaseline(cwd: string, agentId: string, before: s
   await git(["update-ref", `${refPrefix(agentId)}/pending`, before], { cwd, timeout: 2_000 });
 }
 
-export async function releaseTurnBaseline(cwd: string, agentId: string, before: string) {
-  await git(["update-ref", "-d", `${refPrefix(agentId)}/pending`, before], {
+export async function releaseTurnBaseline(cwd: string, agentId: string, before?: string) {
+  await git(["update-ref", "-d", `${refPrefix(agentId)}/pending`, ...(before ? [before] : [])], {
     cwd,
-    acceptExitCodes: [0, 1],
+    acceptExitCodes: before ? [0, 1] : [0, 1, 128],
     timeout: 2_000,
   });
 }

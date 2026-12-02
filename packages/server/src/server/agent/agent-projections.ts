@@ -104,6 +104,7 @@ export function toStoredAgentRecord(
     controls: normalizeControls(agent.controls),
     persistence,
     latestTurnChanges: agent.latestTurnChanges ?? undefined,
+    pendingTurnBaseline: agent.pendingTurnBaseline ?? undefined,
     ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
     requiresAttention: agent.attention.requiresAttention,

@@ -3,6 +3,7 @@ import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { openSessions } from "../support/helpers/archive-tab";
 import { openCommandCenterWithShortcut } from "../support/helpers/command-center";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
@@ -71,8 +72,24 @@ for (const stock of [false, true]) {
             await new Promise((resolve) => setTimeout(resolve, 750));
           }
           await writeFile(path.join(agent.cwd, "during-turn.txt"), "during this turn\n");
+          if (!stock) {
+            await writeFile(
+              path.join(agent.cwd, "generated.txt"),
+              "generated line\n".repeat(90_000),
+            );
+          }
           await agent.client.waitForFinish(agent.agentId, 25_000);
-          if (!stock) await verifyRestart(daemon, client, agent.agentId);
+          if (!stock) {
+            await client.createAgent({
+              provider: "mock",
+              cwd: agent.cwd,
+              workspaceId: agent.workspaceId,
+              title: "Other agent",
+              modeId: "load-test",
+              model: "e2e-fast-stream",
+            });
+            await verifyRestart(daemon, client, agent.agentId);
+          }
 
           await page.setViewportSize(viewports[0]);
           await gotoAppShell(page);
@@ -87,6 +104,7 @@ for (const stock of [false, true]) {
           }, host);
           const route = buildAgentRoute(agent.workspaceId, agent.agentId, serverId);
           await verifyViews(page, route, stock);
+          if (!stock) await verifyArchivedSelection(page, route, daemon, agent.agentId);
         } finally {
           await agent.cleanup();
         }
@@ -130,7 +148,9 @@ async function verifyViews(page: Page, route: string, stock: boolean) {
       await agentAction.click();
       const diff = page.getByTestId("latest-turn-changes").filter({ visible: true });
       await expect(diff.getByTestId("diff-file-0")).toHaveAccessibleName(/during-turn\.txt/);
-      await expect(diff.getByTestId("diff-file-1")).toHaveCount(0);
+      await expect(diff.getByTestId("diff-file-0-body")).toBeVisible();
+      await expect(diff.getByTestId("diff-file-1")).toHaveAccessibleName(/generated\.txt/);
+      await expect(diff.getByText("Diff too large to display", { exact: true })).toBeVisible();
       await expect(diff.getByTestId("git-diff-canvas")).toBeVisible();
     }
 
@@ -142,5 +162,51 @@ async function verifyViews(page: Page, route: string, stock: boolean) {
       await expect(page.getByText("Approximate timing")).toHaveCount(stock ? 1 : 0);
       await expect(page.getByText(/already-dirty\.txt/)).toHaveCount(0);
     }
+  }
+}
+
+async function verifyArchivedSelection(
+  page: Page,
+  route: string,
+  daemon: IsolatedHostDaemon,
+  agentId: string,
+) {
+  const client = await connectDaemonClient<DaemonClient>({
+    port: daemon.port,
+    clientIdPrefix: "turn-archive",
+  });
+  try {
+    await page.setViewportSize(viewports[0]);
+    await openDemoAgent(page, route);
+    await page.getByTestId("agent-open-latest-turn").filter({ visible: true }).click();
+    const diff = page.getByTestId("latest-turn-changes").filter({ visible: true });
+    const picker = diff.getByTestId("latest-turn-agent-picker");
+    const otherAgentOption = page.getByRole("menuitem", { name: "Other agent", exact: true });
+    await expect(picker).toContainText("Latest turn demo");
+    await client.archiveAgent(agentId);
+    await picker.click();
+    await expect(otherAgentOption).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Latest turn demo", exact: true })).toHaveCount(
+      0,
+    );
+    await page.keyboard.press("Escape");
+    await expect(diff.getByText("No capture available for the latest turn.")).toBeVisible();
+    await expect(picker).toContainText("Choose an agent");
+
+    await openSessions(page);
+    const archivedRow = page.getByTestId(`agent-row-${daemon.serverId}-${agentId}`);
+    await archivedRow.click();
+    await expect(page.getByTestId("agent-archived-callout")).toBeVisible();
+    await page.getByTestId("agent-open-latest-turn").filter({ visible: true }).click();
+    await expect(picker).toContainText("Latest turn demo");
+    await expect(diff.getByTestId("diff-file-0")).toHaveAccessibleName(/during-turn\.txt/);
+
+    await client.deleteAgent(agentId);
+    await openSessions(page);
+    await page.reload();
+    await expect(page.getByText("Other agent", { exact: true }).last()).toBeVisible();
+    await expect(archivedRow).toHaveCount(0);
+  } finally {
+    await client.close();
   }
 }
