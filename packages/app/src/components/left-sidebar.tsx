@@ -643,6 +643,7 @@ function MobileSidebar({
           style={styles.sidebarHeaderGroup}
           onBeforeNavigate={closeSidebar}
           footerHeight={footerHeight}
+          closeGestureRef={closeGestureRef}
           headerTrailing={closeButton}
         />
 
@@ -861,6 +862,7 @@ function DesktopSidebar({
             style={styles.sidebarHeaderGroup}
             onBeforeNavigate={closeSidebar}
             footerHeight={footerHeight}
+            closeGestureRef={closeGestureRef}
             windowContent
           />
 

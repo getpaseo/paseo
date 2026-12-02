@@ -8,6 +8,7 @@ import {
   useState,
   type ComponentType,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -17,12 +18,14 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { ScrollView as GHScrollView, type GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { WINDOW_CONTENT_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { SidebarNavResizeHandle } from "@/components/sidebar/sidebar-nav-resize-handle";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { isNative } from "@/constants/platform";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
@@ -58,6 +61,8 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
   /** Style for the group wrapper, which the sidebar owns. */
   style?: StyleProp<ViewStyle>;
   footerHeight: number | null;
+  /** Native only: the sidebar's close pan, which a horizontal drag over the rows still activates. */
+  closeGestureRef?: RefObject<GestureType | undefined>;
   /** Sits at the trailing edge of the group's header, which stays visible when the rows fold or scroll. */
   headerTrailing?: ReactNode;
   /** Web only: the rows' scroll viewport emits no window regions (see WINDOW_CONTENT_DATASET). */
@@ -82,9 +87,13 @@ export function SidebarNavRows({
   style,
   onBeforeNavigate,
   footerHeight,
+  closeGestureRef,
   headerTrailing,
   windowContent,
 }: SidebarNavRowsProps) {
+  // Same contract as the workspace list: the gesture-handler scroller lets a
+  // horizontal drag over the rows reach the sidebar's close pan on native.
+  const RowsScrollView = isNative ? GHScrollView : ScrollView;
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const rowHeight = isCompact ? density.rowHeight.xs : density.rowHeight.md;
@@ -156,7 +165,8 @@ export function SidebarNavRows({
         />
       ) : null}
       {showRows ? (
-        <ScrollView
+        <RowsScrollView
+          simultaneousHandlers={isNative ? closeGestureRef : undefined}
           dataSet={windowContent ? WINDOW_CONTENT_DATASET : undefined}
           style={rowsStyle}
           onLayout={handleRowsLayout}
@@ -179,7 +189,7 @@ export function SidebarNavRows({
             const Row = BUILTIN_ROWS[item.id];
             return <Row key={item.key} onBeforeNavigate={onBeforeNavigate} />;
           })}
-        </ScrollView>
+        </RowsScrollView>
       ) : null}
     </View>
   );
