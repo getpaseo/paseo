@@ -21,7 +21,7 @@ const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme
 const ZERO_WIDTH_REGEX = /^[\p{Mn}\p{Me}\p{Cf}\p{Cc}]/u;
 const EMOJI_REGEX = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\uFE0F/u;
 
-/** East Asian Wide and Fullwidth code point ranges. */
+/** Partial East Asian Width table (Wide and Fullwidth); ambiguous-width characters count as 1. */
 const WIDE_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0x1100, 0x115f],
   [0x2e80, 0x303e],
@@ -199,7 +199,7 @@ export function renderTableHeader<T>(
   widths?: number[],
 ): string {
   const columns = schema.columns;
-  const actualWidths = widths ?? columns.map((col) => col.width ?? col.header.length);
+  const actualWidths = widths ?? columns.map((col) => col.width ?? visibleLength(col.header));
   return renderHeader(columns, actualWidths, options);
 }
 
@@ -211,6 +211,6 @@ export function renderTableRow<T>(
   widths?: number[],
 ): string {
   const columns = schema.columns;
-  const actualWidths = widths ?? columns.map((col) => col.width ?? col.header.length);
+  const actualWidths = widths ?? columns.map((col) => col.width ?? visibleLength(col.header));
   return renderRow(item, columns, actualWidths, options);
 }
