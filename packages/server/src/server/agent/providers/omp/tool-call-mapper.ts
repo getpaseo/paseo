@@ -124,7 +124,8 @@ function mapOmpAskDetail(rawArgs: unknown, result: OmpToolResult): ToolCallDetai
   const details =
     result && typeof result !== "string" && isRecord(result.details) ? result.details : {};
   const form = readAskForm(args.html);
-  const formLines = readFormAnswers(details, form, extractTextFromToolResult(result));
+  const resultText = extractTextFromToolResult(result);
+  const formLines = readFormAnswers({ details, form, resultText });
   const answers = Array.isArray(details.results) ? details.results : [details];
   const lines =
     formLines ??
@@ -138,7 +139,8 @@ function mapOmpAskDetail(rawArgs: unknown, result: OmpToolResult): ToolCallDetai
         [...selected, firstString(answer.customInput)].filter(Boolean).join(", ") || "No selection";
       return question ? [`${question}\n${response}`] : [];
     });
-  const text = lines.length ? lines.join("\n\n") : extractTextFromToolResult(result);
+  const text = lines.length ? lines.join("\n\n") : resultText;
+  const firstFormQuestion = form?.fields[0] ? formFieldQuestion(form.fields[0]) : undefined;
   return {
     type: "plain_text",
     label:
@@ -146,7 +148,7 @@ function mapOmpAskDetail(rawArgs: unknown, result: OmpToolResult): ToolCallDetai
         details.question,
         formLines?.[0]?.split("\n", 1)[0],
         askedQuestion,
-        form?.fields[0] && formFieldQuestion(form.fields[0]),
+        firstFormQuestion?.split("\n", 1)[0],
         args.question,
         args.title,
       ) ?? "Question",
@@ -164,13 +166,16 @@ function readAskForm(html: unknown): OmpHtmlForm | undefined {
   }
 }
 
-/** A field's question: the last paragraph of its prompt, which is its legend or label. */
+/** A field's question: the last paragraph of its prompt (legend/label), a lone option's label, or its name. */
 function formFieldQuestion(field: OmpFormField): string | undefined {
+  const loneOptionLabel =
+    field.kind === "choice" && field.options.length === 1 ? field.options[0]?.label : undefined;
   return firstString(
     field.prompt
       .split(/\n\s*\n/)
       .at(-1)
       ?.trim(),
+    loneOptionLabel,
     field.name,
   );
 }
@@ -182,11 +187,12 @@ function formFieldQuestion(field: OmpFormField): string | undefined {
  * (`User answers:\n{ "<name>": "<value>" }`) is read against the form so a
  * chosen value shows as its option's text.
  */
-function readFormAnswers(
-  details: Record<string, unknown>,
-  form: OmpHtmlForm | undefined,
-  resultText: string | undefined,
-): string[] | undefined {
+function readFormAnswers(input: {
+  details: Record<string, unknown>;
+  form: OmpHtmlForm | undefined;
+  resultText: string | undefined;
+}): string[] | undefined {
+  const { details, form, resultText } = input;
   if (Array.isArray(details.answers)) {
     const lines = details.answers.flatMap((entry) => {
       if (!isRecord(entry)) return [];
@@ -201,12 +207,12 @@ function readFormAnswers(
   const values = readUserAnswersText(resultText);
   if (!values) return undefined;
   const lines = form.fields.flatMap((field) => {
-    if (!(field.name in values)) return [];
+    if (!Object.hasOwn(values, field.name)) return [];
     const raw = values[field.name];
     const chosen = (Array.isArray(raw) ? raw : [raw]).map((value) => {
       const option =
         field.kind === "choice" ? field.options.find((entry) => entry.value === value) : undefined;
-      return option?.label ?? formatFormAnswer(value);
+      return firstString(option?.label, formatFormAnswer(value));
     });
     const answer = chosen.filter(Boolean).join(", ");
     const question = formFieldQuestion(field);
