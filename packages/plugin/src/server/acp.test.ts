@@ -7430,6 +7430,77 @@ describe("deferTurnOnRunningTools", () => {
     }
   });
 
+  it("restarts the blocked notice delay when the provider sends a live configuration update", async () => {
+    const { connector, instances } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "cmd-running",
+            title: "Running command",
+            status: "in_progress",
+          },
+        });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "blocked-notice-config-update",
+      label: "Blocked Notice Config Update",
+      connector,
+      acpOptions: { deferTurnOnRunningTools: { blockedNoticeDelayMs: 1_000 } },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      vi.useFakeTimers();
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "config-update-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run job" }] },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline.item",
+          item: expect.objectContaining({ id: "cmd-running", status: "running" }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(600);
+      const beforeUpdate = events.length;
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "config_option_update", configOptions: [] },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events.slice(beforeUpdate)).toContainEqual(
+        expect.objectContaining({ type: "session.config" }),
+      );
+
+      await vi.advanceTimersByTimeAsync(400);
+      expect(events.filter((event) => event.type === "session.notice")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(events.filter((event) => event.type === "session.notice")).toMatchObject([
+        { notice: { severity: "warning", title: "Waiting on background tool" } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      await connection.close();
+    }
+  });
+
   it("resets the blocked notice timer on active updates and suppresses it while permissions are pending", async () => {
     let promptRequest: { method: string; id: number | string } | null = null;
     const { connector, instances } = connectorHarness({

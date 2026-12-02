@@ -1769,6 +1769,7 @@ class AcpRuntime {
       return;
     }
     this.reduceUpdate(notification.update, wireSeq);
+    if (this.replayWindow === null) this.scheduleBlockedTurnNotice();
   }
 
   private reduceUpdate(update: SessionUpdate, wireSeq: number): void {
@@ -1814,7 +1815,6 @@ class AcpRuntime {
         }
       }
       this.noteDeferredChunk(update.sessionUpdate, wireSeq);
-      if (this.replayWindow === null) this.scheduleBlockedTurnNotice();
       return;
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
@@ -1887,7 +1887,6 @@ class AcpRuntime {
           })),
         },
       });
-      if (this.replayWindow === null) this.scheduleBlockedTurnNotice();
       return;
     }
     if (update.sessionUpdate === "available_commands_update") {
@@ -1937,7 +1936,6 @@ class AcpRuntime {
         usage: this.lastUsage,
       });
       this.noteDeferredUsageUpdate(wireSeq);
-      if (this.replayWindow === null) this.scheduleBlockedTurnNotice();
       return;
     }
     if (update.sessionUpdate === "compaction_update") {
@@ -1953,7 +1951,6 @@ class AcpRuntime {
         },
       });
       if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
-      if (this.replayWindow === null) this.scheduleBlockedTurnNotice();
     }
   }
 
@@ -2060,7 +2057,6 @@ class AcpRuntime {
     const isOpenQualifying =
       this.liveOpenToolIds.has(snapshot.id) && this.toolKeepsTurnOpen(snapshot);
     this.noteDeferredToolTransition(wasOpenQualifying, isOpenQualifying, isOpen, snapshot, wireSeq);
-    if (this.replayWindow === null) this.scheduleBlockedTurnNotice();
   }
 
   private vendorNotification(method: string, params: unknown): void {
