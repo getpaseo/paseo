@@ -260,13 +260,39 @@ function normalizeIpv6Literal(address: string): string {
   }
 }
 
-function normalizeTeaLoginCandidate(candidate: string): string {
-  const normalized = normalizeHost(candidate);
-  if (normalized.startsWith("[")) {
-    const closing = normalized.indexOf("]");
-    if (closing !== -1) return normalizeIpv6Literal(normalized.slice(1, closing));
+/** Extract the bare normalized hostname from a tea login `ssh_host`, `name`, or URL candidate. */
+export function extractCandidateHost(candidate: string | undefined): string | null {
+  if (!candidate) {
+    return null;
   }
-  return normalizeIpv6Literal(normalized);
+  const trimmed = candidate.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.includes("://")) {
+    try {
+      return normalizeHost(unwrapIpv6Brackets(new URL(trimmed).hostname));
+    } catch {
+      // ignore malformed login url
+    }
+  }
+  const withoutUser = trimmed.includes("@") ? trimmed.slice(trimmed.indexOf("@") + 1) : trimmed;
+  const hostAndPort = withoutUser.split("/")[0] ?? "";
+  if (hostAndPort.startsWith("[")) {
+    const closing = hostAndPort.indexOf("]");
+    if (closing > 0) {
+      return normalizeHost(hostAndPort.slice(1, closing));
+    }
+  }
+  const parts = hostAndPort.split(":");
+  if (parts.length === 2 && /^\d+$/.test(parts[1])) {
+    return normalizeHost(parts[0]);
+  }
+  return normalizeHost(hostAndPort);
+}
+
+function normalizeTeaLoginCandidate(candidate: string | undefined): string {
+  return extractCandidateHost(candidate) ?? "";
 }
 
 export function findTeaLoginNameForHost(stdout: string, host: string): string | null {
@@ -280,9 +306,7 @@ export function findTeaLoginNameForHost(stdout: string, host: string): string | 
         // ignore malformed login url
       }
     }
-    return candidates.some(
-      (candidate) => candidate && normalizeTeaLoginCandidate(candidate) === targetHost,
-    );
+    return candidates.some((candidate) => normalizeTeaLoginCandidate(candidate) === targetHost);
   });
   return match?.name ?? null;
 }
