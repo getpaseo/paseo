@@ -257,9 +257,13 @@ Do not put any other code modules in the plugin root.
 
 Shared files import contract helpers and types from `@getpaseo/plugin`. Server handler files import
 `PluginHandlerContext` from `@getpaseo/plugin/server`. Client files import Paseo UI from
-`@getpaseo/plugin/client/ui`. Its `Icon` draws a Lucide name from the client's installed
-icon set, or any `PluginIcon` through its `icon` prop; an unknown name or unsafe SVG renders nothing
-so it cannot break the plugin surface.
+`@getpaseo/plugin/client/ui`. The module provides host-rendered `Icon` and `ProviderIcon`
+components. `Icon` draws a Lucide name from the client's installed icon set, or any `PluginIcon`
+through its `icon` prop; an unknown name or unsafe SVG renders nothing so it cannot break the
+plugin surface. `ProviderIcon` resolves a built-in, catalog, or host-scoped plugin provider icon,
+defaulting to the installation's host when `hostId` is omitted; unknown providers render the
+standard provider fallback. `PluginCatalogSync` hydrates the host's provider snapshot before
+installing client contributions so `ProviderIcon` resolves plugin SVGs on initial render.
 Its controlled modal keeps presentation metadata on `<Modal title="…" icon={…}>` and body UI in
 `<Modal.Content>`. Body layout, sheet-aware scrolling, and clipboard actions follow the
 [host UI contract](../public-docs/plugins/reference.md#host-ui).

@@ -17,6 +17,7 @@ import {
   resolveProvidersToFetch,
   requiresImportSessionsHostUpgrade,
   type SessionsQueryResult,
+  type SessionsListing,
   sumFilteredAlreadyImportedCount,
 } from "@/components/import-session-sheet-view-model";
 
@@ -37,15 +38,13 @@ function entry(
 }
 
 function settled(
-  data: SessionsQueryResult["data"],
-  flags?: Partial<Omit<SessionsQueryResult, "data">>,
+  response: SessionsListing["response"],
+  requestError: string | null = null,
 ): SessionsQueryResult {
   return {
-    data,
-    isError: false,
+    data: response || requestError !== null ? { response, requestError } : undefined,
     isLoading: false,
     isPending: false,
-    ...flags,
   };
 }
 
@@ -181,7 +180,7 @@ describe("collectProviderErrorRows", () => {
   it("returns a row for each provider whose request failed", () => {
     const rows = collectProviderErrorRows(
       ["claude", "codex"],
-      [settled(undefined, { isError: true }), settled({ entries: [] })],
+      [settled(undefined, ""), settled({ entries: [] })],
       new Map([["claude", "Claude Code"]]),
     );
     expect(rows).toEqual([
@@ -206,22 +205,15 @@ describe("collectProviderErrorRows", () => {
   });
 
   it("uses provider id when the label map has no entry", () => {
-    const rows = collectProviderErrorRows(
-      ["codex"],
-      [settled(undefined, { isError: true })],
-      new Map(),
-    );
+    const rows = collectProviderErrorRows(["codex"], [settled(undefined, "")], new Map());
     expect(rows).toEqual([{ provider: "codex", label: "codex", message: null, retrying: false }]);
   });
 
   it("shows the current request failure instead of an older provider error", () => {
-    const query = {
-      ...settled(
-        { entries: [], providerErrors: [{ provider: "codex", message: "old provider failure" }] },
-        { isError: true },
-      ),
-      error: new Error("  Connection closed. Reconnect the host and retry.  "),
-    };
+    const query = settled(
+      { entries: [], providerErrors: [{ provider: "codex", message: "old provider failure" }] },
+      "  Connection closed. Reconnect the host and retry.  ",
+    );
     expect(collectProviderErrorRows(["codex"], [query], new Map())).toEqual([
       {
         provider: "codex",
@@ -278,7 +270,7 @@ describe("hasMoreSessions", () => {
 
   it("keeps reporting more while the next page replaces placeholder rows", () => {
     expect(
-      hasMoreSessions([settled({ entries: [entry()] }, { isPlaceholderData: true })], 45),
+      hasMoreSessions([{ ...settled({ entries: [entry()] }), isPlaceholderData: true }], 45),
     ).toBe(true);
   });
 });

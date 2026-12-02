@@ -37,6 +37,8 @@ export const DAEMON_SETTING_ENV_KEYS = [
   "PASEO_RELAY_PUBLIC_ENDPOINT",
   "PASEO_RELAY_PUBLIC_USE_TLS",
   "PASEO_RELAY_USE_TLS",
+  // COMPAT(serviceProxyRemoved): added in v0.19.0, remove after 2027-06-01.
+  // Kept here so startup deprecation checks can detect and warn on legacy env vars.
   "PASEO_SERVICE_PROXY_ENABLED",
   "PASEO_SERVICE_PROXY_LISTEN",
   "PASEO_SERVICE_PROXY_PUBLIC_BASE_URL",

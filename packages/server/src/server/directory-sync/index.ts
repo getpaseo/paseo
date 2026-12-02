@@ -7,7 +7,7 @@ import type {
   WorkspaceProjectDescriptorPayload,
 } from "@getpaseo/protocol/messages";
 import type { BackgroundVisibility } from "../agent/directory.js";
-import { type CollectionRead, VersionedCollection } from "./internal/versioned-collection.js";
+import { type CollectionRead, VersionedCollection } from "../sync/versioned-collection.js";
 
 interface AgentDirectoryEntry {
   agent: AgentSnapshotPayload;
@@ -149,7 +149,10 @@ export class DirectorySyncService {
     );
   }
 
-  private metadata(read: CollectionRead<unknown>, includeBackground: BackgroundVisibility = false) {
+  private metadata(
+    read: CollectionRead<unknown, "generation_changed">,
+    includeBackground: BackgroundVisibility = false,
+  ) {
     return {
       generation: this.generationFor(includeBackground),
       headSeq: read.headSeq,
@@ -174,7 +177,7 @@ export class DirectorySyncService {
     collection: VersionedCollection<T>,
     cursor: DirectorySyncCursor,
     includeBackground: BackgroundVisibility = false,
-  ): CollectionRead<T> {
+  ): CollectionRead<T, "generation_changed"> {
     if (cursor.generation !== this.generationFor(includeBackground)) {
       return collection.readSnapshot(
         cursor.generation === undefined ? "no_cursor" : "generation_changed",

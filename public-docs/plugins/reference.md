@@ -101,7 +101,7 @@ these fields during installation.
 
 ### Requirements
 
-`requirements` is an optional object. Its currently supported key, `paseo`, accepts an npm semver
+`requirements` is an optional object. Its supported keys, `paseo` and `app`, accept an npm semver
 range. An omitted `requirements.paseo` means `<0.8.0`: the plugin predates the first breaking
 plugin release. Paseo 0.8 and later reject it with a link to the [migration guide](migration).
 Empty strings, invalid ranges, and unknown manifest requirement keys are rejected.
@@ -126,8 +126,24 @@ Each connected app checks its own version before evaluating client code and show
 in Settings → Plugins. A compatible daemon does not make an older app compatible. A plugin with no
 client entry does not require the connected app to match.
 
-For example: `Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` Use a compatible plugin
-revision or update the named runtime. Releases before 0.8 do not understand this manifest field
+By default `requirements.paseo` applies to both the daemon and the app. Add `requirements.app` to
+split them: `paseo` then constrains only the daemon, and `app` constrains only the app's client
+bundle. Use it when the backend needs a newer release than the client code does, since mobile apps
+lag the daemon.
+
+```json
+{ "requirements": { "paseo": ">=0.18.2", "app": ">=0.12.0" } }
+```
+
+`requirements.app` needs a daemon from the release that introduces it. Older daemons validate
+manifests strictly and reject the unknown key at install and load, before any range check runs, so
+they never show a version message. Always set `requirements.paseo` to that release or later when you
+use `app`; `paseo` remains the daemon minimum and the fallback for apps that predate `app`, which
+ignore it and keep applying `paseo`.
+
+For example: `Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` When `requirements.app`
+is the failing range, the message reads `requires Paseo app >=0.12.0. Your app is 0.11.0.` Use a
+compatible plugin revision or update the named runtime. Releases before 0.8 do not understand this manifest field
 and cannot show this new diagnostic.
 
 ### Runtime entries
@@ -262,7 +278,7 @@ guarantee compatibility with another host's renderer.
 
 These exact module specifiers use the host's runtime instances. A client bundle that requests another host module fails with `Module "<name>" is not available in plugin client code`.
 
-Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Set contribution `icon` fields to a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
+Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Use the host-rendered `Icon` and `ProviderIcon` components in plugin UI. Contribution `icon` fields take a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
 
 ### Cross-platform rules
 
@@ -617,6 +633,7 @@ interface UsageSourceRegistration {
   provider?: string;
   providers?: readonly string[];
   input: ZodType;
+  refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   fetch(input: unknown): Promise<UsageReport>;
 }
@@ -630,7 +647,7 @@ type UsageReport =
       details?: UsageDetail[];
     }
   | { status: "unavailable"; problem: UsageProblem }
-  | { status: "error"; error: string };
+  | { status: "error"; error: string; retryAt?: string };
 
 type UsageProblem =
   | { kind: "expired"; expiresAt: string; refreshedBy?: string }
@@ -662,6 +679,25 @@ Inputs name credential stores; never put credentials in inputs or reports. Paseo
 input against your schema before calling `fetch()`. The same key in any scope is the same report;
 fetches share a five-minute cache only when their ordered login inputs match. Each login fetch
 has a 20-second deadline.
+
+Set `refresh: "manual"` when each fetch costs the user something, for example a vendor quota check
+that the vendor asks you to run only on request. **Requires Paseo 0.18.3**; older versions ignore
+the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.18.3`. Paseo then
+calls `fetch()` only when the user selects **Refresh** in Usage or runs `paseo usage ls --refresh`.
+Starting the daemon, opening Usage, the sidebar summary, and agent popovers do not call it. Until
+the first refresh after the daemon starts, the report has the status `not_fetched` and the card asks
+the user to refresh. After that, Paseo shows the last result until the next refresh, and it does
+not retry a failed fetch. The report carries `refresh: "manual"`, so every client can tell that its
+values change only on request. Discovery still runs on every list, so keep `discover()` free of the
+costly call.
+
+When the vendor says when to ask again, such as a rate limit's `Retry-After`, return
+`{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.18.3**;
+older versions ignore the field. Paseo then does not call `fetch()` for that account before
+`retryAt`, except when the user selects **Refresh**. If the vendor must not be called early even on
+Refresh, keep the wait in your source and answer from it. Put the reason in `error` and leave the
+time out: the Usage card counts down to `retryAt`, and `paseo usage` prints it. Clients older than
+0.18.3 show only `error`.
 
 Built-in session routes:
 
@@ -1621,6 +1657,24 @@ not import `lucide-react-native` or `react-native-svg`.
 | `color` | `string`     | No               | Icon color and SVG `currentColor`. Use a plugin theme token. |
 
 An unknown name or an SVG that breaks a rule renders nothing.
+
+`ProviderIcon` renders Paseo's icon for a built-in, catalog, or plugin-provided agent provider.
+When `hostId` is omitted, it uses the current plugin installation's host; pass `hostId` explicitly
+when rendering across hosts, such as in a sidebar view.
+
+```tsx
+<ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
+<ProviderIcon provider="codex" hostId={host.id} size={18} color={theme.colors.foreground} />
+```
+
+| Prop       | Type     | Required | Behavior                                                     |
+| ---------- | -------- | -------- | ------------------------------------------------------------ |
+| `provider` | `string` | Yes      | Provider ID, such as `codex`, `claude`, or `cursor`.         |
+| `hostId`   | `string` | No       | Target host ID. Defaults to the current plugin installation. |
+| `size`     | `number` | No       | Icon width and height. Defaults to 24.                       |
+| `color`    | `string` | No       | Icon color and SVG `currentColor`. Use a plugin theme token. |
+
+Unknown providers render Paseo's standard provider fallback.
 
 ## Timeline items
 

@@ -32,6 +32,7 @@ export interface RenderPickedImageOptions {
 }
 
 export type RenderPickedImage = (uri: string, options: RenderPickedImageOptions) => Promise<string>;
+export type ReadPickedImageHeader = (uri: string) => Promise<Uint8Array | null>;
 
 interface SupportedPickedImageFormat {
   mimeType: "image/jpeg" | "image/png";
@@ -51,6 +52,8 @@ const PNG_FORMAT: SupportedPickedImageFormat = {
   render: "png",
 };
 
+const HEIF_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "mif1", "msf1"]);
+
 function extensionFromPath(path: string | null | undefined): string | null {
   const match = path?.match(/\.([a-z0-9]+)(?:[?#].*)?$/i);
   return match?.[1]?.toLowerCase() ?? null;
@@ -69,7 +72,7 @@ function supportedFormatForExtension(extension: string | null): SupportedPickedI
 function supportedFormatForMimeType(
   mimeType: string | null | undefined,
 ): SupportedPickedImageFormat | null {
-  const normalizedMimeType = mimeType?.toLowerCase();
+  const normalizedMimeType = mimeType?.split(";")[0]?.trim().toLowerCase();
   if (normalizedMimeType === "image/jpeg" || normalizedMimeType === "image/jpg") {
     return JPEG_FORMAT;
   }
@@ -79,24 +82,76 @@ function supportedFormatForMimeType(
   return null;
 }
 
+function detectHeaderFormat(header: Uint8Array): SupportedPickedImageFormat | null {
+  if (
+    header.length >= 8 &&
+    header[0] === 0x89 &&
+    header[1] === 0x50 &&
+    header[2] === 0x4e &&
+    header[3] === 0x47 &&
+    header[4] === 0x0d &&
+    header[5] === 0x0a &&
+    header[6] === 0x1a &&
+    header[7] === 0x0a
+  ) {
+    return PNG_FORMAT;
+  }
+  if (header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+    return JPEG_FORMAT;
+  }
+  return null;
+}
+
+function isHeifHeader(header: Uint8Array | null): boolean {
+  if (!header || header.length < 12) {
+    return false;
+  }
+  if (
+    header[4] !== 0x66 || // f
+    header[5] !== 0x74 || // t
+    header[6] !== 0x79 || // y
+    header[7] !== 0x70 // p
+  ) {
+    return false;
+  }
+  const brand = String.fromCharCode(header[8]!, header[9]!, header[10]!, header[11]!).toLowerCase();
+  return HEIF_BRANDS.has(brand);
+}
+
 function pickedAssetSupportedFormat(
   asset: ExpoImagePickerAssetLike,
+  header: Uint8Array | null,
 ): SupportedPickedImageFormat | null {
+  // Trust the container signature over picker metadata when readable (Android
+  // RawImageExporter and iOS slow-path fallback can write raw HEIC/AVIF bytes to .jpeg/.jpg).
+  if (header && header.length >= 4) {
+    return detectHeaderFormat(header);
+  }
+
   const uriExtension = extensionFromPath(asset.uri);
   const uriFormat = supportedFormatForExtension(uriExtension);
   if (uriExtension && !uriFormat) {
     return null;
   }
 
-  return (
-    supportedFormatForMimeType(asset.mimeType) ??
-    supportedFormatForExtension(extensionFromPath(asset.fileName)) ??
-    uriFormat
-  );
+  const explicitMime = asset.mimeType?.trim();
+  if (explicitMime) {
+    return supportedFormatForMimeType(explicitMime);
+  }
+
+  const fileNameExtension = extensionFromPath(asset.fileName);
+  if (fileNameExtension) {
+    return supportedFormatForExtension(fileNameExtension);
+  }
+
+  return uriFormat;
 }
 
-function isHeifAsset(asset: ExpoImagePickerAssetLike): boolean {
-  const mimeType = asset.mimeType?.toLowerCase();
+function isHeifAsset(asset: ExpoImagePickerAssetLike, header: Uint8Array | null): boolean {
+  if (isHeifHeader(header)) {
+    return true;
+  }
+  const mimeType = asset.mimeType?.split(";")[0]?.trim().toLowerCase();
   if (mimeType === "image/heic" || mimeType === "image/heif") {
     return true;
   }
@@ -110,8 +165,11 @@ function isHeifAsset(asset: ExpoImagePickerAssetLike): boolean {
  * Camera photos (HEIC on iPhone) have no transparency, so JPEG keeps them small.
  * Other unsupported formats may carry alpha and become lossless PNG.
  */
-function convertedFormat(asset: ExpoImagePickerAssetLike): SupportedPickedImageFormat {
-  return isHeifAsset(asset) ? JPEG_FORMAT : PNG_FORMAT;
+function convertedFormat(
+  asset: ExpoImagePickerAssetLike,
+  header: Uint8Array | null,
+): SupportedPickedImageFormat {
+  return isHeifAsset(asset, header) ? JPEG_FORMAT : PNG_FORMAT;
 }
 
 function resizeToFit(asset: ExpoImagePickerAssetLike): RenderPickedImageOptions["resize"] {
@@ -137,10 +195,12 @@ function replaceFileExtension(
 export async function normalizePickedImageAssetsWith(
   assets: readonly ExpoImagePickerAssetLike[],
   render: RenderPickedImage,
+  readHeader?: ReadPickedImageHeader,
 ): Promise<PickedImageAttachmentInput[]> {
   return await Promise.all(
     assets.map(async (asset) => {
-      const supportedFormat = pickedAssetSupportedFormat(asset);
+      const header = readHeader ? await readHeader(asset.uri) : null;
+      const supportedFormat = pickedAssetSupportedFormat(asset, header);
       if (supportedFormat) {
         return {
           source: { kind: "file_uri", uri: asset.uri },
@@ -149,8 +209,8 @@ export async function normalizePickedImageAssetsWith(
         };
       }
 
-      const outputFormat = convertedFormat(asset);
-      const resize = isHeifAsset(asset) ? resizeToFit(asset) : null;
+      const outputFormat = convertedFormat(asset, header);
+      const resize = isHeifAsset(asset, header) ? resizeToFit(asset) : null;
       const renderedUri = await render(asset.uri, {
         format: outputFormat.render,
         compress: JPEG_COMPRESS,

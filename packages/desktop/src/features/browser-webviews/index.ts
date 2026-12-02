@@ -1,5 +1,5 @@
 import { webContents as allWebContents, type WebContents } from "electron";
-import { PASEO_BROWSER_PROFILE_PARTITION } from "../browser-profile.js";
+import { isPaseoBrowserProfilePartition } from "../browser-profile.js";
 import { isHostBrowserProxyPartition } from "../browser-proxy/partition.js";
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
@@ -38,8 +38,9 @@ interface AttachedBrowserRegistration {
 
 interface RegisterAttachedBrowserInput extends AttachedBrowserRegistration {
   sender: BrowserWebContentsIdentity;
-  profileSession: object;
-  isAllowedSession?: (session: object) => boolean;
+  partition: string;
+  sessionFromPartition(partition: string): object;
+  isAllowedHostSession?: (session: object) => boolean;
   findWebContents(webContentsId: number): RegisteredBrowserWebContents | null;
 }
 
@@ -51,7 +52,7 @@ export function isPaseoBrowserWebviewAttach(input: {
   if (!isAllowedBrowserWebviewUrl(input.src)) {
     return false;
   }
-  if (input.partition === PASEO_BROWSER_PROFILE_PARTITION) {
+  if (isPaseoBrowserProfilePartition(input.partition)) {
     return true;
   }
   return (
@@ -79,10 +80,17 @@ export function preparePaseoBrowserWebContents(contents: RegisteredBrowserWebCon
 
 export function registerAttachedPaseoBrowser(input: RegisterAttachedBrowserInput): boolean {
   const guest = input.findWebContents(input.webContentsId);
-  const sessionAllowed =
-    guest !== null &&
-    (guest.session === input.profileSession || (input.isAllowedSession?.(guest.session) ?? false));
-  if (!guest || guest.isDestroyed() || guest.hostWebContents !== input.sender || !sessionAllowed) {
+  if (!guest || guest.isDestroyed() || guest.hostWebContents !== input.sender) {
+    return false;
+  }
+  const sessionMatchesProfile =
+    isPaseoBrowserProfilePartition(input.partition) &&
+    guest.session === input.sessionFromPartition(input.partition);
+  const sessionMatchesHostProxy =
+    isHostBrowserProxyPartition(input.partition) &&
+    guest.session === input.sessionFromPartition(input.partition) &&
+    (input.isAllowedHostSession?.(guest.session) ?? false);
+  if (!sessionMatchesProfile && !sessionMatchesHostProxy) {
     return false;
   }
 

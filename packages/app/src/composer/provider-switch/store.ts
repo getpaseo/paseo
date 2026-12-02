@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
-import type { AgentConfigApply } from "@getpaseo/protocol/messages";
+import type { AgentConfigApply, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 
 export interface StagedProviderSwitch {
   provider: AgentProvider;
@@ -186,6 +186,17 @@ export const useStagedProviderSwitchStore = create<StagedProviderSwitchState>((s
         : state;
     }),
 }));
+
+/** A switch the host holds in its queue, as the composer stages it. */
+export function toStagedProviderSwitch(queued: QueuedProviderSwitch): StagedProviderSwitch {
+  return {
+    provider: queued.provider,
+    model: queued.model ?? null,
+    modeId: queued.modeId ?? null,
+    thinkingOptionId: queued.thinkingOptionId ?? null,
+    providerOptions: queued.providerOptions ?? {},
+  };
+}
 
 export function getStagedProviderSwitch(
   serverId: string,

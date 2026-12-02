@@ -38,10 +38,11 @@ import {
   Laptop,
 } from "lucide-react-native";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
-import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
+import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
-import { HostStatusDot } from "@/components/host-status-dot";
+import { HostStatusIcon } from "@/hosts/host-status-icon";
+import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
@@ -94,6 +95,7 @@ import {
   type AppLanguage,
   type SupportedLocale,
 } from "@/i18n/locales";
+import { PairDeviceHeaderAction } from "@/devices";
 import {
   HostDevicesPage,
   HostToolsPage,
@@ -120,7 +122,7 @@ import {
   SETTINGS_DESKTOP_SIDEBAR_WIDTH,
   useIsCompactFormFactor,
 } from "@/constants/layout";
-import { density, densityIconBox, densityIconSize } from "@/styles/density";
+import { density, densityIconSize } from "@/styles/density";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import {
   type EnableBuiltInDaemonOption,
@@ -832,6 +834,7 @@ interface HostPickerProps {
   onSelectHost: (serverId: string) => void;
   onAddHost: () => void;
   enableBuiltInDaemonOption: EnableBuiltInDaemonOption;
+  layout: "desktop" | "mobile";
 }
 
 /**
@@ -847,6 +850,7 @@ function HostPicker({
   onSelectHost,
   onAddHost,
   enableBuiltInDaemonOption,
+  layout,
 }: HostPickerProps) {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
@@ -866,6 +870,35 @@ function HostPicker({
       pressed && sidebarStyles.itemPressed,
     ],
     [],
+  );
+  const renderTriggerContent = useCallback(
+    ({ hovered, pressed }: ComboboxTriggerState) => {
+      let backdrop: SurfaceBackdrop;
+      if (pressed) {
+        backdrop = "surface2";
+      } else if (hovered) {
+        backdrop = "surfaceSidebarHover";
+      } else {
+        backdrop = layout === "mobile" ? "surface1" : "surfaceSidebar";
+      }
+      return (
+        <>
+          {activeHost ? (
+            <HostStatusIcon
+              serverId={activeHost.serverId}
+              size="md"
+              density
+              strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
+              backdrop={backdrop}
+            />
+          ) : null}
+          <Text style={sidebarStyles.pickerTriggerLabel} numberOfLines={1}>
+            {activeHost?.label ?? t("settings.groups.host")}
+          </Text>
+        </>
+      );
+    },
+    [activeHost, layout, t],
   );
 
   return (
@@ -896,14 +929,7 @@ function HostPicker({
         accessibilityLabel={t("settings.hostPicker.switchHost")}
         testID="settings-host-picker"
       >
-        {activeHost ? (
-          <View style={sidebarStyles.pickerTriggerDot}>
-            <HostStatusDot serverId={activeHost.serverId} />
-          </View>
-        ) : null}
-        <Text style={sidebarStyles.pickerTriggerLabel} numberOfLines={1}>
-          {activeHost?.label ?? t("settings.groups.host")}
-        </Text>
+        {renderTriggerContent}
       </ComboboxTrigger>
     </SharedHostPicker>
   );
@@ -997,6 +1023,7 @@ function SettingsSidebar({
             onSelectHost={onSelectHost}
             onAddHost={onAddHost}
             enableBuiltInDaemonOption={enableBuiltInDaemonOption}
+            layout={layout}
           />
           {HOST_SECTION_ITEMS.map((item) => (
             <SidebarHostSectionButton
@@ -1453,11 +1480,12 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
 
   const pluginGalleryServerId =
     view.kind === "host" && view.section === "plugins" ? view.serverId : null;
-  const detailActions = useMemo(
-    () =>
-      pluginGalleryServerId ? <PluginGalleryMenu serverId={pluginGalleryServerId} /> : undefined,
-    [pluginGalleryServerId],
-  );
+  const devicesServerId = view.kind === "host" && view.section === "devices" ? view.serverId : null;
+  const detailActions = useMemo(() => {
+    if (pluginGalleryServerId) return <PluginGalleryMenu serverId={pluginGalleryServerId} />;
+    if (devicesServerId) return <PairDeviceHeaderAction serverId={devicesServerId} />;
+    return undefined;
+  }, [devicesServerId, pluginGalleryServerId]);
   // The gallery and a plugin's page share one width, so opening a plugin keeps the page edges put.
   const detailWidth = pluginGalleryServerId || pluginPage ? "wide" : "default";
 
@@ -1790,12 +1818,5 @@ const sidebarStyles = StyleSheet.create((theme) => ({
     fontSize: { xs: theme.fontSize.lg, md: theme.fontSize.base },
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.normal,
-  },
-  // Match the setting items' icon footprint so the host label aligns with them.
-  pickerTriggerDot: {
-    width: densityIconBox("md"),
-    height: densityIconBox("md"),
-    alignItems: "center",
-    justifyContent: "center",
   },
 }));

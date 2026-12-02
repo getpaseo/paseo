@@ -52,17 +52,28 @@ async function exitSelection(page: Page) {
 }
 
 /**
- * Walks the Finder click matrix on four rows, starting with the first row open: a modifier click
- * from normal mode selects only the clicked row, Cmd/Ctrl+click toggles, Shift+click extends and
- * shrinks a range from the anchor, and plain clicks keep toggling while select mode is on.
+ * Walks the sidebar selection click matrix on four rows: Cmd/Ctrl+click (and Cmd/Ctrl+Shift+click)
+ * from normal mode navigates instead of entering select mode, Shift+click enters select mode on the
+ * clicked row alone, Cmd/Ctrl+click and plain clicks toggle while select mode is active, and
+ * Shift+click extends, shrinks, and flips a range from the anchor.
  */
 async function exerciseClickMatrix(page: Page, rows: readonly Locator[]) {
   const [first, second, third, fourth] = rows;
   await first.click();
   await expect(first).toHaveAttribute("aria-selected", "true");
+
+  // Cmd/Ctrl+click and Cmd/Ctrl+Shift+click outside select mode navigate normally.
+  await third.click({ modifiers: [MOD] });
+  await expect(third).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("workspace-selection-toast")).toHaveCount(0);
+
+  await first.click({ modifiers: [MOD, "Shift"] });
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("workspace-selection-toast")).toHaveCount(0);
   const openWorkspaceUrl = page.url();
 
-  await third.click({ modifiers: [MOD] });
+  // Shift+click enters select mode on the clicked row alone; Cmd/Ctrl+click and plain clicks toggle.
+  await third.click({ modifiers: ["Shift"] });
   await expectSelectedCount(page, 1);
   await expectChecked(rows, [false, false, true, false]);
 
@@ -102,7 +113,7 @@ test.describe("sidebar workspace selection clicks", () => {
     seeded = null;
   });
 
-  test("Cmd/Ctrl+click and Shift+click select like Finder in project grouping", async ({
+  test("Shift+click enters select mode while Cmd/Ctrl+click navigates in project grouping", async ({
     page,
   }) => {
     seeded = await seedProjectWithWorkspaces(4);
@@ -111,7 +122,9 @@ test.describe("sidebar workspace selection clicks", () => {
     await exerciseClickMatrix(page, await rowsInSidebarOrder(page, seeded.workspaceIds));
   });
 
-  test("Cmd/Ctrl+click and Shift+click select like Finder in status grouping", async ({ page }) => {
+  test("Shift+click enters select mode while Cmd/Ctrl+click navigates in status grouping", async ({
+    page,
+  }) => {
     seeded = await seedProjectWithWorkspaces(4);
     await gotoAppShell(page);
     await waitForSidebarHydration(page);

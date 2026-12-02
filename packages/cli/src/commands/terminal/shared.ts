@@ -17,11 +17,7 @@ export async function connectTerminalClient(target: DaemonTarget) {
   try {
     const daemonClient = await connectToDaemon({ target });
     const terminals = createTerminalActions(daemonClient, async (workspaceId) => {
-      const result = await daemonClient.fetchWorkspaces({
-        filter: { idPrefix: workspaceId, includeBackground: true },
-        page: { limit: 10 },
-      });
-      const workspace = result.entries.find((entry) => entry.id === workspaceId);
+      const workspace = await daemonClient.findWorkspace(workspaceId);
       if (!workspace?.workspaceDirectory) {
         throw new Error(`Workspace ${workspaceId} is not active or has no available directory`);
       }

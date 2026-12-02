@@ -1579,7 +1579,7 @@ describe("processTimelineResponse", () => {
     });
   });
 
-  it("performs bootstrap tail init with catch-up side effect", () => {
+  it("performs bootstrap tail init without a redundant catch-up when no live rows overtook it", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,
       isInitializing: true,
@@ -1595,7 +1595,6 @@ describe("processTimelineResponse", () => {
       },
     });
 
-    // Bootstrap tail replaces
     expect(result.tail.length).toBeGreaterThan(0);
     expect(result.head).toEqual([]);
     expect(result.cursorChanged).toBe(true);
@@ -1604,8 +1603,42 @@ describe("processTimelineResponse", () => {
       startSeq: 1,
       endSeq: 5,
     });
+    expect(result.sideEffects.find((e) => e.type === "catch_up")).toBeUndefined();
+  });
 
-    // Should have catch-up side effect
+  it("performs bootstrap tail init with catch-up side effect when live head rows overtook the tail", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      initRequestDirection: "tail",
+      currentHead: [
+        {
+          id: "live-6",
+          kind: "assistant_message",
+          text: "live chunk past tail",
+          timestamp: new Date("2026-01-01T00:00:06.000Z"),
+          timelineCursor: { epoch: "epoch-1", anchorSeq: 6, seq: 6 },
+        },
+      ],
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 5 },
+        entries: [makeTimelineEntry(1, "first"), makeTimelineEntry(5, "last")],
+      },
+    });
+
+    expect(result.tail.length).toBeGreaterThan(0);
+    expect(result.cursorChanged).toBe(true);
+    expect(result.cursor).toEqual({
+      epoch: "epoch-1",
+      startSeq: 1,
+      endSeq: 5,
+    });
+
     const catchUp = result.sideEffects.find((e) => e.type === "catch_up");
     expect(catchUp).toBeDefined();
     expect(catchUp!.type === "catch_up" && catchUp!.cursor).toEqual({
