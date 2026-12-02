@@ -1580,6 +1580,7 @@ export class DaemonClientCore {
   > = new Map();
   private eventListeners: Set<DaemonEventHandler> = new Set();
   private waiters: Set<Waiter<unknown>> = new Set();
+  private readonly workspaceLookups = new Map<string, Promise<FetchWorkspacesEntry | null>>();
   private checkoutStatusInFlight: Map<string, Promise<CheckoutStatusPayload>> = new Map();
   private connectionListeners: Set<(status: ConnectionState) => void> = new Set();
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -3237,15 +3238,36 @@ export class DaemonClientCore {
   }
 
   /** Finds one workspace by id across pages, background ones included when the host has them. */
-  async findWorkspace(
+  findWorkspace(
     workspaceId: string,
     options?: { requestId?: string },
   ): Promise<FetchWorkspacesEntry | null> {
-    const filter = this.supportsBackgroundWorkspaces()
+    const includeBackground = this.supportsBackgroundWorkspaces();
+    const requestId = options?.requestId;
+    if (requestId !== undefined) {
+      return this.findWorkspaceAcrossPages(workspaceId, includeBackground, requestId);
+    }
+
+    const key = JSON.stringify([workspaceId, includeBackground]);
+    const existing = this.workspaceLookups.get(key);
+    if (existing) return existing;
+
+    const lookup = this.findWorkspaceAcrossPages(workspaceId, includeBackground).finally(() => {
+      this.workspaceLookups.delete(key);
+    });
+    this.workspaceLookups.set(key, lookup);
+    return lookup;
+  }
+
+  private async findWorkspaceAcrossPages(
+    workspaceId: string,
+    includeBackground: boolean,
+    requestId?: string,
+  ): Promise<FetchWorkspacesEntry | null> {
+    const filter = includeBackground
       ? { query: workspaceId, includeBackground: true }
       : { query: workspaceId };
     let cursor: string | undefined;
-    let requestId = options?.requestId;
     do {
       const result = await this.fetchWorkspaces({
         requestId,
