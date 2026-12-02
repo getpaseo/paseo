@@ -9,6 +9,7 @@ import { stripTerminalEscapes, type ProviderLoginStatusOutput } from "./login-de
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 30_000;
 const DEFAULT_STATUS_TIMEOUT_MS = 15_000;
+const DEFAULT_CODE_TIMEOUT_MS = 60_000;
 const KILL_GRACE_MS = 2_000;
 /** Characters of login output kept for error messages. */
 const OUTPUT_LIMIT = 16 * 1024;
@@ -23,6 +24,8 @@ export interface ProviderLoginsOptions {
   /** How long the login command may take to print its sign-in prompt. */
   promptTimeoutMs?: number;
   statusTimeoutMs?: number;
+  /** How long a paste-code login may run after it gets the code before the daemon stops it. */
+  codeTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -47,6 +50,8 @@ interface RunningLogin {
   exit: Exit | null;
   /** Why the daemon stopped the login, once it has. */
   stopReason: string | null;
+  /** The command did not exit within the code timeout after it got the code. */
+  codeTimedOut: boolean;
   completing: boolean;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -65,6 +70,7 @@ export class ProviderLogins {
   private readonly loginTimeoutMs: number;
   private readonly promptTimeoutMs: number;
   private readonly statusTimeoutMs: number;
+  private readonly codeTimeoutMs: number;
   private readonly now: () => number;
   private readonly logins = new Map<string, RunningLogin>();
 
@@ -74,6 +80,7 @@ export class ProviderLogins {
     this.loginTimeoutMs = options.loginTimeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
     this.promptTimeoutMs = options.promptTimeoutMs ?? DEFAULT_PROMPT_TIMEOUT_MS;
     this.statusTimeoutMs = options.statusTimeoutMs ?? DEFAULT_STATUS_TIMEOUT_MS;
+    this.codeTimeoutMs = options.codeTimeoutMs ?? DEFAULT_CODE_TIMEOUT_MS;
     this.now = options.now ?? Date.now;
   }
 
@@ -115,7 +122,9 @@ export class ProviderLogins {
 
   /**
    * Sends `code` to a paste-code login, or waits for a device-code login, until the command exits;
-   * then asks the provider's status command whether the host is logged in.
+   * then asks the provider's status command whether the host is logged in. A paste-code login gets
+   * the code timeout to exit after this call, not the whole login timeout: past that the command
+   * is stuck, and the person is waiting on it.
    */
   async complete(loginId: string, ownerId: string, code?: string): Promise<ProviderLoginResult> {
     const login = this.ownedLogin(loginId, ownerId);
@@ -126,9 +135,14 @@ export class ProviderLogins {
     if (trimmed && login.command.definition.flow === "paste_code" && !login.exit) {
       login.child.stdin?.write(`${trimmed}\n`);
     }
-    const exit = await login.exited;
+    const exit =
+      login.command.definition.flow === "paste_code"
+        ? await this.waitAfterCode(login)
+        : await login.exited;
     this.forget(login);
-    if (login.stopReason) return { loggedIn: false, error: login.stopReason };
+    // A stuck command may still have saved the login before it hung; the status says.
+    if (login.stopReason && !login.codeTimedOut)
+      return { loggedIn: false, error: login.stopReason };
 
     const status = await this.readStatus(login.command);
     const loggedIn = login.command.definition.isLoggedIn(status);
@@ -138,11 +152,34 @@ export class ProviderLogins {
     );
     if (loggedIn) return { loggedIn, error: null };
     const tail = redact(lastLines(login.output), trimmed);
+    if (login.stopReason) {
+      return { loggedIn: false, error: tail ? `${login.stopReason}\n\n${tail}` : login.stopReason };
+    }
     const reason =
       exit.code === 0
         ? `${login.provider} still reports no login.`
         : `The login command exited with ${describeExit(exit)}.`;
     return { loggedIn: false, error: tail ? `${reason}\n\n${tail}` : reason };
+  }
+
+  /** Waits for the command to exit, stopping it once the code timeout passes. */
+  private async waitAfterCode(login: RunningLogin): Promise<Exit> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), this.codeTimeoutMs);
+    });
+    const exit = await Promise.race([login.exited, timedOut]);
+    clearTimeout(timer);
+    if (exit) return exit;
+    if (!login.stopReason && !login.exit) {
+      login.codeTimedOut = true;
+      const seconds = Math.round(this.codeTimeoutMs / 1000);
+      this.stop(
+        login,
+        `The login command did not finish within ${seconds} seconds of getting the code, so Paseo stopped it. Start again.`,
+      );
+    }
+    return login.exited;
   }
 
   /** Stops a running login. False when this owner has no running login with this id. */
@@ -195,6 +232,7 @@ export class ProviderLogins {
       exited,
       exit: null,
       stopReason: null,
+      codeTimedOut: false,
       completing: false,
       timer: setTimeout(
         () => this.stop(login, "The login timed out. Start again."),

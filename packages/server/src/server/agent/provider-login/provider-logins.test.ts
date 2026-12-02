@@ -26,6 +26,11 @@ if [ "$1 $2" = "auth login" ]; then
   printf '\\033]8;;%s\\033\\\\%s\\033]8;;\\033\\\\\\n' "${SIGN_IN_URL}" "${SIGN_IN_URL}"
   printf 'Paste code here if prompted > '
   read -r code
+  # FAKE_HANG: never exits after the code, as a stuck CLI; with the good code it saves first.
+  if [ -n "$FAKE_HANG" ]; then
+    [ "$code" = "good-code" ] && : > "$dir/logged-in"
+    exec sleep 30
+  fi
   if [ "$code" = "good-code" ]; then : > "$dir/logged-in"; exit 0; fi
   echo "Invalid code: $code" >&2
   exit 1
@@ -139,6 +144,32 @@ describe("ProviderLogins", () => {
     expect(result.error).not.toContain("bad-code");
     // The sign-in link is on screen already; the error does not repeat it.
     expect(result.error).not.toContain("https://");
+  });
+
+  test("a command stuck after the code is stopped after the code timeout", async () => {
+    const manager = createLogins(claudeProfile({ FAKE_HANG: "1" }), { codeTimeoutMs: 300 });
+    const login = await manager.start("claude-work", "session-a");
+    const started = Date.now();
+
+    const result = await manager.complete(login.id, "session-a", "bad-code");
+
+    expect(result.loggedIn).toBe(false);
+    expect(result.error).toContain("did not finish within");
+    expect(result.error).not.toContain("bad-code");
+    // Well short of the ten-minute login timeout.
+    expect(Date.now() - started).toBeLessThan(5_000);
+    await waitUntilGone(await loginPid());
+  });
+
+  test("a command stuck after saving the login still counts as logged in", async () => {
+    const manager = createLogins(claudeProfile({ FAKE_HANG: "1" }), { codeTimeoutMs: 300 });
+    const login = await manager.start("claude-work", "session-a");
+
+    await expect(manager.complete(login.id, "session-a", "good-code")).resolves.toEqual({
+      loggedIn: true,
+      error: null,
+    });
+    await waitUntilGone(await loginPid());
   });
 
   test("a login the command finished by itself completes without a code", async () => {
