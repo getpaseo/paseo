@@ -369,7 +369,7 @@ export function runPluginClientBundle(
     const title = normalizePluginText(contribution.title);
     if (!title) throw new Error(`Workspace panel ${normalizedId} has no title`);
     const icon = parsePluginIcon(`Workspace panel ${normalizedId}`, contribution.icon);
-    if (typeof contribution.Component !== "function") {
+    if (!isComponentType(contribution.Component)) {
       throw new Error(`Workspace panel ${normalizedId} is not a component`);
     }
     let paramsSchema: PluginPanelParamsSchema | undefined;

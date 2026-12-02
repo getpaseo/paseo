@@ -112,7 +112,7 @@ describe("evaluatePluginClientBundle", () => {
         const Component = React.memo(function Comp() { return null; });
         const schema = { safeParse: (data) => ({ success: true, data }) };
         plugin.addSurface("memo-surface", Component);
-        plugin.addWorkspacePanel({ id: "memo-panel", title: "Panel", icon: "Blocks", context: "workspace", Component: () => null });
+        plugin.addWorkspacePanel({ id: "memo-panel", title: "Panel", icon: "Blocks", context: "workspace", Component });
         plugin.addTimelineRenderer({ kind: "memo-timeline", version: 1, schema, Component });
       `),
     );
