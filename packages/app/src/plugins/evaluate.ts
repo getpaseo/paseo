@@ -95,6 +95,8 @@ function requireId(value: string, label: string): string {
   return id;
 }
 
+const isComponent = isComponentType;
+
 /** A non-empty string, or a function of the screen's params resolved when the header renders. */
 function requireScreenTitle(screenId: string, title: unknown): PluginScreenTitle<PluginText> {
   if (typeof title === "function") return title as PluginScreenTitle<PluginText>;
@@ -286,6 +288,9 @@ export function runPluginClientBundle(
       if (!normalizePluginText(contribution.title))
         throw new Error(`Invalid settings screen: ${screenId}`);
       const icon = parsePluginIcon(`Settings screen ${screenId}`, contribution.icon);
+      if (!isComponent(contribution.Component)) {
+        throw new Error(`Settings screen ${screenId} is not a component`);
+      }
       settingsScreenIds.add(screenId);
       return register(collector.settingsScreens, { ...contribution, id: screenId, icon }, () =>
         settingsScreenIds.delete(screenId),
@@ -585,7 +590,7 @@ export function runPluginClientBundle(
       if (!contribution.schema || typeof contribution.schema.safeParse !== "function") {
         throw new Error(`Timeline renderer ${rendererId} has no schema`);
       }
-      if (typeof contribution.Component !== "function") {
+      if (!isComponent(contribution.Component)) {
         throw new Error(`Timeline renderer ${rendererId} is not a component`);
       }
       timelineRendererIds.add(rendererId);
