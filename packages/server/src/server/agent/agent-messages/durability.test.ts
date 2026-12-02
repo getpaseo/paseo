@@ -443,3 +443,35 @@ test("a message that cannot be read is dropped instead of blocking the ones behi
   expect(await daemon.saved("parent")).toEqual([]);
   await daemon.delivery.close();
 });
+
+test("splitting an urgent release persists the urgency downgrade so a restart waits for the resumed turn", async () => {
+  const home = await createHome();
+  const first = openDaemon(home, { running: true });
+  const planned = await queue(first.delivery, "plan-1", {
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  await queue(first.delivery, "direct-1", {
+    sessionMode: "bypassPermissions",
+    activeTurnBehavior: "interrupt",
+  });
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await first.settle();
+
+  expect(first.sent.map(({ ids }) => ids)).toEqual([["plan-1"]]);
+  expect(await first.delivery.list("parent")).toMatchObject({
+    held: false,
+    items: [{ id: "direct-1", urgency: null, state: "queued" }],
+  });
+  await first.delivery.close();
+
+  // After restart while the first group's turn is running, direct-1 must NOT interrupt it.
+  const second = openDaemon(home, { running: true });
+  await second.delivery.start();
+  await second.settle();
+  expect(second.sent).toEqual([]);
+
+  await second.endTurn();
+  expect(second.sent.map(({ ids }) => ids)).toEqual([["direct-1"]]);
+  await second.delivery.close();
+});

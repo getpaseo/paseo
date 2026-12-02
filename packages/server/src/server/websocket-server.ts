@@ -805,6 +805,11 @@ export class VoiceAssistantWebSocketServer {
             { err: error, agentId: recipientId, movedTo },
             "Set aside a corrupt agent message queue file",
           ),
+        onIgnoredFile: ({ filePath, fileName }) =>
+          this.logger.warn(
+            { filePath, fileName },
+            "Ignored stray file in agent message queues directory",
+          ),
       }),
       paseoHome,
       recipientStatus: async (agentId) => {

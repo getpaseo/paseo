@@ -8,10 +8,12 @@ import type { AgentMessageQueueStore } from "../store.js";
 import {
   assertValidRecipientId,
   clearQueue,
+  clearUrgencyInQueue,
   cloneQueuedMessage,
   createEmptyRecipientQueueState,
   createKeyedSerializer,
   enqueueIntoQueue,
+  isValidRecipientId,
   markDispatchingInQueue,
   markHeldInQueue,
   promoteInQueue,
@@ -67,10 +69,19 @@ export interface CorruptQueueFile {
   error: unknown;
 }
 
+/** A stray file in `agent-queues/` whose filename is not a valid recipient id. */
+export interface IgnoredQueueFile {
+  filePath: string;
+  fileName: string;
+}
+
 /** Creates a per-agent atomic JSON file `AgentMessageQueueStore` under `$PASEO_HOME/agent-queues/`. */
 export function createJsonAgentMessageQueueStore(
   paseoHome: string,
-  options: { onCorruptFile?: (file: CorruptQueueFile) => void } = {},
+  options: {
+    onCorruptFile?: (file: CorruptQueueFile) => void;
+    onIgnoredFile?: (file: IgnoredQueueFile) => void;
+  } = {},
 ): AgentMessageQueueStore {
   const queuesDir = resolve(join(paseoHome, "agent-queues"));
   const cache = new Map<string, RecipientQueueState>();
@@ -175,11 +186,21 @@ export function createJsonAgentMessageQueueStore(
         throw error;
       }
 
-      const recipientIds = entries
-        .filter(
-          (entry) => entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("."),
-        )
-        .map((entry) => entry.name.slice(0, -".json".length));
+      const recipientIds: string[] = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name.startsWith(".")) {
+          continue;
+        }
+        const recipientId = entry.name.slice(0, -".json".length);
+        if (!isValidRecipientId(recipientId)) {
+          options.onIgnoredFile?.({
+            filePath: join(queuesDir, entry.name),
+            fileName: entry.name,
+          });
+          continue;
+        }
+        recipientIds.push(recipientId);
+      }
 
       const lists = await Promise.all(
         recipientIds.map((recipientId) =>
@@ -211,6 +232,8 @@ export function createJsonAgentMessageQueueStore(
     revertDispatching: (recipientId, ids) =>
       mutate(recipientId, (current) => revertDispatchingInQueue(current, ids)),
     markHeld: (recipientId) => mutate(recipientId, (current) => markHeldInQueue(current)),
+    clearUrgency: (recipientId, ids) =>
+      mutate(recipientId, (current) => clearUrgencyInQueue(current, ids)),
     promote: (recipientId, targetId, urgency) =>
       mutate(recipientId, (current) => promoteInQueue(current, targetId, urgency)),
     withdraw: (recipientId, id) => mutate(recipientId, (current) => withdrawFromQueue(current, id)),

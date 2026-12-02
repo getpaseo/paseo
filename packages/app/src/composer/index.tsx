@@ -1775,6 +1775,11 @@ function ComposerContentImpl({
               }
             }
           },
+          onProviderSwitchQueued: () => {
+            if (stagedProviderSwitch) {
+              settleStagedProviderSwitch(serverId, targetAgentId, stagedProviderSwitch);
+            }
+          },
           activeTurnBehavior,
           activeTurnId:
             activeTurnBehavior === "steer"
