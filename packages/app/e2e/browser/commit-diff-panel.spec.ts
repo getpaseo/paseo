@@ -128,6 +128,9 @@ test("short workspace history keeps its natural height with no changed files", a
   await workspace.navigateTo();
   await openChangesTreePanel(page);
   const panel = page.getByTestId("changes-tree-panel").filter({ visible: true });
+  await panel.getByRole("button", { name: "Diff mode", exact: true }).click();
+  await page.getByTestId("changes-diff-mode-uncommitted").click();
+  await expect(panel.getByText("No changes to display", { exact: true })).toBeVisible();
   const header = panel.getByTestId("commits-section-header");
   await header.click();
   const rows = panel.locator('[data-testid^="commit-row-"]');
