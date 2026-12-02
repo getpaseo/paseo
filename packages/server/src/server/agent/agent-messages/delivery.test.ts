@@ -1684,40 +1684,52 @@ test.each(["steer", "interrupt"] as const)(
   },
 );
 
-test.each([true, false])(
-  "a person's direct batchable=%s uses the first mode group of a held queue",
-  async (batchable) => {
-    const recipient = createRecipient();
-    for (const [id, sessionMode] of [
-      ["first", "plan"],
-      ["second", "plan"],
-      ["third", "execute"],
-    ] as const) {
-      await recipient.delivery.enqueue({
-        recipientId: "recipient",
-        messageId: id,
-        text: id,
-        source: { kind: "agent-message", agentId: "sender" },
-        sessionMode,
-      });
-    }
-    await recipient.stop();
+async function createRecipientWithHeldModeGroups() {
+  const recipient = createRecipient();
+  for (const [id, sessionMode] of [
+    ["first", "plan"],
+    ["second", "plan"],
+    ["third", "execute"],
+  ] as const) {
+    await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: id,
+      text: id,
+      source: { kind: "agent-message", agentId: "sender" },
+      sessionMode,
+    });
+  }
+  await recipient.stop();
+  return recipient;
+}
 
-    const direct = await recipient.person("continue", "direct", { batchable });
-    expect(direct.ids ?? ["direct"]).toEqual(
-      batchable ? ["first", "second", "direct"] : ["direct"],
-    );
-    if (!batchable) expect(direct.prompt).toBe("continue");
-    expect(recipient.sent).toEqual([]);
-    await recipient.settle();
-    await recipient.endTurn();
-    if (!batchable) await recipient.endTurn();
-    expect(recipient.sent.map(({ ids }) => ids)).toEqual(
-      batchable ? [["third"]] : [["first", "second"], ["third"]],
-    );
-    await recipient.delivery.close();
-  },
-);
+test("a person's batchable direct prompt takes the first mode group of a held queue", async () => {
+  const recipient = await createRecipientWithHeldModeGroups();
+
+  const direct = await recipient.person("continue", "direct", { batchable: true });
+  expect(direct.ids).toEqual(["first", "second", "direct"]);
+  expect(recipient.sent).toEqual([]);
+  await recipient.settle();
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["third"]]);
+  await recipient.delivery.close();
+});
+
+test("a person's nonbatchable direct prompt runs alone before both held mode groups", async () => {
+  const recipient = await createRecipientWithHeldModeGroups();
+
+  const direct = await recipient.person("continue", "direct", { batchable: false });
+  expect(direct.ids).toBeNull();
+  expect(direct.prompt).toBe("continue");
+  expect(recipient.sent).toEqual([]);
+  await recipient.settle();
+
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first", "second"]]);
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first", "second"], ["third"]]);
+  await recipient.delivery.close();
+});
 
 test("a person's prompt is untouched when nothing is queued, and a command travels alone", async () => {
   const recipient = createRecipient();

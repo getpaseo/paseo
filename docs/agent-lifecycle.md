@@ -164,7 +164,7 @@ Set `activeTurnBehavior` to choose when a prompt is delivered. Agent senders def
 
 The send receipt reports the applied behavior and what the sender can expect based on the recipient's state and steering capability when the daemon admitted the message.
 
-Older CLIs and connected hosts send an explicit `steer` for every default agent send. The daemon reads an agent sender's `steer` as `queue` unless the client advertises the `agent_active_turn_behaviors` capability. A new client talking to a daemon without `server_info.features.agentActiveTurnBehaviors` sends no behavior for `queue` and refuses a `steer`. A new client talking to a daemon without `server_info.features.nonAgentMessageQueue` refuses a non-agent `queue` before sending.
+Older CLIs and connected hosts send an explicit `steer` for every default agent send. The daemon reads an agent sender's `steer` as `queue` unless the client advertises the `agent_active_turn_behaviors` capability. A new client talking to a daemon without `server_info.features.agentActiveTurnBehaviors` sends no behavior for `queue` and refuses a `steer`. A new client talking to a daemon without `server_info.features.nonAgentMessageQueue` refuses a non-agent `queue` before sending. An explicit batching choice requires `server_info.features.agentQueueBatchable`. Omit the choice to send to an older host.
 
 A command the provider accepts out of band can run alone without ending the turn. A person's direct command leaves the queue where it is. A prompt is a command when it starts with a slash and a name that has no second slash. For example, `/compact` is a command and `/tmp/build.log is stale` is plain text.
 

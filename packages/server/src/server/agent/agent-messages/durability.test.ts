@@ -220,57 +220,84 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   await restarted.delivery.close();
 });
 
-test.each(["agent", "person"] as const)(
-  "restart reconciles a batchable steer from the %s in dispatching state",
-  async (sender) => {
-    const home = await createHome();
-    const crashed = openDaemon(home, { running: true, neverAnswers: true });
-    await queue(crashed.delivery, "first");
-    await queue(crashed.delivery, "second");
-    await queue(crashed.delivery, "decision", { source: undefined });
-    await queue(crashed.delivery, "later");
+async function createInterruptedQueue() {
+  const home = await createHome();
+  const crashed = openDaemon(home, { running: true, neverAnswers: true });
+  await queue(crashed.delivery, "first");
+  await queue(crashed.delivery, "second");
+  await queue(crashed.delivery, "decision", { source: undefined });
+  await queue(crashed.delivery, "later");
+  return { home, crashed };
+}
 
-    let prompt: AgentPromptInput = "";
-    if (sender === "agent") {
-      await queue(crashed.delivery, "direct", { activeTurnBehavior: "steer", batchable: true });
-    } else {
-      await crashed.delivery.sendDirect(
-        { recipientId: "parent", prompt: "direct", messageId: "direct", batchable: true },
-        async (joined) => {
-          prompt = joined.prompt;
-          return { disposition: "turn_started" as const, started: new Promise<void>(() => {}) };
-        },
-      );
-    }
-    await crashed.settle();
-    if (sender === "agent") prompt = crashed.sent[0]!.prompt;
-    const history = projectAgentMessages({ type: "user_message", text: String(prompt) });
-    expect(parseAgentMessages(String(prompt))?.map(({ id }) => id)).toEqual([
-      "first",
-      "second",
-      "direct",
-    ]);
-    expect(
-      (await crashed.saved("parent"))
-        .filter(({ state }) => state === "dispatching")
-        .map(({ id }) => id),
-    ).toEqual(sender === "agent" ? ["first", "second", "direct"] : ["first", "second"]);
-    expect(crashed.delivered).toEqual([]);
+test("restart reconciles a batchable steer from the agent in dispatching state", async () => {
+  const { home, crashed } = await createInterruptedQueue();
 
-    const restarted = openDaemon(home, { running: true, history: { parent: history } });
-    await restarted.delivery.start();
-    await restarted.settle();
-    expect(restarted.delivered).toEqual(
-      sender === "agent" ? ["first", "second", "direct"] : ["first", "second"],
-    );
-    expect((await restarted.saved("parent")).map(({ id }) => id)).toEqual(["decision", "later"]);
-    await restarted.endTurn();
-    await restarted.endTurn();
-    expect(restarted.ids()).toEqual([["decision"], ["later"]]);
-    expect(await restarted.saved("parent")).toEqual([]);
-    await restarted.delivery.close();
-  },
-);
+  await queue(crashed.delivery, "direct", { activeTurnBehavior: "steer", batchable: true });
+  await crashed.settle();
+  const prompt = crashed.sent[0]!.prompt;
+  const history = projectAgentMessages({ type: "user_message", text: String(prompt) });
+  expect(parseAgentMessages(String(prompt))?.map(({ id }) => id)).toEqual([
+    "first",
+    "second",
+    "direct",
+  ]);
+  expect(
+    (await crashed.saved("parent"))
+      .filter(({ state }) => state === "dispatching")
+      .map(({ id }) => id),
+  ).toEqual(["first", "second", "direct"]);
+  expect(crashed.delivered).toEqual([]);
+
+  const restarted = openDaemon(home, { running: true, history: { parent: history } });
+  await restarted.delivery.start();
+  await restarted.settle();
+  expect(restarted.delivered).toEqual(["first", "second", "direct"]);
+  expect((await restarted.saved("parent")).map(({ id }) => id)).toEqual(["decision", "later"]);
+  await restarted.endTurn();
+  await restarted.endTurn();
+  expect(restarted.ids()).toEqual([["decision"], ["later"]]);
+  expect(await restarted.saved("parent")).toEqual([]);
+  await restarted.delivery.close();
+});
+
+test("restart reconciles a batchable steer from the person in dispatching state", async () => {
+  const { home, crashed } = await createInterruptedQueue();
+
+  let prompt: AgentPromptInput = "";
+  await crashed.delivery.sendDirect(
+    { recipientId: "parent", prompt: "direct", messageId: "direct", batchable: true },
+    async (joined) => {
+      prompt = joined.prompt;
+      return { disposition: "turn_started" as const, started: new Promise<void>(() => {}) };
+    },
+  );
+  await crashed.settle();
+  const history = projectAgentMessages({ type: "user_message", text: String(prompt) });
+  expect(parseAgentMessages(String(prompt))?.map(({ id }) => id)).toEqual([
+    "first",
+    "second",
+    "direct",
+  ]);
+  expect(
+    (await crashed.saved("parent"))
+      .filter(({ state }) => state === "dispatching")
+      .map(({ id }) => id),
+  ).toEqual(["first", "second"]);
+  expect(crashed.delivered).toEqual([]);
+
+  const restarted = openDaemon(home, { running: true, history: { parent: history } });
+  await restarted.delivery.start();
+  await restarted.settle();
+  expect(restarted.delivered).toEqual(["first", "second"]);
+  expect((await restarted.saved("parent")).map(({ id }) => id)).toEqual(["decision", "later"]);
+  await restarted.endTurn();
+  await restarted.endTurn();
+  expect(restarted.ids()).toEqual([["decision"], ["later"]]);
+  expect(await restarted.saved("parent")).toEqual([]);
+  await restarted.delivery.close();
+});
+
 test("a person's lone prompt counts as received when the history ends with its exact text", async () => {
   const home = await createHome();
   const crashed = openDaemon(home, { neverAnswers: true });

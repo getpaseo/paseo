@@ -48,38 +48,10 @@ describe("message batchability flags", () => {
     expect(command.opts().batchable).toBe(batchable);
   });
 
-  it.each([true, false])("refuses batchable=%s against an older daemon", async (batchable) => {
-    const sendAgentMessage = vi.fn();
-    const close = vi.fn().mockResolvedValue(undefined);
-    vi.mocked(connectToDaemon).mockResolvedValue({
-      getLastServerInfoMessage: () => ({ features: {} }),
-      sendAgentMessage,
-      close,
-    } as unknown as Awaited<ReturnType<typeof connectToDaemon>>);
-    await expect(
-      runSendCommand(
-        agentId,
-        "prompt",
-        {
-          behavior: "queue",
-          batchable,
-          wait: false,
-        },
-        new Command(),
-      ),
-    ).rejects.toMatchObject({
-      code: "QUEUE_BATCHABLE_UNSUPPORTED",
-      message: "Update the Paseo host to use --batchable or --no-batchable.",
-    });
-    expect(sendAgentMessage).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledOnce();
-  });
-
-  it("passes false through when the host supports it and the agent uses the queue default", async () => {
+  it("passes false through when the agent uses the queue default", async () => {
     vi.stubEnv("PASEO_AGENT_ID", "sender");
     const sendAgentMessage = vi.fn().mockResolvedValue({ deliveryStatus: "queued" });
     vi.mocked(connectToDaemon).mockResolvedValue({
-      getLastServerInfoMessage: () => ({ features: { agentQueueBatchable: true } }),
       sendAgentMessage,
       close: vi.fn().mockResolvedValue(undefined),
     } as unknown as Awaited<ReturnType<typeof connectToDaemon>>);
@@ -96,7 +68,6 @@ describe("message batchability flags", () => {
       vi.stubEnv("PASEO_AGENT_ID", "");
       const sendAgentMessage = vi.fn().mockResolvedValue({});
       vi.mocked(connectToDaemon).mockResolvedValue({
-        getLastServerInfoMessage: () => ({ features: { agentQueueBatchable: true } }),
         sendAgentMessage,
         close: vi.fn().mockResolvedValue(undefined),
       } as unknown as Awaited<ReturnType<typeof connectToDaemon>>);

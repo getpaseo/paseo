@@ -271,10 +271,13 @@ export function createHostResolver(input: {
           },
           async sendPrompt(args) {
             const agentId = args.agentId as string;
-            // Human sends retain the established mode RPC on older connected hosts.
-            // Agent sends apply their requested mode when the recipient dispatches the batch.
-            if (!input.callerAgentId && args.sessionMode !== undefined) {
-              await client.setAgentMode(agentId, args.sessionMode as string);
+            const batchable = args.batchable as boolean | undefined;
+            const sessionMode = args.sessionMode as string | undefined;
+            // Keep the established mode RPC for human sends without a batching choice.
+            // Explicit batching sends carry the mode so a rejected send leaves it unchanged.
+            const setModeSeparately = !input.callerAgentId && batchable === undefined;
+            if (setModeSeparately && sessionMode !== undefined) {
+              await client.setAgentMode(agentId, sessionMode);
             }
             const agent = (
               await client.fetchAgent(agentId).catch((error) => {
@@ -286,9 +289,8 @@ export function createHostResolver(input: {
               throw new HostOperationRejectedError(new Error(`Agent ${agentId} not found`));
             const receipt = await client
               .sendMessage(agentId, args.prompt as string, {
-                sessionMode: input.callerAgentId
-                  ? (args.sessionMode as string | undefined)
-                  : undefined,
+                sessionMode: setModeSeparately ? undefined : sessionMode,
+                batchable,
                 sourceAgentId: input.callerAgentId,
                 sourceAgentServerId: input.callerAgentId ? input.serverId : undefined,
                 activeTurnBehavior: args.activeTurnBehavior as AgentActiveTurnBehavior | undefined,

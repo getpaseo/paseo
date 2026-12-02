@@ -195,22 +195,6 @@ function sendReceiptMessage(receipt: AgentMessageReceipt): string {
   return receipt.guidance ?? "Message queued for delivery after the current turn ends";
 }
 
-function assertBatchableSupported(
-  batchable: boolean | undefined,
-  client: Pick<Awaited<ReturnType<typeof connectToDaemon>>, "getLastServerInfoMessage">,
-): void {
-  // COMPAT(agentQueueBatchable): added after v0.18.2, remove after 2027-06-01 once the host floor supports it.
-  if (
-    batchable !== undefined &&
-    client.getLastServerInfoMessage()?.features?.agentQueueBatchable !== true
-  ) {
-    throw {
-      code: "QUEUE_BATCHABLE_UNSUPPORTED",
-      message: "Update the Paseo host to use --batchable or --no-batchable.",
-    } satisfies CommandError;
-  }
-}
-
 export async function runSendCommand(
   agentIdArg: string,
   prompt: string | undefined,
@@ -238,8 +222,6 @@ export async function runSendCommand(
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
-    assertBatchableSupported(options.batchable, client);
-
     // Read image files if provided
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
