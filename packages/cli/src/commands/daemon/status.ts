@@ -14,23 +14,27 @@ import {
 import { withOutput, toCommandError, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-target.js";
+import { parseTimeoutMs } from "./local-daemon.js";
 
 export function daemonStatusCommand(): Command {
   return addJsonAndDaemonHostOptions(
     new Command("status").description("Observe the selected daemon and its published endpoint"),
   )
     .allowExcessArguments(false)
+    .option("--timeout <seconds>", "Probe deadline in seconds (overrides the adaptive default)")
     .action(withOutput(runStatusCommand));
 }
 
 export async function runStatusCommand(options: CommandOptions, _command: Command) {
   const target = options.daemonTarget;
+  const timeoutMs = options.timeout === undefined ? undefined : parseTimeoutMs(options.timeout);
   const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
   const local =
     target.kind === "instance"
       ? await localStatus(target.home, instance)
       : { host: describeDaemonTarget(target) };
-  const timeout = defaultConnectTimeout(target, target.kind === "endpoint" ? undefined : 1_500);
+  const timeout =
+    timeoutMs ?? defaultConnectTimeout(target, target.kind === "endpoint" ? undefined : 1_500);
   const observed =
     target.kind === "endpoint" || instance?.listen
       ? await probeDaemonStatus({ target, instance, local, timeout })
@@ -54,6 +58,35 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
   };
 }
 
+async function tryConnectDaemon({
+  target,
+  instance,
+  timeout,
+}: {
+  target: DaemonTarget;
+  instance: Awaited<ReturnType<typeof readDaemonInstance>>;
+  timeout: number;
+}) {
+  try {
+    const client = await connectToDaemon({
+      target,
+      instance: instance ?? undefined,
+      timeout,
+    });
+    return { client, connectedDaemon: "unreachable", note: undefined };
+  } catch (error) {
+    const failure = buildDaemonConnectionCommandError({ target, error });
+    if (target.kind === "endpoint") throw failure;
+    let connectedDaemon = "unreachable";
+    if (failure.code === "AUTH_REQUIRED") {
+      connectedDaemon = "auth_required";
+    } else if (failure.code === "AUTH_FAILED") {
+      connectedDaemon = "auth_failed";
+    }
+    return { client: undefined, connectedDaemon, note: failure.message };
+  }
+}
+
 async function probeDaemonStatus({
   target,
   instance,
@@ -65,25 +98,13 @@ async function probeDaemonStatus({
   local: Record<string, unknown>;
   timeout: number;
 }) {
-  let connectedDaemon = "unreachable";
-  let note: string | undefined;
+  const connection = await tryConnectDaemon({ target, instance, timeout });
+  if (!connection.client)
+    return { connectedDaemon: connection.connectedDaemon, note: connection.note };
+  const client = connection.client;
+  let connectedDaemon = connection.connectedDaemon;
+  let note: string | undefined = connection.note;
   let live: Record<string, unknown> = {};
-  let client: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
-  try {
-    client = await connectToDaemon({
-      target,
-      instance: instance ?? undefined,
-      timeout,
-    });
-  } catch (error) {
-    const failure = buildDaemonConnectionCommandError({ target, error });
-    if (target.kind === "endpoint") throw failure;
-    connectedDaemon = "unreachable";
-    if (failure.code === "AUTH_REQUIRED") connectedDaemon = "auth_required";
-    if (failure.code === "AUTH_FAILED") connectedDaemon = "auth_failed";
-    note = failure.message;
-  }
-  if (!client) return { connectedDaemon, note };
   try {
     let requestError: unknown;
     const status = await client.getDaemonStatus({ timeout }).catch((error: unknown) => {
