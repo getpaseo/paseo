@@ -1016,7 +1016,7 @@ describe("attachments restored from a queued message", () => {
     expect(stream.head.get("agent") ?? []).toEqual([]);
   });
 
-  it("clears the optimistic timeline bubble and skips commit callback when a direct provider switch is queued", async () => {
+  it("clears the optimistic timeline bubble and settles staged switch via queued callback when a direct provider switch is queued", async () => {
     const client = createFakeSendClient();
     client.switchAgentProvider = async () => ({
       deliveryStatus: "queued",
@@ -1024,6 +1024,7 @@ describe("attachments restored from a queued message", () => {
     });
     const stream = createFakeStream();
     let committed = 0;
+    let queued = 0;
 
     await dispatchComposerAgentMessage({
       client,
@@ -1042,9 +1043,13 @@ describe("attachments restored from a queued message", () => {
       onProviderSwitchCommitted: () => {
         committed += 1;
       },
+      onProviderSwitchQueued: () => {
+        queued += 1;
+      },
     });
 
     expect(committed).toBe(0);
+    expect(queued).toBe(1);
     expect(stream.tail.get("agent") ?? []).toEqual([]);
     expect(stream.head.get("agent") ?? []).toEqual([]);
   });

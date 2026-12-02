@@ -2789,6 +2789,17 @@ test("a direct broader-mode send after Stop reopens a held plan-mode message wit
   await recipient.delivery.close();
 });
 
+function expectQueuedReceipt(result: {
+  disposition: string;
+  receipt?: { dispatched: Promise<unknown> };
+}) {
+  expect(result.disposition).toBe("queued");
+  if (result.disposition !== "queued" || !result.receipt) {
+    throw new Error(`Expected queued disposition, received ${result.disposition}`);
+  }
+  return result.receipt;
+}
+
 test("a direct broader-mode send does not coalesce a plan-mode dispatch returned to the queue after busy rejection", async () => {
   const clock = createClock();
   let busy = true;
@@ -2868,14 +2879,12 @@ test("a direct broader-mode send does not coalesce a plan-mode dispatch returned
   await expect(planned.dispatched).resolves.toBe("turn_started");
 
   expect(directPrompts).toEqual([]);
-  expect(directResult.disposition).toBe("queued");
+  const queuedDirectReceipt = expectQueuedReceipt(directResult);
   expect(dispatched).toEqual([{ ids: ["plan-1"], mode: "plan" }]);
 
   busy = false;
   wake("recipient");
-  if (directResult.disposition === "queued") {
-    await expect(directResult.receipt.dispatched).resolves.toBe("turn_started");
-  }
+  await expect(queuedDirectReceipt.dispatched).resolves.toBe("turn_started");
   expect(dispatched).toEqual([
     { ids: ["plan-1"], mode: "plan" },
     { ids: ["direct-1"], mode: "bypassPermissions" },
@@ -2925,6 +2934,77 @@ test("a direct send with a conflicting mode stays ahead of a queued provider swi
     { ids: ["direct-1"], mode: "bypassPermissions", switchTo: undefined },
     { ids: ["switch"], mode: undefined, switchTo: "codex" },
     { ids: ["after"], mode: undefined, switchTo: undefined },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("retrying a direct send that is already queued returns its queued receipt without duplicating or interrupting", async () => {
+  const recipient = createRecipient();
+  const planned = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-1",
+    text: "Plan first",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.tick();
+
+  let directCalls = 0;
+  const first = await recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      messageId: "direct-retry",
+      prompt: "Edit later",
+      sessionMode: "bypassPermissions",
+      fingerprint: "fp-1",
+    },
+    async () => {
+      directCalls += 1;
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+  );
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  // plan-1 is now running and direct-retry is waiting in the queue.
+  const firstReceipt = expectQueuedReceipt(first);
+  const retry = await recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      messageId: "direct-retry",
+      prompt: "Edit later",
+      sessionMode: "bypassPermissions",
+      fingerprint: "fp-1",
+    },
+    async () => {
+      directCalls += 1;
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+  );
+  expect(expectQueuedReceipt(retry)).toBe(firstReceipt);
+  expect(directCalls).toBe(0);
+  expect(recipient.sent).toEqual([
+    { ids: ["plan-1"], behavior: "interrupt", idleOnly: false, mode: "plan" },
+  ]);
+
+  await expect(
+    recipient.delivery.sendDirect(
+      {
+        recipientId: "recipient",
+        messageId: "direct-retry",
+        prompt: "Different body",
+        sessionMode: "bypassPermissions",
+        fingerprint: "fp-different",
+      },
+      async () => ({ disposition: "turn_started", started: Promise.resolve() }),
+    ),
+  ).rejects.toThrow("agent_request_key_conflict");
+
+  await recipient.endTurn();
+  await expect(firstReceipt.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toEqual([
+    { ids: ["plan-1"], behavior: "interrupt", idleOnly: false, mode: "plan" },
+    { ids: ["direct-retry"], behavior: "steer", idleOnly: true, mode: "bypassPermissions" },
   ]);
   await recipient.delivery.close();
 });

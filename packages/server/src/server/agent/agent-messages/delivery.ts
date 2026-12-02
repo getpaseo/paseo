@@ -1257,6 +1257,19 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       send: (joined: JoinedPrompt) => Promise<Result>,
     ): Promise<DirectSendResult<Result>> {
       const { recipientId } = direct;
+      // A retried direct send whose earlier attempt was queued must return that queued entry
+      // rather than coalescing with itself or interrupting the turn ahead of it.
+      if (direct.messageId) {
+        const existing = inboxes
+          .get(recipientId)
+          ?.messages.find((entry) => entry.id === direct.messageId);
+        if (existing) {
+          if (existing.fingerprint !== direct.fingerprint)
+            throw new Error("agent_request_key_conflict");
+          await existing.saved;
+          return { disposition: "queued", receipt: existing.receipt };
+        }
+      }
       // Its place in line is decided now: what is queued goes with it, what comes later follows.
       // A queued provider switch, and what follows it, waits for the turn this prompt starts.
       const takesQueue = !closed && !direct.resumesTurn && !isCommand(direct.prompt);

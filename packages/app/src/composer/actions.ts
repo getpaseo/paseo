@@ -217,6 +217,7 @@ export interface DispatchComposerAgentMessageInput {
   currentModel?: string | null;
   stagedProviderSwitch?: StagedProviderSwitch | null;
   onProviderSwitchCommitted?: (agent: AgentSnapshotPayload | undefined) => void | Promise<void>;
+  onProviderSwitchQueued?: () => void;
 }
 
 function buildPendingProviderSwitch(
@@ -292,6 +293,7 @@ export async function dispatchComposerAgentMessage(
       });
       if (isQueuedDeliveryResult(result)) {
         input.submission.reject(input.agentId, clientMessageId);
+        input.onProviderSwitchQueued?.();
         return;
       }
       input.submission.accept(input.agentId, clientMessageId);

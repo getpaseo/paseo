@@ -9981,9 +9981,10 @@ export class Session {
       }
       let switchQueued = false;
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
-        const directAttachments = msg.images?.length
-          ? await this.queuedAttachments(msg)
-          : msg.attachments;
+        const directAttachments =
+          msg.images?.length && (await this.agentMessages.list(agentId)).items.length > 0
+            ? await this.queuedAttachments(msg)
+            : msg.attachments;
         // The switch takes its place in the agent's message order, so a message sent while the
         // target opens runs after it, on the target.
         const switched = await this.agentMessages.sendDirect(
@@ -10228,9 +10229,10 @@ export class Session {
       };
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
-        const directAttachments = msg.images?.length
-          ? await this.queuedAttachments(msg)
-          : msg.attachments;
+        const directAttachments =
+          msg.images?.length && (await this.agentMessages.list(agentId)).items.length > 0
+            ? await this.queuedAttachments(msg)
+            : msg.attachments;
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
           agentManager: this.agentManager,
