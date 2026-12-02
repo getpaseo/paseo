@@ -73,6 +73,7 @@ export class ProviderLogins {
   private readonly codeTimeoutMs: number;
   private readonly now: () => number;
   private readonly logins = new Map<string, RunningLogin>();
+  private readonly loggedInListeners = new Set<(provider: AgentProvider) => void>();
 
   constructor(options: ProviderLoginsOptions) {
     this.logger = options.logger;
@@ -120,6 +121,12 @@ export class ProviderLogins {
     }
   }
 
+  /** Calls `listener` with the provider each time a login succeeds. Returns the unsubscribe. */
+  onLoggedIn(listener: (provider: AgentProvider) => void): () => void {
+    this.loggedInListeners.add(listener);
+    return () => this.loggedInListeners.delete(listener);
+  }
+
   /**
    * Sends `code` to a paste-code login, or waits for a device-code login, until the command exits;
    * then asks the provider's status command whether the host is logged in. A paste-code login gets
@@ -150,7 +157,10 @@ export class ProviderLogins {
       { provider: login.provider, loginId, exitCode: exit.code, loggedIn },
       "Provider login finished",
     );
-    if (loggedIn) return { loggedIn, error: null };
+    if (loggedIn) {
+      this.announceLoggedIn(login.provider);
+      return { loggedIn, error: null };
+    }
     const tail = redact(lastLines(login.output), trimmed);
     if (login.stopReason) {
       return { loggedIn: false, error: tail ? `${login.stopReason}\n\n${tail}` : login.stopReason };
@@ -182,6 +192,16 @@ export class ProviderLogins {
     return login.exited;
   }
 
+  private announceLoggedIn(provider: AgentProvider): void {
+    for (const listener of this.loggedInListeners) {
+      try {
+        listener(provider);
+      } catch (error) {
+        this.logger.warn({ err: error, provider }, "Provider login listener failed");
+      }
+    }
+  }
+
   /** Stops a running login. False when this owner has no running login with this id. */
   cancel(loginId: string, ownerId: string): boolean {
     const login = this.ownedLogin(loginId, ownerId);
@@ -200,6 +220,7 @@ export class ProviderLogins {
   /** Stops every login, when the daemon stops. */
   close(): void {
     for (const login of this.logins.values()) this.stop(login, "The daemon is stopping");
+    this.loggedInListeners.clear();
   }
 
   private spawn(

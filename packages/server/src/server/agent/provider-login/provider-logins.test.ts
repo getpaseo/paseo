@@ -172,6 +172,20 @@ describe("ProviderLogins", () => {
     await waitUntilGone(await loginPid());
   });
 
+  test("announces the provider when a login succeeds, and only then", async () => {
+    const manager = createLogins(claudeProfile());
+    const announced: string[] = [];
+    manager.onLoggedIn((provider) => announced.push(provider));
+
+    const failed = await manager.start("claude-work", "session-a");
+    await manager.complete(failed.id, "session-a", "bad-code");
+    expect(announced).toEqual([]);
+
+    const login = await manager.start("claude-work", "session-a");
+    await manager.complete(login.id, "session-a", "good-code");
+    expect(announced).toEqual(["claude-work"]);
+  });
+
   test("a login the command finished by itself completes without a code", async () => {
     const manager = createLogins(claudeProfile());
     const login = await manager.start("claude-work", "session-a");
