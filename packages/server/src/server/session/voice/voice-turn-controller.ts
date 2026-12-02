@@ -106,6 +106,7 @@ export function createVoiceTurnController(params: {
   let state: VoiceInputState = { status: "idle" };
   let resampler: Pcm16MonoResampler | null = null;
   let sttSession: StreamingTranscriptionSession | null = null;
+  let sttSessionLanguage: string | undefined;
   let sttResampler: Pcm16MonoResampler | null = null;
   let inputRate = detector.requiredSampleRate;
   let sttInputRate = 0;
@@ -320,9 +321,10 @@ export function createVoiceTurnController(params: {
   }
 
   function createSttSession(): StreamingTranscriptionSession {
+    sttSessionLanguage = resolveSttLanguage();
     const session = params.stt.createSession({
       logger: params.logger.child({ component: "stt" }),
-      language: resolveSttLanguage(),
+      language: sttSessionLanguage,
     });
     session.on("transcript", handleSttTranscript);
     session.on("committed", ({ segmentId }) => {
@@ -400,9 +402,23 @@ export function createVoiceTurnController(params: {
     return sttResampler.processChunk(pcm16);
   }
 
+  // The language is fixed when an STT session opens. A new turn is the safe point to pick up a
+  // changed setting, unless the previous turn is still waiting on its final transcript.
+  function sttSessionLanguageIsStale(): boolean {
+    return (
+      sttSession !== null &&
+      currentFinalizingTurn === null &&
+      resolveSttLanguage() !== sttSessionLanguage
+    );
+  }
+
   async function handleSpeechStarted(): Promise<void> {
     if (state.status === "capturing") {
       return;
+    }
+
+    if (sttSessionLanguageIsStale()) {
+      await reconnectSttSession();
     }
 
     await params.callbacks.onSpeechStarted();

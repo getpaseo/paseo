@@ -102,7 +102,7 @@ async function settleSerialQueue(): Promise<void> {
   await Promise.resolve();
 }
 
-function createControllerHarness(options?: { sttLanguage?: string }) {
+function createControllerHarness(options?: { sttLanguage?: string | (() => string | undefined) }) {
   const detector = new FakeTurnDetectionSession();
   const sttSessions: FakeSttSession[] = [];
   let lastSttLanguage: string | undefined;
@@ -162,6 +162,57 @@ describe("voice turn controller", () => {
     await settleSerialQueue();
 
     expect(harness.getLastSttLanguage()).toBe("pt");
+  });
+
+  it("opens a new STT session for the next turn when the resolved language changes", async () => {
+    let language = "en";
+    const harness = createControllerHarness({ sttLanguage: () => language });
+    await harness.controller.start();
+
+    harness.detector.emit("speech_started");
+    await settleSerialQueue();
+    harness.detector.emit("speech_stopped");
+    await settleSerialQueue();
+    harness.sttSessions[0]?.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
+    harness.sttSessions[0]?.emitTranscript({
+      segmentId: "segment-1",
+      transcript: "hello",
+      isFinal: true,
+    });
+    await settleSerialQueue();
+    expect(harness.onFinalTranscript).toHaveBeenCalledTimes(1);
+    expect(harness.sttSessions).toHaveLength(1);
+
+    language = "ja";
+    harness.detector.emit("speech_started");
+    await settleSerialQueue();
+    await harness.controller.appendClientChunk({
+      audioBase64: Buffer.from([1, 2, 3, 4]).toString("base64"),
+      format: "audio/pcm;rate=16000;bits=16",
+    });
+
+    expect(harness.sttSessions).toHaveLength(2);
+    expect(harness.sttSessions[0]?.closeCount).toBe(1);
+    expect(harness.getLastSttLanguage()).toBe("ja");
+    expect(harness.sttSessions[1]?.appendedChunks).toEqual([Buffer.from([1, 2, 3, 4])]);
+  });
+
+  it("keeps the STT session while the language is unchanged", async () => {
+    const harness = createControllerHarness({ sttLanguage: () => "en" });
+    await harness.controller.start();
+
+    for (const segmentId of ["segment-1", "segment-2"]) {
+      harness.detector.emit("speech_started");
+      await settleSerialQueue();
+      harness.detector.emit("speech_stopped");
+      await settleSerialQueue();
+      harness.sttSessions[0]?.emitCommitted({ segmentId, previousSegmentId: null });
+      harness.sttSessions[0]?.emitTranscript({ segmentId, transcript: "hi", isFinal: true });
+      await settleSerialQueue();
+    }
+
+    expect(harness.sttSessions).toHaveLength(1);
+    expect(harness.onFinalTranscript).toHaveBeenCalledTimes(2);
   });
 
   it("forwards audio to the detector and streaming STT without submitting buffered utterances", async () => {

@@ -15,6 +15,10 @@ describe("joinTranscriptSegments", () => {
     [["안녕", "世界"], "안녕 世界"],
     [["hello", "", "  ", "world"], "hello world"],
     [["  hello ", " world  "], "hello world"],
+    // Astral Han (U+20BB7) is two UTF-16 units; each edge must be read as one code point.
+    [["𠮷", "AI"], "𠮷AI"],
+    [["AI", "𠮷"], "AI𠮷"],
+    [["𠮷", "野家"], "𠮷野家"],
     [[], ""],
   ])("joins %j into %j", (segments, expected) => {
     expect(joinTranscriptSegments(segments)).toBe(expected);

@@ -5,8 +5,8 @@ const UNSPACED_SCRIPT =
 const HANGUL = /\p{Script=Hangul}/u;
 
 function needsSpaceBetween(input: { previous: string; next: string }): boolean {
-  const left = input.previous.slice(-1);
-  const right = input.next.slice(0, 1);
+  const left = Array.from(input.previous.slice(-2)).at(-1) ?? "";
+  const right = String.fromCodePoint(input.next.codePointAt(0) ?? 0x20);
   if (HANGUL.test(left) || HANGUL.test(right)) {
     return true;
   }

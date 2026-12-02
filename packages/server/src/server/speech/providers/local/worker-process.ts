@@ -89,11 +89,12 @@ const sttModels = createSttModelCache<LoadedSttModel>({
   },
 });
 
-function getSttModel(
-  config: LocalSpeechWorkerConfig,
-  model: "voice" | "dictation",
-  language?: string,
-): LoadedSttModel {
+function getSttModel(params: {
+  config: LocalSpeechWorkerConfig;
+  model: "voice" | "dictation";
+  language?: string;
+}): LoadedSttModel {
+  const { config, model, language } = params;
   return sttModels.get({
     modelsDir: config.modelsDir,
     modelId: sttModelId(config, model),
@@ -200,7 +201,11 @@ async function createSession(
   }
 
   const model = message.kind === "voiceStt" ? "voice" : "dictation";
-  const { engine, provider } = getSttModel(message.config, model, message.language);
+  const { engine, provider } = getSttModel({
+    config: message.config,
+    model,
+    language: message.language,
+  });
   const session =
     message.kind === "voiceStt"
       ? provider.createSession({ logger })
@@ -279,10 +284,10 @@ async function handleRequest(message: LocalSpeechWorkerRequest): Promise<void> {
   }
 
   if (message.type === "stt.transcribe") {
-    const result = await getSttModel(message.config, message.model).provider.transcribeAudio(
-      workerBytesToBuffer(message.audio),
-      message.format,
-    );
+    const result = await getSttModel({
+      config: message.config,
+      model: message.model,
+    }).provider.transcribeAudio(workerBytesToBuffer(message.audio), message.format);
     sendOk(message.requestId, result);
     return;
   }
