@@ -217,22 +217,51 @@ export async function searchDirectoryEntries(
 
   const ranked = await searchCandidates(input);
   const results = sortAndFormat(ranked, input.root, input.pathFormat).slice(0, input.limit);
-  return exact ? putExactFirst({ exact, results }).slice(0, input.limit) : results;
+  return exact
+    ? (await putExactFirst({ exact, results, root: input.root })).slice(0, input.limit)
+    : results;
 }
 
 // The exact probe resolves the typed spelling. On a file system that ignores Unicode
 // normalization (APFS) a typed NFC name finds a file the walk lists as NFD, so the same file
 // shows up twice under two spellings. The walk's spelling is what the disk reports, so it wins.
-function putExactFirst(input: {
+// Two spellings are one file only when the disk says so: Linux keeps them as separate files.
+async function putExactFirst(input: {
   exact: DirectorySuggestionEntry;
   results: DirectorySuggestionEntry[];
-}): DirectorySuggestionEntry[] {
-  const { exact, results } = input;
-  const sameFile = (entry: DirectorySuggestionEntry) =>
-    entry.kind === exact.kind && entry.path.normalize("NFC") === exact.path.normalize("NFC");
-  const listed = results.find((entry) => sameEntry(entry, exact)) ?? results.find(sameFile);
+  root: string;
+}): Promise<DirectorySuggestionEntry[]> {
+  const { exact, results, root } = input;
+  const listed =
+    results.find((entry) => sameEntry(entry, exact)) ??
+    (await findSameFileSpelling({ exact, results, root }));
   if (!listed) return [exact, ...results];
   return [listed, ...results.filter((entry) => entry !== listed)];
+}
+
+async function findSameFileSpelling(input: {
+  exact: DirectorySuggestionEntry;
+  results: DirectorySuggestionEntry[];
+  root: string;
+}): Promise<DirectorySuggestionEntry | undefined> {
+  const { exact, results, root } = input;
+  const exactComposed = exact.path.normalize("NFC");
+  const respellings = results.filter(
+    (entry) => entry.kind === exact.kind && entry.path.normalize("NFC") === exactComposed,
+  );
+  if (respellings.length === 0) return undefined;
+
+  const exactIdentity = await fileIdentity(path.resolve(root, exact.path));
+  if (!exactIdentity) return undefined;
+  for (const entry of respellings) {
+    if ((await fileIdentity(path.resolve(root, entry.path))) === exactIdentity) return entry;
+  }
+  return undefined;
+}
+
+async function fileIdentity(absolutePath: string): Promise<string | null> {
+  const info = await stat(absolutePath).catch(() => null);
+  return info ? `${info.dev}:${info.ino}` : null;
 }
 
 async function searchCandidates(input: SearchInput): Promise<RankedEntry[]> {
