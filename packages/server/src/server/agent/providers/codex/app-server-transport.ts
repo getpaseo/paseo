@@ -269,12 +269,10 @@ export class CodexAppServerClient {
       this.handleUnexpectedTermination(err);
     });
 
+    let crashContext: CodexAppServerTraceContext | undefined;
     const reportExit = (code: number | null, signal: NodeJS.Signals | null) => {
       if (this.disposed) return;
-      this.logger.error(
-        { ...this.getTraceContext(), pid: child.pid, code, signal, stderr: this.stderrBuffer },
-        "Codex app-server terminated unexpectedly",
-      );
+      crashContext = this.getTraceContext();
       this.handleUnexpectedTermination(
         new CodexAppServerExitError({
           exitCode: code,
@@ -291,7 +289,17 @@ export class CodexAppServerClient {
       );
       if (!initializing) reportExit(code, signal);
     });
-    child.on("close", reportExit);
+    child.on("close", (code, signal) => {
+      reportExit(code, signal);
+      if (!crashContext) return;
+      // Stderr drains after exit; keep the context captured before the turn failed.
+      const context = crashContext;
+      crashContext = undefined;
+      this.logger.error(
+        { ...context, pid: child.pid, code, signal, stderr: this.stderrBuffer },
+        "Codex app-server terminated unexpectedly",
+      );
+    });
   }
 
   setUnexpectedTerminationHandler(handler: UnexpectedTerminationHandler): void {
