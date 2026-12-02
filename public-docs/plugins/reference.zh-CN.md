@@ -228,7 +228,7 @@ Paseo 为客户端代码提供以下模块：
 
 这些确切的模块标识符使用宿主的运行时实例。请求其他宿主模块的客户端包会以 `Module "<name>" is not available in plugin client code` 失败。
 
-不要导入 `lucide-react-native`、`react-native-svg` 或 DOM 库。把贡献的 `icon` 字段设为一个 [Lucide 图标名称](https://lucide.dev/icons/)、内联 SVG 或组件；Paseo 会校验图标并渲染它。参见[图标](#icons)。
+不要导入 `lucide-react-native`、`react-native-svg` 或 DOM 库。在插件 UI 中请使用宿主渲染的 `Icon` 和 `ProviderIcon` 组件。贡献的 `icon` 字段接受 [Lucide 图标名称](https://lucide.dev/icons/)、内联 SVG 或组件；Paseo 会校验图标并渲染它。参见[图标](#icons)。
 
 ### 跨平台规则 {#cross-platform-rules}
 
@@ -1316,6 +1316,22 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 | `color` | `string`     | 否                      | 图标颜色，也是 SVG 的 `currentColor`。请使用插件主题令牌。 |
 
 未知的名称或违反规则的 SVG 不会渲染任何内容。
+
+`ProviderIcon` 用于渲染内置、目录或插件提供的 Agent Provider 图标。省略 `hostId` 时，默认使用当前插件安装所在的宿主；跨宿主渲染（例如在侧边栏视图中）时请显式传入 `hostId`。
+
+```tsx
+<ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
+<ProviderIcon provider="codex" hostId={host.id} size={18} color={theme.colors.foreground} />
+```
+
+| 属性       | 类型     | 是否必填 | 行为                                                       |
+| ---------- | -------- | -------- | ---------------------------------------------------------- |
+| `provider` | `string` | 是       | Provider ID，例如 `codex`、`claude` 或 `cursor`。          |
+| `hostId`   | `string` | 否       | 目标宿主 ID。默认使用当前插件安装所在的宿主。              |
+| `size`     | `number` | 否       | 图标的宽度和高度。默认为 24。                              |
+| `color`    | `string` | 否       | 图标颜色，也是 SVG 的 `currentColor`。请使用插件主题令牌。 |
+
+未知的 Provider 会渲染 Paseo 的标准 Provider 回退图标。
 
 ## 时间线条目 {#timeline-items}
 

@@ -278,7 +278,7 @@ guarantee compatibility with another host's renderer.
 
 These exact module specifiers use the host's runtime instances. A client bundle that requests another host module fails with `Module "<name>" is not available in plugin client code`.
 
-Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Set contribution `icon` fields to a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
+Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Use the host-rendered `Icon` and `ProviderIcon` components in plugin UI. Contribution `icon` fields take a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
 
 ### Cross-platform rules
 
@@ -1657,6 +1657,24 @@ not import `lucide-react-native` or `react-native-svg`.
 | `color` | `string`     | No               | Icon color and SVG `currentColor`. Use a plugin theme token. |
 
 An unknown name or an SVG that breaks a rule renders nothing.
+
+`ProviderIcon` renders Paseo's icon for a built-in, catalog, or plugin-provided agent provider.
+When `hostId` is omitted, it uses the current plugin installation's host; pass `hostId` explicitly
+when rendering across hosts, such as in a sidebar view.
+
+```tsx
+<ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
+<ProviderIcon provider="codex" hostId={host.id} size={18} color={theme.colors.foreground} />
+```
+
+| Prop       | Type     | Required | Behavior                                                     |
+| ---------- | -------- | -------- | ------------------------------------------------------------ |
+| `provider` | `string` | Yes      | Provider ID, such as `codex`, `claude`, or `cursor`.         |
+| `hostId`   | `string` | No       | Target host ID. Defaults to the current plugin installation. |
+| `size`     | `number` | No       | Icon width and height. Defaults to 24.                       |
+| `color`    | `string` | No       | Icon color and SVG `currentColor`. Use a plugin theme token. |
+
+Unknown providers render Paseo's standard provider fallback.
 
 ## Timeline items
 

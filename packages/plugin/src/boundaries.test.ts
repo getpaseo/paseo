@@ -1009,3 +1009,50 @@ describe("tunnel provider SDK boundary", () => {
     ).toEqual([]);
   });
 });
+
+describe("provider icon SDK boundary", () => {
+  it("exposes ProviderIcon and PluginProviderIconProps from client UI and client types", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginProviderIconProps,
+        PluginSurfaceProps,
+      } from "@getpaseo/plugin/client";
+      import {
+        Icon,
+        ProviderIcon,
+        type PluginProviderIconProps as UiProviderIconProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      function Surface({ host, theme }: PluginSurfaceProps) {
+        const explicit: PluginProviderIconProps = {
+          provider: "codex",
+          hostId: host.id,
+          size: 18,
+          color: theme.colors.foreground,
+        };
+        const implicit: UiProviderIconProps = {
+          provider: "claude",
+        };
+        return (
+          <>
+            <Icon name="Settings" size={18} color={theme.colors.foreground} />
+            <ProviderIcon {...explicit} />
+            <ProviderIcon {...implicit} />
+            {/* @ts-expect-error provider is required */}
+            <ProviderIcon hostId={host.id} />
+            {/* @ts-expect-error hostId must be a string when passed */}
+            <ProviderIcon provider="codex" hostId={123} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Surface });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
