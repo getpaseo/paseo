@@ -8,6 +8,8 @@ import {
   exitComposerFullscreen,
   resizeComposerViewport,
   selectComposerDraftRange,
+  undoComposerEdit,
+  redoComposerEdit,
 } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { expectVisibleAgentSurfacesIdle } from "../support/helpers/agent-stream";
@@ -23,6 +25,10 @@ async function selectReadmeMention(page: Page): Promise<void> {
   await expect(fileSuggestions(page).getByText("example.com", { exact: true })).toHaveCount(0);
   await composerLocator(page).press("Enter");
   await expectComposerDraft(page, '"README.md"');
+}
+
+async function clickReadmeMention(page: Page): Promise<void> {
+  await fileSuggestions(page).getByText("README.md", { exact: true }).click();
 }
 
 async function sendEmailIntact(page: Page, email: string): Promise<void> {
@@ -42,6 +48,17 @@ test("Enter sends email formats intact and still completes file mentions", async
   try {
     await openAgentRoute(page, agent);
     await expectComposerVisible(page);
+    await test.step("undo and redo a file mention picked with the mouse", async () => {
+      await fillComposerDraft(page, "Review @README");
+      await clickReadmeMention(page);
+      await expectComposerDraft(page, 'Review "README.md"');
+
+      await undoComposerEdit(page);
+      await expectComposerDraft(page, "Review @README");
+
+      await redoComposerEdit(page);
+      await expectComposerDraft(page, 'Review "README.md"');
+    });
     for (const email of [
       "user <12345+user@noreply.example.com>",
       "alice@example.com",
