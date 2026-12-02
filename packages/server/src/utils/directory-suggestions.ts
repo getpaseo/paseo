@@ -546,16 +546,22 @@ function isNewlyGitIgnored(entry: ChildEntry, input: SearchInput): boolean {
 // Same reasoning as Git-ignored paths: only a symlink can land inside an excluded path without
 // first passing through it by name.
 function isNewlyExcluded(entry: ChildEntry, input: SearchInput): boolean {
-  if (input.excludedDiscoveryPaths.size === 0) return false;
-  if (entry.viaSymlink) return isInsideExcludedPath(entry.resolvedPath, input);
-  return input.excludedDiscoveryPaths.has(entry.resolvedPath);
+  if (input.excludedDiscoveryPaths.has(entry.resolvedPath)) return true;
+  if (!entry.viaSymlink) return false;
+  const targetDirectory =
+    entry.kind === "directory" ? entry.resolvedPath : path.dirname(entry.resolvedPath);
+  return isInsideExcludedPath(targetDirectory, input);
 }
 
 function isInsideExcludedPath(absolutePath: string, input: SearchInput): boolean {
   for (const excludedPath of input.excludedDiscoveryPaths) {
     if (isPathInsideRoot(excludedPath, absolutePath)) return true;
   }
-  return false;
+  if (input.excludedDiscoverySuffixes.length === 0 || !isPathInsideRoot(input.root, absolutePath)) {
+    return false;
+  }
+  const directorySegments = path.relative(input.root, absolutePath).split(path.sep);
+  return directorySegments.some((segment) => hasExcludedDiscoverySuffix(segment, input));
 }
 
 function isGitIgnoredPath(absolutePath: string, input: SearchInput): boolean {

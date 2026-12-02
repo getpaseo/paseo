@@ -713,7 +713,13 @@ describe("home search with excluded discovery paths", () => {
     rmSync(homeDir, { recursive: true, force: true });
   });
 
-  function searchHome(query: string) {
+  function searchHome(
+    query: string,
+    options?: {
+      excludedDiscoveryPaths?: readonly string[];
+      excludedDiscoverySuffixes?: readonly string[];
+    },
+  ) {
     return searchDirectoryEntries({
       root: homeDir,
       query,
@@ -724,7 +730,8 @@ describe("home search with excluded discovery paths", () => {
       rootAliases: ["~"],
       blankQueryBehavior: "none",
       confidentResultScanThreshold: 5_000,
-      excludedDiscoveryPaths: [libraryDir],
+      excludedDiscoveryPaths: options?.excludedDiscoveryPaths ?? [libraryDir],
+      excludedDiscoverySuffixes: options?.excludedDiscoverySuffixes ?? [],
     }).then((entries) => entries.map((entry) => entry.path));
   }
 
@@ -788,6 +795,51 @@ describe("home search with excluded discovery paths", () => {
     ]);
     await expect(searchWithSuffixes("~/Tool.app/")).resolves.toEqual([appDir, appContents]);
   });
+
+  it("lists nested bundles when explicitly browsing inside an excluded bundle", async () => {
+    const frameworks = path.join(homeDir, "Tool.app", "Contents", "Frameworks");
+    const framework = path.join(frameworks, "Kit.framework");
+    mkdirSync(path.join(framework, "Resources"), { recursive: true });
+
+    await expect(
+      searchHome("~/Tool.app/Contents/Frameworks/", {
+        excludedDiscoverySuffixes: [".app", ".framework"],
+      }),
+    ).resolves.toEqual([frameworks, framework]);
+    await expect(
+      searchHome("~/Tool.app/Contents/Frameworks/Ki", {
+        excludedDiscoverySuffixes: [".app", ".framework"],
+      }),
+    ).resolves.toEqual([framework]);
+  });
+
+  // POSIX-only: creates and follows a symlink fixture.
+  it.skipIf(isWindows)(
+    "does not discover an excluded bundle through a directory symlink",
+    async () => {
+      const appContents = path.join(homeDir, "Tool.app", "Contents");
+      const link = path.join(homeDir, "Shortcut");
+      mkdirSync(path.join(appContents, "match-inside-app"), { recursive: true });
+      symlinkSync(appContents, link, "dir");
+
+      await expect(
+        searchHome("match-inside-app", {
+          excludedDiscoveryPaths: [],
+          excludedDiscoverySuffixes: [".app"],
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        searchHome("match-inside-app", {
+          excludedDiscoverySuffixes: [".app"],
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        searchHome("~/Shortcut/", {
+          excludedDiscoverySuffixes: [".app"],
+        }),
+      ).resolves.toEqual([link, path.join(link, "match-inside-app")]);
+    },
+  );
 
   it("stops scanning immediately when the abort signal is triggered", async () => {
     const controller = new AbortController();
