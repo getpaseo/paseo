@@ -162,7 +162,7 @@ describe("claude usage source", () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
-  it.each([false, true])("reports USD extra usage with rolling windows %j", async (hasWindows) => {
+  it("reports USD extra usage alongside rolling windows without adding a summary window", async () => {
     writeClaudeCredentials(claudeHome, "at_valid");
     fetchApi = mockFetch(
       new Map([
@@ -170,7 +170,7 @@ describe("claude usage source", () => {
           "https://api.anthropic.com/api/oauth/usage",
           () =>
             jsonResponse({
-              ...(hasWindows ? makeClaudeResponse() : {}),
+              ...makeClaudeResponse(),
               extra_usage: {
                 is_enabled: true,
                 monthly_limit: 5000,
@@ -196,22 +196,54 @@ describe("claude usage source", () => {
     expect(claude.details).toContainEqual(
       expect.objectContaining({ id: "extra_usage", value: "Enabled" }),
     );
-    if (hasWindows) {
-      expect(claude.windows.map((window) => window.id)).not.toContain("extra_usage_monthly");
-    } else {
-      expect(claude.windows).toEqual([
-        expect.objectContaining({
-          id: "extra_usage_monthly",
-          label: "Extra usage",
-          shortLabel: "mo",
-          summary: true,
-          usedPct: 25,
-          remainingPct: 75,
-          resetsAt: null,
-          tone: "ok",
-        }),
-      ]);
-    }
+    expect(claude.windows.map((window) => window.id)).not.toContain("extra_usage_monthly");
+  });
+
+  it("reports USD extra usage as a Monthly spend summary window when rolling windows are absent", async () => {
+    writeClaudeCredentials(claudeHome, "at_valid");
+    fetchApi = mockFetch(
+      new Map([
+        [
+          "https://api.anthropic.com/api/oauth/usage",
+          () =>
+            jsonResponse({
+              extra_usage: {
+                is_enabled: true,
+                monthly_limit: 5000,
+                used_credits: 1250,
+                currency: "USD",
+              },
+            }),
+        ],
+      ]),
+    );
+
+    const claude = findProvider(await service().listUsage(), "claude");
+
+    expect(claude.balances).toEqual([
+      expect.objectContaining({
+        id: "extra_usage_monthly",
+        used: 12.5,
+        remaining: 37.5,
+        limit: 50,
+        unit: "usd",
+      }),
+    ]);
+    expect(claude.details).toContainEqual(
+      expect.objectContaining({ id: "extra_usage", value: "Enabled" }),
+    );
+    expect(claude.windows).toEqual([
+      expect.objectContaining({
+        id: "extra_usage_monthly",
+        label: "Monthly spend",
+        shortLabel: "mo",
+        summary: true,
+        usedPct: 25,
+        remainingPct: 75,
+        resetsAt: null,
+        tone: "ok",
+      }),
+    ]);
   });
 
   it("summarizes Enterprise extra usage with a clean plan badge and without empty-window warnings", async () => {
@@ -251,7 +283,7 @@ describe("claude usage source", () => {
         windows: [
           expect.objectContaining({
             id: "extra_usage_monthly",
-            label: "Extra usage",
+            label: "Monthly spend",
             shortLabel: "mo",
             summary: true,
             usedPct: 30,
@@ -300,6 +332,8 @@ describe("claude usage source", () => {
     expect(claude.windows).toEqual([
       expect.objectContaining({
         id: "extra_usage_monthly",
+        label: "Monthly spend",
+        shortLabel: "mo",
         summary: true,
         usedPct: expect.closeTo(110, 5),
         remainingPct: 0,
@@ -307,6 +341,51 @@ describe("claude usage source", () => {
       }),
     ]);
     expect(claude.balances).toEqual([]);
+  });
+
+  it("suppresses empty-window warnings when a spend-only account has a USD balance without used_credits", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeClaudeCredentials(
+        claudeHome,
+        "at_valid",
+        "rt_test",
+        "enterprise",
+        "default_claude_zero",
+      );
+      fetchApi = mockFetch(
+        new Map([
+          [
+            "https://api.anthropic.com/api/oauth/usage",
+            () =>
+              jsonResponse({
+                five_hour: null,
+                seven_day: null,
+                extra_usage: {
+                  is_enabled: true,
+                  monthly_limit: 5000,
+                  used_credits: null,
+                  currency: "USD",
+                },
+              }),
+          ],
+        ]),
+      );
+
+      const claude = findProvider(await service().listUsage(), "claude");
+
+      expect(claude.windows).toEqual([]);
+      expect(claude.balances).toEqual([
+        expect.objectContaining({
+          id: "extra_usage_monthly",
+          limit: 50,
+          unit: "usd",
+        }),
+      ]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each([
