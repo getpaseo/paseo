@@ -7187,7 +7187,10 @@ function steerableAgent({ answerPendingOnSteer }: { answerPendingOnSteer: boolea
   };
 }
 
-async function openSteerableSession(connector: AcpConnector) {
+async function openSteerableSession(
+  connector: AcpConnector,
+  options?: { transformers?: AcpTransformer[] },
+) {
   const registration = runAcpProvider({
     id: "pending-steer",
     label: "Pending Steer",
@@ -7199,6 +7202,7 @@ async function openSteerableSession(connector: AcpConnector) {
         steerPendingPrompt: true,
       },
     },
+    ...(options?.transformers ? { transformers: options.transformers } : {}),
   });
   const connection = await registration.connect({
     versions: [1],
@@ -7403,6 +7407,120 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
         (event) => event.type === "session.notice" && event.notice.id === "acp:steer-error:steer-2",
       );
       expect(agent.prompts).toHaveLength(2);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("closes open tools and ends the turn when the steer returns max_tokens before the turn's prompt", async () => {
+    const agent = steerableAgent({ answerPendingOnSteer: false });
+    const { connection, events, send, turnEnds } = await openSteerableSession(agent.connector);
+    try {
+      await send("turn-1", "run the command", "auto");
+      await expect.poll(() => agent.prompts.length).toBe(1);
+      agent.update(runningTool);
+      await send("steer-1", "write a very long summary", "steer");
+      await expect.poll(() => agent.prompts.length).toBe(2);
+      agent.respond(1, "max_tokens");
+      agent.respond(0, "end_turn");
+      // quietLimitMs is 10s: resolving within the poll window confirms open tools were closed.
+      await waitForEvent(events, (event) => turnEnds().includes(event));
+      expect(turnEnds().map((event) => event.type === "session.turn" && event.state)).toEqual([
+        "completed",
+      ]);
+      const commandRows = events.filter(
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "cmd",
+      );
+      expect(
+        commandRows.at(-1)?.type === "timeline.item" &&
+          commandRows.at(-1)?.item.type === "tool_call" &&
+          commandRows.at(-1)?.item.status,
+      ).toBe("completed");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("cancels the turn when the turn's prompt returns max_tokens before its sent steer returns cancelled", async () => {
+    const agent = steerableAgent({ answerPendingOnSteer: false });
+    const { connection, events, send, turnEnds } = await openSteerableSession(agent.connector);
+    try {
+      await send("turn-1", "run the command", "auto");
+      await expect.poll(() => agent.prompts.length).toBe(1);
+      await send("steer-1", "first follow-up", "steer");
+      await expect.poll(() => agent.prompts.length).toBe(2);
+      await send("steer-2", "second follow-up", "steer");
+      agent.respond(0, "max_tokens");
+      agent.respond(1, "cancelled");
+      await waitForEvent(events, (event) => turnEnds().includes(event));
+      expect(turnEnds().map((event) => event.type === "session.turn" && event.state)).toEqual([
+        "canceled",
+      ]);
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.notice" && event.notice.id === "acp:steer-error:steer-2",
+      );
+      expect(agent.prompts).toHaveLength(2);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("fails the turn when the steer fails turnEnd before the turn's prompt returns end_turn", async () => {
+    const agent = steerableAgent({ answerPendingOnSteer: false });
+    const { connection, events, send, turnEnds } = await openSteerableSession(agent.connector, {
+      transformers: [
+        {
+          turnEnd({ lastAssistantMessage }) {
+            return lastAssistantMessage?.includes("executor error")
+              ? { state: "failed", error: { message: "executor error" } }
+              : null;
+          },
+        },
+      ],
+    });
+    try {
+      await send("turn-1", "run the command", "auto");
+      await expect.poll(() => agent.prompts.length).toBe(1);
+      await send("steer-1", "keep going", "steer");
+      await expect.poll(() => agent.prompts.length).toBe(2);
+      agent.update(textChunk("executor error"));
+      agent.respond(1, "end_turn");
+      agent.respond(0, "end_turn");
+      await waitForEvent(events, (event) => turnEnds().includes(event));
+      expect(turnEnds()).toEqual([
+        expect.objectContaining({
+          type: "session.turn",
+          turnId: "acp:turn-1",
+          state: "failed",
+          error: { message: "executor error" },
+        }),
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("ends immediately when the steer returns end_turn before the turn's prompt and a tool finishes in between", async () => {
+    const agent = steerableAgent({ answerPendingOnSteer: false });
+    const { connection, events, send, turnEnds } = await openSteerableSession(agent.connector);
+    try {
+      await send("turn-1", "run the command", "auto");
+      await expect.poll(() => agent.prompts.length).toBe(1);
+      agent.update(runningTool);
+      await send("steer-1", "keep it short", "steer");
+      await expect.poll(() => agent.prompts.length).toBe(2);
+      agent.respond(1, "end_turn");
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "cmd", status: "completed" });
+      agent.respond(0, "end_turn");
+      // quietLimitMs is 10s: resolving within the poll window confirms it did not defer on crossedEndTurn.
+      await waitForEvent(events, (event) => turnEnds().includes(event));
+      expect(turnEnds().map((event) => event.type === "session.turn" && event.state)).toEqual([
+        "completed",
+      ]);
     } finally {
       await connection.close();
     }

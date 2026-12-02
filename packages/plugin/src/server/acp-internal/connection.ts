@@ -570,6 +570,21 @@ type DeferredTurnOutcome =
   | { type: "cancel" }
   | { type: "fail"; error: ProviderError };
 
+function mergeTurnOutcome(
+  current: DeferredTurnOutcome | null,
+  next: DeferredTurnOutcome | null,
+): DeferredTurnOutcome | null {
+  if (!current) return next;
+  if (!next) return current;
+  if (current.type === "cancel" || next.type === "cancel") return { type: "cancel" };
+  if (current.type === "fail") return current;
+  if (next.type === "fail") return next;
+  return {
+    type: "complete",
+    terminalizeTools: current.terminalizeTools || next.terminalizeTools,
+  };
+}
+
 interface DeferredTurnState {
   timer: ReturnType<typeof setTimeout> | null;
   resolve(outcome: DeferredTurnOutcome): void;
@@ -583,6 +598,8 @@ interface ActivePrompt {
   cancelling: boolean;
   retired: boolean;
   wirePromptsInFlight: number;
+  wirePromptsOnWire: number;
+  steersInFlight: number;
   wirePromptLane: Promise<void>;
   lastPromptResponseWireSeq: number | null;
   crossedEndTurn: boolean;
@@ -591,9 +608,11 @@ interface ActivePrompt {
   lastAssistantMessage?: string;
   /** How the turn ends is decided; steers still queued are not sent. */
   ended: boolean;
+  /** The turn has emitted its terminal state or handed settlement to `deferred`. */
+  turnFinished: boolean;
   /** A steer went out while the turn's own prompt was pending (`steerPendingPrompt`). */
   steeredPendingPrompt: boolean;
-  /** How a steer ended the turn before the turn's own prompt returned. */
+  /** How a sent steer ended the turn (before the turn's own prompt returned or while draining). */
   steerOutcome: DeferredTurnOutcome | null;
 }
 
@@ -1019,12 +1038,15 @@ class AcpRuntime {
       cancelling: false,
       retired: false,
       wirePromptsInFlight: 1,
+      wirePromptsOnWire: 1,
+      steersInFlight: 0,
       wirePromptLane: Promise.resolve(),
       lastPromptResponseWireSeq: null,
       crossedEndTurn: false,
       replyState: "idle",
       deferred: null,
       ended: false,
+      turnFinished: false,
       steeredPendingPrompt: false,
       steerOutcome: null,
     };
@@ -1038,40 +1060,54 @@ class AcpRuntime {
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
         if (response.usage) this.recordTurnUsage(turnId, response.usage);
-        const steerOutcome = activePrompt.steerOutcome;
-        if (steerOutcome) {
-          if (await this.endAfterSentSteers(activePrompt)) {
-            this.finishTurnWithOutcome(activePrompt, steerOutcome);
-          }
-          return undefined;
-        }
-        const state = response.stopReason === "cancelled" ? "canceled" : "completed";
-        if (state === "completed") {
+        let outcome: DeferredTurnOutcome | null = null;
+        if (response.stopReason === "cancelled") {
+          outcome = { type: "cancel" };
+        } else {
           const turnFailure = this.evaluateTurnEnd(activePrompt, response.stopReason);
           if (turnFailure) {
-            if (await this.endAfterSentSteers(activePrompt)) {
-              this.finishPromptTurn(turnId, "failed", turnFailure.error);
-            }
-            return undefined;
+            outcome = { type: "fail", error: turnFailure.error };
+          } else if (response.stopReason !== "end_turn") {
+            outcome = { type: "complete", terminalizeTools: true };
           }
         }
         if (
-          response.stopReason === "end_turn" &&
+          !outcome &&
+          !activePrompt.steerOutcome &&
           (this.shouldDeferTurn(activePrompt) || activePrompt.wirePromptsInFlight > 0)
         ) {
           // Steers still out keep the turn open: their replies decide how it ends.
           await this.settleDeferredPrompt(activePrompt);
           return undefined;
         }
-        if (await this.endAfterSentSteers(activePrompt)) this.finishPromptTurn(turnId, state);
+        if (await this.endAfterSentSteers(activePrompt)) {
+          const finalOutcome = mergeTurnOutcome(outcome, activePrompt.steerOutcome) ?? {
+            type: "complete",
+            terminalizeTools: true,
+          };
+          this.finishTurnWithOutcome(
+            activePrompt,
+            finalOutcome,
+            activePrompt.steerOutcome?.type === "cancel",
+          );
+        }
         return undefined;
       },
       async (error): Promise<void> => {
+        activePrompt.wirePromptsOnWire = Math.max(0, activePrompt.wirePromptsOnWire - 1);
         await this.drainNotifications();
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
         if (await this.endAfterSentSteers(activePrompt)) {
-          this.finishPromptTurn(turnId, "failed", { message: describeError(error) });
+          const finalOutcome = mergeTurnOutcome(
+            { type: "fail", error: { message: describeError(error) } },
+            activePrompt.steerOutcome,
+          )!;
+          this.finishTurnWithOutcome(
+            activePrompt,
+            finalOutcome,
+            activePrompt.steerOutcome?.type === "cancel",
+          );
         }
         return undefined;
       },
@@ -1751,10 +1787,15 @@ class AcpRuntime {
       typeof record.result === "object" &&
       record.result !== null &&
       typeof (record.result as Record<string, unknown>).stopReason === "string" &&
-      this.activePrompt &&
-      this.activePrompt.lastPromptResponseWireSeq === null
+      this.activePrompt
     ) {
-      this.activePrompt.lastPromptResponseWireSeq = ++this.incomingWireSeq;
+      this.activePrompt.wirePromptsOnWire = Math.max(0, this.activePrompt.wirePromptsOnWire - 1);
+      if (
+        this.activePrompt.wirePromptsOnWire === 0 &&
+        this.activePrompt.lastPromptResponseWireSeq === null
+      ) {
+        this.activePrompt.lastPromptResponseWireSeq = ++this.incomingWireSeq;
+      }
     }
   }
 
@@ -2221,6 +2262,7 @@ class AcpRuntime {
     }
     const prompt = toAcpPrompt(input.prompt);
     active.wirePromptsInFlight += 1;
+    active.steersInFlight += 1;
     if (pendingPrompt) active.steeredPendingPrompt = true;
     this.scheduleDeferredSettle();
     this.replayWindow = null;
@@ -2246,17 +2288,17 @@ class AcpRuntime {
     });
     const runSteer = async (): Promise<void> => {
       try {
-        if (this.closing || this.processFailed || active.cancelling || active.ended) {
+        if (this.closing || this.processFailed || active.cancelling) return;
+        if (active.ended) {
           // Paseo already took this follow-up into the turn; say so when the turn ended on its own.
-          if (active.ended && !active.cancelling && !this.closing && !this.processFailed) {
-            this.emitSteerFailure(
-              input.prompt.clientMessageId,
-              "The turn ended before this follow-up was sent.",
-            );
-          }
+          this.emitSteerFailure(
+            input.prompt.clientMessageId,
+            "The turn ended before this follow-up was sent.",
+          );
           return;
         }
         this.fallbackChunkIds.clear();
+        active.wirePromptsOnWire += 1;
         active.lastPromptResponseWireSeq = null;
         active.lastAssistantMessage = undefined;
         if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
@@ -2264,14 +2306,15 @@ class AcpRuntime {
           this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
         );
         await this.drainNotifications();
-        if (this.closing || this.activeRetirement || active.ended) return;
+        if (this.steerReplyDropped(active)) return;
         if (response.usage) this.recordTurnUsage(active.turnId, response.usage);
         this.settleSteerResponse(active, input.prompt.clientMessageId, response.stopReason);
       } catch (error) {
+        active.wirePromptsOnWire = Math.max(0, active.wirePromptsOnWire - 1);
         await this.drainNotifications();
-        if (this.closing || this.activeRetirement || active.ended) return;
+        if (this.steerReplyDropped(active)) return;
         if (this.processFailed) {
-          this.finishDeferredTurn(active, {
+          this.endTurnFromSteer(active, {
             type: "fail",
             error: { message: describeError(error) },
           });
@@ -2279,14 +2322,19 @@ class AcpRuntime {
           this.emitSteerFailure(input.prompt.clientMessageId, describeError(error));
         }
       } finally {
-        if (active.lastPromptResponseWireSeq === null) {
+        active.steersInFlight -= 1;
+        active.wirePromptsInFlight -= 1;
+        if (active.wirePromptsInFlight === 0 && active.lastPromptResponseWireSeq === null) {
           active.lastPromptResponseWireSeq = this.incomingWireSeq;
         }
-        active.wirePromptsInFlight -= 1;
         this.scheduleDeferredSettle();
       }
     };
     active.wirePromptLane = active.wirePromptLane.then(runSteer);
+  }
+
+  private steerReplyDropped(active: ActivePrompt): boolean {
+    return this.closing || this.activeRetirement !== null || active.retired || active.turnFinished;
   }
 
   private async settleDeferredPrompt(active: ActivePrompt): Promise<void> {
@@ -2296,11 +2344,16 @@ class AcpRuntime {
       this.scheduleDeferredSettle();
     });
     if (this.closing || this.activeRetirement) return;
-    this.finishTurnWithOutcome(active, outcome);
+    this.finishTurnWithOutcome(active, outcome, true);
   }
 
-  private finishTurnWithOutcome(active: ActivePrompt, outcome: DeferredTurnOutcome): void {
+  private finishTurnWithOutcome(
+    active: ActivePrompt,
+    outcome: DeferredTurnOutcome,
+    suppressTrailingToolEcho = false,
+  ): void {
     active.ended = true;
+    active.turnFinished = true;
     if (outcome.type === "fail") {
       this.finishPromptTurn(active.turnId, "failed", outcome.error);
       return;
@@ -2311,7 +2364,7 @@ class AcpRuntime {
       undefined,
       {
         preserveQualifyingOpenTools: outcome.type === "complete" && !outcome.terminalizeTools,
-        suppressTrailingToolEcho: outcome.type === "cancel",
+        suppressTrailingToolEcho: suppressTrailingToolEcho && outcome.type === "cancel",
       },
     );
   }
@@ -2362,6 +2415,7 @@ class AcpRuntime {
     if (deferred.timer) clearTimeout(deferred.timer);
     active.deferred = null;
     active.ended = true;
+    active.turnFinished = true;
     deferred.resolve(outcome);
   }
 
@@ -2372,7 +2426,7 @@ class AcpRuntime {
       return;
     }
     active.ended = true;
-    active.steerOutcome = outcome;
+    active.steerOutcome = mergeTurnOutcome(active.steerOutcome, outcome);
   }
 
   private noteDeferredToolTransition(
@@ -2510,18 +2564,20 @@ class AcpRuntime {
     if (turnFailure) {
       // Steers Paseo already accepted are still queued behind this one. Report this reply and
       // let the last one settle the turn.
-      if (active.wirePromptsInFlight > 1) {
+      if (active.steersInFlight > 1 && !active.ended) {
         this.emitSteerFailure(clientMessageId, turnFailure.error.message);
       } else {
         this.endTurnFromSteer(active, { type: "fail", error: turnFailure.error });
       }
       return;
     }
-    if (active.wirePromptsInFlight !== 1) return;
     if (stopReason !== "end_turn") {
-      this.endTurnFromSteer(active, { type: "complete", terminalizeTools: true });
+      if (active.steersInFlight === 1 || active.ended) {
+        this.endTurnFromSteer(active, { type: "complete", terminalizeTools: true });
+      }
       return;
     }
+    if (active.wirePromptsInFlight !== 1) return;
     // A turn kept open only by a steer sent before its own prompt returned ends with that steer's
     // reply. Nothing waits for a later background reply: the agent answered both prompts.
     if (
