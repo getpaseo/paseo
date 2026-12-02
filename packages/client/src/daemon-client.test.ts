@@ -11714,3 +11714,82 @@ describe("agent queue RPCs and observation", () => {
     );
   });
 });
+
+describe("provider login", () => {
+  async function connect(features: Record<string, boolean>) {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "provider-login",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    transport.triggerOpen({ features });
+    await connecting;
+    return { client, transport };
+  }
+
+  test("an older host refuses every login call before anything is sent", async () => {
+    const { client, transport } = await connect({});
+    const sentBefore = transport.sent.length;
+
+    await expect(client.startProviderLogin("claude")).rejects.toMatchObject({
+      code: "PROVIDER_LOGIN_UNSUPPORTED",
+      message: "Update the Paseo host to log in providers from Paseo.",
+    });
+    await expect(client.completeProviderLogin("login-1", { code: "abc" })).rejects.toMatchObject({
+      code: "PROVIDER_LOGIN_UNSUPPORTED",
+    });
+    await expect(client.cancelProviderLogin("login-1")).rejects.toMatchObject({
+      code: "PROVIDER_LOGIN_UNSUPPORTED",
+    });
+    expect(transport.sent).toHaveLength(sentBefore);
+  });
+
+  test("a capable host starts and completes a login", async () => {
+    const { client, transport } = await connect({ providerLogin: true });
+    const login = {
+      id: "login-1",
+      provider: "claude",
+      flow: "paste_code",
+      url: "https://claude.example/oauth",
+      expiresAt: "2026-12-02T12:10:00.000Z",
+    };
+
+    const start = client.startProviderLogin("claude");
+    const startRequest = parseSentFrame(transport.sent.at(-1));
+    expect(startRequest).toMatchObject({
+      type: "provider.login.start.request",
+      provider: "claude",
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "provider.login.start.response",
+        payload: { requestId: startRequest.requestId, provider: "claude", login, error: null },
+      }),
+    );
+    await expect(start).resolves.toMatchObject({ login, error: null });
+
+    const complete = client.completeProviderLogin("login-1", { code: "the-code" });
+    const completeRequest = parseSentFrame(transport.sent.at(-1));
+    expect(completeRequest).toMatchObject({
+      type: "provider.login.complete.request",
+      loginId: "login-1",
+      code: "the-code",
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "provider.login.complete.response",
+        payload: {
+          requestId: completeRequest.requestId,
+          loginId: "login-1",
+          loggedIn: true,
+          error: null,
+        },
+      }),
+    );
+    await expect(complete).resolves.toMatchObject({ loggedIn: true, error: null });
+  });
+});

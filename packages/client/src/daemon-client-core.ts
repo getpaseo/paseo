@@ -133,6 +133,9 @@ import type {
   ProviderDiagnosticResponseMessage,
   ProviderUsageListResponseMessage,
   ProviderInstallationInspectResponseMessage,
+  ProviderLoginCancelResponseMessage,
+  ProviderLoginCompleteResponseMessage,
+  ProviderLoginStartResponseMessage,
   ProviderInstallationCheckUpdatesResponseMessage,
   UsageReportEntry,
   DaemonGetStatusResponse,
@@ -720,6 +723,9 @@ type ProviderUsageListPayload = ProviderUsageListResponseMessage["payload"];
 type ProviderInstallationInspectPayload = ProviderInstallationInspectResponseMessage["payload"];
 type ProviderInstallationCheckUpdatesPayload =
   ProviderInstallationCheckUpdatesResponseMessage["payload"];
+export type ProviderLoginStartPayload = ProviderLoginStartResponseMessage["payload"];
+export type ProviderLoginCompletePayload = ProviderLoginCompleteResponseMessage["payload"];
+export type ProviderLoginCancelPayload = ProviderLoginCancelResponseMessage["payload"];
 type ProviderInstallationUpdatePayload = Extract<
   SessionOutboundMessage,
   { type: "provider.installation.update.response" }
@@ -6919,6 +6925,64 @@ export class DaemonClientCore {
       { type: "provider.installation.update.subscribe.request", provider },
       options,
     );
+  }
+
+  /**
+   * Runs the provider's login command on the host, with the command and environment its agents
+   * launch with, and returns the sign-in URL. The login belongs to this connection: it stops when
+   * the connection closes. Needs owner authority on the host.
+   */
+  async startProviderLogin(
+    provider: AgentProvider,
+    options?: { requestId?: string },
+  ): Promise<ProviderLoginStartPayload> {
+    this.assertProviderLoginSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.login.start.response">({
+      requestId: options?.requestId,
+      message: { type: "provider.login.start.request", provider },
+      timeout: 60_000,
+    });
+  }
+
+  /**
+   * Sends the code from the sign-in page to a paste-code login, or waits for a device-code login
+   * to finish in the browser, and reports whether the host is now logged in. Pass a `timeout` up
+   * to the login's `expiresAt` for a device-code login.
+   */
+  async completeProviderLogin(
+    loginId: string,
+    options?: { code?: string; timeout?: number; requestId?: string },
+  ): Promise<ProviderLoginCompletePayload> {
+    this.assertProviderLoginSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.login.complete.response">({
+      requestId: options?.requestId,
+      message: {
+        type: "provider.login.complete.request",
+        loginId,
+        ...(options?.code !== undefined ? { code: options.code } : {}),
+      },
+      timeout: options?.timeout ?? 60_000,
+    });
+  }
+
+  async cancelProviderLogin(
+    loginId: string,
+    options?: { requestId?: string },
+  ): Promise<ProviderLoginCancelPayload> {
+    this.assertProviderLoginSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.login.cancel.response">({
+      requestId: options?.requestId,
+      message: { type: "provider.login.cancel.request", loginId },
+    });
+  }
+
+  private assertProviderLoginSupported(): void {
+    // COMPAT(providerLogin): added after v0.19.0-beta.1, remove after 2027-06-01 once the host floor supports it.
+    if (this.lastServerInfoMessage?.features?.providerLogin !== true) {
+      throw Object.assign(new Error("Update the Paseo host to log in providers from Paseo."), {
+        code: "PROVIDER_LOGIN_UNSUPPORTED",
+      });
+    }
   }
 
   async listProviderUsage(options?: { requestId?: string }): Promise<ProviderUsageListPayload> {
