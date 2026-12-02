@@ -232,27 +232,26 @@ async function waitForDesktopStatus(page) {
   );
 }
 
-async function approvePluginExecutionIfVisible(page) {
-  const approvalPrompt = page.getByTestId("plugin-execution-approval");
-  if (await approvalPrompt.isVisible()) {
-    await approvalPrompt.getByRole("button", { name: "Allow", exact: true }).click();
-    await expect(approvalPrompt).toBeHidden();
-  }
-}
-
-async function settleDesktopStartup(page) {
+async function settleDesktopStartup(page, { approveSeededPlugin = false } = {}) {
   // The plugin-links regression adds a second host with the same workspace IDs.
   await expect(
     page.getByTestId(/^sidebar-workspace-row-.*:desktop-browser-original$/).first(),
   ).toBeVisible({ timeout: desktopStartupTimeoutMs });
-  // Seeded client plugins require one-time execution approval before dismissing startup prompts.
-  await approvePluginExecutionIfVisible(page);
+  if (approveSeededPlugin) {
+    const approvalPrompt = page.getByTestId("plugin-execution-approval");
+    await expect(approvalPrompt).toBeVisible({ timeout: desktopStartupTimeoutMs });
+    await expect(page.getByTestId("plugin-execution-approval-plugin")).toContainText("link-check");
+    await approvalPrompt.getByRole("button", { name: "Allow", exact: true }).click();
+    await expect(approvalPrompt).toBeHidden();
+  }
+  await expect(page.getByRole("button", { name: "Plugin links QA", exact: true })).toBeVisible({
+    timeout: desktopStartupTimeoutMs,
+  });
   // The dev launcher supplies its package directory as an open-project request.
   // Before the local host connects, that request opens the connection prompt.
   // Finish startup before exercising the unrelated Settings/browser workflows.
   const connectionPrompt = page.getByTestId("add-host-method-modal");
   if (await connectionPrompt.isVisible()) {
-    await approvePluginExecutionIfVisible(page);
     await connectionPrompt.getByRole("button", { name: "Close", exact: true }).click();
     await expect(connectionPrompt).toBeHidden();
   }
@@ -1508,7 +1507,7 @@ async function main() {
         ? ["-a", "--server-args=-screen 0 1280x800x24", ...desktopArgs]
         : desktopArgs;
     let desktop;
-    async function launchDesktop() {
+    async function launchDesktop({ approveSeededPlugin = false } = {}) {
       desktop = spawnLogged(
         "desktop",
         desktopCommand,
@@ -1534,10 +1533,10 @@ async function main() {
       const opened = await waitForAppPage(browser, expoPort);
       await hideDeveloperToasts(opened);
       const openedStatus = await waitForDesktopStatus(opened);
-      await settleDesktopStartup(opened);
+      await settleDesktopStartup(opened, { approveSeededPlugin });
       return { page: opened, status: openedStatus };
     }
-    const { page, status } = await launchDesktop();
+    const { page, status } = await launchDesktop({ approveSeededPlugin: true });
     async function checkProfiles() {
       const caller = await createCallerAgent(daemonPort);
       const profileClient = await connectBrowserToolClient(daemonPort, caller);
