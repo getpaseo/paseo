@@ -355,5 +355,5 @@ function validateWorktreeSlug(slug: string): string {
 }
 
 function normalizeWorktreeSlug(value: string): string {
-  return validateWorktreeSlug(slugifyDistinct(value, "branch"));
+  return validateWorktreeSlug(slugifyDistinct({ input: value, fallback: "branch" }));
 }

@@ -21,7 +21,11 @@ export function deriveProjectSlug(cwd: string, remoteUrl: string | null = null):
   const githubRepoName = remoteUrl ? parseGitHubRepoNameFromRemote(remoteUrl) : null;
   const sourceName = githubRepoName ?? basename(cwd);
   // Only a name that slugifies to nothing needs the hash, so existing project slugs stay stable.
-  return slugify(sourceName) || slugifyDistinct(sourceName, "untitled") || "untitled";
+  return (
+    slugify(sourceName) ||
+    slugifyDistinct({ input: sourceName, fallback: "untitled" }) ||
+    "untitled"
+  );
 }
 
 export function deriveProjectServiceSlug(project: { projectId: string; rootPath: string }): string {

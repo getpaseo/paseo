@@ -4,9 +4,9 @@ const UNSPACED_SCRIPT =
   /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}　-〿＀-￯]/u;
 const HANGUL = /\p{Script=Hangul}/u;
 
-function needsSpaceBetween(previous: string, next: string): boolean {
-  const left = previous.slice(-1);
-  const right = next.slice(0, 1);
+function needsSpaceBetween(input: { previous: string; next: string }): boolean {
+  const left = input.previous.slice(-1);
+  const right = input.next.slice(0, 1);
   if (HANGUL.test(left) || HANGUL.test(right)) {
     return true;
   }
@@ -21,7 +21,7 @@ export function joinTranscriptSegments(segments: readonly string[]): string {
     if (!text) {
       continue;
     }
-    joined += joined && needsSpaceBetween(joined, text) ? ` ${text}` : text;
+    joined += joined && needsSpaceBetween({ previous: joined, next: text }) ? ` ${text}` : text;
   }
   return joined;
 }

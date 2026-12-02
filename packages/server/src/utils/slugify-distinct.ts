@@ -10,11 +10,19 @@ const NON_ASCII = /\P{ASCII}/u;
  * (`feat-3f2a9c1e`), or `fallback-<hash>` when nothing ASCII is left. Pure-ASCII names
  * come back exactly as `slugify` returns them.
  */
-export function slugifyDistinct(input: string, fallback: string): string {
-  const slug = slugify(input);
-  if (!NON_ASCII.test(input)) {
+export interface SlugifyDistinctOptions {
+  input: string;
+  fallback: string;
+}
+
+export function slugifyDistinct(options: SlugifyDistinctOptions): string {
+  const slug = slugify(options.input);
+  if (!NON_ASCII.test(options.input)) {
     return slug;
   }
-  const hash = createHash("sha256").update(input.normalize("NFC")).digest("hex").slice(0, 8);
-  return `${slug || fallback}-${hash}`;
+  const hash = createHash("sha256")
+    .update(options.input.normalize("NFC"))
+    .digest("hex")
+    .slice(0, 8);
+  return `${slug || options.fallback}-${hash}`;
 }
