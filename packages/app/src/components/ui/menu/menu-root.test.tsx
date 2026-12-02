@@ -2,12 +2,13 @@
  * @vitest-environment jsdom
  */
 import React, { createRef } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Text, type View } from "react-native";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MenuRoot, MenuTrigger } from "./menu-root";
 
 beforeEach(() => vi.stubGlobal("React", React));
+afterEach(cleanup);
 
 describe("MenuTrigger", () => {
   it("forwards its rendered trigger to callers", () => {
