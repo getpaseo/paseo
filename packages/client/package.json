@@ -38,6 +38,10 @@
       "types": "./dist/node/lean.d.ts",
       "default": "./dist/node/lean.js"
     },
+    "./node/network-tunnel": {
+      "types": "./dist/node/network-tunnel.d.ts",
+      "default": "./dist/node/network-tunnel.js"
+    },
     "./internal/hosts": {
       "types": "./dist/hosts/index.d.ts",
       "default": "./dist/hosts/index.js"

@@ -19,6 +19,7 @@ import { HostTransportBudget } from "./buffering.js";
 import { createSshTunnel, type SshTunnel } from "./ssh-tunnel.js";
 
 export interface HostTransportOptions {
+  minimumRelaySecurityMode?: "protected";
   webSocketAgent?: (url: string) => Agent | undefined;
   /** Environment for the `ssh` child of ssh:// hosts; defaults to this process's environment. */
   sshEnv?: NodeJS.ProcessEnv;
@@ -156,7 +157,8 @@ export function createHostTransportFactory(
   // Rises to "protected" once the daemon negotiates it, so a later attempt
   // cannot be downgraded to legacy endpoint security.
   let securityFloor: SecurityMode | undefined =
-    target.kind === "socket" ? target.offer?.minimumSecurityMode : undefined;
+    options.minimumRelaySecurityMode ??
+    (target.kind === "socket" ? target.offer?.minimumSecurityMode : undefined);
   return (attemptOptions) =>
     deferredTransport(async (scope) => {
       let sshTunnel: SshTunnel | null = null;
