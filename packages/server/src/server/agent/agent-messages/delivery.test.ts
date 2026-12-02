@@ -3008,3 +3008,96 @@ test("retrying a direct send that is already queued returns its queued receipt w
   ]);
   await recipient.delivery.close();
 });
+
+test("lazy direct-send attachments resolve only when queued and preserve order ahead of concurrent arrivals", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const recipient = createRecipient({ store });
+
+  // Direct send on an empty queue runs immediately without invoking resolveAttachments.
+  let emptyResolverCalls = 0;
+  await recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      messageId: "direct-empty",
+      prompt: "Look",
+      text: "Look",
+      resolveAttachments: async () => {
+        emptyResolverCalls += 1;
+        return [];
+      },
+    },
+    async () => ({ disposition: "turn_started", started: Promise.resolve() }),
+  );
+  expect(emptyResolverCalls).toBe(0);
+
+  const planned = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-1",
+    text: "Plan first",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.tick();
+
+  let finishAttachments!: () => void;
+  const attachmentGate = new Promise<void>((resolve) => {
+    finishAttachments = resolve;
+  });
+  let queuedResolverCalls = 0;
+  const directPromise = recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      messageId: "direct-img",
+      prompt: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+      text: "",
+      sessionMode: "bypassPermissions",
+      resolveAttachments: async () => {
+        queuedResolverCalls += 1;
+        await attachmentGate;
+        return [
+          {
+            type: "github_issue",
+            mimeType: "application/github-issue",
+            number: 7,
+            title: "Attached context",
+            url: "https://example.com/7",
+          },
+        ];
+      },
+    },
+    async () => ({ disposition: "turn_started", started: Promise.resolve() }),
+  );
+
+  // Another message arrives while resolveAttachments is still pending.
+  const later = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "later-1",
+    text: "Later message",
+    sessionMode: "default",
+    activeTurnBehavior: "queue",
+  });
+
+  finishAttachments();
+  const directResult = await directPromise;
+  const directReceipt = expectQueuedReceipt(directResult);
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  expect(queuedResolverCalls).toBe(1);
+  // Store order matches admission order: direct-img stays ahead of later-1 with its attachment.
+  expect(await store.listByRecipient("recipient")).toMatchObject([
+    { id: "direct-img", attachments: [{ type: "github_issue", number: 7 }] },
+    { id: "later-1" },
+  ]);
+
+  await recipient.endTurn();
+  await expect(directReceipt.dispatched).resolves.toBe("turn_started");
+  await recipient.endTurn();
+  await expect(later.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent.map(({ ids, mode }) => ({ ids, mode }))).toEqual([
+    { ids: ["plan-1"], mode: "plan" },
+    { ids: ["direct-img"], mode: "bypassPermissions" },
+    { ids: ["later-1"], mode: "default" },
+  ]);
+  await recipient.delivery.close();
+});

@@ -346,6 +346,8 @@ export interface SendDirectPromptParams extends SendPromptToAgentParams {
   text?: string;
   /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
   attachments?: readonly AgentAttachment[];
+  /** Lazy attachment persistence invoked only when a direct prompt is queued behind a boundary. */
+  resolveAttachments?: () => Promise<AgentAttachment[]>;
   /** The sender's identity for retries of `messageId` when queued behind a boundary. */
   fingerprint?: string;
   /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
@@ -459,14 +461,24 @@ async function resolvePromptSource(
 export async function sendPromptToAgent(
   params: SendDirectPromptParams,
 ): Promise<SendDirectPromptResult> {
-  const { agentMessages, source, messageId, text, attachments, fingerprint, resumesTurn, ...send } =
-    params;
+  const {
+    agentMessages,
+    source,
+    messageId,
+    text,
+    attachments,
+    resolveAttachments,
+    fingerprint,
+    resumesTurn,
+    ...send
+  } = params;
   return agentMessages.sendDirect(
     {
       recipientId: params.agentId,
       prompt: params.prompt,
       text,
       attachments,
+      resolveAttachments,
       uploadedImages: params.uploadedImages,
       source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
       messageId,

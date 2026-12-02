@@ -137,6 +137,8 @@ interface DirectPrompt {
   text?: string;
   /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
   attachments?: readonly AgentAttachment[];
+  /** Lazy attachment persistence invoked only when a direct prompt is queued behind a boundary. */
+  resolveAttachments?: () => Promise<AgentAttachment[]>;
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
   messageId?: string;
@@ -967,10 +969,24 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
   }
 
-  /** The store is called before this first yields, so saved order is admission order. */
-  async function save(item: Admitted, insertBeforeId?: string): Promise<void> {
+  /** The store is called before this first yields (unless attachments are resolved lazily). */
+  async function save(
+    item: Admitted,
+    insertBeforeId?: string,
+    resolveAttachments?: () => Promise<AgentAttachment[]>,
+  ): Promise<void> {
     const { recipientId, id, urgency, held } = item;
     try {
+      if (resolveAttachments) {
+        item.attachments = [...(await resolveAttachments())];
+      }
+      if (!item.text.trim() && !item.attachments.length) {
+        throw new Error("Agent message is empty");
+      }
+      const inboxMessages = inboxes.get(recipientId)?.messages;
+      const itemIndex = inboxMessages ? inboxMessages.indexOf(item) : -1;
+      const storeInsertBeforeId =
+        (itemIndex >= 0 ? inboxMessages?.[itemIndex + 1]?.id : undefined) ?? insertBeforeId;
       const result = await store.enqueue({
         recipientId,
         id,
@@ -985,7 +1001,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         fingerprint: item.fingerprint,
         urgency,
         held,
-        ...(insertBeforeId ? { insertBeforeId } : {}),
+        ...(storeInsertBeforeId ? { insertBeforeId: storeInsertBeforeId } : {}),
       });
       if (result.status === "conflict") throw new Error("agent_request_key_conflict");
       if (result.status === "full")
@@ -1154,12 +1170,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   async function enqueueMessage(
     message: Message,
-    insertBeforeId?: string,
+    options: {
+      insertBeforeId?: string;
+      resolveAttachments?: () => Promise<AgentAttachment[]>;
+    } = {},
   ): Promise<AgentMessageReceipt> {
     if (closed) throw new Error("Agent message delivery is closed");
     const { recipientId, fingerprint } = message;
+    const { insertBeforeId, resolveAttachments } = options;
     const attachments = [...(message.attachments ?? [])];
-    if (!message.text.trim() && !attachments.length) throw new Error("Agent message is empty");
+    if (!message.text.trim() && !attachments.length && !resolveAttachments) {
+      throw new Error("Agent message is empty");
+    }
     const id = message.messageId ?? randomUUID();
     const queued = inboxes.get(recipientId)?.messages.find((entry) => entry.id === id);
     if (queued) {
@@ -1188,10 +1210,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     );
     item.beforeDispatch = message.beforeDispatch;
     item.onDispatch = message.onDispatch;
-    item.saved = save(item, insertBeforeId);
-    item.saved.catch(() => undefined);
-    // Its place is taken now, so a Stop or a prompt sent during the write finds it.
+    // Admit into memory first so a lazy attachment resolver still preserves exact queue order.
     if (item.state === "queued") admit(item, insertBeforeId);
+    item.saved = save(item, insertBeforeId, resolveAttachments);
+    item.saved.catch(() => undefined);
     await item.saved;
     announceEnqueued(recipientId, id, source);
     return item.receipt;
@@ -1218,7 +1240,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         fingerprint: direct.fingerprint,
         onDispatch: direct.onDispatch,
       },
-      insertBeforeId,
+      { insertBeforeId, resolveAttachments: direct.resolveAttachments },
     );
   }
 
