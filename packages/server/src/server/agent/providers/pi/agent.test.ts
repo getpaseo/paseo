@@ -2686,6 +2686,23 @@ describe("PiRpcAgentSession", () => {
     ]);
   });
 
+  test("requests session reload when settings change after Stop retires Pi", async () => {
+    const { pi, session } = await createSession();
+    try {
+      await session.startTurn("hello");
+      pi.latestSession().emit({ type: "process_exit", error: "Pi stopped", stopTimedOut: true });
+
+      await expect(session.setModel("openai/gpt-4o")).rejects.toThrow(
+        /after its process was stopped/,
+      );
+      await expect(session.setThinkingOption("high")).rejects.toThrow(
+        /after its process was stopped/,
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
   test("fails the active turn when the Pi process exits mid-turn", async () => {
     const { pi, session, events } = await createSession();
 

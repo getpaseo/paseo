@@ -14,9 +14,9 @@ import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
 import { usePublishPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
-import { useSessionStore } from "@/stores/session-store";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { formatFileSize } from "@/utils/format-file-size";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
@@ -40,7 +40,8 @@ export function FilePane({
   navigationRevision: number;
 }) {
   const { t } = useTranslation();
-  const connected = useSessionStore((state) => Boolean(state.sessions[serverId]?.client));
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId);
+  const isHostUnavailable = connectionStatus === "offline" || connectionStatus === "error";
   const root = workspaceRoot.trim();
   const path = location.path.trim();
   const target = useMemo(
@@ -92,7 +93,7 @@ export function FilePane({
   );
 
   let body;
-  if (!connected && target) {
+  if (isHostUnavailable && snapshot.status !== "ready" && target) {
     body = <Text style={styles.errorText}>{t("workspace.terminal.hostDisconnected")}</Text>;
   } else if (!handle || snapshot.status === "loading") {
     return (

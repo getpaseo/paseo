@@ -552,8 +552,27 @@ describe("lifecycle hook SDK types", () => {
           const path: string = worktree.path;
           const branch: string = worktree.branch;
           const source: string = worktree.sourceCheckout;
+          const untrusted: boolean = worktree.untrusted;
+          void path;
+          void branch;
+          void source;
+          void untrusted;
+          // @ts-expect-error Trust status is read-only.
+          worktree.untrusted = false;
           // @ts-expect-error Worktree facts have no workspace identity.
           worktree.workspaceId;
+        });
+        server.addHook("workspace.create.after", async ({ workspace }) => {
+          const untrusted: boolean = workspace.untrusted;
+          void untrusted;
+          // @ts-expect-error Trust status is read-only.
+          workspace.untrusted = false;
+        });
+        server.addHook("workspace.archive.after", async ({ workspace }) => {
+          const untrusted: boolean = workspace.untrusted;
+          void untrusted;
+          // @ts-expect-error Trust status is read-only.
+          workspace.untrusted = false;
         });
         server.addHook("workspace.create.before", async ({ request }) => ({ ...request, title: "Changed" }));
         server.addHook("workspace.create.before", async () => {});
