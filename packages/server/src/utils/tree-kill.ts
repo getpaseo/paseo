@@ -110,7 +110,7 @@ interface PosixProcess {
 
 const execFileAsync = promisify(execFile);
 
-async function readPosixProcessTable(timeoutMs: number): Promise<PosixProcess[]> {
+export async function readPosixProcessTable(timeoutMs: number): Promise<PosixProcess[]> {
   const { stdout } = await execFileAsync(
     "ps",
     ["-A", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart="],
@@ -139,10 +139,19 @@ async function readPosixProcessTable(timeoutMs: number): Promise<PosixProcess[]>
 export class CapturedProcessDescendants {
   private readonly startedByPid = new Map<number, string>();
 
+  constructor(
+    private readonly effects: {
+      readProcessTable?: typeof readPosixProcessTable;
+      signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
+    } = {},
+  ) {}
+
   async capture(child: TreeKillTarget): Promise<void> {
     if (process.platform === "win32" || !child.pid || isProcessExited(child)) return;
-    const snapshot = await readPosixProcessTable(750);
-    if (!isProcessExited(child)) this.rememberDescendants(snapshot, [child.pid]);
+    const pid = child.pid;
+    const snapshot = await (this.effects.readProcessTable ?? readPosixProcessTable)(750);
+    // The snapshot can contain live tools even if their parent exited while ps was running.
+    this.rememberDescendants(snapshot, [pid]);
   }
 
   async confirmExit(timeoutMs: number): Promise<void> {
@@ -152,7 +161,7 @@ export class CapturedProcessDescendants {
       const remaining = Math.ceil(deadline - performance.now());
       if (remaining <= 0) throw new Error("Tool processes did not exit after SIGKILL");
 
-      const snapshot = await readPosixProcessTable(remaining);
+      const snapshot = await (this.effects.readProcessTable ?? readPosixProcessTable)(remaining);
       const survivors = snapshot.filter((entry) => this.isOwnedAndRunning(entry));
       if (survivors.length === 0) {
         this.startedByPid.clear();
@@ -166,7 +175,7 @@ export class CapturedProcessDescendants {
       for (const entry of snapshot) {
         if (!this.isOwnedAndRunning(entry)) continue;
         try {
-          process.kill(entry.pid, "SIGKILL");
+          (this.effects.signalProcess ?? process.kill)(entry.pid, "SIGKILL");
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
         }

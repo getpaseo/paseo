@@ -981,6 +981,45 @@ describe("paseo daemon bootstrap", () => {
     }
   });
 
+  test("rejects cross-origin .localhost subdomain and sibling 127.x.y.z origins on /ws and HTTP CORS", async () => {
+    const daemonHandle = await createTestPaseoDaemon();
+    const { port } = daemonHandle;
+    const wsUrl = `ws://127.0.0.1:${port}/ws`;
+    try {
+      for (const host of [`localhost:${port}`, `127.0.0.1:${port}`]) {
+        for (const badOrigin of [`http://evil.localhost:${port}`, `http://127.0.0.2:${port}`]) {
+          await expect(
+            probeWebSocketConnection(wsUrl, { host, origin: badOrigin }),
+          ).resolves.toEqual({ status: "rejected", statusCode: 403 });
+
+          const corsRes = await httpGetWithHost(port, host, "/api/health", { Origin: badOrigin });
+          expect(corsRes.status).toBe(200);
+          expect(corsRes.headers.get("access-control-allow-origin")).toBeNull();
+        }
+      }
+
+      // Canonical loopback aliases and exact same-origin requests remain allowed.
+      const allowedCases = [
+        { host: `localhost:${port}`, origin: `http://127.0.0.1:${port}` },
+        { host: `127.0.0.1:${port}`, origin: `http://localhost:${port}` },
+        { host: `localhost:${port}`, origin: `http://[::1]:${port}` },
+        { host: `evil.localhost:${port}`, origin: `http://evil.localhost:${port}` },
+        { host: `127.0.0.2:${port}`, origin: `http://127.0.0.2:${port}` },
+      ];
+      for (const { host, origin } of allowedCases) {
+        await expect(probeWebSocketConnection(wsUrl, { host, origin })).resolves.toEqual({
+          status: "connected",
+        });
+
+        const corsRes = await httpGetWithHost(port, host, "/api/health", { Origin: origin });
+        expect(corsRes.status).toBe(200);
+        expect(corsRes.headers.get("access-control-allow-origin")).toBe(origin);
+      }
+    } finally {
+      await daemonHandle.close();
+    }
+  });
+
   test("relay config changes during Hub enrollment reach the live runtime", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-relay-startup-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");

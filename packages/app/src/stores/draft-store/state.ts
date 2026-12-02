@@ -38,7 +38,11 @@ export function editDraftRecordText(
   text: string,
   now: number,
 ): DraftRecord {
-  if (record?.lifecycle === "active" && record.input.text === text) return record;
+  if (
+    record?.input.text === text &&
+    (record.lifecycle === "active" || record.lifecycle === "abandoned")
+  )
+    return record;
   const attachments = record?.lifecycle === "active" ? record.input.attachments : [];
   return {
     input: { text, attachments },

@@ -695,6 +695,82 @@ test("runtime info cannot reconnect after Stop fails to retire an in-flight reco
   }
 });
 
+test.each(["spawn", "initialize", "spawn timeout"])(
+  "Stop waits for a reconnect stalled in %s to exit before acknowledging",
+  async (phase) => {
+    const workdir = mkdtempSync(join(tmpdir(), "codex-stop-initializing-reconnect-"));
+    const initial = createFakeCodexAppServer();
+    const reconnect = createFakeCodexAppServer({ initialize: () => new Promise(() => {}) });
+    const replacement = createFakeCodexAppServer();
+    const spawnStarted = Promise.withResolvers<void>();
+    const releaseSpawn = Promise.withResolvers<void>();
+    const exiting = vi.fn();
+    reconnect.child.once("exit", exiting);
+    const servers = [initial, reconnect, replacement];
+    const session = new CodexAppServerAgentSession(
+      { provider: "codex", cwd: workdir },
+      null,
+      logger,
+      async () => {
+        const current = servers.shift();
+        if (!current) throw new Error("No fake Codex app-server available");
+        if (current === reconnect) {
+          spawnStarted.resolve();
+          await releaseSpawn.promise;
+        }
+        return current.child;
+      },
+    );
+
+    try {
+      await session.connect();
+      const first = session.run("save the thread");
+      await initial.waitForTurnStart();
+      initial.startsTurn({ threadId: "thread-1", turnId: "first-turn" });
+      initial.completeTurn();
+      await expect(first).resolves.toMatchObject({ sessionId: "thread-1" });
+      initial.disconnect();
+
+      if (phase === "initialize") releaseSpawn.resolve();
+      const pending = expect(session.startTurn("do not send")).rejects.toThrow(
+        "canceled before starting",
+      );
+      await spawnStarted.promise;
+      if (phase === "initialize") await reconnect.waitForRequest("initialize");
+      const acknowledged = vi.fn();
+      if (phase === "spawn timeout") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const refused = expect(session.interrupt()).rejects.toThrow(
+          "Codex pending app-server spawn",
+        );
+        await vi.advanceTimersByTimeAsync(5_100);
+        await refused;
+        await expect(session.getRuntimeInfo()).rejects.toThrow("Try Stop again");
+        expect(replacement.requests()).toEqual([]);
+        vi.useRealTimers();
+      }
+
+      const stopping = session.interrupt().then(acknowledged);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (phase !== "initialize") expect(acknowledged).not.toHaveBeenCalled();
+      releaseSpawn.resolve();
+
+      await stopping;
+      expect(exiting).toHaveBeenCalledOnce();
+      await pending;
+      expect(reconnect.requests().map(({ method }) => method)).not.toContain("thread/resume");
+
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({ sessionId: "thread-1" });
+      expect(replacement.requests().map(({ method }) => method)).toContain("thread/resume");
+    } finally {
+      vi.useRealTimers();
+      releaseSpawn.resolve();
+      await session.close();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("Stop cancels child tool rows when retiring a reconnect during thread resume", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "codex-stop-reconnect-child-tool-"));
   const initial = createFakeCodexAppServer();

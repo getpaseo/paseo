@@ -181,7 +181,11 @@ import {
 } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
-import { buildAgentPrompt, resolveAgentPrompt } from "./agent/prompt-attachments.js";
+import {
+  buildAgentPrompt,
+  resolveAgentPrompt,
+  type ResolvedAgentPrompt,
+} from "./agent/prompt-attachments.js";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
   getAgentStreamEventTurnId,
@@ -2426,30 +2430,35 @@ export class Session {
           "agent.session.forward_stream",
         );
 
-        this.forwardAgentStream(event, serializedEvent);
-
         // An internal agent streams only to clients subscribed to it by id;
         // session-wide prompts would surface it everywhere.
         const internal = this.agentManager.getAgent(event.agentId)?.internal === true;
-        if (event.event.type === "permission_requested" && !internal) {
-          this.emit({
-            type: "agent_permission_request",
-            payload: {
-              agentId: event.agentId,
-              request: event.event.request,
-            },
-          });
-        } else if (event.event.type === "permission_resolved") {
-          // A provider event is not the outcome of whichever request is currently running.
-          this.emitSubscribedEvent({
-            type: "agent_permission_resolved",
-            payload: {
-              agentId: event.agentId,
-              requestId: event.event.requestId,
-              resolution: event.event.resolution,
-            },
-          });
-        }
+        const streamEventWithTimestamp =
+          event.timestamp !== undefined ? event : { ...event, timestamp: new Date().toISOString() };
+        this.agentUpdates.runAfterUpdates(event.agentId, () => {
+          if (this.isCleanedUp) return;
+          this.forwardAgentStream(streamEventWithTimestamp, serializedEvent);
+
+          if (event.event.type === "permission_requested" && !internal) {
+            this.emit({
+              type: "agent_permission_request",
+              payload: {
+                agentId: event.agentId,
+                request: event.event.request,
+              },
+            });
+          } else if (event.event.type === "permission_resolved") {
+            // A provider event is not the outcome of whichever request is currently running.
+            this.emitSubscribedEvent({
+              type: "agent_permission_resolved",
+              payload: {
+                agentId: event.agentId,
+                requestId: event.event.requestId,
+                resolution: event.event.resolution,
+              },
+            });
+          }
+        });
 
         // Title updates may be applied asynchronously after agent creation.
       },
@@ -5011,6 +5020,15 @@ export class Session {
         throw new Error("Session is not authorized to create an agent");
       }
       const agentInput = request.agent;
+      const preResolvedAgentPrompt = agentInput
+        ? await resolveAgentPrompt({
+            paseoHome: this.paseoHome,
+            text: agentInput.initialPrompt?.trim() ?? "",
+            images: agentInput.images,
+            attachments: agentInput.attachments,
+            logger: this.sessionLogger,
+          })
+        : undefined;
       const creation = await this.creationService.create(
         {
           kind: "workspace",
@@ -5067,6 +5085,7 @@ export class Session {
                   },
                   id,
                   onReady,
+                  preResolvedAgentPrompt,
                 );
               }
             : undefined,
@@ -5179,6 +5198,7 @@ export class Session {
     msg: CreateAgentRequestMessage,
     agentId?: string,
     onAgentReady?: (agent: AgentSnapshotPayload) => Promise<void>,
+    preResolvedPrompt?: ResolvedAgentPrompt,
   ): Promise<CreatedAgent> {
     const {
       config,
@@ -5209,6 +5229,16 @@ export class Session {
       }
       this.validatePublicAgentWorkspaceIntent(msg);
       const trimmedPrompt = initialPrompt?.trim();
+      // Reject attachments before provisioning a workspace or worktree.
+      const resolvedPrompt =
+        preResolvedPrompt ??
+        (await resolveAgentPrompt({
+          paseoHome: this.paseoHome,
+          text: trimmedPrompt ?? "",
+          images,
+          attachments,
+          logger: this.sessionLogger,
+        }));
       const { provisionalTitle } = resolveCreateAgentTitles({
         configTitle: config.title,
         initialPrompt: trimmedPrompt,
@@ -5263,6 +5293,7 @@ export class Session {
           outputSchema,
           images,
           attachments,
+          resolvedPrompt,
           labels: resolvedIntent.intent.labels,
           metadata: msg.metadata,
           env,
@@ -9875,6 +9906,7 @@ export class Session {
         text: msg.text,
         images: msg.images,
         attachments: msg.attachments,
+        logger: this.sessionLogger,
       });
       const providerSwitch: QueuedProviderSwitch = {
         provider: msg.provider,
@@ -9914,11 +9946,25 @@ export class Session {
         );
         return;
       }
-      const send = async (beforeDispatch: () => Promise<void>) => {
+      let switchQueued = false;
+      const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
         // The switch takes its place in the agent's message order, so a message sent while the
         // target opens runs after it, on the target.
         const switched = await this.agentMessages.sendDirect(
-          { recipientId: agentId, prompt, uploadedImages, messageId: msg.messageId },
+          {
+            recipientId: agentId,
+            prompt,
+            text: msg.text,
+            attachments: msg.images?.length ? undefined : msg.attachments,
+            ...(msg.images?.length
+              ? { resolveAttachments: () => this.queuedAttachments(msg) }
+              : {}),
+            uploadedImages,
+            messageId: msg.messageId,
+            sessionMode: providerSwitch.modeId ?? undefined,
+            providerSwitch,
+            fingerprint: fingerprintRequest(request),
+          },
           (joined) =>
             startProviderSwitchTurn({
               agentManager: this.agentManager,
@@ -9931,6 +9977,15 @@ export class Session {
               beforeDispatch,
             }),
         );
+        if (switched.disposition === "queued") {
+          switchQueued = true;
+          void switched.receipt.dispatched.catch((error) => {
+            if (error instanceof Error && error.name === "AbortError") return;
+            this.handleAgentRunError(agentId, error, "Failed to dispatch queued provider switch");
+          });
+          await this.agentQueue.flush({ agentId });
+          return "queued";
+        }
         const stored = await this.agentStorage.get(agentId);
         if (stored && !stored.title && !stored.lastUserMessageAt) {
           const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: msg.text });
@@ -9961,6 +10016,12 @@ export class Session {
             requestId: msg.requestId,
             agentId,
             accepted: true,
+            ...(switchQueued
+              ? {
+                  deliveryStatus: "queued" as const,
+                  messageId: msg.messageId,
+                }
+              : {}),
             ...(agentPayload ? { agent: agentPayload } : {}),
             error: null,
           },
@@ -10078,6 +10139,7 @@ export class Session {
         text: msg.text,
         images: msg.images,
         attachments: msg.attachments,
+        logger: this.sessionLogger,
       });
       this.sessionLogger.trace(
         {
@@ -10131,7 +10193,7 @@ export class Session {
           this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
         });
       };
-      const send = async (beforeDispatch: () => Promise<void>) => {
+      const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
@@ -10139,14 +10201,27 @@ export class Session {
           agentStorage: this.agentStorage,
           agentId,
           prompt,
+          text: msg.text,
+          attachments: msg.images?.length ? undefined : msg.attachments,
+          ...(msg.images?.length ? { resolveAttachments: () => this.queuedAttachments(msg) } : {}),
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           messageId: msg.messageId,
+          fingerprint,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
           sessionMode: msg.sessionMode,
           clearPendingPermissions: true,
           beforeDispatch,
           logger: this.sessionLogger,
         });
+        if (result.disposition === "queued") {
+          queuedReceipt = result.receipt;
+          void result.receipt.dispatched.catch((error) => {
+            if (error instanceof Error && error.name === "AbortError") return;
+            this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
+          });
+          await this.agentQueue.flush({ agentId });
+          return "queued";
+        }
         if (result.disposition === "turn_started") {
           await waitForAgentRunStartWithTimeout(
             this.agentManager,

@@ -204,3 +204,154 @@ test("paseo.agents.ref().send with activeTurnBehavior queue works while running 
     await close();
   }
 });
+
+/** A Claude recipient running an initial turn, with named turn gates to inspect each mode transition. */
+async function createModeBoundaryRecipient(input: {
+  initialModeId: string;
+  title: string;
+  initialPrompt: string;
+  heldPrompts: readonly string[];
+}) {
+  const artifacts = path.resolve(".artifacts");
+  await mkdir(artifacts, { recursive: true });
+  const root = await mkdtemp(path.join(artifacts, "agent-mode-boundary-"));
+  const executedTurns: Array<{ prompt: string; modeId: string | undefined }> = [];
+  const gates = new Map<string, { promise: Promise<void>; release: () => void }>();
+  for (const prompt of [input.initialPrompt, ...input.heldPrompts]) {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    gates.set(prompt, { promise, release });
+  }
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      onStartTurn: (prompt, config) => {
+        executedTurns.push({ prompt: String(prompt), modeId: config.modeId });
+      },
+      beforeTurnComplete: async (prompt) => {
+        const text = String(prompt);
+        for (const [needle, gate] of gates) {
+          if (text.includes(needle)) {
+            await gate.promise;
+            return;
+          }
+        }
+      },
+    }),
+    paseoHomeRoot: path.join(root, "daemon"),
+    staticDir: path.join(root, "static"),
+    cleanup: false,
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const close = async () => {
+    for (const gate of gates.values()) {
+      gate.release();
+    }
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  };
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: root,
+      modeId: input.initialModeId,
+      title: input.title,
+    });
+    await client.sendMessage(agent.id, input.initialPrompt);
+    await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "running");
+    const releaseTurn = (prompt: string) => {
+      gates.get(prompt)?.release();
+    };
+    const waitForTurn = async (index: number) => {
+      await expect.poll(() => executedTurns.length, { timeout: 10_000 }).toBe(index + 1);
+      return executedTurns[index];
+    };
+    return { agent, client, releaseTurn, waitForTurn, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+test("a direct broader-mode send behind a queued plan-mode message runs as two separate turns in their respective modes", async () => {
+  const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
+    initialModeId: "default",
+    title: "Mode Boundary Worker",
+    initialPrompt: "Initial work",
+    heldPrompts: ["Inspect files read-only"],
+  });
+  try {
+    const queuedReceipt = await client.sendAgentMessage(agent.id, "Inspect files read-only", {
+      activeTurnBehavior: "queue",
+      sessionMode: "plan",
+    });
+    expect(queuedReceipt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "queue" });
+
+    const directReceipt = await client.sendAgentMessage(agent.id, "Edit production files", {
+      activeTurnBehavior: "interrupt",
+      sessionMode: "bypassPermissions",
+    });
+    expect(directReceipt).toMatchObject({
+      deliveryStatus: "queued",
+      activeTurnBehavior: "interrupt",
+    });
+
+    releaseTurn("Initial work");
+    expect(await waitForTurn(1)).toEqual({
+      prompt: "Inspect files read-only",
+      modeId: "plan",
+    });
+
+    releaseTurn("Inspect files read-only");
+    expect(await waitForTurn(2)).toEqual({
+      prompt: "Edit production files",
+      modeId: "bypassPermissions",
+    });
+    await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle");
+  } finally {
+    await close();
+  }
+});
+
+test("a direct bypassPermissions send behind a queued implicit-mode message on a restricted-mode agent runs as two separate turns", async () => {
+  const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
+    initialModeId: "always-ask",
+    title: "Implicit Mode Worker",
+    initialPrompt: "Initial restricted turn",
+    heldPrompts: ["Queued in existing mode"],
+  });
+  try {
+    const queuedReceipt = await client.sendAgentMessage(agent.id, "Queued in existing mode", {
+      activeTurnBehavior: "queue",
+    });
+    expect(queuedReceipt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "queue" });
+
+    const directReceipt = await client.sendAgentMessage(agent.id, "Apply edits in bypass mode", {
+      activeTurnBehavior: "interrupt",
+      sessionMode: "bypassPermissions",
+    });
+    expect(directReceipt).toMatchObject({
+      deliveryStatus: "queued",
+      activeTurnBehavior: "interrupt",
+    });
+
+    releaseTurn("Initial restricted turn");
+    expect(await waitForTurn(1)).toEqual({
+      prompt: "Queued in existing mode",
+      modeId: "always-ask",
+    });
+
+    releaseTurn("Queued in existing mode");
+    expect(await waitForTurn(2)).toEqual({
+      prompt: "Apply edits in bypass mode",
+      modeId: "bypassPermissions",
+    });
+    await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle");
+  } finally {
+    await close();
+  }
+});

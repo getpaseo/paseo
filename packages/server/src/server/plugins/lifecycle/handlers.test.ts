@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { validateBeforeResult, PluginHookHandlers } from "./index.js";
+import { describeHookWorkspace, validateBeforeResult, PluginHookHandlers } from "./index.js";
 
 const paseo = createPaseoApi(
   new DaemonClient({ url: "ws://127.0.0.1:1/ws", clientId: "lifecycle-unit" }),
@@ -603,4 +603,31 @@ test("agent creation hooks keep the workspace, including from plugins that omit 
   await expect(
     validateBeforeResult("agent.create.before", request, { ...request, workspaceId: "wks_b" }),
   ).rejects.toThrow("agent.create.before hooks cannot change the workspace");
+});
+
+test("describeHookWorkspace exposes untrusted based on untrustedSource", () => {
+  const base = {
+    workspaceId: "wks_1",
+    projectId: "prj_1",
+    cwd: "/work/a",
+    kind: "worktree" as const,
+    displayName: "pr-42",
+    title: null,
+    metadata: {},
+    createdAt: "2026-04-22T00:00:00.000Z",
+    updatedAt: "2026-04-22T00:00:00.000Z",
+    archivedAt: null,
+  };
+  expect(describeHookWorkspace(base)).toMatchObject({ id: "wks_1", untrusted: false });
+  expect(
+    describeHookWorkspace({
+      ...base,
+      untrustedSource: {
+        kind: "change_request",
+        forge: "github",
+        number: 42,
+        headRepository: "fork-owner/repo",
+      },
+    }),
+  ).toMatchObject({ id: "wks_1", untrusted: true });
 });

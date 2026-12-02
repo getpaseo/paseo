@@ -1,8 +1,9 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { describe, expect, test, vi } from "vitest";
 
+import { CapturedProcessDescendants, readPosixProcessTable } from "../../../../utils/tree-kill.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import {
   createCodexAppServerChildProcess,
@@ -291,7 +292,8 @@ describe("Codex stdout byte admission", () => {
 test.skipIf(process.platform === "win32")(
   "dispose confirms a tool exits even if the app-server exits first",
   () =>
-    withStubbornTool(async (client, owner, toolPid) => {
+    withStubbornTool(async (owner, toolPid) => {
+      const client = new CodexAppServerClient(owner, createTestLogger());
       await client.dispose();
       expect(owner.signalCode).toBe("SIGTERM");
       expect(isExecutingProcess(toolPid)).toBe(false);
@@ -299,31 +301,60 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
-  "dispose can retry a surviving tool after the app-server exits",
+  "dispose retains tools found by a snapshot when the app-server exits during capture",
   () =>
-    withStubbornTool(async (client, owner, toolPid) => {
-      const kill = process.kill.bind(process);
-      const mock = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-        if (pid === toolPid && signal === "SIGKILL") {
-          throw Object.assign(new Error("Cannot signal tool"), { code: "EPERM" });
-        }
-        return kill(pid, signal);
+    withStubbornTool(async (owner, toolPid) => {
+      let captured = false;
+      const descendants = new CapturedProcessDescendants({
+        readProcessTable: async (timeoutMs) => {
+          const snapshot = await readPosixProcessTable(timeoutMs);
+          if (!captured) {
+            captured = true;
+            expect(snapshot).toContainEqual(
+              expect.objectContaining({ pid: toolPid, parentPid: owner.pid }),
+            );
+            const exited = once(owner, "exit");
+            owner.kill("SIGTERM");
+            await exited;
+            expect(isExecutingProcess(toolPid)).toBe(true);
+          }
+          return snapshot;
+        },
       });
-      try {
-        await expect(client.dispose()).rejects.toThrow("Cannot signal tool");
-        expect(owner.signalCode).toBe("SIGTERM");
-        expect(isExecutingProcess(toolPid)).toBe(true);
-      } finally {
-        mock.mockRestore();
-      }
+      const client = new CodexAppServerClient(owner, createTestLogger(), undefined, descendants);
 
       await client.dispose();
       expect(isExecutingProcess(toolPid)).toBe(false);
     }),
 );
 
+test.skipIf(process.platform === "win32")(
+  "dispose can retry a surviving tool after the app-server exits",
+  () =>
+    withStubbornTool(async (owner, toolPid) => {
+      let failSignal = true;
+      const descendants = new CapturedProcessDescendants({
+        signalProcess: (pid, signal) => {
+          if (failSignal && pid === toolPid) {
+            throw Object.assign(new Error("Cannot signal tool"), { code: "EPERM" });
+          }
+          process.kill(pid, signal);
+        },
+      });
+      const client = new CodexAppServerClient(owner, createTestLogger(), undefined, descendants);
+
+      await expect(client.dispose()).rejects.toThrow("Cannot signal tool");
+      expect(owner.signalCode).toBe("SIGTERM");
+      expect(isExecutingProcess(toolPid)).toBe(true);
+
+      failSignal = false;
+      await client.dispose();
+      expect(isExecutingProcess(toolPid)).toBe(false);
+    }),
+);
+
 async function withStubbornTool(
-  run: (client: CodexAppServerClient, owner: ChildProcess, toolPid: number) => Promise<void>,
+  run: (owner: ChildProcessWithoutNullStreams, toolPid: number) => Promise<void>,
 ): Promise<void> {
   const owner = spawn(process.execPath, [
     "-e",
@@ -343,8 +374,7 @@ async function withStubbornTool(
     const [pid] = await once(lines, "line", { signal: AbortSignal.timeout(3_000) });
     toolPid = Number(pid);
     expect(toolPid).toBeGreaterThan(0);
-    const client = new CodexAppServerClient(owner, createTestLogger());
-    await run(client, owner, toolPid);
+    await run(owner, toolPid);
   } finally {
     lines.close();
     if (toolPid && isExecutingProcess(toolPid)) process.kill(toolPid, "SIGKILL");

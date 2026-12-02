@@ -81,6 +81,11 @@ describe("buildAgentLsFetchOptions", () => {
     });
   });
 
+  it("preserves empty values and punctuation in repeated label filters", () => {
+    const options = buildAgentLsFetchOptions({ label: ["tag=v=1,rc", "empty="] });
+    expect(options.filter?.labels).toEqual({ tag: "v=1,rc", empty: "" });
+  });
+
   it("asks the daemon for internal agents only with --internal", () => {
     expect(buildAgentLsFetchOptions({ background: true, global: true })).toEqual({
       filter: { includeBackground: true },
@@ -126,6 +131,17 @@ describe("buildAgentLsFetchOptions", () => {
 });
 
 describe("runLsCommand", () => {
+  it.each(["team", "=blue", "  =blue"])(
+    "rejects the whole listing when a label filter is malformed (%j)",
+    async (label) => {
+      await expect(
+        listAgents({ daemonTarget, label: ["bot=worker", label] }, async () =>
+          createPagingClient(),
+        ),
+      ).rejects.toMatchObject({ code: "INVALID_LABEL", message: `Invalid label format: ${label}` });
+    },
+  );
+
   it("includes agent snapshot metadata in JSON listings", async () => {
     const result = await listAgents({ daemonTarget, global: true }, async () =>
       createPagingClient(),

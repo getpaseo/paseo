@@ -8,8 +8,9 @@ import {
   type PluginSvgIcon,
 } from "@getpaseo/plugin";
 import type { PluginIcon } from "@getpaseo/plugin/client";
-import type { IconProps } from "@getpaseo/plugin/client/ui";
-import { SvgIcon } from "@/components/provider-icons";
+import type { IconProps, PluginProviderIconProps } from "@getpaseo/plugin/client/ui";
+import { SvgIcon, useProviderIcon } from "@/components/provider-icons";
+import { usePluginInstallationServerId } from "./installation-provider";
 
 /** Host surfaces may thin a Lucide stroke; SVG and plugin components ignore it. */
 type HostIconProps = PluginIconProps & { strokeWidth?: number };
@@ -152,4 +153,16 @@ export function Icon(props: IconProps): ReactElement | null {
   const size = props.size ?? 24;
   const color = props.color ?? "currentColor";
   return createElement(PluginIconView, { icon, size, color });
+}
+
+/** The kit `ProviderIcon`. Resolves built-in, catalog, or host-scoped plugin provider icons. */
+export function ProviderIcon({
+  provider,
+  hostId,
+  size = 24,
+  color = "currentColor",
+}: PluginProviderIconProps): ReactElement {
+  const installationServerId = usePluginInstallationServerId();
+  const icon = useProviderIcon(provider, hostId ?? installationServerId);
+  return createElement(icon, { size, color });
 }

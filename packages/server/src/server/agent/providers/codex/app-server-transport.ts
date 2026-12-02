@@ -238,13 +238,13 @@ export class CodexAppServerClient {
   private nextId = 1;
   private disposed = false;
   private disposal: Promise<void> | null = null;
-  private readonly descendants = new CapturedProcessDescendants();
   private stderrBuffer = "";
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly logger: Logger,
     private readonly getTraceContext: () => CodexAppServerTraceContext = () => ({}),
+    private readonly descendants = new CapturedProcessDescendants(),
   ) {
     // Split only on LF: U+2028/U+2029 are valid raw characters inside Codex JSON.
     const reader = new ProviderLineReader(

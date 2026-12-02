@@ -349,6 +349,19 @@ interface PendingCodexForegroundStart {
   } | null;
 }
 
+interface ConnectingCodexRuntime {
+  abort: AbortController;
+  client: CodexAppServerClient | null;
+  spawning: Promise<CodexAppServerClient> | null;
+}
+
+interface CodexInterruptRecovery {
+  client: CodexAppServerClient | null;
+  spawning?: Promise<CodexAppServerClient> | null;
+  connection?: Promise<void> | null;
+  beforeSubmission: boolean;
+}
+
 interface IdentifiedCodexInterrupt {
   client: CodexAppServerClient;
   threadId: string;
@@ -3883,8 +3896,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   } | null = null;
   private pendingForegroundStart: PendingCodexForegroundStart | null = null;
   private client: CodexAppServerClient | null = null;
-  private interruptRecovery: { client: CodexAppServerClient; beforeSubmission: boolean } | null =
-    null;
+  private interruptRecovery: CodexInterruptRecovery | null = null;
   private readonly background = new CodexBackgroundInventory((event) => this.emitEvent(event));
   private threadRollbackAvailable = true;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
@@ -3972,6 +3984,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private unpairedCompactionItemCompletions = 0;
   private connectionState: "disconnected" | "history-ready" | "connected" = "disconnected";
   private connectionPromise: Promise<void> | null = null;
+  private connectingRuntime: ConnectingCodexRuntime | null = null;
   private readonly startupAbort = new AbortController();
   private closed = false;
   private collaborationModes: Array<{
@@ -4083,13 +4096,20 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
 
-    const connectionPromise = this.establishConnection();
+    const runtime: ConnectingCodexRuntime = {
+      abort: new AbortController(),
+      client: null,
+      spawning: null,
+    };
+    this.connectingRuntime = runtime;
+    const connectionPromise = this.establishConnection(runtime);
     this.connectionPromise = connectionPromise;
     try {
       await connectionPromise;
     } finally {
       if (this.connectionPromise === connectionPromise) {
         this.connectionPromise = null;
+        this.connectingRuntime = null;
       }
     }
     if (this.closed) {
@@ -4097,21 +4117,39 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async establishConnection(): Promise<void> {
+  private async establishConnection(runtime: ConnectingCodexRuntime): Promise<void> {
     if (this.initialResumePurpose === "history") {
       this.stagedHistory = await this.readArchivedHistory();
       this.connectionState = "history-ready";
       return;
     }
+    const clients = new WeakMap<ChildProcessWithoutNullStreams, CodexAppServerClient>();
+    const clientFor = (child: ChildProcessWithoutNullStreams) => {
+      let client = clients.get(child);
+      if (!client) {
+        client = new CodexAppServerClient(child, this.logger, () => this.traceContext());
+        clients.set(child, client);
+      }
+      return client;
+    };
     const { client, initialized } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(this.harnessEnvironment),
-      spawn: this.spawnAppServer,
-      createClient: (child) =>
-        new CodexAppServerClient(child, this.logger, () => this.traceContext()),
+      spawn: async () => {
+        runtime.client = null;
+        runtime.spawning = null;
+        const child = Promise.resolve(this.spawnAppServer());
+        runtime.spawning = child.then((spawnedChild) => (runtime.client = clientFor(spawnedChild)));
+        await runtime.spawning;
+        return child;
+      },
+      createClient: clientFor,
+      // An aborted or late spawn uses the same verified disposal as Stop.
+      disposeUnownedChild: (child) => clientFor(child).dispose(),
       initializeParams: buildCodexAppServerInitializeParams(),
       logger: this.logger,
-      signal: this.startupAbort.signal,
+      signal: AbortSignal.any([this.startupAbort.signal, runtime.abort.signal]),
     });
+    runtime.abort.signal.throwIfAborted();
     if (this.closed) {
       await client.dispose();
       throw this.createClosedError();
@@ -4154,6 +4192,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         await this.applyDefaultModelAndThinking();
       }
 
+      runtime.abort.signal.throwIfAborted();
       if (this.closed) {
         throw this.createClosedError();
       }
@@ -5759,7 +5798,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   async interrupt(): Promise<void> {
     if (this.interruptRecovery) {
-      await this.retireInterruptedClient(this.interruptRecovery.client);
+      await this.finishInterruptRecovery(this.interruptRecovery);
       return;
     }
     const pendingStart = this.pendingForegroundStart;
@@ -5802,6 +5841,19 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private async interruptPendingStart(pendingStart: PendingCodexForegroundStart): Promise<void> {
     pendingStart.cancelRequested = true;
+    const connecting = this.connectingRuntime;
+    if (connecting) {
+      const recovery = (this.interruptRecovery ??= {
+        client: connecting.client ?? (connecting.spawning ? null : this.client),
+        spawning: connecting.spawning,
+        connection: this.connectionPromise,
+        beforeSubmission: true,
+      });
+      const retirement = this.finishInterruptRecovery(recovery);
+      connecting.abort.abort(new AgentTurnStartCanceledError());
+      await retirement;
+      return;
+    }
     if (!this.client) {
       await withTimeout({
         promise: pendingStart.promise,
@@ -5870,13 +5922,25 @@ export class CodexAppServerAgentSession implements AgentSession {
   ): Promise<void> {
     // Before native submission, the manager owns the canceled startup outcome.
     const recovery = (this.interruptRecovery ??= { client, beforeSubmission });
+    await this.finishInterruptRecovery(recovery);
+  }
+
+  private async finishInterruptRecovery(recovery: CodexInterruptRecovery): Promise<void> {
+    if (!recovery.client && recovery.spawning) {
+      recovery.client = await withTimeout({
+        promise: recovery.spawning.catch(() => null),
+        timeoutMs: PENDING_START_INTERRUPT_WAIT_MS,
+        label: "Codex pending app-server spawn",
+      });
+    }
     this.logger.warn(
       this.traceContext(),
       "Retiring the Codex app-server before allowing another foreground turn",
     );
     // dispose rejects unless the old process reports exit, including after SIGKILL.
     // Retain the client and turn on failure so another Stop can retry termination.
-    await client.dispose();
+    await recovery.client?.dispose();
+    await recovery.connection?.catch(() => undefined);
     await this.pendingNotifications;
     if (this.interruptRecovery !== recovery) return;
     if (recovery.beforeSubmission && !this.savedCurrentThreadId()) {
