@@ -1139,12 +1139,13 @@ test("passes untrusted: true to worktree.create.after and workspace.create.after
   // 3. Normal local directory workspace -> untrusted: false
   const localWorkspace = await deps.workspaceProvisioning.createWorkspaceForDirectory(repoDir);
 
+  const matchesRepoDir = createRealpathAwarePathMatcher(repoDir);
   expect(worktreeAfterPayloads).toEqual([
     {
       worktree: {
         path: forkCheckout.worktree.worktreePath,
         branch: forkCheckout.worktree.branchName,
-        sourceCheckout: repoDir,
+        sourceCheckout: expect.any(String),
         untrusted: true,
       },
     },
@@ -1152,11 +1153,14 @@ test("passes untrusted: true to worktree.create.after and workspace.create.after
       worktree: {
         path: normalWorktree.worktree.worktreePath,
         branch: normalWorktree.worktree.branchName,
-        sourceCheckout: repoDir,
+        sourceCheckout: expect.any(String),
         untrusted: false,
       },
     },
   ]);
+  for (const payload of worktreeAfterPayloads as { worktree: { sourceCheckout: string } }[]) {
+    expect(matchesRepoDir(payload.worktree.sourceCheckout)).toBe(true);
+  }
   expect(workspaceAfterPayloads).toEqual([
     {
       workspace: expect.objectContaining({

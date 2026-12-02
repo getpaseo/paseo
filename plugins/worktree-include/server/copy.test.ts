@@ -393,4 +393,25 @@ describe("copyWorktreeIncludes", () => {
     });
     expect(existsSync(join(worktree, ".env"))).toBe(false);
   });
+
+  it("skips a tracked symlink in the destination worktree", async () => {
+    await writeSource({
+      ".gitignore": "local.json\n",
+      ".worktreeinclude": "local.json\n",
+      "local.json": '{"secret":true}',
+    });
+    await writeFile(join(worktree, ".gitignore"), "local.json\n");
+    await writeFile(join(worktree, "shared.json"), '{"shared":true}');
+    await symlink("shared.json", join(worktree, "local.json"));
+    execFileSync("git", ["add", ".gitignore", "shared.json"], { cwd: worktree, stdio: "pipe" });
+    execFileSync("git", ["add", "-f", "local.json"], { cwd: worktree, stdio: "pipe" });
+
+    const result = await copyWorktreeIncludes(worktree, source);
+    expect(result).toEqual({
+      kind: "copied",
+      copied: [],
+      skipped: ["local.json"],
+    });
+    expect(await readFile(join(worktree, "shared.json"), "utf8")).toBe('{"shared":true}');
+  });
 });

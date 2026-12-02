@@ -62,8 +62,10 @@ export async function copyWorktreeIncludes(worktree: string, source: string): Pr
     file,
     segments: destinationSegments(worktree, file),
   }));
+  // Reject symlinks in parent directories before git check-ignore traverses them;
+  // leaf symlinks are checked below only when the destination path is ignored/untracked.
   for (const { file, segments } of candidates) {
-    await assertNoDestinationSymlinks(worktree, file, segments);
+    await assertNoDestinationParentSymlinks(worktree, file, segments.slice(0, -1));
   }
 
   const destinationIgnored = new Set(await checkIgnore(worktree, [], sourceIgnored));
@@ -120,23 +122,23 @@ async function lstatOrNull(target: string): Promise<Stats | null> {
   }
 }
 
-async function assertNoDestinationSymlinks(
+async function assertNoDestinationParentSymlinks(
   worktree: string,
   file: string,
-  segments: readonly string[],
+  parentSegments: readonly string[],
 ): Promise<void> {
   let current = worktree;
-  for (let i = 0; i < segments.length; i++) {
-    current = join(current, segments[i]!);
+  for (let i = 0; i < parentSegments.length; i++) {
+    current = join(current, parentSegments[i]!);
     const stats = await lstatOrNull(current);
     if (stats === null) return;
     if (stats.isSymbolicLink()) {
-      const component = segments.slice(0, i + 1).join("/");
+      const component = parentSegments.slice(0, i + 1).join("/");
       throw new Error(
         `Refusing to copy "${file}": destination path component "${component}" is a symlink`,
       );
     }
-    if (i < segments.length - 1 && !stats.isDirectory()) return;
+    if (!stats.isDirectory()) return;
   }
 }
 
