@@ -141,16 +141,20 @@ export interface AgentLsOptions extends CommandOptions {
 }
 
 function parseLabelFilters(labels: string[] | undefined): Record<string, string> {
-  const labelFilters: Record<string, string> = {};
-  for (const labelStr of labels ?? []) {
-    const eqIndex = labelStr.indexOf("=");
-    if (eqIndex !== -1) {
-      const key = labelStr.slice(0, eqIndex);
-      const value = labelStr.slice(eqIndex + 1);
-      labelFilters[key] = value;
-    }
-  }
-  return labelFilters;
+  return Object.fromEntries(
+    (labels ?? []).map((label) => {
+      const separator = label.indexOf("=");
+      const key = label.slice(0, separator);
+      if (separator === -1 || !key.trim()) {
+        throw {
+          code: "INVALID_LABEL",
+          message: `Invalid label format: ${label}`,
+          details: "Labels must include a non-empty key in key=value format",
+        } satisfies CommandError;
+      }
+      return [key, label.slice(separator + 1)];
+    }),
+  );
 }
 
 export function buildAgentLsFetchOptions(
@@ -211,6 +215,7 @@ export async function listAgents(
     options: Parameters<typeof connectToDaemon>[0],
   ) => Promise<AgentLsClient> = connectToDaemon,
 ): Promise<AgentLsResult> {
+  const fetchOptions = buildAgentLsFetchOptions(options);
   const client = await connect({ target: options.daemonTarget });
 
   try {
@@ -223,8 +228,6 @@ export async function listAgents(
       throw error;
     }
 
-    const labelFilters = parseLabelFilters(options.label);
-    const fetchOptions = buildAgentLsFetchOptions(options);
     let agents = await fetchAllAgents(client, fetchOptions);
 
     // By default, exclude archived agents. `-a` includes them.
@@ -243,7 +246,8 @@ export async function listAgents(
     }
 
     // Apply label filtering only when explicitly requested.
-    if (Object.keys(labelFilters).length > 0) {
+    const labelFilters = fetchOptions.filter?.labels;
+    if (labelFilters) {
       agents = agents.filter((a) => {
         const agentLabels = a.labels;
         for (const [key, value] of Object.entries(labelFilters)) {
