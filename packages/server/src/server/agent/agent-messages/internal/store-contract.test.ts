@@ -196,13 +196,19 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
 
   test("round-trips NUL bytes, lone surrogates, CJK, and payloads over 64 KiB losslessly", async () => {
     const { store } = await adapter.create();
+    const trickyId = "msg\0middle\ud800lone\udfff";
+    const secondId = "before\0\ud800id";
+    const trickyMode = "mode\0\ud800custom";
+    const trickyFingerprint = "fp\0\ud800hash";
     const trickyText = `prefix\0middle\ud800lone\udfff日本語🚀${"x".repeat(70 * 1024)}`;
     const largeAttachmentText = `attach\0\ud800${"y".repeat(70 * 1024)}`;
 
     const inserted = await store.enqueue(
       makeInput({
-        id: "tricky-1",
+        id: trickyId,
         text: trickyText,
+        sessionMode: trickyMode,
+        fingerprint: trickyFingerprint,
         source: { kind: "agent-message", agentId: "sender-1", title: "Worker\0\ud800日本語" },
         attachments: [
           {
@@ -217,15 +223,41 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
     );
 
     expect(inserted.status).toBe("inserted");
+
+    // Idempotency, insertBeforeId, markDispatching, revertDispatching, promote, clearUrgency,
+    // withdraw, and remove must all match the exact unmangled id.
+    const dup = await store.enqueue(
+      makeInput({ id: trickyId, text: "ignored", fingerprint: trickyFingerprint }),
+    );
+    expect(dup).toMatchObject({ status: "duplicate", record: { id: trickyId } });
+
+    const before = await store.enqueue(
+      makeInput({ id: secondId, text: "ahead", insertBeforeId: trickyId, urgency: "steer" }),
+    );
+    expect(before).toMatchObject({ status: "inserted", record: { id: secondId, seq: 1 } });
+
+    await store.clearUrgency("agent-1", [secondId]);
+    const promoted = await store.promote("agent-1", trickyId, "interrupt");
+    expect(promoted.status).toBe("promoted");
+    if (promoted.status === "promoted") {
+      expect(promoted.promoted.map((item) => item.id)).toEqual([secondId, trickyId]);
+    }
+
+    const marked = await store.markDispatching("agent-1", [trickyId], "2026-11-30T07:05:00.000Z");
+    expect(marked.map((item) => item.id)).toEqual([trickyId]);
+    await store.revertDispatching("agent-1", [trickyId]);
+
     const listed = await store.listByRecipient("agent-1");
-    expect(listed).toHaveLength(1);
-    expect(listed[0]!.text).toBe(trickyText);
-    expect(listed[0]!.source).toEqual({
+    expect(listed.map((item) => item.id)).toEqual([secondId, trickyId]);
+    expect(listed[1]!.text).toBe(trickyText);
+    expect(listed[1]!.sessionMode).toBe(trickyMode);
+    expect(listed[1]!.fingerprint).toBe(trickyFingerprint);
+    expect(listed[1]!.source).toEqual({
       kind: "agent-message",
       agentId: "sender-1",
       title: "Worker\0\ud800日本語",
     });
-    expect(listed[0]!.attachments).toEqual([
+    expect(listed[1]!.attachments).toEqual([
       {
         type: "text",
         fileName: "big.txt",
@@ -234,6 +266,13 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
         text: largeAttachmentText,
       },
     ]);
+
+    expect(await store.withdraw("agent-1", secondId)).toMatchObject({
+      status: "withdrawn",
+      item: { id: secondId },
+    });
+    await store.remove("agent-1", [trickyId]);
+    expect(await store.listByRecipient("agent-1")).toEqual([]);
   });
 
   test("insertBeforeId preserves ordering, shifts contiguous tails, and keeps nextSeq monotonic", async () => {

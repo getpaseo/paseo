@@ -20,9 +20,11 @@ import { assertValidRecipientId, cloneQueuedMessage, sortQueuedMessages } from "
  * `agent_message_queue_recipients` holds the monotonic `next_seq` counter per recipient so
  * sequence numbers never regress across withdrawals, removals, clears, or daemon restarts.
  *
- * `agent_message_queue_items` holds undelivered messages. `text_json`, `attachments_json`,
- * `source_json`, and `provider_switch_json` are stored as JSON strings because `node:sqlite`
- * truncates raw `TEXT` values at the first NUL byte and rejects lone surrogates in UTF-8.
+ * `agent_message_queue_items` holds undelivered messages. Caller-supplied strings (`id_json`,
+ * `text_json`, `session_mode_json`, `fingerprint_json`) and structured payloads
+ * (`attachments_json`, `source_json`, `provider_switch_json`) are stored as JSON strings because
+ * `node:sqlite` truncates raw `TEXT` values at the first NUL byte and replaces lone surrogates
+ * with U+FFFD during UTF-8 conversion.
  */
 const SCHEMA_V1 = `
 CREATE TABLE agent_message_queue_recipients (
@@ -32,13 +34,13 @@ CREATE TABLE agent_message_queue_recipients (
 
 CREATE TABLE agent_message_queue_items (
   recipient_id TEXT NOT NULL REFERENCES agent_message_queue_recipients (recipient_id) ON DELETE CASCADE,
-  id TEXT NOT NULL,
+  id_json TEXT NOT NULL,
   seq INTEGER NOT NULL CHECK (seq >= 1),
   enqueued_at TEXT NOT NULL,
   text_json TEXT NOT NULL,
   attachments_json TEXT NOT NULL,
   source_json TEXT,
-  session_mode TEXT,
+  session_mode_json TEXT,
   provider_switch_json TEXT,
   unarchive INTEGER NOT NULL CHECK (unarchive IN (0, 1)),
   clear_pending_permissions INTEGER NOT NULL CHECK (clear_pending_permissions IN (0, 1)),
@@ -46,8 +48,8 @@ CREATE TABLE agent_message_queue_items (
   held INTEGER NOT NULL CHECK (held IN (0, 1)),
   state TEXT NOT NULL CHECK (state IN ('queued', 'dispatching')),
   dispatch_attempted_at TEXT,
-  fingerprint TEXT,
-  PRIMARY KEY (recipient_id, id),
+  fingerprint_json TEXT,
+  PRIMARY KEY (recipient_id, id_json),
   UNIQUE (recipient_id, seq)
 );
 `;
@@ -60,13 +62,13 @@ export const agentMessageQueueSchema: SchemaModule = {
 
 interface QueueItemRow {
   recipient_id: string;
-  id: string;
+  id_json: string;
   seq: number;
   enqueued_at: string;
   text_json: string;
   attachments_json: string;
   source_json: string | null;
-  session_mode: string | null;
+  session_mode_json: string | null;
   provider_switch_json: string | null;
   unarchive: number;
   clear_pending_permissions: number;
@@ -74,21 +76,29 @@ interface QueueItemRow {
   held: number;
   state: QueuedMessageState;
   dispatch_attempted_at: string | null;
-  fingerprint: string | null;
+  fingerprint_json: string | null;
 }
 
 const ITEM_COLUMNS =
-  "recipient_id, id, seq, enqueued_at, text_json, attachments_json, source_json, session_mode, " +
-  "provider_switch_json, unarchive, clear_pending_permissions, urgency, held, state, " +
-  "dispatch_attempted_at, fingerprint";
+  "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, " +
+  "session_mode_json, provider_switch_json, unarchive, clear_pending_permissions, urgency, held, " +
+  "state, dispatch_attempted_at, fingerprint_json";
+
+function encodeText(value: string): string {
+  return JSON.stringify(value);
+}
+
+function decodeText(value: string): string {
+  return JSON.parse(value) as string;
+}
 
 function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
   const record: PersistedQueuedMessage = {
-    id: row.id,
+    id: decodeText(row.id_json),
     recipientId: row.recipient_id,
     seq: row.seq,
     enqueuedAt: row.enqueued_at,
-    text: JSON.parse(row.text_json) as string,
+    text: decodeText(row.text_json),
     attachments: JSON.parse(row.attachments_json) as AgentAttachment[],
     source: row.source_json === null ? null : (JSON.parse(row.source_json) as AgentPromptSource),
     unarchive: row.unarchive === 1,
@@ -97,8 +107,8 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
     held: row.held === 1,
     state: row.state,
   };
-  if (row.session_mode !== null) {
-    record.sessionMode = row.session_mode;
+  if (row.session_mode_json !== null) {
+    record.sessionMode = decodeText(row.session_mode_json);
   }
   if (row.provider_switch_json !== null) {
     record.providerSwitch = JSON.parse(row.provider_switch_json) as QueuedProviderSwitch;
@@ -106,8 +116,8 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
   if (row.dispatch_attempted_at !== null) {
     record.dispatchAttemptedAt = row.dispatch_attempted_at;
   }
-  if (row.fingerprint !== null) {
-    record.fingerprint = row.fingerprint;
+  if (row.fingerprint_json !== null) {
+    record.fingerprint = decodeText(row.fingerprint_json);
   }
   return record;
 }
@@ -125,9 +135,9 @@ function allocateSequence(input: {
   const currentNextSeq = recipientRow?.next_seq ?? 1;
   const targetRow = insertBeforeId
     ? sql.get<{ seq: number }>(
-        "SELECT seq FROM agent_message_queue_items WHERE recipient_id = ? AND id = ?",
+        "SELECT seq FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
         recipientId,
-        insertBeforeId,
+        encodeText(insertBeforeId),
       )
     : undefined;
 
@@ -135,18 +145,18 @@ function allocateSequence(input: {
     return { seq: currentNextSeq, nextSeq: currentNextSeq + 1 };
   }
 
-  const tailRows = sql.all<{ id: string; seq: number }>(
-    "SELECT id, seq FROM agent_message_queue_items " +
+  const tailRows = sql.all<{ id_json: string; seq: number }>(
+    "SELECT id_json, seq FROM agent_message_queue_items " +
       "WHERE recipient_id = ? AND seq >= ? ORDER BY seq ASC",
     recipientId,
     targetRow.seq,
   );
   let previousSeq = targetRow.seq;
-  const shifts: Array<{ id: string; nextSeq: number }> = [];
+  const shifts: Array<{ idJson: string; nextSeq: number }> = [];
   for (const item of tailRows) {
     const shiftedSeq = Math.max(item.seq, previousSeq + 1);
     if (shiftedSeq !== item.seq) {
-      shifts.push({ id: item.id, nextSeq: shiftedSeq });
+      shifts.push({ idJson: item.id_json, nextSeq: shiftedSeq });
     }
     previousSeq = shiftedSeq;
   }
@@ -154,10 +164,10 @@ function allocateSequence(input: {
   for (let index = shifts.length - 1; index >= 0; index -= 1) {
     const shift = shifts[index]!;
     sql.run(
-      "UPDATE agent_message_queue_items SET seq = ? WHERE recipient_id = ? AND id = ?",
+      "UPDATE agent_message_queue_items SET seq = ? WHERE recipient_id = ? AND id_json = ?",
       shift.nextSeq,
       recipientId,
-      shift.id,
+      shift.idJson,
     );
   }
   return {
@@ -203,13 +213,13 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
     `INSERT INTO agent_message_queue_items (${ITEM_COLUMNS}) ` +
       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     record.recipientId,
-    record.id,
+    encodeText(record.id),
     record.seq,
     record.enqueuedAt,
-    JSON.stringify(record.text),
+    encodeText(record.text),
     JSON.stringify(record.attachments),
     record.source === null ? null : JSON.stringify(record.source),
-    record.sessionMode ?? null,
+    record.sessionMode === undefined ? null : encodeText(record.sessionMode),
     record.providerSwitch === undefined ? null : JSON.stringify(record.providerSwitch),
     record.unarchive ? 1 : 0,
     record.clearPendingPermissions ? 1 : 0,
@@ -217,7 +227,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
     record.held ? 1 : 0,
     record.state,
     null,
-    record.fingerprint ?? null,
+    record.fingerprint === undefined ? null : encodeText(record.fingerprint),
   );
 }
 
@@ -227,9 +237,9 @@ function enqueueInTransaction(input: {
 }): EnqueueStoreResult {
   const { sql, message } = input;
   const existingRow = sql.get<QueueItemRow>(
-    `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? AND id = ?`,
+    `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?`,
     message.recipientId,
-    message.id,
+    encodeText(message.id),
   );
   if (existingRow) {
     const existing = deserializeRow(existingRow);
@@ -331,11 +341,11 @@ export function createSqliteAgentMessageQueueStore(
           const updated = sql.get<QueueItemRow>(
             "UPDATE agent_message_queue_items " +
               "SET state = 'dispatching', dispatch_attempted_at = ? " +
-              "WHERE recipient_id = ? AND id = ? AND state = 'queued' " +
+              "WHERE recipient_id = ? AND id_json = ? AND state = 'queued' " +
               `RETURNING ${ITEM_COLUMNS}`,
             attemptedAt,
             recipientId,
-            id,
+            encodeText(id),
           );
           if (updated) {
             transitioned.push(deserializeRow(updated));
@@ -355,9 +365,9 @@ export function createSqliteAgentMessageQueueStore(
           sql.run(
             "UPDATE agent_message_queue_items " +
               "SET state = 'queued', dispatch_attempted_at = NULL " +
-              "WHERE recipient_id = ? AND id = ? AND state = 'dispatching'",
+              "WHERE recipient_id = ? AND id_json = ? AND state = 'dispatching'",
             recipientId,
-            id,
+            encodeText(id),
           );
         }
       });
@@ -391,9 +401,9 @@ export function createSqliteAgentMessageQueueStore(
           sql.run(
             "UPDATE agent_message_queue_items " +
               "SET urgency = NULL " +
-              "WHERE recipient_id = ? AND id = ? AND urgency IS NOT NULL",
+              "WHERE recipient_id = ? AND id_json = ? AND urgency IS NOT NULL",
             recipientId,
-            id,
+            encodeText(id),
           );
         }
       });
@@ -407,9 +417,9 @@ export function createSqliteAgentMessageQueueStore(
       assertValidRecipientId(recipientId);
       return database.write((sql) => {
         const target = sql.get<{ seq: number; state: QueuedMessageState }>(
-          "SELECT seq, state FROM agent_message_queue_items WHERE recipient_id = ? AND id = ?",
+          "SELECT seq, state FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
           recipientId,
-          targetId,
+          encodeText(targetId),
         );
         if (!target) {
           return { status: "not_found" };
@@ -444,9 +454,9 @@ export function createSqliteAgentMessageQueueStore(
       assertValidRecipientId(recipientId);
       return database.write((sql) => {
         const candidate = sql.get<QueueItemRow>(
-          `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? AND id = ?`,
+          `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?`,
           recipientId,
-          id,
+          encodeText(id),
         );
         if (!candidate) {
           return { status: "not_found" };
@@ -455,9 +465,9 @@ export function createSqliteAgentMessageQueueStore(
           return { status: "already_dispatching" };
         }
         sql.run(
-          "DELETE FROM agent_message_queue_items WHERE recipient_id = ? AND id = ?",
+          "DELETE FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
           recipientId,
-          id,
+          encodeText(id),
         );
         return { status: "withdrawn", item: deserializeRow(candidate) };
       });
@@ -471,9 +481,9 @@ export function createSqliteAgentMessageQueueStore(
       database.write((sql) => {
         for (const id of new Set(ids)) {
           sql.run(
-            "DELETE FROM agent_message_queue_items WHERE recipient_id = ? AND id = ?",
+            "DELETE FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
             recipientId,
-            id,
+            encodeText(id),
           );
         }
       });
