@@ -10,6 +10,7 @@ import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
@@ -67,6 +68,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const navigation = usePluginHostNavigation(serverId);
+  const visible = useRetainedPanelActive();
 
   if (!plugin || !contribution || !workspaceExists) {
     return <PluginPanelUnavailable />;
@@ -84,6 +86,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
       params: {},
       revision: panelRevision ?? 0,
       tab,
+      visible,
       theme,
       host,
       layout,
@@ -100,6 +103,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
       params: { agentId: target.agentId },
       revision: panelRevision ?? 0,
       tab,
+      visible,
       theme,
       host,
       layout,

@@ -2085,6 +2085,23 @@ Every panel receives `PluginPanelProps<Params>` with `theme`, `host`, `layout`, 
 `tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.18.3 or
 later.
 
+`visible` is `true` while the user can see the tab: it is its pane's active tab, its pane is shown,
+and its workspace is on screen. It turns `false` when the user switches tabs, hides the Explorer, or
+goes to another workspace or screen. Inactive tabs stay mounted, so use it to pause polling or
+animation. Sheets, dialogs, and menus over the panel do not change it. It is `undefined` on apps
+older than Paseo 0.18.3:
+
+```tsx
+function ReviewPanel({ visible }: PluginWorkspacePanelProps) {
+  const paused = visible === false;
+  // ...
+}
+```
+
+Which pane the tab is in, whether it is that pane's active tab, and whether the Explorer is open come
+from the [workspace layout](#workspace-layout): select them with
+`useWorkspaceLayout(workspaceId, (state) => ...)`, finding your tab by `tab.id` in `state.tabs`.
+
 `tab.setModified(boolean)` marks unsaved work and asks before closing. `tab.state` is opaque
 persisted JSON, initially `undefined`; `tab.setState(value)` replaces it. Each tab owns its state.
 Paseo stores it without interpreting it. Validate it with `useTabState(tab, schema, defaultState)`:

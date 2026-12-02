@@ -187,6 +187,12 @@ export interface PluginPanelProps<Params> extends PluginNavigableHostProps {
   readonly params: Readonly<Params>;
   revision: number;
   tab: PluginTab;
+  /**
+   * The user can see this tab: it is its pane's active tab, its pane is shown, and its workspace is
+   * on screen. Inactive tabs stay mounted. Sheets, dialogs and menus over the panel do not change
+   * it. Undefined on apps that predate it.
+   */
+  readonly visible?: boolean;
 }
 export interface PluginWorkspacePanelParams {}
 export interface PluginAgentPanelParams {
