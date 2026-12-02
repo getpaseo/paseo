@@ -5623,6 +5623,10 @@ export class DaemonClientCore {
     maxBytes?: number,
     requestId?: string,
   ): Promise<WorkspaceGitBlobResponsePayload> {
+    if (!this.lastServerInfoMessage) throw new DaemonConnectionError("Transport not connected");
+    if (this.lastServerInfoMessage.features?.gitImageDiff !== true) {
+      throw new Error("Update the host to read git blobs.");
+    }
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.git.blob.response">({
         requestId,

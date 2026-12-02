@@ -25,7 +25,7 @@ import { useKeyboardShift } from "@/keyboard/shift";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { DocumentFileHeader } from "./document-file-header";
 import { ImageDiffCard } from "../image-diff/image-diff-card";
-import { isImageFilePath } from "../image-diff/file-type";
+import { shouldRenderImageDiff } from "../image-diff/file-type";
 import {
   diffInteractionWindowTop,
   diffMaterializationWindow,
@@ -489,7 +489,7 @@ function NativeFileBody({
   const modeServerId =
     mode.kind === "working" ? (mode.workspaceFileDragScope?.serverId ?? "") : (mode.serverId ?? "");
   const client = useHostRuntimeClient(modeServerId);
-  const isImage = isImageFilePath(file.path);
+  const isImage = shouldRenderImageDiff(file.file);
 
   if (isImage && !file.isCollapsed) {
     return (
@@ -509,7 +509,8 @@ function NativeFileBody({
           serverId={modeServerId}
           cwd={mode.cwd ?? ""}
           baseRef={mode.baseRef ?? "HEAD"}
-          targetRef={mode.kind === "commit" ? mode.targetRef : undefined}
+          targetRef={mode.targetRef}
+          refreshKey={mode.kind === "working" ? mode.diffRefreshKey : undefined}
           client={client}
         />
       </View>

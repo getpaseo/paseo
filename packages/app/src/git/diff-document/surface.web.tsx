@@ -63,7 +63,7 @@ import type {
 import { wordRangeAtOffset } from "./word-boundaries";
 import { useDiffDocumentWorkspaceCache } from "./workspace-cache";
 import { ImageDiffCard } from "../image-diff/image-diff-card";
-import { isImageFilePath } from "../image-diff/file-type";
+import { shouldRenderImageDiff } from "../image-diff/file-type";
 
 const DEFAULT_MONO_STACK = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const RESIZE_SETTLE_DELAY_MS = 120;
@@ -950,7 +950,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
           ))}
 
           {interactionFiles
-            .filter((file) => isImageFilePath(file.path) && !file.isCollapsed)
+            .filter((file) => shouldRenderImageDiff(file.file) && !file.isCollapsed)
 
             .map((file) => {
               // eslint-disable-next-line react-perf/jsx-no-new-object-as-prop
@@ -969,14 +969,19 @@ export function DiffSurface(props: DiffSurfaceProps) {
                     serverId={modeServerId}
                     cwd={props.mode.cwd ?? ""}
                     baseRef={props.mode.baseRef ?? "HEAD"}
-                    targetRef={props.mode.kind === "commit" ? props.mode.targetRef : undefined}
+                    targetRef={props.mode.targetRef}
+                    refreshKey={
+                      props.mode.kind === "working" ? props.mode.diffRefreshKey : undefined
+                    }
                     client={client}
                   />
                 </div>
               );
             })}
           {interactionFiles
-            .filter((file) => !file.isCollapsed && !model.wrapLines && !isImageFilePath(file.path))
+            .filter(
+              (file) => !file.isCollapsed && !model.wrapLines && !shouldRenderImageDiff(file.file),
+            )
 
             .map((file) => (
               <HorizontalScroll
