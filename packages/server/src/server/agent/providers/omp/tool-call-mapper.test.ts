@@ -331,4 +331,71 @@ describe("OMP tool call mapper", () => {
       query: "console.log($A)",
     });
   });
+
+  describe("HTML-form ask", () => {
+    const html = [
+      "<form>",
+      "  <p>The change only touches the staging gateway.</p>",
+      "  <fieldset>",
+      "    <legend>Rollout scope</legend>",
+      '    <label><input type="radio" name="scope" value="all">(Recommended) All three environments</label>',
+      '    <label><input type="radio" name="scope" value="one">Staging only</label>',
+      "  </fieldset>",
+      "</form>",
+    ].join("\n");
+    const userAnswers = 'User answers:\n{\n  "scope": "all"\n}';
+
+    test("shows the question and the chosen option from OMP 19 answers", () => {
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html }),
+          parseToolResult({
+            content: [{ type: "text", text: userAnswers }],
+            details: {
+              answers: [
+                {
+                  name: "scope",
+                  question: "Rollout scope",
+                  answer: "(Recommended) All three environments",
+                },
+              ],
+            },
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Rollout scope",
+        text: "Rollout scope\n(Recommended) All three environments",
+      });
+    });
+
+    test("reads the chosen value against the form when the result has no answers", () => {
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html }),
+          parseToolResult({ content: [{ type: "text", text: userAnswers }] }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Rollout scope",
+        text: "Rollout scope\n(Recommended) All three environments",
+      });
+    });
+
+    test("names the question while the ask is waiting or after it is interrupted", () => {
+      expect(mapOmpToolDetail(parseToolArgs("ask", { html }), null)).toMatchObject({
+        type: "plain_text",
+        label: "Rollout scope",
+      });
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html }),
+          parseToolResult({
+            content: [{ type: "text", text: "Ask interrupted by message" }],
+            details: {},
+          }),
+        ),
+      ).toEqual({ type: "plain_text", label: "Rollout scope", text: "Ask interrupted by message" });
+    });
+  });
 });

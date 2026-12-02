@@ -2,6 +2,7 @@ import { queryClient } from "@/data/query-client";
 import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "@/hooks/agent-history-query-key";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import {
+  getWorkspaceArchiveUndoArchivedAgentIds,
   isWorkspaceArchiveIntentCurrent,
   markWorkspaceArchivePending,
   markWorkspaceArchiveUndoPending,
@@ -9,7 +10,10 @@ import {
   type WorkspaceArchiveIntent,
 } from "@/contexts/session-workspace-upserts";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
-import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import {
+  normalizeWorkspaceOpaqueId,
+  resolveWorkspaceMapKeyByIdentity,
+} from "@/utils/workspace-identity";
 import { i18n } from "@/i18n/i18next";
 
 export interface WorkspaceArchiveTarget {
@@ -17,8 +21,116 @@ export interface WorkspaceArchiveTarget {
   workspaceId: string;
 }
 
-interface WorkspaceArchiveClient {
-  archiveWorkspace: (workspaceId: string) => Promise<{ error: string | null; canceled?: boolean }>;
+export interface WorkspaceArchiveConfirmContext {
+  /** Call before opening a confirmation dialog so waiting-on-host spinners stop. */
+  onAwaitingConfirmation: () => void;
+}
+
+/** Delay before showing the archiving spinner so fast local checks finish without flashing. */
+export const ARCHIVE_PENDING_INDICATOR_DELAY_MS = 150;
+
+interface PendingArchiveAttempt {
+  phase: "checking" | "awaiting-confirmation";
+  showIndicator: boolean;
+  indicatorTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const pendingArchiveAttempts = new Map<string, PendingArchiveAttempt>();
+const archiveAttemptListeners = new Set<() => void>();
+
+function archiveAttemptKey(workspace: WorkspaceArchiveTarget): string {
+  return JSON.stringify([workspace.serverId, workspace.workspaceId]);
+}
+
+function notifyArchiveAttemptListeners(): void {
+  for (const listener of archiveAttemptListeners) listener();
+}
+
+/**
+ * True from the press until the archive starts or you cancel it, including while any
+ * confirmation dialog is open, so duplicate archive triggers stay locked out.
+ */
+export function isWorkspaceArchiveAttemptPending(workspace: WorkspaceArchiveTarget): boolean {
+  return pendingArchiveAttempts.has(archiveAttemptKey(workspace));
+}
+
+/**
+ * True only while waiting on the host's pre-archive check for longer than
+ * `ARCHIVE_PENDING_INDICATOR_DELAY_MS`. Clears as soon as a confirmation dialog opens or the
+ * attempt settles.
+ */
+export function isWorkspaceArchiveIndicatorVisible(workspace: WorkspaceArchiveTarget): boolean {
+  return pendingArchiveAttempts.get(archiveAttemptKey(workspace))?.showIndicator === true;
+}
+
+/** Calls `listener` whenever any workspace's archive attempt starts, updates, or settles. */
+export function subscribeWorkspaceArchiveAttempts(listener: () => void): () => void {
+  archiveAttemptListeners.add(listener);
+  return () => {
+    archiveAttemptListeners.delete(listener);
+  };
+}
+
+/** Checks and starts one archive at a time for a workspace. */
+export async function runWorkspaceArchiveAttempt(input: {
+  workspace: WorkspaceArchiveTarget;
+  confirm?: (context: WorkspaceArchiveConfirmContext) => Promise<{ force: boolean } | null>;
+  archive: (options?: { force: boolean }) => Promise<void>;
+}): Promise<void> {
+  const key = archiveAttemptKey(input.workspace);
+  if (pendingArchiveAttempts.has(key)) return;
+
+  const entry: PendingArchiveAttempt = {
+    phase: "checking",
+    showIndicator: false,
+    indicatorTimer: null,
+  };
+  if (input.confirm) {
+    entry.indicatorTimer = setTimeout(() => {
+      if (pendingArchiveAttempts.get(key) !== entry || entry.phase !== "checking") return;
+      entry.indicatorTimer = null;
+      entry.showIndicator = true;
+      notifyArchiveAttemptListeners();
+    }, ARCHIVE_PENDING_INDICATOR_DELAY_MS);
+  }
+  pendingArchiveAttempts.set(key, entry);
+  notifyArchiveAttemptListeners();
+  try {
+    const confirmed = input.confirm
+      ? await input.confirm({
+          onAwaitingConfirmation: () => {
+            if (pendingArchiveAttempts.get(key) !== entry || entry.phase !== "checking") return;
+            if (entry.indicatorTimer !== null) {
+              clearTimeout(entry.indicatorTimer);
+              entry.indicatorTimer = null;
+            }
+            entry.phase = "awaiting-confirmation";
+            entry.showIndicator = false;
+            notifyArchiveAttemptListeners();
+          },
+        })
+      : undefined;
+    if (confirmed === null) return;
+    if (!isWorkspaceListed(input.workspace)) return;
+    // Archive hides the row synchronously. Undo can restore it and start a new
+    // archive while the previous daemon request is still settling.
+    return input.archive(confirmed);
+  } finally {
+    if (entry.indicatorTimer !== null) {
+      clearTimeout(entry.indicatorTimer);
+      entry.indicatorTimer = null;
+    }
+    pendingArchiveAttempts.delete(key);
+    notifyArchiveAttemptListeners();
+  }
+}
+
+export interface WorkspaceArchiveClient {
+  archiveWorkspace: (
+    workspaceId: string,
+    requestId?: string,
+    options?: { force?: boolean },
+  ) => Promise<{ error: string | null; canceled?: boolean }>;
 }
 
 interface WorkspaceArchiveUndoClient {
@@ -31,11 +143,14 @@ export type WorkspaceArchiveOutcome = "archived" | "canceled";
 export interface OptimisticWorkspaceArchive {
   /** The row as it was before the archive hid it, for undo to put back. */
   hidden: WorkspaceDescriptor | null;
+  /** Active agents in this workspace at archive time, so undo only marks them as unarchiving. */
+  archivedAgentIds: ReadonlySet<string>;
   done: Promise<WorkspaceArchiveOutcome>;
 }
 
 interface OptimisticWorkspaceArchiveSnapshot {
   workspace: WorkspaceDescriptor | null;
+  archivedAgentIds: ReadonlySet<string>;
   intent: WorkspaceArchiveIntent;
 }
 
@@ -71,16 +186,36 @@ export function isWorkspaceListed(workspace: WorkspaceArchiveTarget): boolean {
   return findListedWorkspace(workspace) !== null;
 }
 
+function listActiveWorkspaceAgentIds(workspace: WorkspaceArchiveTarget): Set<string> {
+  const agents = useSessionStore.getState().sessions[workspace.serverId]?.agents;
+  const activeAgentIds = new Set<string>();
+  const targetWorkspaceId = normalizeWorkspaceOpaqueId(workspace.workspaceId);
+  if (!agents || !targetWorkspaceId) return activeAgentIds;
+  for (const agent of agents.values()) {
+    if (normalizeWorkspaceOpaqueId(agent.workspaceId) === targetWorkspaceId && !agent.archivedAt) {
+      activeAgentIds.add(agent.id);
+    }
+  }
+  return activeAgentIds;
+}
+
 function hideWorkspaceOptimistically(
   workspace: WorkspaceArchiveTarget,
 ): OptimisticWorkspaceArchiveSnapshot {
   const snapshot = findListedWorkspace(workspace);
+  const archivedAgentIds = listActiveWorkspaceAgentIds(workspace);
+  const pendingUndoArchivedAgentIds = getWorkspaceArchiveUndoArchivedAgentIds(workspace);
+  if (pendingUndoArchivedAgentIds) {
+    for (const agentId of pendingUndoArchivedAgentIds) {
+      archivedAgentIds.add(agentId);
+    }
+  }
   const intent = markWorkspaceArchivePending({
     serverId: workspace.serverId,
     workspaceId: workspace.workspaceId,
   });
   getHostRuntimeStore().removeWorkspaceSnapshot(workspace.serverId, workspace.workspaceId);
-  return { workspace: snapshot, intent };
+  return { workspace: snapshot, archivedAgentIds, intent };
 }
 
 /**
@@ -107,8 +242,11 @@ function invalidateAgentHistory(serverId: string): void {
 async function archiveWorkspaceOrThrow(input: {
   client: WorkspaceArchiveClient;
   workspaceId: string;
+  force?: boolean;
 }): Promise<WorkspaceArchiveOutcome> {
-  const payload = await input.client.archiveWorkspace(input.workspaceId);
+  const payload = input.force
+    ? await input.client.archiveWorkspace(input.workspaceId, undefined, { force: true })
+    : await input.client.archiveWorkspace(input.workspaceId);
   if (payload.canceled) {
     return "canceled";
   }
@@ -125,6 +263,7 @@ async function archiveWorkspaceOrThrow(input: {
 export function beginOptimisticWorkspaceArchive(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
+  force?: boolean;
 }): OptimisticWorkspaceArchive {
   const snapshot = hideWorkspaceOptimistically(input.workspace);
   const done = (async () => {
@@ -132,6 +271,7 @@ export function beginOptimisticWorkspaceArchive(input: {
       const outcome = await archiveWorkspaceOrThrow({
         client: input.client,
         workspaceId: input.workspace.workspaceId,
+        force: input.force,
       });
       if (outcome === "canceled") {
         restoreOptimisticallyHiddenWorkspace({ serverId: input.workspace.serverId, snapshot });
@@ -144,12 +284,13 @@ export function beginOptimisticWorkspaceArchive(input: {
       throw error;
     }
   })();
-  return { hidden: snapshot.workspace, done };
+  return { hidden: snapshot.workspace, archivedAgentIds: snapshot.archivedAgentIds, done };
 }
 
 export async function archiveWorkspaceOptimistically(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
+  force?: boolean;
 }): Promise<WorkspaceArchiveOutcome> {
   return beginOptimisticWorkspaceArchive(input).done;
 }
@@ -163,9 +304,14 @@ export async function undoWorkspaceArchiveOptimistically(input: {
   client: WorkspaceArchiveUndoClient;
   workspace: WorkspaceArchiveTarget;
   hidden: WorkspaceDescriptor | null;
+  archivedAgentIds?: ReadonlySet<string>;
 }): Promise<void> {
   const { serverId, workspaceId } = input.workspace;
-  const intent = markWorkspaceArchiveUndoPending({ serverId, workspaceId });
+  const intent = markWorkspaceArchiveUndoPending({
+    serverId,
+    workspaceId,
+    archivedAgentIds: input.archivedAgentIds,
+  });
   if (input.hidden) {
     getHostRuntimeStore().acceptWorkspaceSnapshots(serverId, [input.hidden]);
   }

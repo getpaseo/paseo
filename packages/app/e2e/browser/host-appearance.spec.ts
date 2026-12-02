@@ -4,10 +4,12 @@ import {
   addConnectedHostAndReload,
   chooseHostBadgeDisplay,
   chooseHostColor,
+  chooseHostIcon,
   expectHostAppearancePreview,
   expectHostBadgeIconOnly,
   expectHostBadgeName,
   expectHostBadgeTinted,
+  expectHostSelectorStatusIcon,
   expectNoHostBadge,
   leaveHostAppearanceSettings,
   openHostAppearanceSettings,
@@ -115,12 +117,36 @@ test("customizes a host badge and preserves its appearance after reload", async 
     expect(widths.content).toBeLessThanOrEqual(widths.client);
   });
 
-  await test.step("preview a color and apply it to the sidebar badge", async () => {
+  await test.step("preview a color and icon and apply them to the sidebar badge, host selectors, and host popover", async () => {
     await openHostAppearanceSettings(page, badge.serverId);
     await chooseHostColor(page, "Teal");
+    await chooseHostIcon(page, "Laptop");
     await expectHostAppearancePreview(page, { serverId: badge.serverId, hostName, color: "teal" });
+
+    // The Settings sidebar host selector shows the host's resolved icon badged with its status dot.
+    const settingsHostPicker = page.getByTestId("settings-host-picker");
+    await settingsHostPicker.click();
+    await page.getByTestId(`settings-host-picker-item-${badge.serverId}`).click();
+    await expectHostSelectorStatusIcon(settingsHostPicker, { color: "teal" });
+
     await leaveHostAppearanceSettings(page);
     await expectHostBadgeTinted(page, { ...badge, hostName, color: "teal" });
+
+    // The New Workspace host selector also shows the host icon with its status dot.
+    await page.getByTestId("sidebar-global-new-workspace").click();
+    const newWorkspaceHostTrigger = page.getByTestId("host-picker-trigger");
+    await expect(newWorkspaceHostTrigger).toBeVisible();
+    await newWorkspaceHostTrigger.click();
+    await page.getByTestId(`new-workspace-host-picker-option-${badge.serverId}`).click();
+    await expectHostSelectorStatusIcon(newWorkspaceHostTrigger, { color: "teal" });
+
+    await page.getByTestId("sidebar-hosts-trigger").click();
+    const hostRow = page.getByTestId(`sidebar-host-row-${badge.serverId}`);
+    await expect(hostRow).toBeVisible();
+    await expect(hostRow).toContainText("Direct");
+    await expect(hostRow).toContainText(/\d+(?:\.\d+)?(?:µs|ms|s)/);
+    await expect(hostRow).not.toContainText(/agents?/i);
+    await page.keyboard.press("Escape");
   });
 
   await test.step("keep the icon-only preference through reload", async () => {
@@ -145,3 +171,30 @@ test("customizes a host badge and preserves its appearance after reload", async 
     });
   });
 });
+
+base(
+  "activates Add host from the sidebar host picker via focus+Enter and Arrow+Enter",
+  async ({ page }) => {
+    await gotoAppShell(page);
+    const trigger = page.getByTestId("sidebar-hosts-trigger");
+    await expect(trigger).toBeVisible();
+
+    // Focus + Enter on Add host must open the Add connection dialog rather than selecting the active host.
+    const addConnectionDialog = page.getByRole("dialog").filter({ hasText: "Add connection" });
+    await trigger.click();
+    const addHostButton = page.getByRole("button", { name: "Add host", exact: true });
+    await expect(addHostButton).toBeVisible();
+    await addHostButton.focus();
+    await page.keyboard.press("Enter");
+    await expect(addConnectionDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(addConnectionDialog).toBeHidden();
+
+    // ArrowDown + Enter must also reach Add host from the host list.
+    await trigger.click();
+    await expect(addHostButton).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(addConnectionDialog).toBeVisible();
+  },
+);

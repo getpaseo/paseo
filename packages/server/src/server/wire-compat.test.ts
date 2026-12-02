@@ -22,7 +22,7 @@ import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 import type { AgentTimelineRow } from "./agent/agent-manager.js";
-import { InMemoryAgentTimelineStore } from "./agent/agent-timeline-store.js";
+import { AgentTimeline } from "./agent/timeline/index.js";
 import type { AgentTimelineFetchOptions } from "./agent/agent-timeline-store-types.js";
 import { handleCreatePaseoWorktreeRequest } from "./worktree-session.js";
 import { createPersistedProjectRecord } from "./workspace-registry.js";
@@ -60,14 +60,18 @@ interface SessionInternals {
 }
 
 class InMemoryAgentManager {
-  private readonly timeline = new InMemoryAgentTimelineStore();
+  private readonly timeline = new AgentTimeline();
 
   constructor(rows: AgentTimelineRow[]) {
-    this.timeline.initialize("agent-1", {
-      epoch: "epoch-1",
-      rows,
-      nextSeq: (rows.at(-1)?.seq ?? 0) + 1,
-    });
+    // The timeline runs operations in call order, so every fetch observes this seed.
+    void this.timeline.create(
+      { agentId: "agent-1" },
+      {
+        epoch: "epoch-1",
+        rows,
+        nextSeq: (rows.at(-1)?.seq ?? 0) + 1,
+      },
+    );
   }
 
   getAgent() {
@@ -101,7 +105,6 @@ class InMemoryAgentManager {
       inFlightPermissionResponses: new Set(),
       pendingReplacement: false,
       persistence: null,
-      historyPrimed: true,
       lastUsage: undefined,
       lastError: undefined,
       attention: { requiresAttention: false, attentionReason: null, attentionTimestamp: null },
@@ -119,7 +122,7 @@ class InMemoryAgentManager {
   }
 
   fetchTimeline(_agentId: string, options?: AgentTimelineFetchOptions) {
-    return this.timeline.fetch("agent-1", options);
+    return this.timeline.fetch({ agentId: "agent-1" }, options);
   }
 
   listAgents() {
@@ -340,6 +343,46 @@ async function emitTimelineResponse(options?: {
   return response;
 }
 
+test("oversized timeline replies return a correlated error to the requesting source", async () => {
+  const source = {};
+  const replies: SessionOutboundMessage[] = [];
+  let session!: Session;
+  session = createSessionForWireCompatTest({
+    onMessageToSource: async (target, message) => {
+      expect(target).toBe(source);
+      expect(session.delivery.permits(target, message)).toBe(true);
+      replies.push(message);
+      if (replies.length === 1) throw new Error("Logical message too large");
+    },
+  });
+  session.updateClientCapabilities({ owned_subscriptions: true }, source);
+  try {
+    await session.handleMessage(
+      {
+        type: "fetch_agent_timeline_request",
+        requestId: "oversized-request",
+        agentId: "agent-1",
+        direction: "tail",
+        limit: 200,
+        projection: "projected",
+      },
+      source,
+    );
+    expect(replies).toHaveLength(2);
+    expect(replies[1]).toMatchObject({
+      type: "fetch_agent_timeline_response",
+      payload: {
+        requestId: "oversized-request",
+        agentId: "agent-1",
+        entries: [],
+        error: "Logical message too large",
+      },
+    });
+  } finally {
+    await session.cleanup();
+  }
+});
+
 describe("wire compatibility", () => {
   test("sends project updates only to clients that declare support", async () => {
     const project = createPersistedProjectRecord({
@@ -455,6 +498,26 @@ describe("wire compatibility", () => {
     expect(currentParsed.payload.entries[0]?.collapsed).toContain("reasoning_merge");
   });
 
+  test("serves each entry with the provider that wrote it, the agent's when the row has none", async () => {
+    const response = await emitTimelineResponse({
+      rows: [
+        {
+          seq: 1,
+          timestamp: "2026-05-02T00:00:00.000Z",
+          provider: "claude",
+          item: { type: "user_message", text: "prompt" },
+        },
+        {
+          seq: 2,
+          timestamp: "2026-05-02T00:00:01.000Z",
+          item: { type: "assistant_message", text: "done" },
+        },
+      ],
+    });
+
+    expect(response.payload.entries.map((entry) => entry.provider)).toEqual(["claude", "codex"]);
+  });
+
   test("carries canonical turn IDs to new clients while legacy schemas ignore them", async () => {
     const response = await emitTimelineResponse({
       rows: [
@@ -479,6 +542,42 @@ describe("wire compatibility", () => {
     expect(LegacyFetchAgentTimelineResponseMessageSchema.parse(response).payload.entries).toEqual(
       expect.arrayContaining([expect.not.objectContaining({ turnId: expect.anything() })]),
     );
+  });
+
+  test("returns turn metrics on the turn's footer row while legacy schemas ignore them", async () => {
+    const turnMetrics = [
+      { label: "Model", value: "GPT-5.4" },
+      { label: "Cache", value: "82%", tone: "ok" as const },
+    ];
+    const response = await emitTimelineResponse({
+      rows: [
+        {
+          seq: 1,
+          timestamp: "2026-05-02T00:00:00.000Z",
+          item: { type: "user_message", text: "prompt" },
+        },
+        {
+          seq: 2,
+          timestamp: "2026-05-02T00:00:01.000Z",
+          item: { type: "assistant_message", text: "done" },
+          turnMetrics,
+        },
+      ],
+    });
+
+    expect(
+      FetchAgentTimelineResponseMessageSchema.parse(response).payload.entries.map(
+        (entry) => entry.turnMetrics ?? null,
+      ),
+    ).toEqual([null, turnMetrics]);
+    // A row without metrics sends no field at all.
+    expect(JSON.parse(JSON.stringify(response)).payload.entries[0]).not.toHaveProperty(
+      "turnMetrics",
+    );
+    expect(LegacyFetchAgentTimelineResponseMessageSchema.parse(response).payload.entries).toEqual([
+      expect.not.objectContaining({ turnMetrics: expect.anything() }),
+      expect.not.objectContaining({ turnMetrics: expect.anything() }),
+    ]);
   });
 
   test("legacy worktree request shape normalizes to the same internal input as the new shape", async () => {

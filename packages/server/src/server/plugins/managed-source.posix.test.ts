@@ -682,12 +682,13 @@ it("reports a misconfigured registry instead of asking the user to retry", async
   );
 });
 
-it("installs and updates only the npm artifacts pinned by the plugin registry", async () => {
+it("installs and updates only pinned npm artifacts when npm is configured to omit registry URLs", async () => {
   const { startNpmRegistry, npmPluginPackages } =
     await import("../../../../../scripts/test-support/npm-registry.mjs");
   const { resolveNpm } = await import("./managed-source/npm.js");
   const npm = await startNpmRegistry(npmPluginPackages());
   const previous = process.env.npm_config_userconfig;
+  await writeFile(npm.userconfig, "omit-lockfile-registry-resolved=true\n", { flag: "a" });
   process.env.npm_config_userconfig = npm.userconfig;
   const home = await mkdtemp(path.join(tmpdir(), "paseo-registry-npm-"));
   roots.push(home);

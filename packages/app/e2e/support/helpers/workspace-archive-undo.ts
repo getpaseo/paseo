@@ -204,25 +204,25 @@ export async function readSidebarListLayout(page: Page): Promise<SidebarListLayo
   });
 }
 
-/**
- * Starts recording the bottom edge of the sidebar list's last row once per painted frame.
- * Resolves with one value per frame after `frameCount` frames.
- */
-export function recordLastRowBottomPerFrame(page: Page, frameCount: number): Promise<number[]> {
+/** Records the last row's positions until the archive toast finishes fading out. */
+export function recordLastRowDuringToastExpiry(page: Page): Promise<number[]> {
   return page.getByTestId(SIDEBAR_LIST).evaluate(
-    (element, count) =>
+    (element) =>
       new Promise<number[]>((resolve) => {
         const bottoms: number[] = [];
         const sample = () => {
           const rows = element.querySelectorAll<HTMLElement>(
             '[data-testid^="sidebar-workspace-row-"],[data-testid^="sidebar-project-row-"]',
           );
-          bottoms.push(Math.max(...Array.from(rows, (row) => row.getBoundingClientRect().bottom)));
-          if (bottoms.length >= count) resolve(bottoms);
-          else requestAnimationFrame(sample);
+          const bottom = Math.max(...Array.from(rows, (row) => row.getBoundingClientRect().bottom));
+          if (bottom !== bottoms.at(-1)) bottoms.push(bottom);
+          if (document.querySelector('[data-testid="workspace-archived-toast"]')) {
+            requestAnimationFrame(sample);
+          } else {
+            resolve(bottoms);
+          }
         };
-        requestAnimationFrame(sample);
+        sample();
       }),
-    frameCount,
   );
 }

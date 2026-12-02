@@ -2,6 +2,7 @@ import {
   BottomSheetModal as GorhomBottomSheetModal,
   type BottomSheetModalProps,
   type BottomSheetBackdropProps,
+  useBottomSheetInternal,
 } from "@gorhom/bottom-sheet";
 import React from "react";
 import {
@@ -25,6 +26,7 @@ import {
   type AttachSheetContentDrag,
   type SheetContentDragGesture,
 } from "@/components/ui/bottom-sheet-scope";
+import { runOnJS, useAnimatedReaction, useSharedValue } from "react-native-reanimated";
 import { SheetBackdrop } from "./sheet-backdrop";
 
 type GorhomBottomSheetModalMethods = ElementRef<typeof GorhomBottomSheetModal>;
@@ -56,7 +58,7 @@ type IsolatedBottomSheetModalProps = Omit<
   /**
    * Whether closing (drag, backdrop, Back) also dismisses, which unmounts the content. Default
    * true: the owner hears `onDismiss` and drops its state. Pass `false` for a sheet whose close the
-   * owner may veto: it parks at index -1 with its content mounted, the owner hears `onChange(-1)`,
+   * owner may veto: it parks at index -1 with its content mounted, the owner hears `onClosed`,
    * and either snaps it back or unmounts it, which dismisses it from the stack.
    */
   enableDismissOnClose?: boolean;
@@ -74,6 +76,15 @@ type IsolatedBottomSheetModalProps = Omit<
    * inside the sheet and it throws on device only.
    */
   contextBridge: ContextBridge | null;
+  /**
+   * Runs when a close animation settles at the closed detent, whoever started it.
+   *
+   * Gorhom reports that through `onChange(-1)`, but skips `onChange` when its index bookkeeping
+   * already reads -1. An interrupted mount animation leaves it there, so the next close ends where
+   * it began and the owner never hears about it. Watch this signal, not `onChange`, when a close
+   * the owner may veto still has to reach the owner.
+   */
+  onClosed?: () => void;
 };
 
 export type IsolatedBottomSheetModalRef = GorhomBottomSheetModalMethods;
@@ -105,6 +116,7 @@ export const IsolatedBottomSheetModal = forwardRef<
     contextBridge,
     backdropOpacity,
     enableDismissOnClose = true,
+    onClosed,
     waitFor,
     simultaneousHandlers,
     ...bottomSheetProps
@@ -151,6 +163,7 @@ export const IsolatedBottomSheetModal = forwardRef<
       simultaneousHandlers={contentDragHandlers.simultaneousHandlers}
     >
       <BottomSheetScope attachContentDrag={attachContentDrag}>
+        {onClosed ? <SheetCloseSignal onClosed={onClosed} /> : null}
         {contextBridge ? contextBridge(children) : children}
       </BottomSheetScope>
     </GorhomBottomSheetModal>
@@ -158,6 +171,43 @@ export const IsolatedBottomSheetModal = forwardRef<
 
   return modal;
 });
+
+/**
+ * Reports a close animation that settles at the closed detent — the signal Gorhom only routes
+ * through `onChange(-1)`, which it drops when the sheet's current index already reads -1.
+ *
+ * `animatedAnimationState.nextIndex` is -1 for the whole close animation and undefined once it
+ * completes. The settled position then tells a real close from a spring back and an interruption.
+ */
+function SheetCloseSignal({ onClosed }: { onClosed: () => void }) {
+  const { animatedAnimationState, animatedDetentsState, animatedPosition } =
+    useBottomSheetInternal();
+  const closing = useSharedValue(false);
+  useAnimatedReaction(
+    () => {
+      const { nextIndex } = animatedAnimationState.get();
+      if (nextIndex === -1) return -1;
+      return nextIndex === undefined ? 0 : 1;
+    },
+    (phase, previousPhase) => {
+      if (phase === -1) {
+        closing.value = true;
+        return;
+      }
+      if (phase === 1) {
+        closing.value = false;
+        return;
+      }
+      if (previousPhase !== -1 || !closing.value) return;
+      closing.value = false;
+      const closedPosition = animatedDetentsState.get().closedDetentPosition;
+      if (closedPosition === undefined) return;
+      if (Math.abs(animatedPosition.value - closedPosition) < 1) runOnJS(onClosed)();
+    },
+    [animatedAnimationState, animatedDetentsState, animatedPosition, onClosed],
+  );
+  return null;
+}
 
 export function useIsolatedBottomSheetVisibility({
   visible,
@@ -212,6 +262,6 @@ export function useIsolatedBottomSheetVisibility({
   };
 }
 
-export { SheetVisibleFrame } from "./visible-frame";
+export { SheetVisibleFrame, useBottomSheetSafeAreaPaddingStyle } from "./visible-frame";
 export { systemBackPress } from "./back-press";
 export { SheetHostScope } from "./host-scope";
