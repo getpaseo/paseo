@@ -661,6 +661,8 @@ export interface SessionOptions {
   scriptRuntimeStore?: WorkspaceScriptRuntimeStore;
   workspaceSetupObservation?: WorkspaceSetupObservation;
   workspaceSetupRuntime?: WorkspaceSetupRuntime;
+  /** Shared by every session so icon scans and invalidations reuse one daemon cache. */
+  projectIcons?: ProjectIconReader;
   /** Shared by every session so an undo from any connection reaches the archive it cancels. */
   workspaceArchiveOperations?: WorkspaceArchiveOperations;
   onBranchChanged?: (
@@ -776,6 +778,13 @@ function resolveWorkspaceLabelService(
   service: WorkspaceLabelService | undefined,
 ): WorkspaceLabelService | null {
   return service ?? null;
+}
+
+function resolveProjectIcons(
+  paseoHome: string,
+  projectIcons: ProjectIconReader | undefined,
+): ProjectIconReader {
+  return projectIcons ?? new ProjectIconReader(paseoHome);
 }
 
 function hasInitialCreationPrompt(
@@ -1084,7 +1093,7 @@ export class Session {
     this.ownsAgentQueue = !options.agentQueue;
     this.agentQueue = this.resolveAgentQueue(options);
     this.creationService = options.creationService;
-    this.projectIcons = new ProjectIconReader(paseoHome);
+    this.projectIcons = resolveProjectIcons(paseoHome, options.projectIcons);
     this.worktreesRoot = worktreesRoot;
     this.daemonState = new DaemonStateGuard({
       paseoHome,

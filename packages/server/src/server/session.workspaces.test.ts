@@ -49,6 +49,7 @@ import type {
 } from "./agent/agent-sdk-types.js";
 import { createWorktree } from "../utils/worktree.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
+import { ProjectIconReader } from "../utils/project-custom-icon.js";
 import {
   readPaseoWorktreeMetadata,
   writePaseoWorktreeFirstAgentBranchAutoNameMetadata,
@@ -581,6 +582,7 @@ function createSessionForWorkspaceTests(
     workspaceRegistry?: SessionOptions["workspaceRegistry"];
     github?: ForgeService;
     paseoHome?: string;
+    projectIcons?: ProjectIconReader;
     worktreesRoot?: string;
     renameCurrentBranch?: (
       cwd: string,
@@ -670,6 +672,7 @@ function createSessionForWorkspaceTests(
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: options.paseoHome ?? "/tmp/paseo-test",
+      projectIcons: options.projectIcons,
       worktreesRoot: options.worktreesRoot,
       agentManager,
       agentStorage: asAgentStorage({
@@ -11356,6 +11359,95 @@ test("project.list.request caches automatic project icons across repeated listin
     expect(third?.projectIconRevision).toMatch(/^custom:[a-f0-9]{64}$/);
   } finally {
     await session.cleanup();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("shared ProjectIconReader reuses automatic icon cache across sessions and invalidates across sessions", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-shared-icon-cache-")));
+  const paseoHome = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-home-shared-icon-")));
+  const projectDir = path.join(root, "repo-a");
+  mkdirSync(path.join(projectDir, "public"), { recursive: true });
+  const png = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+  ]);
+  writeFileSync(path.join(projectDir, "public", "favicon.png"), png);
+
+  let project = createPersistedProjectRecord({
+    projectId: "proj-shared-icon",
+    rootPath: projectDir,
+    kind: "git",
+    displayName: "repo-a",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const projectRegistry = {
+    initialize: async () => {},
+    existsOnDisk: async () => true,
+    list: async () => [project],
+    get: async (id: string) => (id === project.projectId ? project : null),
+    getOrCreateActiveByRoot: async () => project,
+    upsert: async (next: PersistedProjectRecord) => {
+      project = next;
+    },
+    update: async (
+      id: string,
+      updater: (current: PersistedProjectRecord) => PersistedProjectRecord,
+    ) => {
+      if (id !== project.projectId) return null;
+      project = updater(project);
+      return project;
+    },
+    archive: async () => {},
+    remove: async () => {},
+  };
+  const sharedReader = new ProjectIconReader(paseoHome);
+  const emittedA: SessionOutboundMessage[] = [];
+  const emittedB: SessionOutboundMessage[] = [];
+  const sessionA = asTestSession(
+    createSessionForWorkspaceTests({
+      paseoHome,
+      projectIcons: sharedReader,
+      onMessage: (message) => emittedA.push(message),
+      projectRegistry,
+    }),
+  );
+  const sessionB = asTestSession(
+    createSessionForWorkspaceTests({
+      paseoHome,
+      projectIcons: sharedReader,
+      onMessage: (message) => emittedB.push(message),
+      projectRegistry,
+    }),
+  );
+
+  try {
+    await sessionA.handleMessage({ type: "project.list.request", requestId: "list-a" });
+    const first = findByType(emittedA, "project.list.response")?.payload.projects[0];
+    expect(first?.projectIconRevision).toMatch(/^automatic:[a-f0-9]{64}$/);
+
+    // Removing the disk icon does not force a cold scan when a second session connects.
+    rmSync(path.join(projectDir, "public", "favicon.png"));
+    await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b" });
+    const second = findByType(emittedB, "project.list.response")?.payload.projects[0];
+    expect(second?.projectIconRevision).toBe(first?.projectIconRevision);
+
+    // Setting a custom icon on session A invalidates the shared cache for session B.
+    await sessionA.handleMessage({
+      type: "project.icon.set.request",
+      requestId: "set-custom",
+      projectId: project.projectId,
+      source: { type: "upload", data: png.toString("base64") },
+    });
+    emittedB.length = 0;
+    await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b-after-set" });
+    const third = findByType(emittedB, "project.list.response")?.payload.projects[0];
+    expect(third?.projectIconRevision).toMatch(/^custom:[a-f0-9]{64}$/);
+  } finally {
+    await sessionA.cleanup();
+    await sessionB.cleanup();
     rmSync(root, { recursive: true, force: true });
     rmSync(paseoHome, { recursive: true, force: true });
   }

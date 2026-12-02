@@ -52,17 +52,27 @@ export async function setProjectCustomIcon(input: {
   });
 }
 
-/** Resolves the icon a project renders with, whichever mode it is in. */
-export async function readProjectIcon(input: {
+export interface ProjectIconReadInput {
   paseoHome: string;
   project: PersistedProjectRecord;
-}): Promise<ProjectIcon | null> {
+}
+
+/** Resolves the icon a project renders with, whichever mode it is in. */
+export async function readProjectIcon(input: ProjectIconReadInput): Promise<ProjectIcon | null> {
   return (await readProjectIconSnapshot(input)).icon;
 }
 
 export interface ProjectIconSnapshot {
   icon: ProjectIcon | null;
   revision: string;
+}
+
+export type ReadProjectIconSnapshot = (input: ProjectIconReadInput) => Promise<ProjectIconSnapshot>;
+
+export interface ProjectIconReaderOptions {
+  ttlMs?: number;
+  now?: () => number;
+  readSnapshot?: ReadProjectIconSnapshot;
 }
 
 const AUTOMATIC_ICON_CACHE_TTL_MS = 30_000;
@@ -82,21 +92,11 @@ export class ProjectIconReader {
   >();
   private readonly ttlMs: number;
   private readonly now: () => number;
-  private readonly readSnapshot: (input: {
-    paseoHome: string;
-    project: PersistedProjectRecord;
-  }) => Promise<ProjectIconSnapshot>;
+  private readonly readSnapshot: ReadProjectIconSnapshot;
 
   constructor(
     private readonly paseoHome: string,
-    options?: {
-      ttlMs?: number;
-      now?: () => number;
-      readSnapshot?: (input: {
-        paseoHome: string;
-        project: PersistedProjectRecord;
-      }) => Promise<ProjectIconSnapshot>;
-    },
+    options?: ProjectIconReaderOptions,
   ) {
     this.ttlMs = options?.ttlMs ?? AUTOMATIC_ICON_CACHE_TTL_MS;
     this.now = options?.now ?? (() => Date.now());
@@ -158,10 +158,9 @@ function projectIconCacheKey(project: PersistedProjectRecord): string {
 }
 
 /** Reads the effective icon and gives that exact result a stable identity. */
-export async function readProjectIconSnapshot(input: {
-  paseoHome: string;
-  project: PersistedProjectRecord;
-}): Promise<ProjectIconSnapshot> {
+export async function readProjectIconSnapshot(
+  input: ProjectIconReadInput,
+): Promise<ProjectIconSnapshot> {
   if (input.project.customIconRevision) {
     let icon: ProjectIcon | null = null;
     try {

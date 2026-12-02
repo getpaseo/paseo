@@ -319,26 +319,24 @@ async function isExistingDirectory(fullPath: string, fsOps: ProjectIconFs): Prom
   }
 }
 
-async function isExistingFileEntry(
-  dir: string,
-  entry: Dirent,
-  fsOps: ProjectIconFs,
-): Promise<boolean> {
-  if (entry.isFile()) return true;
-  if (entry.isSymbolicLink() || isUnknownDirentType(entry)) {
-    return isExistingFile(join(dir, entry.name), fsOps);
+interface ProjectIconEntryInput {
+  dir: string;
+  entry: Dirent;
+  fsOps: ProjectIconFs;
+}
+
+async function isExistingFileEntry(input: ProjectIconEntryInput): Promise<boolean> {
+  if (input.entry.isFile()) return true;
+  if (input.entry.isSymbolicLink() || isUnknownDirentType(input.entry)) {
+    return isExistingFile(join(input.dir, input.entry.name), input.fsOps);
   }
   return false;
 }
 
-async function isExistingDirectoryEntry(
-  dir: string,
-  entry: Dirent,
-  fsOps: ProjectIconFs,
-): Promise<boolean> {
-  if (entry.isDirectory()) return true;
-  if (entry.isSymbolicLink() || isUnknownDirentType(entry)) {
-    return isExistingDirectory(join(dir, entry.name), fsOps);
+async function isExistingDirectoryEntry(input: ProjectIconEntryInput): Promise<boolean> {
+  if (input.entry.isDirectory()) return true;
+  if (input.entry.isSymbolicLink() || isUnknownDirentType(input.entry)) {
+    return isExistingDirectory(join(input.dir, input.entry.name), input.fsOps);
   }
   return false;
 }
@@ -370,7 +368,7 @@ async function findIconInDir(
   }
 
   const existsResults = await Promise.all(
-    candidates.map((entry) => isExistingFileEntry(dir, entry, fsOps)),
+    candidates.map((entry) => isExistingFileEntry({ dir, entry, fsOps })),
   );
   const foundIndex = existsResults.findIndex((exists) => exists);
   const matched = foundIndex === -1 ? undefined : candidates[foundIndex];
@@ -428,7 +426,7 @@ async function searchDirRecursively(
 
   const candidateEntries = entries.filter((entry) => !ignoredDirs.has(entry.name));
   const isDirResults = await Promise.all(
-    candidateEntries.map((entry) => isExistingDirectoryEntry(dir, entry, fsOps)),
+    candidateEntries.map((entry) => isExistingDirectoryEntry({ dir, entry, fsOps })),
   );
   const recursionResults = await Promise.all(
     candidateEntries.map((entry, index) =>
@@ -479,7 +477,7 @@ export async function findProjectIcon(
       const packageEntries = monoEntries[monoIdx];
       if (!packageEntries) return null;
       const isDirResults = await Promise.all(
-        packageEntries.map((entry) => isExistingDirectoryEntry(monoPath, entry, fsOps)),
+        packageEntries.map((entry) => isExistingDirectoryEntry({ dir: monoPath, entry, fsOps })),
       );
       const packageResults = await Promise.all(
         packageEntries.map(async (entry, idx): Promise<string | null> => {
@@ -543,7 +541,7 @@ async function findDirRecursively(
     (entry) => !ignoredDirsSet.has(entry.name) && !priorityDirsSet.has(entry.name),
   );
   const isDirResults = await Promise.all(
-    candidateEntries.map((entry) => isExistingDirectoryEntry(dir, entry, fsOps)),
+    candidateEntries.map((entry) => isExistingDirectoryEntry({ dir, entry, fsOps })),
   );
   const recursionResults = await Promise.all(
     candidateEntries.map((entry, index) =>

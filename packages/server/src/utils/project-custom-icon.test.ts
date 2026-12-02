@@ -178,10 +178,26 @@ describe("project custom icon", () => {
   it("caches automatic icon snapshots within TTL, coalesces concurrent reads, and refreshes on invalidate", async () => {
     const target = await project();
     let nowMs = 1_000;
-    const readSnapshot = vi.fn(async () => ({
-      icon: null,
-      revision: "automatic:none:v1",
-    }));
+    const snapshots = [
+      {
+        icon: { data: "Zmlyc3Q=", mimeType: "image/png" },
+        revision: "automatic:first:v1",
+      },
+      {
+        icon: { data: "c2Vjb25k", mimeType: "image/png" },
+        revision: "automatic:second:v1",
+      },
+      {
+        icon: null,
+        revision: "automatic:none:v1",
+      },
+    ];
+    let reads = 0;
+    const readSnapshot = vi.fn(async () => {
+      const next = snapshots[reads] ?? snapshots[snapshots.length - 1];
+      reads += 1;
+      return next;
+    });
     const reader = new ProjectIconReader(target.paseoHome, {
       ttlMs: 30_000,
       now: () => nowMs,
@@ -197,20 +213,20 @@ describe("project custom icon", () => {
     });
 
     const [a, b] = await Promise.all([reader.snapshot(record), reader.snapshot(record)]);
-    expect(a).toEqual({ icon: null, revision: "automatic:none:v1" });
-    expect(b).toEqual(a);
+    expect(a).toEqual(snapshots[0]);
+    expect(b).toEqual(snapshots[0]);
     expect(readSnapshot).toHaveBeenCalledTimes(1);
 
     nowMs += 10_000;
-    await reader.snapshot(record);
+    await expect(reader.snapshot(record)).resolves.toEqual(snapshots[0]);
     expect(readSnapshot).toHaveBeenCalledTimes(1);
 
     reader.invalidate(record.projectId);
-    await reader.snapshot(record);
+    await expect(reader.snapshot(record)).resolves.toEqual(snapshots[1]);
     expect(readSnapshot).toHaveBeenCalledTimes(2);
 
     nowMs += 30_001;
-    await reader.snapshot(record);
+    await expect(reader.snapshot(record)).resolves.toEqual(snapshots[2]);
     expect(readSnapshot).toHaveBeenCalledTimes(3);
   });
 });
