@@ -231,20 +231,34 @@ async function expectCompactDetails(page: Page) {
   await expect(menu.getByText("Presentation: compact", { exact: true })).toBeVisible();
 }
 
-/** Resolves once `subject` renders the same pixels twice in a row: entering animations are done. */
+/**
+ * Resolves once `subject` renders the same pixels twice in a row: entering animations are done.
+ * A remount detaches the element mid-screenshot; that is not still yet, so the poll starts over.
+ */
 async function expectStill(subject: Locator) {
   let previous: Buffer | null = null;
   await expect
     .poll(
       async () => {
-        const current = await subject.screenshot();
-        const still = previous !== null && current.equals(previous);
+        const current = await screenshotAttached(subject);
+        const still = previous !== null && current !== null && current.equals(previous);
         previous = current;
         return still;
       },
       { intervals: [150] },
     )
     .toBe(true);
+}
+
+async function screenshotAttached(subject: Locator): Promise<Buffer | null> {
+  try {
+    return await subject.screenshot();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("Element is not attached to the DOM")) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /** Attaches the screen once per colour scheme, for review alongside the run. */
