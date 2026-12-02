@@ -200,6 +200,129 @@ test.each([
   },
 );
 
+const businessIndividualLimit = {
+  unit: "credit",
+  used: "2500",
+  limit: "250000",
+  remaining: "247500",
+  used_percent: 1,
+  remaining_percent: 99,
+  reset_at: 1795996800,
+};
+
+async function usageWith(body: unknown) {
+  return fetchUsage(authInput(fixtureHome), async () => Response.json(body));
+}
+
+test("reports the Business individual limit as a window and a spend credits balance", async () => {
+  const report = await usageWith({
+    plan_type: "business",
+    spend_control: { individual_limit: businessIndividualLimit },
+  });
+
+  expect(report.status).toBe("available");
+  if (report.status !== "available") return;
+  expect(report.windows).toEqual([
+    expect.objectContaining({
+      id: "individual_limit",
+      label: "Individual spend limit",
+      usedPct: 1,
+    }),
+  ]);
+  expect(report.balances).toEqual([
+    {
+      id: "individual_limit_credits",
+      label: "Spend credits",
+      used: 2500,
+      remaining: 247500,
+      limit: 250000,
+      unit: "credits",
+      tone: "ok",
+    },
+  ]);
+  expect(report.balances?.[0]).not.toHaveProperty("resetsAt");
+});
+
+test("derives remaining spend credits from used and limit", async () => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { unit: "credits", used: 260000, limit: 250000 } },
+  });
+
+  expect(report).toMatchObject({
+    balances: [
+      expect.objectContaining({ used: 260000, remaining: 0, limit: 250000, tone: "danger" }),
+    ],
+  });
+});
+
+test.each(["Credit", "CREDITS", " credits "])("recognizes the %j unit", async (unit) => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { ...businessIndividualLimit, unit } },
+  });
+  expect(report).toMatchObject({ balances: [expect.objectContaining({ unit: "credits" })] });
+});
+
+test("reports a usd individual limit only when the unit says usd", async () => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { ...businessIndividualLimit, unit: "usd" } },
+  });
+  expect(report).toMatchObject({
+    balances: [
+      expect.objectContaining({ id: "individual_limit_usd", label: "Spend limit", unit: "usd" }),
+    ],
+  });
+});
+
+test.each([undefined, null, "", "tokens", "points"])(
+  "omits the spend balance when the unit is %j",
+  async (unit) => {
+    const report = await usageWith({
+      spend_control: { individual_limit: { ...businessIndividualLimit, unit } },
+    });
+    expect(report).toMatchObject({
+      windows: [expect.objectContaining({ id: "individual_limit" })],
+      balances: [],
+    });
+  },
+);
+
+test("omits the spend balance when used, limit, and remaining are all missing", async () => {
+  const report = await usageWith({
+    spend_control: {
+      individual_limit: {
+        unit: "credit",
+        used: null,
+        limit: "",
+        remaining: null,
+        used_percent: 1,
+      },
+    },
+  });
+  expect(report).toMatchObject({ balances: [] });
+});
+
+test("keeps the prepaid credits balance next to the spend credits balance", async () => {
+  const report = await usageWith({
+    spend_control: { individual_limit: businessIndividualLimit },
+    credits: { balance: "12.5" },
+  });
+  expect(report).toMatchObject({
+    balances: [
+      expect.objectContaining({ id: "credits", remaining: 12.5 }),
+      expect.objectContaining({ id: "individual_limit_credits", used: 2500 }),
+    ],
+  });
+});
+
+test.each(["+5", ".5", "5."])("accepts the numeric string %j", async (value) => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { used_percent: value } },
+  });
+  expect(report).toMatchObject({
+    windows: [expect.objectContaining({ id: "individual_limit", usedPct: Number(value) })],
+  });
+});
+
 test("omits individual spend limit without a percentage", async () => {
   const report = await fetchUsage(authInput(fixtureHome), async () =>
     Response.json({ spend_control: { individual_limit: { reset_at: 1795996800 } } }),
