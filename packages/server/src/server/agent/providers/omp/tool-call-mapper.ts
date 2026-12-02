@@ -180,6 +180,10 @@ function formFieldQuestion(field: OmpFormField): string | undefined {
   );
 }
 
+function isLoneCheckbox(field: OmpFormField | undefined): boolean {
+  return field?.kind === "choice" && field.control === "checkbox" && field.options.length === 1;
+}
+
 /**
  * The answers to an HTML-form ask, one `question\nanswer` block per field.
  * OMP 19 reports them in `details.answers` (`{ name, question, answer }`,
@@ -198,7 +202,9 @@ function readFormAnswers(input: {
       if (!isRecord(entry)) return [];
       const field = form?.fields.find((candidate) => candidate.name === entry.name);
       const question = firstString(entry.question, field && formFieldQuestion(field), entry.name);
-      const answer = formatFormAnswer(entry.answer);
+      const rawAnswer = formatFormAnswer(entry.answer);
+      const answer =
+        rawAnswer && isLoneCheckbox(field) && rawAnswer === question ? "Yes" : rawAnswer;
       return question && answer ? [`${question}\n${answer}`] : [];
     });
     if (lines.length) return lines;
@@ -208,14 +214,17 @@ function readFormAnswers(input: {
   if (!values) return undefined;
   const lines = form.fields.flatMap((field) => {
     if (!Object.hasOwn(values, field.name)) return [];
+    const question = formFieldQuestion(field);
     const raw = values[field.name];
     const chosen = (Array.isArray(raw) ? raw : [raw]).map((value) => {
       const option =
         field.kind === "choice" ? field.options.find((entry) => entry.value === value) : undefined;
+      if (option && isLoneCheckbox(field) && option.label === question) {
+        return "Yes";
+      }
       return firstString(option?.label, formatFormAnswer(value));
     });
     const answer = chosen.filter(Boolean).join(", ");
-    const question = formFieldQuestion(field);
     return question && answer ? [`${question}\n${answer}`] : [];
   });
   return lines.length ? lines : undefined;
