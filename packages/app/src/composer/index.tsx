@@ -2307,7 +2307,8 @@ function ComposerContentImpl({
         },
       },
     ];
-    // F-Droid builds ship without the camera permission.
+    // F-Droid builds keep the CAMERA permission and expo-image-picker, so the system
+    // camera should work there, but nobody has tested this flow on an F-Droid build yet.
     if (isNative && !isFdroidBuild) {
       items.push({
         id: "take-photo",
