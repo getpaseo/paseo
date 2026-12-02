@@ -1273,6 +1273,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const streamContent = (
     <View
       style={animatedStaticStyles.content}
+      pointerEvents="box-none"
       onStartShouldSetResponderCapture={handleAttentionInteraction}
     >
       {showsComposer ? null : <SheetAgentFacts serverId={serverId} agentId={agentId} />}
@@ -1304,8 +1305,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     </View>
   );
 
+  // Empty space stays box-none so a tap there reaches the dock background, which closes the
+  // keyboard. A new agent's draft has no list to claim it.
   const dockContent = (
-    <View style={styles.contentContainer}>
+    <View style={styles.contentContainer} pointerEvents="box-none">
       {streamContent}
 
       {showHistorySyncError ? (
