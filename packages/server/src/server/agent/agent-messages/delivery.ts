@@ -76,6 +76,8 @@ interface Admitted extends QueuedContent {
   outOfBandDeclined: boolean;
   /** Settles once the store holds it. Nothing dispatches it before that. */
   saved: Promise<void>;
+  /** True once the record exists in the store (for ordering concurrent lazy saves). */
+  persisted: boolean;
   receipt: AgentMessageReceipt;
   resolve(disposition: PromptDispatchDisposition): void;
   reject(error: unknown): void;
@@ -950,6 +952,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       state: "queued",
       outOfBandDeclined: false,
       saved: Promise.resolve(),
+      persisted: false,
     };
   }
 
@@ -975,18 +978,23 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     insertBeforeId?: string,
     resolveAttachments?: () => Promise<AgentAttachment[]>,
   ): Promise<void> {
-    const { recipientId, id, urgency, held } = item;
+    const { recipientId, id } = item;
     try {
       if (resolveAttachments) {
         item.attachments = [...(await resolveAttachments())];
+        // A Stop, withdrawal, or archive during lazy attachment saving may have mutated or removed item.
+        if (isWithdrawn(item) || item.state === "rejected") return;
       }
       if (!item.text.trim() && !item.attachments.length) {
         throw new Error("Agent message is empty");
       }
       const inboxMessages = inboxes.get(recipientId)?.messages;
       const itemIndex = inboxMessages ? inboxMessages.indexOf(item) : -1;
-      const storeInsertBeforeId =
-        (itemIndex >= 0 ? inboxMessages?.[itemIndex + 1]?.id : undefined) ?? insertBeforeId;
+      const nextPersistedId =
+        itemIndex >= 0
+          ? inboxMessages?.slice(itemIndex + 1).find((entry) => entry.persisted)?.id
+          : undefined;
+      const storeInsertBeforeId = nextPersistedId ?? insertBeforeId;
       const result = await store.enqueue({
         recipientId,
         id,
@@ -999,13 +1007,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         unarchive: item.unarchive,
         clearPendingPermissions: item.clearPendingPermissions,
         fingerprint: item.fingerprint,
-        urgency,
-        held,
+        urgency: item.urgency,
+        held: item.held,
         ...(storeInsertBeforeId ? { insertBeforeId: storeInsertBeforeId } : {}),
       });
       if (result.status === "conflict") throw new Error("agent_request_key_conflict");
       if (result.status === "full")
         throw new Error(`Agent ${recipientId} already has ${result.limit} queued messages`);
+      item.persisted = true;
       // A dispatch the store never saw removed already reached the recipient.
       if (result.status === "duplicate" && result.record.state === "dispatching")
         claim(item, "turn_started");
@@ -1132,12 +1141,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const saved = records.filter((record) => !admitted.has(record.id));
     if (!saved.length) return;
     const restored = saved.map(
-      ({ seq: _seq, state: _state, dispatchAttemptedAt: _at, ...record }) =>
-        createAdmitted(
+      ({ seq: _seq, state: _state, dispatchAttemptedAt: _at, ...record }) => {
+        const item = createAdmitted(
           record,
           { urgency: record.urgency, held: record.held },
           receiptFor(recipientId, record.urgency ?? "queue", record.source),
-        ),
+        );
+        item.persisted = true;
+        return item;
+      },
     );
     const inbox = existing ?? emptyInbox();
     if (!existing && saved.every((record) => record.held)) inbox.phase = "held";
