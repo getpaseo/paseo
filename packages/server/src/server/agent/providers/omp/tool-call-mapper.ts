@@ -1,4 +1,5 @@
 import type { ToolCallDetail } from "../../agent-sdk-types.js";
+import { parseOmpHtmlForm, type OmpFormField, type OmpHtmlForm } from "./html-form.js";
 import type { OmpBridgedToolIdentity } from "./mcp-bridge.js";
 import {
   extractTextFromToolResult,
@@ -122,23 +123,132 @@ function mapOmpAskDetail(rawArgs: unknown, result: OmpToolResult): ToolCallDetai
   const askedQuestion = isRecord(firstQuestion) ? firstString(firstQuestion.question) : undefined;
   const details =
     result && typeof result !== "string" && isRecord(result.details) ? result.details : {};
+  const form = readAskForm(args.html);
+  const resultText = extractTextFromToolResult(result);
+  const formLines = readFormAnswers({ details, form, resultText });
   const answers = Array.isArray(details.results) ? details.results : [details];
-  const lines = answers.flatMap((answer) => {
-    if (!isRecord(answer)) return [];
-    const question = firstString(answer.question);
-    const selected = Array.isArray(answer.selectedOptions)
-      ? answer.selectedOptions.filter((option): option is string => typeof option === "string")
-      : [];
-    const response =
-      [...selected, firstString(answer.customInput)].filter(Boolean).join(", ") || "No selection";
-    return question ? [`${question}\n${response}`] : [];
-  });
-  const text = lines.length ? lines.join("\n\n") : extractTextFromToolResult(result);
+  const lines =
+    formLines ??
+    answers.flatMap((answer) => {
+      if (!isRecord(answer)) return [];
+      const question = firstString(answer.question);
+      const selected = Array.isArray(answer.selectedOptions)
+        ? answer.selectedOptions.filter((option): option is string => typeof option === "string")
+        : [];
+      const response =
+        [...selected, firstString(answer.customInput)].filter(Boolean).join(", ") || "No selection";
+      return question ? [`${question}\n${response}`] : [];
+    });
+  const text = lines.length ? lines.join("\n\n") : resultText;
+  const firstFormQuestion = form?.fields[0] ? formFieldQuestion(form.fields[0]) : undefined;
   return {
     type: "plain_text",
-    label: firstString(details.question, askedQuestion, args.question, args.title) ?? "Question",
+    label:
+      firstString(
+        details.question,
+        formLines?.[0]?.split("\n", 1)[0],
+        askedQuestion,
+        firstFormQuestion?.split("\n", 1)[0],
+        args.question,
+        args.title,
+      ) ?? "Question",
     text,
   };
+}
+
+/** OMP 18.18.3+ asks with one HTML form (`{ html }`). */
+function readAskForm(html: unknown): OmpHtmlForm | undefined {
+  if (typeof html !== "string" || !html.trim()) return undefined;
+  try {
+    return parseOmpHtmlForm(html);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A field's question: the last paragraph of its prompt (legend/label), a lone option's label, or its name. */
+function formFieldQuestion(field: OmpFormField): string | undefined {
+  const loneOptionLabel =
+    field.kind === "choice" && field.options.length === 1 ? field.options[0]?.label : undefined;
+  return firstString(
+    field.prompt
+      .split(/\n\s*\n/)
+      .at(-1)
+      ?.trim(),
+    loneOptionLabel,
+    field.name,
+  );
+}
+
+function isLoneCheckbox(field: OmpFormField | undefined): boolean {
+  return field?.kind === "choice" && field.control === "checkbox" && field.options.length === 1;
+}
+
+/**
+ * The answers to an HTML-form ask, one `question\nanswer` block per field.
+ * OMP 19 reports them in `details.answers` (`{ name, question, answer }`,
+ * the answer as the option's text). Without them, the result text
+ * (`User answers:\n{ "<name>": "<value>" }`) is read against the form so a
+ * chosen value shows as its option's text.
+ */
+function readFormAnswers(input: {
+  details: Record<string, unknown>;
+  form: OmpHtmlForm | undefined;
+  resultText: string | undefined;
+}): string[] | undefined {
+  const { details, form, resultText } = input;
+  if (Array.isArray(details.answers)) {
+    const lines = details.answers.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const field = form?.fields.find((candidate) => candidate.name === entry.name);
+      const question = firstString(entry.question, field && formFieldQuestion(field), entry.name);
+      const rawAnswer = formatFormAnswer(entry.answer);
+      const answer =
+        rawAnswer && isLoneCheckbox(field) && rawAnswer === question ? "Yes" : rawAnswer;
+      return question && answer ? [`${question}\n${answer}`] : [];
+    });
+    if (lines.length) return lines;
+  }
+  if (!form) return undefined;
+  const values = readUserAnswersText(resultText);
+  if (!values) return undefined;
+  const lines = form.fields.flatMap((field) => {
+    if (!Object.hasOwn(values, field.name)) return [];
+    const question = formFieldQuestion(field);
+    const raw = values[field.name];
+    const chosen = (Array.isArray(raw) ? raw : [raw]).map((value) => {
+      const option =
+        field.kind === "choice" ? field.options.find((entry) => entry.value === value) : undefined;
+      if (option && isLoneCheckbox(field) && option.label === question) {
+        return "Yes";
+      }
+      return firstString(option?.label, formatFormAnswer(value));
+    });
+    const answer = chosen.filter(Boolean).join(", ");
+    return question && answer ? [`${question}\n${answer}`] : [];
+  });
+  return lines.length ? lines : undefined;
+}
+
+function readUserAnswersText(text: string | undefined): Record<string, unknown> | undefined {
+  const json = text?.match(/^User answers:\s*([\s\S]+)$/)?.[1];
+  if (!json) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatFormAnswer(value: unknown): string | undefined {
+  if (typeof value === "string") return value.trim() || undefined;
+  if (Array.isArray(value)) {
+    const parts = value.map(formatFormAnswer).filter((part): part is string => Boolean(part));
+    return parts.length ? parts.join(", ") : undefined;
+  }
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return undefined;
 }
 
 function mapOmpOpaqueToolDetail(

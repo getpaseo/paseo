@@ -166,4 +166,92 @@ describe("reading anchor", () => {
       ),
     ).toBe(0);
   });
+
+  it("transfers ownership to the next visible row and compensates simultaneous growth above when the anchor is hidden", () => {
+    const anchor = createReadingAnchor();
+    const initial = [
+      { id: "above", top: 0, height: 500 },
+      { id: "plugin", top: 500, height: 24 },
+      { id: "next", top: 524, height: 200 },
+    ];
+    anchor.reconcile(500, initial);
+    expect(anchor.getRowId()).toBe("plugin");
+
+    // In one layout commit, "plugin" is hidden and "above" grows by 80px.
+    const nextRows = [
+      { id: "above", top: 0, height: 580 },
+      { id: "next", top: 580, height: 200 },
+    ];
+    expect(anchor.reconcile(500, nextRows, false, undefined, new Set(["plugin"]))).toBe(580);
+    expect(anchor.getRowId()).toBe("next");
+  });
+
+  it("preserves top margin and avoids overshooting when hiding a tall or top-inset anchor", () => {
+    const topInsetAnchor = createReadingAnchor();
+    topInsetAnchor.reconcile(0, [
+      { id: "plugin", top: 48, height: 40 },
+      { id: "next", top: 88, height: 100 },
+    ]);
+    expect(
+      topInsetAnchor.reconcile(
+        0,
+        [{ id: "next", top: 48, height: 100 }],
+        false,
+        undefined,
+        new Set(["plugin"]),
+      ),
+    ).toBe(0);
+    expect(topInsetAnchor.getRowId()).toBe("next");
+
+    const tallAnchor = createReadingAnchor();
+    tallAnchor.reconcile(650, [
+      { id: "above", top: 0, height: 500 },
+      { id: "tall-plugin", top: 500, height: 300 },
+      { id: "next", top: 800, height: 100 },
+    ]);
+    expect(
+      tallAnchor.reconcile(
+        650,
+        [
+          { id: "above", top: 0, height: 580 },
+          { id: "next", top: 580, height: 100 },
+        ],
+        false,
+        undefined,
+        new Set(["tall-plugin"]),
+      ),
+    ).toBe(580);
+    expect(tallAnchor.getRowId()).toBe("next");
+  });
+
+  it("falls back to the preceding visible row when the hidden anchor was the last row", () => {
+    const anchor = createReadingAnchor();
+    anchor.reconcile(500, [
+      { id: "above", top: 0, height: 300 },
+      { id: "prev", top: 300, height: 200 },
+      { id: "last-plugin", top: 500, height: 40 },
+    ]);
+    expect(anchor.getRowId()).toBe("last-plugin");
+
+    expect(
+      anchor.reconcile(
+        500,
+        [
+          { id: "above", top: 0, height: 380 },
+          { id: "prev", top: 380, height: 200 },
+        ],
+        false,
+        undefined,
+        new Set(["last-plugin"]),
+      ),
+    ).toBe(580);
+    expect(anchor.getRowId()).toBe("prev");
+  });
+
+  it("still retains an unmounted virtual anchor when it is not marked hidden", () => {
+    const anchor = createReadingAnchor();
+    anchor.reconcile(600, rows);
+    expect(anchor.reconcile(600, [rows[2]!], false, undefined, new Set(["other"]))).toBe(600);
+    expect(anchor.getRowId()).toBe("reading");
+  });
 });

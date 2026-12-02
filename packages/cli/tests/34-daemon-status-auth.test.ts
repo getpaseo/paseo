@@ -3,7 +3,8 @@
 import assert from "node:assert";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { writeTerminalCleanupRecord } from "../../server/src/terminal/terminal-worker-record.js";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { startTestDaemon } from "./helpers/test-daemon.ts";
 
@@ -67,6 +68,107 @@ try {
     assert(!("runningAgents" in status), "status should not fetch agent counts");
     assert(!("idleAgents" in status), "status should not fetch agent counts");
     console.log("✓ password-authenticated status remains reachable\n");
+  }
+
+  {
+    console.log("Regression: workspace ls preserves connection errors");
+    const env = {
+      PASEO_HOME: daemon.paseoHome,
+      PASEO_PASSWORD: "wrong-secret",
+    };
+    const endpoint =
+      process.platform === "win32"
+        ? `pipe://\\\\.\\pipe\\${basename(daemon.workDir)}-missing`
+        : `unix://${join(daemon.workDir, "missing.sock")}`;
+    const cases = [
+      {
+        args: [],
+        code: "AUTH_FAILED",
+        message: /: Incorrect password$/,
+        remedy: "The daemon rejected the password. Check PASEO_PASSWORD and retry.",
+      },
+      {
+        args: ["--host", endpoint],
+        code: "DAEMON_UNREACHABLE",
+        message: /: (?:Transport closed$|connect ENOENT )/,
+        remedy: "Check the selected endpoint and credentials.",
+      },
+    ];
+    for (const { args, code, message, remedy } of cases) {
+      const json = await runLocalPaseo(["workspace", "ls", ...args, "--json"], env);
+      const human = await runLocalPaseo(["workspace", "ls", ...args, "--no-color"], env);
+      assert.strictEqual(json.exitCode, 1, json.stderr);
+      assert.strictEqual(human.exitCode, 1, human.stderr);
+      assert.strictEqual(json.stdout, "");
+      assert.strictEqual(human.stdout, "");
+      assert.doesNotMatch(json.stderr + human.stderr, /shared-secret|wrong-secret/);
+      const { error } = JSON.parse(json.stderr);
+      assert.strictEqual(error.code, code, json.stderr);
+      assert.match(error.message, message, json.stderr);
+      assert(error.details.startsWith(remedy), json.stderr);
+      assert.strictEqual(human.stderr.trim(), `Error: ${error.message}\n${error.details}`);
+    }
+
+    const success = await runLocalPaseo(["workspace", "ls", "--json"], {
+      ...env,
+      PASEO_PASSWORD: "shared-secret",
+    });
+    assert.strictEqual(success.exitCode, 0, success.stderr);
+    assert.deepStrictEqual(JSON.parse(success.stdout), []);
+  }
+
+  {
+    console.log("Regression: status exposes unconfirmed terminal cleanup");
+    const unresolved = [
+      {
+        pid: 2_147_483_647,
+        role: "terminal program",
+        reason: "still alive",
+        detail: "fixture cleanup could not confirm termination",
+      },
+    ];
+    const cleanupPath = await writeTerminalCleanupRecord(daemon.paseoHome, {
+      recordId: "cli-status-cleanup",
+      pid: 2_147_483_646,
+      bootId: null,
+      createdAt: "1970-01-01T00:00:00.000Z",
+      protocolVersion: 1,
+      paseoVersion: "0.0.0-test",
+      socketPath: join(daemon.paseoHome, "cli-status-cleanup.sock"),
+      secret: "cli-status-cleanup-secret",
+      terminals: [],
+      closing: { unresolved },
+    });
+    try {
+      const env = {
+        PASEO_HOME: daemon.paseoHome,
+        PASEO_HOST: "",
+        PASEO_PASSWORD: "shared-secret",
+      };
+      const json = await runLocalPaseo(["daemon", "status", "--json"], env);
+      const human = await runLocalPaseo(
+        ["daemon", "status", "--host", `127.0.0.1:${daemon.port}`, "--no-color"],
+        env,
+      );
+      assert.strictEqual(json.exitCode, 0, json.stderr);
+      assert.strictEqual(human.exitCode, 0, human.stderr);
+      assert.strictEqual(json.stderr, "");
+      assert.strictEqual(human.stderr, "");
+      assert.doesNotMatch(json.stdout + human.stdout, /shared-secret|cli-status-cleanup-secret/);
+      const status = JSON.parse(json.stdout);
+      assert.strictEqual(status.connectedDaemon, "reachable", json.stdout);
+      assert.strictEqual(status.note, undefined, json.stdout);
+      const cleanupLine = human.stdout
+        .split(/\r?\n/)
+        .find((line) => line.startsWith("terminalCleanupUnconfirmed: "));
+      assert.deepStrictEqual(
+        { json: status.terminalCleanupUnconfirmed, human: cleanupLine },
+        { json: unresolved, human: `terminalCleanupUnconfirmed: ${JSON.stringify(unresolved)}` },
+      );
+      console.log("✓ JSON and human status show the cleanup record\n");
+    } finally {
+      await rm(cleanupPath, { force: true });
+    }
   }
 } finally {
   await daemon.stop();

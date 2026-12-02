@@ -132,17 +132,46 @@ export class ImportSessionFlow {
   }
   async retryProvider(provider: string, label: string) {
     await this.expectProviderError(label);
-    await this.page.getByTestId(`import-session-retry-${provider}`).click();
+    await this.startProviderRetry(provider);
     await expect(this.page.getByTestId(`import-session-retry-${provider}`)).toBeEnabled();
     await this.expectProviderError(label);
     await expect(this.page.getByRole("progressbar")).toHaveCount(0);
   }
-  async importSession(id: string) {
+  async startProviderRetry(provider: string) {
+    await this.page.getByTestId(`import-session-retry-${provider}`).click();
+  }
+  async expectProviderRetryPending(provider: string) {
+    await expect(this.page.getByTestId(`import-session-retry-${provider}`)).toBeDisabled();
+  }
+  async expectProviderRequestTimeout() {
+    await expect(
+      this.page
+        .getByText("No response to fetch_recent_provider_sessions_request after 100000ms", {
+          exact: true,
+        })
+        .first(),
+    ).toBeVisible();
+  }
+  async expectProviderRecovered(label: string) {
+    await expect(
+      this.page.getByText(`Could not load ${label} sessions`, { exact: true }),
+    ).toHaveCount(0);
+  }
+  async startImport(id: string) {
     await this.revealSession(id);
     await this.page.getByTestId(rowTestId(id)).click();
+  }
+  async importSession(id: string) {
+    await this.startImport(id);
+    await this.expectClosed();
+  }
+  async expectClosed() {
     await expect(this.page.getByTestId("import-session-sheet")).toHaveCount(0, {
       timeout: 30_000,
     });
+  }
+  async expectSessionUnavailable(id: string) {
+    await expect(this.page.getByTestId(rowTestId(id))).toHaveCount(0);
   }
   async expectTranscript(userText: string, assistantText: string) {
     await expect(this.page.getByTestId("user-message").filter({ visible: true })).toContainText(
@@ -168,6 +197,13 @@ export class ImportSessionFlow {
   async close() {
     await this.page.getByRole("button", { name: "Close", exact: true }).last().click();
     await expect(this.page.getByTestId("import-session-sheet")).toHaveCount(0);
+  }
+  async chooseHostForImport(hostLabel: string) {
+    const panel = await openCommandCenter(this.page);
+    await panel.getByTestId("command-center-input").fill("import");
+    await panel.getByText("Import session", { exact: true }).click();
+    await this.page.getByRole("dialog").getByRole("button", { name: hostLabel }).click();
+    await this.expectScope(`Sessions on ${hostLabel}`);
   }
   async expectCommandCenterMatch() {
     const panel = await openCommandCenter(this.page);

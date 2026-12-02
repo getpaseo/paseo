@@ -6,9 +6,13 @@ import { createProviderSnapshotCache, type ProviderSnapshotCache } from "./provi
 
 const SNAPSHOT_KEY_PREFIX = "@paseo/provider-snapshot/v2:";
 const SNAPSHOT_INDEX_KEY = "@paseo/provider-snapshot-index/v2";
+const STORED_INDEX_KEY = "@paseo/provider-snapshot-index/v3";
 function createStorage(maxSnapshotBytes = Number.POSITIVE_INFINITY) {
   const values = new Map<string, string>();
-  const stats = { getAllKeysCalls: 0 };
+  const stats = { getAllKeysCalls: 0, snapshotsRead: [] as string[] };
+  function recordRead(key: string) {
+    if (key.startsWith(SNAPSHOT_KEY_PREFIX)) stats.snapshotsRead.push(key);
+  }
   type Operation = "setItem" | "removeItem" | "multiRemove";
   let failure: { operation: Operation; timing: "before" | "after"; key?: string } | null = null;
 
@@ -31,6 +35,7 @@ function createStorage(maxSnapshotBytes = Number.POSITIVE_INFINITY) {
       failure = { operation, timing, key };
     },
     async getItem(key: string) {
+      recordRead(key);
       return values.get(key) ?? null;
     },
     async setItem(key: string, value: string) {
@@ -61,6 +66,7 @@ function createStorage(maxSnapshotBytes = Number.POSITIVE_INFINITY) {
       return [...values.keys()];
     },
     async multiGet(keys: readonly string[]) {
+      keys.forEach(recordRead);
       return keys.map((key) => [key, values.get(key) ?? null] as const);
     },
     async multiRemove(keys: readonly string[]) {
@@ -385,6 +391,62 @@ describe("provider snapshot cache", () => {
     expect(storage.stats.getAllKeysCalls).toBe(1);
   });
 
+  it("reads only the requested snapshot after a restart and still enforces the budget", async () => {
+    const storage = createStorage();
+    const cache = createProviderSnapshotCache(storage);
+    for (const [day, label] of ["one", "two", "three"].entries()) {
+      await writeSnapshot(cache, {
+        cwd: `/${label}`,
+        label,
+        generatedAt: `2026-08-0${day + 1}T00:00:00.000Z`,
+      });
+    }
+    const maxBytes = snapshotBytes(storage.values);
+    storage.stats.snapshotsRead.length = 0;
+
+    const restarted = createProviderSnapshotCache(storage, { maxBytes });
+    await expect(restarted.read("server-1", "/two")).resolves.toMatchObject({ hash: "two" });
+
+    expect(storage.stats.snapshotsRead).toEqual([
+      `${SNAPSHOT_KEY_PREFIX}["server-1","cwd","/two"]`,
+      `${SNAPSHOT_KEY_PREFIX}["server-1","hash","two"]`,
+    ]);
+    await writeSnapshot(restarted, {
+      cwd: "/four",
+      label: "four",
+      generatedAt: "2026-08-04T00:00:00.000Z",
+    });
+    await expect(restarted.read("server-1", "/one")).resolves.toBeNull();
+    await expect(restarted.read("server-1", "/four")).resolves.not.toBeNull();
+    expect(snapshotBytes(storage.values)).toBeLessThanOrEqual(maxBytes);
+    expectConsistentSnapshots(storage.values);
+  });
+
+  it("counts snapshots that another cache instance stored after a restart", async () => {
+    const storage = createStorage();
+    const first = createProviderSnapshotCache(storage);
+    const second = createProviderSnapshotCache(storage);
+    await second.read("server-1", "/none");
+    await writeSnapshot(first, {
+      cwd: "/first",
+      label: "first",
+      generatedAt: "2026-08-01T00:00:00.000Z",
+    });
+    await writeSnapshot(second, {
+      cwd: "/second",
+      label: "second",
+      generatedAt: "2026-08-02T00:00:00.000Z",
+    });
+    const maxBytes = snapshotBytes(storage.values) - 1;
+
+    const restarted = createProviderSnapshotCache(storage, { maxBytes });
+
+    await expect(restarted.read("server-1", "/second")).resolves.toMatchObject({ hash: "second" });
+    await expect(restarted.read("server-1", "/first")).resolves.toBeNull();
+    expect(snapshotBytes(storage.values)).toBeLessThanOrEqual(maxBytes);
+    expectConsistentSnapshots(storage.values);
+  });
+
   it("replaces an indexed snapshot without counting both versions", async () => {
     const storage = createStorage();
     const maxBytes = 1_000;
@@ -559,6 +621,13 @@ describe("provider snapshot cache", () => {
         entries: [{ key: `${SNAPSHOT_KEY_PREFIX}phantom`, bytes: 999_999, writtenAt: "bad" }],
       }),
     );
+    storage.values.set(
+      STORED_INDEX_KEY,
+      JSON.stringify({
+        version: 3,
+        entries: [{ key: `${SNAPSHOT_KEY_PREFIX}phantom`, bytes: 999_999, writtenAt: "bad" }],
+      }),
+    );
 
     const restarted = createProviderSnapshotCache(storage, { maxBytes });
     await writeSnapshot(restarted, {
@@ -637,7 +706,7 @@ it("stores and expands identical content once across directory associations", as
 });
 
 it("coalesces missing bodies and keeps a newer pushed association when an older pull completes", async () => {
-  const { QueryClient } = await import("@tanstack/react-query");
+  const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
   const { applyProvidersSnapshotUpdate } = await import("./push-router");
   const { fetchProvidersSnapshot, providersSnapshotQueryKey } =
     await import("./providers-snapshot");
@@ -652,6 +721,16 @@ it("coalesces missing bodies and keeps a newer pushed association when an older 
     generatedAt: fetchedAt,
     fetchedAt: { pi: fetchedAt },
     requestId: hash,
+  });
+  // Announcements only download for directories a screen is showing.
+  const unsubscribers = ["/a", "/b", "/c"].map((cwd) => {
+    const queryKey = providersSnapshotQueryKey(serverId, cwd);
+    queryClient.setQueryData(queryKey, snapshot("seed"));
+    return new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: async () => snapshot("seed"),
+      staleTime: Infinity,
+    }).subscribe(() => {});
   });
   let transfers = 0;
   const client = {
@@ -776,6 +855,7 @@ it("coalesces missing bodies and keeps a newer pushed association when an older 
       entries: [{ models: [{ id: "shared" }] }],
     });
   } finally {
+    for (const unsubscribe of unsubscribers) unsubscribe();
     queryClient.clear();
   }
 });

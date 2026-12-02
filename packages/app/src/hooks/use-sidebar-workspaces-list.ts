@@ -1,4 +1,4 @@
-import { useHostFeatureMap } from "@/runtime/host-features";
+import { useHostFeatureAvailabilityMap, useHostFeatureMap } from "@/runtime/host-features";
 import { useCallback, useEffect, useMemo } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -119,14 +119,10 @@ function useSidebarWorkspaceScope(hostFilterOverride?: readonly string[]) {
   return { allServerIds, hostRegistryLoaded, serverIds };
 }
 
-function useWorkspaceSortSupported(serverIds: readonly string[]) {
-  const sortSupport = useHostFeatureMap(serverIds, "workspaceSortTimes");
-  return [...sortSupport.values()].every(Boolean);
-}
-
 export function useSidebarSettingsWorkspaceSortSupported() {
   const { serverIds } = useSidebarWorkspaceScope();
-  return useWorkspaceSortSupported(serverIds);
+  const sortSupport = useHostFeatureMap(serverIds, "workspaceSortTimes");
+  return [...sortSupport.values()].every(Boolean);
 }
 
 export function useSidebarWorkspacesList(options?: {
@@ -137,8 +133,6 @@ export function useSidebarWorkspacesList(options?: {
   const { allServerIds, hostRegistryLoaded, serverIds } = useSidebarWorkspaceScope(
     options?.hostFilters,
   );
-  const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
-  const workspaceSortSupported = useWorkspaceSortSupported(directoryServerIds);
   const reconcileHostFilters = useSidebarViewStore((state) => state.reconcileHostFilters);
   const isActive = options?.enabled !== false;
   useEffect(() => {
@@ -156,8 +150,13 @@ export function useSidebarWorkspacesList(options?: {
 
   const persistedProjectOrder = useSidebarOrderStore((state) => state.projectOrder ?? EMPTY_ORDER);
 
+  const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
+
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const sortSupport = useHostFeatureAvailabilityMap(directoryServerIds, "workspaceSortTimes");
+  // Cached workspaces are visible before their host sends server info.
+  const workspaceSortSupported = ![...sortSupport.values()].includes(false);
   const sort =
     groupMode === "project" && (workspaceSort === "manual" || workspaceSortSupported)
       ? workspaceSort
@@ -206,19 +205,35 @@ export function useSidebarWorkspacesList(options?: {
     }
   }, [isActive, runtime, serverIds]);
 
-  const loadingState = deriveSidebarLoadingState({
+  const { isLoading, isInitialLoad, isRevalidating } = deriveSidebarLoadingState({
     isActive,
     serverIds,
     hydratedServerIds: directoryServerIds,
     hasProjects: projects.length > 0,
   });
 
-  return {
-    workspaceSortSupported,
-    workspacePlacements,
-    projects,
-    projectNamesByViewKey,
-    ...loadingState,
-    refreshAll,
-  };
+  // The sidebar model spreads this into the value every sidebar surface reads, so it changes only
+  // when one of its fields does.
+  return useMemo(
+    () => ({
+      workspaceSortSupported,
+      workspacePlacements,
+      projects,
+      projectNamesByViewKey,
+      isLoading,
+      isInitialLoad,
+      isRevalidating,
+      refreshAll,
+    }),
+    [
+      workspaceSortSupported,
+      workspacePlacements,
+      projects,
+      projectNamesByViewKey,
+      isLoading,
+      isInitialLoad,
+      isRevalidating,
+      refreshAll,
+    ],
+  );
 }

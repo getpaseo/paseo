@@ -3,10 +3,16 @@ import appPackage from "../../package.json";
 import { afterEach, expect, it } from "vitest";
 import { QueryObserver } from "@tanstack/react-query";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type {
+  GetProvidersSnapshotResponseMessage,
+  SessionOutboundMessage,
+} from "@getpaseo/protocol/messages";
+import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import { settingsRpc } from "@getpaseo/plugin";
+import { providerSnapshotIcons, replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { syncPluginCatalog } from "./catalog-sync-model";
 import { createPluginHosts } from "./hosts";
+import { openPluginNotification } from "./notification-open";
 import { PluginRegistry } from "./registry";
 import { pluginSettingsKey } from "./settings/query";
 import type { InstalledPlugin } from "./types";
@@ -152,6 +158,9 @@ function harness() {
         openSurface() {},
         composers: () => [],
         async playAudio() {},
+        workspaceLayout: () => {
+          throw new Error("Layouts are not used here");
+        },
         openPanel() {},
         addComposerPill: () => ({ update() {}, remove() {} }),
         addHeaderButton: () => ({ update() {}, remove() {} }),
@@ -391,13 +400,22 @@ it("replaces changed bundles on reconnect and disposes the old installation", as
 });
 
 it("replaces an explicitly reloaded bundle even when its source is unchanged", async () => {
-  const h = await connected();
+  let catalogChanges = 0;
+  const h = harness();
+  const stop = h.sync({
+    onCatalogChanged: () => {
+      catalogChanges++;
+    },
+  });
+  cleanups.push(stop);
+  await expect.poll(() => h.registry.getSnapshot().length).toBe(1);
   const plugin = h.installed();
   h.client.update({
     type: "status",
     payload: { status: "plugin_catalog_changed", pluginId: "reports" },
   });
   await expect.poll(() => h.installed() === plugin).toBe(false);
+  expect(catalogChanges).toBe(1);
   expect(h.disposals()).toBe(1);
   expect(h.evaluations()).toBe(2);
 });
@@ -503,4 +521,143 @@ it("ignores an in-flight catalog snapshot after disconnect", async () => {
   expect(h.registry.getSnapshot()).toBe(snapshot);
   expect(h.client.settings.reads).toBe(1);
   expect(h.evaluations()).toBe(1);
+});
+
+it("keeps catalog loading before server_info arrives so cold-launch plugin taps wait for onNotificationOpen", async () => {
+  const h = harness();
+  h.client.catalog = [
+    {
+      id: "ci-alerts",
+      requirements: { paseo: `>=${appPackage.version}` },
+      clientBundle: `(function() { return { default: function(plugin) {
+        plugin.addScreen({ id: "alert", title: "Alert", Component: function() { return null; } });
+        plugin.onNotificationOpen(function(ctx) {
+          ctx.openScreen({ screenId: "alert", params: { buildId: String(ctx.event.data && ctx.event.data.buildId || "") } });
+        });
+        return function() {};
+      } }; })`,
+    },
+  ];
+
+  // Before server_info arrives: supported is null (unknown) and connected is false.
+  const stopUnknown = h.sync({ connected: false, supported: null });
+  expect(h.registry.getCatalogStatus("host")).toBe("loading");
+
+  const openedRoutes: string[] = [];
+  const pendingTap = openPluginNotification(
+    {
+      kind: "plugin",
+      serverId: "host",
+      pluginId: "ci-alerts",
+      notificationId: "notif-cold",
+      open: { type: "screen", screenId: "fallback" },
+      data: { buildId: 77 },
+    },
+    {
+      registry: h.registry,
+      timeoutMs: 1_000,
+      openAgent: () => undefined,
+      openWorkspace: () => undefined,
+      openRoute: (route) => openedRoutes.push(route),
+    },
+  );
+
+  // Tap stays pending while server_info has not arrived (does not jump to fallback).
+  await Promise.resolve();
+  expect(openedRoutes).toEqual([]);
+
+  // Host connects and advertises plugin support -> catalog loads and invokes onNotificationOpen.
+  stopUnknown();
+  h.sync({ connected: true, supported: true });
+
+  await pendingTap;
+  expect(h.registry.getCatalogStatus("host")).toBe("ready");
+  expect(openedRoutes).toEqual(["/h/host/plugin/ci-alerts/surface/alert?param.buildId=77"]);
+});
+
+function providerSnapshotPayload(
+  provider: string,
+  iconSvg: string,
+  snapshotHash: string,
+): GetProvidersSnapshotResponseMessage["payload"] {
+  const entries = [
+    {
+      provider,
+      label: provider,
+      iconSvg,
+      enabled: true,
+      available: true,
+      status: "ready" as const,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+  ];
+  const compactSnapshot = compactProviderSnapshot(entries);
+  return {
+    requestId: "snapshot-req",
+    snapshotHash,
+    generatedAt: "2026-01-01T00:00:00.000Z",
+    entries,
+    compactSnapshot,
+  };
+}
+
+it("hydrates provider snapshot icons before installing plugins and refreshes them on catalog changes", async () => {
+  replaceProviderSnapshotIcons("host", []);
+  const events: string[] = [];
+  const firstSvg = '<svg viewBox="0 0 24 24"><path d="M2 2h20v20H2z" /></svg>';
+  const secondSvg = '<svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z" /></svg>';
+  let current = { svg: firstSvg, hash: "hash-1" };
+
+  class SnapshotCatalogClient extends CatalogClient {
+    override async getProvidersSnapshot() {
+      events.push(`snapshot:${current.hash}`);
+      return providerSnapshotPayload("direct-example", current.svg, current.hash);
+    }
+
+    override async getPluginCatalog() {
+      events.push(
+        `catalog:${providerSnapshotIcons.getState().get("host")?.get("direct-example") ?? "missing"}`,
+      );
+      return super.getPluginCatalog();
+    }
+  }
+
+  const h = harness();
+  const client = new SnapshotCatalogClient();
+  h.sync({ client, supportsProviderSnapshots: true });
+
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+  expect(events).toEqual(["snapshot:hash-1", `catalog:${firstSvg}`]);
+  expect(providerSnapshotIcons.getState().get("host")?.get("direct-example")).toBe(firstSvg);
+
+  current = { svg: secondSvg, hash: "hash-2" };
+  client.update({
+    type: "status",
+    payload: { status: "plugin_catalog_changed", pluginId: "direct-example" },
+  });
+
+  await expect
+    .poll(() => providerSnapshotIcons.getState().get("host")?.get("direct-example"))
+    .toBe(secondSvg);
+  expect(events).toEqual([
+    "snapshot:hash-1",
+    `catalog:${firstSvg}`,
+    "snapshot:hash-2",
+    `catalog:${secondSvg}`,
+  ]);
+});
+
+it("still installs the plugin catalog when provider icon hydration fails", async () => {
+  replaceProviderSnapshotIcons("host", []);
+  class FailingSnapshotClient extends CatalogClient {
+    override async getProvidersSnapshot(): Promise<GetProvidersSnapshotResponseMessage["payload"]> {
+      throw new Error("Snapshot unavailable");
+    }
+  }
+
+  const h = harness();
+  h.sync({ client: new FailingSnapshotClient(), supportsProviderSnapshots: true });
+
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+  expect(h.installed().id).toBe("reports");
 });
