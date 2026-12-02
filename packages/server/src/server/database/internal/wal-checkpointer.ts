@@ -1,10 +1,12 @@
 import { Worker } from "node:worker_threads";
 import type { Logger } from "pino";
 
+const BUSY_TIMEOUT_MS = 5000;
 const CHECKPOINT_INTERVAL_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
 const MAX_CONSECUTIVE_FAILURES = 5;
 const STOP_TIMEOUT_MS = 2000;
+const CHECKPOINTER_PRAGMAS = "PRAGMA synchronous = NORMAL; PRAGMA checkpoint_fullfsync = ON";
 
 const RUNNING = 0;
 const STOPPING = 1;
@@ -20,11 +22,18 @@ const { parentPort, workerData } = require("node:worker_threads");
 const state = new Int32Array(workerData.state);
 let connection;
 try {
-  connection = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(workerData.path);
+  connection = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(workerData.path, {
+    timeout: workerData.busyTimeoutMs,
+  });
+  let pragmasApplied = false;
   let consecutiveFailures = 0;
   let waitMs = workerData.intervalMs;
   while (Atomics.wait(state, 0, ${RUNNING}, waitMs) === "timed-out") {
     try {
+      if (!pragmasApplied) {
+        connection.exec(workerData.pragmas);
+        pragmasApplied = true;
+      }
       connection.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
       consecutiveFailures = 0;
       waitMs = workerData.intervalMs;
@@ -62,6 +71,7 @@ export class WalCheckpointer {
     onExit: () => void;
     intervalMs?: number;
     maxConsecutiveFailures?: number;
+    busyTimeoutMs?: number;
   }) {
     const { logger } = input;
     const intervalMs = input.intervalMs ?? CHECKPOINT_INTERVAL_MS;
@@ -73,6 +83,8 @@ export class WalCheckpointer {
         intervalMs,
         maxBackoffMs: Math.max(intervalMs, MAX_BACKOFF_MS),
         maxConsecutiveFailures: input.maxConsecutiveFailures ?? MAX_CONSECUTIVE_FAILURES,
+        busyTimeoutMs: input.busyTimeoutMs ?? BUSY_TIMEOUT_MS,
+        pragmas: CHECKPOINTER_PRAGMAS,
       },
       // Node 22 prints an experimental warning when the worker loads node:sqlite; the daemon
       // already printed it once.
