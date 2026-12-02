@@ -55,6 +55,7 @@ interface ProjectDirectoryScenario {
 }
 
 interface CrossHostProjectScenario extends ProjectDirectoryScenario {
+  hosts: [secondary: HostConnection];
   primaryProjectId: string;
   primaryProjectPath: string;
   secondaryProjectId: string;
@@ -360,8 +361,7 @@ async function openScenario(
 }
 
 function localProjectLinkFor(scenario: CrossHostProjectScenario): PersistedLocalProjectLink {
-  const secondaryHost = scenario.hosts[0];
-  if (!secondaryHost) throw new Error("Expected a secondary host for the local project link.");
+  const [secondaryHost] = scenario.hosts;
   return {
     id: "project-link-e2e",
     members: [
@@ -610,8 +610,7 @@ test.describe("Sidebar project grouping", () => {
       projectsList.getByRole("button", { name: "Edit Primary-only project name", exact: true }),
     ).toBeVisible();
 
-    const secondaryHost = crossHostProject.hosts[0];
-    if (!secondaryHost) throw new Error("Expected a secondary host");
+    const [secondaryHost] = crossHostProject.hosts;
     await openProjectsForSettingsHost(page, {
       serverId: secondaryHost.serverId,
       projectName: GROUPED_PROJECT_NAME,
