@@ -49,11 +49,7 @@ export class V2Timeline {
     if (!text.startsWith(emitted))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, text);
-    const suffix = detachedSuffix(text, emitted.length);
-    const item: AgentTimelineItem =
-      event.type === "text"
-        ? { type: "assistant_message", text: suffix, messageId: event.assistantMessageID }
-        : { type: "reasoning", text: suffix };
+    const item = this.textItem(event.assistantMessageID, event.type, event.ordinal, text, emitted);
     return { type: "timeline", provider: "opencode", item, timestamp: new Date().toISOString() };
   }
 
@@ -199,10 +195,29 @@ export class V2Timeline {
     if (!part.text.startsWith(previous))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, part.text);
-    const suffix = detachedSuffix(part.text, previous.length);
-    if (part.type === "text")
-      push({ type: "assistant_message", text: suffix, messageId: messageID });
-    else push({ type: "reasoning", text: suffix });
+    push(this.textItem(messageID, part.type, ordinal, part.text, previous));
+  }
+
+  private textItem(
+    messageID: string,
+    type: "text" | "reasoning",
+    ordinal: number,
+    text: string,
+    previous: string,
+  ): AgentTimelineItem {
+    const suffix = detachedSuffix(text, previous.length);
+    if (type === "reasoning") return { type: "reasoning", text: suffix };
+
+    // Projection joins chunks with the same message ID. Separate OpenCode text parts
+    // once, at the first emitted chunk, so live output and history replay agree.
+    if (previous.length === 0) {
+      for (let earlier = ordinal - 1; earlier >= 0; earlier--) {
+        if (this.content.has(textPartKey(messageID, "text", earlier))) {
+          return { type: "assistant_message", text: `\n\n${suffix}`, messageId: messageID };
+        }
+      }
+    }
+    return { type: "assistant_message", text: suffix, messageId: messageID };
   }
 
   private async toolPart(
