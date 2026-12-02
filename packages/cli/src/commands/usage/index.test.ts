@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
-import { render } from "../../output/index.js";
-import { createCli } from "../../cli.js";
+import { render } from "../../output/render.js";
+import { createCliForArgv } from "../../cli.js";
 import { runUsageCommand } from "./index.js";
 
 const options = { daemonTarget: { kind: "endpoint" as const, host: "example.test:1234" } };
@@ -269,8 +269,10 @@ it("propagates connection and request failures", async () => {
 });
 
 describe("usage CLI registration", () => {
-  it("registers default, ls and inspect with the accepted selectors", () => {
-    const usage = createCli().commands.find((command) => command.name() === "usage")!;
+  it("registers default, ls and inspect with the accepted selectors", async () => {
+    const usage = (await createCliForArgv(["usage"])).commands.find(
+      (command) => command.name() === "usage",
+    )!;
     expect(usage.commands.map((command) => command.name())).toEqual(["ls", "inspect"]);
     expect(usage.helpInformation()).toContain("--agent <id>");
     expect(usage.commands[0]!.helpInformation()).toContain("--refresh");
@@ -313,4 +315,26 @@ it("shows retained values with current failures and separates successful time fr
   expect(render(inspected)).toContain("Retained usage:");
   expect(render(inspected)).toContain("Five hours: 12.5% used");
   expect(render(inspected)).toContain("Reason: Rate limited");
+});
+
+it("says when a failure that waits on its retry time is retried, in list and inspect", async () => {
+  const waiting: UsageReportEntry = {
+    ...reports[0]!,
+    report: {
+      status: "error",
+      error: "Rate limited by Claude.",
+      retryAt: "2026-10-09T12:11:00.000Z",
+    },
+  };
+  const daemon = host([waiting]);
+  const listed = await runUsageCommand(options, { kind: "list" }, daemon.connect);
+  expect(render(listed)).toContain("Rate limited by Claude. Retrying at 2026-10-09T12:11:00.000Z.");
+  const inspected = await runUsageCommand(
+    options,
+    { kind: "inspect", id: waiting.id },
+    daemon.connect,
+  );
+  expect(render(inspected)).toContain(
+    "Reason: Rate limited by Claude. Retrying at 2026-10-09T12:11:00.000Z.",
+  );
 });

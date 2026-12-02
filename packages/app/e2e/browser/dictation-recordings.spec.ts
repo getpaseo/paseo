@@ -1,11 +1,14 @@
 import { expect, test } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import {
+  dictationDaemonConfig,
   installDictationTranscriptHarness,
   installSyntheticMicrophone,
 } from "../support/helpers/dictation";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { openVoiceSettings } from "../support/helpers/voice-settings";
+
+test.use({ e2eDaemonConfig: dictationDaemonConfig });
 
 const TRANSCRIPT = "Transcribed again from the saved recording";
 const EMPTY_REASON = "No speech was recognized. Tap retry to try again.";

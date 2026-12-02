@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient, type DaemonTransport } from "./daemon-client";
 
@@ -11,6 +11,7 @@ function connection(
     broadcasts?: boolean;
     browserHost?: { hostKind: string; supportedCommands: string[] };
     acknowledgeTimelineReads?: boolean;
+    timelineFreshnessCheck?: boolean;
   } = {},
 ) {
   const sent: Array<{
@@ -47,6 +48,7 @@ function connection(
                   workspaceMultiplicity: options.workspaceMultiplicity ?? true,
                   selectiveAgentTimeline: !options.broadcasts,
                   explicitEventSubscriptions: !options.broadcasts,
+                  timelineFreshnessCheck: options.timelineFreshnessCheck === true,
                 },
               },
             },
@@ -203,6 +205,37 @@ test("SDK subscribers receive timeline replacement instead of silently losing hi
       payload: { agentId: "agent", epoch: "next", subscriptionId: off.subscriptionId },
     });
     expect(received).toEqual([{ agentId: "agent", event: { type: "replacement", epoch: "next" } }]);
+    off();
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("SDK subscribers receive a conversation rewind as a retired range", async () => {
+  const { createPaseoApi } = await import("./index");
+  const h = connection();
+  const received: unknown[] = [];
+  try {
+    const ready = h.client.connect();
+    h.open();
+    await ready;
+    const off = createPaseoApi(h.client)
+      .agents.ref("agent")
+      .timeline.subscribe((event) => received.push(event));
+    await off.ready;
+    h.receive({
+      type: "agent.timeline.rewind",
+      payload: {
+        agentId: "agent",
+        epoch: "epoch-1",
+        seq: 12,
+        retireFromSeq: 7,
+        subscriptionId: off.subscriptionId,
+      },
+    });
+    expect(received).toEqual([
+      { agentId: "agent", event: { type: "rewind", epoch: "epoch-1", seq: 12, retireFromSeq: 7 } },
+    ]);
     off();
   } finally {
     await h.client.close();
@@ -447,7 +480,7 @@ test("a timed-out subscription rejects and cannot replay on reconnect", async ()
     h.open();
     await connecting;
     const observation = h.client.observeAgents({ timeout: 10 });
-    await expect(observation.ready).rejects.toThrow(/timed out|timeout/i);
+    await expect(observation.ready).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
     await observation.release();
     const reconnecting = h.client.connect();
     h.open();
@@ -887,6 +920,29 @@ test("old attention stream events reach the current notification interface", asy
   }
 });
 
+test("timeline cursors reach only hosts that answer freshness", async () => {
+  const cursors = { agent: { epoch: "epoch-1", seq: 9 } };
+  const sentCursors = async (timelineFreshnessCheck: boolean) => {
+    const h = connection({ timelineFreshnessCheck });
+    try {
+      const connected = h.client.connect();
+      h.open();
+      await connected;
+      const observation = h.client.observeTimeline(["agent"], { cursors });
+      await observation.ready;
+      await observation.release();
+      return h.sent.find(
+        (frame) => frame.message?.type === "agent.timeline.set_subscription.request",
+      )?.message;
+    } finally {
+      await h.client.close();
+    }
+  };
+
+  expect(await sentCursors(true)).toMatchObject({ cursors });
+  expect(await sentCursors(false)).not.toHaveProperty("cursors");
+});
+
 test("broadcast-only hosts expose local timeline readiness without sending an unsupported RPC", async () => {
   const h = connection({ ownedSubscriptions: false, broadcasts: true });
   try {
@@ -1023,6 +1079,44 @@ test("subscribeFile returns its initial version without calling the change callb
     h.receive({ type: "fs.file.update", payload: { subscriptionId: "file-owner", version } });
     expect(changes).toEqual([version]);
     await file.unsubscribe();
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("findWorkspace works across legacy pre-workspaceMultiplicity daemons", async () => {
+  const h = connection({ ownedSubscriptions: false, workspaceMultiplicity: false });
+  try {
+    const connecting = h.client.connect();
+    h.open();
+    await connecting;
+    const finding = h.client.findWorkspace("/second");
+    const firstReq = h.sent.at(-1)!.message!;
+    expect(firstReq.type).toBe("fetch_agents_request");
+    h.receive({
+      type: "fetch_agents_response",
+      payload: {
+        requestId: firstReq.requestId,
+        entries: [legacyAgent({ id: "a1", cwd: "/first" })],
+        pageInfo: { hasMore: true, nextCursor: "page-2", prevCursor: null },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(h.sent.filter((frame) => frame.message?.type === "fetch_agents_request")).toHaveLength(
+        2,
+      ),
+    );
+    const secondReq = h.sent.at(-1)!.message!;
+    h.receive({
+      type: "fetch_agents_response",
+      payload: {
+        requestId: secondReq.requestId,
+        entries: [legacyAgent({ id: "a2", cwd: "/second" })],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: "page-2" },
+      },
+    });
+    const found = await finding;
+    expect(found).toMatchObject({ id: "/second", workspaceDirectory: "/second" });
   } finally {
     await h.client.close();
   }

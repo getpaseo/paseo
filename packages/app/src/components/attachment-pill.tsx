@@ -131,12 +131,18 @@ export function AttachmentLabel({ icon, title, subtitle }: AttachmentLabelProps)
   );
 }
 
+/** Holds a thumbnail's space while its image loads. */
+export function AttachmentThumbnailPlaceholder() {
+  return <View style={styles.thumbnailPlaceholder} />;
+}
+
 /** Square image preview pill body. */
 export function AttachmentThumbnail({ metadata }: { metadata: AttachmentMetadata }) {
-  const uri = useAttachmentPreviewUrl(metadata);
-  const source = useMemo(() => ({ uri: uri ?? "" }), [uri]);
-  if (!uri) {
-    return <View style={styles.thumbnailPlaceholder} />;
+  const preview = useAttachmentPreviewUrl(metadata);
+  const uri = preview.status === "ready" ? preview.url : null;
+  const source = useMemo(() => (uri ? { uri } : null), [uri]);
+  if (!source) {
+    return <AttachmentThumbnailPlaceholder />;
   }
   return <Image source={source} style={styles.thumbnail} />;
 }
