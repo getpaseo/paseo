@@ -81,6 +81,44 @@ afterEach(() => {
   }
 });
 
+it("undoes and redoes a programmatic edit in the focused composer", () => {
+  const recorder = createTextRecorder();
+  const { inputRef, textarea } = mountInput(recorder.onChangeText);
+  const input = inputRef.current!;
+  const query = "Review @README";
+  const mention = 'Review "README.md" ';
+  act(() => {
+    input.focus();
+    document.execCommand("insertText", false, query);
+  });
+  expect(textarea.value).toBe(query);
+
+  act(() =>
+    input.replaceText(mention, { start: mention.length, end: mention.length }, { undoable: true }),
+  );
+  expect(textarea.value).toBe(mention);
+  expect(textarea.selectionStart).toBe(mention.length);
+  expect(recorder.changes).toEqual([query]);
+
+  act(() => {
+    document.execCommand("undo");
+  });
+  expect(textarea.value).toBe(query);
+  expect(recorder.changes).toEqual([query, query]);
+
+  act(() => {
+    document.execCommand("redo");
+  });
+  expect(textarea.value).toBe(mention);
+  expect(recorder.changes).toEqual([query, query, mention]);
+
+  act(() => {
+    document.execCommand("undo");
+    document.execCommand("undo");
+  });
+  expect(textarea.value).toBe("");
+});
+
 describe("ComposerTextInput web IME composition", () => {
   it("resets the composer text while preserving focus", () => {
     const mounted = mountInput(ignoreTextChange);

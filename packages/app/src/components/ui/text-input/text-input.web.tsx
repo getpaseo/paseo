@@ -2,11 +2,32 @@ import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef 
 import { TextInput } from "react-native";
 import type { EditingTextInputHandle, EditingTextInputProps } from "./types";
 
-interface WebTextInputElement extends TextInput {
-  value?: string;
-  setSelectionRange?: (start: number, end: number) => void;
-  addEventListener(type: "compositionstart" | "compositionend", listener: EventListener): void;
-  removeEventListener(type: "compositionstart" | "compositionend", listener: EventListener): void;
+type WebTextInputElement = HTMLInputElement | HTMLTextAreaElement;
+
+function replaceWithUndo(input: WebTextInputElement, previous: string, next: string): boolean {
+  let start = 0;
+  let previousEnd = previous.length;
+  let nextEnd = next.length;
+  while (start < previousEnd && start < nextEnd && previous[start] === next[start]) {
+    start++;
+  }
+  while (
+    previousEnd > start &&
+    nextEnd > start &&
+    previous[previousEnd - 1] === next[nextEnd - 1]
+  ) {
+    previousEnd--;
+    nextEnd--;
+  }
+
+  // A DOM value assignment clears undo history. Use the same native edit as a paste.
+  input.setSelectionRange(start, previousEnd);
+  input.ownerDocument.execCommand(
+    start === nextEnd ? "delete" : "insertText",
+    false,
+    next.slice(start, nextEnd),
+  );
+  return input.value === next;
 }
 
 export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextInputProps>(
@@ -29,7 +50,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     onChangeTextRef.current = onChangeText;
 
     useEffect(() => {
-      const input = inputRef.current as WebTextInputElement | null;
+      const input = inputRef.current as unknown as WebTextInputElement | null;
       if (!input) return;
 
       const startComposition = () => {
@@ -64,26 +85,36 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         blur: () => inputRef.current?.blur(),
         isFocused: () => document.activeElement === inputRef.current,
         getText: () => {
-          const input = inputRef.current as WebTextInputElement | null;
+          const input = inputRef.current as unknown as WebTextInputElement | null;
           const nextText = input?.value ?? textRef.current;
           textRef.current = nextText;
           return nextText;
         },
-        replaceText: (nextText, selection) => {
+        replaceText: (nextText, selection, options) => {
+          // The caller publishes this edit. Suppress the synchronous input event from the command.
           textRef.current = nextText;
-          const input = inputRef.current as WebTextInputElement | null;
-          if (input && "value" in input) input.value = nextText;
+          const input = inputRef.current as unknown as WebTextInputElement | null;
+          if (input && typeof input.value === "string" && input.value !== nextText) {
+            if (
+              !options?.undoable ||
+              isComposingRef.current ||
+              document.activeElement !== input ||
+              !replaceWithUndo(input, input.value, nextText)
+            ) {
+              input.value = nextText;
+            }
+          }
           if (selection && typeof input?.setSelectionRange === "function") {
             input.setSelectionRange(selection.start, selection.end);
           }
         },
         setSelection: (selection) => {
-          const input = inputRef.current as WebTextInputElement | null;
+          const input = inputRef.current as unknown as WebTextInputElement | null;
           input?.setSelectionRange?.(selection.start, selection.end);
         },
         reset: () => {
           textRef.current = "";
-          const input = inputRef.current as WebTextInputElement | null;
+          const input = inputRef.current as unknown as WebTextInputElement | null;
           if (input && "value" in input) input.value = "";
         },
         getNativeRef: () => inputRef.current,
