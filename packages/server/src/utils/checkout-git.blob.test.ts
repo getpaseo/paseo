@@ -4,7 +4,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getGitBlob, type GitBlobResult } from "./checkout-git.js";
+import { getGitBlob } from "./checkout-git.js";
+
+type GitBlobResult = Awaited<ReturnType<typeof getGitBlob>>;
 
 function assertBlobStatus<S extends GitBlobResult["status"]>(
   result: GitBlobResult,
