@@ -2527,6 +2527,8 @@ export const ru: TranslationResources = {
     options: "Настройки",
     host: "Хост",
     refreshFailed: "Не удалось обновить использование",
+    notFetched:
+      "Ещё не проверено. Использование {{source}} обновляется, только когда вы его обновляете.",
     noHosts: "Нет подключённых хостов",
     agentError: "Не удалось загрузить использование: {{reason}}",
     pin: "Закрепить",
@@ -2586,6 +2588,7 @@ export const ru: TranslationResources = {
       resetTimePassed: "Время сброса прошло",
       resettingNow: "сброс сейчас",
       resetsIn: "сброс через {{duration}}",
+      retryingIn: "Повтор через {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Лимит исчерпан",

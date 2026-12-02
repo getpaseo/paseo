@@ -2541,6 +2541,8 @@ export const fr: TranslationResources = {
     options: "Paramètres",
     host: "Hôte",
     refreshFailed: "Impossible d’actualiser l’utilisation",
+    notFetched:
+      "Pas encore vérifié. L’utilisation de {{source}} n’est mise à jour que lorsque vous l’actualisez.",
     noHosts: "Aucun hôte connecté",
     agentError: "Impossible de charger l’utilisation : {{reason}}",
     pin: "Épingler",
@@ -2600,6 +2602,7 @@ export const fr: TranslationResources = {
       resetTimePassed: "Heure de réinitialisation dépassée",
       resettingNow: "réinitialisation en cours",
       resetsIn: "se réinitialise dans {{duration}}",
+      retryingIn: "Nouvel essai dans {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Limite atteinte",

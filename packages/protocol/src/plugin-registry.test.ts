@@ -4,6 +4,7 @@ import {
   PluginListingIndexSchema,
   PluginRegistryIndexSchema,
   PublishedPluginDetailSchema,
+  normalizePluginFundingPlatform,
   pluginAuthorCount,
   pluginFundingLinks,
   pluginHealthScore,
@@ -222,6 +223,57 @@ describe("plugin registry helpers", () => {
         ],
       }),
     ).toHaveLength(2);
+  });
+
+  it("normalizes funding platforms across aliases and URLs and deduplicates links", () => {
+    expect(normalizePluginFundingPlatform("GITHUB", "https://github.com/sponsors/acme")).toBe(
+      "github",
+    );
+    expect(normalizePluginFundingPlatform("KO_FI")).toBe("kofi");
+    expect(normalizePluginFundingPlatform("BUY_ME_A_COFFEE")).toBe("buymeacoffee");
+    expect(normalizePluginFundingPlatform("bmc")).toBe("buymeacoffee");
+    expect(normalizePluginFundingPlatform("OPEN_COLLECTIVE")).toBe("opencollective");
+    expect(normalizePluginFundingPlatform("patreon")).toBe("patreon");
+    expect(normalizePluginFundingPlatform("polar.sh")).toBe("polar");
+    expect(normalizePluginFundingPlatform("liberapay")).toBe("liberapay");
+    expect(normalizePluginFundingPlatform("CUSTOM", "https://www.paypal.com/paypalme/acme")).toBe(
+      "paypal",
+    );
+    expect(normalizePluginFundingPlatform(undefined, "https://paypal.me/acme")).toBe("paypal");
+    expect(normalizePluginFundingPlatform("individual", "https://ko-fi.com/acme")).toBe("kofi");
+    expect(normalizePluginFundingPlatform("CUSTOM", "https://ifdian.net/a/xrsec")).toBeUndefined();
+    expect(
+      normalizePluginFundingPlatform(undefined, "https://example.com/sponsor"),
+    ).toBeUndefined();
+    expect(
+      normalizePluginFundingPlatform("constructor", "https://example.com/sponsor"),
+    ).toBeUndefined();
+    expect(normalizePluginFundingPlatform("toString", "https://ko-fi.com/acme")).toBe("kofi");
+
+    expect(
+      pluginFundingLinks({
+        funding: [
+          { platform: "GITHUB", url: "https://github.com/sponsors/Acme/", label: "  Sponsor  " },
+          { platform: "github", url: "https://www.github.com/sponsors/acme" },
+          { platform: "CUSTOM", url: "https://www.paypal.com/paypalme/acme" },
+          { platform: "CUSTOM", url: "https://ifdian.net/a/xrsec" },
+          { url: "https://buymeacoff.ee/acme", label: "   " },
+          { url: "https://example.com/#/donate/alice" },
+          { url: "https://example.com/#/donate/bob" },
+          { url: "https://example.com:8443/donate" },
+          { url: "https://example.com/donate" },
+        ],
+      }),
+    ).toEqual([
+      { url: "https://github.com/sponsors/Acme/", platform: "github", label: "Sponsor" },
+      { url: "https://www.paypal.com/paypalme/acme", platform: "paypal" },
+      { url: "https://ifdian.net/a/xrsec" },
+      { url: "https://buymeacoff.ee/acme", platform: "buymeacoffee" },
+      { url: "https://example.com/#/donate/alice" },
+      { url: "https://example.com/#/donate/bob" },
+      { url: "https://example.com:8443/donate" },
+      { url: "https://example.com/donate" },
+    ]);
   });
 
   it("never fabricates a passing review when scorecard data is absent", () => {

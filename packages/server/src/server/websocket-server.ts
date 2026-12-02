@@ -5,8 +5,9 @@ import {
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   createAgentMessageDelivery,
-  createJsonAgentMessageQueueStore,
+  createMemoryAgentMessageQueueStore,
   type AgentMessageDelivery,
+  type AgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import {
@@ -94,6 +95,12 @@ function resolveWorkspaceArchiveOperations(
   operations: WorkspaceArchiveOperations | undefined,
 ): WorkspaceArchiveOperations {
   return operations ?? new WorkspaceArchiveOperations();
+}
+
+function resolveAgentMessageQueueStore(
+  store: AgentMessageQueueStore | undefined,
+): AgentMessageQueueStore {
+  return store ?? createMemoryAgentMessageQueueStore();
 }
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
 import type { AgentProvider } from "./agent/agent-sdk-types.js";
@@ -777,6 +784,7 @@ export class VoiceAssistantWebSocketServer {
     workspaceArchiveOperations?: WorkspaceArchiveOperations,
     pushNotifications?: PushNotifications,
     tunnelManager?: TunnelManager | null,
+    agentMessageQueueStore?: AgentMessageQueueStore,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
@@ -799,13 +807,7 @@ export class VoiceAssistantWebSocketServer {
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
     this.agentMessages = createAgentMessageDelivery({
-      store: createJsonAgentMessageQueueStore(paseoHome, {
-        onCorruptFile: ({ recipientId, movedTo, error }) =>
-          this.logger.warn(
-            { err: error, agentId: recipientId, movedTo },
-            "Set aside a corrupt agent message queue file",
-          ),
-      }),
+      store: resolveAgentMessageQueueStore(agentMessageQueueStore),
       paseoHome,
       recipientStatus: async (agentId) => {
         const record = await agentStorage.get(agentId);
@@ -3815,15 +3817,13 @@ function defaultPortForOriginProtocol(protocol: string): string | null {
   return null;
 }
 
+const CANONICAL_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1"]);
+
+// Only canonical loopback hosts are interchangeable; *.localhost subdomains and
+// sibling 127.x.y.z addresses remain distinct origins.
 function isLoopbackAlias(hostname: string): boolean {
   const normalized = stripIpv6Brackets(hostname).toLowerCase();
-  if (normalized === "localhost" || normalized.endsWith(".localhost")) {
-    return true;
-  }
-  if (normalized === "::1" || normalized === "0:0:0:0:0:0:0:1") {
-    return true;
-  }
-  return /^127(?:\.\d{1,3}){3}$/.test(normalized);
+  return CANONICAL_LOOPBACK_HOSTS.has(normalized);
 }
 
 /**

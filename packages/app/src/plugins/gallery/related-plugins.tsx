@@ -14,6 +14,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { formatInstallCount, listingAuthor, listingText } from "./listing";
 import { PluginTile } from "./plugin-row";
+import { usePrefetchPluginListing } from "./queries";
 import { buildPluginListingRoute } from "./routes";
 
 function toneDotStyle(tone: PluginMeterTone) {
@@ -26,10 +27,12 @@ function RelatedPluginCard({
   serverId,
   listing,
   wide,
+  onPrepareOpen,
 }: {
   serverId: string;
   listing: PluginListing;
   wide: boolean;
+  onPrepareOpen(listingId: string): void;
 }) {
   const { t, i18n } = useTranslation();
   const text = listingText(listing, i18n.language);
@@ -40,12 +43,15 @@ function RelatedPluginCard({
     () => router.push(buildPluginListingRoute(serverId, listing.id)),
     [listing.id, serverId],
   );
+  const prepare = useCallback(() => onPrepareOpen(listing.id), [listing.id, onPrepareOpen]);
 
   return (
     <PressHighlight
       accessibilityRole="button"
       accessibilityLabel={text.name}
       onPress={open}
+      onHoverIn={prepare}
+      onPressIn={prepare}
       style={[styles.card, wide && styles.cardWide]}
       highlightStyle={styles.pressed}
       testID={`plugin-related-${listing.id}`}
@@ -99,6 +105,7 @@ export function RelatedPluginsSection({
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
+  const prefetchListing = usePrefetchPluginListing(serverId);
   if (plugins.length === 0) return null;
 
   return (
@@ -111,6 +118,7 @@ export function RelatedPluginsSection({
               serverId={serverId}
               listing={listing}
               wide={!compact}
+              onPrepareOpen={prefetchListing}
             />
           ))}
         </View>

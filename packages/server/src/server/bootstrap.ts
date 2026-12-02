@@ -9,7 +9,12 @@ import {
   createFinishObservation,
   createJsonFinishSubscriptionStore,
 } from "./agent/finish-subscriptions/index.js";
-import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import {
+  agentMessageQueueSchema,
+  createSqliteAgentMessageQueueStore,
+  type AgentMessageDelivery,
+  type AgentMessageQueueStore,
+} from "./agent/agent-messages/index.js";
 import type { AgentQueueBackend } from "./session/agent-queue-source.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
@@ -618,10 +623,11 @@ export async function createPaseoDaemon(
   await mkdir(config.paseoHome, { recursive: true });
   const database = openDaemonDatabase({
     path: path.join(config.paseoHome, "paseo.db"),
-    modules: [timelineSchema],
+    modules: [timelineSchema, agentMessageQueueSchema],
     logger: rootLogger.child({ module: "database" }),
   });
   const timeline = createStoredAgentTimeline(database);
+  const agentMessageQueueStore = createSqliteAgentMessageQueueStore(database);
   try {
     return await assemblePaseoDaemon({
       config,
@@ -630,6 +636,7 @@ export async function createPaseoDaemon(
       hostMachineKindReady,
       database,
       timeline,
+      agentMessageQueueStore,
     });
   } catch (error) {
     await timeline.close();
@@ -646,6 +653,7 @@ interface PaseoDaemonAssembly {
   hostMachineKindReady: Promise<HostMachineKind | null>;
   database: DaemonDatabase;
   timeline: AgentTimeline;
+  agentMessageQueueStore: AgentMessageQueueStore;
 }
 
 async function assemblePaseoDaemon({
@@ -655,6 +663,7 @@ async function assemblePaseoDaemon({
   hostMachineKindReady,
   database,
   timeline,
+  agentMessageQueueStore,
 }: PaseoDaemonAssembly): Promise<PaseoDaemon> {
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
@@ -2056,6 +2065,7 @@ async function assemblePaseoDaemon({
               workspaceArchiveOperations,
               config.pushNotifications,
               tunnelManager,
+              agentMessageQueueStore,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
@@ -2141,6 +2151,7 @@ async function assemblePaseoDaemon({
         httpServer.closeAllConnections();
         await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       }
+      await wsServer?.agentMessages.close().catch(() => undefined);
       await timeline.close();
       database.close();
       throw error;
