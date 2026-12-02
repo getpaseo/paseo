@@ -2614,8 +2614,11 @@ export const ko: TranslationResources = {
       info: "이 기기가 연결하는 호스트입니다. 이름, 아이콘, 배지 및 경로는 이 기기에만 적용됩니다.",
       backToHosts: "호스트로 돌아가기",
       routesTitle: "이 기기의 연결 방식",
-      routesInfo:
-        "이 기기가 이 호스트에 연결할 때 사용하는 저장된 경로입니다. Paseo가 가장 빠른 경로를 선택합니다.",
+      routesInfo: "이 기기에서 이 호스트에 연결하는 데 사용할 수 있는 저장된 경로입니다.",
+      routeSelection: "연결",
+      automaticRoute: "자동",
+      switchingRoute: "연결 전환 중…",
+      switchRouteError: "연결을 전환할 수 없습니다. {{error}}",
       addRoute: "경로 추가",
       activeRoute: "활성",
     },

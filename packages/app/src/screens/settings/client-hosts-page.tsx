@@ -15,6 +15,8 @@ import {
   SettingsSection,
 } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
@@ -228,6 +230,7 @@ function ClientHostRouteRow({
   latencyMs,
   latencyLoading,
   latencyError,
+  removeDisabled,
   onRemove,
 }: {
   connection: HostConnection;
@@ -237,6 +240,7 @@ function ClientHostRouteRow({
   latencyMs: number | null | undefined;
   latencyLoading: boolean;
   latencyError: boolean;
+  removeDisabled: boolean;
   onRemove: (connection: HostConnection) => void;
 }) {
   const { t } = useTranslation();
@@ -263,14 +267,45 @@ function ClientHostRouteRow({
   );
 
   return (
-    <SettingsRow label={title} labelAccessory={activeBadge} hint={endpoint}>
+    <SettingsRow
+      label={title}
+      labelAccessory={activeBadge}
+      hint={endpoint}
+      testID="client-host-route-row"
+    >
       <View style={styles.routeTrailing}>
         <Text style={latencyError ? styles.latencyError : styles.latencyText}>{latencyText}</Text>
-        <Button variant="ghost" textStyle={styles.destructiveText} onPress={handlePressRemove}>
+        <Button
+          variant="ghost"
+          textStyle={styles.destructiveText}
+          onPress={handlePressRemove}
+          disabled={removeDisabled}
+        >
           {t("settings.host.connections.removeAction")}
         </Button>
       </View>
     </SettingsRow>
+  );
+}
+
+function ConnectionMenuItem({
+  id,
+  title,
+  endpoint,
+  selected,
+  onSelect,
+}: {
+  id: string | null;
+  title: string;
+  endpoint?: string;
+  selected: boolean;
+  onSelect: (connectionId: string | null) => void;
+}) {
+  const select = useCallback(() => onSelect(id), [id, onSelect]);
+  return (
+    <DropdownMenuItem description={endpoint} selected={selected} onSelect={select}>
+      {title}
+    </DropdownMenuItem>
   );
 }
 
@@ -285,15 +320,39 @@ function ClientHostRoutesSection({
 }) {
   const { t } = useTranslation();
   const hosts = useHosts();
-  const { removeConnection } = useHostMutations();
+  const { removeConnection, setHostConnectionSelection } = useHostMutations();
   const snapshot = useHostRuntimeSnapshot(host.serverId);
   const probeByConnectionId = snapshot?.probeByConnectionId ?? new Map();
   const activeConnectionId = snapshot?.activeConnectionId ?? null;
+  const [isSelecting, setIsSelecting] = useState(false);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
   const [pendingRemoveConnection, setPendingRemoveConnection] = useState<{
     connectionId: string;
     title: string;
   } | null>(null);
   const [isRemovingConnection, setIsRemovingConnection] = useState(false);
+  const routeOptions = host.connections.map((connection) => ({
+    id: connection.id,
+    title: formatConnectionTitle(connection, isLocalHost, t),
+    endpoint: formatConnectionEndpoint(connection, isLocalHost, hosts),
+  }));
+  const selected = routeOptions.find((option) => option.id === host.manualConnectionId);
+  const automaticLabel = t("settings.clientHosts.automaticRoute");
+  const pickerLabel = selected?.endpoint ?? selected?.title ?? automaticLabel;
+
+  const handleSelect = useCallback(
+    (connectionId: string | null) => {
+      if (connectionId === (host.manualConnectionId ?? null)) return;
+      setSelectionError(null);
+      setIsSelecting(true);
+      void setHostConnectionSelection(host.serverId, connectionId)
+        .catch((error: unknown) =>
+          setSelectionError(error instanceof Error ? error.message : String(error)),
+        )
+        .finally(() => setIsSelecting(false));
+    },
+    [host.manualConnectionId, host.serverId, setHostConnectionSelection],
+  );
 
   const removeConnectionHeader = useMemo<SheetHeader>(
     () => ({ title: t("settings.host.connections.removeTitle") }),
@@ -358,8 +417,50 @@ function ClientHostRoutesSection({
       trailing={addRouteButton}
     >
       <SettingsCard testID="host-page-connections-card">
+        {routeOptions.length > 1 || selected ? (
+          <SettingsRow
+            label={t("settings.clientHosts.routeSelection")}
+            hint={isSelecting ? t("settings.clientHosts.switchingRoute") : undefined}
+            error={
+              selectionError
+                ? t("settings.clientHosts.switchRouteError", { error: selectionError })
+                : undefined
+            }
+            errorTestID="client-host-route-selection-error"
+          >
+            <DropdownMenu>
+              <DropdownTrigger
+                accessibilityRole="button"
+                accessibilityLabel={`${t("settings.clientHosts.routeSelection")}, ${pickerLabel}`}
+                disabled={isSelecting || isRemovingConnection}
+                testID="client-host-route-selection"
+              >
+                {pickerLabel}
+              </DropdownTrigger>
+              <DropdownMenuContent side="bottom" align="end" width={270}>
+                <ConnectionMenuItem
+                  id={null}
+                  title={automaticLabel}
+                  selected={!selected}
+                  onSelect={handleSelect}
+                />
+                {routeOptions.map((option) => (
+                  <ConnectionMenuItem
+                    key={option.id}
+                    id={option.id}
+                    title={option.title}
+                    endpoint={option.endpoint}
+                    selected={option.id === selected?.id}
+                    onSelect={handleSelect}
+                  />
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </SettingsRow>
+        ) : null}
         {host.connections.map((conn) => {
-          const probe = probeByConnectionId.get(conn.id);
+          const shouldProbe = !selected || selected.id === conn.id;
+          const probe = shouldProbe ? probeByConnectionId.get(conn.id) : undefined;
           return (
             <ClientHostRouteRow
               key={conn.id}
@@ -368,8 +469,9 @@ function ClientHostRoutesSection({
               isLocalHost={isLocalHost}
               hosts={hosts}
               latencyMs={probe?.status === "available" ? probe.latencyMs : undefined}
-              latencyLoading={!probe || probe.status === "pending"}
+              latencyLoading={shouldProbe && (!probe || probe.status === "pending")}
               latencyError={probe?.status === "unavailable"}
+              removeDisabled={isSelecting}
               onRemove={handleRequestRemove}
             />
           );
