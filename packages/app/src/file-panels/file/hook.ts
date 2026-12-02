@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { createDaemonFileSession } from "./daemon-session";
 import { FileHandle, type FileHandleSnapshot, type FileTarget } from "./handle";
@@ -11,7 +12,8 @@ export function useFileHandle(input: {
   observing: boolean;
 }): FileHandle | null {
   const { serverId, target, absolutePath, observing } = input;
-  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+  const client = useHostRuntimeClient(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
   // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
   const workspaceFileEditing = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.workspaceFileEditing === true,
@@ -38,8 +40,8 @@ export function useFileHandle(input: {
 
   const current = handle?.key === key ? handle.handle : null;
   useEffect(() => {
-    current?.setObserving(observing);
-  }, [current, observing]);
+    current?.setObserving(observing && isConnected);
+  }, [current, isConnected, observing]);
   return current;
 }
 
