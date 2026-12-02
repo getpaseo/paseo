@@ -541,13 +541,19 @@ export async function resolveExistingRunWorkspace(
 //   3. $PASEO_WORKSPACE_ID         -> exported by workspace terminals
 //   4. --new-workspace <kind>      -> mint a new workspace explicitly
 //   5. bare run                    -> mint a new local-backed workspace for cwd
-async function resolveRunWorkspace(
-  client: ConnectedDaemonClient,
-  options: AgentRunOptions,
-  cwd: string,
-  callerAgentId: string | undefined,
-  firstAgentContext?: { prompt: string; provider?: string },
-): Promise<RunWorkspace> {
+async function resolveRunWorkspace({
+  client,
+  options,
+  cwd,
+  callerAgentId,
+  firstAgentContext,
+}: {
+  client: ConnectedDaemonClient;
+  options: AgentRunOptions;
+  cwd: string;
+  callerAgentId: string | undefined;
+  firstAgentContext?: { prompt: string };
+}): Promise<RunWorkspace> {
   const newWorkspace = resolveNewWorkspaceKind(options);
   const explicit = newWorkspace ? undefined : options.workspace?.trim();
   if (explicit) {
@@ -566,20 +572,14 @@ async function resolveRunWorkspace(
   }
 
   const source = buildRunWorkspaceSource(options, cwd);
-  const result = await client.createWorkspace({
-    source,
-    ...(firstAgentContext?.prompt
-      ? {
-          firstAgentContext: {
-            prompt: firstAgentContext.prompt,
-            ...(firstAgentContext.provider
-              ? { provider: firstAgentContext.provider as never }
-              : {}),
-          },
-        }
-      : {}),
-    ...(callerAgentId ? { callerAgentId } : {}),
-  });
+  const createInput: Parameters<ConnectedDaemonClient["createWorkspace"]>[0] = { source };
+  if (firstAgentContext?.prompt) {
+    createInput.firstAgentContext = { prompt: firstAgentContext.prompt };
+  }
+  if (callerAgentId) {
+    createInput.callerAgentId = callerAgentId;
+  }
+  const result = await client.createWorkspace(createInput);
 
   if (!result.workspace) {
     throw {
@@ -634,9 +634,12 @@ export async function runRunCommand(
     const requestEnv = Object.keys(env).length > 0 ? env : undefined;
 
     const callerAgentId = await resolveCallerAgentId(client);
-    const workspace = await resolveRunWorkspace(client, options, cwd, callerAgentId, {
-      prompt,
-      provider: resolvedProviderModel.provider,
+    const workspace = await resolveRunWorkspace({
+      client,
+      options,
+      cwd,
+      callerAgentId,
+      firstAgentContext: { prompt },
     });
     const workspaceId = workspace.id;
     const runCwd = workspace.cwd;
