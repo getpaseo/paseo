@@ -669,9 +669,10 @@ async function clickGuestElement(page, client, browserId, selector) {
 }
 
 async function selectDeviceSize(page, label) {
-  await page.locator('[aria-label="Device size"]').click();
-  const item = page.getByText(label, { exact: true });
-  await item.waitFor({ state: "visible", timeout: timeoutMs });
+  const trigger = page.getByLabel("Device size", { exact: true });
+  const item = page.getByRole("menuitem", { name: label, exact: true });
+  await trigger.click();
+  await item.click({ trial: true, timeout: timeoutMs });
   const rect = await item.boundingBox();
   assert(rect, `Device size menu item ${label} had no bounds`);
   const clip = {
@@ -685,9 +686,9 @@ async function selectDeviceSize(page, label) {
   await item.waitFor({ state: "hidden", timeout: timeoutMs });
   const closedPixels = await page.screenshot({ clip });
 
-  await page.locator('[aria-label="Device size"]').click();
-  await item.waitFor({ state: "visible", timeout: timeoutMs });
-  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await trigger.click();
+  // The reopened menu renders off-screen while measuring. Click its current position after layout.
+  await item.click({ timeout: timeoutMs });
   await page.keyboard.press("Escape");
   return !openPixels.equals(closedPixels);
 }
