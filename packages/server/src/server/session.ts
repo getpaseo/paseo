@@ -3663,6 +3663,8 @@ export class Session {
         return this.checkoutSession.handleStatusRequest(msg);
       case "checkout.commits.list.request":
         return this.checkoutSession.handleCommitsListRequest(msg);
+      case "workspace.git.blob.request":
+        return this.checkoutSession.handleGitBlobRequest(msg);
       case "checkout.worktrees.list.request":
         return this.checkoutSession.handleWorktreesListRequest(msg);
       case "checkout.commits.file_diff.request":

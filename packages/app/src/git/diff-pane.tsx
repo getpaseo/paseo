@@ -1747,6 +1747,8 @@ export function ChangesSurface({
   const workingMode = useMemo(
     () => ({
       kind: "working" as const,
+      cwd,
+      baseRef,
       reviewActions,
       focusPath: pendingFocusRequest?.path,
       focusRequestId: pendingFocusRequest?.revision,
@@ -1764,6 +1766,8 @@ export function ChangesSurface({
       onRevert: onRevertPath,
     }),
     [
+      cwd,
+      baseRef,
       reviewActions,
       pendingFocusRequest?.path,
       pendingFocusRequest?.revision,
