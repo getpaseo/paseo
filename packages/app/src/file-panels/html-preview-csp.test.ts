@@ -59,4 +59,13 @@ describe("withPreviewCsp", () => {
     const document = withPreviewCsp("<p>x</p>", 'post("</script><img src=x>")');
     expect(document).toContain('post("<\\/script><img src=x>")</script><p>x</p>');
   });
+
+  it("puts a multi-line head script on the first line, so the file keeps its line numbers", () => {
+    const document = withPreviewCsp(
+      "<p>a</p>\n<script>boom()</script>",
+      "var a = 1;\nvar b = 2;\n",
+    );
+    expect(document.split("\n")).toHaveLength(2);
+    expect(document.split("\n")[1]).toBe("<script>boom()</script>");
+  });
 });
