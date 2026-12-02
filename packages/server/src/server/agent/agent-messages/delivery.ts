@@ -2,6 +2,7 @@ import {
   AgentTurnBusyError,
   AgentTurnChangedError,
   AgentTurnStartRejectedError,
+  ArchivedAgentMessageError,
   type PromptDispatchDisposition,
   type PromptDispatchResult,
 } from "../agent-prompt.js";
@@ -605,9 +606,26 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     message.reject(error);
   }
 
-  function withdrawFromInbox(message: Admitted): void {
+  function withdrawFromInbox(
+    message: Admitted,
+    error = new DOMException("Agent message withdrawn", "AbortError"),
+  ): void {
     settle(message, "withdrawn");
-    message.reject(new DOMException("Agent message withdrawn", "AbortError"));
+    message.reject(error);
+  }
+
+  async function withdrawArchived(
+    recipientId: string,
+    messages: Admitted[],
+    error: ArchivedAgentMessageError,
+  ): Promise<void> {
+    const withdrawn = messages.filter((message) => !isWithdrawn(message));
+    const ids = idsOf(withdrawn);
+    if (!ids.length) return;
+    const removed = write(store.remove(recipientId, ids), recipientId, ids);
+    for (const message of withdrawn) withdrawFromInbox(message, error);
+    await removed;
+    for (const id of ids) await announceWithdrawn(recipientId, id);
   }
 
   /** The provider may receive these from here on. Returns the ones that are still saved. */
@@ -713,6 +731,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
   }
 
+  /** A refused start puts the messages back and waits for the next prompt. */
+  async function holdAfterRefusedStart(
+    recipientId: string,
+    messages: Admitted[],
+    error: AgentTurnStartRejectedError,
+  ): Promise<void> {
+    await handBack(recipientId, messages);
+    const inbox = inboxes.get(recipientId);
+    if (inbox) hold(recipientId, inbox);
+    report(error, recipientId, idsOf(messages));
+  }
+
   /** Dispatch one batch. A batch that finds the recipient stopped, or busy when idle-only, stays queued. */
   async function deliver(
     recipientId: string,
@@ -738,6 +768,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         for (const message of messages) message.beforeDispatch?.();
         disposition = await dependencies.dispatch(request);
       } catch (error) {
+        if (error instanceof ArchivedAgentMessageError)
+          return withdrawArchived(recipientId, messages, error);
         // A Stop reached the recipient before the provider admitted the prompt.
         if (stopped()) return handBack(recipientId, messages);
         // A withdrawal invalidated this exact prompt; the rest goes again without it.
@@ -750,12 +782,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           return handBack(recipientId, messages);
         // The provider refused to start a turn. Retrying by itself would refuse again and add
         // the prompt to the history each time, so the queue waits for the next prompt.
-        if (error instanceof AgentTurnStartRejectedError) {
-          await handBack(recipientId, messages);
-          const inbox = inboxes.get(recipientId);
-          if (inbox) hold(recipientId, inbox);
-          return report(error, recipientId, request.messageIds);
-        }
+        if (error instanceof AgentTurnStartRejectedError)
+          return holdAfterRefusedStart(recipientId, messages, error);
         // Shutdown cut this dispatch off. The next start tries it again.
         if (closed) return handBack(recipientId, messages);
         return discard(recipientId, messages, error);
@@ -788,10 +816,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       }
       const request = requestFor(recipientId, dispatching, true, stopped);
       try {
-        const accepted = await tryRunOutOfBand(request, () => {
-          if (!request.admit()) throw new Error("Queued agent message was withdrawn");
-          message.beforeDispatch?.();
-        });
+        // An archived recipient can still have a live session while archive cleanup runs.
+        // Leave this candidate for normal dispatch, where a human message can carry it.
+        const archived =
+          !request.unarchive && (await dependencies.recipientStatus?.(recipientId)) === "archived";
+        const accepted =
+          !archived &&
+          (await tryRunOutOfBand(request, () => {
+            if (!request.admit()) throw new Error("Queued agent message was withdrawn");
+            message.beforeDispatch?.();
+          }));
         if (accepted) await complete(recipientId, [message], "out_of_band");
         else {
           message.outOfBandDeclined = true;
@@ -1279,7 +1313,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const queues = new Map<string, PersistedQueuedMessage[]>();
       for (const record of await store.listAll()) {
         const queue = queues.get(record.recipientId) ?? [];
-        queue.push(record);
+        // Older daemons saved peer prompts with the default restore policy.
+        queue.push(
+          record.source?.kind === "agent-message" ? { ...record, unarchive: false } : record,
+        );
         queues.set(record.recipientId, queue);
       }
       for (const [recipientId, records] of queues) {

@@ -82,7 +82,12 @@ function trackWrites(store: AgentMessageQueueStore) {
 function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
   const database = openQueueDatabase(paseoHome);
   const { store, settle } = trackWrites(createSqliteAgentMessageQueueStore(database));
-  const sent: Array<{ ids: readonly string[]; behavior: string; prompt: AgentPromptInput }> = [];
+  const sent: Array<{
+    ids: readonly string[];
+    behavior: string;
+    prompt: AgentPromptInput;
+    unarchive: boolean;
+  }> = [];
   const withdrawn: string[] = [];
   const errors: unknown[] = [];
   const timers = new Set<() => void>();
@@ -114,6 +119,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         ids: request.messageIds,
         behavior: request.activeTurnBehavior,
         prompt: request.prompt,
+        unarchive: request.unarchive,
       });
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
@@ -405,7 +411,14 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   const first = openDaemon(home, { running: true });
   await queue(first.delivery, "gone", { recipientId: "deleted" });
   await queue(first.delivery, "silent", { recipientId: "archived", unarchive: false });
-  await queue(first.delivery, "reopens", { recipientId: "archived" });
+  await queue(first.delivery, "legacy-peer", { recipientId: "archived", unarchive: true });
+  await queue(first.delivery, "reopens", { recipientId: "archived", source: undefined });
+  await queue(first.delivery, "legacy-active-peer", { recipientId: "active", unarchive: true });
+  expect(await first.store.listByRecipient("archived")).toMatchObject([
+    { id: "silent", unarchive: false },
+    { id: "legacy-peer", source: peer, unarchive: true },
+    { id: "reopens", source: null, unarchive: true },
+  ]);
   await first.delivery.close();
 
   const second = openDaemon(home, {
@@ -414,9 +427,21 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   });
   await second.delivery.start();
 
-  expect(second.withdrawn.sort()).toEqual(["gone", "silent"]);
+  expect(second.withdrawn.sort()).toEqual(["gone", "legacy-peer", "silent"]);
   expect(await second.saved("deleted")).toEqual([]);
   expect(await second.saved("archived")).toMatchObject([{ id: "reopens" }]);
+  await second.tick();
+  await second.endTurn();
+  await second.tick();
+  await second.endTurn();
+  await second.tick();
+  expect(second.sent).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ ids: ["reopens"], unarchive: true }),
+      expect.objectContaining({ ids: ["legacy-active-peer"], unarchive: false }),
+    ]),
+  );
+  expect(second.sent).toHaveLength(2);
   await second.delivery.close();
 });
 

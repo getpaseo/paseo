@@ -7046,6 +7046,150 @@ test("agent-originated messages reject an archived recipient that a human messag
   }
 });
 
+test("archival preserves delivered peer receipts and leaves skipped peer sends undelivered", async () => {
+  const paseoHome = mkdtempSync(join(tmpdir(), "paseo-peer-send-receipts-"));
+  const logger = pino({ level: "silent" });
+  const agentStorage = new AgentStorage(join(paseoHome, "agents"), logger);
+  const agentManager = new AgentManager({
+    clients: { codex: createTestAgentClient("codex") },
+    registry: agentStorage,
+    logger,
+  });
+  const messageReceipts = new MessageReceipts(join(paseoHome, "receipts"));
+  const timers = new Set<() => void>();
+  const agentMessages = createTestAgentMessages({
+    agentManager,
+    agentStorage,
+    logger,
+    schedule: (_delay, callback) => {
+      timers.add(callback);
+      return () => {
+        timers.delete(callback);
+      };
+    },
+    onDelivered: async ({ recipientId, id, fingerprint }) => {
+      if (fingerprint)
+        await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+    },
+  });
+  const admitting = Promise.withResolvers<void>();
+  const resumeAdmission = Promise.withResolvers<void>();
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentRuntime: { agentManager, agentStorage },
+    agentMessages: {
+      ...agentMessages,
+      async enqueue(message) {
+        if (message.messageId === "skipped") {
+          admitting.resolve();
+          await resumeAdmission.promise;
+        }
+        return agentMessages.enqueue(message);
+      },
+    },
+    messageReceipts,
+    paseoHome,
+  });
+
+  try {
+    const recipient = await agentManager.createAgent(
+      { provider: "codex", cwd: paseoHome, title: "Recipient" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    async function send(
+      requestId: string,
+      messageId: string,
+      overrides: Partial<
+        Extract<SessionInboundMessage, { type: "send_agent_message_request" }>
+      > = {},
+    ) {
+      messages.length = 0;
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        agentId: recipient.id,
+        sourceAgentId: "peer",
+        sourceAgentServerId: "remote-host",
+        text: "Peer follow-up",
+        requestId,
+        messageId,
+        ...overrides,
+      });
+      return findByType(messages, "send_agent_message_response")?.payload;
+    }
+    async function drain() {
+      const drained = agentMessages.waitForDispatch(recipient.id, AbortSignal.timeout(5_000));
+      for (const callback of timers) {
+        timers.delete(callback);
+        callback();
+      }
+      await drained;
+    }
+
+    expect(await send("original", "delivered")).toMatchObject({
+      accepted: true,
+      deliveryStatus: "queued",
+    });
+    await drain();
+
+    const inFlight = send("before-archive", "skipped");
+    await admitting.promise;
+    const { archivedAt } = await agentManager.archiveAgent(recipient.id);
+    await agentMessages.clearRecipient(recipient.id);
+    resumeAdmission.resolve();
+    expect(await inFlight).toMatchObject({ accepted: true, deliveryStatus: "queued" });
+    const skipped = agentMessages.dispatchOf(recipient.id, "skipped");
+    expect(skipped).toBeDefined();
+    await drain();
+    const archiveError = `Agent ${recipient.id} is archived`;
+    await expect(skipped).rejects.toMatchObject({ name: "AbortError", message: archiveError });
+    expect((await agentStorage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+
+    expect(await send("replay", "delivered")).toMatchObject({
+      requestId: "replay",
+      accepted: true,
+      error: null,
+    });
+    expect(await send("conflict", "delivered", { text: "Different prompt" })).toMatchObject({
+      requestId: "conflict",
+      accepted: false,
+      error: "agent_request_key_conflict",
+    });
+    expect(await send("retry-skipped", "skipped")).toMatchObject({
+      requestId: "retry-skipped",
+      accepted: false,
+      error: archiveError,
+    });
+    expect(
+      await send("fresh", "fresh", {
+        attachments: [
+          {
+            type: "uploaded_file",
+            role: "image",
+            id: "missing",
+            fileName: "missing.png",
+            mimeType: "image/png",
+            size: 1,
+            path: join(paseoHome, "missing.png"),
+          },
+        ],
+      }),
+    ).toMatchObject({
+      requestId: "fresh",
+      accepted: false,
+      error: archiveError,
+    });
+    expect((await agentMessages.list(recipient.id)).items).toEqual([]);
+  } finally {
+    resumeAdmission.resolve();
+    await agentMessages.close();
+    await agentManager.flush();
+    await agentStorage.flush();
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
 describe("agent.queue RPCs and live updates in Session", () => {
   test("lists queued items with mapped senders and attachments, and rejects unknown or archived agents", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-list-"));

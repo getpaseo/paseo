@@ -4284,7 +4284,7 @@ describe("send_agent_prompt MCP tool", () => {
     },
   );
 
-  it("keeps the recipient archived when queued agent prompts drain after archival", async () => {
+  it("withdraws queued prompts and rejects their finish registrations when the recipient is archived", async () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-queued-after-archive-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const client = new HeldTurnAgentClient("codex", true);
@@ -4319,15 +4319,28 @@ describe("send_agent_prompt MCP tool", () => {
       );
       const tool = registeredTool(server, "send_agent_prompt");
       const delivery = serverDeliveries.get(server)!;
+      const subscriptions = serverSubscriptions.get(server)!;
+      const records = serverSubscriptionRecords.get(server)!;
+      const predecessor = await subscriptions.register(
+        { childAgentId: recipient.id, callerAgentId: sender.id },
+        true,
+      );
+      const previousIds = [...records.keys()];
+      const dispatched: Promise<unknown>[] = [];
       try {
         for (const prompt of ["First queued prompt", "Second queued prompt"]) {
           const response = await invokeToolWithParsedInput(
             tool,
-            { agentId: recipient.id, prompt, notifyOnFinish: false },
+            { agentId: recipient.id, prompt },
             false,
           );
           expect(response.structuredContent).toMatchObject({ deliveryStatus: "queued" });
+          const messageId = String(response.structuredContent.messageId);
+          const result = delivery.dispatchOf(recipient.id, messageId);
+          expect(result).toBeDefined();
+          dispatched.push(result!);
         }
+        expect(records.size).toBe(3);
 
         expect(delivery.hasPending(recipient.id)).toBe(true);
         const { archivedAt } = await manager.archiveAgent(recipient.id);
@@ -4337,6 +4350,14 @@ describe("send_agent_prompt MCP tool", () => {
           callback();
         }
         await drained;
+        for (const result of dispatched) {
+          await expect(result).rejects.toMatchObject({
+            name: "AbortError",
+            message: `Agent ${recipient.id} is archived`,
+          });
+        }
+        // Accepting either skipped prompt would supersede the prior registration.
+        await vi.waitFor(() => expect([...records.keys()]).toEqual(previousIds));
 
         expect(delivery.hasPending(recipient.id)).toBe(false);
         expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
@@ -4344,6 +4365,7 @@ describe("send_agent_prompt MCP tool", () => {
         expect(client.sessions).toHaveLength(2);
         expect(client.sessions.flatMap((session) => session.prompts)).toEqual([]);
       } finally {
+        await predecessor.reject();
         await delivery.close();
       }
     } finally {

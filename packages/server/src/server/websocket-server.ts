@@ -878,6 +878,7 @@ export class VoiceAssistantWebSocketServer {
             })
           : await sendPreparedPromptToAgent({
               ...send,
+              rejectIfArchived: true,
               sessionMode: batch.sessionMode,
               runOptions: { clientMessageId: batch.messageIds[0] },
             });

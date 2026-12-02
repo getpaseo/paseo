@@ -38,6 +38,12 @@ export class AgentTurnChangedError extends Error {}
 /** The provider took a queued prompt and then refused to start a turn with it. */
 export class AgentTurnStartRejectedError extends Error {}
 
+export class ArchivedAgentMessageError extends DOMException {
+  constructor(agentId: string) {
+    super(`Agent ${agentId} is archived`, "AbortError");
+  }
+}
+
 export interface StartAgentRunOptions {
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
@@ -506,12 +512,16 @@ export async function sendPromptToAgent(
 
 /** Dispatch daemon-prepared context without reclassifying it as human input. */
 export async function sendPreparedPromptToAgent(
-  params: Omit<SendPromptToAgentParams, "source" | "messageId">,
+  params: Omit<SendPromptToAgentParams, "source" | "messageId"> & {
+    /** Queued sends must settle their receipts as undelivered if the recipient was archived. */
+    rejectIfArchived?: boolean;
+  },
 ): Promise<PromptDispatchResult> {
   const unarchive = params.unarchive ?? true;
 
   const record = await params.agentStorage.get(params.agentId);
   if (record?.archivedAt && !unarchive) {
+    if (params.rejectIfArchived) throw new ArchivedAgentMessageError(params.agentId);
     return { disposition: "turn_started", started: Promise.resolve() };
   }
 
