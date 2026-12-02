@@ -559,7 +559,16 @@ export class OpenCodeV2Session implements AgentSession {
   interrupt() {
     return this.turns.interrupt();
   }
-  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+  revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.revert(input.messageId, { files: true });
+  }
+  revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.revert(input.messageId, { files: false });
+  }
+  private async revert(
+    messageId: string,
+    options: { files: boolean },
+  ): Promise<ConversationRewindCut> {
     try {
       await this.interrupt();
       await this.reconnectIfExited();
@@ -569,8 +578,8 @@ export class OpenCodeV2Session implements AgentSession {
     // A rejected stage or commit may still have changed the session, so its error is left unknown.
     await this.client.session.revert.stage({
       sessionID: this.id,
-      messageID: input.messageId,
-      files: true,
+      messageID: messageId,
+      files: options.files,
     });
     await this.client.session.revert.commit({ sessionID: this.id });
     return { kind: "at_target" };
