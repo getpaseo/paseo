@@ -1561,6 +1561,23 @@ API is needed for OS Paste. Avoid DOM clipboard code in native plugins and the d
 The runnable [modal UI example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/modal-ui)
 contains a padded form, full-width rows, a virtualized list, horizontal tabs, and a copy/paste input.
 
+### Send shortcut
+
+`useSendShortcut()` returns the app's Send shortcut setting, so a plugin input that sends text can
+use the same key as the composer. It returns `"enter"` (Enter sends, Shift+Enter adds a line) or
+`"mod-enter"` (Cmd/Ctrl+Enter sends, Enter adds a line), and re-renders when the user changes it.
+Apps that predate it leave it `undefined`; fall back to Enter there.
+
+```tsx
+import { useSendShortcut } from "@getpaseo/plugin/client";
+
+const useShortcut = useSendShortcut ?? (() => "enter" as const);
+
+// Inside your component:
+const sendShortcut = useShortcut();
+const hint = sendShortcut === "mod-enter" ? "Cmd+Enter to send" : "Enter to send";
+```
+
 ### Toasts
 
 `useToast()` returns two methods:

@@ -188,6 +188,23 @@ export function useAppSettings(): UseAppSettingsReturn {
   };
 }
 
+/**
+ * App settings from the app's own query cache. For trees under another `QueryClientProvider`,
+ * such as plugin components, where `useAppSettings` would read that provider's separate cache.
+ */
+export function useAppSettingsFromAppCache(): AppSettings {
+  const { data } = useQuery(
+    {
+      queryKey: APP_SETTINGS_QUERY_KEY,
+      queryFn: () => loadAppSettingsFromStorage(),
+      staleTime: Infinity,
+      gcTime: Infinity,
+    },
+    appQueryClient,
+  );
+  return useMemo(() => normalizeAppSettings(data), [data]);
+}
+
 export function useSettings(): UseSettingsReturn;
 export function useSettings<TSelected>(selector: SettingsSelector<TSelected>): TSelected;
 export function useSettings<TSelected>(

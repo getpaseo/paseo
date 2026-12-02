@@ -128,6 +128,13 @@ export interface PluginHostSummary {
 export declare function useHosts(): readonly PluginHostSummary[];
 /** Borrow an online host's API under this installation's lifetime. */
 export declare function getPaseoClient(serverId: string): import("@getpaseo/client").PaseoApi;
+/** The key that sends in the app's composer: Enter, or Cmd/Ctrl+Enter (Enter adds a line). */
+export type PluginSendShortcut = "enter" | "mod-enter";
+/**
+ * The app's Send shortcut setting, live. Undefined on apps that predate it; check before calling.
+ * Supplied by the app's client bundle loader.
+ */
+export declare const useSendShortcut: (() => PluginSendShortcut) | undefined;
 /** Open an absolute HTTP(S) URL using the client platform’s external opener. */
 export declare function openExternalUrl(url: string): Promise<void>;
 
