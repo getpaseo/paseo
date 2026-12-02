@@ -39,7 +39,6 @@ import {
   type AgentBackgroundWorkItem,
 } from "./agent/background-work/index.js";
 import equal from "fast-deep-equal";
-import pLimit from "p-limit";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
 import {
@@ -7739,11 +7738,10 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "project.list.request" }>,
   ): Promise<void> {
     try {
-      const limit = pLimit(4);
       const projects = await Promise.all(
         (await this.projectRegistry.list())
           .filter((project) => !project.archivedAt)
-          .map((project) => limit(() => this.buildProjectDescriptor(project))),
+          .map((project) => this.buildProjectDescriptor(project)),
       );
       const synchronized = request.sync
         ? this.directorySync.synchronizeProjects(projects, request.sync)
