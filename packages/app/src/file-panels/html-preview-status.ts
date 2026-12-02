@@ -92,7 +92,7 @@ export function problemFromMessage(data: string): string | null {
 }
 
 /**
- * Runs before the page's own scripts and reports what the page cannot do: uncaught
+ * Placed as the document's first script (see withPreviewCsp), it reports what the page cannot do: uncaught
  * errors, rejected promises, and requests the preview's policy refuses (a fetch of a
  * data: URL, a remote image). The page can post the same message itself, which only
  * puts its own text in its own problem list.
@@ -120,5 +120,4 @@ export const REPORT_PROBLEMS_SCRIPT = `(function () {
   document.addEventListener("securitypolicyviolation", function (event) {
     post("Blocked by the preview: " + event.effectiveDirective + " " + (event.blockedURI || "inline"));
   });
-})();
-true;`;
+})();`;

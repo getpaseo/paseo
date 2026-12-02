@@ -57,7 +57,7 @@ const warningIconMapping = (theme: Theme) => ({ color: theme.colors.palette.ambe
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export function FileHtmlPreview({ html, testID }: { html: string; testID?: string }) {
-  const document = useMemo(() => withPreviewCsp(html), [html]);
+  const document = useMemo(() => withPreviewCsp(html, REPORT_PROBLEMS_SCRIPT), [html]);
   const source = useMemo(() => ({ html: document, baseUrl: BASE_URL }), [document]);
   const allowOnlyInitialDocument = useHtmlPreviewNavigationGuard(document);
   // A new document starts over: its own loading state, its own problems.
@@ -101,7 +101,6 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
           thirdPartyCookiesEnabled={false}
           cacheEnabled={false}
           incognito
-          injectedJavaScriptBeforeContentLoaded={REPORT_PROBLEMS_SCRIPT}
           onMessage={handleMessage}
           onLoadEnd={handleLoadEnd}
           onError={handleError}
