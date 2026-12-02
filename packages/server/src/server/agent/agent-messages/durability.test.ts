@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
+import { fingerprintRequest, MessageReceipts } from "../../message-receipts/index.js";
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
 import {
@@ -48,6 +49,7 @@ interface DaemonOptions {
   refuseStart?: () => boolean;
   history?: Record<string, AgentTimelineItem[]>;
   status?: Record<string, "active" | "archived" | "deleted">;
+  onDelivered?: Parameters<typeof createAgentMessageDelivery>[0]["onDelivered"];
 }
 
 /** The real store, with a way to wait until every write the delivery asked for has finished. */
@@ -112,6 +114,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     },
     recipientStatus: async (recipientId) => options.status?.[recipientId] ?? "active",
     readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
+    onDelivered: options.onDelivered,
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
       if (options.refuseStart?.()) throw new AgentTurnStartRejectedError("no turn");
@@ -239,6 +242,76 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   expect(await restarted.saved("received")).toEqual([]);
   expect(await restarted.saved("lost")).toEqual([]);
   await restarted.delivery.close();
+});
+
+test("startup recovers the receipt for a submitted legacy peer message to an archived recipient", async () => {
+  const home = await createHome();
+  const crashed = openDaemon(home, { running: true });
+  const recipientId = "archived";
+  const ids = ["seen", "unseen"];
+  const request = { prompt: "Peer follow-up" };
+  const fingerprint = fingerprintRequest(request);
+  const timestamp = new Date().toISOString();
+
+  for (const id of ids) {
+    await crashed.store.enqueue({
+      recipientId,
+      id,
+      enqueuedAt: timestamp,
+      text: request.prompt,
+      fingerprint,
+      source: peer,
+      unarchive: true,
+      clearPendingPermissions: false,
+      attachments: [],
+      held: false,
+      urgency: null,
+    });
+  }
+  await crashed.store.markDispatching(recipientId, ids, timestamp);
+  expect(await crashed.store.listByRecipient(recipientId)).toMatchObject([
+    { id: "seen", state: "dispatching", source: peer, unarchive: true },
+    { id: "unseen", state: "dispatching", source: peer, unarchive: true },
+  ]);
+  await crashed.delivery.close();
+
+  const receipts = new MessageReceipts(join(home, "receipts"));
+  const delivered: string[] = [];
+  const status = { [recipientId]: "archived" } as const;
+  const restarted = openDaemon(home, {
+    status,
+    history: {
+      [recipientId]: [{ type: "user_message", text: request.prompt, clientMessageId: "seen" }],
+    },
+    async onDelivered(record) {
+      expect(record.fingerprint).toBe(fingerprint);
+      await receipts.complete({ agentId: record.recipientId, messageId: record.id, fingerprint });
+      delivered.push(record.id);
+    },
+  });
+  try {
+    await restarted.delivery.start();
+    expect(delivered).toEqual(["seen"]);
+    expect(restarted.withdrawn).toEqual(["unseen"]);
+    expect(await restarted.saved(recipientId)).toEqual([]);
+    const admitted: string[] = [];
+    for (const messageId of ids) {
+      await receipts.accept({
+        agentId: recipientId,
+        messageId,
+        resolveRequest: () => request,
+        admit: async () => {
+          admitted.push(messageId);
+        },
+      });
+    }
+    expect(admitted).toEqual(["unseen"]);
+    await restarted.tick();
+    expect(restarted.sent).toEqual([]);
+    expect(restarted.errors).toEqual([]);
+  } finally {
+    await restarted.delivery.close();
+  }
 });
 
 test("a person's lone prompt counts as received when the history ends with its exact text", async () => {

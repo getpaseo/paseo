@@ -1153,15 +1153,58 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (inbox?.messages.every((message) => message.held)) hold(recipientId, inbox);
   }
 
+  async function readRecoveryHistory(
+    recipientId: string,
+    interrupted: readonly { id: string }[],
+  ): Promise<readonly AgentTimelineItem[]> {
+    try {
+      return (await dependencies.readHistory?.(recipientId)) ?? [];
+    } catch (error) {
+      report(
+        error,
+        recipientId,
+        interrupted.map(({ id }) => id),
+      );
+      return [];
+    }
+  }
+
+  async function withdrawSaved(
+    recipientId: string,
+    records: PersistedQueuedMessage[],
+  ): Promise<void> {
+    if (!records.length) return;
+    const ids = records.map(({ id }) => id);
+    await store.remove(recipientId, ids);
+    for (const id of ids) await announceWithdrawn(recipientId, id);
+  }
+
+  /** Recover receipts without putting archived messages back into the active queue. */
+  async function reconcileArchived(
+    recipientId: string,
+    interrupted: PersistedQueuedMessage[],
+  ): Promise<void> {
+    if (!interrupted.length) return;
+    const history = await readRecoveryHistory(recipientId, interrupted);
+    const submitted = findSubmitted(history, interrupted);
+    const delivered = interrupted.filter(({ id }) => submitted.has(id));
+    if (delivered.length) {
+      // Keep the saved row available for recovery if writing its receipt fails.
+      for (const record of delivered) await dependencies.onDelivered?.(record);
+      await store.remove(
+        recipientId,
+        delivered.map(({ id }) => id),
+      );
+    }
+    await withdrawSaved(
+      recipientId,
+      interrupted.filter(({ id }) => !submitted.has(id)),
+    );
+  }
+
   /** Settle the dispatches a crash or shutdown interrupted, from what the history shows. */
   async function reconcile(recipientId: string, interrupted: Admitted[]): Promise<void> {
-    let history: readonly AgentTimelineItem[] = [];
-    try {
-      history = (await dependencies.readHistory?.(recipientId)) ?? [];
-    } catch (error) {
-      // Without a history, send again: a repeat is recoverable and a lost message is not.
-      report(error, recipientId, idsOf(interrupted));
-    }
+    const history = await readRecoveryHistory(recipientId, interrupted);
     const queued = interrupted.filter(isQueued);
     const submitted = findSubmitted(history, queued);
     await complete(
@@ -1324,13 +1367,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         const purged = records.filter(
           (record) => status === "deleted" || (status === "archived" && !record.unarchive),
         );
-        if (purged.length) {
-          await store.remove(
-            recipientId,
-            purged.map((record) => record.id),
-          );
-          for (const record of purged) await announceWithdrawn(recipientId, record.id);
-        }
+        const archivedDispatching =
+          status === "archived" ? purged.filter(({ state }) => state === "dispatching") : [];
+        await withdrawSaved(
+          recipientId,
+          purged.filter((record) => !archivedDispatching.includes(record)),
+        );
+        await reconcileArchived(recipientId, archivedDispatching);
         restore(
           recipientId,
           records.filter((record) => !purged.includes(record)),
