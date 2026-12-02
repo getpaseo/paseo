@@ -129,6 +129,67 @@ export async function declinePluginExecution(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Don't allow", exact: true }).click();
 }
 
+async function readPromptIdentity(
+  page: Page,
+): Promise<{ pluginText: string; hostText: string; key: string } | null> {
+  const pluginLocator = page.getByTestId("plugin-execution-approval-plugin");
+  const hostLocator = page.getByTestId("plugin-execution-approval-host");
+  if (!(await pluginLocator.isVisible().catch(() => false))) return null;
+  if (!(await hostLocator.isVisible().catch(() => false))) return null;
+  const pluginText = (await pluginLocator.textContent().catch(() => ""))?.trim() ?? "";
+  const hostText = (await hostLocator.textContent().catch(() => ""))?.trim() ?? "";
+  if (!pluginText || !hostText) return null;
+  return { pluginText, hostText, key: `${pluginText}\0${hostText}` };
+}
+
+async function waitForNextApprovalTarget(
+  page: Page,
+  previousKey: string | null,
+): Promise<{ pluginText: string; hostText: string; key: string }> {
+  let matched: { pluginText: string; hostText: string; key: string } | null = null;
+  await expect
+    .poll(
+      async () => {
+        const current = await readPromptIdentity(page);
+        if (!current || current.key === previousKey) return false;
+        matched = current;
+        return true;
+      },
+      { timeout: 30_000, message: "Expected next plugin execution approval prompt" },
+    )
+    .toBe(true);
+  if (!matched) {
+    throw new Error("Expected next plugin execution approval prompt");
+  }
+  return matched;
+}
+
+/**
+ * Approves every expected client plugin through the real confirmation sheet UI.
+ * Handles stacked plugins and multi-host arrivals in any order, then waits for the sheet to close.
+ */
+export async function approveClientPluginsInUi(
+  page: Page,
+  pluginIds: readonly string[],
+): Promise<void> {
+  const remaining = [...pluginIds];
+  let previousKey: string | null = null;
+  while (remaining.length > 0) {
+    await expect(pluginApprovalSheet(page)).toBeVisible({ timeout: 30_000 });
+    const target = await waitForNextApprovalTarget(page, previousKey);
+    const matchedIndex = remaining.findIndex((id) => target.pluginText.includes(id));
+    if (matchedIndex === -1) {
+      throw new Error(
+        `Unexpected plugin execution prompt "${target.pluginText}" on "${target.hostText}"; expected one of: ${remaining.join(", ")}`,
+      );
+    }
+    remaining.splice(matchedIndex, 1);
+    previousKey = target.key;
+    await allowPluginExecution(page);
+  }
+  await expect(pluginApprovalSheet(page)).toHaveCount(0);
+}
+
 export async function getExecutedPluginMarkers(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const raw = (globalThis as { __paseoPluginExecutions?: unknown }).__paseoPluginExecutions;
