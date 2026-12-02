@@ -104,6 +104,7 @@ import {
   defaultBasePickerItem,
   pickerItemLabel,
   startsNewBranch,
+  pickerItemToCheckoutRequest,
   type BranchPickerDetail,
   type PickerCheckoutRequest,
   type PickerItem,
@@ -359,6 +360,7 @@ async function createMultiplicityWorkspace(input: {
   project: HostProjectListItem;
   sourceDirectory: string;
   checkoutRequest: PickerCheckoutRequest | undefined;
+  validateNewWorkspace: () => void;
   /** Names the new branch of a worktree cut from a branch. */
   branchName: string | null;
   /** Stored on the created workspace. */
@@ -416,6 +418,7 @@ async function createMultiplicityWorkspace(input: {
     serverId: input.serverId,
     draftId: input.idempotencyKey,
     request: admissionRequest,
+    validateNewWorkspace: input.validateNewWorkspace,
     observe: (kind, key, onEvent) => input.client.waitForCreation(kind, key, onEvent),
   });
   if (retry.kind === "reuse") {
@@ -1489,19 +1492,14 @@ function NewWorkspaceScreenReady({
             cwd: selectedSourceDirectory,
           })
         : null;
-      const checkoutRequest = checkoutStatusForCreate
-        ? checkoutRequestOrExplain(
-            () =>
-              setup.checkoutRequestFor(
-                selectedItem ?? defaultBasePickerItem(checkoutStatusForCreate),
-              ),
-            t,
-          )
-        : undefined;
       const admittedSetup = setup.getSnapshot();
       const admittedBase =
         selectedItem ??
         (checkoutStatusForCreate ? defaultBasePickerItem(checkoutStatusForCreate) : null);
+      const checkoutRequest =
+        checkoutStatusForCreate && admittedBase
+          ? pickerItemToCheckoutRequest(admittedBase, setup.refActionFor(admittedBase.kind))
+          : undefined;
       const normalizedWorkspace = await createMultiplicityWorkspace({
         idempotencyKey: creationDraftId,
         launchTarget,
@@ -1535,6 +1533,10 @@ function NewWorkspaceScreenReady({
         project: selectedProject,
         sourceDirectory: workingDirectory,
         checkoutRequest,
+        validateNewWorkspace: () => {
+          if (checkoutStatusForCreate)
+            checkoutRequestOrExplain(() => setup.checkoutRequestFor(admittedBase), t);
+        },
         branchName: setup.getSnapshot().branch,
         metadata: setup.getSnapshot().metadata,
         withInitialAgent: input.withInitialAgent,

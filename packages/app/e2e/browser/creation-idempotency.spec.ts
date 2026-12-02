@@ -1,3 +1,5 @@
+import { gotoWorkspace } from "../support/helpers/launcher";
+import { createAgentTabFromMenu } from "../support/helpers/workspace-tabs";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { awaitAssistantMessage } from "../support/helpers/agent-stream";
@@ -1416,53 +1418,126 @@ for (const scenario of ["unchanged options", "newer context"] as const) {
   });
 }
 
-test("a background worktree failure restores its admitted base branch after reload", async ({
+for (const action of ["branch-off", "checkout"] as const) {
+  test(`a background worktree failure restores its admitted base branch after reload (${action})`, async ({
+    page,
+    startup,
+  }) => {
+    test.setTimeout(120_000);
+    const project = await seedWorkspace({
+      repoPrefix: "creation-base-reload-",
+      repo: { branches: ["release"] },
+    });
+    const delay = await delayBrowserWorkspaceCreatedResponse(page);
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openNewWorkspaceComposer(page, project);
+      await selectWorkspaceIsolation(page, "worktree");
+      await openStartingRefPicker(page);
+      await page.getByTestId(`new-workspace-ref-picker-${action}`).click();
+      await selectBranchInPicker(page, "release");
+      await expectPickerSelected(page, "release");
+      await fillComposerDraft(page, "Recover the admitted release-branch task");
+      await page.getByRole("button", { name: "Create", exact: true }).click();
+      await delay.waitForCreateRequest();
+      await page.goBack();
+      await expect(page).not.toHaveURL(/\/new(?:\?.*)?$/);
+      await startup.fail();
+      delay.release();
+      await expect(
+        page
+          .getByText(/Creation startup failed for test/)
+          .filter({ visible: true })
+          .first(),
+      ).toBeVisible();
+      await page.goForward();
+      await page.reload();
+      await expectPickerSelected(page, "release");
+      await fillComposerDraft(page, "Recover the admitted release-branch task");
+      await page.getByRole("button", { name: "Create", exact: true }).click();
+      await expect(
+        page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+      ).toBeVisible();
+      expect((await project.client.fetchAgents()).entries).toHaveLength(1);
+      expect((await project.client.fetchWorkspaces()).entries).toHaveLength(2);
+      await expect(page.getByText(/Workspace placement has changed/)).toHaveCount(0);
+      await openNewWorkspaceComposer(page, project);
+      await selectWorkspaceIsolation(page, "worktree");
+      await expectPickerSelected(page, "main");
+    } finally {
+      delay.release();
+      await startup.release();
+      await project.cleanup();
+    }
+  });
+}
+
+test("a workspace draft checkpoints submitted context before dispatch and recovers after reload", async ({
   page,
   startup,
 }) => {
   test.setTimeout(120_000);
-  const project = await seedWorkspace({
-    repoPrefix: "creation-base-reload-",
-    repo: { branches: ["release"] },
-  });
-  const delay = await delayBrowserWorkspaceCreatedResponse(page);
+  const project = await seedWorkspace({ repoPrefix: "workspace-context-retry-" });
   try {
-    await gotoAppShell(page);
-    await waitForSidebarHydration(page);
-    await openNewWorkspaceComposer(page, project);
-    await selectWorkspaceIsolation(page, "worktree");
-    await openStartingRefPicker(page);
-    await selectBranchInPicker(page, "release");
-    await expectPickerSelected(page, "release");
-    await fillComposerDraft(page, "Recover the admitted release-branch task");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
-    await delay.waitForCreateRequest();
-    await page.goBack();
-    await expect(page).not.toHaveURL(/\/new(?:\?.*)?$/);
-    await startup.fail();
-    delay.release();
-    await expect(
-      page
-        .getByText(/Creation startup failed for test/)
-        .filter({ visible: true })
-        .first(),
-    ).toBeVisible();
-    await page.goForward();
+    await gotoWorkspace(page, project.workspaceId);
+    await createAgentTabFromMenu(page);
+    const selectedDraft = page.locator(
+      '[data-testid^="workspace-tab-draft_"][aria-selected="true"]:visible',
+    );
+    const tabId = (await selectedDraft.getAttribute("data-testid"))!.slice("workspace-tab-".length);
+    const scopeKey = `workspace-attachments:draft=${encodeURIComponent(tabId)}`;
+    await page.addInitScript((key) => {
+      if (sessionStorage.getItem("workspace-context-fixture")) return;
+      sessionStorage.setItem("workspace-context-fixture", "seeded");
+      localStorage.setItem(
+        "draft-workspace-context",
+        JSON.stringify({
+          version: 1,
+          state: {
+            attachmentsByScope: {
+              [key]: [
+                {
+                  kind: "github.pull_request_comment",
+                  id: "retry-context",
+                  title: "PR comment",
+                  text: "Keep the original context",
+                },
+              ],
+            },
+          },
+        }),
+      );
+    }, scopeKey);
     await page.reload();
-    await expectPickerSelected(page, "release");
-    await fillComposerDraft(page, "Recover the admitted release-branch task");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Open context attachment", exact: true }),
+    ).toBeVisible();
+    // Leave the seeded context in memory; admission must checkpoint its durable copy.
+    await page.evaluate(() => localStorage.removeItem("draft-workspace-context"));
+    await fillComposerDraft(page, "Recover this workspace-context start");
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    await page.waitForFunction(() => {
+      const saved = JSON.parse(localStorage.getItem("draft-workspace-context") ?? "null");
+      return Object.keys(saved?.state.attachmentsByScope ?? {}).some(
+        (key) =>
+          key.startsWith("workspace-attachments:draft=") &&
+          saved.state.attachmentsByScope[key]?.[0]?.id === "retry-context",
+      );
+    });
+    await page.reload();
+    await expect(
+      page.getByRole("button", { name: "Open context attachment", exact: true }),
+    ).toBeVisible();
+    await startup.release();
+    await expect.poll(async () => (await project.client.fetchAgents()).entries.length).toBe(1);
+    await fillComposerDraft(page, "Recover this workspace-context start");
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
     await expect(
       page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
     ).toBeVisible();
     expect((await project.client.fetchAgents()).entries).toHaveLength(1);
-    expect((await project.client.fetchWorkspaces()).entries).toHaveLength(2);
-    await expect(page.getByText(/Workspace placement has changed/)).toHaveCount(0);
-    await openNewWorkspaceComposer(page, project);
-    await selectWorkspaceIsolation(page, "worktree");
-    await expectPickerSelected(page, "main");
   } finally {
-    delay.release();
     await startup.release();
     await project.cleanup();
   }

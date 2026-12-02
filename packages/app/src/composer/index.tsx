@@ -1389,6 +1389,7 @@ function ComposerContentImpl({
     completeSubmit,
     resetSuppression,
   } = composerWorkspaceAttachment.useBinding({
+    scopeKeys: attachmentScopeKeys,
     normalAttachments: attachments,
     workspaceAttachments,
     onOpenWorkspaceAttachment,

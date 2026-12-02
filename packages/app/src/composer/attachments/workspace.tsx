@@ -20,7 +20,10 @@ import {
 } from "./workspace-cleanup";
 import { useClearReviewDraft } from "@/review/store";
 
+const EMPTY_SCOPE_KEYS: readonly string[] = [];
+
 interface WorkspaceAttachmentBindingInput {
+  scopeKeys?: readonly string[];
   normalAttachments: UserComposerAttachment[];
   workspaceAttachments: readonly WorkspaceComposerAttachment[];
   onOpenWorkspaceAttachment?: (attachment: WorkspaceComposerAttachment) => void;
@@ -101,6 +104,7 @@ function renderPill(args: RenderWorkspaceAttachmentPillArgs): ReactElement {
 }
 
 function useWorkspaceAttachmentBinding({
+  scopeKeys = EMPTY_SCOPE_KEYS,
   normalAttachments,
   workspaceAttachments,
   onOpenWorkspaceAttachment,
@@ -156,9 +160,9 @@ function useWorkspaceAttachmentBinding({
           clearReviewDraft({ key: attachment.reviewDraftKey });
         }
       }
-      removeSentContextAttachments(attachments);
+      removeSentContextAttachments({ attachments, scopeKeys });
     },
-    [clearReviewDraft],
+    [clearReviewDraft, scopeKeys],
   );
 
   const removeAttachment = useCallback(
@@ -171,7 +175,7 @@ function useWorkspaceAttachmentBinding({
           isPullRequestContextAttachment(selected)
         ) {
           const selectedKey = getAttachmentKey(selected);
-          removeWorkspaceAttachmentsMatching(selectedKey);
+          removeWorkspaceAttachmentsMatching({ selectedKey, scopeKeys });
           return true;
         }
         suppressWorkspaceAttachment(selected);
@@ -179,7 +183,7 @@ function useWorkspaceAttachmentBinding({
       }
       return false;
     },
-    [suppressWorkspaceAttachment],
+    [suppressWorkspaceAttachment, scopeKeys],
   );
 
   const openAttachment = useCallback(

@@ -147,7 +147,7 @@ async function submitDraftCreateRequest(input: {
   serverId: string;
   draftId: string;
   tabId: string;
-  attempt: { clientMessageId: string };
+  attempt: { clientMessageId: string; workspaceContext?: readonly WorkspaceComposerAttachment[] };
   text: string;
   images?: AttachmentMetadata[];
   attachments?: unknown;
@@ -244,6 +244,14 @@ async function submitDraftCreateRequest(input: {
           providerOptions: config.providerOptions ?? {},
           systemPrompt: config.systemPrompt ?? null,
         });
+      if (attempt.workspaceContext) {
+        await useWorkspaceAttachmentsStore.checkpointDraftContext({
+          draftId: input.draftId,
+          attachments: attempt.workspaceContext,
+        });
+      } else {
+        await useWorkspaceAttachmentsStore.checkpoint();
+      }
     },
     serverId: input.serverId,
     draftId: creationDraftId,

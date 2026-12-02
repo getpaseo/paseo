@@ -65,8 +65,27 @@ describe("workspace composer attachment cleanup", () => {
       attachments: [chatHistory, pullRequestContext, browserElement],
     });
 
-    removeSentContextAttachments([chatHistory, pullRequestContext, browserElement]);
+    removeSentContextAttachments({
+      attachments: [chatHistory, pullRequestContext, browserElement],
+      scopeKeys: [scopeKey],
+    });
 
     expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey]).toBeUndefined();
   });
+});
+
+it("clears submitted context only from the sending composer's scopes", () => {
+  resetWorkspaceAttachmentsStore();
+  const sending = buildDraftWorkspaceAttachmentScopeKey("sending");
+  const pending = buildDraftWorkspaceAttachmentScopeKey("pending");
+  const context = pullRequestContextAttachment();
+  useWorkspaceAttachmentsStore
+    .getState()
+    .setWorkspaceAttachments({ scopeKey: sending, attachments: [context] });
+  useWorkspaceAttachmentsStore
+    .getState()
+    .setWorkspaceAttachments({ scopeKey: pending, attachments: [context] });
+  removeSentContextAttachments({ attachments: [context], scopeKeys: [sending] });
+  expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[sending]).toBeUndefined();
+  expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[pending]).toEqual([context]);
 });

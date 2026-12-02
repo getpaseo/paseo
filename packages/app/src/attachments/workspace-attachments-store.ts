@@ -230,6 +230,20 @@ export function createWorkspaceAttachmentsStore(storage: StateStorage = AsyncSto
   };
   return Object.assign(store, {
     hydrate,
+    checkpointDraftContext: async (input: {
+      draftId: string;
+      attachments: readonly WorkspaceComposerAttachment[];
+    }) => {
+      await hydrate();
+      store.getState().setWorkspaceAttachments({
+        scopeKey: buildDraftWorkspaceAttachmentScopeKey(input.draftId),
+        attachments: input.attachments,
+      });
+      await checkpointStorage.checkpoint(CONTEXT_STORAGE_KEY, {
+        state: persistedContext(store.getState()),
+        version: 1,
+      });
+    },
     checkpoint: async () => {
       await hydrate();
       await checkpointStorage.checkpoint(CONTEXT_STORAGE_KEY, {
@@ -274,14 +288,19 @@ export function collectWorkspaceAttachmentsForScopes(input: {
   scopeKeys: readonly string[];
 }): readonly WorkspaceComposerAttachment[] {
   const attachments: WorkspaceComposerAttachment[] = [];
+  const seen = new Set<WorkspaceComposerAttachment>();
   for (const scopeKey of input.scopeKeys) {
     const normalizedScopeKey = scopeKey.trim();
     if (!normalizedScopeKey) {
       continue;
     }
-    attachments.push(
-      ...(input.attachmentsByScope[normalizedScopeKey] ?? EMPTY_WORKSPACE_ATTACHMENTS),
-    );
+    // An admitted draft shares its submitted objects with the still-visible workspace scope.
+    for (const attachment of input.attachmentsByScope[normalizedScopeKey] ??
+      EMPTY_WORKSPACE_ATTACHMENTS) {
+      if (seen.has(attachment)) continue;
+      seen.add(attachment);
+      attachments.push(attachment);
+    }
   }
   return attachments;
 }

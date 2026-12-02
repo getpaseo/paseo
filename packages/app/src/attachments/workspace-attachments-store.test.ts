@@ -245,6 +245,12 @@ it("rejects a context checkpoint whose storage write fails", async () => {
     removeItem: async () => {},
   });
   await expect(store.checkpoint()).rejects.toThrow("Context storage unavailable");
+  await expect(
+    store.checkpointDraftContext({
+      draftId: "failed-admission",
+      attachments: [contextAttachment("failed")],
+    }),
+  ).rejects.toThrow("Context storage unavailable");
 });
 
 it("preserves newer context edits while persisted context is hydrating", async () => {
@@ -279,4 +285,69 @@ it("preserves newer context edits while persisted context is hydrating", async (
   expect(store.getState().attachmentsByScope[scopeKey]).toEqual([newer]);
   await store.checkpoint();
   expect(writes).toBe(1);
+});
+
+it("checkpoints submitted workspace context for recovery and removes it when consumed", async () => {
+  const values = new Map<string, string>();
+  const disk = {
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      values.delete(key);
+    },
+  };
+  const store = createWorkspaceAttachmentsStore(disk);
+  await store.hydrate();
+  const scopeKey = buildWorkspaceAttachmentScopeKey({
+    serverId: "host",
+    workspaceId: "workspace",
+    cwd: "/repo",
+  });
+  const otherScope = buildWorkspaceAttachmentScopeKey({
+    serverId: "other-host",
+    workspaceId: "workspace",
+    cwd: "/repo",
+  });
+  const context: WorkspaceComposerAttachment = {
+    kind: "github.pull_request_comment",
+    id: "comment-1",
+    title: "PR comment",
+    text: "Preserve the submitted context",
+  };
+  store.getState().setWorkspaceAttachments({ scopeKey, attachments: [context] });
+  store.getState().setWorkspaceAttachments({ scopeKey: otherScope, attachments: [context] });
+  const draftScope = buildDraftWorkspaceAttachmentScopeKey("pending-draft");
+  const consumed = collectWorkspaceAttachmentsForScopes({
+    attachmentsByScope: store.getState().attachmentsByScope,
+    scopeKeys: [scopeKey],
+  });
+  await store.checkpointDraftContext({ draftId: "pending-draft", attachments: consumed });
+  expect(
+    collectWorkspaceAttachmentsForScopes({
+      attachmentsByScope: store.getState().attachmentsByScope,
+      scopeKeys: [draftScope, scopeKey],
+    }),
+  ).toEqual([context]);
+  store.getState().clearWorkspaceAttachments({ scopeKey });
+  const restored = createWorkspaceAttachmentsStore(disk);
+  await restored.hydrate();
+  expect(restored.getState().attachmentsByScope).toEqual({ [draftScope]: [context] });
+  // Subsequent edits remain durable until this submitted scope is consumed.
+  restored
+    .getState()
+    .addWorkspaceAttachment({ scopeKey: draftScope, attachment: reviewAttachment("New context") });
+  await restored.checkpoint();
+  const edited = createWorkspaceAttachmentsStore(disk);
+  await edited.hydrate();
+  expect(edited.getState().attachmentsByScope[draftScope]).toEqual([
+    context,
+    reviewAttachment("New context"),
+  ]);
+  edited.getState().clearWorkspaceAttachments({ scopeKey: draftScope });
+  await edited.checkpoint();
+  const completed = createWorkspaceAttachmentsStore(disk);
+  await completed.hydrate();
+  expect(completed.getState().attachmentsByScope).toEqual({});
 });

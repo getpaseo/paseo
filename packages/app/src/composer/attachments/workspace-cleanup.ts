@@ -41,11 +41,15 @@ export function getAttachmentKey(attachment: WorkspaceComposerAttachment): strin
   });
 }
 
-export function removeWorkspaceAttachmentsMatching(selectedKey: string): void {
+export function removeWorkspaceAttachmentsMatching(input: {
+  selectedKey: string;
+  scopeKeys: readonly string[];
+}): void {
   const { attachmentsByScope, setWorkspaceAttachments } = useWorkspaceAttachmentsStore.getState();
-  for (const [scopeKey, attachments] of Object.entries(attachmentsByScope)) {
+  for (const scopeKey of input.scopeKeys) {
+    const attachments = attachmentsByScope[scopeKey] ?? [];
     const nextAttachments = attachments.filter(
-      (attachment) => getAttachmentKey(attachment) !== selectedKey,
+      (attachment) => getAttachmentKey(attachment) !== input.selectedKey,
     );
     if (nextAttachments.length !== attachments.length) {
       setWorkspaceAttachments({ scopeKey, attachments: nextAttachments });
@@ -63,9 +67,12 @@ function isSentContextAttachment(
   );
 }
 
-export function removeSentContextAttachments(attachments: readonly ComposerAttachment[]): void {
-  const sentContextKeys = attachments.filter(isSentContextAttachment).map(getAttachmentKey);
+export function removeSentContextAttachments(input: {
+  attachments: readonly ComposerAttachment[];
+  scopeKeys: readonly string[];
+}): void {
+  const sentContextKeys = input.attachments.filter(isSentContextAttachment).map(getAttachmentKey);
   for (const key of sentContextKeys) {
-    removeWorkspaceAttachmentsMatching(key);
+    removeWorkspaceAttachmentsMatching({ selectedKey: key, scopeKeys: input.scopeKeys });
   }
 }

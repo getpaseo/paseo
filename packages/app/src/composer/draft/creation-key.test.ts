@@ -1848,3 +1848,60 @@ it("retains an earlier uncertain legacy admission when its replay recovers a wor
   ).rejects.toThrow(DraftCreationOutcomeUnknownError);
   expect(agentStarts).toBe(1);
 });
+
+it("checks branch occupancy only for a fresh workspace, after retained creation reconciliation", async () => {
+  const creations = creationsFor(storage());
+  let checks = 0;
+  const validateNewWorkspace = () => {
+    checks++;
+    throw new Error("Branch is occupied");
+  };
+  await expect(
+    creations.workspaceRetry({ ...scope, request: worktreeRequest, validateNewWorkspace }),
+  ).rejects.toThrow("Branch is occupied");
+  expect(checks).toBe(1);
+  await expect(
+    creations.submit({
+      ...scope,
+      kind: "workspace",
+      request: worktreeRequest,
+      send: async ({ idempotencyKey, onEvent }) => {
+        onEvent({
+          ...failure({ kind: "workspace", idempotencyKey, unknown: false }),
+          workspace: handedOffWorkspace,
+        });
+        throw new Error("Agent startup failed");
+      },
+    }),
+  ).rejects.toThrow("Agent startup failed");
+  const edited = {
+    ...worktreeRequest,
+    agent: { ...worktreeRequest.agent, initialPrompt: "Retry the task" },
+  };
+  expect(
+    await creations.workspaceRetry({ ...scope, request: edited, validateNewWorkspace }),
+  ).toEqual({ kind: "reuse", workspace: handedOffWorkspace });
+  expect(checks).toBe(1);
+});
+
+it("lets an unchanged retained creation replay before checking occupancy when its workspace checkpoint was lost", async () => {
+  const disk = storage();
+  await creationsFor(disk).submit({
+    ...scope,
+    kind: "workspace",
+    request: worktreeRequest,
+    send: async () => undefined,
+  });
+  let checks = 0;
+  expect(
+    await creationsFor(disk).workspaceRetry({
+      ...scope,
+      request: worktreeRequest,
+      validateNewWorkspace: () => {
+        checks++;
+        throw new Error("Branch is occupied");
+      },
+    }),
+  ).toEqual({ kind: "create" });
+  expect(checks).toBe(0);
+});

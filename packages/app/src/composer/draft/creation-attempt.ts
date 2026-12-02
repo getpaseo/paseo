@@ -75,6 +75,7 @@ type ObserveCreation = (
 
 interface WorkspaceRetryInput extends Identity {
   request: object;
+  validateNewWorkspace?: () => void;
   observe?: ObserveCreation;
 }
 
@@ -335,7 +336,12 @@ export function createDraftCreations(deps: Dependencies) {
           throw new DraftCreationOutcomeUnknownError(prior, deps.outcomeUnknownMessage());
       });
     }
-    if (!scope.record.workspace) return { kind: "create" };
+    if (!scope.record.workspace) {
+      // A retained receipt can own the branch even when its local readiness checkpoint was lost.
+      const prior = scope.record.attempt;
+      if (!prior || prior.outcome === "failed") input.validateNewWorkspace?.();
+      return { kind: "create" };
+    }
     const prior = scope.record.attempt;
     const sameRequest =
       prior?.kind === "workspace" && prior.key === draftCreationKey(input.draftId, input.request);
