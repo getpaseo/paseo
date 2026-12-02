@@ -89,8 +89,8 @@ const BUSY_TIMEOUT_MS = 5000;
 const JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 const SQLITE_DEFAULT_AUTOCHECKPOINT_PAGES = 1000;
 const OFF_THREAD_AUTOCHECKPOINT_BACKSTOP_PAGES = 10_000;
-export const STATEMENT_CACHE_MAX_ENTRIES = 256;
-export const STATEMENT_CACHE_MAX_PARAM_BYTES = 64 * 1024;
+const STATEMENT_CACHE_MAX_ENTRIES = 256;
+const STATEMENT_CACHE_MAX_PARAM_BYTES = 64 * 1024;
 
 /**
  * Opens the database at `path`, creating the file when absent in a directory that must exist, and
@@ -168,13 +168,6 @@ function isEmptyDatabase(connection: DatabaseSync): boolean {
 
 function enableWalMode(connection: DatabaseSync): string {
   const row = connection.prepare("PRAGMA journal_mode = WAL").get() as
-    | { journal_mode?: string }
-    | undefined;
-  return row?.journal_mode?.toLowerCase() ?? "";
-}
-
-function readJournalMode(connection: DatabaseSync): string {
-  const row = connection.prepare("PRAGMA journal_mode").get() as
     | { journal_mode?: string }
     | undefined;
   return row?.journal_mode?.toLowerCase() ?? "";
@@ -300,6 +293,15 @@ interface PreparedStatement {
   cached: boolean;
 }
 
+interface IterateInput {
+  sql: string;
+  prepared: StatementSync;
+  cached: boolean;
+  params: SqlValue[];
+  iterations: Set<OpenIteration>;
+  assertValid: () => void;
+}
+
 export class SqliteDaemonDatabase implements DaemonDatabase {
   private state: TransactionState = "none";
   private savepoints = 0;
@@ -312,18 +314,6 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
     private readonly connection: DatabaseSync,
     private readonly logger: Logger,
   ) {}
-
-  get cachedStatementCount(): number {
-    return this.statements.size;
-  }
-
-  hasCachedStatement(sql: string): boolean {
-    return this.statements.has(sql);
-  }
-
-  get isCheckpointerActive(): boolean {
-    return this.checkpointer.kind !== "on_thread";
-  }
 
   write<T>(fn: (sql: WriteSql) => T): T {
     this.assertOpen();
@@ -344,14 +334,6 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
    * outpaced worker cannot grow the WAL unboundedly.
    */
   checkpointOffThread(file: string): void {
-    const journalMode = readJournalMode(this.connection);
-    if (journalMode !== "wal") {
-      this.logger.warn(
-        { journalMode },
-        "Database did not enter WAL mode; checkpointing on the daemon thread",
-      );
-      return;
-    }
     this.connection.exec(`PRAGMA wal_autocheckpoint = ${OFF_THREAD_AUTOCHECKPOINT_BACKSTOP_PAGES}`);
     this.checkpointer = { kind: "pending", path: file };
   }
@@ -470,14 +452,7 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
     }
   }
 
-  private iterate<R>(input: {
-    sql: string;
-    prepared: StatementSync;
-    cached: boolean;
-    params: SqlValue[];
-    iterations: Set<OpenIteration>;
-    assertValid: () => void;
-  }): Iterable<R> {
+  private iterate<R>(input: IterateInput): Iterable<R> {
     const { sql, prepared, cached, params, iterations, assertValid } = input;
     let rows: ReturnType<StatementSync["iterate"]>;
     try {

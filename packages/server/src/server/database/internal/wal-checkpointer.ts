@@ -53,6 +53,15 @@ try {
 }
 `;
 
+export interface WalCheckpointerInput {
+  path: string;
+  logger: Logger;
+  onExit: () => void;
+  intervalMs?: number;
+  maxConsecutiveFailures?: number;
+  busyTimeoutMs?: number;
+}
+
 /**
  * Copies committed WAL pages into the database file from a worker thread. A checkpoint syncs the
  * file to disk, which takes up to a hundred milliseconds; on the daemon thread it would stall the
@@ -65,14 +74,7 @@ export class WalCheckpointer {
   private stopped = false;
 
   /** `onExit` runs when the worker ends before `stop`, so checkpoints have stopped. */
-  constructor(input: {
-    path: string;
-    logger: Logger;
-    onExit: () => void;
-    intervalMs?: number;
-    maxConsecutiveFailures?: number;
-    busyTimeoutMs?: number;
-  }) {
+  constructor(input: WalCheckpointerInput) {
     const { logger } = input;
     const intervalMs = input.intervalMs ?? CHECKPOINT_INTERVAL_MS;
     this.worker = new Worker(WORKER_SOURCE, {
