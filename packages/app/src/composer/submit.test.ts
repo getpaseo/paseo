@@ -35,6 +35,7 @@ describe("submitAgentInput", () => {
       canSubmit: true,
       queueMessage,
       submitMessage,
+      getDraftRevision: () => 0,
       clearDraft,
       setUserInput,
       setAttachments,
@@ -127,6 +128,7 @@ describe("submitAgentInput", () => {
       canSubmit: true,
       queueMessage,
       submitMessage,
+      getDraftRevision: () => 0,
       clearDraft,
       setUserInput,
       setAttachments,
@@ -170,6 +172,7 @@ describe("submitAgentInput", () => {
         submitMessage: async ({ message }) => {
           sent.push(message);
         },
+        getDraftRevision: () => 0,
         clearDraft: (lifecycle) => {
           composer.draft = lifecycle;
         },
@@ -240,6 +243,7 @@ describe("submitAgentInput", () => {
         canSubmit: true,
         queueMessage,
         submitMessage,
+        getDraftRevision: () => 0,
         clearDraft,
         setUserInput,
         setAttachments,
@@ -279,6 +283,7 @@ describe("submitAgentInput", () => {
         submitMessage: async () => {
           throw error;
         },
+        getDraftRevision: () => 0,
         clearDraft: vi.fn(),
         setUserInput,
         setAttachments,
@@ -312,6 +317,7 @@ describe("submitAgentInput", () => {
         canSubmit: true,
         queueMessage,
         submitMessage,
+        getDraftRevision: () => 0,
         clearDraft,
         setUserInput,
         setAttachments,

@@ -952,6 +952,7 @@ interface ComposerProps {
   onForgeChangeRequestDetected?: () => void;
   onForgeChangeRequestAutoAttach?: (item: ForgeSearchItem) => void;
   cwd: string;
+  getDraftRevision: () => number;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   /** When true, auto-focuses the text input on web. */
   autoFocus?: boolean;
@@ -1280,6 +1281,7 @@ function ComposerContentImpl({
   onForgeChangeRequestDetected,
   onForgeChangeRequestAutoAttach,
   cwd,
+  getDraftRevision,
   clearDraft,
   autoFocus = false,
   autoFocusKey,
@@ -1376,19 +1378,7 @@ function ComposerContentImpl({
   const { finePointer: hasFinePointer } = usePointerCapabilities();
   const isDesktopLayout = resolveIsDesktopWebBreakpoint(isCompactLayout);
   const messagePlaceholder = resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
-  const draftRevision = useRef(0);
-  const lastInputText = useRef(textSource.getSnapshot());
-  const setUserInput = useCallback(
-    (text: string) => {
-      // Queueing can publish the same empty text again after the submission cleared the input.
-      if (text !== lastInputText.current) {
-        lastInputText.current = text;
-        draftRevision.current++;
-      }
-      onChangeText(text);
-    },
-    [onChangeText],
-  );
+  const setUserInput = onChangeText;
   const workspaceAttachments = useWorkspaceAttachmentsForScopes(attachmentScopeKeys);
   const {
     selectedAttachments,
@@ -1403,13 +1393,7 @@ function ComposerContentImpl({
     workspaceAttachments,
     onOpenWorkspaceAttachment,
   });
-  const setSelectedAttachments = useCallback(
-    (update: AttachmentListUpdater) => {
-      draftRevision.current++;
-      onChangeAttachments(update);
-    },
-    [onChangeAttachments],
-  );
+  const setSelectedAttachments = onChangeAttachments;
   const checkoutStatusQuery = useCheckoutStatusQuery({ serverId, cwd });
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
@@ -1488,22 +1472,22 @@ function ComposerContentImpl({
         messageInputRef.current.replaceText(text, selection);
         return;
       }
-      setUserInput(text);
+      onChangeText(text);
     },
-    [setUserInput],
+    [onChangeText],
   );
 
   const insertUserInput = useCallback(
     (text: string) => {
       const input = messageInputRef.current;
       if (!input) {
-        setUserInput(textSource.getSnapshot() + text);
+        onChangeText(textSource.getSnapshot() + text);
         return;
       }
       const inserted = insertAtSelection(input.getInputSnapshot(), text);
       input.replaceText(inserted.text, inserted.selection);
     },
-    [setUserInput, textSource],
+    [onChangeText, textSource],
   );
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
@@ -1900,7 +1884,7 @@ function ComposerContentImpl({
           await submitMessage(submitText, submitAttachments);
         },
         clearDraft,
-        getDraftRevision: () => draftRevision.current,
+        getDraftRevision,
         setUserInput: replaceUserInput,
         setAttachments: (nextAttachments) => {
           setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
@@ -1923,6 +1907,7 @@ function ComposerContentImpl({
       clearDraft,
       completeSubmit,
       enqueueMessage,
+      getDraftRevision,
       hasExternalContent,
       isAgentRunning,
       supportsQueue,
