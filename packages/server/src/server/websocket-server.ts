@@ -2514,6 +2514,7 @@ export class VoiceAssistantWebSocketServer {
         canonicalSubmittedPrompts: true,
         agentMessageProvenance: true,
         agentMessageBatching: true,
+        messageDeliveryStatus: true,
         // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove gate after 2027-05-22.
         agentActiveTurnBehaviors: true,
         // COMPAT(nonAgentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.

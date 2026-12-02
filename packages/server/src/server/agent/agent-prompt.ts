@@ -1,3 +1,4 @@
+import { MessageDeliveryError } from "../message-receipts/outcome.js";
 import {
   prepareAgentMessage,
   type AgentMessageDelivery,
@@ -540,7 +541,13 @@ export async function sendPreparedPromptToAgent(
     throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
   }
   if (params.sessionMode) {
-    await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
+    await params.agentManager
+      .setAgentMode(params.agentId, params.sessionMode)
+      .catch((cause: unknown) => {
+        if (params.beforeDispatch)
+          throw new MessageDeliveryError({ outcome: "not_submitted", cause });
+        throw cause;
+      });
   }
 
   await params.beforeDispatch?.();
