@@ -12,13 +12,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { join, resolve as resolvePath } from "path";
+import { join, parse, resolve as resolvePath } from "path";
 import pino from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -1056,6 +1057,35 @@ describe("session authorization permissions", () => {
 });
 
 describe("project command-center RPCs", () => {
+  test("clone into a filesystem root reaches the existing checkout check", async () => {
+    const targetDirectory = parse(resolvePath(tmpdir())).root;
+    const name = readdirSync(targetDirectory).find((entry) => /^[A-Za-z0-9_-]+$/u.test(entry));
+    if (!name) throw new Error(`No repository-compatible entry in ${targetDirectory}`);
+    const checkoutPath = join(targetDirectory, name);
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({ messages });
+
+    await session.handleMessage({
+      type: "project.github.clone.request",
+      repo: `https://example.invalid/owner/${name}.git`,
+      targetDirectory,
+      requestId: "req-clone-root",
+    });
+
+    expect(messages).toEqual([
+      {
+        type: "project.github.clone.response",
+        payload: {
+          requestId: "req-clone-root",
+          repo: `owner/${name}`,
+          checkoutPath,
+          project: null,
+          error: `Checkout path already exists: ${checkoutPath}`,
+        },
+      },
+    ]);
+  });
+
   test("returns normalized repositories from the host GitHub service", async () => {
     const messages: SessionOutboundMessage[] = [];
     const searchRepositories = vi.fn().mockResolvedValue([
