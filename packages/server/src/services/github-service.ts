@@ -2782,10 +2782,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       let slug = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
       if (!slug && origin) {
         // A selected default remote is also available locally when the repo view fails.
-        const selected = await run(["repo", "set-default", "--view"], { cwd: input.cwd });
-        slug = selected.trim()
-          ? (parseGitHubRemoteIdentity(selected.trim())?.repo ?? null)
-          : origin;
+        try {
+          const selected = await run(["repo", "set-default", "--view"], { cwd: input.cwd });
+          slug = parseGitHubRemoteIdentity(selected)?.repo ?? origin;
+        } catch (error) {
+          if (!(error instanceof GitHubCommandError)) throw error;
+          slug = origin;
+        }
       }
       if (!slug) {
         throw new Error("Unable to resolve GitHub repository for pull request creation");

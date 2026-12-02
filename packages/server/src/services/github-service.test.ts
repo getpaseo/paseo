@@ -4939,7 +4939,7 @@ describe("ForgeService", () => {
     },
     {
       repoViewAvailable: false,
-      selectedBase: "",
+      selectedBase: null,
       expectedBase: "fork-owner/repo",
       expectedHead: "feature",
     },
@@ -4957,7 +4957,11 @@ describe("ForgeService", () => {
           resolveRepoHost: async () => null,
           runner: async (args) => {
             calls.push(args);
-            if (args[1] === "set-default") return { stdout: selectedBase, stderr: "" };
+            if (args[1] === "set-default") {
+              if (selectedBase === null)
+                throw new Error("No default remote repository has been set");
+              return { stdout: selectedBase, stderr: "" };
+            }
             if (args[1] === "view" && !repoViewAvailable) throw new Error("repo view timed out");
             const result =
               args[0] === "repo"
