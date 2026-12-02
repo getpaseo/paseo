@@ -161,26 +161,50 @@ function createRelatedFixtures(date: string) {
       650,
     ],
   ] as const;
-  return specs.map(([id, name, description, installs]) => ({
-    id,
-    name,
-    description,
-    license: "MIT",
-    categories: ["tools"],
-    author: { github: "acme", name: "Acme" },
-    repository: { url: `https://github.com/${id}` },
-    artifact: { kind: "git", remote: `https://github.com/${id}.git`, commit: "a".repeat(40) },
-    scorecardSummary: {
-      health: { grade: "good" },
-      review: { status: "passed", score: 4, noteCount: 0 },
-    },
-    media: [],
-    submittedAt: date,
-    reviewedAt: date,
-    updatedAt: date,
-    publishedAt: date,
-    installs,
-  }));
+  return specs.map(([id, name, description, installs]) => {
+    const entry: Record<string, unknown> = {
+      id,
+      name,
+      description,
+      license: "MIT",
+      categories: ["tools"],
+      author:
+        id === "acme/pr-radar"
+          ? {
+              github: "acme",
+              name: "Acme",
+              bio: "Building developer workflow plugins for Paseo.",
+              website: "https://acme.dev",
+            }
+          : { github: "acme", name: "Acme" },
+      repository: { url: `https://github.com/${id}` },
+      artifact: { kind: "git", remote: `https://github.com/${id}.git`, commit: "a".repeat(40) },
+      scorecardSummary: {
+        health: { grade: "good" },
+        review: { status: "passed", score: 4, noteCount: 0 },
+      },
+      media: [],
+      submittedAt: date,
+      reviewedAt: date,
+      updatedAt: date,
+      publishedAt: date,
+      installs,
+    };
+    if (id === "acme/pr-radar") {
+      entry.funding = [
+        { platform: "github", url: "https://github.com/sponsors/acme" },
+        { platform: "kofi", url: "https://ko-fi.com/acme" },
+        { platform: "buymeacoffee", url: "https://buymeacoffee.com/acme" },
+        { platform: "opencollective", url: "https://opencollective.com/acme" },
+        { platform: "patreon", url: "https://patreon.com/acme" },
+        { platform: "polar", url: "https://polar.sh/acme" },
+        { platform: "liberapay", url: "https://liberapay.com/acme" },
+        { platform: "paypal", url: "https://paypal.me/acme" },
+        { url: "https://ifdian.net/a/acme" },
+      ];
+    }
+    return entry;
+  });
 }
 
 async function startRegistry(listing: Record<string, unknown>) {
