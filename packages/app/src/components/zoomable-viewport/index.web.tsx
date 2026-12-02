@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   FIT_TRANSFORM,
+  canPanContent,
   fitContentSize,
   isPointInsideTransformedContent,
   panContent,
@@ -261,9 +262,13 @@ export function ZoomableViewport({
 
   const renderedCanvasStyle = useMemo<React.CSSProperties>(() => {
     let cursor: React.CSSProperties["cursor"] = "default";
-    if (transform.scale > 1) cursor = isDragging ? "grabbing" : "grab";
+    const canPan =
+      fittedContent !== null &&
+      viewport !== null &&
+      canPanContent(transform.scale, fittedContent, viewport);
+    if (canPan) cursor = isDragging ? "grabbing" : "grab";
     return { ...canvasDomStyle, cursor };
-  }, [isDragging, transform.scale]);
+  }, [fittedContent, isDragging, transform.scale, viewport]);
   const renderedContentStyle = useMemo<React.CSSProperties>(
     () => ({
       ...contentDomStyle,
