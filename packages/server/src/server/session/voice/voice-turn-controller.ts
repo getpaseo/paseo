@@ -221,6 +221,7 @@ export function createVoiceTurnController(params: {
 
     void runSerial(async () => {
       await params.callbacks.onFinalTranscript(finalTranscript);
+      await refreshSttSessionIfLanguageChanged();
     });
   }
 
@@ -402,23 +403,24 @@ export function createVoiceTurnController(params: {
     return sttResampler.processChunk(pcm16);
   }
 
-  // The language is fixed when an STT session opens. A new turn is the safe point to pick up a
-  // changed setting, unless the previous turn is still waiting on its final transcript.
-  function sttSessionLanguageIsStale(): boolean {
-    return (
-      sttSession !== null &&
-      currentFinalizingTurn === null &&
-      resolveSttLanguage() !== sttSessionLanguage
-    );
+  // The language is fixed when an STT session opens. Swap it while listening between turns, so
+  // the new session exists before any audio of the next utterance (Silero only reports
+  // speech_started after ~800ms of speech, and that audio is already streaming to STT).
+  async function refreshSttSessionIfLanguageChanged(): Promise<void> {
+    if (
+      !sttSession ||
+      state.status !== "listening" ||
+      currentFinalizingTurn ||
+      resolveSttLanguage() === sttSessionLanguage
+    ) {
+      return;
+    }
+    await reconnectSttSession();
   }
 
   async function handleSpeechStarted(): Promise<void> {
     if (state.status === "capturing") {
       return;
-    }
-
-    if (sttSessionLanguageIsStale()) {
-      await reconnectSttSession();
     }
 
     await params.callbacks.onSpeechStarted();
@@ -525,6 +527,8 @@ export function createVoiceTurnController(params: {
         if (pcm16.length === 0) {
           return;
         }
+
+        await refreshSttSessionIfLanguageChanged();
 
         const parsedInputRate =
           parsePcmRateFromFormat(input.format, detector.requiredSampleRate) ??
