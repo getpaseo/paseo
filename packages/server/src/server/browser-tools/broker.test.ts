@@ -807,7 +807,7 @@ describe("BrowserToolsBroker", () => {
     expect(client.receivedRequests).toEqual([]);
   });
 
-  test("unregistering a host strands its browser ids instead of routing them to another host", async () => {
+  test("unregistering a host clears its browser ids so a sole replacement host handles them and multiple hosts require list_tabs", async () => {
     const broker = createBroker();
     const owner = new FakeBrowserHostClient("host-1");
     const unregisterOwner = broker.registerClient(owner);
@@ -832,21 +832,56 @@ describe("BrowserToolsBroker", () => {
     const replacement = new FakeBrowserHostClient("host-2");
     broker.registerClient(replacement);
 
+    const snapshotPromise = broker.execute({
+      command: { command: "snapshot", args: { browserId: BROWSER_ID } },
+      workspaceId: "workspace-1",
+    });
+    expect(replacement.receivedRequests).toEqual([
+      {
+        type: "browser.automation.execute.request",
+        requestId: "req-1",
+        workspaceId: "workspace-1",
+        command: { command: "snapshot", args: { browserId: BROWSER_ID } },
+      },
+    ]);
+    replacement.resolveLatestWith(broker, {
+      requestId: "req-1",
+      ok: true,
+      result: {
+        command: "snapshot",
+        browserId: BROWSER_ID,
+        url: "https://example.com",
+        title: "Example",
+        text: "Hello",
+      },
+    });
+    await expect(snapshotPromise).resolves.toMatchObject({ ok: true });
+
+    const secondReplacement = new FakeBrowserHostClient("host-3");
+    broker.registerClient(secondReplacement);
+    const otherBrowserId = "tab-other";
+    const unregisterSecond = broker.registerClient(new FakeBrowserHostClient("host-4"));
+    const otherTabPromise = broker.execute({
+      command: { command: "new_tab", args: {} },
+      browserHostId: broker.listBrowserHosts().find((h) => h.label.includes("Connection 4"))?.browserHostId,
+    });
+    // When multiple hosts are connected and the owner of an unmapped tab is gone, require browser_list_tabs.
+    unregisterSecond();
+    void otherTabPromise;
     await expect(
       broker.execute({
-        command: { command: "snapshot", args: { browserId: BROWSER_ID } },
+        command: { command: "snapshot", args: { browserId: otherBrowserId } },
         workspaceId: "workspace-1",
       }),
     ).resolves.toEqual({
       requestId: "req-1",
       ok: false,
       error: {
-        code: "browser_no_host",
-        message: `The app hosting browser tab ${BROWSER_ID} disconnected.`,
-        retryable: true,
+        code: "browser_tab_not_found",
+        message: `Browser tab ${otherBrowserId} is not associated with a connected browser automation host. Call browser_list_tabs and use one of the returned browserId values.`,
+        retryable: false,
       },
     });
-    expect(replacement.receivedRequests).toEqual([]);
   });
 
   test("reconnecting the same host reclaims its stranded browser ids", async () => {
