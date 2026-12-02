@@ -14,8 +14,10 @@ import {
   hashAccountKey,
   unavailable,
   type UsageAccount,
+  type UsageBalance,
   type UsageScope,
   toneFromUsedPct,
+  usedPctOf,
   windowFromReportedDuration,
   type UsageReport,
   type UsageWindow,
@@ -32,20 +34,16 @@ const authSchema = z.object({
     })
     .optional(),
 });
-/** Accepts numbers and numeric strings without coercing null or blank strings to 0. */
-const apiNumber = z.union([
-  z.number().finite(),
-  z
-    .string()
-    .trim()
-    .regex(/^-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/)
-    .transform(Number)
-    .pipe(z.number().finite()),
-]);
+/** Reads numbers and numeric strings; anything else, including null and blank strings, is "not reported", never 0. */
 const optionalNumber = z.preprocess(
-  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
-  apiNumber.nullish(),
+  (value) =>
+    typeof value === "number" || (typeof value === "string" && value.trim() !== "")
+      ? value
+      : undefined,
+  z.coerce.number().finite().optional(),
 );
+/** For optional extras such as spend amounts: an unreadable value is "not reported", not a failed report. */
+const lenientNumber = optionalNumber.catch(undefined);
 const windowSchema = z.object({
   used_percent: optionalNumber,
   reset_at: optionalNumber,
@@ -61,6 +59,10 @@ const spendControlSchema = z.object({
       used_percent: optionalNumber,
       remaining_percent: optionalNumber,
       reset_at: optionalNumber,
+      unit: z.string().nullish().catch(undefined),
+      used: lenientNumber,
+      limit: lenientNumber,
+      remaining: lenientNumber,
     })
     .nullish(),
 });
@@ -281,6 +283,44 @@ function usageWindows({
   });
 }
 
+function spendBalanceIdentity(
+  unit: string | null | undefined,
+): Pick<UsageBalance, "id" | "label" | "unit"> | null {
+  switch (unit?.trim().toLowerCase()) {
+    case "credit":
+    case "credits":
+      return { id: "individual_limit_credits", label: "Spend credits", unit: "credits" };
+    case "usd":
+      return { id: "individual_limit_usd", label: "Spend limit", unit: "usd" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * The absolute amounts behind the individual spend limit, which `used_percent` rounds away.
+ * Without a recognized unit the numbers cannot be labelled, so no balance is reported. The reset
+ * time stays on the `individual_limit` window.
+ */
+function individualLimitBalance(
+  limit: z.infer<typeof spendControlSchema>["individual_limit"],
+): UsageBalance | null {
+  const spend = spendBalanceIdentity(limit?.unit);
+  if (!limit || !spend) return null;
+  const { used, limit: cap } = limit;
+  const remaining =
+    limit.remaining ??
+    (used !== undefined && cap !== undefined ? Math.max(0, cap - used) : undefined);
+  if (used === undefined && cap === undefined && remaining === undefined) return null;
+  return {
+    ...spend,
+    used,
+    remaining,
+    limit: cap,
+    tone: toneFromUsedPct(usedPctOf(used, cap)),
+  };
+}
+
 export async function fetchUsage(
   input: CodexUsageInput,
   fetchApi: typeof fetch = fetch,
@@ -351,22 +391,25 @@ export async function fetchUsage(
     }),
   ];
   const balance = usage.credits?.balance;
+  const spendBalance = individualLimitBalance(usage.spend_control?.individual_limit);
   return {
     status: "available",
     planLabel: usage.plan_type,
     windows,
-    balances:
-      balance == null
+    balances: [
+      ...(balance == null
         ? []
         : [
             {
               id: "credits",
               label: "Credits",
               remaining: balance,
-              unit: "credits",
+              unit: "credits" as const,
               tone: balanceToneFromRemaining(balance),
             },
-          ],
+          ]),
+      ...(spendBalance ? [spendBalance] : []),
+    ],
     details: [],
   };
 }
