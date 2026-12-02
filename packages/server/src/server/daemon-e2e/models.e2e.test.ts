@@ -805,3 +805,35 @@ test("publishes the thinking level returned by a live ACP mode switch", async ()
     },
   );
 }, 60_000);
+
+test("creating agents without a model reads the default from the loaded provider catalog", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-create-default-model-"));
+  const codex = createTestAgentClient("codex");
+  const discover = codex.fetchCatalog.bind(codex);
+  let catalogFetches = 0;
+  codex.fetchCatalog = async (options, context) => {
+    catalogFetches += 1;
+    return discover(options, context);
+  };
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { codex },
+    mcpEnabled: false,
+    builtinPlugins: new BuiltinPluginLoader(undefined, []),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    const first = await client.createAgent({ provider: "codex", cwd: root });
+    const fetchesAfterFirstCreate = catalogFetches;
+    const second = await client.createAgent({ provider: "codex", cwd: root });
+
+    expect(first.model).toBe("gpt-5.4-mini");
+    expect(second.model).toBe("gpt-5.4-mini");
+    expect(fetchesAfterFirstCreate).toBe(1);
+    expect(catalogFetches).toBe(1);
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);

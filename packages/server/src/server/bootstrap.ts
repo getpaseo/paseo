@@ -1083,6 +1083,7 @@ async function assemblePaseoDaemon({
         createRealpathAwarePathMatcher(workspace.cwd)(cwd)
       );
     },
+    resolveDefaultModel: (query) => providerSnapshotManager.resolveDefaultModel(query),
     logger,
   });
   const syncPluginProviders = () => {

@@ -552,6 +552,11 @@ export interface CreateAgentOptions {
   background?: boolean;
 }
 
+export interface DefaultModelQuery {
+  provider: AgentProvider;
+  cwd: string;
+}
+
 export interface AgentManagerOptions {
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
@@ -572,6 +577,8 @@ export interface AgentManagerOptions {
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
   /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
   resolveWorkspaceProjectResourceApproval?: (workspaceId: string, cwd: string) => Promise<boolean>;
+  /** Picks the model for a session that names none. Defaults to asking the provider directly. */
+  resolveDefaultModel?: (query: DefaultModelQuery) => Promise<string | undefined>;
   appendSystemPrompt?: string;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
@@ -1293,6 +1300,7 @@ export class AgentManager {
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
+  private readonly resolveDefaultModel: (query: DefaultModelQuery) => Promise<string | undefined>;
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
@@ -1309,6 +1317,8 @@ export class AgentManager {
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
+    this.resolveDefaultModel =
+      options.resolveDefaultModel ?? ((query) => this.fetchDefaultModelId(query));
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
@@ -8040,7 +8050,10 @@ export class AgentManager {
 
     const shouldResolveDefaultModel = options.resolveDefaultModel ?? true;
     if (shouldResolveDefaultModel && !normalized.model) {
-      const defaultModelId = await this.resolveDefaultModelId(normalized);
+      const defaultModelId = await this.resolveDefaultModel({
+        provider: normalized.provider,
+        cwd: normalized.cwd,
+      });
       if (defaultModelId) {
         normalized.model = defaultModelId;
       }
@@ -8074,15 +8087,15 @@ export class AgentManager {
     }
   }
 
-  private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
-    const client = this.clients.get(config.provider);
+  private async fetchDefaultModelId(query: DefaultModelQuery): Promise<string | undefined> {
+    const client = this.clients.get(query.provider);
     if (!client) {
       return undefined;
     }
     try {
       const catalog = await client.fetchCatalog({
         scope: "workspace",
-        cwd: config.cwd,
+        cwd: query.cwd,
         force: false,
       });
       return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
