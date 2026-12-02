@@ -49,7 +49,13 @@ export class V2Timeline {
     if (!text.startsWith(emitted))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, text);
-    const item = this.textItem(event.assistantMessageID, event.type, event.ordinal, text, emitted);
+    const item = this.textItem({
+      messageID: event.assistantMessageID,
+      type: event.type,
+      ordinal: event.ordinal,
+      text,
+      previous: emitted,
+    });
     return { type: "timeline", provider: "opencode", item, timestamp: new Date().toISOString() };
   }
 
@@ -195,16 +201,22 @@ export class V2Timeline {
     if (!part.text.startsWith(previous))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, part.text);
-    push(this.textItem(messageID, part.type, ordinal, part.text, previous));
+    push(this.textItem({ messageID, type: part.type, ordinal, text: part.text, previous }));
   }
 
-  private textItem(
-    messageID: string,
-    type: "text" | "reasoning",
-    ordinal: number,
-    text: string,
-    previous: string,
-  ): AgentTimelineItem {
+  private textItem({
+    messageID,
+    type,
+    ordinal,
+    text,
+    previous,
+  }: {
+    messageID: string;
+    type: "text" | "reasoning";
+    ordinal: number;
+    text: string;
+    previous: string;
+  }): AgentTimelineItem {
     const suffix = detachedSuffix(text, previous.length);
     if (type === "reasoning") return { type: "reasoning", text: suffix };
 
