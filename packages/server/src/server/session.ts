@@ -549,7 +549,7 @@ type AgentMcpTransportFactory = () => Promise<unknown>;
 
 type InflightLimit = "session" | "host_link" | "principal";
 
-// Cancellation, teardown, and cheap synchronous input can use reserved capacity.
+// Cancellation and teardown can use reserved capacity while ordinary work is saturated.
 const INFLIGHT_CONTROL_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new Set([
   "abort_request",
   "cancel_agent_request",
@@ -564,8 +564,6 @@ const INFLIGHT_CONTROL_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new S
   "workspace.script.stop.request",
   "workspace.script.tunnel.close.request",
   "dictation_stream_cancel",
-  "terminal_input",
-  "client_heartbeat",
 ]);
 
 type RequestlessInboundType = Exclude<
@@ -604,6 +602,7 @@ const INFLIGHT_REQUESTLESS_DROP_POLICY: Readonly<
 
 const INFLIGHT_RESOURCE_LIMIT_REQUEST_ID_PREFIX = "resource_limit:";
 const MAX_INFLIGHT_DICTATION_NOTICES_PER_BURST = 32;
+const INFLIGHT_NOTICE_WINDOW_MS = 1000;
 
 function isRequestlessInboundType(
   type: SessionInboundMessage["type"],
@@ -1050,6 +1049,7 @@ export class Session {
   private rejectedInflightRequestsInBurst = 0;
   private readonly signaledInflightRequestlessTypes = new Set<RequestlessInboundType>();
   private readonly signaledInflightDictationIds = new Set<string>();
+  private inflightNoticeWindowStartedAt: number | null = null;
   private inflightLimitWarned: InflightLimit | null = null;
   private peakInflightRequests = 0;
   private readonly workspaceSetupObservation: WorkspaceSetupObservation;
@@ -2883,6 +2883,16 @@ export class Session {
           return;
         }
 
+        const now = Date.now();
+        if (
+          this.inflightNoticeWindowStartedAt === null ||
+          now - this.inflightNoticeWindowStartedAt > INFLIGHT_NOTICE_WINDOW_MS
+        ) {
+          this.signaledInflightRequestlessTypes.clear();
+          this.signaledInflightDictationIds.clear();
+          this.inflightNoticeWindowStartedAt = now;
+        }
+
         switch (msg.type) {
           case "dictation_stream_start":
           case "dictation_stream_chunk":
@@ -2895,17 +2905,28 @@ export class Session {
               return;
             }
             this.signaledInflightDictationIds.add(dictationId);
-            this.emit({
+            const notice: SessionOutboundMessage = {
               type: "dictation_stream_error",
               payload: { dictationId, error, retryable: true, reasonCode: "resource_limit" },
-            });
+            };
+            if (this.authorization.allowsOutbound(notice)) this.delivery.notice(notice);
             return;
           }
         }
 
         if (this.signaledInflightRequestlessTypes.has(requestType)) return;
         this.signaledInflightRequestlessTypes.add(requestType);
-        requestId = `${INFLIGHT_RESOURCE_LIMIT_REQUEST_ID_PREFIX}${requestType}`;
+        const notice: SessionOutboundMessage = {
+          type: "rpc_error",
+          payload: {
+            requestId: `${INFLIGHT_RESOURCE_LIMIT_REQUEST_ID_PREFIX}${requestType}`,
+            requestType,
+            error,
+            code: "resource_limit",
+          },
+        };
+        if (this.authorization.allowsOutbound(notice)) this.delivery.notice(notice);
+        return;
       }
 
       this.emit({
@@ -2943,6 +2964,7 @@ export class Session {
     const rejectedInflightRequests = this.rejectedInflightRequestsInBurst;
     this.inflightLimitWarned = null;
     this.rejectedInflightRequestsInBurst = 0;
+    this.inflightNoticeWindowStartedAt = null;
     this.signaledInflightRequestlessTypes.clear();
     this.signaledInflightDictationIds.clear();
     this.sessionLogger.info(

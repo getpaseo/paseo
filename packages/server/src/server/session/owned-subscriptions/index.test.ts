@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { expect, test, vi } from "vitest";
 import { SessionDelivery } from "./index.js";
 
 function retainedPromiseBytes(cycles: number): number {
@@ -41,6 +42,36 @@ test("concurrent requests keep their source through asynchronous work", async ()
     );
   }
   await Promise.all(requests);
+  await delivery.close();
+});
+
+test("a requestless notice is permitted only for the requesting modern source", async () => {
+  const source = {};
+  const sibling = {};
+  const send = vi.fn((socket: object, message: SessionOutboundMessage) => {
+    expect(socket).toBe(source);
+    expect(delivery.permits(source, message)).toBe(true);
+    expect(delivery.permits(sibling, message)).toBe(false);
+  });
+  const delivery = new SessionDelivery(send);
+  delivery.attach(source, true);
+  delivery.attach(sibling, true);
+  const notice: SessionOutboundMessage = {
+    type: "rpc_error",
+    payload: { requestId: "resource_limit:terminal_input", error: "Busy", code: "resource_limit" },
+  };
+  await delivery.request(
+    source,
+    {
+      type: "terminal_input",
+      terminalId: "terminal",
+      message: { type: "input", data: "x" },
+    },
+    async () => {
+      expect(delivery.notice(notice)).toBe(true);
+    },
+  );
+  expect(send).toHaveBeenCalledExactlyOnceWith(source, notice);
   await delivery.close();
 });
 
