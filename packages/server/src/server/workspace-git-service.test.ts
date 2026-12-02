@@ -2335,6 +2335,45 @@ describe("WorkspaceGitServiceImpl", () => {
     }
   });
 
+  test("a dropped burst under changes precision refreshes Git and the ignored directories", async () => {
+    let ignoredDirectories = "";
+    const changes = createAsyncSubscription();
+    let changesCallback!: WatchCallback;
+    const subscribe = vi
+      .fn()
+      .mockRejectedValueOnce(new FileObservationLimitError(REPO_CWD, 250_000))
+      .mockImplementation(async (_path: string, callback: WatchCallback) => {
+        changesCallback = callback;
+        return changes;
+      });
+    const runGitCommand = vi.fn(async (args: string[]) => ({
+      stdout: args[0] === "rev-parse" ? `${REPO_CWD}\n` : ignoredDirectories,
+      stderr: "",
+      truncated: false,
+      exitCode: 0,
+      signal: null,
+    }));
+    const service = createService({ subscribe, runGitCommand });
+    const listener = vi.fn();
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, listener);
+    try {
+      // The burst created an ignored directory; its paths never arrive, only the root.
+      ignoredDirectories = "node_modules/\n";
+      changesCallback(null, [{ path: REPO_CWD, type: "update" }]);
+      expect(listener).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle(() =>
+        expect(changes.updateIgnore).toHaveBeenCalledWith([
+          join(REPO_CWD, ".git"),
+          join(REPO_CWD, "node_modules"),
+        ]),
+      );
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
   test("working tree changes notify watch listeners immediately", async () => {
     const watchCallbacks: Array<
       (error: Error | null, events: Array<{ path: string; type: "update" }>) => void
