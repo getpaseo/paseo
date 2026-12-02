@@ -73,10 +73,9 @@ export function resolveSidebarNavGroupHeight(input: {
     SIDEBAR_NAV_GROUP_MIN_MAX_HEIGHT,
     input.navigationRowHeight ?? SIDEBAR_NAV_GROUP_MIN_MAX_HEIGHT,
   );
-  // The default share is the floor: dragging may never cost the list more than not
-  // dragging at all, however short the window is.
+  // A dragged height is fixed where the default share only caps content-sized rows, so
+  // the default is no floor here: on a short window it would take the list's last row.
   const maximum = Math.max(
-    defaultHeight,
     minimum,
     Math.min(
       Math.round(viewportHeight * SIDEBAR_NAV_GROUP_DRAGGED_MAX_HEIGHT_FRACTION),

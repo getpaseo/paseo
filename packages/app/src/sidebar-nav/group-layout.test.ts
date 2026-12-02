@@ -131,8 +131,15 @@ describe("resolveSidebarNavGroupHeight", () => {
     ).toBe(108);
   });
 
-  it("never lets the ceiling fall below the default share", () => {
-    // Windows this short have no chrome budget at all, so the default share holds.
+  it("gives a dragged group one row when the chrome leaves no budget", () => {
+    // A tall footer on a short window: the default share (80) would crowd out the list.
+    expect(
+      resolveSidebarNavGroupHeight({
+        requestedHeight: 120,
+        viewportHeight: 240,
+        footerHeight: 136,
+      }),
+    ).toBe(SIDEBAR_NAV_GROUP_MIN_MAX_HEIGHT);
     expect(
       resolveSidebarNavGroupHeight({
         requestedHeight: 900,
