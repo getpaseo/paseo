@@ -39,11 +39,11 @@ import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import type { SidebarProjectFilterOption } from "@/components/sidebar/sidebar-project-filter";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
 import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
 import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
-import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { Theme } from "@/styles/theme";
 import {
   hasActiveSidebarLabelFilter,
@@ -168,9 +168,8 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
   const hosts = useHosts();
-  // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
-  // from it would lose the row that undoes the filter as soon as the filter narrowed to one.
-  const { allProjects, resolvedProjectFilters, workspaceSortSupported } = useSidebarModel();
+  const { projectFilterOptions, resolvedProjectFilters, workspaceSortSupported } =
+    useSidebarModel();
   const { labels } = useWorkspaceLabelProjection();
   const [managerOpen, setManagerOpen] = useState(false);
   const openManager = useCallback(() => setManagerOpen(true), []);
@@ -186,7 +185,7 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
 
   const showHostFilter = hosts.length > 1;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
-  const showProjectFilter = allProjects.length > 1;
+  const showProjectFilter = projectFilterOptions.length > 1;
   // Nothing to filter by means no row at all. The active-filter half is not redundant: the merged
   // catalog only counts hosts that are online, so a host dropping off would otherwise take away
   // the only way back to a filter that is still hiding workspaces.
@@ -266,7 +265,7 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
         title: t("sidebar.display.projectFilter.label"),
         content: (
           <ProjectFilterPage
-            projects={allProjects}
+            options={projectFilterOptions}
             resolvedProjectFilters={resolvedProjectFilters}
             preferences={preferences}
           />
@@ -290,7 +289,7 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
     hosts,
     showHostFilter,
     showProjectFilter,
-    allProjects,
+    projectFilterOptions,
     resolvedProjectFilters,
     showLabelFilter,
     labels,
@@ -708,25 +707,25 @@ function ChecksSubTrigger(): ReactElement {
 }
 
 /**
- * Every project the sidebar could show, one row each.
- *
- * A workspace belongs to exactly one project, so this is a plain allowlist — the same shape as the
- * host page, and deliberately not the label page's tri-state.
+ * One row per repository or per placement for projects without a shared key.
  *
  * Selection reads `resolvedProjectFilters`, not the stored list. A stored key whose project is not
  * currently visible filters nothing, so showing it as checked here would contradict the sidebar.
  */
 function ProjectFilterPage({
-  projects,
+  options,
   resolvedProjectFilters,
   preferences,
 }: {
-  projects: readonly SidebarProjectEntry[];
+  options: readonly SidebarProjectFilterOption[];
   resolvedProjectFilters: readonly string[];
   preferences: Preferences;
 }): ReactElement {
   const { t } = useTranslation();
-  const iconTargets = useMemo(() => resolveSidebarProjectIconTargets(projects), [projects]);
+  const iconTargets = useMemo(
+    () => resolveSidebarProjectIconTargets(options.map((option) => option.project)),
+    [options],
+  );
   // Shares TanStack's cache with the sidebar's own call, so this subscribes rather than refetches.
   const iconByProjectViewKey = useProjectIcons({ projects: iconTargets });
 
@@ -740,13 +739,12 @@ function ProjectFilterPage({
       >
         {t("sidebar.display.projectFilter.all")}
       </MenuItem>
-      {projects.map((project) => (
+      {options.map((option) => (
         <ProjectFilterItem
-          key={project.viewKey}
-          viewKey={project.viewKey}
-          label={project.projectName}
-          iconDataUri={iconByProjectViewKey.get(project.viewKey) ?? null}
-          selected={resolvedProjectFilters.includes(project.viewKey)}
+          key={option.key}
+          option={option}
+          iconDataUri={iconByProjectViewKey.get(option.project.viewKey) ?? null}
+          selected={resolvedProjectFilters.includes(option.key)}
           onToggle={preferences.toggleProjectFilter}
         />
       ))}
@@ -755,19 +753,19 @@ function ProjectFilterPage({
 }
 
 function ProjectFilterItem({
-  viewKey,
-  label,
+  option,
   iconDataUri,
   selected,
   onToggle,
 }: {
-  viewKey: string;
-  label: string;
+  option: SidebarProjectFilterOption;
   iconDataUri: string | null;
   selected: boolean;
-  onToggle: (viewKey: string) => void;
+  onToggle: Preferences["toggleProjectFilter"];
 }): ReactElement {
-  const handleSelect = useCallback(() => onToggle(viewKey), [viewKey, onToggle]);
+  const { key, project, viewKeys } = option;
+  const { viewKey, projectName: label } = project;
+  const handleSelect = useCallback(() => onToggle(key, viewKeys), [key, viewKeys, onToggle]);
   const leading = useMemo(
     () => (
       <ProjectIconView
@@ -787,7 +785,7 @@ function ProjectFilterItem({
       leading={leading}
       closeOnSelect={false}
       onSelect={handleSelect}
-      testID={`sidebar-project-filter-${viewKey}`}
+      testID={`sidebar-project-filter-${key}`}
     >
       {label}
     </MenuItem>

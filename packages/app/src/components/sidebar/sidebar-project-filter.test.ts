@@ -1,6 +1,25 @@
 import { describe, expect, test } from "vitest";
-import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
-import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspaceEntry,
+} from "@/hooks/use-sidebar-workspaces-list";
+import {
+  buildProjectFilterOptions,
+  filterWorkspacesByProjects,
+  resolveActiveProjectFilters,
+} from "./sidebar-project-filter";
+
+function project(viewKey: string, projectName = viewKey, projectKey?: string): SidebarProjectEntry {
+  return {
+    viewKey,
+    projectKey,
+    projectName,
+    projectKind: "git",
+    iconWorkingDir: "/repo",
+    hosts: [],
+    workspaces: [],
+  };
+}
 
 function workspace(workspaceId: string, projectViewKey: string): SidebarWorkspaceEntry {
   return {
@@ -32,25 +51,61 @@ function workspace(workspaceId: string, projectViewKey: string): SidebarWorkspac
 }
 
 describe("resolveActiveProjectFilters", () => {
+  const options = buildProjectFilterOptions([project("alpha"), project("beta")]);
+
   test("reads an empty stored filter as every project", () => {
-    expect(resolveActiveProjectFilters([], new Set(["alpha", "beta"]))).toEqual([]);
+    expect(resolveActiveProjectFilters([], options)).toEqual({ keys: [], viewKeys: [] });
   });
 
   test("keeps only the keys that still name a project it can see", () => {
-    expect(resolveActiveProjectFilters(["alpha", "gone"], new Set(["alpha", "beta"]))).toEqual([
-      "alpha",
-    ]);
-    expect(resolveActiveProjectFilters(["alpha", "beta"], new Set(["alpha", "beta"]))).toEqual([
-      "alpha",
-      "beta",
-    ]);
+    expect(resolveActiveProjectFilters(["alpha", "gone"], options)).toEqual({
+      keys: ["alpha"],
+      viewKeys: ["alpha"],
+    });
+    expect(resolveActiveProjectFilters(["alpha", "beta"], options)).toEqual({
+      keys: ["alpha", "beta"],
+      viewKeys: ["alpha", "beta"],
+    });
   });
 
   // Nothing deletes the stored keys, so a filter naming only projects on a host that has not
   // connected yet must go inert rather than blank the sidebar. It comes back with the host.
   test("goes inert instead of matching nothing", () => {
-    expect(resolveActiveProjectFilters(["alpha"], new Set(["beta"]))).toEqual([]);
-    expect(resolveActiveProjectFilters(["alpha"], new Set())).toEqual([]);
+    expect(resolveActiveProjectFilters(["gone"], options)).toEqual({ keys: [], viewKeys: [] });
+    expect(resolveActiveProjectFilters(["alpha"], [])).toEqual({ keys: [], viewKeys: [] });
+  });
+
+  test("one repository option covers every checkout and keeps same-name forks separate", () => {
+    const repo = "remote:git.example/acme/app";
+    const fork = "remote:git.example/fork/app";
+    const repositoryOptions = buildProjectFilterOptions([
+      project("host-a-feature", "app-feature", repo),
+      project("host-a-main", "app", repo),
+      project(repo, "app", repo),
+      project(fork, "app", fork),
+      project("directory", "app"),
+    ]);
+    expect(
+      repositoryOptions.map((option) => [option.key, option.project.projectName, option.viewKeys]),
+    ).toEqual([
+      [repo, "app", ["host-a-feature", "host-a-main", repo]],
+      [fork, "app", [fork]],
+      ["directory", "app", ["directory"]],
+    ]);
+    for (const stored of ["host-a-feature", repo]) {
+      const active = resolveActiveProjectFilters([stored], repositoryOptions);
+      expect(active).toEqual({ keys: [repo], viewKeys: ["host-a-feature", "host-a-main", repo] });
+      expect(
+        filterWorkspacesByProjects({
+          workspaces: [
+            workspace("a", "host-a-feature"),
+            workspace("b", repo),
+            workspace("c", fork),
+          ],
+          projectFilters: active.viewKeys,
+        }).map((row) => row.workspaceId),
+      ).toEqual(["a", "b"]);
+    }
   });
 });
 

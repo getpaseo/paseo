@@ -2,7 +2,6 @@ import { useTranslation } from "react-i18next";
 import React, { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import {
   useSidebarWorkspacesList,
-  type SidebarProjectEntry,
   type SidebarWorkspaceEntry,
   type SidebarWorkspacesListResult,
 } from "@/hooks/use-sidebar-workspaces-list";
@@ -19,7 +18,12 @@ import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
 import { buildSidebarProjection } from "./sidebar-projection";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
 import { filterWorkspacesByLabels, type SidebarWorkspaceGroup } from "./sidebar-labels";
-import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
+import {
+  buildProjectFilterOptions,
+  filterWorkspacesByProjects,
+  resolveActiveProjectFilters,
+  type SidebarProjectFilterOption,
+} from "./sidebar-project-filter";
 import {
   hasAuthoritativeWorkspaceLabelCatalog,
   useWorkspaceLabelProjection,
@@ -27,13 +31,8 @@ import {
 
 interface SidebarModel extends SidebarWorkspacesListResult {
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
-  /**
-   * Every project the sidebar could show, before any filter narrows it.
-   *
-   * `projects` is the FILTERED list. A surface that offers a filter picker must read this one, or
-   * narrowing the filter deletes the rows that would undo it.
-   */
-  allProjects: SidebarProjectEntry[];
+  /** Filter options from the full project list, with equivalent checkouts grouped together. */
+  projectFilterOptions: SidebarProjectFilterOption[];
   /** The project filter as it is actually being applied — see `resolveActiveProjectFilters`. */
   resolvedProjectFilters: readonly string[];
   hasProjectsBeforeFilter: boolean;
@@ -87,13 +86,13 @@ export function SidebarModelProvider({
     reconcileLabelFilter(availableLabelNames);
   }, [availableLabelNames, hasAuthoritativeLabelCatalog, reconcileLabelFilter]);
   const hasActiveLabelFilter = hasActiveSidebarLabelFilter(labelFilter);
-  const resolvedProjectFilters = useMemo(
-    () =>
-      resolveActiveProjectFilters(
-        projectFilters,
-        new Set(list.projects.map((project) => project.viewKey)),
-      ),
-    [projectFilters, list.projects],
+  const projectFilterOptions = useMemo(
+    () => buildProjectFilterOptions(list.projects),
+    [list.projects],
+  );
+  const { keys: resolvedProjectFilters, viewKeys: filteredProjectViewKeys } = useMemo(
+    () => resolveActiveProjectFilters(projectFilters, projectFilterOptions),
+    [projectFilters, projectFilterOptions],
   );
   const hasActiveProjectFilter = resolvedProjectFilters.length > 0;
   // The project filter is deliberately absent from this gate. It reads `projectViewKey`, which
@@ -110,14 +109,14 @@ export function SidebarModelProvider({
   const filteredWorkspaceEntriesByKey = useMemo(() => {
     const byProject = filterWorkspacesByProjects({
       workspaces: [...workspaceEntriesByKey.values()],
-      projectFilters: resolvedProjectFilters,
+      projectFilters: filteredProjectViewKeys,
     });
     const filtered = filterWorkspacesByLabels({
       workspaces: byProject.filter((workspace) => showBackground || !workspace.background),
       ...labelFilter,
     });
     return new Map(filtered.map((workspace) => [workspace.workspaceKey, workspace]));
-  }, [showBackground, labelFilter, resolvedProjectFilters, workspaceEntriesByKey]);
+  }, [showBackground, labelFilter, filteredProjectViewKeys, workspaceEntriesByKey]);
   const visibleWorkspaceKeys = useMemo(
     () => new Set(filteredWorkspaceEntriesByKey.keys()),
     [filteredWorkspaceEntriesByKey],
@@ -129,7 +128,7 @@ export function SidebarModelProvider({
   const filteredProjects = useMemo(() => {
     let projects = list.projects;
     if (hasActiveProjectFilter) {
-      const included = new Set(resolvedProjectFilters);
+      const included = new Set(filteredProjectViewKeys);
       projects = projects.filter((project) => included.has(project.viewKey));
     }
     if (hasActiveLabelFilter || !showBackground) {
@@ -147,7 +146,7 @@ export function SidebarModelProvider({
     showBackground,
     hasActiveLabelFilter,
     hasActiveProjectFilter,
-    resolvedProjectFilters,
+    filteredProjectViewKeys,
     list.projects,
     visibleWorkspaceKeys,
   ]);
@@ -183,7 +182,7 @@ export function SidebarModelProvider({
     () => ({
       ...list,
       projects: filteredProjects,
-      allProjects: list.projects,
+      projectFilterOptions,
       resolvedProjectFilters,
       hasProjectsBeforeFilter: list.projects.length > 0,
       workspaceEntriesByKey: filteredWorkspaceEntriesByKey,
@@ -197,6 +196,7 @@ export function SidebarModelProvider({
     }),
     [
       resolvedProjectFilters,
+      projectFilterOptions,
       collapsedProjectKeys,
       groupMode,
       list,

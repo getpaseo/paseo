@@ -220,6 +220,15 @@ describe("sidebar view store", () => {
     });
   });
 
+  it("toggles a repository and clears legacy filters for all of its placements", () => {
+    useSidebarViewStore.setState({ projectFilters: ["clone-a", "other", "clone-b"] });
+    const { toggleProjectFilter } = useSidebarViewStore.getState();
+    toggleProjectFilter("repo", ["clone-a", "clone-b"]);
+    expect(useSidebarViewStore.getState().projectFilters).toEqual(["other"]);
+    toggleProjectFilter("repo", ["clone-a", "clone-b"]);
+    expect(useSidebarViewStore.getState().projectFilters).toEqual(["other", "repo"]);
+  });
+
   // The persisted schema is a `z.strictObject` behind `createValidatedPersistStorage`, so a key
   // the schema does not list fails the parse and takes every other sidebar setting down with it.
   it("carries a persisted project filter through the version migration", () => {

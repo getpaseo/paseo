@@ -1,7 +1,40 @@
-import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspaceEntry,
+} from "@/hooks/use-sidebar-workspaces-list";
+
+export interface SidebarProjectFilterOption {
+  key: string;
+  project: SidebarProjectEntry;
+  viewKeys: string[];
+}
+
+export function buildProjectFilterOptions(
+  projects: readonly SidebarProjectEntry[],
+): SidebarProjectFilterOption[] {
+  const groups = new Map<string, SidebarProjectFilterOption>();
+  for (const project of projects) {
+    const key = project.projectKey || project.viewKey;
+    const group = groups.get(key);
+    if (!group) {
+      groups.set(key, { key, project, viewKeys: [project.viewKey] });
+      continue;
+    }
+    group.viewKeys.push(project.viewKey);
+    const name = project.projectName;
+    const current = group.project.projectName;
+    if (
+      name.length < current.length ||
+      (name.length === current.length && name.localeCompare(current) < 0)
+    ) {
+      group.project = project;
+    }
+  }
+  return [...groups.values()];
+}
 
 /**
- * The subset of a stored project filter that still names a project the sidebar can see.
+ * Resolve stored repository and legacy placement keys to the visible filter options.
  *
  * Empty means "all projects" — both when nothing is pinned and when everything pinned has gone
  * away. That second case is why nothing ever deletes a stored key: the project list is narrowed
@@ -14,11 +47,16 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
  */
 export function resolveActiveProjectFilters(
   projectFilters: readonly string[],
-  availableViewKeys: ReadonlySet<string>,
-): readonly string[] {
-  if (projectFilters.length === 0) return EMPTY_PROJECT_FILTERS;
-  const matching = projectFilters.filter((viewKey) => availableViewKeys.has(viewKey));
-  return matching.length > 0 ? matching : EMPTY_PROJECT_FILTERS;
+  options: readonly SidebarProjectFilterOption[],
+): { keys: string[]; viewKeys: string[] } {
+  const stored = new Set(projectFilters);
+  const selected = options.filter(
+    (option) => stored.has(option.key) || option.viewKeys.some((viewKey) => stored.has(viewKey)),
+  );
+  return {
+    keys: selected.map((option) => option.key),
+    viewKeys: selected.flatMap((option) => option.viewKeys),
+  };
 }
 
 /**
@@ -36,5 +74,3 @@ export function filterWorkspacesByProjects(input: {
   const included = new Set(projectFilters);
   return workspaces.filter((workspace) => included.has(workspace.projectViewKey));
 }
-
-const EMPTY_PROJECT_FILTERS: readonly string[] = [];

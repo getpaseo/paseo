@@ -53,8 +53,8 @@ interface SidebarViewStoreState {
   // Empty means "all hosts". A non-empty list pins the sidebar to those hosts.
   hostFilters: string[];
   /**
-   * Empty means "all projects". A non-empty list is an allowlist over
-   * `SidebarProjectEntry.viewKey` — the same key the project sections are built from.
+   * Empty means "all projects". A non-empty list holds repository filter keys or
+   * legacy placement view keys.
    *
    * There is deliberately no `reconcileProjectFilters` counterpart to `reconcileHostFilters`.
    * The project list is narrowed by the host filter and is empty before any host connects, so
@@ -70,7 +70,7 @@ interface SidebarViewStoreState {
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
   focusHost: (serverId: string) => void;
-  toggleProjectFilter: (viewKey: string) => void;
+  toggleProjectFilter: (key: string, viewKeys?: readonly string[]) => void;
   clearProjectFilters: () => void;
   toggleLabelFilter: (name: string) => void;
   clearLabelFilter: () => void;
@@ -209,8 +209,15 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       // An explicit navigation target must not be hidden by another host's facets.
       focusHost: (serverId) =>
         set({ hostFilters: [serverId], projectFilters: [], labelFilter: emptyLabelFilter() }),
-      toggleProjectFilter: (viewKey) =>
-        set((state) => ({ projectFilters: toggleFilterEntry(state.projectFilters, viewKey) })),
+      toggleProjectFilter: (key, viewKeys = []) =>
+        set((state) => {
+          const group = new Set([key, ...viewKeys]);
+          const remaining = state.projectFilters.filter((entry) => !group.has(entry));
+          return {
+            projectFilters:
+              remaining.length === state.projectFilters.length ? [...remaining, key] : remaining,
+          };
+        }),
       clearProjectFilters: () => set({ projectFilters: [] }),
       toggleLabelFilter: (name) =>
         set((state) => {

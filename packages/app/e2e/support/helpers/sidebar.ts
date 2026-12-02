@@ -269,11 +269,9 @@ export async function openSidebarProjectFilter(page: Page): Promise<void> {
   await openSidebarDisplayPage(page, "sidebar-display-project-filter");
 }
 
-// The filter rows are keyed by the project's sidebar view key. A project seeded from its own temp
-// repo has a `projectKey` unique on the host, so the view key IS that key — see
-// `buildWorkspaceStructureProjects`.
-export async function toggleProjectFilter(page: Page, projectViewKey: string): Promise<void> {
-  await page.getByTestId(`sidebar-project-filter-${projectViewKey}`).click();
+// The filter row uses the persisted project key when the daemon supplies one.
+export async function toggleProjectFilter(page: Page, projectFilterKey: string): Promise<void> {
+  await page.getByTestId(`sidebar-project-filter-${projectFilterKey}`).click();
 }
 
 export async function selectAllProjectsFilter(page: Page): Promise<void> {

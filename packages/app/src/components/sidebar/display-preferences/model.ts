@@ -47,7 +47,7 @@ export interface SidebarDisplayPreferences {
   clearHostFilters: () => void;
   /** Raw stored selection. For anything the user sees, use the model's resolved list instead. */
   projectFilters: readonly string[];
-  toggleProjectFilter: (viewKey: string) => void;
+  toggleProjectFilter: (key: string, viewKeys?: readonly string[]) => void;
   clearProjectFilters: () => void;
   labelFilter: SidebarLabelFilter;
   toggleLabelFilter: (name: string) => void;

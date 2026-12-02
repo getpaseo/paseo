@@ -118,6 +118,45 @@ test.describe("Sidebar project filter", () => {
     }
   });
 
+  test("shows one filter for multiple checkouts of one repository", async ({ page }) => {
+    const repo = { originUrl: "https://github.com/paseo-e2e/project-filter-shared.git" };
+    const first = await seedWorkspace({
+      repoPrefix: "filter-first-",
+      title: "First checkout",
+      repo,
+    });
+    const second = await seedWorkspace({
+      repoPrefix: "filter-second-",
+      title: "Second checkout",
+      repo,
+    });
+    const unrelated = await seedWorkspace({
+      repoPrefix: "filter-unrelated-",
+      title: "Other repository",
+    });
+    const serverId = getServerId();
+    const workspaceRow = (id: string) =>
+      page.getByTestId(`sidebar-workspace-row-${serverId}:${id}`);
+
+    try {
+      await gotoAppShell(page);
+      await expect(workspaceRow(first.workspaceId)).toBeVisible({ timeout: 30_000 });
+      await expect(workspaceRow(second.workspaceId)).toBeVisible();
+      await openSidebarProjectFilter(page);
+      await expect(page.getByTestId(/^sidebar-project-filter-/)).toHaveCount(3);
+      await toggleProjectFilter(page, first.projectKey);
+      await closeSidebarDisplayPreferences(page);
+
+      await expect(workspaceRow(first.workspaceId)).toBeVisible();
+      await expect(workspaceRow(second.workspaceId)).toBeVisible();
+      await expect(workspaceRow(unrelated.workspaceId)).toHaveCount(0);
+    } finally {
+      await unrelated.cleanup();
+      await second.cleanup();
+      await first.cleanup();
+    }
+  });
+
   test("hides the filter row when there is only one project", async ({ page }) => {
     const only = await seedWorkspace({ repoPrefix: "project-filter-solo-", title: "Solo work" });
     const serverId = getServerId();
