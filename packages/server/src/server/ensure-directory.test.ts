@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -28,6 +28,13 @@ describe("ensureDirectory", () => {
     await expect(ensureDirectory(directory)).resolves.toBeUndefined();
 
     expect((await stat(directory)).isDirectory()).toBe(true);
+  });
+
+  test("rejects an existing file", async () => {
+    const file = path.join(directory, "file");
+    await writeFile(file, "");
+
+    await expect(ensureDirectory(file)).rejects.toThrow();
   });
 
   // `mkdir(recursive: true)` throws EPERM for an existing drive root on Windows.
