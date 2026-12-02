@@ -330,14 +330,135 @@ export function pluginSafeLinks(
   return links;
 }
 
-/** Every author-declared funding/sponsor link with a valid https:// URL. */
+export const KNOWN_PLUGIN_FUNDING_PLATFORMS = [
+  "github",
+  "kofi",
+  "buymeacoffee",
+  "opencollective",
+  "patreon",
+  "polar",
+  "liberapay",
+  "paypal",
+] as const;
+
+export type KnownPluginFundingPlatform = (typeof KNOWN_PLUGIN_FUNDING_PLATFORMS)[number];
+
+export interface ResolvedPluginFundingLink {
+  url: string;
+  platform?: KnownPluginFundingPlatform;
+  label?: string;
+}
+
+const FUNDING_PLATFORM_ALIASES: Record<string, KnownPluginFundingPlatform> = {
+  github: "github",
+  githubsponsors: "github",
+  gh: "github",
+  ghsponsors: "github",
+  kofi: "kofi",
+  buymeacoffee: "buymeacoffee",
+  bmc: "buymeacoffee",
+  opencollective: "opencollective",
+  oc: "opencollective",
+  patreon: "patreon",
+  polar: "polar",
+  polarsh: "polar",
+  liberapay: "liberapay",
+  paypal: "paypal",
+  paypalme: "paypal",
+};
+
+const CASE_INSENSITIVE_FUNDING_HOSTS = new Set([
+  "github.com",
+  "ko-fi.com",
+  "buymeacoffee.com",
+  "buymeacoff.ee",
+  "opencollective.com",
+  "patreon.com",
+  "polar.sh",
+  "liberapay.com",
+  "paypal.me",
+  "paypal.com",
+]);
+
+function inferPluginFundingPlatformFromUrl(url: string): KnownPluginFundingPlatform | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+  if (host === "github.com") {
+    const segments = path.split("/").filter(Boolean);
+    return segments[0] === "sponsors" && segments.length >= 2 ? "github" : undefined;
+  }
+  if (host === "ko-fi.com") return "kofi";
+  if (host === "buymeacoffee.com" || host === "buymeacoff.ee") return "buymeacoffee";
+  if (host === "opencollective.com") return "opencollective";
+  if (host === "patreon.com") return "patreon";
+  if (host === "polar.sh") return "polar";
+  if (host === "liberapay.com") return "liberapay";
+  if (host === "paypal.me") return "paypal";
+  if (
+    host === "paypal.com" &&
+    (path.startsWith("/paypalme/") ||
+      path.startsWith("/donate") ||
+      path.startsWith("/cgi-bin/webscr"))
+  ) {
+    return "paypal";
+  }
+  return undefined;
+}
+
+/**
+ * Resolves a funding platform identifier to a recognized platform key, falling back to URL host/path
+ * detection when the platform string is absent, generic, or from a custom/older registry.
+ */
+export function normalizePluginFundingPlatform(
+  platform: string | undefined,
+  url?: string,
+): KnownPluginFundingPlatform | undefined {
+  const key =
+    platform
+      ?.trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "") ?? "";
+  if (key && FUNDING_PLATFORM_ALIASES[key]) return FUNDING_PLATFORM_ALIASES[key];
+  if (url) return inferPluginFundingPlatformFromUrl(url);
+  return undefined;
+}
+
+function canonicalFundingUrlKey(url: string): string {
+  const parsed = new URL(url);
+  const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+  const trimmedPath = parsed.pathname.replace(/\/+$/, "");
+  const path = CASE_INSENSITIVE_FUNDING_HOSTS.has(host) ? trimmedPath.toLowerCase() : trimmedPath;
+  return `${host}${path}${parsed.search}`;
+}
+
+/**
+ * Every valid https:// funding/sponsor link, normalized to known platform keys and deduplicated
+ * by canonical URL in first-seen order.
+ */
 export function pluginFundingLinks(
   plugin: Pick<PluginListing, "funding">,
-): Array<{ url: string; platform?: string; label?: string }> {
-  const links: Array<{ url: string; platform?: string; label?: string }> = [];
+): ResolvedPluginFundingLink[] {
+  const seen = new Set<string>();
+  const links: ResolvedPluginFundingLink[] = [];
   for (const entry of plugin.funding ?? []) {
     const safeUrl = pluginSafeHttpsUrl(entry.url);
-    if (safeUrl) links.push({ url: safeUrl, platform: entry.platform, label: entry.label });
+    if (!safeUrl) continue;
+    const dedupKey = canonicalFundingUrlKey(safeUrl);
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const platform = normalizePluginFundingPlatform(entry.platform, safeUrl);
+    const label = entry.label?.trim() || undefined;
+    links.push({
+      url: safeUrl,
+      ...(platform ? { platform } : {}),
+      ...(label ? { label } : {}),
+    });
   }
   return links;
 }

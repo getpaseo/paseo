@@ -80,3 +80,64 @@ test("shows scorecard progressive disclosure, updates, custom links, and related
     await page.screenshot({ path: path.join(captureDir, "live-app-mobile-scorecard.png") });
   }
 });
+
+test("renders branded sponsor buttons for single and stacked platforms in light and dark themes", async ({
+  page,
+  directoryHost,
+}) => {
+  const captureDir = process.env.PASEO_CAPTURE_DIR;
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await openDirectory(page, directoryHost);
+  await openListingPage(page);
+
+  const singleGithub = page.getByTestId("funding-button-github");
+  await expect(singleGithub).toBeVisible();
+  await expect(singleGithub).toContainText("Sponsor on GitHub");
+
+  if (captureDir) {
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(captureDir, "app-gallery-single-dark.png") });
+  }
+
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(singleGithub).toBeVisible();
+  if (captureDir) {
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(captureDir, "app-gallery-single-light.png") });
+  }
+
+  await page.getByTestId("plugin-related-acme/pr-radar").click();
+  const platforms = [
+    ["github", "Sponsor on GitHub"],
+    ["kofi", "Support on Ko-fi"],
+    ["buymeacoffee", "Buy Me a Coffee"],
+    ["opencollective", "Sponsor on Open Collective"],
+    ["patreon", "Support on Patreon"],
+    ["polar", "Sponsor on Polar"],
+    ["liberapay", "Donate on Liberapay"],
+    ["paypal", "Donate via PayPal"],
+    ["custom", "Sponsor"],
+  ] as const;
+
+  for (const [platform, label] of platforms) {
+    const btn = page.getByTestId(`funding-button-${platform}`).filter({ visible: true });
+    await expect(btn).toBeVisible();
+    await expect(btn).toContainText(label);
+  }
+  if (captureDir) {
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(captureDir, "app-gallery-stacked-light.png") });
+  }
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  for (const [platform] of platforms) {
+    await expect(
+      page.getByTestId(`funding-button-${platform}`).filter({ visible: true }),
+    ).toBeVisible();
+  }
+  if (captureDir) {
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(captureDir, "app-gallery-stacked-dark.png") });
+  }
+});
