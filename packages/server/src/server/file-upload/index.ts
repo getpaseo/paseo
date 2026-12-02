@@ -109,6 +109,7 @@ export interface FileUploadStoreOptions {
   staleUploadTimeoutMs?: number;
   limits?: UploadLimits;
   principalBudget?: UploadBudget;
+  hostLinkBudget?: () => UploadBudget | undefined;
   logger?: Pick<Logger, "warn" | "info">;
 }
 
@@ -116,6 +117,7 @@ interface PendingUpload {
   requestId: string;
   id: string;
   source: object;
+  budgets: readonly UploadBudget[];
   slotReleased: boolean;
   finished(response: FileUploadResponse | null): void;
   fileName: string;
@@ -136,6 +138,7 @@ export class FileUploadStore {
   private readonly staleUploadTimeoutMs: number;
   private readonly budget: UploadBudget;
   private readonly principalBudget?: UploadBudget;
+  private readonly hostLinkBudget?: () => UploadBudget | undefined;
   private readonly logger?: Pick<Logger, "warn" | "info">;
   private droppedFramesInBurst = 0;
   private lastDroppedFrameAt?: number;
@@ -150,6 +153,7 @@ export class FileUploadStore {
         options.limits?.maxBufferBytes ?? DEFAULT_SESSION_UPLOAD_LIMITS.maxBufferBytes,
     });
     this.principalBudget = options.principalBudget;
+    this.hostLinkBudget = options.hostLinkBudget;
     this.logger = options.logger;
     this.staleUploadTimeoutMs =
       options.staleUploadTimeoutMs ?? FileUploadStore.defaultStaleUploadTimeoutMs;
@@ -168,19 +172,23 @@ export class FileUploadStore {
   ): () => Promise<void> {
     const existingUpload = this.pending.get(source)?.get(request.requestId);
     if (existingUpload) void this.cancel(existingUpload).catch(() => {});
-    if (this.budget.open.atCapacity || this.principalBudget?.open.atCapacity) {
+    const budgets = [this.budget];
+    if (this.principalBudget) budgets.push(this.principalBudget);
+    const hostLinkBudget = this.hostLinkBudget?.();
+    if (hostLinkBudget) budgets.push(hostLinkBudget);
+    if (budgets.some((budget) => budget.open.atCapacity)) {
       finished(buildResourceLimitResponse(request.requestId, "Too many concurrent uploads"));
       return async () => {};
     }
     const fileName = sanitizeFileName(request.fileName);
-    this.budget.open.tryAcquire();
-    this.principalBudget?.open.tryAcquire();
+    for (const budget of budgets) budget.open.tryAcquire();
     const id = `upload_${randomUUID()}`;
     const uploadDir = join(this.paseoHome, "uploads", id);
     const upload: PendingUpload = {
       requestId: request.requestId,
       id,
       source,
+      budgets,
       slotReleased: false,
       finished,
       fileName,
@@ -209,7 +217,7 @@ export class FileUploadStore {
     }
     const bytes =
       frame.payload.byteLength + Buffer.byteLength(frame.requestId) + UPLOAD_FRAME_OVERHEAD_BYTES;
-    if (!this.acquireBufferedBytes(bytes)) {
+    if (!this.acquireBufferedBytes(upload.budgets, bytes)) {
       const response = buildResourceLimitResponse(frame.requestId, "Upload queue limit exceeded");
       void this.cancel(upload, response).catch(() => {});
       return response;
@@ -219,8 +227,7 @@ export class FileUploadStore {
     const operation = upload.queue
       .then(() => this.applyFrame(upload, opcode, payload))
       .finally(() => {
-        this.budget.buffer.release(bytes);
-        this.principalBudget?.buffer.release(bytes);
+        for (const budget of upload.budgets) budget.buffer.release(bytes);
       });
     void operation.then(
       (response) => {
@@ -252,10 +259,10 @@ export class FileUploadStore {
     this.droppedFramesInBurst++;
   }
 
-  private acquireBufferedBytes(bytes: number): boolean {
-    if (!this.budget.buffer.tryAcquire(bytes)) return false;
-    if (!this.principalBudget || this.principalBudget.buffer.tryAcquire(bytes)) return true;
-    this.budget.buffer.release(bytes);
+  private acquireBufferedBytes(budgets: readonly UploadBudget[], bytes: number): boolean {
+    const rejectedIndex = budgets.findIndex((budget) => !budget.buffer.tryAcquire(bytes));
+    if (rejectedIndex === -1) return true;
+    for (const budget of budgets.slice(0, rejectedIndex)) budget.buffer.release(bytes);
     return false;
   }
 
@@ -357,8 +364,7 @@ export class FileUploadStore {
   private releaseOpenSlot(upload: PendingUpload): void {
     if (upload.slotReleased) return;
     upload.slotReleased = true;
-    this.budget.open.release();
-    this.principalBudget?.open.release();
+    for (const budget of upload.budgets) budget.open.release();
   }
 
   private async removeFailedUpload(upload: PendingUpload): Promise<void> {

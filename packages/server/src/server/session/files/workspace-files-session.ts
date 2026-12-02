@@ -58,7 +58,7 @@ export interface WorkspaceFilesSessionOptions {
   daemonState: DaemonStateGuard;
   logger: pino.Logger;
   fileObserver?: FileObserver;
-  fileUploadOptions?: Pick<FileUploadStoreOptions, "limits" | "principalBudget">;
+  fileUploadOptions?: Pick<FileUploadStoreOptions, "limits" | "principalBudget" | "hostLinkBudget">;
 }
 
 /**

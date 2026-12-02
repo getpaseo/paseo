@@ -138,6 +138,48 @@ describe("file uploads", () => {
     await cancelReplacement();
   });
 
+  it("reserves principal upload capacity for local sessions when a host link is full", async () => {
+    const paseoHome = makePaseoHome();
+    const principalBudget = new UploadBudget({ maxUploads: 2, maxBufferBytes: 1024 });
+    const hostLinkBudget = new UploadBudget({ maxUploads: 1, maxBufferBytes: 512 });
+    const routed = new FileUploadStore({
+      paseoHome,
+      principalBudget,
+      hostLinkBudget: () => hostLinkBudget,
+    });
+    const local = new FileUploadStore({ paseoHome, principalBudget });
+    const request = {
+      type: "file.upload.request",
+      requestId: "routed",
+      fileName: "notes.txt",
+      mimeType: "text/plain",
+      size: 0,
+      modifiedAt: "2026-05-02T00:00:00.000Z",
+    } as const;
+
+    const cancelRouted = routed.beginUpload(request);
+    const rejected = vi.fn();
+    const cancelSecond = routed.beginUpload(
+      { ...request, requestId: "second" },
+      undefined,
+      rejected,
+    );
+    const cancelLocal = local.beginUpload({ ...request, requestId: "local" });
+    try {
+      expect(rejected).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({ requestId: "second", code: "resource_limit" }),
+        }),
+      );
+      expect(local.usage.openUploads).toBe(1);
+      expect(hostLinkBudget.idle).toBe(false);
+    } finally {
+      await Promise.all([cancelSecond(), cancelRouted(), cancelLocal()]);
+    }
+    expect(hostLinkBudget.idle).toBe(true);
+    expect(principalBudget.idle).toBe(true);
+  });
+
   it("keeps the original file name for non-ASCII and punctuated names", async () => {
     const uploads = new FileUploadStore({ paseoHome: makePaseoHome() });
 

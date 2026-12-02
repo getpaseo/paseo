@@ -282,15 +282,16 @@ Client liveness checks use the top-level JSON `ping`/`pong` envelope, not a sess
 Every physical send path enforces an 8 MiB outbound high-water mark, including JSON broadcasts, binary terminal frames, and the encrypted relay adapter's asynchronous queue. This sits above the terminal stream's 4 MiB soft backpressure threshold, leaving room for snapshot catch-up before the hard cutoff. JSON is serialized once per broadcast after sockets already at the limit are removed, then its exact byte length is checked for every remaining socket. A frame that would cross the limit is not sent; that physical socket is forcibly terminated without disturbing other sockets attached to the same logical session. Multiple tabs and simultaneous direct and relay paths may legitimately share a client id.
 
 Binary file uploads share limits across the sockets in a logical session and across the sessions
-of an authenticated principal. Set these daemon environment variables to positive integers to
+of an authenticated principal. Routed sessions also share a budget for their host link. Set these daemon environment variables to positive integers to
 override the defaults.
 
-| Environment variable                      |             Default |
-| ----------------------------------------- | ------------------: |
-| `PASEO_MAX_SESSION_UPLOADS`               |                   4 |
-| `PASEO_MAX_PRINCIPAL_UPLOADS`             |                   8 |
-| `PASEO_MAX_SESSION_UPLOAD_BUFFER_BYTES`   | 134217728 (128 MiB) |
-| `PASEO_MAX_PRINCIPAL_UPLOAD_BUFFER_BYTES` | 268435456 (256 MiB) |
+| Environment variable                      |                                                                 Default |
+| ----------------------------------------- | ----------------------------------------------------------------------: |
+| `PASEO_MAX_SESSION_UPLOADS`               |                                                                       4 |
+| `PASEO_MAX_PRINCIPAL_UPLOADS`             |                                                                       8 |
+| `PASEO_MAX_SESSION_UPLOAD_BUFFER_BYTES`   |                                                     134217728 (128 MiB) |
+| `PASEO_MAX_PRINCIPAL_UPLOAD_BUFFER_BYTES` |                                                     268435456 (256 MiB) |
+| Host link (derived from principal limits) | Half each configured limit, rounded down, with at least one upload slot |
 
 The byte limits cover upload frame payloads waiting for disk writes. Each scope also allows
 up to 4096 queued frames to bound overhead from small frames. The WebSocket message limit is
