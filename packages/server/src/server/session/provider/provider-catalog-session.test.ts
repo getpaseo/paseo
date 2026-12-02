@@ -59,6 +59,8 @@ function makeSubsystem(options: MakeOptions = {}) {
     supportsCompactProviderSnapshots: () => options.supportsCompactProviderSnapshots ?? false,
     listProviderAvailability: async () => [],
     listDraftControls: async () => ({ controls: [], options: {} }),
+    sessionId: "session-1",
+    allowsProviderLogin: () => true,
     ...options.host,
   };
   const providerSnapshotManager = createStub<ProviderSnapshotManager>({
@@ -66,6 +68,7 @@ function makeSubsystem(options: MakeOptions = {}) {
       changeHandler = handler;
     },
     off: () => {},
+    logins: { cancelOwnedBy: () => {} },
     ...options.snapshot,
   });
   const subsystem = new ProviderCatalogSession({
@@ -470,6 +473,8 @@ it("announces shared content without retransmitting models or hashing discovery 
         supportsProviderSnapshotReferences: () => references,
         listProviderAvailability: async () => [],
         listDraftControls: async () => ({ controls: [], options: {} }),
+        sessionId: "session-1",
+        allowsProviderLogin: () => true,
       },
     });
   const emitted: SessionOutboundMessage[] = [];

@@ -7746,3 +7746,120 @@ describe("session agent_update and agent_stream ordering", () => {
     }
   });
 });
+
+describe("provider login authority", () => {
+  const login = {
+    id: "login-1",
+    provider: "claude",
+    flow: "paste_code",
+    url: "https://claude.example/oauth",
+    expiresAt: "2026-12-02T12:10:00.000Z",
+  };
+
+  test.each([
+    ["read-only", ["daemon.read", "workspace.read"]],
+    ["write-only", ["workspace.read", "workspace.write", "workspace.manage"]],
+  ] as const)("a %s client is refused before the daemon runs anything", async (_, permissions) => {
+    const messages: SessionOutboundMessage[] = [];
+    const providers = createProviderSnapshotManagerStub();
+    const session = createSessionForTest({
+      messages,
+      permissions: [...permissions],
+      providerSnapshotManager: providers.manager,
+    });
+    try {
+      await session.handleMessage({
+        type: "provider.login.start.request",
+        provider: "claude",
+        requestId: "start",
+      });
+      await session.handleMessage({
+        type: "provider.login.complete.request",
+        loginId: "login-1",
+        code: "secret-code",
+        requestId: "complete",
+      });
+      await session.handleMessage({
+        type: "provider.login.cancel.request",
+        loginId: "login-1",
+        requestId: "cancel",
+      });
+
+      expect(messages.map((message) => [message.type, message.payload])).toEqual([
+        ["rpc_error", expect.objectContaining({ requestId: "start", code: "access_denied" })],
+        ["rpc_error", expect.objectContaining({ requestId: "complete", code: "access_denied" })],
+        ["rpc_error", expect.objectContaining({ requestId: "cancel", code: "access_denied" })],
+      ]);
+      expect(providers.logins.start).not.toHaveBeenCalled();
+      expect(providers.logins.complete).not.toHaveBeenCalled();
+      expect(providers.logins.cancel).not.toHaveBeenCalled();
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("daemon management alone is not enough: logins also need access management", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const providers = createProviderSnapshotManagerStub();
+    const session = createSessionForTest({
+      messages,
+      permissions: ["daemon.read", "daemon.manage"],
+      providerSnapshotManager: providers.manager,
+    });
+    try {
+      await session.handleMessage({
+        type: "provider.login.start.request",
+        provider: "claude",
+        requestId: "start",
+      });
+
+      expect(findByType(messages, "provider.login.start.response")?.payload).toEqual({
+        provider: "claude",
+        requestId: "start",
+        login: null,
+        error:
+          "Logging in a provider needs owner access to this host (daemon and access management).",
+      });
+      expect(providers.logins.start).not.toHaveBeenCalled();
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("an owner session starts, completes and owns its login", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const providers = createProviderSnapshotManagerStub();
+    providers.logins.start.mockResolvedValue(login);
+    providers.logins.complete.mockResolvedValue({ loggedIn: true, error: null });
+    const session = createSessionForTest({ messages, providerSnapshotManager: providers.manager });
+
+    await session.handleMessage({
+      type: "provider.login.start.request",
+      provider: "claude",
+      requestId: "start",
+    });
+    await session.handleMessage({
+      type: "provider.login.complete.request",
+      loginId: "login-1",
+      code: "good-code",
+      requestId: "complete",
+    });
+    await session.cleanup();
+
+    const sessionId = providers.logins.start.mock.calls[0]?.[1];
+    expect(providers.logins.start).toHaveBeenCalledWith("claude", sessionId);
+    expect(providers.logins.complete).toHaveBeenCalledWith("login-1", sessionId, "good-code");
+    expect(findByType(messages, "provider.login.start.response")?.payload).toMatchObject({
+      login,
+      error: null,
+    });
+    expect(findByType(messages, "provider.login.complete.response")?.payload).toEqual({
+      loginId: "login-1",
+      requestId: "complete",
+      loggedIn: true,
+      error: null,
+    });
+    // The session ending stops whatever login it still owns.
+    expect(providers.logins.cancelOwnedBy).toHaveBeenCalledWith(sessionId);
+  });
+});

@@ -2303,6 +2303,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(daemonToolsConfig): added in v0.18.2, remove gate after 2027-06-01.
         daemonToolsConfig: true,
         providerInstallation: true,
+        // COMPAT(providerLogin): added after v0.19.0-beta.1, remove gate after 2027-06-01.
+        providerLogin: true,
         ownedSubscriptions: true,
         providerOptionControls: true,
         entityMetadata: true,

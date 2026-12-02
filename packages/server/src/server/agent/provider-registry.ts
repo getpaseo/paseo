@@ -674,6 +674,7 @@ function wrapClientProvider(
       : undefined,
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     installation: inner.installation,
+    login: inner.login,
   };
   rawCatalogFetchers.set(wrapped, (options, context) =>
     inner.fetchCatalog({ ...options, providerOptions: configuredDefaults() }, context),

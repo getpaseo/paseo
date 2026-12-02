@@ -93,6 +93,8 @@ vi.mock("./providers/claude/agent.js", async () => {
       };
       readonly provider = "claude";
       readonly runtimeSettings?: unknown;
+      // Stands in for the real login command, which resolves from these runtime settings.
+      readonly login = { resolve: async () => this.runtimeSettings };
 
       constructor(options: { runtimeSettings?: unknown }) {
         this.runtimeSettings = options.runtimeSettings;
@@ -627,6 +629,24 @@ test("new provider extending claude appears in registry", () => {
   expect(registry.zai.label).toBe("ZAI");
   expect(registry.zai.description).toBe("Claude with ZAI defaults");
   expect(registry.zai.createClient(logger).provider).toBe("zai");
+});
+
+test("a profile extending claude logs in with the profile's environment", async () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      "claude-work": {
+        extends: "claude",
+        label: "Claude Work",
+        env: { CLAUDE_CONFIG_DIR: "/tmp/claude-work" },
+      },
+    },
+  });
+
+  const client = registry["claude-work"].createClient(logger);
+
+  await expect(client.login?.resolve()).resolves.toMatchObject({
+    env: { CLAUDE_CONFIG_DIR: "/tmp/claude-work" },
+  });
 });
 
 test("new provider extending codex archives and unarchives its native sessions", async () => {
