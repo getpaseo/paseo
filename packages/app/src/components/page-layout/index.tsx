@@ -12,6 +12,8 @@ import { withContentDrag } from "@/components/ui/content-drag";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 
+export const PAGE_LAYOUT_WIDE_MAX_WIDTH = 1080;
+
 // Rows on a page drag to reorder, so the page stops scrolling while a drag holds the touch.
 const PageScrollView =
   Platform.OS === "android"
@@ -198,7 +200,7 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[4],
     paddingTop: theme.spacing[6],
     width: "100%",
-    maxWidth: 1080,
+    maxWidth: PAGE_LAYOUT_WIDE_MAX_WIDTH,
     alignSelf: "center",
   },
   titleBlock: {

@@ -31,7 +31,9 @@ export const LISTING = {
   overview: "Directory example keeps a checklist beside your agents.",
 };
 
-export const test = base.extend<{ directoryHost: { serverId: string; port: number } }>({
+export const test = base.extend<{
+  directoryHost: { serverId: string; port: number; setDetailDelayMs: (ms: number) => void };
+}>({
   directoryHost: async ({ e2eWorker }, provide) => {
     void e2eWorker;
     const root = await mkdtemp(path.join(tmpdir(), "paseo-plugin-directory-"));
@@ -42,7 +44,11 @@ export const test = base.extend<{ directoryHost: { serverId: string; port: numbe
         pluginRegistryUrl: registry.url,
       });
       try {
-        await provide({ serverId: host.serverId, port: host.port });
+        await provide({
+          serverId: host.serverId,
+          port: host.port,
+          setDetailDelayMs: registry.setDetailDelayMs,
+        });
       } finally {
         await host.dispose();
       }
@@ -309,20 +315,31 @@ async function startRegistry(listing: Record<string, unknown>) {
       readme: `# ${item.name}\n\n${item.description}`,
     };
   }
+  let detailDelayMs = 0;
   const server = createServer((request, response) => {
     const document = request.url ? documents[request.url] : undefined;
     if (!document) {
       response.writeHead(404).end();
       return;
     }
-    response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify(document));
+    const respond = () => {
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify(document));
+    };
+    if (detailDelayMs > 0 && request.url?.startsWith("/plugins/")) {
+      setTimeout(respond, detailDelayMs);
+    } else {
+      respond();
+    }
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing registry address");
   return {
     url: `http://127.0.0.1:${address.port}`,
+    setDetailDelayMs: (ms: number) => {
+      detailDelayMs = ms;
+    },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }

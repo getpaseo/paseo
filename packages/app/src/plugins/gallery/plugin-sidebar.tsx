@@ -100,12 +100,6 @@ export function DetailsCard({
       value: `Paseo ${compatibility}`,
       mono: true,
     });
-  if (platforms)
-    rows.push({
-      key: "platforms",
-      label: t("settings.plugins.gallery.details.platforms"),
-      value: platforms,
-    });
   if (listing?.license)
     rows.push({
       key: "license",
@@ -124,6 +118,13 @@ export function DetailsCard({
       value: formatPluginDate(listing.updatedAt),
     });
   }
+  // Platforms arrives with the detail document; placing it last keeps the listing rows above put.
+  if (platforms)
+    rows.push({
+      key: "platforms",
+      label: t("settings.plugins.gallery.details.platforms"),
+      value: platforms,
+    });
   if (source)
     rows.push({
       key: "source",
