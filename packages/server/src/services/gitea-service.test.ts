@@ -1,3 +1,6 @@
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { PullRequestCommandStatus, PullRequestTimelineItem } from "./forge-service.js";
@@ -5,11 +8,13 @@ import {
   type CreateGiteaServiceOptions,
   createGiteaService,
   detectGiteaFamilySoftware,
+  probeGiteaHost,
   TeaAuthenticationError,
   TeaCommandError,
   type TeaCommandResult,
   type TeaCommandRunner,
 } from "./gitea-service.js";
+import { isPlatform } from "../test-utils/platform.js";
 
 type Responder = (args: string[]) => TeaCommandResult | Promise<TeaCommandResult>;
 
@@ -1988,8 +1993,141 @@ describe("createGiteaService", () => {
       headRef: "feat/conflict",
     });
 
+    expect(status?.isDraft).toBe(false);
     expect(status?.mergeable).toBe("CONFLICTING");
     expect(status?.checksStatus).toBe("failure");
+  });
+
+  it("reports WIP-titled PRs with mergeable=false as draft and UNKNOWN rather than CONFLICTING", async () => {
+    for (const title of [
+      "WIP: Refactor sidebar layout",
+      "[WIP] Refactor sidebar layout",
+      "wip: Refactor sidebar layout",
+    ]) {
+      const wipPr = {
+        ...CONFLICTING_PR,
+        title,
+        head: "feat/wip-sidebar",
+        ci: "success",
+      };
+      const { service } = makeService(() => ok(JSON.stringify([wipPr])));
+
+      const status = await service.getCurrentPullRequestStatus({
+        cwd: "/repo",
+        headRef: "feat/wip-sidebar",
+      });
+
+      expect(status?.isDraft).toBe(true);
+      expect(status?.mergeable).toBe("UNKNOWN");
+      expect(status?.checksStatus).toBe("success");
+      expect(status?.forgeSpecific).toMatchObject({ forge: "gitea", mergeable: false });
+    }
+  });
+
+  it.each(["Draft: Follow up", "[Draft] Follow up", "wip follow-up"])(
+    "preserves real conflicts for non-default draft titles (%s)",
+    async (title) => {
+      const item = { ...CONFLICTING_PR, title };
+      const { service } = makeService(() => ok(JSON.stringify([item])));
+
+      const status = await service.getCurrentPullRequestStatus({
+        cwd: "/repo",
+        headRef: item.head,
+      });
+
+      expect(status).toMatchObject({ isDraft: false, mergeable: "CONFLICTING" });
+    },
+  );
+
+  it("keeps a mergeable WIP-prefixed PR open when the forge uses custom prefixes", async () => {
+    const item = { ...OPEN_PR, title: "WIP: Follow up" };
+    const { service } = makeService(() => ok(JSON.stringify([item])));
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: item.head,
+    });
+
+    expect(status).toMatchObject({ isDraft: false, mergeable: "MERGEABLE" });
+  });
+
+  it("respects explicit draft=true and draft=false over title prefixes", async () => {
+    const explicitDraft = {
+      ...CONFLICTING_PR,
+      title: "Refactor auth handler",
+      head: "feat/draft-flag",
+      draft: true,
+      ci: "pending",
+    };
+    const { service: draftService } = makeService(() => ok(JSON.stringify([explicitDraft])));
+    const draftStatus = await draftService.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/draft-flag",
+    });
+    expect(draftStatus?.isDraft).toBe(true);
+    expect(draftStatus?.mergeable).toBe("UNKNOWN");
+
+    const explicitReady = {
+      ...CONFLICTING_PR,
+      title: "WIP: Actually marked ready on server",
+      head: "feat/ready-flag",
+      draft: false,
+    };
+    const { service: readyService } = makeService(() => ok(JSON.stringify([explicitReady])));
+    const readyStatus = await readyService.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/ready-flag",
+    });
+    expect(readyStatus?.isDraft).toBe(false);
+    expect(readyStatus?.mergeable).toBe("CONFLICTING");
+  });
+
+  it("maps draft=true from the REST PR fallback without misreporting CONFLICTING", async () => {
+    const openDraftApi = {
+      ...currentPullRequestApi({
+        number: 12,
+        state: "open",
+        headRef: "feat/api-draft",
+        headSha: "1212121212121212121212121212121212121212",
+      }),
+      title: "Feature in progress",
+      draft: true,
+      mergeable: false,
+    };
+    const { service } = makeService((args) => {
+      if (args[0] === "pr" && args[1] === "list") return ok("[]");
+      if (args[0] === "api" && args[1].includes("/pulls?state=all")) {
+        return ok(JSON.stringify([openDraftApi]));
+      }
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/api-draft",
+    });
+
+    expect(status?.isDraft).toBe(true);
+    expect(status?.mergeable).toBe("UNKNOWN");
+    expect(status?.forgeSpecific).toMatchObject({ forge: "gitea", mergeable: false });
+  });
+
+  it("does not mark closed or merged [WIP] pull requests as draft", async () => {
+    const closedWip = {
+      ...CONFLICTING_PR,
+      state: "merged",
+      title: "[WIP] Merged pull request",
+      head: "feat/merged-wip",
+    };
+    const { service } = makeService(() => ok(JSON.stringify([closedWip])));
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/merged-wip",
+    });
+
+    expect(status?.isDraft).toBe(false);
+    expect(status?.isMerged).toBe(true);
   });
 
   it("finds the open current-branch PR even when its remote head SHA differs", async () => {
@@ -2034,6 +2172,33 @@ describe("createGiteaService", () => {
       ["open", "1"],
       ["open", "2"],
     ]);
+  });
+
+  it("hides a historical PR on the repository's default branch", async () => {
+    const historical = currentPullRequestApi({
+      number: 8,
+      state: "closed",
+      headRef: "trunk",
+      headSha: "8888888888888888888888888888888888888888",
+    });
+    const { service } = makeService((args) => {
+      if (args[0] === "pr" && args[1] === "list") return ok("[]");
+      if (args[0] === "api" && args[1].includes("/pulls?state=all")) {
+        return ok(JSON.stringify([historical]));
+      }
+      if (args[0] === "api" && args[1] === "repos/example-user/sample-repo") {
+        return ok(
+          JSON.stringify({
+            full_name: "example-user/sample-repo",
+            default_branch: "trunk",
+          }),
+        );
+      }
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    });
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: "trunk" }),
+    ).resolves.toBeNull();
   });
 
   it("falls back to the recent all-state PR window for a recently closed current branch PR", async () => {
@@ -3276,4 +3441,96 @@ describe("detectGiteaFamilySoftware", () => {
     });
     expect(software).toBe("gitea");
   });
+});
+
+describe("Gitea CLI executable resolution", () => {
+  it("forwards the resolved tea executablePath to the command runner", async () => {
+    const seenExecutablePaths: Array<string | undefined> = [];
+    const service = createGiteaService({
+      resolveTeaPath: async () => "/opt/tea-cli/bin/tea",
+      resolveRemoteUrl: async () => "https://gitea.com/example-user/sample-repo.git",
+      runner: async (_args, options) => {
+        seenExecutablePaths.push(options.executablePath);
+        return ok("[]");
+      },
+    });
+
+    await service.searchIssuesAndPrs({ cwd: "/repo", query: "sample", kinds: ["github-pr"] });
+    expect(seenExecutablePaths).toEqual(["/opt/tea-cli/bin/tea"]);
+  });
+
+  it("re-resolves tea and retries when the previously cached executable disappears", async () => {
+    let availablePath = "/first/bin/tea";
+    const seenExecutablePaths: Array<string | undefined> = [];
+    const service = createGiteaService({
+      resolveTeaPath: async () => availablePath,
+      resolveRemoteUrl: async () => "https://gitea.com/example-user/sample-repo.git",
+      runner: async (_args, options) => {
+        seenExecutablePaths.push(options.executablePath);
+        if (options.executablePath !== availablePath) {
+          const error = new Error("spawn ENOENT") as NodeJS.ErrnoException;
+          error.code = "ENOENT";
+          throw error;
+        }
+        return ok("[]");
+      },
+    });
+
+    await service.searchIssuesAndPrs({ cwd: "/repo", query: "first", kinds: ["github-pr"] });
+    availablePath = "/second/bin/tea";
+    const secondResult = await service.searchIssuesAndPrs({
+      cwd: "/repo",
+      query: "second",
+      kinds: ["github-pr"],
+    });
+
+    expect(secondResult.featuresEnabled).toBe(true);
+    expect(seenExecutablePaths).toEqual(["/first/bin/tea", "/first/bin/tea", "/second/bin/tea"]);
+  });
+
+  it.skipIf(isPlatform("win32"))(
+    "probeGiteaHost and detectGiteaFamilySoftware invoke the resolved tea executable",
+    async () => {
+      const originalPath = process.env.PATH;
+      const tempDir = mkdtempSync(join(tmpdir(), "gitea-probe-cli-"));
+      const earlierDir = join(tempDir, "earlier-bin");
+      const workingDir = join(tempDir, "working-bin");
+      mkdirSync(earlierDir);
+      mkdirSync(workingDir);
+
+      const shadowingTea = join(earlierDir, "tea");
+      const workingTea = join(workingDir, "tea");
+      writeFileSync(
+        workingTea,
+        `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '#!/bin/sh\\nexit 1\\n' > "${shadowingTea}"
+  chmod 755 "${shadowingTea}"
+  exit 0
+fi
+if [ "$1" = "login" ] && [ "$2" = "list" ]; then
+  printf '[{"name":"forge.acme.it","url":"https://forge.acme.it"}]'
+  exit 0
+fi
+if [ "$1" = "api" ]; then
+  printf '{"version":"1.0+gitea"}'
+  printf 'HTTP/1.1 200 OK\\n' >&2
+  exit 0
+fi
+exit 1
+`,
+      );
+      chmodSync(workingTea, 0o755);
+
+      process.env.PATH = [earlierDir, workingDir, originalPath].filter(Boolean).join(delimiter);
+      try {
+        await expect(probeGiteaHost("forge.acme.it")).resolves.toBe(true);
+        rmSync(shadowingTea, { force: true });
+        await expect(detectGiteaFamilySoftware("forge.acme.it")).resolves.toBe("forgejo");
+      } finally {
+        process.env.PATH = originalPath;
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

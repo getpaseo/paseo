@@ -215,3 +215,117 @@ test("encrypted connector refuses legacy endpoint security on a later attempt on
   expect(opened).toBe(false);
   expect(legacyReceived).toEqual([]);
 });
+
+/** An origin daemon that admits one client, opens host routes, and echoes route text frames. */
+async function fakeOriginDaemon() {
+  const server = await endpoint();
+  const hellos: { auth?: unknown }[] = [];
+  const routedServerIds: string[] = [];
+  const routedFrames: string[] = [];
+  const sockets: WebSocket[] = [];
+  const send = (socket: WebSocket, message: unknown) =>
+    socket.send(JSON.stringify({ type: "session", message }));
+  server.wss.on("connection", (socket) => {
+    sockets.push(socket);
+    socket.on("message", (raw, binary) => {
+      if (binary) return;
+      const frame = JSON.parse(raw.toString("utf8"));
+      if (frame.type === "hello") {
+        hellos.push(frame);
+        send(socket, {
+          type: "status",
+          payload: {
+            status: "server_info",
+            serverId: "srv-origin",
+            hostname: "origin",
+            version: "0.18.3",
+            features: { connectedHosts: true },
+          },
+        });
+        return;
+      }
+      const message = frame.type === "session" ? frame.message : null;
+      if (message?.type === "hosts.route.open.request") {
+        routedServerIds.push(message.serverId);
+        send(socket, {
+          type: "hosts.route.open.response",
+          payload: { requestId: message.requestId, routeId: "route-1" },
+        });
+      }
+      if (message?.type === "hosts.route.frame.request") {
+        routedFrames.push(message.data);
+        send(socket, {
+          type: "hosts.route.frame",
+          payload: { subscriptionId: message.routeId, data: `echo:${message.data}`, binary: false },
+        });
+      }
+    });
+  });
+  return {
+    listen: new URL(server.url).host,
+    hellos,
+    routedServerIds,
+    routedFrames,
+    live: () => sockets.filter((socket) => socket.readyState === WebSocket.OPEN).length,
+  };
+}
+
+test.each([
+  ["the origin password", null, { kind: "password", password: "origin-secret" }],
+  ["a local origin's credential", "local-token", { kind: "localCredential", token: "local-token" }],
+])(
+  "a routed spec opens a host channel through its origin authenticated with %s, and closing it releases the origin session",
+  async (_name, localToken, auth) => {
+    const origin = await fakeOriginDaemon();
+    const askedListens: string[] = [];
+    const transport = createHostTransportFactory(
+      {
+        via: `tcp://${origin.listen}`,
+        serverId: "srv-destination",
+        originPassword: "origin-secret",
+      },
+      undefined,
+      {
+        localCredential: (listen) => {
+          askedListens.push(listen);
+          return localToken;
+        },
+      },
+    )({ url: "ws://host-connector/ws" });
+    cleanup.push(async () => transport.close());
+    const received: unknown[] = [];
+    transport.onMessage((data) => received.push(data));
+    const closed = new Promise<void>((resolve) => transport.onClose(() => resolve()));
+    await new Promise<void>((resolve) => transport.onOpen(resolve));
+
+    expect(askedListens).toEqual([origin.listen]);
+    expect(origin.hellos).toMatchObject([{ auth }]);
+    expect(origin.routedServerIds).toEqual(["srv-destination"]);
+    await transport.send("tunnel_hello");
+    await expect.poll(() => received).toEqual(["echo:tunnel_hello"]);
+    expect(origin.routedFrames).toEqual(["tunnel_hello"]);
+
+    transport.close();
+    await closed;
+    await expect.poll(() => origin.live()).toBe(0);
+  },
+);
+
+test("a routed spec whose origin is unreachable reports an error and closes", async () => {
+  const server = await endpoint();
+  const listen = new URL(server.url).host;
+  await new Promise<void>((resolve) => server.wss.close(() => resolve()));
+  for (const close of cleanup.splice(0).toReversed()) await close();
+  const transport = createHostTransportFactory(
+    { via: listen, serverId: "srv-destination" },
+    undefined,
+    {
+      connectTimeoutMs: 2_000,
+    },
+  )({ url: "ws://host-connector/ws" });
+  const errors: unknown[] = [];
+  transport.onError((error) => errors.push(error));
+  await new Promise<void>((resolve) => transport.onClose(() => resolve()));
+  expect(errors).toHaveLength(1);
+  expect(() => transport.send("x")).toThrow("Host transport is unavailable");
+});

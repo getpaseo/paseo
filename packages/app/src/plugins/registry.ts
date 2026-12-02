@@ -78,7 +78,8 @@ export class PluginRegistry {
           plugin.id !== options.replacePluginId &&
           plugin.id === entry.id &&
           plugin.clientBundle === entry.clientBundle &&
-          plugin.requirements?.paseo === entry.requirements?.paseo,
+          plugin.requirements?.paseo === entry.requirements?.paseo &&
+          plugin.requirements?.app === entry.requirements?.app,
       );
       return existing ? [existing] : [];
     });
@@ -136,14 +137,18 @@ export class PluginRegistry {
           themes: [],
           timelineTransformers: [],
           timelineRenderers: [],
+          notificationOpenHandlers: [],
         };
         const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
         installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {
           once: true,
         });
         const runtime = this.dependencies.createRuntime(installation, options.audio);
-        const evaluated = runPluginClientBundle(entry.id, entry.clientBundle, runtime, () =>
-          this.publish(),
+        const evaluated = runPluginClientBundle(
+          { serverId, pluginId: entry.id },
+          entry.clientBundle,
+          runtime,
+          () => this.publish(),
         );
         Object.assign(installation, evaluated);
         const paseo = installation.paseo;
@@ -281,6 +286,12 @@ export function usePluginCatalogStatus(serverId: string): PluginCatalogStatus {
     () => pluginRegistry.getCatalogStatus(serverId),
     () => pluginRegistry.getCatalogStatus(serverId),
   );
+}
+
+/** Why the app could not run the plugin's client bundle, updated when the host's catalog changes. */
+export function usePluginEvaluationError(serverId: string, pluginId: string): string | undefined {
+  const read = () => pluginRegistry.getEvaluationError(serverId, pluginId);
+  return useSyncExternalStore(pluginRegistry.subscribe, read, read);
 }
 
 export function usePluginInstallations(pluginId: string): InstalledPlugin[] {

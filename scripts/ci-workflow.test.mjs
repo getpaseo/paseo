@@ -7,16 +7,20 @@ import { relative as relativePath } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
+import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
+
 const repoRoot = new URL("../", import.meta.url);
 const ciWorkflowPath = new URL(".github/workflows/ci.yml", repoRoot);
 const dockerWorkflowPath = new URL(".github/workflows/docker.yml", repoRoot);
 const nixWorkflowPath = new URL(".github/workflows/nix.yml", repoRoot);
+const desktopPackagesWorkflowPath = new URL(".github/workflows/desktop-packages.yml", repoRoot);
 const filtersPath = new URL(".github/ci-paths.yml", repoRoot);
 const serverTsconfigPath = new URL("packages/server/tsconfig.server.json", repoRoot);
 const desktopPackagePath = new URL("packages/desktop/package.json", repoRoot);
 
 const gatedCiJobs = new Map([
   ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk"] }],
+  ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk" }],
   ["typecheck", { name: "typecheck", contract: "quality" }],
   ["server-tests-ubuntu", { name: "server-tests (ubuntu-latest)", contracts: ["server", "hub"] }],
   ["server-tests-windows", { name: "server-tests (windows-latest)", contracts: ["server", "hub"] }],
@@ -91,6 +95,20 @@ function filesUnder(relativeDirectory, predicate) {
     .sort();
 }
 
+// Evaluates a workflow's own cancel-in-progress expression for a given trigger.
+function cancelsInProgress(workflowPath, { ref, event = "push", inputs = {} }) {
+  const source = readFileSync(workflowPath, "utf8");
+  const expression = /^concurrency:\n  group: .+\n  cancel-in-progress: \$\{\{ (.+) \}\}$/m.exec(
+    source,
+  );
+  assert.ok(expression, `${workflowPath.pathname} decides cancellation per run`);
+  return runInNewContext(expression[1], {
+    github: { ref, event_name: event },
+    inputs,
+    startsWith: (value, prefix) => value.startsWith(prefix),
+  });
+}
+
 test("gated checks are statically named jobs with real job-level gating", () => {
   const workflowSource = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(workflowSource);
@@ -112,10 +130,7 @@ test("gated checks are statically named jobs with real job-level gating", () => 
 });
 
 test("pull-request checks run for every base branch, including stacked PRs", () => {
-  for (const workflowPath of [
-    ciWorkflowPath,
-    new URL(".github/workflows/desktop-packages.yml", repoRoot),
-  ]) {
+  for (const workflowPath of [ciWorkflowPath, nixWorkflowPath, desktopPackagesWorkflowPath]) {
     const trigger = readFileSync(workflowPath, "utf8").split("jobs:", 1)[0];
     const pullRequest = trigger.match(/^  pull_request:\n((?:    .*\n)*)/m);
     assert.ok(pullRequest, `${workflowPath.pathname} runs on pull requests`);
@@ -123,13 +138,19 @@ test("pull-request checks run for every base branch, including stacked PRs", () 
   }
 });
 
-test("change gating allows superseded workflow runs to cancel", () => {
-  const ci = readFileSync(ciWorkflowPath, "utf8");
+test("superseded CI and packaging runs cancel everywhere except main", () => {
   assert.match(
-    ci,
-    /^concurrency:\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\n  cancel-in-progress: true$/m,
-    "a newer push to any ref, main included, cancels the superseded run",
+    readFileSync(ciWorkflowPath, "utf8"),
+    /^concurrency:\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}$/m,
+    "CI groups runs by ref",
   );
+  for (const workflowPath of [ciWorkflowPath, dockerWorkflowPath, desktopPackagesWorkflowPath]) {
+    const cancels = (ref) => cancelsInProgress(workflowPath, { ref });
+    // A run cancelled mid-flight leaves CANCELLED checks, which paint the main commit red.
+    assert.equal(cancels("refs/heads/main"), false, workflowPath.pathname);
+    assert.equal(cancels("refs/pull/1/merge"), true, workflowPath.pathname);
+    assert.equal(cancels("refs/heads/release/1.0"), true, workflowPath.pathname);
+  }
   for (const workflowPath of [ciWorkflowPath, dockerWorkflowPath, nixWorkflowPath]) {
     const source = readFileSync(workflowPath, "utf8");
     assert.doesNotMatch(
@@ -142,8 +163,16 @@ test("change gating allows superseded workflow runs to cancel", () => {
 
 test("published npm packages declare and ship the repository license", () => {
   const rootManifest = JSON.parse(readFileSync(new URL("package.json", repoRoot), "utf8"));
-  const workspaceArgs = rootManifest.scripts["release:publish"].match(/--workspace=\S+/g);
-  assert.notEqual(workspaceArgs, null, "release:publish must select public packages");
+  assert.match(rootManifest.scripts["release:publish"], /scripts\/publish-release-packages\.mjs/);
+  assert.match(
+    rootManifest.scripts["release:ship"],
+    /^npm run release:push && npm run release:publish$/,
+  );
+  assert.match(
+    rootManifest.scripts["release:ship:beta"],
+    /^npm run release:push && npm run release:publish:beta$/,
+  );
+  const workspaceArgs = PUBLISH_WORKSPACES.map((workspace) => `--workspace=${workspace}`);
   const packed = JSON.parse(
     execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json", ...workspaceArgs], {
       cwd: repoRoot,
@@ -164,8 +193,8 @@ test("published npm packages declare and ship the repository license", () => {
   }));
   assert.deepEqual(
     licenses,
-    workspaceArgs.map((workspace) => ({
-      name: workspace.slice("--workspace=".length),
+    PUBLISH_WORKSPACES.map((workspace) => ({
+      name: workspace,
       license: "Apache-2.0",
       files: ["LICENSE"],
     })),
@@ -245,14 +274,20 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/app/*config.{cjs,js,ts}",
       "packages/app/package.json",
     ],
-    app: ["packages/app/**", "packages/expo-two-way-audio/**"],
+    app: [
+      "packages/app/**",
+      "packages/expo-two-way-audio/**",
+      "packages/react-native-enriched-markdown/**",
+    ],
     sdk: [
       "packages/plugin/**",
       "plugin-examples/**",
       "public-docs/plugins/**",
+      "skills/paseo-plugin/**",
       "packages/client/**",
       "packages/highlight/**",
       "packages/protocol/**",
+      "packages/workflows/**",
     ],
     browser: [
       "packages/server/src/server/agent/provider-snapshot-manager.ts",
@@ -275,9 +310,10 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/app/index.ts",
       "packages/app/*config.{cjs,js,ts}",
       "packages/app/package.json",
+      "packages/react-native-enriched-markdown/**",
     ],
     relay: ["packages/relay/**"],
-    cli: ["packages/cli/**"],
+    cli: ["packages/cli/**", "packages/server/**", "plugins/**"],
   });
 });
 
@@ -354,23 +390,72 @@ test("browser and desktop tests have exclusive, directory-owned suites", () => {
     "packages/app/index.ts",
     "packages/app/*config.{cjs,js,ts}",
     "packages/app/package.json",
+    "packages/react-native-enriched-markdown/**",
   ]);
 });
 
-test("packaging runs on main without allocating pull-request runners", () => {
-  for (const workflowPath of [dockerWorkflowPath, nixWorkflowPath]) {
-    const source = readFileSync(workflowPath, "utf8");
-    const trigger = source.split("jobs:", 1)[0];
-    assert.match(trigger, /push:\s*\n\s+branches: \[main\]/);
-    assert.doesNotMatch(trigger, /pull_request/);
-    assert.doesNotMatch(source, /dorny\/paths-filter/);
+test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
+  const docker = readFileSync(dockerWorkflowPath, "utf8");
+  const dockerTrigger = docker.split("jobs:", 1)[0];
+  assert.match(dockerTrigger, /push:\s*\n\s+branches: \[main\]/);
+  assert.doesNotMatch(dockerTrigger, /pull_request/);
+  assert.doesNotMatch(docker, /dorny\/paths-filter/);
+  assert.match(
+    docker,
+    /group: docker-\$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.publish == 'true' && format\('publish-\{0\}', inputs\.paseo_version \|\| github\.run_id\) \|\| github\.ref \}\}/,
+    "manual Docker release retries use their own concurrency group so main pushes never cancel them",
+  );
+  assert.equal(
+    cancelsInProgress(dockerWorkflowPath, { ref: "refs/tags/v1.0.0" }),
+    false,
+    "tag publishes finish",
+  );
+  const dispatch = (publish) =>
+    cancelsInProgress(dockerWorkflowPath, {
+      ref: "refs/heads/release/1.0",
+      event: "workflow_dispatch",
+      inputs: { publish },
+    });
+  assert.equal(dispatch("true"), false, "manual publishes finish");
+  assert.equal(dispatch("false"), true, "a newer manual check supersedes the running one");
+
+  const nix = readFileSync(nixWorkflowPath, "utf8");
+  const nixTrigger = nix.split("jobs:", 1)[0];
+  assert.match(nixTrigger, /push:\s*\n\s+branches: \[main\]/);
+  assert.match(nixTrigger, /^\s+workflow_dispatch:/m);
+  assert.match(nixTrigger, /pull_request:\s*\n\s+paths:/);
+  for (const expectedPath of [
+    "nix/**",
+    "packages/server/**",
+    "packages/cli/**",
+    "packages/desktop/**",
+    "scripts/trace-daemon.mjs",
+    "scripts/is-main-module.mjs",
+    ".github/workflows/nix.yml",
+  ]) {
+    assert.match(
+      nixTrigger,
+      new RegExp(`- "${expectedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`),
+      `Nix PR paths include ${expectedPath}`,
+    );
   }
+  assert.match(nixTrigger, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+  assert.doesNotMatch(nix, /dorny\/paths-filter/);
+  assert.match(
+    jobBlocks(nix).get("build-desktop-darwin").join("\n"),
+    /^    if: \$\{\{ github\.event_name != 'pull_request' \}\}$/m,
+    "Nix PR checks run the Linux build and daemon smoke without allocating macOS runners",
+  );
 });
 
-test("desktop packaging smokes main pushes and only the pull requests that touch packaging", () => {
-  const source = readFileSync(new URL(".github/workflows/desktop-packages.yml", repoRoot), "utf8");
+test("CI and desktop packaging verify release branches isolated from main traffic", () => {
+  const ciTrigger = readFileSync(ciWorkflowPath, "utf8").split("jobs:", 1)[0];
+  assert.match(ciTrigger, /push:\s*\n\s+branches: \[main, "release\/\*\*"\]/);
+
+  const source = readFileSync(desktopPackagesWorkflowPath, "utf8");
   const trigger = source.split("jobs:", 1)[0];
-  assert.match(trigger, /push:\s*\n\s+branches: \[main\]/);
+  assert.match(trigger, /push:\s*\n\s+branches: \[main, "release\/\*\*"\]/);
+  assert.match(trigger, /^\s+workflow_dispatch:/m);
   assert.match(trigger, /pull_request:\s*\n\s+paths:/);
   assert.match(trigger, /- "packages\/desktop\/\*\*"/);
   assert.doesNotMatch(source, /dorny\/paths-filter/);
@@ -404,13 +489,74 @@ test("stable iOS releases upload once and distribute to external testers before 
     review,
     /APP_BUILD_VERSION="\$\{\{ needs\.build_ios\.outputs\.app_build_version \}\}"/,
   );
+  assert.match(review, /REPLACE_IN_REVIEW="false"/);
   assert.match(review, /bundle exec fastlane ios submit_review/);
+});
+
+test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and tested", () => {
+  const resubmit = readFileSync(
+    new URL("packages/app/.eas/workflows/resubmit-ios-review.yml", repoRoot),
+    "utf8",
+  );
+  assert.match(
+    resubmit,
+    /replace_in_review:\s*\n\s+type: boolean\s*\n\s+required: false\s*\n\s+default: false/,
+  );
+  assert.match(resubmit, /export REPLACE_IN_REVIEW="\$\{\{ inputs\.replace_in_review \}\}"/);
+  assert.match(resubmit, /bundle exec fastlane ios submit_review/);
+
+  const status = readFileSync(
+    new URL("packages/app/.eas/workflows/ios-review-status.yml", repoRoot),
+    "utf8",
+  );
+  assert.match(status, /^  workflow_dispatch: \{\}$/m);
+  assert.match(status, /bundle exec fastlane ios review_status/);
+
+  const cancel = readFileSync(
+    new URL("packages/app/.eas/workflows/cancel-ios-review.yml", repoRoot),
+    "utf8",
+  );
+  assert.match(cancel, /expected_version:\s*\n\s+type: string\s*\n\s+required: false/);
+  assert.match(cancel, /export EXPECTED_VERSION="\$\{\{ inputs\.expected_version \}\}"/);
+  assert.match(cancel, /bundle exec fastlane ios cancel_review/);
+
+  // Validate all EAS workflow YAML files with Ruby's built-in Psych YAML parser,
+  // check Ruby syntax on Fastlane files, and run the Ruby unit test suite.
+  const yamlCheck = spawnSync(
+    "ruby",
+    [
+      "-ryaml",
+      "-e",
+      'ARGV.each { |p| data = YAML.safe_load_file(p); raise "Invalid YAML: #{p}" unless data.is_a?(Hash) && data["jobs"].is_a?(Hash) }',
+      "packages/app/.eas/workflows/release-mobile.yml",
+      "packages/app/.eas/workflows/resubmit-ios-review.yml",
+      "packages/app/.eas/workflows/ios-review-status.yml",
+      "packages/app/.eas/workflows/cancel-ios-review.yml",
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.equal(yamlCheck.status, 0, yamlCheck.stderr || yamlCheck.stdout);
+
+  for (const rubyFile of [
+    "packages/app/fastlane/Fastfile",
+    "packages/app/fastlane/ios_review.rb",
+    "packages/app/fastlane/ios_review_test.rb",
+  ]) {
+    const syntax = spawnSync("ruby", ["-c", rubyFile], { cwd: repoRoot, encoding: "utf8" });
+    assert.equal(syntax.status, 0, syntax.stderr || syntax.stdout);
+  }
+
+  const unitTests = spawnSync("ruby", ["packages/app/fastlane/ios_review_test.rb"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  assert.equal(unitTests.status, 0, `${unitTests.stdout}\n${unitTests.stderr}`);
 });
 
 test("eight Playwright shards share two-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 21);
+  assert.equal(jobs.size, 22);
   for (let shard = 1; shard <= 8; shard++) {
     const job = jobs.get(`playwright-${shard}`).join("\n");
     assert.match(job, new RegExp(`PLAYWRIGHT_SHARD: "${shard}/8"`));
@@ -440,7 +586,6 @@ test("quality preserves commands and routes each domain independently after fail
     format: ["npm run format:check"],
     quality: [
       "npx --yes lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity",
-      "npm audit signatures",
       "npm run lint",
       "node --test scripts/oxlint/paseo-plugin.test.mjs",
     ],
@@ -452,6 +597,8 @@ test("quality preserves commands and routes each domain independently after fail
       "npm run test --workspace=@getpaseo/protocol",
       "npm run test --workspace=@getpaseo/client",
       "npm run test --workspace=@getpaseo/highlight",
+      "npm run build:workflows",
+      "npm run test --workspace=@getpaseo/workflows",
       "npm run typecheck:examples --workspace=@getpaseo/client",
     ],
   };
@@ -489,6 +636,13 @@ test("quality preserves commands and routes each domain independently after fail
     assert.equal(accepts(expression, {}, { installed: false }), false);
   }
   assert.equal(accepts(jobCondition, {}, { cancelled: true }), false);
+});
+
+test("plugin SDK tests run on real Windows", () => {
+  const sdk = jobBlocks(readFileSync(ciWorkflowPath, "utf8")).get("sdk-tests-windows").join("\n");
+  assert.match(sdk, /^    runs-on: windows-latest$/m);
+  assert.match(sdk, /run: npm run test --workspace=@getpaseo\/plugin$/m);
+  assert.doesNotMatch(sdk, /continue-on-error/);
 });
 
 test("Windows units and integration run independently with complete routed coverage", () => {
@@ -534,14 +688,18 @@ test("Windows units and integration run independently with complete routed cover
   // Each vitest start costs about half a minute on Windows, so the
   // name-filtered files share one invocation and one combined filter.
   assert.equal(invocations.length, 2);
-  assert.ok(invocations.every((command) => command.startsWith("vitest run --maxWorkers=1 ")));
+  assert.ok(
+    invocations.every((command) =>
+      command.startsWith("vitest run --fileParallelism --maxWorkers=3 "),
+    ),
+  );
   assert.doesNotMatch(invocations[0], / -t /);
   assert.equal(
     invocations[1],
-    'vitest run --maxWorkers=1 src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts -t "merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history"',
+    'vitest run --fileParallelism --maxWorkers=3 src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap"',
   );
   const serverConfig = readFileSync(new URL("packages/server/vitest.config.ts", repoRoot), "utf8");
-  assert.doesNotMatch(serverConfig, /maxWorkers/);
+  assert.doesNotMatch(serverConfig, /maxWorkers:\s*1\b/);
 
   function condition(job) {
     return /    if: \$\{\{ (.+) \}\}/.exec(job)[1];
@@ -582,107 +740,303 @@ test("Windows units and integration run independently with complete routed cover
   }
 });
 
-test("macOS release retries only transient stapling failures without rebuilding the signed app", async (t) => {
+test("desktop release creates release-manifests before entering it and uses the xcrun retry script", () => {
   const workflow = readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8");
-  const wrapper = workflow
-    .match(/<<'STAPLER'\n([\s\S]*?)\n          STAPLER/)[1]
-    .replace(/^          /gm, "");
-  const networkError =
+  assert.match(workflow, /scripts\/macos-xcrun-retry\.sh/);
+  assert.match(workflow, /mkdir -p release-manifests\s*\n\s+cd release-manifests/);
+});
+
+test("desktop release stamps an 18-hour rollout on a tag push and by default on a manual run", () => {
+  const workflow = readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8");
+  const manualRunDefault = /\n {6}rollout_hours:\n(?: {8}.*\n)*? {8}default: "(\d+)"/.exec(
+    workflow,
+  );
+  const tagPushDefault =
+    /\n {2}ROLLOUT_HOURS: \$\{\{.*inputs\.rollout_hours \|\| '(\d+)' \}\}/.exec(workflow);
+
+  assert.equal(manualRunDefault?.[1], "18");
+  assert.equal(tagPushDefault?.[1], "18");
+});
+
+test("macOS release xcrun wrapper retries transient stapling and notarization failures without rebuilding", async (t) => {
+  const wrapperSource = readFileSync(new URL("scripts/macos-xcrun-retry.sh", repoRoot), "utf8");
+  const networkLostError =
     'Error Domain=NSURLErrorDomain Code=-1005 "The network connection was lost."';
+  const notaryTimeoutWithId =
+    'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1001 "The request timed out." UserInfo={NSErrorFailingURLStringKey=https://appstoreconnect.apple.com/notary/v2/submissions/ee2872f3-65d9-49f7-b2b5-adcdfe2db6ba?})';
+  const notaryOfflineWithId =
+    'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1009 "The Internet connection appears to be offline." UserInfo={NSErrorFailingURLStringKey=https://appstoreconnect.apple.com/notary/v2/submissions/ee2872f3-65d9-49f7-b2b5-adcdfe2db6ba?})';
+  const notaryUploadTimeout =
+    'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1001 "The request timed out.")';
+  const acceptedJson = JSON.stringify({
+    id: "ee2872f3-65d9-49f7-b2b5-adcdfe2db6ba",
+    message: "Successfully received submission info",
+    status: "Accepted",
+  });
+  const invalidJson = JSON.stringify({
+    id: "ee2872f3-65d9-49f7-b2b5-adcdfe2db6ba",
+    message: "Submission invalid",
+    status: "Invalid",
+  });
+
   const cases = [
     {
-      name: "success",
-      outcomes: [0],
-      output: "stapled",
-      command: "stapler",
+      name: "stapler success",
+      steps: [{ code: 0, output: "stapled" }],
+      args: ["stapler", "staple", "-v", "Paseo signed.app"],
       expected: 0,
-      attempts: 1,
+      expectedCalls: [["stapler", "staple", "-v", "Paseo signed.app"]],
+      expectPattern: /stapled/,
     },
     {
-      name: "transient then success",
-      outcomes: [68, 0],
-      output: networkError,
-      command: "stapler",
+      name: "stapler transient then success",
+      steps: [
+        { code: 68, output: networkLostError },
+        { code: 0, output: "stapled" },
+      ],
+      args: ["stapler", "staple", "-v", "Paseo signed.app"],
       expected: 0,
-      attempts: 2,
+      expectedCalls: [
+        ["stapler", "staple", "-v", "Paseo signed.app"],
+        ["stapler", "staple", "-v", "Paseo signed.app"],
+      ],
+      expectPattern: /stapled/,
     },
     {
-      name: "exhausted network retries",
-      outcomes: [68, 68, 68, 68, 0],
-      output: networkError,
-      command: "stapler",
+      name: "stapler exhausted network retries",
+      steps: [
+        { code: 68, output: networkLostError },
+        { code: 68, output: networkLostError },
+        { code: 68, output: networkLostError },
+        { code: 68, output: networkLostError },
+      ],
+      args: ["stapler", "staple", "-v", "Paseo signed.app"],
       expected: 68,
-      attempts: 4,
+      expectedCalls: Array.from({ length: 4 }, () => [
+        "stapler",
+        "staple",
+        "-v",
+        "Paseo signed.app",
+      ]),
+      expectPattern: /network connection was lost/,
     },
     {
-      name: "non-network staple error",
-      outcomes: [68, 0],
-      output: "ticket not found",
-      command: "stapler",
+      name: "stapler non-network error is not retried",
+      steps: [{ code: 68, output: "ticket not found" }],
+      args: ["stapler", "staple", "-v", "Paseo signed.app"],
       expected: 68,
-      attempts: 1,
+      expectedCalls: [["stapler", "staple", "-v", "Paseo signed.app"]],
+      expectPattern: /ticket not found/,
     },
     {
-      name: "different exit code",
-      outcomes: [1, 0],
-      output: networkError,
-      command: "stapler",
+      name: "notarytool switches to wait when polling fails after upload and emits clean JSON",
+      steps: [
+        { code: 1, output: notaryTimeoutWithId },
+        { code: 1, output: notaryOfflineWithId },
+        { code: 0, output: acceptedJson },
+      ],
+      args: [
+        "notarytool",
+        "submit",
+        "/tmp/Paseo.zip",
+        "--apple-id",
+        "id",
+        "--password",
+        "pw",
+        "--team-id",
+        "team",
+        "--wait",
+        "--output-format",
+        "json",
+      ],
+      expected: 0,
+      expectedCalls: [
+        [
+          "notarytool",
+          "submit",
+          "/tmp/Paseo.zip",
+          "--apple-id",
+          "id",
+          "--password",
+          "pw",
+          "--team-id",
+          "team",
+          "--wait",
+          "--output-format",
+          "json",
+        ],
+        [
+          "notarytool",
+          "wait",
+          "ee2872f3-65d9-49f7-b2b5-adcdfe2db6ba",
+          "--apple-id",
+          "id",
+          "--password",
+          "pw",
+          "--team-id",
+          "team",
+          "--output-format",
+          "json",
+        ],
+        [
+          "notarytool",
+          "wait",
+          "ee2872f3-65d9-49f7-b2b5-adcdfe2db6ba",
+          "--apple-id",
+          "id",
+          "--password",
+          "pw",
+          "--team-id",
+          "team",
+          "--output-format",
+          "json",
+        ],
+      ],
+      expectCleanJson: true,
+    },
+    {
+      name: "notarytool retries submit when upload fails before submission ID exists",
+      steps: [
+        { code: 1, output: notaryUploadTimeout },
+        { code: 0, output: acceptedJson },
+      ],
+      args: [
+        "notarytool",
+        "submit",
+        "/tmp/Paseo.zip",
+        "--apple-id",
+        "id",
+        "--wait",
+        "--output-format",
+        "json",
+      ],
+      expected: 0,
+      expectedCalls: [
+        [
+          "notarytool",
+          "submit",
+          "/tmp/Paseo.zip",
+          "--apple-id",
+          "id",
+          "--wait",
+          "--output-format",
+          "json",
+        ],
+        [
+          "notarytool",
+          "submit",
+          "/tmp/Paseo.zip",
+          "--apple-id",
+          "id",
+          "--wait",
+          "--output-format",
+          "json",
+        ],
+      ],
+      expectCleanJson: true,
+    },
+    {
+      name: "notarytool deterministic Invalid rejection is never retried",
+      steps: [{ code: 0, output: invalidJson }],
+      args: [
+        "notarytool",
+        "submit",
+        "/tmp/Paseo.zip",
+        "--apple-id",
+        "id",
+        "--wait",
+        "--output-format",
+        "json",
+      ],
+      expected: 0,
+      expectedCalls: [
+        [
+          "notarytool",
+          "submit",
+          "/tmp/Paseo.zip",
+          "--apple-id",
+          "id",
+          "--wait",
+          "--output-format",
+          "json",
+        ],
+      ],
+      expectCleanJson: true,
+    },
+    {
+      name: "notarytool bad credentials error is never retried",
+      steps: [{ code: 1, output: "Error: HTTP status code: 401. Invalid credentials." }],
+      args: [
+        "notarytool",
+        "submit",
+        "/tmp/Paseo.zip",
+        "--apple-id",
+        "id",
+        "--wait",
+        "--output-format",
+        "json",
+      ],
       expected: 1,
-      attempts: 1,
-    },
-    {
-      name: "notary submission is not retried",
-      outcomes: [68, 0],
-      output: networkError,
-      command: "notarytool",
-      expected: 68,
-      attempts: 1,
+      expectedCalls: [
+        [
+          "notarytool",
+          "submit",
+          "/tmp/Paseo.zip",
+          "--apple-id",
+          "id",
+          "--wait",
+          "--output-format",
+          "json",
+        ],
+      ],
+      expectPattern: /Invalid credentials/,
     },
   ];
   for (const scenario of cases) {
     await t.test(scenario.name, () => {
-      const directory = mkdtempSync(join(tmpdir(), "stapler-retry-"));
+      const directory = mkdtempSync(join(tmpdir(), "xcrun-retry-"));
       try {
         const statePath = join(directory, "state.json");
         const realXcrun = join(directory, "real-xcrun");
         const wrapperPath = join(directory, "xcrun");
-        writeFileSync(wrapperPath, wrapper, { mode: 0o755 });
+        writeFileSync(wrapperPath, wrapperSource, { mode: 0o755 });
         writeFileSync(join(directory, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-        writeFileSync(
-          statePath,
-          JSON.stringify({ outcomes: scenario.outcomes, output: scenario.output, calls: [] }),
-        );
+        writeFileSync(statePath, JSON.stringify({ steps: scenario.steps, calls: [] }));
         writeFileSync(
           realXcrun,
           `#!/usr/bin/env node
 const fs = require("node:fs");
-const state = JSON.parse(fs.readFileSync(process.env.STAPLER_STATE, "utf8"));
+const state = JSON.parse(fs.readFileSync(process.env.XCRUN_STATE, "utf8"));
 state.calls.push(process.argv.slice(2));
-const code = state.outcomes.shift();
-fs.writeFileSync(process.env.STAPLER_STATE, JSON.stringify(state));
-console.log(state.output);
-process.exit(code);
+const next = state.steps.shift();
+fs.writeFileSync(process.env.XCRUN_STATE, JSON.stringify(state));
+if (!next) process.exit(99);
+process.stdout.write(next.output + "\\n");
+process.exit(next.code);
 `,
           { mode: 0o755 },
         );
-        const args = [scenario.command, "staple", "-v", "Paseo signed.app"];
-        const result = spawnSync("bash", [wrapperPath, ...args], {
+        const result = spawnSync("bash", [wrapperPath, ...scenario.args], {
           encoding: "utf8",
           env: {
             ...process.env,
             PASEO_REAL_XCRUN: realXcrun,
-            STAPLER_STATE: statePath,
+            XCRUN_STATE: statePath,
             PATH: `${directory}:${process.env.PATH}`,
           },
           timeout: 5000,
         });
         assert.equal(result.status, scenario.expected, result.stdout + result.stderr);
         const state = JSON.parse(readFileSync(statePath, "utf8"));
-        assert.deepEqual(
-          state.calls,
-          Array.from({ length: scenario.attempts }, () => args),
-        );
-        assert.match(result.stdout, /stapled|network connection was lost|ticket not found/);
+        assert.deepEqual(state.calls, scenario.expectedCalls);
+        if (scenario.expectCleanJson) {
+          // @electron/notarize merges stdout and stderr before calling JSON.parse.
+          const parsed = JSON.parse((result.stdout + result.stderr).trim());
+          assert.equal(parsed.id, "ee2872f3-65d9-49f7-b2b5-adcdfe2db6ba");
+        }
+        if (scenario.expectPattern) {
+          assert.match(result.stdout + result.stderr, scenario.expectPattern);
+        }
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }

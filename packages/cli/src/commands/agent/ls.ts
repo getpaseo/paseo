@@ -5,6 +5,7 @@ import { fetchAllAgents } from "../../utils/agent-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 import { collectMultiple } from "../../utils/command-options.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
+import { resolveDisplayModel } from "./display-model.js";
 
 type FetchAgentsOptions = NonNullable<
   Parameters<Awaited<ReturnType<typeof connectToDaemon>>["fetchAgents"]>[0]
@@ -25,8 +26,11 @@ export function addLsOptions(cmd: Command): Command {
     .option("--thinking <id>", "Filter by thinking option ID");
 }
 
-/** Agent list item for display */
-export interface AgentListItem {
+/** Agent list item for structured output and table display. */
+export interface AgentListItem extends Pick<
+  AgentSnapshotPayload,
+  "createdAt" | "updatedAt" | "lastUserMessageAt" | "archivedAt" | "backgroundWork"
+> {
   id: string;
   shortId: string;
   name: string;
@@ -36,6 +40,8 @@ export interface AgentListItem {
   cwd: string;
   created: string;
   background: boolean;
+  labels: Record<string, string>;
+  workspaceId: string | null;
 }
 
 /** Helper to get relative time string */
@@ -57,13 +63,6 @@ function shortenPath(path: string): string {
     return "~" + path.slice(home.length);
   }
   return path;
-}
-
-function normalizeModelId(modelId: string | null | undefined): string | null {
-  if (typeof modelId !== "string") return null;
-  const normalized = modelId.trim();
-  if (!normalized || normalized.toLowerCase() === "default") return null;
-  return normalized;
 }
 
 /** Schema for agent ls output */
@@ -101,7 +100,7 @@ const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
 
 /** Transform agent snapshot to AgentListItem */
 function toListItem(agent: AgentSnapshotPayload): AgentListItem {
-  const model = normalizeModelId(agent.runtimeInfo?.model) ?? normalizeModelId(agent.model);
+  const model = resolveDisplayModel(agent);
   return {
     id: agent.id,
     shortId: agent.id.slice(0, 7),
@@ -111,7 +110,14 @@ function toListItem(agent: AgentSnapshotPayload): AgentListItem {
     status: agent.status,
     cwd: shortenPath(agent.cwd),
     created: relativeTime(agent.createdAt),
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+    lastUserMessageAt: agent.lastUserMessageAt,
+    archivedAt: agent.archivedAt,
+    backgroundWork: agent.backgroundWork,
     background: agent.background === true,
+    labels: agent.labels,
+    workspaceId: agent.workspaceId ?? null,
   };
 }
 

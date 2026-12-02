@@ -108,6 +108,8 @@ export type UserComposerAttachment =
   | { kind: "file"; attachment: UploadedFileAttachment }
   | WorkspaceFileComposerAttachment
   | PluginResourceComposerAttachment
+  // An attachment taken back from a queued message. The host already holds it in wire form.
+  | { kind: "agent_attachment"; attachment: AgentAttachment }
   | { kind: "forge_issue"; item: ForgeSearchItem }
   | { kind: "forge_change_request"; item: ForgeSearchItem }
   // COMPAT(githubAttachmentKinds): legacy persisted attachment kinds retained
@@ -178,6 +180,7 @@ export interface AttachmentStore {
   readonly storageType: AttachmentStorageType;
   save(input: SaveAttachmentInput): Promise<AttachmentMetadata>;
   encodeBase64(input: EncodeAttachmentInput): Promise<string>;
+  readBytes(input: EncodeAttachmentInput): Promise<Uint8Array>;
   resolvePreviewUrl(input: ResolvePreviewUrlInput): Promise<string>;
   releasePreviewUrl?(input: ReleasePreviewUrlInput): Promise<void>;
   delete(input: DeleteAttachmentInput): Promise<void>;
