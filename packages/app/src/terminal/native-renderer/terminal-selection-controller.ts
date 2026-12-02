@@ -21,7 +21,10 @@ interface Ports {
   onMoveHandle(coordinate: TerminalBufferCoordinate): void;
   onLongPress(point: TerminalSelectionPoint): void;
   onTap(): void;
+  /** Moves local scrollback while a selection handle is held at the edge. */
   onScroll(direction: "up" | "down", rows: number): void;
+  /** A vertical swipe crossed `rows` cell heights; `point` is where the finger is now. */
+  onSwipe(direction: "up" | "down", rows: number, point: TerminalSelectionPoint): void;
   schedule(callback: () => void, delay: number): number;
   cancel(timer: number): void;
 }
@@ -191,7 +194,7 @@ export function createTerminalSelectionController(ports: Ports) {
         if (press.scrolling && height > 0) {
           const rows = Math.trunc(press.remainder / height);
           press.remainder -= rows * height;
-          if (rows) ports.onScroll(rows > 0 ? "up" : "down", Math.abs(rows));
+          if (rows) ports.onSwipe(rows > 0 ? "up" : "down", Math.abs(rows), point);
         }
       }
     },
