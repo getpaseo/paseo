@@ -2815,9 +2815,9 @@ export const ar: TranslationResources = {
       title: "عام",
       sending: "الإرسال",
       setup: {
-        label: "الإعداد الأولي",
-        description: "أعد المرور على المظهر والمزوّدين والمشاريع وإقران الهاتف",
-        action: "إظهار الإعداد مجددًا",
+        label: "الإعداد",
+        description: "أعد تشغيل دليل الترحيب",
+        action: "عرض",
       },
       pluginExecutionBypass: {
         label: "تشغيل الإضافات دون سؤال",

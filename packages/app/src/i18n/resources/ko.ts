@@ -2791,9 +2791,9 @@ export const ko: TranslationResources = {
       title: "일반",
       sending: "전송",
       setup: {
-        label: "초기 설정",
-        description: "모양, 제공자, 프로젝트, 휴대폰 페어링을 다시 진행합니다",
-        action: "설정 다시 보기",
+        label: "설정",
+        description: "시작 가이드를 다시 엽니다",
+        action: "보기",
       },
       pluginExecutionBypass: {
         label: "확인 없이 플러그인 실행",

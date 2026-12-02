@@ -2837,10 +2837,9 @@ export const es: TranslationResources = {
       title: "General",
       sending: "Envío",
       setup: {
-        label: "Configuración inicial",
-        description:
-          "Vuelve a recorrer apariencia, proveedores, proyectos y emparejamiento del teléfono",
-        action: "Mostrar configuración de nuevo",
+        label: "Configuración",
+        description: "Volver a abrir la guía de bienvenida",
+        action: "Mostrar",
       },
       pluginExecutionBypass: {
         label: "Ejecutar plugins sin preguntar",

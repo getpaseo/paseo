@@ -2822,9 +2822,9 @@ export const ptBR: TranslationResources = {
       title: "Geral",
       sending: "Envio",
       setup: {
-        label: "Configuração inicial",
-        description: "Rever aparência, provedores, projetos e pareamento do celular",
-        action: "Mostrar configuração novamente",
+        label: "Configuração",
+        description: "Abrir o guia de boas-vindas novamente",
+        action: "Mostrar",
       },
       pluginExecutionBypass: {
         label: "Executar plugins sem perguntar",

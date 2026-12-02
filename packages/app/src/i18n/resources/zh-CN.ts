@@ -2753,9 +2753,9 @@ export const zhCN: TranslationResources = {
       title: "通用",
       sending: "发送",
       setup: {
-        label: "首次设置",
-        description: "重新设置外观、提供方、项目和手机配对",
-        action: "再次显示设置",
+        label: "设置",
+        description: "重新打开欢迎指南",
+        action: "显示",
       },
       pluginExecutionBypass: {
         label: "无需询问直接运行插件",

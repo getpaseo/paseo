@@ -2931,9 +2931,9 @@ export const en = {
       title: "General",
       sending: "Sending",
       setup: {
-        label: "First-run setup",
-        description: "Walk through appearance, providers, projects and phone pairing again",
-        action: "Show setup again",
+        label: "Setup",
+        description: "Run the welcome guide again",
+        action: "Show",
       },
       pluginExecutionBypass: {
         label: "Run plugins without asking",
