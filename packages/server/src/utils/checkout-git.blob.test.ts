@@ -1,9 +1,17 @@
+import assert from "node:assert/strict";
 import { describe, expect, test, beforeAll, afterAll } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getGitBlob } from "./checkout-git.js";
+import { getGitBlob, type GitBlobResult } from "./checkout-git.js";
+
+function assertBlobStatus<S extends GitBlobResult["status"]>(
+  result: GitBlobResult,
+  expected: S,
+): asserts result is Extract<GitBlobResult, { status: S }> {
+  assert.strictEqual(result.status, expected);
+}
 
 describe("getGitBlob", () => {
   let repoDir: string;
@@ -34,14 +42,12 @@ describe("getGitBlob", () => {
       path: "test.png",
     });
 
-    expect(result.status).toBe("ok");
-    if (result.status === "ok") {
-      expect(result.mimeType).toBe("image/png");
-      expect(result.size).toBe(8);
-      expect(Buffer.from(result.base64Data, "base64")).toEqual(
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      );
-    }
+    assertBlobStatus(result, "ok");
+    expect(result.mimeType).toBe("image/png");
+    expect(result.size).toBe(8);
+    expect(Buffer.from(result.base64Data, "base64")).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
   });
 
   test("returns missing for nonexistent file", async () => {
@@ -62,9 +68,7 @@ describe("getGitBlob", () => {
       maxBytes: 4, // size is 8
     });
 
-    expect(result.status).toBe("too_large");
-    if (result.status === "too_large") {
-      expect(result.size).toBe(8);
-    }
+    assertBlobStatus(result, "too_large");
+    expect(result.size).toBe(8);
   });
 });

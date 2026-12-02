@@ -25,6 +25,8 @@ interface DiffDocumentBaseProps {
 export interface WorkingDiffMode {
   cwd?: string;
   baseRef?: string;
+  targetRef?: string;
+  diffRefreshKey?: string | number;
   kind: "working";
   reviewActions?: InlineReviewActions;
   onFilePress?: (path: string) => void;
