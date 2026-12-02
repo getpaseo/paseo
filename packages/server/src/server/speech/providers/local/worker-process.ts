@@ -89,13 +89,17 @@ const sttModels = createSttModelCache<LoadedSttModel>({
   },
 });
 
+// Each owner keeps the model it last used, so voice and dictation can run different languages on
+// one model without reloading it. Batch transcription has no language and must not evict either.
 function getSttModel(params: {
+  owner: "voice" | "dictation" | "batch-transcription";
   config: LocalSpeechWorkerConfig;
   model: "voice" | "dictation";
   language?: string;
 }): LoadedSttModel {
-  const { config, model, language } = params;
+  const { owner, config, model, language } = params;
   return sttModels.get({
+    owner,
     modelsDir: config.modelsDir,
     modelId: sttModelId(config, model),
     language,
@@ -202,6 +206,7 @@ async function createSession(
 
   const model = message.kind === "voiceStt" ? "voice" : "dictation";
   const { engine, provider } = getSttModel({
+    owner: model,
     config: message.config,
     model,
     language: message.language,
@@ -285,6 +290,7 @@ async function handleRequest(message: LocalSpeechWorkerRequest): Promise<void> {
 
   if (message.type === "stt.transcribe") {
     const result = await getSttModel({
+      owner: "batch-transcription",
       config: message.config,
       model: message.model,
     }).provider.transcribeAudio(workerBytesToBuffer(message.audio), message.format);
