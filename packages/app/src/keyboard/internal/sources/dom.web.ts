@@ -1,6 +1,7 @@
 import { resolveKeyboardFocusScope } from "../../focus-scope";
 import { setCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { keyBelongsToDomPopover } from "../dom-popover";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import type { KeyboardSourceHandlers } from "./contract";
 export function attachDomKeyboardSource(handlers: KeyboardSourceHandlers): () => void {
   const down = (event: KeyboardEvent) => {
@@ -14,7 +15,7 @@ export function attachDomKeyboardSource(handlers: KeyboardSourceHandlers): () =>
         metaKey: event.metaKey,
         shiftKey: event.shiftKey,
         repeat: event.repeat,
-        isComposing: event.isComposing || event.keyCode === 229,
+        isComposing: isImeComposingKeyboardEvent(event),
         preventDefault: () => event.preventDefault(),
         stopPropagation: () => event.stopImmediatePropagation(),
       },

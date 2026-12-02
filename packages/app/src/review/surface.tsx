@@ -36,6 +36,7 @@ import {
   type ReviewDraftComment,
 } from "./store";
 import { buildReviewableDiffTargetKey, type ReviewableDiffTarget } from "@/utils/diff-layout";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import {
   INLINE_REVIEW_EDITOR_HEIGHT,
   INLINE_REVIEW_GAP,
@@ -430,6 +431,7 @@ export function InlineReviewEditor({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposingKeyboardEvent(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

@@ -59,6 +59,8 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     // measured height at the previous content, so an emptied draft keeps several lines. Render
     // again after every edit so `defaultValue` carries the current text and the input is
     // re-measured. Only this leaf renders; the composer stays isolated from typing.
+    // The write does not end an IME composition: ReactEditText drops a JS text update whose
+    // event count is stale, and when the text is equal it carries the composing span over.
     const [, bumpTextRevision] = useReducer((revision: number) => revision + 1, 0);
 
     const assignInputRef = useCallback((input: NativeInput | null) => {

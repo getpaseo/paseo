@@ -24,7 +24,10 @@ import {
   type TextInputKeyPressEventData,
   type ViewStyle,
 } from "react-native";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import {
+  EditingTextInput as TextInput,
+  type EditingTextInputHandle,
+} from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
@@ -229,20 +232,23 @@ function EntryNameInputRow({
 }: EntryNameInputRowProps) {
   const { t } = useTranslation();
   const [name, setName] = useState(initialName);
+  const inputRef = useRef<EditingTextInputHandle>(null);
   const settledRef = useRef(false);
 
+  // Read the field, not `name`: a blur that ends an IME composition publishes the composed
+  // text in the same event, before React renders it into `name`.
   const commit = useCallback(() => {
     if (settledRef.current) {
       return;
     }
     settledRef.current = true;
-    const trimmed = name.trim();
+    const trimmed = (inputRef.current?.getText() ?? "").trim();
     if (!trimmed) {
       onCancel();
       return;
     }
     onCommit(trimmed);
-  }, [name, onCancel, onCommit]);
+  }, [onCancel, onCommit]);
 
   const handleKeyPress = useCallback(
     (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
@@ -266,8 +272,9 @@ function EntryNameInputRow({
           )}
         </View>
         <TextInput
+          ref={inputRef}
           autoFocus
-          initialValue={name}
+          initialValue={initialName}
           onChangeText={setName}
           onSubmitEditing={commit}
           onBlur={commit}

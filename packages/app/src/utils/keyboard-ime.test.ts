@@ -20,6 +20,12 @@ describe("isImeComposingKeyboardEvent", () => {
     ).toBe(true);
   });
 
+  it("ignores keys the IME is processing", () => {
+    expect(isImeComposingKeyboardEvent({ key: "Process", isComposing: false, keyCode: 0 })).toBe(
+      true,
+    );
+  });
+
   it("keeps regular keyboard events eligible for shortcuts", () => {
     expect(
       isImeComposingKeyboardEvent({

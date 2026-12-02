@@ -169,10 +169,7 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
         ctrlKey?: boolean;
         metaKey?: boolean;
         altKey?: boolean;
-        isComposing?: boolean;
-        keyCode?: number;
       };
-      if (isImeComposingKeyboardEvent(key)) return;
       const shortcut = {
         key: key.key,
         metaKey: key.metaKey === true,

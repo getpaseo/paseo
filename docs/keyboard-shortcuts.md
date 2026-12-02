@@ -77,7 +77,10 @@ open modal rise above its own children and creates competing focus traps.
 Declare Enter and arrow keys only while the surface owns them. Native sources
 use the top overlay's declarations to take those keys before text controls edit.
 Backspace stays with the focused input. Composition confirmation must not select
-an overlay row or submit the composer.
+an overlay row or submit the composer. Raw `keydown` handlers check
+`isImeComposingKeyboardEvent` (`packages/app/src/utils/keyboard-ime.ts`): WebKit reports
+the Enter and Escape that confirm or cancel a candidate with `isComposing: false` and
+`keyCode: 229`.
 
 Android modals have their own windows. Observe them through React Native's
 `ExtraWindowEventListener` as well as the activity window. The dev client bypasses

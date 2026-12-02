@@ -395,6 +395,30 @@ describe("InlineReviewEditor", () => {
     expect(onSave).toHaveBeenCalledWith("ready");
   });
 
+  it("leaves Escape and Mod+Enter to an active IME composition", () => {
+    const onCancel = vi.fn();
+    const onSave = vi.fn();
+    const { getByTestId } = render(
+      <ReviewEditorFixture
+        initialBody="ready"
+        onCancel={onCancel}
+        onSave={onSave}
+        testID="editor"
+      />,
+    );
+    const input = getByTestId("editor-input");
+
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    // WebKit reports keys that act on an IME candidate with keyCode 229.
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Enter", metaKey: true, isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", metaKey: true, keyCode: 229 });
+
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it("does not show shortcut hints in the action buttons", () => {
     window.matchMedia = vi.fn().mockReturnValue({
       matches: true,
