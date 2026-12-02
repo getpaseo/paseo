@@ -149,4 +149,27 @@ describe("SessionAuthorization", () => {
     expect(parseDaemonPermissions(["hub.execute", "hub.execute"])).toEqual(["hub.execute"]);
     expect(() => parseDaemonPermissions(["hub.execution.*"])).toThrow("Invalid daemon permission");
   });
+
+  test("authorizes agent.queue operations with workspace.read, workspace.write, and hub.execute", () => {
+    const readOnly = new SessionAuthorization(["workspace.read"]);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.sync.request"))).toBe(true);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(false);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(false);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.sync.response"))).toBe(true);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.update"))).toBe(true);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(false);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(false);
+
+    const writer = new SessionAuthorization(["workspace.write"]);
+    expect(writer.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(true);
+    expect(writer.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(true);
+    expect(writer.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(true);
+    expect(writer.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
+
+    const hub = new SessionAuthorization(["hub.execute"]);
+    expect(hub.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(true);
+    expect(hub.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(true);
+    expect(hub.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(true);
+    expect(hub.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
+  });
 });

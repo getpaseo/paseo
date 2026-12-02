@@ -292,6 +292,26 @@ describe("spawnProcess", () => {
   );
 
   test.skipIf(process.platform === "win32")(
+    "passes a bare command to the launch wrapper after the PATH cache is warm",
+    async () => {
+      const { firstGit, env } = createGitPath();
+      await runToCompletion(spawnProcess("git", [], { env }));
+      await settleSpawnCommandResolutions();
+      const cached = spawnProcess("git", [], { env });
+      expect(cached.spawnfile).toBe(firstGit);
+      await runToCompletion(cached);
+
+      const wrapped = spawnProcess("git", ["--version"], {
+        env,
+        wrap: [process.execPath, "-p", "JSON.stringify(process.argv.slice(1))", "--"],
+      });
+      const { code, stdout } = await runToCompletion(wrapped);
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout)).toEqual(["git", "--version"]);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
     "finds the next git on PATH after the cached executable is removed",
     async () => {
       const { firstGit, secondGit, env } = createGitPath();
