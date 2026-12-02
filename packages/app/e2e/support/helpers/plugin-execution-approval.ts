@@ -1,0 +1,166 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { pluginRequirements } from "./plugin-fixture";
+
+export interface ClientProbePluginSpec {
+  id: string;
+  name: string;
+  sidebarTitle: string;
+  markerKey: string;
+}
+
+export async function createClientProbePlugin(spec: ClientProbePluginSpec): Promise<{
+  directory: string;
+  cleanup: () => Promise<void>;
+}> {
+  const directory = await mkdtemp(path.join(tmpdir(), `paseo-plugin-approval-${spec.id}-`));
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({
+      id: spec.id,
+      name: spec.name,
+      requirements: pluginRequirements,
+    }),
+  );
+  await writeFile(
+    path.join(directory, "index.server.ts"),
+    `export default function contribute() { return () => {}; }\n`,
+  );
+  await writeFile(
+    path.join(directory, "index.client.tsx"),
+    `import React from "react";
+import { Text, View } from "react-native";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
+
+const executed = (globalThis.__paseoPluginExecutions = globalThis.__paseoPluginExecutions || []);
+executed.push(${JSON.stringify(spec.markerKey)});
+
+function ProbeScreen({ theme }) {
+  return (
+    <View style={{ flex: 1, padding: 24 }}>
+      <Text style={{ color: theme.colors.foreground }}>${spec.name} screen</Text>
+    </View>
+  );
+}
+
+function ProbeItem({ currentScreen, openScreen }) {
+  return (
+    <SidebarRow
+      icon="Puzzle"
+      active={currentScreen?.screenId === "main"}
+      onPress={() => openScreen({ screenId: "main" })}
+    />
+  );
+}
+
+export default function contribute(client) {
+  client.addScreen({ id: "main", title: ${JSON.stringify(spec.sidebarTitle)}, Component: ProbeScreen });
+  client.addSidebarHeaderItem({
+    id: "main",
+    title: ${JSON.stringify(spec.sidebarTitle)},
+    Component: ProbeItem,
+  });
+  return () => {};
+}
+`,
+  );
+  return {
+    directory,
+    cleanup: () => rm(directory, { recursive: true, force: true }),
+  };
+}
+
+export async function withInstalledClientPlugins<T>(
+  specs: readonly ClientProbePluginSpec[],
+  run: () => Promise<T>,
+): Promise<T> {
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const previous = await client.getDaemonConfig();
+  const created: Array<{ id: string; cleanup: () => Promise<void> }> = [];
+  try {
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    for (const spec of specs) {
+      const fixture = await createClientProbePlugin(spec);
+      created.push({ id: spec.id, cleanup: fixture.cleanup });
+      await client.installDirectoryPlugin(fixture.directory);
+    }
+    return await run();
+  } finally {
+    for (const item of created.toReversed()) {
+      await client.removePlugin(item.id).catch(() => undefined);
+    }
+    await client
+      .patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false })
+      .catch(() => undefined);
+    await client.close().catch(() => undefined);
+    for (const item of created) {
+      await item.cleanup().catch(() => undefined);
+    }
+  }
+}
+
+export function pluginApprovalSheet(page: Page): Locator {
+  return page.getByTestId("plugin-execution-approval");
+}
+
+export async function expectPluginApprovalPrompt(
+  page: Page,
+  expected: { pluginId: string; progress?: string },
+): Promise<void> {
+  await expect(pluginApprovalSheet(page)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("plugin-execution-approval-plugin")).toContainText(
+    expected.pluginId,
+  );
+  if (expected.progress) {
+    await expect(page.getByTestId("plugin-execution-approval-progress")).toHaveText(
+      expected.progress,
+    );
+  }
+}
+
+export async function allowPluginExecution(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
+}
+
+export async function declinePluginExecution(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Don't allow", exact: true }).click();
+}
+
+export async function getExecutedPluginMarkers(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const raw = (globalThis as { __paseoPluginExecutions?: unknown }).__paseoPluginExecutions;
+    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
+  });
+}
+
+export async function expectExecutedPluginMarkers(
+  page: Page,
+  expected: readonly string[],
+): Promise<void> {
+  await expect.poll(() => getExecutedPluginMarkers(page)).toEqual(expected);
+}
+
+export async function expectExecutedPluginMarkersContain(
+  page: Page,
+  marker: string,
+): Promise<void> {
+  await expect.poll(() => getExecutedPluginMarkers(page)).toContain(marker);
+}
+
+export async function reloadKeepingPersistedState(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const nonce = localStorage.getItem("@paseo:e2e-seed-nonce");
+    if (!nonce) throw new Error("Expected e2e seed nonce before reload");
+    localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
+  });
+  await page.reload();
+}
+
+export async function ensureArtifactsDir(repoRoot: string): Promise<string> {
+  const dir = path.join(repoRoot, ".artifacts");
+  await mkdir(dir, { recursive: true });
+  return dir;
+}

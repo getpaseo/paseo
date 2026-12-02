@@ -1,0 +1,235 @@
+import { describe, expect, it } from "vitest";
+import { PluginExecutionApprovals } from "./store";
+import type { PluginExecutionApprovalStorage } from "./storage";
+
+class MemoryStorage implements PluginExecutionApprovalStorage {
+  readonly values = new Map<string, string>();
+  writes = 0;
+
+  async getItem(key: string): Promise<string | null> {
+    return this.values.get(key) ?? null;
+  }
+
+  async setItem(key: string, value: string): Promise<void> {
+    this.writes += 1;
+    this.values.set(key, value);
+  }
+
+  async removeItem(key: string): Promise<void> {
+    this.values.delete(key);
+  }
+}
+
+describe("PluginExecutionApprovals", () => {
+  it("fails closed before storage hydrates and loads persisted decisions once hydrated", async () => {
+    const storage = new MemoryStorage();
+    const first = new PluginExecutionApprovals(storage);
+    await first.load();
+    first.reconcileHostPlugins("host-a", ["alpha", "beta"]);
+    first.answer(first.getQueueState().current!.id, "approved");
+    first.answer(first.getQueueState().current!.id, "declined");
+    await first.flushPersistence();
+
+    const reloaded = new PluginExecutionApprovals(storage);
+    expect(reloaded.isHydrated()).toBe(false);
+    expect(reloaded.isApproved("host-a", "alpha")).toBe(false);
+
+    await reloaded.load();
+    expect(reloaded.isHydrated()).toBe(true);
+    expect(reloaded.isApproved("host-a", "alpha")).toBe(true);
+    expect(reloaded.getDecision("host-a", "alpha")).toBe("approved");
+    expect(reloaded.getDecision("host-a", "beta")).toBe("declined");
+    expect(reloaded.isApproved("host-b", "alpha")).toBe(false);
+
+    // Reconciling already-decided plugins does not enqueue any prompts.
+    reloaded.reconcileHostPlugins("host-a", ["alpha", "beta"]);
+    expect(reloaded.getQueueState().current).toBeNull();
+  });
+
+  it("queues stacked plugins sequentially, tracks batch progress, and ignores stale request IDs", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+
+    approvals.reconcileHostPlugins("host-a", ["alpha", "beta", "gamma"]);
+    const firstState = approvals.getQueueState();
+    expect(firstState.current).toMatchObject({ serverId: "host-a", pluginId: "alpha" });
+    expect(firstState.step).toBe(1);
+    expect(firstState.totalInBatch).toBe(3);
+    expect(firstState.pendingCount).toBe(3);
+    // Stable snapshot reference when nothing changed.
+    expect(approvals.getQueueState()).toBe(firstState);
+
+    const firstId = firstState.current!.id;
+    // Duplicate reconciliation does not duplicate queued items.
+    approvals.reconcileHostPlugins("host-a", ["alpha", "beta", "gamma"]);
+    expect(approvals.getQueueState().pendingCount).toBe(3);
+
+    // Answer the first item.
+    approvals.answer(firstId, "approved");
+    const secondState = approvals.getQueueState();
+    expect(secondState.current).toMatchObject({ serverId: "host-a", pluginId: "beta" });
+    expect(secondState.step).toBe(2);
+    expect(secondState.totalInBatch).toBe(3);
+    expect(approvals.isApproved("host-a", "alpha")).toBe(true);
+    expect(approvals.isApproved("host-a", "beta")).toBe(false);
+
+    // Re-answering the stale first request ID must NOT answer beta!
+    approvals.answer(firstId, "approved");
+    expect(approvals.getQueueState().current?.pluginId).toBe("beta");
+    expect(approvals.getDecision("host-a", "beta")).toBeNull();
+
+    // Decline beta, then approve gamma.
+    approvals.answer(secondState.current!.id, "declined");
+    expect(approvals.getDecision("host-a", "beta")).toBe("declined");
+    expect(approvals.getQueueState()).toMatchObject({
+      current: { serverId: "host-a", pluginId: "gamma" },
+      step: 3,
+      totalInBatch: 3,
+      pendingCount: 1,
+    });
+
+    approvals.answer(approvals.getQueueState().current!.id, "approved");
+    expect(approvals.getQueueState()).toEqual({
+      current: null,
+      step: 0,
+      totalInBatch: 0,
+      pendingCount: 0,
+    });
+  });
+
+  it("isolates approvals per host and supports multi-host queued prompts", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+
+    approvals.reconcileHostPlugins("host-a", ["shared-plugin"]);
+    approvals.reconcileHostPlugins("host-b", ["shared-plugin"]);
+
+    expect(approvals.getQueueState()).toMatchObject({
+      current: { serverId: "host-a", pluginId: "shared-plugin" },
+      step: 1,
+      totalInBatch: 2,
+    });
+
+    approvals.answer(approvals.getQueueState().current!.id, "approved");
+    expect(approvals.isApproved("host-a", "shared-plugin")).toBe(true);
+    expect(approvals.isApproved("host-b", "shared-plugin")).toBe(false);
+    expect(approvals.getQueueState()).toMatchObject({
+      current: { serverId: "host-b", pluginId: "shared-plugin" },
+      step: 2,
+      totalInBatch: 2,
+    });
+  });
+
+  it("dismisses the active queue by declining remaining prompts cleanly", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+
+    approvals.reconcileHostPlugins("host-a", ["alpha", "beta", "gamma"]);
+    approvals.answer(approvals.getQueueState().current!.id, "approved");
+    approvals.dismissQueue();
+
+    expect(approvals.getQueueState()).toEqual({
+      current: null,
+      step: 0,
+      totalInBatch: 0,
+      pendingCount: 0,
+    });
+    expect(approvals.getDecision("host-a", "alpha")).toBe("approved");
+    expect(approvals.getDecision("host-a", "beta")).toBe("declined");
+    expect(approvals.getDecision("host-a", "gamma")).toBe("declined");
+  });
+
+  it("prunes stale queued prompts when plugins disappear or a host disconnects", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+
+    approvals.reconcileHostPlugins("host-a", ["alpha", "beta"]);
+    approvals.reconcileHostPlugins("host-b", ["gamma"]);
+    expect(approvals.getQueueState().totalInBatch).toBe(3);
+
+    // beta removed from host-a while alpha is showing.
+    approvals.reconcileHostPlugins("host-a", ["alpha"]);
+    expect(approvals.getQueueState()).toMatchObject({
+      current: { serverId: "host-a", pluginId: "alpha" },
+      step: 1,
+      totalInBatch: 2,
+      pendingCount: 2,
+    });
+
+    // host-a disconnects: its pending prompts are dropped, host-b's stays.
+    approvals.clearHostPending("host-a");
+    expect(approvals.getQueueState()).toMatchObject({
+      current: { serverId: "host-b", pluginId: "gamma" },
+      step: 1,
+      totalInBatch: 1,
+      pendingCount: 1,
+    });
+  });
+
+  it("clears persisted decisions and pending prompts on host trust reset or plugin removal", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+
+    approvals.setDecision("host-a", "alpha", "approved");
+    approvals.setDecision("host-a", "beta", "declined");
+    approvals.setDecision("host-b", "alpha", "approved");
+    approvals.reconcileHostPlugins("host-a", ["gamma"]);
+
+    approvals.clearPlugin("host-a", "beta");
+    expect(approvals.getDecision("host-a", "beta")).toBeNull();
+    expect(approvals.getDecision("host-a", "alpha")).toBe("approved");
+
+    approvals.clearHost("host-a");
+    expect(approvals.getDecision("host-a", "alpha")).toBeNull();
+    expect(approvals.getQueueState().current).toBeNull();
+    expect(approvals.getDecision("host-b", "alpha")).toBe("approved");
+
+    await approvals.flushPersistence();
+    const reloaded = new PluginExecutionApprovals(storage);
+    await reloaded.load();
+    expect(reloaded.getDecision("host-a", "alpha")).toBeNull();
+    expect(reloaded.getDecision("host-b", "alpha")).toBe("approved");
+  });
+
+  it("fails closed and clears corrupt persisted data", async () => {
+    const storage = new MemoryStorage();
+    storage.values.set("@paseo:plugin-execution-approvals", "{not valid json");
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+
+    expect(approvals.isHydrated()).toBe(true);
+    expect(approvals.isApproved("host-a", "alpha")).toBe(false);
+    expect(storage.values.has("@paseo:plugin-execution-approvals")).toBe(false);
+  });
+
+  it("preserves mutations made while storage hydration is still in flight", async () => {
+    const deferred = Promise.withResolvers<string | null>();
+    const storage: PluginExecutionApprovalStorage = {
+      getItem: () => deferred.promise,
+      setItem: async () => undefined,
+      removeItem: async () => undefined,
+    };
+    const approvals = new PluginExecutionApprovals(storage);
+    const loading = approvals.load();
+
+    approvals.setDecision("host-a", "alpha", "declined");
+    approvals.clearHost("host-b");
+
+    deferred.resolve(
+      JSON.stringify({
+        "host-a": { alpha: "approved", gamma: "approved" },
+        "host-b": { beta: "approved" },
+      }),
+    );
+    await loading;
+
+    expect(approvals.getDecision("host-a", "alpha")).toBe("declined");
+    expect(approvals.getDecision("host-a", "gamma")).toBe("approved");
+    expect(approvals.getDecision("host-b", "beta")).toBeNull();
+  });
+});

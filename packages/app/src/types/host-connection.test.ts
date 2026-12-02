@@ -4,6 +4,7 @@ import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import {
   createRemoteSshHostConnection,
   hostConnectionUri,
+  isHostIdentityReplaced,
   normalizeStoredHostProfile,
   orderHostsLocalFirst,
   pinRelayProtectedSecurityInProfiles,
@@ -763,5 +764,52 @@ describe("hostConnectionUri", () => {
         "",
       ),
     ).toBeNull();
+  });
+});
+
+describe("isHostIdentityReplaced", () => {
+  it("detects when a relay connection replaces a saved host's daemon public key", () => {
+    const saved: HostProfile = {
+      ...makeHost("srv-host"),
+      connections: [
+        {
+          id: "relay:relay.example.test:443",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "old-key",
+        },
+      ],
+    };
+    expect(
+      isHostIdentityReplaced({
+        profiles: [saved],
+        serverId: "srv-host",
+        connection: {
+          id: "relay:relay.example.test:443",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "old-key",
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isHostIdentityReplaced({
+        profiles: [saved],
+        serverId: "srv-host",
+        connection: {
+          id: "relay:relay.example.test:443",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "new-key",
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isHostIdentityReplaced({
+        profiles: [saved],
+        serverId: "srv-host",
+        connection: { id: "direct:127.0.0.1:6767", type: "directTcp", endpoint: "127.0.0.1:6767" },
+      }),
+    ).toBe(false);
   });
 });

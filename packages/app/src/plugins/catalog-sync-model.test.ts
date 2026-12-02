@@ -13,6 +13,7 @@ import { providerSnapshotIcons, replaceProviderSnapshotIcons } from "@/data/prov
 import { syncPluginCatalog } from "./catalog-sync-model";
 import { createPluginHosts } from "./hosts";
 import { openPluginNotification } from "./notification-open";
+import { PluginExecutionApprovals } from "./execution-approval/store";
 import { PluginRegistry } from "./registry";
 import { pluginSettingsKey } from "./settings/query";
 import type { InstalledPlugin } from "./types";
@@ -134,6 +135,7 @@ function harness() {
   const registry = new PluginRegistry({
     localeSource: { getLocale: () => "en", subscribe: () => () => {} },
     version: appPackage.version,
+    isExecutionApproved: null,
     createRuntime(installation) {
       evaluations++;
       return {
@@ -660,4 +662,165 @@ it("still installs the plugin catalog when provider icon hydration fails", async
 
   await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
   expect(h.installed().id).toBe("reports");
+});
+
+function memoryApprovalStorage(initial?: Record<string, Record<string, "approved" | "declined">>) {
+  const values = new Map<string, string>();
+  if (initial) {
+    values.set("@paseo:plugin-execution-approvals", JSON.stringify(initial));
+  }
+  return {
+    async getItem(key: string) {
+      return values.get(key) ?? null;
+    },
+    async setItem(key: string, value: string) {
+      values.set(key, value);
+    },
+    async removeItem(key: string) {
+      values.delete(key);
+    },
+  };
+}
+
+function approvalHarness(initial?: Record<string, Record<string, "approved" | "declined">>) {
+  const approvals = new PluginExecutionApprovals(memoryApprovalStorage(initial));
+  const executed: string[] = [];
+  let disposals = 0;
+  const registry = new PluginRegistry({
+    localeSource: { getLocale: () => "en", subscribe: () => () => {} },
+    version: appPackage.version,
+    isExecutionApproved: (serverId, pluginId) => approvals.isApproved(serverId, pluginId),
+    createRuntime(installation) {
+      executed.push(`${installation.serverId}/${installation.id}`);
+      return {
+        hosts: createPluginHosts(
+          {
+            getHosts: () => [],
+            getSnapshot: () => null,
+            subscribeAll: () => () => {},
+            subscribeHostList: () => () => {},
+          },
+          installation.lifetime.signal,
+        ),
+        paseo: getPluginClientApi(installation).paseo,
+        i18n: installation.i18n,
+        rpc: async () => {
+          throw new Error("Unexpected runtime RPC");
+        },
+        openSettings: () => {
+          disposals += 1;
+        },
+        openScreen() {},
+        openSurface() {},
+        composers: () => [],
+        async playAudio() {},
+        workspaceLayout: () => {
+          throw new Error("Layouts are not used here");
+        },
+        openPanel() {},
+        addComposerPill: () => ({ update() {}, remove() {} }),
+        addHeaderButton: () => ({ update() {}, remove() {} }),
+        subscribe: () => {
+          throw new Error("Subscriptions are not used here");
+        },
+      };
+    },
+  });
+  const client = new CatalogClient();
+  cleanups.push(() => {
+    registry.removeHost("host");
+    approvals.clearHost("host");
+  });
+  return {
+    approvals,
+    registry,
+    client,
+    executed,
+    disposals: () => disposals,
+    sync(options: Partial<Parameters<typeof syncPluginCatalog>[0]> = {}) {
+      const stop = syncPluginCatalog({
+        serverId: "host",
+        client,
+        audio,
+        connected: true,
+        supported: true,
+        registry,
+        approvals,
+        ...options,
+      });
+      cleanups.push(stop);
+      return stop;
+    },
+  };
+}
+
+function probeEntry(id: string, requirements = { paseo: `>=${appPackage.version}` }) {
+  return {
+    id,
+    requirements,
+    clientBundle: `(function() { return { default: function(plugin) {
+      return function() { plugin.openSettings("cleanup"); };
+    } }; })`,
+  };
+}
+
+it("never evaluates unapproved client bundles before explicit user approval", async () => {
+  const h = approvalHarness();
+  h.client.catalog = [probeEntry("alpha"), probeEntry("beta")];
+  h.sync();
+
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("alpha");
+  expect(h.approvals.getQueueState().totalInBatch).toBe(2);
+  expect(h.executed).toEqual([]);
+  expect(h.registry.getSnapshot()).toEqual([]);
+
+  // Approve alpha -> alpha evaluates immediately without refetching; beta advances to front.
+  h.approvals.answer(h.approvals.getQueueState().current!.id, "approved");
+  expect(h.executed).toEqual(["host/alpha"]);
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["alpha"]);
+  expect(h.client.fetches).toBe(1);
+  expect(h.approvals.getQueueState().current?.pluginId).toBe("beta");
+
+  // Decline beta -> beta never evaluates and queue closes.
+  h.approvals.answer(h.approvals.getQueueState().current!.id, "declined");
+  expect(h.executed).toEqual(["host/alpha"]);
+  expect(h.approvals.getQueueState().current).toBeNull();
+});
+
+it("disposes running client plugins immediately when approval is revoked or host trust resets", async () => {
+  const h = approvalHarness({ host: { alpha: "approved" } });
+  h.client.catalog = [probeEntry("alpha")];
+  h.sync();
+
+  await expect.poll(() => h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["alpha"]);
+  expect(h.approvals.getQueueState().current).toBeNull();
+
+  // Revoking approval disposes alpha immediately.
+  h.approvals.setDecision("host", "alpha", "declined");
+  expect(h.registry.getSnapshot()).toEqual([]);
+  expect(h.disposals()).toBe(1);
+
+  // Re-allowing activates alpha again immediately.
+  h.approvals.setDecision("host", "alpha", "approved");
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["alpha"]);
+
+  // Clearing host trust (e.g. host key change) disposes alpha and re-prompts.
+  h.approvals.clearHost("host");
+  expect(h.registry.getSnapshot()).toEqual([]);
+  expect(h.disposals()).toBe(2);
+  expect(h.approvals.getQueueState().current?.pluginId).toBe("alpha");
+});
+
+it("does not prompt for incompatible plugins and drops queued prompts on disconnect", async () => {
+  const h = approvalHarness();
+  h.client.catalog = [probeEntry("future-only", { paseo: ">=99.0.0" }), probeEntry("compatible")];
+  const stop = h.sync();
+
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("compatible");
+  expect(h.approvals.getQueueState().totalInBatch).toBe(1);
+  expect(h.registry.getEvaluationError("host", "future-only")).toContain(">=99.0.0");
+  expect(h.executed).toEqual([]);
+
+  stop();
+  expect(h.approvals.getQueueState().current).toBeNull();
 });

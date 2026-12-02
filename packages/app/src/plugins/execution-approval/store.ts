@@ -1,0 +1,317 @@
+import {
+  loadPluginExecutionApprovals,
+  savePluginExecutionApprovals,
+  type PluginExecutionApprovalStorage,
+  type PluginExecutionDecision,
+  type StoredPluginExecutionApprovals,
+} from "./storage";
+
+export interface PluginExecutionApprovalRequest {
+  /** Monotonic ID so an answer for an older prompt can never answer a newer one. */
+  id: number;
+  serverId: string;
+  pluginId: string;
+}
+
+export interface PluginExecutionApprovalQueueState {
+  /** The prompt currently at the front of the queue, or null when idle. */
+  current: PluginExecutionApprovalRequest | null;
+  /** Number of prompts waiting in the queue, including `current`. */
+  pendingCount: number;
+  /** 1-based position in the active review batch, or 0 when idle. */
+  step: number;
+  /** Total prompts in the active review batch, or 0 when idle. */
+  totalInBatch: number;
+}
+
+const IDLE_QUEUE_STATE: PluginExecutionApprovalQueueState = {
+  current: null,
+  pendingCount: 0,
+  step: 0,
+  totalInBatch: 0,
+};
+
+function pluginKey(serverId: string, pluginId: string): string {
+  return `${serverId}\0${pluginId}`;
+}
+
+/**
+ * Owns per-host client plugin execution consent and the sequential review queue.
+ *
+ * Decisions persist across reloads and reconnects keyed by `(serverId, pluginId)`.
+ * Unreviewed and unhydrated entries fail closed so no client bundle can execute
+ * before explicit user approval.
+ */
+export class PluginExecutionApprovals {
+  private readonly decisions = new Map<string, Map<string, PluginExecutionDecision>>();
+  private readonly queue: PluginExecutionApprovalRequest[] = [];
+  private readonly listeners = new Set<() => void>();
+  private queueState: PluginExecutionApprovalQueueState = IDLE_QUEUE_STATE;
+  private nextRequestId = 1;
+  private completedInBatch = 0;
+  private hydrated = false;
+  private loadPromise: Promise<void> | null = null;
+  /** Local edits recorded before storage hydration finishes win over older stored entries. */
+  private readonly preHydrationOverrides = new Map<string, PluginExecutionDecision | null>();
+  private readonly preHydrationClearedHosts = new Set<string>();
+  private persistChain: Promise<void> = Promise.resolve();
+  private persistPending = false;
+
+  constructor(private readonly storage: PluginExecutionApprovalStorage) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  isHydrated(): boolean {
+    return this.hydrated;
+  }
+
+  load(): Promise<void> {
+    if (this.hydrated) return Promise.resolve();
+    this.loadPromise ??= this.hydrate();
+    return this.loadPromise;
+  }
+
+  getQueueState = (): PluginExecutionApprovalQueueState => this.queueState;
+
+  getDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
+    return this.decisions.get(serverId)?.get(pluginId) ?? null;
+  }
+
+  isApproved(serverId: string, pluginId: string): boolean {
+    if (!this.hydrated && !this.preHydrationOverrides.has(pluginKey(serverId, pluginId))) {
+      return false;
+    }
+    return this.getDecision(serverId, pluginId) === "approved";
+  }
+
+  /**
+   * Aligns queued prompts for `serverId` with the host's current compatible client plugins.
+   * Plugins no longer present are pruned; unreviewed plugins are enqueued in arrival order.
+   */
+  reconcileHostPlugins(serverId: string, pluginIds: readonly string[]): void {
+    if (!this.hydrated) return;
+    const activeIds = new Set(pluginIds);
+    let changed = this.pruneQueue(
+      (item) => item.serverId === serverId && !activeIds.has(item.pluginId),
+    );
+    for (const pluginId of pluginIds) {
+      if (this.getDecision(serverId, pluginId) !== null) continue;
+      if (this.queue.some((item) => item.serverId === serverId && item.pluginId === pluginId)) {
+        continue;
+      }
+      this.queue.push({ id: this.nextRequestId++, serverId, pluginId });
+      changed = true;
+    }
+    if (changed) {
+      this.publish();
+    }
+  }
+
+  /** Answers the active prompt with `requestId`; answers for any other ID are ignored. */
+  answer(requestId: number, decision: PluginExecutionDecision): void {
+    const current = this.queue[0];
+    if (!current || current.id !== requestId) return;
+    this.queue.shift();
+    if (this.queue.length > 0) {
+      this.completedInBatch += 1;
+    } else {
+      this.completedInBatch = 0;
+    }
+    this.recordDecision(current.serverId, current.pluginId, decision);
+    this.schedulePersist();
+    this.publish();
+  }
+
+  /**
+   * Declines every remaining queued prompt and empties the queue so dismissing the
+   * modal or bottom sheet always closes cleanly on every platform.
+   */
+  dismissQueue(): void {
+    if (this.queue.length === 0) return;
+    const remaining = this.queue.splice(0);
+    this.completedInBatch = 0;
+    for (const item of remaining) {
+      this.recordDecision(item.serverId, item.pluginId, "declined");
+    }
+    this.schedulePersist();
+    this.publish();
+  }
+
+  /** Directly records a user decision (e.g. Allow or Block from Settings -> Plugins). */
+  setDecision(serverId: string, pluginId: string, decision: PluginExecutionDecision): void {
+    const previous = this.getDecision(serverId, pluginId);
+    const removedPending = this.pruneQueue(
+      (item) => item.serverId === serverId && item.pluginId === pluginId,
+    );
+    if (previous === decision && !removedPending) return;
+    this.recordDecision(serverId, pluginId, decision);
+    this.schedulePersist();
+    this.publish();
+  }
+
+  /** Clears a plugin's saved decision and any pending prompt (e.g. after explicit uninstall). */
+  clearPlugin(serverId: string, pluginId: string): void {
+    const hadDecision = this.removeDecision(serverId, pluginId);
+    const removedPending = this.pruneQueue(
+      (item) => item.serverId === serverId && item.pluginId === pluginId,
+    );
+    if (!hadDecision && !removedPending) return;
+    this.schedulePersist();
+    this.publish();
+  }
+
+  /** Drops transient queued prompts for a disconnected or unmounted host without forgetting trust. */
+  clearHostPending(serverId: string): void {
+    if (!this.pruneQueue((item) => item.serverId === serverId)) return;
+    this.publish();
+  }
+
+  /** Clears all persisted decisions and pending prompts for a removed or re-keyed host. */
+  clearHost(serverId: string): void {
+    if (!this.hydrated) {
+      this.preHydrationClearedHosts.add(serverId);
+      for (const key of this.preHydrationOverrides.keys()) {
+        if (key.startsWith(`${serverId}\0`)) {
+          this.preHydrationOverrides.delete(key);
+        }
+      }
+    }
+    const hadDecisions = this.decisions.delete(serverId);
+    const removedPending = this.pruneQueue((item) => item.serverId === serverId);
+    if (!hadDecisions && !removedPending) return;
+    this.schedulePersist();
+    this.publish();
+  }
+
+  /** Waits for any queued storage writes to settle; useful in tests. */
+  flushPersistence(): Promise<void> {
+    return this.persistChain;
+  }
+
+  private async hydrate(): Promise<void> {
+    let loaded: StoredPluginExecutionApprovals = {};
+    try {
+      loaded = await loadPluginExecutionApprovals(this.storage);
+    } catch (error) {
+      console.warn("[Plugins] Failed to load client execution approvals", error);
+    }
+    for (const [serverId, entries] of Object.entries(loaded)) {
+      if (this.preHydrationClearedHosts.has(serverId)) continue;
+      for (const [pluginId, decision] of Object.entries(entries)) {
+        if (this.preHydrationOverrides.has(pluginKey(serverId, pluginId))) continue;
+        this.writeDecisionToMap(serverId, pluginId, decision);
+      }
+    }
+    const hadPreHydrationEdits =
+      this.preHydrationOverrides.size > 0 || this.preHydrationClearedHosts.size > 0;
+    this.preHydrationOverrides.clear();
+    this.preHydrationClearedHosts.clear();
+    this.hydrated = true;
+    if (hadPreHydrationEdits) {
+      this.schedulePersist();
+    }
+    this.publish();
+  }
+
+  private recordDecision(
+    serverId: string,
+    pluginId: string,
+    decision: PluginExecutionDecision,
+  ): void {
+    if (!this.hydrated) {
+      this.preHydrationOverrides.set(pluginKey(serverId, pluginId), decision);
+    }
+    this.writeDecisionToMap(serverId, pluginId, decision);
+  }
+
+  private writeDecisionToMap(
+    serverId: string,
+    pluginId: string,
+    decision: PluginExecutionDecision,
+  ): void {
+    let hostMap = this.decisions.get(serverId);
+    if (!hostMap) {
+      hostMap = new Map();
+      this.decisions.set(serverId, hostMap);
+    }
+    hostMap.set(pluginId, decision);
+  }
+
+  private removeDecision(serverId: string, pluginId: string): boolean {
+    if (!this.hydrated) {
+      this.preHydrationOverrides.set(pluginKey(serverId, pluginId), null);
+    }
+    const hostMap = this.decisions.get(serverId);
+    if (!hostMap || !hostMap.delete(pluginId)) return false;
+    if (hostMap.size === 0) {
+      this.decisions.delete(serverId);
+    }
+    return true;
+  }
+
+  private pruneQueue(predicate: (item: PluginExecutionApprovalRequest) => boolean): boolean {
+    let removed = false;
+    for (let index = this.queue.length - 1; index >= 0; index -= 1) {
+      if (predicate(this.queue[index]!)) {
+        this.queue.splice(index, 1);
+        removed = true;
+      }
+    }
+    if (this.queue.length === 0) {
+      this.completedInBatch = 0;
+    }
+    return removed;
+  }
+
+  private serializeDecisions(): StoredPluginExecutionApprovals {
+    const serialized: StoredPluginExecutionApprovals = {};
+    for (const [serverId, hostMap] of this.decisions) {
+      if (hostMap.size === 0) continue;
+      const entries: Record<string, PluginExecutionDecision> = {};
+      for (const [pluginId, decision] of hostMap) {
+        entries[pluginId] = decision;
+      }
+      serialized[serverId] = entries;
+    }
+    return serialized;
+  }
+
+  private schedulePersist(): void {
+    if (!this.hydrated || this.persistPending) return;
+    this.persistPending = true;
+    this.persistChain = this.persistChain
+      .then(async () => {
+        while (this.persistPending) {
+          this.persistPending = false;
+          await savePluginExecutionApprovals(this.storage, this.serializeDecisions());
+        }
+        return undefined;
+      })
+      .catch((error) => {
+        console.warn("[Plugins] Failed to save client execution approvals", error);
+      });
+  }
+
+  private publish(): void {
+    const current = this.queue[0] ?? null;
+    const pendingCount = this.queue.length;
+    const step = current ? this.completedInBatch + 1 : 0;
+    const totalInBatch = current ? this.completedInBatch + pendingCount : 0;
+    if (
+      this.queueState.current !== current ||
+      this.queueState.pendingCount !== pendingCount ||
+      this.queueState.step !== step ||
+      this.queueState.totalInBatch !== totalInBatch
+    ) {
+      this.queueState = current ? { current, pendingCount, step, totalInBatch } : IDLE_QUEUE_STATE;
+    }
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}

@@ -298,6 +298,29 @@ function hasProfileChanged(input: {
   );
 }
 
+/**
+ * True when inserting `connection` for `serverId` replaces a previously saved relay daemon key,
+ * indicating a new cryptographic daemon identity for that host.
+ */
+export function isHostIdentityReplaced(input: {
+  profiles: readonly HostProfile[];
+  serverId: string;
+  connection: HostConnection;
+}): boolean {
+  if (input.connection.type !== "relay") return false;
+  const serverId = input.serverId.trim();
+  const matchedConnections = input.profiles
+    .filter(
+      (daemon) =>
+        daemon.serverId === serverId ||
+        daemon.connections.some((existingConnection) =>
+          hostConnectionEquals(existingConnection, input.connection),
+        ),
+    )
+    .flatMap((daemon) => daemon.connections);
+  return findReplacedRelayKey(matchedConnections, input.connection.daemonPublicKeyB64) !== null;
+}
+
 export function upsertHostConnectionInProfiles(input: {
   profiles: HostProfile[];
   serverId: string;
