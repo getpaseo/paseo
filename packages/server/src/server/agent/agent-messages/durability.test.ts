@@ -244,21 +244,21 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   await restarted.delivery.close();
 });
 
-test("startup recovers the receipt for a submitted legacy peer message to an archived recipient", async () => {
-  const home = await createHome();
-  const crashed = openDaemon(home, { running: true });
-  const recipientId = "archived";
-  const ids = ["seen", "unseen"];
-  const request = { prompt: "Peer follow-up" };
-  const fingerprint = fingerprintRequest(request);
+async function seedLegacyPeerDispatches(
+  store: AgentMessageQueueStore,
+  recipientId: string,
+  ids: string[],
+  text: string,
+  fingerprint: string,
+): Promise<void> {
   const timestamp = new Date().toISOString();
 
   for (const id of ids) {
-    await crashed.store.enqueue({
+    await store.enqueue({
       recipientId,
       id,
       enqueuedAt: timestamp,
-      text: request.prompt,
+      text,
       fingerprint,
       source: peer,
       unarchive: true,
@@ -268,7 +268,17 @@ test("startup recovers the receipt for a submitted legacy peer message to an arc
       urgency: null,
     });
   }
-  await crashed.store.markDispatching(recipientId, ids, timestamp);
+  await store.markDispatching(recipientId, ids, timestamp);
+}
+
+test("startup recovers the receipt for a submitted legacy peer message to an archived recipient", async () => {
+  const home = await createHome();
+  const crashed = openDaemon(home, { running: true });
+  const recipientId = "archived";
+  const ids = ["seen", "unseen"];
+  const request = { prompt: "Peer follow-up" };
+  const fingerprint = fingerprintRequest(request);
+  await seedLegacyPeerDispatches(crashed.store, recipientId, ids, request.prompt, fingerprint);
   expect(await crashed.store.listByRecipient(recipientId)).toMatchObject([
     { id: "seen", state: "dispatching", source: peer, unarchive: true },
     { id: "unseen", state: "dispatching", source: peer, unarchive: true },
@@ -311,6 +321,87 @@ test("startup recovers the receipt for a submitted legacy peer message to an arc
     expect(restarted.errors).toEqual([]);
   } finally {
     await restarted.delivery.close();
+  }
+});
+
+test("startup isolates a failed archived peer receipt and recovers it on the next restart", async () => {
+  const home = await createHome();
+  const crashed = openDaemon(home, { running: true });
+  const recipientId = "archived";
+  const ids = ["failed", "recorded", "unsubmitted"];
+  const request = { prompt: "Peer follow-up" };
+  const fingerprint = fingerprintRequest(request);
+  await seedLegacyPeerDispatches(crashed.store, recipientId, ids, request.prompt, fingerprint);
+  await queue(crashed.delivery, "active-queued", { recipientId: "active" });
+  await crashed.delivery.close();
+
+  const receipts = new MessageReceipts(join(home, "receipts"));
+  async function hasReceipt(messageId: string): Promise<boolean> {
+    let admitted = false;
+    await receipts.accept({
+      agentId: recipientId,
+      messageId,
+      resolveRequest: () => request,
+      admit: async () => {
+        admitted = true;
+      },
+    });
+    return !admitted;
+  }
+  const history: Record<string, AgentTimelineItem[]> = {
+    [recipientId]: ids.slice(0, 2).map((clientMessageId) => ({
+      type: "user_message",
+      text: request.prompt,
+      clientMessageId,
+    })),
+  };
+  const status = { [recipientId]: "archived" } as const;
+  const receiptError = new Error("Failed to write receipt");
+  const onDelivered: NonNullable<DaemonOptions["onDelivered"]> = async (record) => {
+    if (record.fingerprint) {
+      await receipts.complete({
+        agentId: record.recipientId,
+        messageId: record.id,
+        fingerprint: record.fingerprint,
+      });
+    }
+  };
+  const restarted = openDaemon(home, {
+    status,
+    history,
+    async onDelivered(record) {
+      if (record.id === "failed") throw receiptError;
+      await onDelivered(record);
+    },
+  });
+  try {
+    await restarted.delivery.start();
+    expect(restarted.errors).toEqual([receiptError]);
+    expect(restarted.withdrawn).toEqual(["unsubmitted"]);
+    expect(await hasReceipt("recorded")).toBe(true);
+    expect(await hasReceipt("failed")).toBe(false);
+    expect(await restarted.saved(recipientId)).toEqual([
+      { id: "failed", state: "dispatching", held: false },
+    ]);
+    expect(restarted.delivery.hasPending(recipientId)).toBe(false);
+    expect(restarted.delivery.dispatchOf(recipientId, "failed")).toBeUndefined();
+    await restarted.tick();
+    expect(restarted.ids()).toEqual([["active-queued"]]);
+    expect(await restarted.saved("active")).toEqual([]);
+  } finally {
+    await restarted.delivery.close();
+  }
+
+  const retried = openDaemon(home, { status, history, onDelivered });
+  try {
+    await retried.delivery.start();
+    expect(await hasReceipt("failed")).toBe(true);
+    expect(await retried.saved(recipientId)).toEqual([]);
+    expect(retried.errors).toEqual([]);
+    await retried.tick();
+    expect(retried.ids()).toEqual([]);
+  } finally {
+    await retried.delivery.close();
   }
 });
 

@@ -1188,14 +1188,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const history = await readRecoveryHistory(recipientId, interrupted);
     const submitted = findSubmitted(history, interrupted);
     const delivered = interrupted.filter(({ id }) => submitted.has(id));
-    if (delivered.length) {
-      // Keep the saved row available for recovery if writing its receipt fails.
-      for (const record of delivered) await dependencies.onDelivered?.(record);
-      await store.remove(
-        recipientId,
-        delivered.map(({ id }) => id),
-      );
+    const recordedIds: string[] = [];
+    // A receipt write can fail independently of SQLite. Leave that row for the next startup.
+    for (const record of delivered) {
+      try {
+        await dependencies.onDelivered?.(record);
+        recordedIds.push(record.id);
+      } catch (error) {
+        report(error, recipientId, [record.id]);
+      }
     }
+    if (recordedIds.length) await store.remove(recipientId, recordedIds);
     await withdrawSaved(
       recipientId,
       interrupted.filter(({ id }) => !submitted.has(id)),
