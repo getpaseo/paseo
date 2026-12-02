@@ -290,6 +290,10 @@ describe("AgentDirectoryReplica", () => {
     replica.applyTurnLiveness("agent", { type: "stream_close", turnId: "turn-1" });
     expect(selectAgentTurnPresentation(store.getSession(serverId), "agent").isActive).toBe(false);
 
+    // An empty directory catch-up re-projects the unchanged idle agent as activeTurn: null;
+    // it must preserve the closed turn marker so a lagging running delta still cannot re-open it.
+    replica.commitChanges([], [], []);
+
     replica.applyDelta({
       kind: "upsert",
       agent: {
@@ -307,7 +311,7 @@ describe("AgentDirectoryReplica", () => {
       project: entry(payload("project")).project,
     });
     expect(selectAgentTurnPresentation(store.getSession(serverId), "agent").isActive).toBe(false);
-    expect(store.getSession(serverId)?.agents.get("agent")?.turn).toEqual({
+    expect(store.getSession(serverId)?.agents.get("agent")?.turn).toMatchObject({
       phase: "idle",
       cancellationRequestId: null,
     });

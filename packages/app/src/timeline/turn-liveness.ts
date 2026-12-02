@@ -117,9 +117,9 @@ function closeTurn(current: TurnLiveness, turnId: string | null): TurnLiveness {
     current.turnId !== null &&
     turnId !== current.turnId;
   if (targetsDifferentIdentifiedTurn) return current;
-  // Remember the closed turn id until an authoritative idle snapshot or a newer turn lands,
-  // so a lagging running snapshot (for example from an older daemon or in-flight fetch) cannot
-  // re-open a turn the stream already ended.
+  // Remember the closed turn id until a newer turn opens or destructive_close resets liveness,
+  // so a lagging running snapshot (even after an empty directory catch-up) cannot re-open a turn
+  // the stream already ended.
   const closedTurnId = turnId ?? (current.phase === "open" ? current.turnId : current.closedTurnId);
   return closedTurnId
     ? { phase: "idle", cancellationRequestId: null, closedTurnId }
@@ -162,7 +162,14 @@ export function reduceTurnLiveness(
   }
 
   if (transition.type === "snapshot") {
-    if (!transition.activeTurn) return TURN_LIVENESS_IDLE;
+    if (!transition.activeTurn) {
+      if (current.phase === "idle") {
+        return current.cancellationRequestId === null
+          ? current
+          : { ...current, cancellationRequestId: null };
+      }
+      return TURN_LIVENESS_IDLE;
+    }
     if (
       current.phase === "idle" &&
       current.closedTurnId !== undefined &&

@@ -92,10 +92,19 @@ describe("turn activity", () => {
     expect(afterStaleSnapshot).toBe(closed);
     expect(resolveTurnPresentation(afterStaleSnapshot, false).isActive).toBe(false);
 
-    // An idle snapshot clears the closed turn marker back to canonical idle.
-    expect(reduceTurnLiveness(afterStaleSnapshot, { type: "snapshot", activeTurn: null })).toEqual(
-      TURN_LIVENESS_IDLE,
-    );
+    // An idle snapshot (including an empty directory catch-up) preserves the closed turn marker
+    // so a delayed running snapshot for the same turn still cannot re-open it.
+    const afterIdleSnapshot = reduceTurnLiveness(afterStaleSnapshot, {
+      type: "snapshot",
+      activeTurn: null,
+    });
+    expect(afterIdleSnapshot).toBe(closed);
+    expect(
+      reduceTurnLiveness(afterIdleSnapshot, {
+        type: "snapshot",
+        activeTurn: { turnId: "turn-1", startedAt },
+      }),
+    ).toBe(closed);
 
     // A snapshot for a different turn still opens immediately.
     const nextStartedAt = new Date("2026-07-31T10:01:00.000Z");
