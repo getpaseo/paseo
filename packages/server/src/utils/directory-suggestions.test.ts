@@ -1435,7 +1435,10 @@ describe.skipIf(isWindows)("searchDirectoryEntries with Git reporting precompose
   });
 
   it("still prunes an ignored NFD directory", async () => {
-    initGitRepo(root, `${nfd("무시")}/\n`);
+    // Git never normalizes patterns. On macOS it precomposes the names it reads, so only the NFC
+    // pattern matches; on Linux, where the shim stands in for that precompose, only the NFD
+    // pattern matches the on-disk name.
+    initGitRepo(root, `${"무시".normalize("NFC")}/\n${nfd("무시")}/\n`);
     mkdirSync(path.join(root, nfd("무시")));
     writeFileSync(path.join(root, nfd("무시"), nfd("파일.txt")), "");
     mkdirSync(path.join(root, nfd("설정")));
