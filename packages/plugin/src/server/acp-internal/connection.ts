@@ -589,6 +589,12 @@ interface ActivePrompt {
   replyState: DeferredReplyState;
   deferred: DeferredTurnState | null;
   lastAssistantMessage?: string;
+  /** How the turn ends is decided; steers still queued are not sent. */
+  ended: boolean;
+  /** A steer went out while the turn's own prompt was pending (`steerPendingPrompt`). */
+  steeredPendingPrompt: boolean;
+  /** How a steer ended the turn before the turn's own prompt returned. */
+  steerOutcome: DeferredTurnOutcome | null;
 }
 
 const DEFAULT_DEFERRED_SETTLE_DELAY_MS = 500;
@@ -1018,6 +1024,9 @@ class AcpRuntime {
       crossedEndTurn: false,
       replyState: "idle",
       deferred: null,
+      ended: false,
+      steeredPendingPrompt: false,
+      steerOutcome: null,
     };
     // The SDK dispatches notifications without awaiting them, so the prompt response can resolve
     // while earlier session updates are still queued. Apply them before the turn ends.
@@ -1029,26 +1038,41 @@ class AcpRuntime {
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
         if (response.usage) this.recordTurnUsage(turnId, response.usage);
+        const steerOutcome = activePrompt.steerOutcome;
+        if (steerOutcome) {
+          if (await this.endAfterSentSteers(activePrompt)) {
+            this.finishTurnWithOutcome(activePrompt, steerOutcome);
+          }
+          return undefined;
+        }
         const state = response.stopReason === "cancelled" ? "canceled" : "completed";
         if (state === "completed") {
           const turnFailure = this.evaluateTurnEnd(activePrompt, response.stopReason);
           if (turnFailure) {
-            this.finishPromptTurn(turnId, "failed", turnFailure.error);
+            if (await this.endAfterSentSteers(activePrompt)) {
+              this.finishPromptTurn(turnId, "failed", turnFailure.error);
+            }
             return undefined;
           }
         }
-        if (response.stopReason === "end_turn" && this.shouldDeferTurn(activePrompt)) {
+        if (
+          response.stopReason === "end_turn" &&
+          (this.shouldDeferTurn(activePrompt) || activePrompt.wirePromptsInFlight > 0)
+        ) {
+          // Steers still out keep the turn open: their replies decide how it ends.
           await this.settleDeferredPrompt(activePrompt);
           return undefined;
         }
-        this.finishPromptTurn(turnId, state);
+        if (await this.endAfterSentSteers(activePrompt)) this.finishPromptTurn(turnId, state);
         return undefined;
       },
       async (error): Promise<void> => {
         await this.drainNotifications();
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
-        this.finishPromptTurn(turnId, "failed", { message: describeError(error) });
+        if (await this.endAfterSentSteers(activePrompt)) {
+          this.finishPromptTurn(turnId, "failed", { message: describeError(error) });
+        }
         return undefined;
       },
     );
@@ -2164,8 +2188,21 @@ class AcpRuntime {
 
   private steerDeferredPrompt(input: Extract<ProviderInput, { type: "session.prompt" }>): void {
     const active = this.activePrompt;
-    const deferred = active?.deferred;
-    if (!active || !deferred || active.cancelling || this.closing || this.processFailed) {
+    // Only an agent that takes a second session/prompt into its running turn is steered before the
+    // turn's own prompt returns.
+    const pendingPrompt =
+      active !== null &&
+      active.deferred === null &&
+      active.wirePromptsInFlight > 0 &&
+      this.options.options.acpOptions?.deferTurnOnRunningTools?.steerPendingPrompt === true;
+    if (
+      !active ||
+      (!active.deferred && !pendingPrompt) ||
+      active.cancelling ||
+      active.ended ||
+      this.closing ||
+      this.processFailed
+    ) {
       this.emit({
         type: "session.prompt_result",
         sessionId: this.options.boundarySessionId,
@@ -2184,6 +2221,7 @@ class AcpRuntime {
     }
     const prompt = toAcpPrompt(input.prompt);
     active.wirePromptsInFlight += 1;
+    if (pendingPrompt) active.steeredPendingPrompt = true;
     this.scheduleDeferredSettle();
     this.replayWindow = null;
     this.fallbackChunkIds.clear();
@@ -2208,12 +2246,14 @@ class AcpRuntime {
     });
     const runSteer = async (): Promise<void> => {
       try {
-        if (
-          this.closing ||
-          this.processFailed ||
-          active.cancelling ||
-          active.deferred !== deferred
-        ) {
+        if (this.closing || this.processFailed || active.cancelling || active.ended) {
+          // Paseo already took this follow-up into the turn; say so when the turn ended on its own.
+          if (active.ended && !active.cancelling && !this.closing && !this.processFailed) {
+            this.emitSteerFailure(
+              input.prompt.clientMessageId,
+              "The turn ended before this follow-up was sent.",
+            );
+          }
           return;
         }
         this.fallbackChunkIds.clear();
@@ -2224,12 +2264,12 @@ class AcpRuntime {
           this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
         );
         await this.drainNotifications();
-        if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
+        if (this.closing || this.activeRetirement || active.ended) return;
         if (response.usage) this.recordTurnUsage(active.turnId, response.usage);
         this.settleSteerResponse(active, input.prompt.clientMessageId, response.stopReason);
       } catch (error) {
         await this.drainNotifications();
-        if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
+        if (this.closing || this.activeRetirement || active.ended) return;
         if (this.processFailed) {
           this.finishDeferredTurn(active, {
             type: "fail",
@@ -2256,6 +2296,11 @@ class AcpRuntime {
       this.scheduleDeferredSettle();
     });
     if (this.closing || this.activeRetirement) return;
+    this.finishTurnWithOutcome(active, outcome);
+  }
+
+  private finishTurnWithOutcome(active: ActivePrompt, outcome: DeferredTurnOutcome): void {
+    active.ended = true;
     if (outcome.type === "fail") {
       this.finishPromptTurn(active.turnId, "failed", outcome.error);
       return;
@@ -2269,6 +2314,17 @@ class AcpRuntime {
         suppressTrailingToolEcho: outcome.type === "cancel",
       },
     );
+  }
+
+  /**
+   * Ends a turn whose own prompt returned while steers were still out: queued steers are not sent,
+   * and the turn waits for the replies to those already sent, so their updates stay in it. False
+   * when the turn was retired meanwhile.
+   */
+  private async endAfterSentSteers(active: ActivePrompt): Promise<boolean> {
+    active.ended = true;
+    if (active.wirePromptsInFlight > 0) await active.wirePromptLane;
+    return !active.retired;
   }
 
   private toolKeepsTurnOpen(snapshot: AcpToolCallSnapshot): boolean {
@@ -2305,7 +2361,18 @@ class AcpRuntime {
     if (!deferred) return;
     if (deferred.timer) clearTimeout(deferred.timer);
     active.deferred = null;
+    active.ended = true;
     deferred.resolve(outcome);
+  }
+
+  /** Ends the turn as a steer's reply says, or, before the turn's own prompt returns, once it does. */
+  private endTurnFromSteer(active: ActivePrompt, outcome: DeferredTurnOutcome): void {
+    if (active.deferred) {
+      this.finishDeferredTurn(active, outcome);
+      return;
+    }
+    active.ended = true;
+    active.steerOutcome = outcome;
   }
 
   private noteDeferredToolTransition(
@@ -2436,7 +2503,7 @@ class AcpRuntime {
     stopReason: string,
   ): void {
     if (stopReason === "cancelled") {
-      this.finishDeferredTurn(active, { type: "cancel" });
+      this.endTurnFromSteer(active, { type: "cancel" });
       return;
     }
     const turnFailure = this.evaluateTurnEnd(active, stopReason);
@@ -2446,12 +2513,24 @@ class AcpRuntime {
       if (active.wirePromptsInFlight > 1) {
         this.emitSteerFailure(clientMessageId, turnFailure.error.message);
       } else {
-        this.finishDeferredTurn(active, { type: "fail", error: turnFailure.error });
+        this.endTurnFromSteer(active, { type: "fail", error: turnFailure.error });
       }
       return;
     }
-    if (stopReason !== "end_turn" && active.wirePromptsInFlight === 1) {
-      this.finishDeferredTurn(active, { type: "complete", terminalizeTools: true });
+    if (active.wirePromptsInFlight !== 1) return;
+    if (stopReason !== "end_turn") {
+      this.endTurnFromSteer(active, { type: "complete", terminalizeTools: true });
+      return;
+    }
+    // A turn kept open only by a steer sent before its own prompt returned ends with that steer's
+    // reply. Nothing waits for a later background reply: the agent answered both prompts.
+    if (
+      active.steeredPendingPrompt &&
+      !this.hasQualifyingOpenTools() &&
+      this.permissions.size === 0 &&
+      this.pendingCompactions.size === 0
+    ) {
+      this.endTurnFromSteer(active, { type: "complete", terminalizeTools: true });
     }
   }
 
