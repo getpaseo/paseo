@@ -542,6 +542,35 @@ test("creation clamps image attachments before provider dispatch and later turns
     await client.waitForFinish(agent.id, 10_000);
     expect(prompts).toHaveLength(4);
     expect(prompts[3]).toBe("Continue after rejection.");
+
+    const upload = await client.uploadFile({
+      fileName: "retina.png",
+      mimeType: "image/png",
+      bytes: Buffer.from(data, "base64"),
+    });
+    expect(upload.error).toBeNull();
+    expect(upload.file).toBeDefined();
+    await client.sendMessage(agent.id, "Describe this uploaded screenshot.", {
+      attachments: [{ ...upload.file!, role: "image" }],
+    });
+    await client.waitForFinish(agent.id, 10_000);
+    const uploadedTurnPrompt = prompts[4];
+    if (!Array.isArray(uploadedTurnPrompt))
+      throw new Error("Expected uploaded image prompt blocks");
+    const uploadedImage = uploadedTurnPrompt.find((block) => block.type === "image");
+    if (!uploadedImage || uploadedImage.type !== "image") {
+      throw new Error("Expected an uploaded image block");
+    }
+    expect(uploadedImage.mimeType).toBe("image/png");
+    expect(readImageDimensions(Buffer.from(uploadedImage.data, "base64"))).toEqual({
+      width: 2000,
+      height: 1038,
+    });
+
+    await client.sendMessage(agent.id, "Continue after uploaded image.");
+    await client.waitForFinish(agent.id, 10_000);
+    expect(prompts).toHaveLength(6);
+    expect(prompts[5]).toBe("Continue after uploaded image.");
   } finally {
     await client.close();
     await daemon.close();

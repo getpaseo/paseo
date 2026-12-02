@@ -185,9 +185,11 @@ import {
 } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
-import { buildAgentPrompt, resolveAgentPrompt } from "./agent/prompt-attachments.js";
-import type { AgentPromptInput } from "./agent/agent-sdk-types.js";
-import { preprocessImages } from "./agent/preprocess-image.js";
+import {
+  buildAgentPrompt,
+  resolveAgentPrompt,
+  type ResolvedAgentPrompt,
+} from "./agent/prompt-attachments.js";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
   getAgentStreamEventTurnId,
@@ -4863,22 +4865,7 @@ export class Session {
     );
 
     const promptText = options?.spokenInput ? wrapSpokenInput(text) : text;
-    let prompt: AgentPromptInput;
-    try {
-      prompt = buildAgentPrompt(
-        promptText,
-        await preprocessImages({ images, logger: this.sessionLogger }),
-        attachments,
-      );
-    } catch (error) {
-      // A refused attachment fails this send and nothing else. Letting it
-      // through would fail every later turn instead.
-      this.sessionLogger.warn(
-        { err: error, agentId },
-        "session: rejected an image attachment before sending",
-      );
-      return { ok: false, error: errorToFriendlyMessage(error) };
-    }
+    const prompt = buildAgentPrompt(promptText, images, attachments);
 
     try {
       await sendPromptToAgent({
@@ -5065,23 +5052,16 @@ export class Session {
       ) {
         throw new Error("Session is not authorized to create an agent");
       }
-      const agentInput = request.agent
-        ? {
-            ...request.agent,
-            images: await preprocessImages({
-              images: request.agent.images,
-              logger: this.sessionLogger,
-            }),
-          }
+      const agentInput = request.agent;
+      const preResolvedAgentPrompt = agentInput
+        ? await resolveAgentPrompt({
+            paseoHome: this.paseoHome,
+            text: agentInput.initialPrompt?.trim() ?? "",
+            images: agentInput.images,
+            attachments: agentInput.attachments,
+            logger: this.sessionLogger,
+          })
         : undefined;
-      if (agentInput?.attachments?.some((a) => a.type === "uploaded_file" && a.role === "image")) {
-        await resolveAgentPrompt({
-          paseoHome: this.paseoHome,
-          text: "",
-          attachments: agentInput.attachments,
-          logger: this.sessionLogger,
-        });
-      }
       const creation = await this.creationService.create(
         {
           kind: "workspace",
@@ -5138,6 +5118,7 @@ export class Session {
                   },
                   id,
                   onReady,
+                  preResolvedAgentPrompt,
                 );
               }
             : undefined,
@@ -5250,6 +5231,7 @@ export class Session {
     msg: CreateAgentRequestMessage,
     agentId?: string,
     onAgentReady?: (agent: AgentSnapshotPayload) => Promise<void>,
+    preResolvedPrompt?: ResolvedAgentPrompt,
   ): Promise<CreatedAgent> {
     const {
       config,
@@ -5279,17 +5261,17 @@ export class Session {
         throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
       }
       this.validatePublicAgentWorkspaceIntent(msg);
+      const trimmedPrompt = initialPrompt?.trim();
       // Reject attachments before provisioning a workspace or worktree.
-      const processedImages = await preprocessImages({ images, logger: this.sessionLogger });
-      if (attachments?.some((a) => a.type === "uploaded_file" && a.role === "image")) {
-        await resolveAgentPrompt({
+      const resolvedPrompt =
+        preResolvedPrompt ??
+        (await resolveAgentPrompt({
           paseoHome: this.paseoHome,
-          text: "",
+          text: trimmedPrompt ?? "",
+          images,
           attachments,
           logger: this.sessionLogger,
-        });
-      }
-      const trimmedPrompt = initialPrompt?.trim();
+        }));
       const { provisionalTitle } = resolveCreateAgentTitles({
         configTitle: config.title,
         initialPrompt: trimmedPrompt,
@@ -5342,8 +5324,9 @@ export class Session {
             : undefined,
           clientMessageId,
           outputSchema,
-          images: processedImages,
+          images,
           attachments,
+          resolvedPrompt,
           labels: resolvedIntent.intent.labels,
           metadata: msg.metadata,
           env,

@@ -7,6 +7,7 @@ import type {
 import type { Logger } from "pino";
 import { readUploadedImageFile } from "../file-upload/index.js";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
+import { sniffRasterMimeType } from "./image-dimensions.js";
 import { preprocessImages } from "./preprocess-image.js";
 
 const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
@@ -95,12 +96,14 @@ export async function resolveAgentPrompt(input: {
         paseoHome: input.paseoHome,
         uploadedImage,
       });
+      const storedMimeType = sniffRasterMimeType(file.bytes) ?? attachment.mimeType;
       uploadedPayloads.push({
         data: file.bytes.toString("base64"),
-        mimeType: attachment.mimeType,
+        mimeType: storedMimeType,
       });
       uploadedImages.push({
         ...uploadedImage,
+        mimeType: storedMimeType,
         size: file.size,
         path: file.resolvedPath,
       });
@@ -112,16 +115,6 @@ export async function resolveAgentPrompt(input: {
     combinedImages.length > 0
       ? ((await preprocessImages({ images: combinedImages, logger: input.logger })) ?? [])
       : [];
-
-  for (let index = 0; index < uploadedImages.length; index += 1) {
-    const processed = processedImages[inlineImages.length + index];
-    if (processed) {
-      uploadedImages[index] = {
-        ...uploadedImages[index]!,
-        mimeType: processed.mimeType,
-      };
-    }
-  }
 
   return {
     prompt: buildAgentPrompt(input.text, processedImages, remainingAttachments),

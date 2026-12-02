@@ -421,4 +421,50 @@ describe("resolveAgentPrompt uploaded images", () => {
     });
     expect(resolved.uploadedImages[0]?.mimeType).toBe("image/png");
   });
+
+  it("keeps the stored file MIME type on uploadedImages when provider clamping re-encodes PNG to JPEG", async () => {
+    const home = await makeHome();
+    const width = 2000;
+    const height = 2000;
+    const pixels = new Uint8Array(width * height * 4);
+    let seed = 0x12345678;
+    for (let i = 0; i < pixels.length; i += 4) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      pixels[i] = seed & 0xff;
+      pixels[i + 1] = (seed >>> 8) & 0xff;
+      pixels[i + 2] = (seed >>> 16) & 0xff;
+      pixels[i + 3] = 255;
+    }
+    const raster = new photon.PhotonImage(pixels, width, height);
+    let pngBytes: Uint8Array;
+    try {
+      pngBytes = raster.get_bytes();
+    } finally {
+      raster.free();
+    }
+    const imagePath = join(home, "uploads", "upload_1", "noisy.png");
+    await writeFile(imagePath, pngBytes);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "Check this noisy screenshot",
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_1",
+          fileName: "noisy.png",
+          mimeType: "image/png",
+          size: pngBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+
+    if (!Array.isArray(resolved.prompt)) throw new Error("Expected image prompt blocks");
+    const imageBlock = resolved.prompt.find((block) => block.type === "image");
+    if (!imageBlock || imageBlock.type !== "image") throw new Error("Expected an image block");
+    expect(imageBlock.mimeType).toBe("image/jpeg");
+    expect(resolved.uploadedImages[0]?.mimeType).toBe("image/png");
+  });
 });
