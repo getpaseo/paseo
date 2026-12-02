@@ -1897,7 +1897,7 @@ export class VoiceAssistantWebSocketServer {
       orchestrationSkills: this.orchestrationSkills,
       mcpBaseUrl: this.mcpBaseUrl,
       stt: () => this.speech?.resolveStt() ?? null,
-      sttLanguage: this.speech?.resolveSttLanguage() ?? "en",
+      sttLanguage: () => this.speech?.resolveSttLanguage(),
       tts: () => this.speech?.resolveTts() ?? null,
       speechModels: this.speech,
       terminalManager: this.terminalManager,
@@ -1936,7 +1936,7 @@ export class VoiceAssistantWebSocketServer {
           ? {
               finalTimeoutMs: this.dictation?.finalTimeoutMs,
               stt: () => this.speech?.resolveDictationStt() ?? null,
-              sttLanguage: this.speech?.resolveDictationSttLanguage() ?? "en",
+              sttLanguage: () => this.speech?.resolveDictationSttLanguage(),
               getSpeechReadiness: () => this.speech!.getReadiness(),
             }
           : undefined,

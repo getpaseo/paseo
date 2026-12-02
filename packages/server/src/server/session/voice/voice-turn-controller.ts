@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from "uuid";
 
 import { Pcm16MonoResampler } from "../../agent/pcm16-resampler.js";
 import { parsePcmRateFromFormat } from "../../speech/audio.js";
+import { toResolver, type Resolvable } from "../../speech/provider-resolver.js";
 import type {
   SpeechToTextProvider,
   StreamingTranscriptionEvent,
@@ -94,9 +95,10 @@ export function createVoiceTurnController(params: {
   logger: Logger;
   turnDetection: TurnDetectionProvider;
   stt: SpeechToTextProvider;
-  sttLanguage?: string;
+  sttLanguage?: Resolvable<string | undefined>;
   callbacks: VoiceTurnControllerCallbacks;
 }): VoiceTurnController {
+  const resolveSttLanguage = toResolver(params.sttLanguage);
   const detector = params.turnDetection.createSession({
     logger: params.logger.child({ component: "turn-detection" }),
   });
@@ -320,7 +322,7 @@ export function createVoiceTurnController(params: {
   function createSttSession(): StreamingTranscriptionSession {
     const session = params.stt.createSession({
       logger: params.logger.child({ component: "stt" }),
-      language: params.sttLanguage ?? "en",
+      language: resolveSttLanguage(),
     });
     session.on("transcript", handleSttTranscript);
     session.on("committed", ({ segmentId }) => {

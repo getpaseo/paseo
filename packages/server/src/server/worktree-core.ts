@@ -14,7 +14,6 @@ import {
   type PreparedWorktreeBranchOff,
   resolveDefaultWorktreePath,
   runPluginWorktreeManagerCheckout,
-  slugify,
   validateBranchSlug,
   type CreatedWorktree,
 } from "../utils/worktree.js";
@@ -27,6 +26,7 @@ import {
 } from "./resolve-worktree-creation-intent.js";
 import type { ChangeRequestCheckoutSource, FirstAgentContext } from "@getpaseo/protocol/messages";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
+import { slugifyDistinct } from "../utils/slugify-distinct.js";
 import { runWithRepositoryRoot } from "../utils/git-repository-discovery.js";
 import { runGitCommand, runWithGitCommandPriority } from "../utils/run-git-command.js";
 import { setPaseoWorktreeUntrustedSource } from "../utils/worktree-metadata.js";
@@ -355,5 +355,5 @@ function validateWorktreeSlug(slug: string): string {
 }
 
 function normalizeWorktreeSlug(value: string): string {
-  return validateWorktreeSlug(slugify(value));
+  return validateWorktreeSlug(slugifyDistinct(value, "branch"));
 }

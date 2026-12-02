@@ -6,6 +6,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { v4 } from "uuid";
 import { inferAudioExtension } from "../../../agent/audio-utils.js";
+import { normalizeSttLanguage } from "../../stt-language.js";
 import type {
   LogprobToken,
   SpeechToTextProvider,
@@ -70,6 +71,7 @@ export class OpenAISTT implements SpeechToTextProvider {
     const emitter = new EventEmitter();
     const logger = params.logger.child({ provider: "openai", component: "stt-session" });
     const requiredSampleRate = 24000;
+    const language = normalizeSttLanguage(params.language);
 
     let connected = false;
     let segmentId = v4();
@@ -133,20 +135,14 @@ export class OpenAISTT implements SpeechToTextProvider {
                 segmentId: committedId,
                 transcript: "",
                 isFinal: true,
-                language: params.language,
+                language,
                 isLowConfidence: true,
               });
               return;
             }
 
             const wav = convertPCMToWavBuffer(pcm16);
-            const result = await transcribeAudio(
-              wav,
-              "audio/wav",
-              params.language ?? "en",
-              logger,
-              params.prompt,
-            );
+            const result = await transcribeAudio(wav, "audio/wav", language, logger, params.prompt);
 
             emitter.emit("transcript", {
               segmentId: committedId,
@@ -184,7 +180,7 @@ export class OpenAISTT implements SpeechToTextProvider {
   private async transcribeAudioInternal(
     audioBuffer: Buffer,
     format: string,
-    language: string,
+    language: string | undefined,
     logger: pino.Logger,
     prompt?: string,
   ): Promise<TranscriptionResult> {
@@ -205,7 +201,7 @@ export class OpenAISTT implements SpeechToTextProvider {
 
       const response = await this.openaiClient.audio.transcriptions.create({
         file: await import("fs").then((fs) => fs.createReadStream(tempFilePath!)),
-        language,
+        ...(language ? { language } : {}),
         model: modelToUse,
         ...(prompt ? { prompt } : {}),
         ...(supportsLogprobs ? { include: includeLogprobs } : {}),

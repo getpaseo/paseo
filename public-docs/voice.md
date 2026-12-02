@@ -33,7 +33,7 @@ Missing models for enabled features are downloaded at daemon startup into `$PASE
 
 ### Local STT models and language support
 
-**Settings > Voice** lists every local STT model with the languages it supports. The default, `parakeet-tdt-0.6b-v2-int8`, is English-only. For other languages, pick a multilingual model such as `parakeet-tdt-0.6b-v3-int8` (25 European languages) or `whisper-base` (99 languages). The `language` field is passed to STT sessions for both providers. Local recognizers currently detect the spoken language themselves; setting `language` does not expand a model’s supported languages.
+**Settings > Voice** lists every local STT model with the languages it supports. The default, `parakeet-tdt-0.6b-v2-int8`, is English-only. For other languages, pick a multilingual model such as `parakeet-tdt-0.6b-v3-int8` (25 European languages) or `whisper-base` (99 languages). The `language` field is passed to STT sessions for both providers. Whisper and SenseVoice use it; other local models ignore it. Setting `language` does not expand a model’s supported languages.
 
 ```json
 {
@@ -69,7 +69,7 @@ For multilingual local dictation, set a multilingual model. No `language` field 
 }
 ```
 
-For either STT provider, set `features.dictation.stt.language` for dictation and `features.voiceMode.stt.language` for voice mode. If voice language is omitted, Paseo uses the dictation language before falling back to `en`.
+For either STT provider, set `features.dictation.stt.language` for dictation and `features.voiceMode.stt.language` for voice mode. If voice language is omitted, Paseo uses the dictation language. If both are blank, the provider detects the spoken language. Settings changes apply to the next dictation or voice turn without reconnecting.
 
 ## OpenAI Voice Option
 

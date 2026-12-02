@@ -99,7 +99,10 @@ class SequencedFakeStt implements SpeechToTextProvider {
 }
 
 describe("STTManager", () => {
-  function resolveVoiceLanguage(params: { env?: NodeJS.ProcessEnv; persisted?: unknown }): string {
+  function resolveVoiceLanguage(params: {
+    env?: NodeJS.ProcessEnv;
+    persisted?: unknown;
+  }): string | undefined {
     const home = mkdtempSync(path.join(tmpdir(), "stt-language-"));
     try {
       writeFileSync(path.join(home, "config.json"), JSON.stringify(params.persisted ?? {}));
@@ -126,10 +129,25 @@ describe("STTManager", () => {
     return fakeStt;
   }
 
-  it("defaults to English when no voice language config is set", async () => {
+  it("leaves language unset for auto-detect when no voice language config is set", async () => {
     const fakeStt = await transcribeWithResolvedVoiceLanguage({});
 
+    expect(fakeStt.lastLanguage).toBeUndefined();
+  });
+
+  it("picks up a changed language on the next transcription", async () => {
+    let language: string | undefined = "en";
+    const fakeStt = new FakeStt({ text: "hi", isLowConfidence: false });
+    const manager = new STTManager("s1", pino({ level: "silent" }), fakeStt, {
+      language: () => language,
+    });
+
+    await manager.transcribe(Buffer.alloc(2), "audio/pcm;rate=24000");
     expect(fakeStt.lastLanguage).toBe("en");
+
+    language = "ko";
+    await manager.transcribe(Buffer.alloc(2), "audio/pcm;rate=24000");
+    expect(fakeStt.lastLanguage).toBe("ko");
   });
 
   it("uses PASEO_VOICE_LANGUAGE over PASEO_DICTATION_LANGUAGE", async () => {
@@ -161,7 +179,7 @@ describe("STTManager", () => {
       } as NodeJS.ProcessEnv,
     });
 
-    expect(fakeStt.lastLanguage).toBe("en");
+    expect(fakeStt.lastLanguage).toBeUndefined();
   });
 
   it("uses settings voice STT language when no env var is set", async () => {

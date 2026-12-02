@@ -12,7 +12,11 @@ function assertFileExists(filePath: string, label: string): void {
 }
 
 // Each engine family takes its own block under sherpa's modelConfig.
-function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, unknown> {
+export function buildModelConfig(
+  modelDir: string,
+  engine: SttEngine,
+  language: string | undefined,
+): Record<string, unknown> {
   const file = (name: string) => path.join(modelDir, name);
   switch (engine.family) {
     case "transducer":
@@ -30,13 +34,17 @@ function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, u
         whisper: {
           encoder: file(engine.encoder),
           decoder: file(engine.decoder),
-          language: "",
+          language: language ?? "",
           task: "transcribe",
         },
       };
     case "sense_voice":
       return {
-        senseVoice: { model: file(engine.model), language: "", useInverseTextNormalization: 1 },
+        senseVoice: {
+          model: file(engine.model),
+          language: language ?? "",
+          useInverseTextNormalization: 1,
+        },
       };
     case "dolphin":
       return { dolphin: { model: file(engine.model) } };
@@ -48,6 +56,8 @@ function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, u
 export interface SherpaOfflineRecognizerConfig {
   modelDir: string;
   engine: SttEngine;
+  // ISO-639-1 code for Whisper and SenseVoice; absent lets the model detect it.
+  language?: string;
   numThreads?: number;
   provider?: "cpu";
   debug?: 0 | 1;
@@ -95,7 +105,7 @@ export class SherpaOfflineRecognizerEngine {
         featureDim: config.featureDim ?? 80,
       },
       modelConfig: {
-        ...buildModelConfig(config.modelDir, config.engine),
+        ...buildModelConfig(config.modelDir, config.engine, config.language),
         tokens: path.join(config.modelDir, config.engine.tokens),
         numThreads: config.numThreads ?? 1,
         provider: config.provider ?? "cpu",

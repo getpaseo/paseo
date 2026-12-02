@@ -415,4 +415,33 @@ describe("VoiceSession streaming transcription", () => {
 
     expect(order).toEqual(["unregister-speak", "unregister-ctx", `reload:${VOICE_AGENT_ID}`]);
   });
+  test("an active session transcribes later dictations in the language changed in Settings", async () => {
+    let language: string | undefined = "en";
+    const createSession = vi.fn(() => new FakeVoiceSttSession());
+    const voiceSession = new VoiceSession({
+      host: createFakeHost(),
+      logger: pino({ level: "silent" }),
+      sessionId: "voice-live-language-test",
+      tts: null,
+      stt: { id: "local", createSession },
+      dictation: {
+        stt: { id: "local", createSession },
+        sttLanguage: () => language,
+      },
+    });
+
+    await voiceSession.handleDictationStreamStart({
+      type: "dictation_stream_start",
+      dictationId: "d-1",
+      format: "audio/pcm;rate=16000;bits=16",
+    });
+    language = "ja";
+    await voiceSession.handleDictationStreamStart({
+      type: "dictation_stream_start",
+      dictationId: "d-2",
+      format: "audio/pcm;rate=16000;bits=16",
+    });
+
+    expect(createSession.mock.calls.map(([params]) => params.language)).toEqual(["en", "ja"]);
+  });
 });

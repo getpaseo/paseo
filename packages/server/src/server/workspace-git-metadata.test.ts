@@ -101,6 +101,27 @@ describe("deriveProjectSlug", () => {
     expect(deriveProjectSlug(otherCwd, "https://github.com/other/claude-code")).toBe("claude-code");
   });
 
+  test("derives distinct ASCII slugs for CJK-only project folder names", () => {
+    const parentDir = track(mkdtempSync(path.join(os.tmpdir(), "cjk-parent-")));
+    const slugs = ["プロジェクト", "프로젝트", "项目"].map((name) => {
+      const cwd = path.join(parentDir, name);
+      mkdirSync(cwd);
+      return deriveProjectSlug(cwd);
+    });
+
+    expect(slugs.every((slug) => /^untitled-[0-9a-f]{8}$/.test(slug))).toBe(true);
+    expect(new Set(slugs).size).toBe(3);
+    expect(deriveProjectSlug(path.join(parentDir, "プロジェクト"))).toBe(slugs[0]);
+  });
+
+  test("keeps the ASCII part of a mixed-script project folder name unchanged", () => {
+    const parentDir = track(mkdtempSync(path.join(os.tmpdir(), "mixed-parent-")));
+    const cwd = path.join(parentDir, "my-プロジェクト");
+    mkdirSync(cwd);
+
+    expect(deriveProjectSlug(cwd)).toBe("my");
+  });
+
   test("falls through to the cwd basename for non-GitHub remotes", () => {
     const parentDir = track(mkdtempSync(path.join(os.tmpdir(), "non-github-parent-")));
     const cwd = path.join(parentDir, "My Local Repo");
@@ -162,9 +183,9 @@ describe("deriveProjectSlug", () => {
     expect(deriveProjectSlug(cwd)).toBe("basename-project");
   });
 
-  test("uses untitled when the project source collapses to an empty hostname label", () => {
+  test("uses untitled when an ASCII project source collapses to an empty slug", () => {
     const parentDir = track(mkdtempSync(path.join(os.tmpdir(), "empty-project-parent-")));
-    const cwd = path.join(parentDir, "日本語");
+    const cwd = path.join(parentDir, "---");
     mkdirSync(cwd);
 
     expect(deriveProjectSlug(cwd)).toBe("untitled");

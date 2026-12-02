@@ -37,6 +37,8 @@ export type LocalSpeechWorkerRequest =
       config: LocalSpeechWorkerConfig;
       sessionId: string;
       kind: LocalSpeechSessionKind;
+      // ISO-639-1 code; absent means the model detects the spoken language.
+      language?: string;
     }
   | {
       type: "session.append";

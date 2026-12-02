@@ -52,8 +52,8 @@ describe("resolveSpeechConfig", () => {
     expect(result.speech.local?.models.voiceTts).toBe("kokoro-en-v0_19");
     expect(result.speech.local?.models.voiceTtsSpeakerId).toBe(0);
     expect(result.speech.sttLanguages).toEqual({
-      dictation: "en",
-      voice: "en",
+      dictation: undefined,
+      voice: undefined,
     });
   });
 

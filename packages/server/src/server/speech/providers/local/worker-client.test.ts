@@ -177,6 +177,26 @@ describe("LocalSpeechWorkerClient", () => {
     expect(Buffer.concat(chunks)).toEqual(Buffer.from([1, 2, 3, 4]));
   });
 
+  it.each([
+    ["ja", "ja"],
+    ["ko-KR", "ko"],
+    ["", undefined],
+    [undefined, undefined],
+  ])("asks the worker to create STT sessions for language %j as %j", async (language, sent) => {
+    const { client, workers } = createClient();
+    const provider = new WorkerBackedSpeechToTextProvider(client, "dictationStt");
+    const session = provider.createSession({ logger: pino({ level: "silent" }), language });
+
+    const connect = session.connect();
+    const createRequest = workers[0].sent[0];
+    workers[0].respond(createRequest, { requiredSampleRate: 16000 });
+    await connect;
+
+    expect(createRequest).toMatchObject({ type: "session.create", kind: "dictationStt" });
+    expect((createRequest as { language?: string }).language).toBe(sent);
+    client.shutdown();
+  });
+
   it("forwards STT session audio and transcript events through IPC", async () => {
     const { client, workers } = createClient();
     const provider = new WorkerBackedSpeechToTextProvider(client, "voiceStt");

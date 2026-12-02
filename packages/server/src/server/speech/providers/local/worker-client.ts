@@ -12,6 +12,7 @@ import type {
   TextToSpeechProvider,
 } from "../../speech-provider.js";
 import type { TurnDetectionProvider, TurnDetectionSession } from "../../turn-detection-provider.js";
+import { normalizeSttLanguage } from "../../stt-language.js";
 import { applySherpaLoaderEnv } from "./sherpa/sherpa-runtime-env.js";
 import type {
   LocalSpeechCreateSessionResult,
@@ -224,6 +225,7 @@ export class LocalSpeechWorkerClient {
   async createSession(
     kind: LocalSpeechSessionKind,
     emitter: EventEmitter,
+    language?: string,
   ): Promise<{ sessionId: string; requiredSampleRate: number }> {
     const sessionId = randomUUID();
     this.activeSessionIds.add(sessionId);
@@ -234,6 +236,7 @@ export class LocalSpeechWorkerClient {
         config: this.config,
         sessionId,
         kind,
+        ...(language ? { language } : {}),
       });
       return { sessionId, requiredSampleRate: result.requiredSampleRate };
     } catch (err) {
@@ -611,12 +614,16 @@ export class WorkerBackedSpeechToTextProvider implements SpeechToTextProvider {
     private readonly kind: Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">,
   ) {}
 
-  createSession(_params: {
+  createSession(params: {
     logger: pino.Logger;
     language?: string;
     prompt?: string;
   }): StreamingTranscriptionSession {
-    return new WorkerBackedTranscriptionSession(this.client, this.kind);
+    return new WorkerBackedTranscriptionSession(
+      this.client,
+      this.kind,
+      normalizeSttLanguage(params.language),
+    );
   }
 }
 
@@ -641,6 +648,7 @@ class WorkerBackedTranscriptionSession
   constructor(
     private readonly client: LocalSpeechWorkerClient,
     private readonly kind: Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">,
+    private readonly language: string | undefined,
   ) {
     super();
   }
@@ -657,7 +665,7 @@ class WorkerBackedTranscriptionSession
 
   private async connectRemoteSession(): Promise<void> {
     try {
-      const result = await this.client.createSession(this.kind, this);
+      const result = await this.client.createSession(this.kind, this, this.language);
       this.connectedSessionId = result.sessionId;
       this.requiredSampleRate = result.requiredSampleRate;
     } finally {

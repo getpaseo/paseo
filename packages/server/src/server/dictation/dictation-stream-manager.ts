@@ -11,6 +11,7 @@ import type {
   SpeechToTextProvider,
   StreamingTranscriptionSession,
 } from "../speech/speech-provider.js";
+import { joinTranscriptSegments } from "../speech/join-transcript-segments.js";
 import { toResolver, type Resolvable } from "../speech/provider-resolver.js";
 import { parsePcmRateFromFormat, pcm16lePeakAbs } from "../speech/audio.js";
 
@@ -131,7 +132,7 @@ export class DictationStreamManager {
   private readonly emit: (msg: DictationStreamOutboundMessage) => void;
   private readonly sessionId: string;
   private readonly resolveStt: () => SpeechToTextProvider | null;
-  private readonly language: string;
+  private readonly resolveLanguage: () => string | undefined;
   private readonly finalTimeoutMs: number;
   private readonly autoCommitSeconds: number;
   private readonly onIdle: (() => void) | undefined;
@@ -142,7 +143,7 @@ export class DictationStreamManager {
     emit: (msg: DictationStreamOutboundMessage) => void;
     sessionId: string;
     stt: Resolvable<SpeechToTextProvider | null>;
-    language?: string;
+    language?: Resolvable<string | undefined>;
     finalTimeoutMs?: number;
     autoCommitSeconds?: number;
     onIdle?: () => void;
@@ -152,7 +153,7 @@ export class DictationStreamManager {
     this.emit = params.emit;
     this.sessionId = params.sessionId;
     this.resolveStt = toResolver(params.stt);
-    this.language = params.language ?? "en";
+    this.resolveLanguage = toResolver(params.language);
     this.finalTimeoutMs = params.finalTimeoutMs ?? DEFAULT_DICTATION_FINAL_TIMEOUT_MS;
     this.autoCommitSeconds =
       params.autoCommitSeconds ??
@@ -193,7 +194,7 @@ export class DictationStreamManager {
     try {
       stt = sttProvider.createSession({
         logger: this.logger.child({ dictationId }),
-        language: this.language,
+        language: this.resolveLanguage(),
         prompt: transcriptionPrompt,
       });
     } catch (error) {
@@ -296,10 +297,9 @@ export class DictationStreamManager {
       const orderedIds = state.committedSegmentIds.includes(segmentId)
         ? state.committedSegmentIds
         : [...state.committedSegmentIds, segmentId];
-      const partialText = orderedIds
-        .map((id) => state.transcriptsBySegmentId.get(id) ?? "")
-        .join(" ")
-        .trim();
+      const partialText = joinTranscriptSegments(
+        orderedIds.map((id) => state.transcriptsBySegmentId.get(id) ?? ""),
+      );
       this.emitDictationPartial(dictationId, partialText);
 
       this.maybeSealDictationStreamFinish(dictationId);
@@ -792,10 +792,9 @@ export class DictationStreamManager {
       return;
     }
 
-    const orderedText = orderedSegmentIds
-      .map((segmentId) => state.transcriptsBySegmentId.get(segmentId) ?? "")
-      .join(" ")
-      .trim();
+    const orderedText = joinTranscriptSegments(
+      orderedSegmentIds.map((segmentId) => state.transcriptsBySegmentId.get(segmentId) ?? ""),
+    );
 
     void (async () => {
       const debugRecordingPath = await this.maybePersistDictationStreamAudio(dictationId);

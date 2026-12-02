@@ -1,5 +1,6 @@
 import type pino from "pino";
 import type { SpeechToTextProvider, TranscriptionResult } from "../speech/speech-provider.js";
+import { joinTranscriptSegments } from "../speech/join-transcript-segments.js";
 import { toResolver, type Resolvable } from "../speech/provider-resolver.js";
 import { maybePersistDebugAudio } from "./stt-debug.js";
 import { parsePcm16MonoWav, parsePcmRateFromFormat } from "../speech/audio.js";
@@ -44,10 +45,9 @@ function assembleTranscriptionResult(params: {
     }
   }
 
-  const transcript = orderedSegmentIds
-    .map((segmentId) => transcriptsBySegmentId.get(segmentId) ?? "")
-    .join(" ")
-    .trim();
+  const transcript = joinTranscriptSegments(
+    orderedSegmentIds.map((segmentId) => transcriptsBySegmentId.get(segmentId) ?? ""),
+  );
   const orderedFinalMeta = orderedSegmentIds
     .filter((segmentId) => finalTranscriptSegmentIds.has(segmentId))
     .map((segmentId) => transcriptMetaBySegmentId.get(segmentId))
@@ -112,7 +112,7 @@ export interface SessionTranscriptionResult extends TranscriptionResult {
 }
 
 export interface STTManagerOptions {
-  language?: string;
+  language?: Resolvable<string | undefined>;
 }
 
 /**
@@ -123,7 +123,7 @@ export class STTManager {
   private readonly sessionId: string;
   private readonly logger: pino.Logger;
   private readonly resolveStt: () => SpeechToTextProvider | null;
-  private readonly language: string;
+  private readonly resolveLanguage: () => string | undefined;
 
   constructor(
     sessionId: string,
@@ -134,7 +134,7 @@ export class STTManager {
     this.sessionId = sessionId;
     this.logger = logger.child({ module: "agent", component: "stt-manager", sessionId });
     this.resolveStt = toResolver(stt);
-    this.language = options?.language ?? "en";
+    this.resolveLanguage = toResolver(options?.language);
   }
 
   public getProvider(): SpeechToTextProvider | null {
@@ -178,7 +178,7 @@ export class STTManager {
 
     const session = stt.createSession({
       logger: this.logger.child({ component: "stt-session" }),
-      language: this.language,
+      language: this.resolveLanguage(),
     });
 
     const pcmForModel = preparePcmForModel(audio, format, session.requiredSampleRate);

@@ -2,6 +2,7 @@ import { basename } from "path";
 import { createHash } from "node:crypto";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
 import { slugify } from "../utils/worktree.js";
+import { slugifyDistinct } from "../utils/slugify-distinct.js";
 
 export function parseGitHubRepoFromRemote(remoteUrl: string): string | null {
   return parseGitHubRemoteUrl(remoteUrl)?.repo ?? null;
@@ -19,7 +20,8 @@ export function parseGitHubRepoNameFromRemote(remoteUrl: string): string | null 
 export function deriveProjectSlug(cwd: string, remoteUrl: string | null = null): string {
   const githubRepoName = remoteUrl ? parseGitHubRepoNameFromRemote(remoteUrl) : null;
   const sourceName = githubRepoName ?? basename(cwd);
-  return slugify(sourceName) || "untitled";
+  // Only a name that slugifies to nothing needs the hash, so existing project slugs stay stable.
+  return slugify(sourceName) || slugifyDistinct(sourceName, "untitled") || "untitled";
 }
 
 export function deriveProjectServiceSlug(project: { projectId: string; rootPath: string }): string {
