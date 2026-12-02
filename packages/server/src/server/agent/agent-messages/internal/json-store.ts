@@ -8,6 +8,7 @@ import type { AgentMessageQueueStore } from "../store.js";
 import {
   assertValidRecipientId,
   clearQueue,
+  clearUrgencyInQueue,
   cloneQueuedMessage,
   createEmptyRecipientQueueState,
   createKeyedSerializer,
@@ -211,6 +212,8 @@ export function createJsonAgentMessageQueueStore(
     revertDispatching: (recipientId, ids) =>
       mutate(recipientId, (current) => revertDispatchingInQueue(current, ids)),
     markHeld: (recipientId) => mutate(recipientId, (current) => markHeldInQueue(current)),
+    clearUrgency: (recipientId, ids) =>
+      mutate(recipientId, (current) => clearUrgencyInQueue(current, ids)),
     promote: (recipientId, targetId, urgency) =>
       mutate(recipientId, (current) => promoteInQueue(current, targetId, urgency)),
     withdraw: (recipientId, id) => mutate(recipientId, (current) => withdrawFromQueue(current, id)),

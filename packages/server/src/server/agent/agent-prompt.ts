@@ -2,18 +2,18 @@ import {
   prepareAgentMessage,
   type AgentMessageDelivery,
   type AgentPromptSource,
-  type DirectSendResult,
 } from "./agent-messages/index.js";
+import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 
 import type { UploadedImage } from "@getpaseo/protocol/agent-types";
+import type { ActiveTurnBehavior, AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
-import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -342,6 +342,10 @@ export interface SendPromptToAgentParams {
 /** A prompt that does not wait its turn. Messages queued for the agent go with it. */
 export interface SendDirectPromptParams extends SendPromptToAgentParams {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
+  /** Raw message text when the caller has it, used if queueing behind a boundary. */
+  text?: string;
+  /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
+  attachments?: readonly AgentAttachment[];
   /** The sender's identity for retries of `messageId` when queued behind a boundary. */
   fingerprint?: string;
   /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
@@ -455,11 +459,14 @@ async function resolvePromptSource(
 export async function sendPromptToAgent(
   params: SendDirectPromptParams,
 ): Promise<SendDirectPromptResult> {
-  const { agentMessages, source, messageId, fingerprint, resumesTurn, ...send } = params;
+  const { agentMessages, source, messageId, text, attachments, fingerprint, resumesTurn, ...send } =
+    params;
   return agentMessages.sendDirect(
     {
       recipientId: params.agentId,
       prompt: params.prompt,
+      text,
+      attachments,
       uploadedImages: params.uploadedImages,
       source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
       messageId,

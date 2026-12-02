@@ -995,6 +995,60 @@ describe("attachments restored from a queued message", () => {
     expect(client.calls[0]?.options.attachments).toEqual([uploadedImage]);
   });
 
+  it("clears the optimistic timeline bubble when a direct send is queued behind a boundary", async () => {
+    const client = createFakeSendClient();
+    client.sendAgentMessage = async (agentId, text, options) => {
+      client.calls.push({ agentId, text, options });
+      return { deliveryStatus: "queued", messageId: options.messageId };
+    };
+    const stream = createFakeStream();
+
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "follow up",
+      attachments: [],
+      submission: stream,
+      activeTurnBehavior: "interrupt",
+    });
+
+    expect(stream.tail.get("agent") ?? []).toEqual([]);
+    expect(stream.head.get("agent") ?? []).toEqual([]);
+  });
+
+  it("clears the optimistic timeline bubble and skips commit callback when a direct provider switch is queued", async () => {
+    const client = createFakeSendClient();
+    client.switchAgentProvider = async () => ({
+      deliveryStatus: "queued",
+      agent: undefined,
+    });
+    const stream = createFakeStream();
+    let committed = 0;
+
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "switch later",
+      attachments: [],
+      submission: stream,
+      currentProvider: "claude",
+      stagedProviderSwitch: {
+        provider: "codex",
+        model: null,
+        thinkingOptionId: null,
+        modeId: null,
+        providerOptions: {},
+      },
+      onProviderSwitchCommitted: () => {
+        committed += 1;
+      },
+    });
+
+    expect(committed).toBe(0);
+    expect(stream.tail.get("agent") ?? []).toEqual([]);
+    expect(stream.head.get("agent") ?? []).toEqual([]);
+  });
+
   it("counts a restored forge item as selected and toggles it off", () => {
     expect(isAttachmentSelectedForForgeItem([restoredIssue], issueItem)).toBe(true);
     expect(isAttachmentSelectedForForgeItem([restoredIssue], prItem)).toBe(false);

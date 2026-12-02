@@ -242,6 +242,15 @@ function buildPendingProviderSwitch(
   });
 }
 
+function isQueuedDeliveryResult(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    "deliveryStatus" in result &&
+    result.deliveryStatus === "queued"
+  );
+}
+
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
 ): Promise<void> {
@@ -281,16 +290,24 @@ export async function dispatchComposerAgentMessage(
         ...(imagePayload.images ? { images: imagePayload.images } : {}),
         attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
       });
+      if (isQueuedDeliveryResult(result)) {
+        input.submission.reject(input.agentId, clientMessageId);
+        return;
+      }
       input.submission.accept(input.agentId, clientMessageId);
       await input.onProviderSwitchCommitted?.(result.agent);
       return;
     }
-    await input.client.sendAgentMessage(input.agentId, input.text, {
+    const result = await input.client.sendAgentMessage(input.agentId, input.text, {
       messageId: clientMessageId,
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
       ...(imagePayload.images ? { images: imagePayload.images } : {}),
       attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
     });
+    if (isQueuedDeliveryResult(result)) {
+      input.submission.reject(input.agentId, clientMessageId);
+      return;
+    }
     input.submission.accept(input.agentId, clientMessageId);
   } catch (error) {
     input.submission.reject(input.agentId, clientMessageId);

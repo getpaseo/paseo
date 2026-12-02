@@ -12,7 +12,6 @@ import type {
   QueuedProviderSwitch,
   UploadedFileAttachment,
 } from "@getpaseo/protocol/messages";
-import { writeUploadedImage } from "../../file-upload/index.js";
 import type {
   AgentPromptContentBlock,
   AgentPromptInput,
@@ -66,7 +65,7 @@ export type DirectSendResult<Result extends PromptDispatchResult> =
   | Result
   | { disposition: "queued"; receipt: AgentMessageReceipt };
 /** What a queued message is. Urgency and the hold change while it waits. */
-type QueuedContent = Omit<EnqueueStoreInput, "urgency" | "held">;
+type QueuedContent = Omit<EnqueueStoreInput, "urgency" | "held" | "insertBeforeId">;
 interface Admitted extends QueuedContent {
   /** claimed: a dispatch has it. It leaves the queue when the provider admits the prompt. */
   state: "queued" | "claimed" | "withdrawn" | "rejected";
@@ -134,6 +133,10 @@ interface DispatchRequest {
 interface DirectPrompt {
   recipientId: string;
   prompt: AgentPromptInput;
+  /** Raw message text when the caller has it, used if queueing behind a boundary. */
+  text?: string;
+  /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
+  attachments?: readonly AgentAttachment[];
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
   messageId?: string;
@@ -402,40 +405,32 @@ function isPlainTextBlock(block: AgentPromptContentBlock): block is { type: "tex
   return block.type === "text" && !("contextKind" in block);
 }
 
-function isInlineImageBlock(
-  block: AgentPromptContentBlock,
-): block is { type: "image"; data: string; mimeType: string } {
-  return block.type === "image";
-}
-
-function extractDirectPayload(direct: DirectPrompt): {
+function directQueueContent(direct: DirectPrompt): {
   text: string;
-  uploadedAttachments: Array<UploadedFileAttachment & { role: "image" }>;
-  otherAttachments: AgentAttachment[];
-  rawInlineImages: Array<{ data: string; mimeType: string }>;
+  attachments: AgentAttachment[];
 } {
+  if (direct.text !== undefined || direct.attachments !== undefined) {
+    return {
+      text: direct.text ?? "",
+      attachments: [...(direct.attachments ?? [])],
+    };
+  }
   const uploadedAttachments = toUploadedImageAttachments(direct.uploadedImages);
   if (typeof direct.prompt === "string") {
-    return { text: direct.prompt, uploadedAttachments, otherAttachments: [], rawInlineImages: [] };
+    return { text: direct.prompt, attachments: uploadedAttachments };
   }
   const textParts: string[] = [];
-  const inlineImages: Array<{ data: string; mimeType: string }> = [];
   const otherAttachments: AgentAttachment[] = [];
   for (const block of direct.prompt) {
     if (isPlainTextBlock(block)) {
       textParts.push(block.text);
-    } else if (isInlineImageBlock(block)) {
-      inlineImages.push(block);
-    } else {
+    } else if (block.type !== "image") {
       otherAttachments.push(block);
     }
   }
-  const rawInlineCount = Math.max(0, inlineImages.length - uploadedAttachments.length);
   return {
     text: textParts.join("\n\n"),
-    uploadedAttachments,
-    otherAttachments,
-    rawInlineImages: inlineImages.slice(0, rawInlineCount),
+    attachments: [...uploadedAttachments, ...otherAttachments],
   };
 }
 
@@ -812,8 +807,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     )
       ? "interrupt"
       : "steer";
-    // The rest follows when the turn these start ends.
-    for (const message of released.slice(now.length)) message.urgency = null;
+    // The rest follows when the turn these start ends. Persist the downgrade before dispatching
+    // so a daemon restart while the first group runs does not revive consumed urgency.
+    const deferred = released.slice(now.length);
+    if (deferred.length) {
+      for (const message of deferred) message.urgency = null;
+      const deferredIds = idsOf(deferred);
+      await write(store.clearUrgency(recipientId, deferredIds), recipientId, deferredIds);
+    }
     await deliver(recipientId, now, false, stopped, behavior);
     return true;
   }
@@ -894,10 +895,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
   }
 
-  function admit(item: Admitted): void {
+  function admit(item: Admitted, insertBeforeId?: string): void {
     const inbox = inboxes.get(item.recipientId) ?? emptyInbox();
     inboxes.set(item.recipientId, inbox);
-    inbox.messages.push(item);
+    const insertIndex = insertBeforeId
+      ? inbox.messages.findIndex((entry) => entry.id === insertBeforeId)
+      : -1;
+    if (insertIndex >= 0) inbox.messages.splice(insertIndex, 0, item);
+    else inbox.messages.push(item);
     inbox.cancelTimer();
     if (item.urgency) {
       // A steer or an interrupt does not wait: it closes the window and takes the queue along. Its place
@@ -963,7 +968,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /** The store is called before this first yields, so saved order is admission order. */
-  async function save(item: Admitted): Promise<void> {
+  async function save(item: Admitted, insertBeforeId?: string): Promise<void> {
     const { recipientId, id, urgency, held } = item;
     try {
       const result = await store.enqueue({
@@ -980,6 +985,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         fingerprint: item.fingerprint,
         urgency,
         held,
+        ...(insertBeforeId ? { insertBeforeId } : {}),
       });
       if (result.status === "conflict") throw new Error("agent_request_key_conflict");
       if (result.status === "full")
@@ -1146,7 +1152,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await Promise.all(writes);
   }
 
-  async function enqueueMessage(message: Message): Promise<AgentMessageReceipt> {
+  async function enqueueMessage(
+    message: Message,
+    insertBeforeId?: string,
+  ): Promise<AgentMessageReceipt> {
     if (closed) throw new Error("Agent message delivery is closed");
     const { recipientId, fingerprint } = message;
     const attachments = [...(message.attachments ?? [])];
@@ -1179,49 +1188,37 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     );
     item.beforeDispatch = message.beforeDispatch;
     item.onDispatch = message.onDispatch;
-    item.saved = save(item);
+    item.saved = save(item, insertBeforeId);
     item.saved.catch(() => undefined);
     // Its place is taken now, so a Stop or a prompt sent during the write finds it.
-    if (item.state === "queued") admit(item);
+    if (item.state === "queued") admit(item, insertBeforeId);
     await item.saved;
     announceEnqueued(recipientId, id, source);
     return item.receipt;
   }
 
-  function enqueueDirect(direct: DirectPrompt): Promise<AgentMessageReceipt> {
-    const { text, uploadedAttachments, otherAttachments, rawInlineImages } =
-      extractDirectPayload(direct);
-    const buildMessage = (attachments: AgentAttachment[]): Message => ({
-      recipientId: direct.recipientId,
-      messageId: direct.messageId,
-      source: direct.source,
-      text,
-      attachments,
-      sessionMode: direct.sessionMode,
-      providerSwitch: direct.providerSwitch,
-      unarchive: direct.unarchive,
-      clearPendingPermissions: direct.clearPendingPermissions,
-      activeTurnBehavior: direct.activeTurnBehavior ?? "interrupt",
-      fingerprint: direct.fingerprint,
-      onDispatch: direct.onDispatch,
-    });
-    // Stay synchronous before `enqueueMessage` when no inline images need writing, so the direct
-    // prompt claims its queue slot before any concurrent enqueue can slip ahead of it.
-    if (!rawInlineImages.length) {
-      return enqueueMessage(buildMessage([...uploadedAttachments, ...otherAttachments]));
-    }
-    const paseoHome = dependencies.paseoHome;
-    if (!paseoHome) {
-      return Promise.reject(
-        new Error("paseoHome is required to queue a direct prompt with inline images"),
-      );
-    }
-    return Promise.all(
-      rawInlineImages.map((image) => writeUploadedImage({ paseoHome, ...image })),
-    ).then((savedInlineImages) =>
-      enqueueMessage(
-        buildMessage([...savedInlineImages, ...uploadedAttachments, ...otherAttachments]),
-      ),
+  function enqueueDirect(input: {
+    direct: DirectPrompt;
+    insertBeforeId?: string;
+  }): Promise<AgentMessageReceipt> {
+    const { direct, insertBeforeId } = input;
+    const { text, attachments } = directQueueContent(direct);
+    return enqueueMessage(
+      {
+        recipientId: direct.recipientId,
+        messageId: direct.messageId,
+        source: direct.source,
+        text,
+        attachments,
+        sessionMode: direct.sessionMode,
+        providerSwitch: direct.providerSwitch,
+        unarchive: direct.unarchive,
+        clearPendingPermissions: direct.clearPendingPermissions,
+        activeTurnBehavior: direct.activeTurnBehavior ?? "interrupt",
+        fingerprint: direct.fingerprint,
+        onDispatch: direct.onDispatch,
+      },
+      insertBeforeId,
     );
   }
 
@@ -1269,11 +1266,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const behind = queued.slice(ahead.length);
       const stopped = inbox ? watchForStop(inbox) : () => false;
 
-      // When queued messages ahead of this prompt cross a boundary (conflicting sessionMode,
-      // queued non-agent command, or provider switch), enqueue this prompt with urgency so the
-      // earlier group runs first in its own mode and this prompt follows on a later turn.
+      // When queued messages ahead of this prompt cross a boundary (conflicting sessionMode or
+      // queued non-agent command), insert this prompt immediately after `ahead` with urgency so
+      // the earlier group runs first under its own mode and this prompt follows on its own turn
+      // before any queued provider switch or later arrival.
       if (takesQueue && !canCoalesceDirect({ ahead: ahead.filter(isQueued), direct })) {
-        const receipt = await enqueueDirect(direct);
+        const receipt = await enqueueDirect({ direct, insertBeforeId: behind[0]?.id });
         return { disposition: "queued", receipt };
       }
 
@@ -1288,7 +1286,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
               takesQueue &&
               !canCoalesceDirect({ ahead: messagesOf(pending), direct })
             ) {
-              const receipt = await enqueueDirect(direct);
+              const aheadSet = new Set(ahead);
+              const insertBeforeId = inboxes
+                .get(recipientId)
+                ?.messages.find((entry) => !aheadSet.has(entry))?.id;
+              const receipt = await enqueueDirect({ direct, insertBeforeId });
               resolve({ disposition: "queued", receipt });
               return;
             }

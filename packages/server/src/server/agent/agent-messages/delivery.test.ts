@@ -2852,6 +2852,14 @@ test("a direct broader-mode send does not coalesce a plan-mode dispatch returned
       return { disposition: "turn_started", started: Promise.resolve() };
     },
   );
+  // A later message admitted while direct-1 waits must stay behind direct-1.
+  const later = await delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "later-1",
+    text: "Later message",
+    sessionMode: "default",
+    activeTurnBehavior: "queue",
+  });
 
   // First attempt fails with AgentTurnBusyError and hands plan-1 back to queued before direct runs.
   busy = true;
@@ -2860,16 +2868,63 @@ test("a direct broader-mode send does not coalesce a plan-mode dispatch returned
   await expect(planned.dispatched).resolves.toBe("turn_started");
 
   expect(directPrompts).toEqual([]);
-  expect(directResult).toMatchObject({ disposition: "queued" });
+  expect(directResult.disposition).toBe("queued");
   expect(dispatched).toEqual([{ ids: ["plan-1"], mode: "plan" }]);
 
   busy = false;
   wake("recipient");
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  if (directResult.disposition === "queued") {
+    await expect(directResult.receipt.dispatched).resolves.toBe("turn_started");
+  }
   expect(dispatched).toEqual([
     { ids: ["plan-1"], mode: "plan" },
     { ids: ["direct-1"], mode: "bypassPermissions" },
   ]);
+
+  busy = false;
+  wake("recipient");
+  await expect(later.dispatched).resolves.toBe("turn_started");
+  expect(dispatched).toEqual([
+    { ids: ["plan-1"], mode: "plan" },
+    { ids: ["direct-1"], mode: "bypassPermissions" },
+    { ids: ["later-1"], mode: "default" },
+  ]);
   await delivery.close();
+});
+
+test("a direct send with a conflicting mode stays ahead of a queued provider switch on the current provider", async () => {
+  const recipient = createRecipient();
+  const planned = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-1",
+    text: "Plan on current provider",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.queueSwitch("switch", "codex");
+  recipient.send("queue", "after");
+  await recipient.tick();
+
+  const direct = await recipient.person("Edit on current provider", "direct-1", {
+    sessionMode: "bypassPermissions",
+  });
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  expect(direct.prompt).toBeUndefined();
+  expect(direct.result).toMatchObject({ disposition: "queued" });
+  expect(recipient.sent.map(({ ids, mode, switchTo }) => ({ ids, mode, switchTo }))).toEqual([
+    { ids: ["plan-1"], mode: "plan", switchTo: undefined },
+  ]);
+
+  await recipient.endTurn();
+  await recipient.endTurn();
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids, mode, switchTo }) => ({ ids, mode, switchTo }))).toEqual([
+    { ids: ["plan-1"], mode: "plan", switchTo: undefined },
+    { ids: ["direct-1"], mode: "bypassPermissions", switchTo: undefined },
+    { ids: ["switch"], mode: undefined, switchTo: "codex" },
+    { ids: ["after"], mode: undefined, switchTo: undefined },
+  ]);
+  await recipient.delivery.close();
 });

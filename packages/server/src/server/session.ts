@@ -9980,13 +9980,18 @@ export class Session {
         return;
       }
       let switchQueued = false;
-      const send = async (beforeDispatch: () => Promise<void>) => {
+      const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+        const directAttachments = msg.images?.length
+          ? await this.queuedAttachments(msg)
+          : msg.attachments;
         // The switch takes its place in the agent's message order, so a message sent while the
         // target opens runs after it, on the target.
         const switched = await this.agentMessages.sendDirect(
           {
             recipientId: agentId,
             prompt,
+            text: msg.text,
+            attachments: directAttachments,
             uploadedImages,
             messageId: msg.messageId,
             sessionMode: providerSwitch.modeId ?? undefined,
@@ -10012,7 +10017,7 @@ export class Session {
             this.handleAgentRunError(agentId, error, "Failed to dispatch queued provider switch");
           });
           await this.agentQueue.flush({ agentId });
-          return;
+          return "queued";
         }
         const stored = await this.agentStorage.get(agentId);
         if (stored && !stored.title && !stored.lastUserMessageAt) {
@@ -10221,14 +10226,19 @@ export class Session {
           this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
         });
       };
-      const send = async (beforeDispatch: () => Promise<void>) => {
+      const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        const directAttachments = msg.images?.length
+          ? await this.queuedAttachments(msg)
+          : msg.attachments;
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           agentId,
           prompt,
+          text: msg.text,
+          attachments: directAttachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           messageId: msg.messageId,
           fingerprint,
@@ -10245,7 +10255,7 @@ export class Session {
             this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
           });
           await this.agentQueue.flush({ agentId });
-          return;
+          return "queued";
         }
         if (result.disposition === "turn_started") {
           await waitForAgentRunStartWithTimeout(
