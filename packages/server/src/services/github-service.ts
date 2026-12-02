@@ -22,12 +22,15 @@ import {
 import { execCommand } from "../utils/spawn.js";
 import { resolveSshHostname } from "../utils/ssh-hostname.js";
 import {
+  type CachedCliPathResolver,
   CLI_AUTH_PROBE_TIMEOUT_MS,
+  createCachedCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
   parseCliJsonOutput,
   probeHostViaCliAuthStatus,
+  runWithResolvedCliPath,
   ForgeCommandError,
   type ForgeCommandFailureParams,
 } from "./forge-cli-command.js";
@@ -966,7 +969,7 @@ interface CacheEntry {
 
 interface GitHubServiceDependencies {
   runner: GitHubCommandRunner;
-  resolveGhPath: () => Promise<string | null>;
+  resolveGhPath: CachedCliPathResolver;
   now: () => number;
   /**
    * GitHub Enterprise host for a workspace, or null for github.com (where `gh`
@@ -991,6 +994,7 @@ interface GitHubServiceDependencies {
 export interface GitHubCommandRunnerOptions {
   cwd: string;
   envOverlay?: Record<string, string>;
+  executablePath?: string;
 }
 
 export interface GitHubCommandResult {
@@ -1148,7 +1152,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   const ttlMs = options.ttlMs ?? DEFAULT_GITHUB_CACHE_TTL_MS;
   const deps: GitHubServiceDependencies = {
     runner: options.runner ?? runGhCommand,
-    resolveGhPath: options.resolveGhPath ?? resolveGhPath,
+    resolveGhPath: createCachedCliPathResolver(options.resolveGhPath ?? resolveGhPath),
     now: options.now ?? Date.now,
     resolveRepoHost: options.resolveRepoHost ?? resolveGitHubEnterpriseHost,
     resolveRepoSlug: options.resolveRepoSlug ?? resolveGitHubSlugFromOrigin,
@@ -1367,8 +1371,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     runOptions: GitHubCommandRunnerOptions,
     explicitHost?: string,
   ): Promise<string> {
-    const ghPath = await deps.resolveGhPath();
-    if (!ghPath) {
+    const initialGhPath = await deps.resolveGhPath();
+    if (!initialGhPath) {
       throw new GitHubCliMissingError();
     }
     // Route every gh invocation to the workspace's host. `gh api`/`graphql`
@@ -1376,11 +1380,15 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     // which silently queries the wrong server on GitHub Enterprise. GH_HOST is
     // safe even for auto-routing subcommands because it matches the repo's host.
     const host = explicitHost ?? (await resolveRepoHostCached(runOptions.cwd));
-    const effectiveOptions: GitHubCommandRunnerOptions = host
+    const baseOptions: GitHubCommandRunnerOptions = host
       ? { ...runOptions, envOverlay: { ...runOptions.envOverlay, GH_HOST: host } }
       : runOptions;
     try {
-      const result = await deps.runner(args, effectiveOptions);
+      const result = await runWithResolvedCliPath({
+        resolvePath: deps.resolveGhPath,
+        createMissingError: () => new GitHubCliMissingError(),
+        run: (ghPath) => deps.runner(args, { ...baseOptions, executablePath: ghPath }),
+      });
       return result.stdout.trim();
     } catch (error) {
       throw githubCliRunner.normalizeError(error, {
@@ -2428,7 +2436,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             PullRequestCheckoutTargetSchema,
             "{}",
           );
-          return toPullRequestCheckoutTarget(parsed);
+          const remoteNames = await listRemotesForRepository(input.cwd, `${owner}/${name}`);
+          return toPullRequestCheckoutTarget(parsed, remoteNames);
         },
       });
     },
@@ -2546,9 +2555,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             await runGhJson(
               [
                 "api",
-                `${repoPath}/check-runs/${checkRunId}/annotations`,
-                "-f",
-                `per_page=${CHECK_ANNOTATION_PAGE_MAX}`,
+                `${repoPath}/check-runs/${checkRunId}/annotations?per_page=${CHECK_ANNOTATION_PAGE_MAX}`,
               ],
               {
                 cwd: input.cwd,
@@ -2566,9 +2573,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
               await runGhJson(
                 [
                   "api",
-                  `${repoPath}/actions/runs/${workflowRunId}/jobs`,
-                  "-f",
-                  `per_page=${ACTIONS_JOB_PAGE_MAX}`,
+                  `${repoPath}/actions/runs/${workflowRunId}/jobs?per_page=${ACTIONS_JOB_PAGE_MAX}`,
                 ],
                 {
                   cwd: input.cwd,
@@ -2588,15 +2593,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
                 run,
                 cache: checkLogTailCache,
               });
-              truncated ||= log.logTruncated;
+              truncated ||= log?.logTruncated ?? false;
               failedJobs.push({
                 jobId: job.jobId,
                 name: job.name,
                 status: job.status,
                 conclusion: job.conclusion,
                 url: job.url,
-                logTail: log.logTail,
-                logTruncated: log.logTruncated,
+                ...log,
               });
             }
           }
@@ -2771,23 +2775,36 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     async createPullRequest(input) {
-      // Resolve the owner/name slug offline from the origin remote first so a
-      // transient `gh repo view` failure can't block PR creation on github.com.
-      // `gh repo view` is the fallback: it auto-routes to the cwd remote's host
-      // (covering GitHub Enterprise Server) and survives a renamed repo.
-      let slug = await resolveGitHubSlugFromOrigin(input.cwd);
-      if (!slug) {
-        const repoView = await getGitHubRepoView({ cwd: input.cwd, run });
-        slug =
-          repoView?.owner?.login && repoView.name
-            ? `${repoView.owner.login}/${repoView.name}`
-            : null;
+      const origin = await deps.resolveOriginRepository(input.cwd);
+      let slug = origin;
+      if (origin) {
+        // Only a configured default overrides origin. gh repo view also
+        // selects remotes by name, even when the user has set no default.
+        try {
+          const selected = await run(["repo", "set-default", "--view"], { cwd: input.cwd });
+          slug = parseGitHubRemoteIdentity(selected)?.repo ?? origin;
+        } catch (error) {
+          if (!(error instanceof GitHubCommandError)) throw error;
+        }
+      } else {
+        const repo = await getGitHubRepoView({ cwd: input.cwd, run });
+        slug = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
       }
       if (!slug) {
         throw new Error("Unable to resolve GitHub repository for pull request creation");
       }
       const args = ["api", "-X", "POST", `repos/${slug}/pulls`, "-f", `title=${input.title}`];
-      args.push("-f", `head=${input.head}`);
+      let head = input.head;
+      if (origin && origin.toLowerCase() !== slug.toLowerCase() && !head.includes(":")) {
+        // A remote URL can still use the old owner after a repository transfer.
+        const repo = await getGitHubRepoView({ cwd: input.cwd, run, repo: origin });
+        const currentOrigin =
+          repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : origin;
+        if (currentOrigin.toLowerCase() !== slug.toLowerCase()) {
+          head = `${currentOrigin.split("/")[0]}:${head}`;
+        }
+      }
+      args.push("-f", `head=${head}`);
       args.push("-f", `base=${input.base}`);
       if (input.body) {
         args.push("-f", `body=${input.body}`);
@@ -2796,12 +2813,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         args,
         { cwd: input.cwd },
         z.object({
-          url: z.string(),
+          html_url: z.string(),
           number: z.number(),
         }),
         "{}",
       );
-      return parsed;
+      return { url: parsed.html_url, number: parsed.number };
     },
 
     async mergePullRequest(input) {
@@ -3169,7 +3186,8 @@ const githubCliRunner = createForgeCliRunner({
   timeoutMs: GITHUB_COMMAND_TIMEOUT_MS,
   isAuthFailureText,
   errorClasses: {
-    isAlreadyClassified: (candidate) => candidate instanceof GitHubAuthenticationError,
+    isAlreadyClassified: (candidate) =>
+      candidate instanceof GitHubAuthenticationError || candidate instanceof GitHubCliMissingError,
     isCommandError: (candidate): candidate is GitHubCommandError =>
       candidate instanceof GitHubCommandError,
     createAuthError: (stderr) => new GitHubAuthenticationError({ stderr }),
@@ -3598,6 +3616,32 @@ async function resolveOriginRepositoryPath(cwd: string): Promise<string | null> 
   return location ? (parseGitHubRemoteIdentity(location.path)?.repo ?? null) : null;
 }
 
+async function listRemotesForRepository(cwd: string, repo: string): Promise<string[]> {
+  let stdout: string;
+  try {
+    ({ stdout } = await runGitCommand(["config", "--get-regexp", "^remote\\..+\\.url$"], {
+      cwd,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
+      acceptExitCodes: [0, 1],
+    }));
+  } catch {
+    return [];
+  }
+  const wanted = repo.toLowerCase();
+  const remoteNames: string[] = [];
+  for (const line of stdout.split("\n")) {
+    const [key, url] = line.trim().split(/\s+/u);
+    if (!key || !url) continue;
+    const location = parseGitRemoteLocation(url);
+    const remoteRepo = location ? parseGitHubRemoteIdentity(location.path)?.repo : undefined;
+    if (remoteRepo?.toLowerCase() === wanted) {
+      remoteNames.push(key.slice("remote.".length, -".url".length));
+    }
+  }
+  return remoteNames;
+}
+
 interface GitHubRepoViewOptions {
   cwd: string;
   /** owner/name to ask about; `gh` picks the default repository for the directory when absent. */
@@ -3900,21 +3944,27 @@ function normalizeRepositorySummary(repository: {
   };
 }
 
+// A fork has its own pull request numbers, so the pull request ref is fetched only from the
+// remotes that point at the repository it was looked up in. Without such a remote, origin
+// and then upstream are tried.
 function toPullRequestCheckoutTarget(
   parsed: z.infer<typeof PullRequestCheckoutTargetSchema>,
+  repositoryRemoteNames: string[],
 ): PullRequestCheckoutTarget {
   const pullRequest = parsed.data.repository.pullRequest;
   if (!pullRequest) {
     throw new Error("Pull request not found");
   }
+  const remoteNames =
+    repositoryRemoteNames.length > 0 ? repositoryRemoteNames : ["origin", "upstream"];
   return {
     number: pullRequest.number,
     baseRefName: pullRequest.baseRefName,
     headRefName: pullRequest.headRefName,
-    checkoutRefs: [
-      { remoteName: "origin", remoteRef: `refs/pull/${pullRequest.number}/head` },
-      { remoteName: "upstream", remoteRef: `refs/pull/${pullRequest.number}/head` },
-    ],
+    checkoutRefs: remoteNames.map((remoteName) => ({
+      remoteName,
+      remoteRef: `refs/pull/${pullRequest.number}/head`,
+    })),
     headOwnerLogin: pullRequest.headRepositoryOwner?.login || null,
     headRepositorySshUrl: pullRequest.headRepository?.sshUrl || null,
     headRepositoryUrl: pullRequest.headRepository?.url || null,
@@ -4225,7 +4275,7 @@ async function getCachedCheckLogTail(input: {
   job: CheckFailedJob & { completedAt?: string };
   run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   cache: Map<string, { logTail: string; logTruncated: boolean }>;
-}): Promise<{ logTail: string; logTruncated: boolean }> {
+}): Promise<{ logTail: string; logTruncated: boolean } | undefined> {
   const key = `${input.job.jobId}:${input.job.completedAt ?? ""}`;
   const cached = input.cache.get(key);
   if (cached) {
@@ -4234,11 +4284,13 @@ async function getCachedCheckLogTail(input: {
     return cached;
   }
 
-  const capped = capCheckLogTail(
-    await input.run(["api", `${input.repoPath}/actions/jobs/${input.job.jobId}/logs`], {
-      cwd: input.cwd,
-    }),
-  );
+  const log = await input
+    .run(["api", `${input.repoPath}/actions/jobs/${input.job.jobId}/logs`], { cwd: input.cwd })
+    .catch(() => undefined);
+  if (log === undefined) {
+    return undefined;
+  }
+  const capped = capCheckLogTail(log);
   input.cache.set(key, capped);
   while (input.cache.size > CHECK_LOG_TAIL_CACHE_MAX_ENTRIES) {
     const oldestKey = input.cache.keys().next().value;

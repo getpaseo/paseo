@@ -155,14 +155,15 @@ function MountedFilePanel({
   revision: number;
   onModifiedChange: (modified: boolean) => void;
 }) {
-  const { state, setCurrentTabState } = usePaneContext();
+  const { tabId, state, setCurrentTabState } = usePaneContext();
   const tab = useMemo<PluginTab>(
     () => ({
+      id: tabId,
       setModified: onModifiedChange,
       state,
       setState: setCurrentTabState,
     }),
-    [onModifiedChange, state, setCurrentTabState],
+    [tabId, onModifiedChange, state, setCurrentTabState],
   );
   useEffect(() => () => onModifiedChange(false), [onModifiedChange]);
   return <FilePanelView panel={panel} file={file} tab={tab} params={params} revision={revision} />;

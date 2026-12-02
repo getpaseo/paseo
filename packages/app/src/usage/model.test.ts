@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import {
+  applyPushedReport,
+  nextUsagePollDelayMs,
   resolveUsageReport,
   markUsageRefreshFailure,
   displayPercent,
@@ -240,6 +242,104 @@ describe("replaceReport", () => {
   });
 });
 
+describe("applyPushedReport", () => {
+  const pushed = {
+    ...entry({ windows: [{ id: "five_hour", label: "Session", usedPct: 73 }] }),
+    fetchedAt: "2026-01-01T00:05:00.000Z",
+  };
+  const other = { ...entry({}), id: "fixture:account-2" };
+
+  it("moves the report of the pushed account in place", () => {
+    expect(applyPushedReport([other, entry({})], pushed)).toEqual([other, pushed]);
+  });
+
+  it("leaves a list that does not show the account alone", () => {
+    const reports = [other];
+    expect(applyPushedReport(reports, pushed)).toBe(reports);
+    expect(applyPushedReport(undefined, pushed)).toBeUndefined();
+  });
+
+  it("keeps a copy fetched after the push without replacing the list reference", () => {
+    const newer = { ...entry({}), fetchedAt: "2026-01-01T00:06:00.000Z" };
+    const reports = [newer];
+    expect(applyPushedReport(reports, pushed)).toBe(reports);
+  });
+
+  it("keeps the listed copy's defaultEnabled hint", () => {
+    const hidden = { ...entry({}), defaultEnabled: false };
+    expect(applyPushedReport([hidden], pushed)).toEqual([{ ...pushed, defaultEnabled: false }]);
+  });
+});
+
+describe("nextUsagePollDelayMs", () => {
+  const schedule = {
+    intervalMs: 300_000,
+    errorIntervalMs: 60_000,
+  };
+  const failed: UsageReportEntry = {
+    ...entry({}),
+    report: { status: "error", error: "Claude usage API returned 500" },
+  };
+
+  it("counts from the last update, so showing the summary again keeps the schedule", () => {
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [entry({})], updatedAt: 1_000, now: 241_000 }),
+    ).toBe(60_000);
+  });
+
+  it("polls soon when the last update is already older than the interval", () => {
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [entry({})], updatedAt: 1_000, now: 900_000 }),
+    ).toBe(1_000);
+  });
+
+  it("polls a failed report again after a minute", () => {
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [entry({}), failed], updatedAt: 0, now: 5 }),
+    ).toBe(60_000);
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [failed], updatedAt: 10_000, now: 40_000 }),
+    ).toBe(30_000);
+  });
+
+  it("polls a failure that waits on its retry time at that time, not sooner", () => {
+    const rateLimited: UsageReportEntry = {
+      ...failed,
+      report: {
+        status: "error",
+        error: "Rate limited by Claude.",
+        retryAt: new Date(3_600_000).toISOString(),
+      },
+    };
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [rateLimited], updatedAt: 0, now: 5 }),
+    ).toBe(300_000);
+    expect(
+      nextUsagePollDelayMs({
+        ...schedule,
+        reports: [rateLimited],
+        updatedAt: 3_500_000,
+        now: 3_500_000,
+      }),
+    ).toBe(100_000);
+    expect(
+      nextUsagePollDelayMs({
+        ...schedule,
+        reports: [rateLimited],
+        updatedAt: 3_600_000,
+        now: 3_600_000,
+      }),
+    ).toBe(60_000);
+  });
+
+  it("never polls sooner for a manual report's error, which waits for the user's Refresh", () => {
+    const manualFailed: UsageReportEntry = { ...failed, refresh: "manual" };
+    expect(
+      nextUsagePollDelayMs({ ...schedule, reports: [manualFailed], updatedAt: 0, now: 5 }),
+    ).toBe(300_000);
+  });
+});
+
 describe("upsertReport", () => {
   const alpha = entry({ sourceId: "alpha", planLabel: "Old" });
   const beta = entry({ sourceId: "beta" });
@@ -366,6 +466,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: true,
     messages: ["Rate limited"],
+    notice: null,
   });
   expect(resolveUsageReport({ ...failure, lastSuccessful: undefined }, i18n.t)).toEqual({
     windows: [],
@@ -376,6 +477,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: false,
     messages: ["Rate limited"],
+    notice: null,
   });
   expect(resolveUsageReport(success, i18n.t)).toEqual({
     windows: success.report.status === "available" ? success.report.windows : [],
@@ -386,6 +488,51 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: success.fetchedAt,
     retained: false,
     messages: [],
+    notice: null,
+  });
+});
+
+it("says when a failure that waits on its retry time is retried, until that time passes", () => {
+  const waiting = {
+    status: "error",
+    error: "Rate limited by Claude.",
+    retryAt: "2026-01-01T01:00:00.000Z",
+  } as const;
+  const rateLimited: UsageReportEntry = { ...entry({}), report: waiting };
+  const at = (iso: string) => Date.parse(iso);
+  expect(resolveUsageReport(rateLimited, i18n.t, at("2026-01-01T00:45:30.000Z")).messages).toEqual([
+    "Rate limited by Claude. Retrying in 14m",
+  ]);
+  expect(resolveUsageReport(rateLimited, i18n.t, at("2026-01-01T01:00:00.000Z")).messages).toEqual([
+    "Rate limited by Claude.",
+  ]);
+  expect(
+    resolveUsageReport(
+      {
+        ...rateLimited,
+        loginErrors: [
+          { harness: "Claude Code", report: waiting },
+          { harness: "Other", report: { status: "error", error: "Boom" } },
+        ],
+      },
+      i18n.t,
+      at("2026-01-01T00:00:00.000Z"),
+    ).messages,
+  ).toEqual(["Claude Code: Rate limited by Claude. Retrying in 1h", "Other: Boom"]);
+});
+
+it("asks for a Refresh, without an error, before a manual report's first fetch", () => {
+  const notFetched: UsageReportEntry = {
+    ...entry({}),
+    sourceLabel: "Antigravity",
+    refresh: "manual",
+    report: { status: "not_fetched" },
+  };
+  expect(resolveUsageReport(notFetched, i18n.t)).toMatchObject({
+    windows: [],
+    successfulAt: null,
+    messages: [],
+    notice: "Not checked yet. Antigravity usage updates only when you refresh it.",
   });
 });
 
