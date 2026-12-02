@@ -6,6 +6,7 @@ import {
 import { useBrowserStore, type BrowserViewport } from "@/desktop/browser/store";
 import { i18n } from "@/i18n/i18next";
 import { WEB_SURFACE_PLANE } from "@/lib/overlay-root";
+import type { Rect } from "@/components/ui/anchor";
 
 const RESIDENT_BROWSER_HOST_ID = "paseo-browser-resident-webviews";
 const BROWSER_ID_ATTRIBUTE = "data-paseo-browser-id";
@@ -323,6 +324,23 @@ export function presentBrowserWebview(
   webview.style.position = "absolute";
   webview.style.left = `${Math.round(anchorBounds.left - surfaceLeft)}px`;
   webview.style.top = `${Math.round(anchorBounds.top - surfaceTop)}px`;
+}
+
+/**
+ * Window rects of the browser surfaces presented in a pane right now. They sit on the browser
+ * plane above app content, so content overlays have to stay out of them. Parked surfaces are
+ * left out.
+ */
+export function readPresentedBrowserRects(): Rect[] {
+  const host = readDocument()?.getElementById(RESIDENT_BROWSER_HOST_ID);
+  if (!host) return [];
+  const rects: Rect[] = [];
+  for (const surface of host.querySelectorAll<HTMLElement>(`[${BROWSER_SURFACE_ATTRIBUTE}]`)) {
+    if (surface.getAttribute("aria-hidden") !== "false") continue;
+    const { left, top, width, height } = surface.getBoundingClientRect();
+    if (width > 0 && height > 0) rects.push({ x: left, y: top, width, height });
+  }
+  return rects;
 }
 
 export function prepareBrowserWebview(

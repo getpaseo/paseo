@@ -19,12 +19,14 @@ import { Portal } from "@gorhom/portal";
 import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-portal";
+import { readPresentedBrowserRects } from "@/desktop/browser/resident-webviews";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import {
   computePosition,
+  displayAreaBesideObstacles,
   measureElement,
   type Alignment,
   type Placement,
@@ -450,10 +452,15 @@ function HoverCardSurface({
     if (!trigger || !overlay || !content) return;
     measureCardLayout(trigger, overlay, content, (layout) => {
       const { width, height } = Dimensions.get("window");
+      const displayArea = displayAreaBesideObstacles({
+        displayArea: { x: 0, y: 0, width, height },
+        triggerRect: layout.trigger,
+        obstacles: isWeb ? readPresentedBrowserRects() : [],
+      });
       const { x, y, actualPlacement } = computePosition({
         triggerRect: layout.trigger,
         contentSize: layout.content,
-        displayArea: { x: 0, y: 0, width, height },
+        displayArea,
         placement,
         flipHorizontal: true,
         alignment,

@@ -31,6 +31,7 @@ import {
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { claudeAndCodexReports, expectUnpinnableRows } from "../support/helpers/usage-sidebar-item";
 import { installLoginUsage } from "../support/helpers/usage-login";
+import { installUsageReportsFixture } from "../support/helpers/usage-reports";
 
 const test = base.extend<{ agent: MockAgentSession }>({
   agent: async ({ page: _page }, provide) => {
@@ -541,4 +542,55 @@ test("Find remains available after dismissing context details", async ({ page, a
   await expect(trigger).toBeFocused();
   await page.keyboard.press("ControlOrMeta+f");
   await expect(page.getByRole("textbox", { name: "Find in pane", exact: true })).toBeFocused();
+});
+
+/**
+ * Presents a desktop browser surface beside the chat the way the Electron app does: a
+ * body-level host on the browser plane, painted above app content.
+ */
+async function presentBrowserSurfaceFrom(page: Page, left: number): Promise<void> {
+  await page.evaluate((surfaceLeft) => {
+    const host = document.createElement("div");
+    host.id = "paseo-browser-resident-webviews";
+    Object.assign(host.style, {
+      position: "fixed",
+      inset: "0",
+      zIndex: "0",
+      pointerEvents: "none",
+    });
+    const surface = document.createElement("div");
+    surface.setAttribute("data-paseo-browser-surface", "fixture-browser");
+    surface.setAttribute("aria-hidden", "false");
+    Object.assign(surface.style, {
+      position: "fixed",
+      left: `${surfaceLeft}px`,
+      top: "0",
+      width: `${window.innerWidth - surfaceLeft}px`,
+      height: "100vh",
+      background: "rgb(128, 128, 128)",
+      pointerEvents: "none",
+    });
+    host.appendChild(surface);
+    document.body.appendChild(host);
+  }, left);
+}
+
+test("context details stay beside a desktop browser pane instead of under it", async ({
+  page,
+  agent,
+}) => {
+  const [claude] = claudeAndCodexReports();
+  await installUsageReportsFixture(page, { lists: [[onPersonalLogin(claude!)]] });
+  await page.setViewportSize(DESKTOP);
+  await openAgent(page, agent);
+  const meter = await page.getByTestId("context-window-meter").boundingBox();
+  if (!meter) throw new Error("The context window meter must be on screen.");
+  const browserLeft = Math.round(meter.x + meter.width + 24);
+  await presentBrowserSurfaceFrom(page, browserLeft);
+
+  const card = await hoverContextWindowMeter(page);
+  const box = await card.boundingBox();
+  if (!box) throw new Error("The context window details must be on screen.");
+  await qaScreenshot(page, "context-window-beside-browser");
+  expect(box.x + box.width).toBeLessThanOrEqual(browserLeft);
 });
