@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { connectSeedClient } from "../support/helpers/seed-client";
@@ -52,6 +52,12 @@ function projectFilterFlyout(page: Page) {
   return page.getByTestId("sidebar-display-preferences-content-projectFilter");
 }
 
+function viewportHeight(page: Page): number {
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error("The page has no viewport");
+  return viewport.height;
+}
+
 async function openProjectFilter(page: Page): Promise<void> {
   await gotoAppShell(page);
   const trigger = page.getByTestId("sidebar-display-preferences-menu");
@@ -69,6 +75,68 @@ async function openProjectFilter(page: Page): Promise<void> {
     .toBeGreaterThan(0);
 }
 
+async function requireBox(locator: Locator): Promise<{ y: number; height: number }> {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error(`${locator.toString()} has no box`);
+  return box;
+}
+
+/** The flyout must sit entirely inside the window, not run past its bottom edge. */
+async function expectProjectFilterInsideWindow(flyout: Locator, height: number): Promise<void> {
+  const box = await requireBox(flyout);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(height);
+  expect(box.height).toBeLessThan(height);
+}
+
+/** The row exists in the list but starts below the visible window. */
+async function expectBelowWindow(row: Locator, height: number): Promise<void> {
+  const box = await requireBox(row);
+  expect(box.y).toBeGreaterThan(height);
+}
+
+/** The row is reachable inside the flyout's viewport after scrolling. */
+async function expectInsideFlyout(flyout: Locator, row: Locator): Promise<void> {
+  const surface = await requireBox(flyout);
+  const box = await requireBox(row);
+  expect(box.y).toBeGreaterThanOrEqual(surface.y);
+  expect(box.y + box.height).toBeLessThanOrEqual(surface.y + surface.height + 1);
+}
+
+function scrollTopOf(flyout: Locator): Promise<number | null> {
+  return flyout.evaluate((root) => {
+    const candidates = [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))];
+    const found = candidates.find((candidate) => {
+      const overflowY = getComputedStyle(candidate).overflowY;
+      return (
+        (overflowY === "auto" || overflowY === "scroll") &&
+        candidate.scrollHeight > candidate.clientHeight + 1
+      );
+    });
+    return found ? found.scrollTop : null;
+  });
+}
+
+/**
+ * Drives the flyout with the mouse wheel, the way a user reaches the rows below the fold. The
+ * first wheel can land before the pointer's hover state settles, so retry until the row shows.
+ */
+async function scrollToLastProject(page: Page, flyout: Locator, lastRow: Locator): Promise<void> {
+  await flyout.hover();
+  await page.waitForTimeout(200);
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    await page.mouse.wheel(0, 2_000);
+    await page.waitForTimeout(150);
+    const surface = await flyout.boundingBox();
+    const row = await lastRow.boundingBox();
+    if (surface && row && row.y + row.height <= surface.y + surface.height) {
+      expect(await scrollTopOf(flyout)).toBeGreaterThan(0);
+      return;
+    }
+  }
+  throw new Error("The project filter did not scroll the last row into view");
+}
+
 // #9182: with more projects than fit in the window, the project filter grew past
 // the bottom edge and had no scroll container, so the rows below the fold could
 // not be reached or toggled.
@@ -82,50 +150,14 @@ test("the project filter stays inside the window and scrolls to its last row", a
     await openProjectFilter(page);
 
     const flyout = projectFilterFlyout(page);
-    const viewport = page.viewportSize();
-    if (!viewport) throw new Error("The page has no viewport");
-    const beforeScroll = await flyout.boundingBox();
-    if (!beforeScroll) throw new Error("The project filter has no layout box");
-    expect(beforeScroll.y).toBeGreaterThanOrEqual(0);
-    expect(beforeScroll.y + beforeScroll.height).toBeLessThanOrEqual(viewport.height);
-    expect(beforeScroll.height).toBeLessThan(viewport.height);
+    const height = viewportHeight(page);
+    await expectProjectFilterInsideWindow(flyout, height);
 
     const lastRow = flyout.getByText(LAST_PROJECT_NAME, { exact: true });
-    const lastRowBeforeScroll = await lastRow.boundingBox();
-    if (!lastRowBeforeScroll) throw new Error("The last project row has no layout box");
-    expect(lastRowBeforeScroll.y).toBeGreaterThan(viewport.height);
+    await expectBelowWindow(lastRow, height);
 
-    // Drive the flyout with the wheel, the way a user reaches the rows below the fold. The first
-    // wheel can land before the pointer's hover state has settled, so repeat until the row shows.
-    await flyout.hover();
-    await page.waitForTimeout(200);
-    let afterScroll = beforeScroll;
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      await page.mouse.wheel(0, 2_000);
-      await page.waitForTimeout(150);
-      afterScroll = (await flyout.boundingBox()) ?? afterScroll;
-      const row = await lastRow.boundingBox();
-      if (row && row.y + row.height <= afterScroll.y + afterScroll.height) break;
-    }
-
-    const scroller = await flyout.evaluate((root) => {
-      const candidates = [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))];
-      const found = candidates.find((candidate) => {
-        const overflowY = getComputedStyle(candidate).overflowY;
-        return (
-          (overflowY === "auto" || overflowY === "scroll") &&
-          candidate.scrollHeight > candidate.clientHeight + 1
-        );
-      });
-      return found ? found.scrollTop : null;
-    });
-    const lastRowAfterScroll = await lastRow.boundingBox();
-    if (!lastRowAfterScroll) throw new Error("The scrolled rows have no box");
-    expect(scroller).toBeGreaterThan(0);
-    expect(lastRowAfterScroll.y).toBeGreaterThanOrEqual(afterScroll.y);
-    expect(lastRowAfterScroll.y + lastRowAfterScroll.height).toBeLessThanOrEqual(
-      afterScroll.y + afterScroll.height,
-    );
+    await scrollToLastProject(page, flyout, lastRow);
+    await expectInsideFlyout(flyout, lastRow);
   } finally {
     await projects.cleanup();
   }
