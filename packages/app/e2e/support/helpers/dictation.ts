@@ -1,6 +1,29 @@
 import type { Page } from "../fixtures";
 import { daemonWsRoutePattern } from "./daemon-port";
 
+export const dictationDaemonConfig = {
+  version: 1,
+  daemon: { usage: { enabled: false } },
+  agents: {
+    providers: Object.fromEntries(
+      [
+        "claude",
+        "codex",
+        "copilot",
+        "opencode",
+        "pi",
+        "omp",
+        "antigravity",
+        "fx",
+        "goose",
+        "hermes",
+        "hoplite",
+        "muse",
+      ].map((id) => [id, { enabled: false }]),
+    ),
+  },
+};
+
 type WebSocketMessage = string | Buffer;
 
 function parseEnvelope(message: WebSocketMessage): {

@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import {
   createRemoteSshHostConnection,
+  hostConnectionUri,
   normalizeStoredHostProfile,
   orderHostsLocalFirst,
   pinRelayProtectedSecurityInProfiles,
+  readHostRegistry,
   relayConnectionFromOffer,
   resolveActiveHostServerId,
   upsertHostConnectionInProfiles,
+  writeHostRegistry,
   type HostConnection,
   type HostProfile,
 } from "./host-connection";
@@ -87,6 +91,25 @@ describe("normalizeStoredHostProfile", () => {
     expect(profile?.connections[0]).not.toHaveProperty("password");
   });
 
+  it("drops a connection kind this build doesn't know and keeps the host", () => {
+    const profile = normalizeStoredHostProfile({
+      serverId: "srv_mixed",
+      password: "secret",
+      connections: [
+        { id: "future:1", type: "futureKind", address: "future.example.com" },
+        { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767", futureField: true },
+        { id: "direct:remote:6767", type: "directTcp", endpoint: "remote:6767" },
+      ],
+      preferredConnectionId: "direct:remote:6767",
+    });
+
+    expect(profile?.password).toBe("secret");
+    expect(profile?.connections).toEqual([
+      { id: "direct:remote:6767", type: "directTcp", endpoint: "remote:6767", useTls: false },
+    ]);
+    expect(profile?.preferredConnectionId).toBe("direct:remote:6767");
+  });
+
   it("preserves legacy relay ids when TLS is absent", () => {
     const profile = normalizeStoredHostProfile({
       serverId: "srv_relay",
@@ -131,7 +154,7 @@ describe("normalizeStoredHostProfile", () => {
     });
   });
 
-  it("gives a host stored before appearance existed the default appearance", () => {
+  it("gives a host stored before appearance existed the default appearance without an icon key", () => {
     const profile = normalizeStoredHostProfile({
       serverId: "srv_old",
       connections: [
@@ -140,18 +163,35 @@ describe("normalizeStoredHostProfile", () => {
     });
 
     expect(profile?.appearance).toEqual({ color: "none", badgeDisplay: null });
+    expect(profile && "icon" in profile.appearance).toBe(false);
   });
 
   it("loads a stored appearance the user chose", () => {
     const profile = normalizeStoredHostProfile({
       serverId: "srv_new",
-      appearance: { color: "teal", badgeDisplay: "icon" },
+      appearance: { color: "teal", icon: "laptop", badgeDisplay: "icon" },
       connections: [
         { id: "socket:/tmp/paseo.sock", type: "directSocket", path: "/tmp/paseo.sock" },
       ],
     });
 
-    expect(profile?.appearance).toEqual({ color: "teal", badgeDisplay: "icon" });
+    expect(profile?.appearance).toEqual({ color: "teal", icon: "laptop", badgeDisplay: "icon" });
+  });
+
+  it("preserves an unknown stored icon intact without dropping the saved host", () => {
+    const profile = normalizeStoredHostProfile({
+      serverId: "srv_future_icon",
+      appearance: { color: "violet", icon: "future-device", badgeDisplay: "name" },
+      connections: [
+        { id: "socket:/tmp/paseo.sock", type: "directSocket", path: "/tmp/paseo.sock" },
+      ],
+    });
+
+    expect(profile?.appearance).toEqual({
+      color: "violet",
+      icon: "future-device",
+      badgeDisplay: "name",
+    });
   });
 
   it("normalizes stored Remote SSH connection parameters", () => {
@@ -174,6 +214,59 @@ describe("normalizeStoredHostProfile", () => {
       sshPort: 2222,
       daemonPort: 7777,
     });
+  });
+});
+
+describe("readHostRegistry and writeHostRegistry", () => {
+  const direct: HostConnection = {
+    id: "direct:lan:6767",
+    type: "directTcp",
+    endpoint: "lan:6767",
+    useTls: false,
+  };
+  const future = { id: "future:1", type: "futureKind", address: "future.example.com" };
+
+  it("writes back every entry it could not read", () => {
+    const unreadableHost = { serverId: "srv_future", connections: [future] };
+    const hostWithFutureField = { serverId: "srv_field", connections: [direct], futureField: 1 };
+    const stored = [
+      { ...makeHost("srv_a"), connections: [direct, future] },
+      unreadableHost,
+      hostWithFutureField,
+      "not a host",
+    ];
+
+    const { hosts, unreadable } = readHostRegistry(stored);
+    expect(hosts.map((host) => host.serverId)).toEqual(["srv_a"]);
+    expect(hosts[0]?.connections).toEqual([direct]);
+
+    expect(writeHostRegistry(hosts, unreadable)).toEqual([
+      { ...hosts[0], connections: [direct, future] },
+      unreadableHost,
+      hostWithFutureField,
+      "not a host",
+    ]);
+  });
+
+  it("writes a host saved again by this build in place of the entry it could not read", () => {
+    const { hosts, unreadable } = readHostRegistry([{ serverId: "srv_a", connections: [future] }]);
+    expect(hosts).toEqual([]);
+
+    const saved = { ...makeHost("srv_a"), connections: [direct] };
+    expect(writeHostRegistry([saved], unreadable)).toEqual([saved]);
+  });
+
+  it("moves a stored direct TCP password to its host next to a connection it can't read", () => {
+    const registry = readHostRegistry([
+      {
+        serverId: "srv_legacy",
+        connections: [future, { type: "directTcp", endpoint: "lan:6767", password: "old-secret" }],
+      },
+    ]);
+
+    expect(registry.movedConnectionPassword).toBe(true);
+    expect(registry.hosts[0]?.password).toBe("old-secret");
+    expect(registry.hosts[0]?.connections).toEqual([direct]);
   });
 });
 
@@ -266,12 +359,13 @@ describe("upsertHostConnectionInProfiles", () => {
     });
 
     expect(profile.appearance).toEqual({ color: "none", badgeDisplay: null });
+    expect("icon" in profile.appearance).toBe(false);
   });
 
   it("keeps the appearance the user chose when the host reconnects", () => {
     const existing: HostProfile = {
       ...makeHost("srv_known"),
-      appearance: { color: "amber", badgeDisplay: "hidden" },
+      appearance: { color: "amber", icon: "workstation", badgeDisplay: "hidden" },
       connections: [],
     };
 
@@ -281,7 +375,11 @@ describe("upsertHostConnectionInProfiles", () => {
       connection,
     });
 
-    expect(profile.appearance).toEqual({ color: "amber", badgeDisplay: "hidden" });
+    expect(profile.appearance).toEqual({
+      color: "amber",
+      icon: "workstation",
+      badgeDisplay: "hidden",
+    });
   });
 
   it("replaces a direct connection when its settings change", () => {
@@ -313,6 +411,91 @@ describe("upsertHostConnectionInProfiles", () => {
     expect("password" in profile.connections[0]!).toBe(false);
     expect(profile.password).toBe("new-secret");
     expect(profile.preferredConnectionId).toBe(replacement.id);
+  });
+});
+
+describe("relay daemon identity", () => {
+  const direct: HostConnection = { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" };
+  const savedRelay: HostConnection = {
+    id: "relay:wss:relay.paseo.sh:443",
+    type: "relay",
+    relayEndpoint: "relay.paseo.sh:443",
+    useTls: true,
+    daemonPublicKeyB64: "pk_saved",
+  };
+  const saved: HostProfile = {
+    ...makeHost("srv"),
+    label: "MacBook Pro",
+    password: "saved-secret",
+    connections: [direct, savedRelay],
+    preferredConnectionId: savedRelay.id,
+  };
+
+  it("replaces the key on the same relay and clears the saved password", () => {
+    const rotated: HostConnection = { ...savedRelay, daemonPublicKeyB64: "pk_new" };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: rotated,
+    });
+    expect(profile.connections).toEqual([direct, rotated]);
+    expect(profile.password).toBeUndefined();
+    expect(profile.label).toBe("MacBook Pro");
+  });
+
+  it("drops relay routes to the old key when the new key arrives through another relay", () => {
+    const elsewhere: HostConnection = {
+      id: "relay:wss:other.example.com:443",
+      type: "relay",
+      relayEndpoint: "other.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_new",
+    };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: elsewhere,
+    });
+    expect(profile.connections).toEqual([direct, elsewhere]);
+    expect(profile.preferredConnectionId).toBe(elsewhere.id);
+    expect(profile.password).toBeUndefined();
+  });
+
+  it("keeps a password supplied with the new key", () => {
+    const rotated: HostConnection = { ...savedRelay, daemonPublicKeyB64: "pk_new" };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: rotated,
+      password: "new-secret",
+    });
+    expect(profile.password).toBe("new-secret");
+  });
+
+  it("keeps the saved password when the same key arrives through another relay", () => {
+    const elsewhere: HostConnection = {
+      ...savedRelay,
+      id: "relay:wss:other.example.com:443",
+      relayEndpoint: "other.example.com:443",
+    };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: elsewhere,
+    });
+    expect(profile.connections).toEqual([direct, savedRelay, elsewhere]);
+    expect(profile.password).toBe("saved-secret");
+  });
+
+  it("keeps the saved password when a direct host gets its first relay route", () => {
+    const directOnly: HostProfile = { ...saved, connections: [direct] };
+    const [profile] = upsertHostConnectionInProfiles({
+      profiles: [directOnly],
+      serverId: "srv",
+      connection: savedRelay,
+    });
+    expect(profile.connections).toEqual([direct, savedRelay]);
+    expect(profile.password).toBe("saved-secret");
   });
 });
 
@@ -534,5 +717,51 @@ describe("resolveActiveHostServerId", () => {
         orderedHosts: [makeHost("srv_local"), makeHost("srv_remote")],
       }),
     ).toBe("srv_local");
+  });
+});
+
+describe("hostConnectionUri", () => {
+  it.each<[HostConnection, string]>([
+    [{ id: "d", type: "directTcp", endpoint: "10.0.0.5:6767" }, "tcp://10.0.0.5:6767"],
+    [
+      { id: "d", type: "directTcp", endpoint: "[::1]:6767", useTls: true },
+      "tcp://[::1]:6767?ssl=true",
+    ],
+    [{ id: "s", type: "directSocket", path: "/tmp/paseo.sock" }, "unix:///tmp/paseo.sock"],
+    [{ id: "p", type: "directPipe", path: "\\\\.\\pipe\\paseo" }, "pipe://\\\\.\\pipe\\paseo"],
+    [
+      { id: "r", type: "remoteSsh", host: "me@box", sshPort: 2222, daemonPort: 7000 },
+      "ssh://me@box:2222?daemonPort=7000",
+    ],
+    [
+      {
+        id: "relay",
+        type: "relay",
+        relayEndpoint: "relay.example.test:443",
+        daemonPublicKeyB64: "cHVibGljLWtleQ",
+        minimumSecurityMode: "protected",
+      },
+      "relay://relay.example.test:443/srv-host?key=cHVibGljLWtleQ&ssl=true&security=protected",
+    ],
+  ])("dials %o through %s", (connection, uri) => {
+    expect(hostConnectionUri(connection, "srv-host")).toBe(uri);
+    expect(() => parseHostTarget(uri)).not.toThrow();
+  });
+
+  it("has no address for a routed connection or an incomplete relay connection", () => {
+    expect(
+      hostConnectionUri({ id: "routed", type: "routed", originServerId: "srv-origin" }, "srv-host"),
+    ).toBeNull();
+    expect(
+      hostConnectionUri(
+        {
+          id: "relay",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "cHVibGljLWtleQ",
+        },
+        "",
+      ),
+    ).toBeNull();
   });
 });

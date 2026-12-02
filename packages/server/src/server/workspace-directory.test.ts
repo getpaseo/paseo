@@ -1,4 +1,13 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { buildStoredAgentPayload } from "./agent/agent-projections.js";
+import type { ManagedAgent } from "./agent/agent-manager.js";
+import { Session as InspectorSession } from "node:inspector/promises";
+import type { HeapProfiler } from "node:inspector";
+import {
+  FileBackedWorkspaceRegistry,
+  createPersistedWorkspaceRecord,
+  resolveWorkspaceDisplayName,
+} from "./workspace-registry.js";
+import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentStorage } from "./agent/agent-storage.js";
@@ -71,9 +80,13 @@ class WorkspaceStatus {
     activity: TerminalActivity | null;
   }> = [];
   private readonly directory = new WorkspaceDirectory({
+    getArchivingAt: () => null,
     logger: createTestLogger(),
     projectRegistry: { list: async () => [this.project] },
-    workspaceRegistry: { list: async () => this.workspaces },
+    workspaceRegistry: {
+      listActive: async () => this.workspaces.filter((w) => !w.archivedAt),
+      get: async (id) => this.workspaces.find((w) => w.workspaceId === id) ?? null,
+    },
     listAgentPayloads: async () => this.agents,
     workspaceLastUserMessageTimes: async () => {
       const times = new Map<string, string>();
@@ -88,6 +101,7 @@ class WorkspaceStatus {
     listProviderSubagentActivity: async () => this.providerSubagents,
     listTerminalActivityContributions: async () => this.terminals,
     isProviderVisibleToClient: () => true,
+    resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
     buildWorkspaceDescriptor: async ({ workspace }) => ({
       id: workspace.workspaceId,
       projectId: workspace.projectId,
@@ -262,6 +276,8 @@ interface AgentState {
   pendingPermissionCount?: number;
   requiresAttention?: boolean;
   attentionReason?: AgentSnapshotPayload["attentionReason"];
+  backgroundWork?: AgentSnapshotPayload["backgroundWork"];
+  background?: boolean;
 }
 
 function createAgent(
@@ -273,6 +289,7 @@ function createAgent(
     provider: "codex",
     cwd: input.cwd,
     ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+    ...(input.background ? { background: true } : {}),
     model: null,
     thinkingOptionId: null,
     effectiveThinkingOptionId: null,
@@ -280,6 +297,7 @@ function createAgent(
     updatedAt: NOW,
     lastUserMessageAt: input.lastUserMessageAt ?? null,
     status: input.status,
+    backgroundWork: input.backgroundWork,
     capabilities: {
       supportsStreaming: true,
       supportsSessionPersistence: true,
@@ -311,6 +329,26 @@ function createAgent(
 }
 
 describe("WorkspaceDirectory", () => {
+  test("treats background work as running without changing foreground status", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({
+      id: "root-agent",
+      status: "idle",
+      backgroundWork: { count: 1 },
+      requiresAttention: true,
+      attentionReason: "finished",
+    });
+    await expect(workspace.workspaceStatus()).resolves.toBe("running");
+  });
+  test("keeps the workspace idle when root and delegated agents only have passive background work", async () => {
+    const workspace = new WorkspaceStatus();
+    const backgroundWork = { count: 1, runningCount: 0 };
+    workspace.hasRootAgent({ id: "parent-agent", status: "idle", backgroundWork });
+    workspace.hasDelegatedAgent({ id: "child-agent", status: "idle", backgroundWork });
+
+    await expect(workspace.workspaceStatus()).resolves.toBe("done");
+  });
+
   test("uses root agent activity, not delegated child activity, for workspace status", async () => {
     const workspace = new WorkspaceStatus();
 
@@ -328,6 +366,30 @@ describe("WorkspaceDirectory", () => {
     });
 
     await expect(workspace.workspaceStatus()).resolves.toBe("running");
+  });
+
+  test("an errored root agent shows failed only until its error is read", async () => {
+    const unread = new WorkspaceStatus();
+    unread.hasRootAgent({
+      id: "root-agent",
+      status: "error",
+      requiresAttention: true,
+      attentionReason: "error",
+    });
+    await expect(unread.workspaceStatus()).resolves.toBe("failed");
+
+    const read = new WorkspaceStatus();
+    read.hasRootAgent({ id: "root-agent", status: "error", requiresAttention: false });
+    await expect(read.workspaceStatus()).resolves.toBe("done");
+  });
+
+  test("a running background agent does not make its workspace running", async () => {
+    const workspace = new WorkspaceStatus();
+
+    workspace.hasRootAgent({ id: "root-agent", status: "idle" });
+    workspace.hasRootAgent({ id: "classifier", status: "running", background: true });
+
+    await expect(workspace.workspaceStatus()).resolves.toBe("done");
   });
 
   test("same-cwd workspaces attribute agent status only to the owner", async () => {
@@ -573,14 +635,19 @@ describe("WorkspaceDirectory empty projects", () => {
     workspaces: PersistedWorkspaceRecord[];
   }): WorkspaceDirectory {
     return new WorkspaceDirectory({
+      getArchivingAt: () => null,
       logger: createTestLogger(),
       projectRegistry: { list: async () => input.projects },
-      workspaceRegistry: { list: async () => input.workspaces },
+      workspaceRegistry: {
+        listActive: async () => input.workspaces.filter((w) => !w.archivedAt),
+        get: async (id) => input.workspaces.find((w) => w.workspaceId === id) ?? null,
+      },
       listAgentPayloads: async () => [],
       workspaceLastUserMessageTimes: async () => new Map(),
       listProviderSubagentActivity: async () => [],
       listTerminalActivityContributions: async () => [],
       isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
       buildWorkspaceDescriptor: async ({ workspace }) => ({
         id: workspace.workspaceId,
         projectId: workspace.projectId,
@@ -700,6 +767,197 @@ describe("WorkspaceDirectory empty projects", () => {
     expect(shown.entries.map((entry) => entry.id)).toEqual(["ws-internal"]);
     expect(shown.emptyProjects).toEqual([]);
   });
+
+  test("pre-filters active persisted records before building descriptors on single-id, projectId, and default listings", async () => {
+    const builtWorkspaceIds: string[] = [];
+    const agentQueryWorkspaceIds: Array<string[] | undefined> = [];
+    const promptQueryWorkspaceIds: Array<string[] | undefined> = [];
+    const projects = [
+      project({ projectId: "prj_alpha" }),
+      project({ projectId: "prj_beta" }),
+      project({ projectId: "prj_empty" }),
+    ];
+    const workspaces: PersistedWorkspaceRecord[] = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_alpha_1",
+        projectId: "prj_alpha",
+        cwd: "/workspace/alpha-1",
+        kind: "local_checkout",
+        displayName: "main",
+        title: "Payments API",
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_alpha_bg",
+        projectId: "prj_alpha",
+        cwd: "/workspace/alpha-bg",
+        kind: "directory",
+        displayName: "helper-bg",
+        createdAt: NOW,
+        updatedAt: NOW,
+        background: true,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_alpha_bg_sub",
+        projectId: "prj_alpha",
+        cwd: "/workspace/alpha-bg-sub",
+        kind: "directory",
+        displayName: "helper-bg-sub",
+        createdAt: NOW,
+        updatedAt: NOW,
+        background: true,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_beta_1",
+        projectId: "prj_beta",
+        cwd: "/workspace/beta-1",
+        kind: "local_checkout",
+        displayName: "feature/search",
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+    ];
+
+    const directory = new WorkspaceDirectory({
+      getArchivingAt: () => null,
+      logger: createTestLogger(),
+      projectRegistry: { list: async () => projects },
+      workspaceRegistry: {
+        listActive: async () => workspaces.filter((w) => !w.archivedAt),
+        get: async (id) => workspaces.find((w) => w.workspaceId === id) ?? null,
+      },
+      listAgentPayloads: async (workspaceIds) => {
+        agentQueryWorkspaceIds.push(workspaceIds ? Array.from(workspaceIds) : undefined);
+        return [];
+      },
+      workspaceLastUserMessageTimes: async (workspaceIds) => {
+        promptQueryWorkspaceIds.push(workspaceIds ? Array.from(workspaceIds) : undefined);
+        return new Map();
+      },
+      listProviderSubagentActivity: async () => [],
+      listTerminalActivityContributions: async () => [],
+      isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
+      buildWorkspaceDescriptor: async ({ workspace }) => {
+        builtWorkspaceIds.push(workspace.workspaceId);
+        return {
+          id: workspace.workspaceId,
+          projectId: workspace.projectId,
+          projectDisplayName: workspace.projectId,
+          projectCustomName: null,
+          projectRootPath: `/workspace/${workspace.projectId}`,
+          workspaceDirectory: workspace.cwd,
+          projectKind: "git",
+          workspaceKind: workspace.kind,
+          background: workspace.background,
+          name: resolveWorkspaceDisplayName(workspace),
+          archivingAt: null,
+          status: "done",
+          activityAt: null,
+          diffStat: null,
+          gitRuntime: null,
+          githubRuntime: null,
+        };
+      },
+    });
+
+    // 1. Single-ID lookup (with includeBackground): builds ONLY the matching workspace.
+    builtWorkspaceIds.length = 0;
+    agentQueryWorkspaceIds.length = 0;
+    promptQueryWorkspaceIds.length = 0;
+    const single = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-single",
+      filter: { query: "wks_beta_1", includeBackground: true },
+    });
+    expect(single.entries.map((e) => e.id)).toEqual(["wks_beta_1"]);
+    expect(builtWorkspaceIds).toEqual(["wks_beta_1"]);
+    expect(agentQueryWorkspaceIds).toEqual([["wks_beta_1"]]);
+    expect(promptQueryWorkspaceIds).toEqual([["wks_beta_1"]]);
+
+    // 2. Exact background workspace ID lookup without includeBackground:
+    // builds ONLY that exact background workspace (excludes wks_alpha_bg_sub).
+    builtWorkspaceIds.length = 0;
+    const exactBg = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-exact-bg",
+      filter: { query: "wks_alpha_bg" },
+    });
+    expect(exactBg.entries.map((e) => e.id)).toEqual(["wks_alpha_bg"]);
+    expect(builtWorkspaceIds).toEqual(["wks_alpha_bg"]);
+
+    // 3. projectId filter: builds ONLY visible workspaces in that project and scopes emptyProjects.
+    builtWorkspaceIds.length = 0;
+    const byProject = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-project",
+      filter: { projectId: "prj_alpha" },
+    });
+    expect(byProject.entries.map((e) => e.id)).toEqual(["wks_alpha_1"]);
+    expect(builtWorkspaceIds).toEqual(["wks_alpha_1"]);
+    expect(byProject.emptyProjects).toEqual([]);
+
+    // 4. Default listing (no includeBackground): skips building hidden background workspaces.
+    builtWorkspaceIds.length = 0;
+    const visibleOnly = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-default",
+    });
+    expect(visibleOnly.entries.map((e) => e.id).sort()).toEqual(["wks_alpha_1", "wks_beta_1"]);
+    expect(builtWorkspaceIds.sort()).toEqual(["wks_alpha_1", "wks_beta_1"]);
+    expect(visibleOnly.emptyProjects.map((p) => p.projectId)).toEqual(["prj_empty"]);
+
+    // 5. Substring search by title, displayName, and projectId (case-insensitive, trimmed).
+    builtWorkspaceIds.length = 0;
+    const byTitle = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-title",
+      filter: { query: "  PAYMENTS  " },
+    });
+    expect(byTitle.entries.map((e) => e.id)).toEqual(["wks_alpha_1"]);
+    expect(builtWorkspaceIds).toEqual(["wks_alpha_1"]);
+
+    builtWorkspaceIds.length = 0;
+    const byProjectIdQuery = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-prj-query",
+      filter: { query: "BETA" },
+    });
+    expect(byProjectIdQuery.entries.map((e) => e.id)).toEqual(["wks_beta_1"]);
+    expect(builtWorkspaceIds).toEqual(["wks_beta_1"]);
+
+    // 6. Unmatched query builds zero descriptors.
+    builtWorkspaceIds.length = 0;
+    const none = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-none",
+      filter: { query: "wks_does_not_exist" },
+    });
+    expect(none.entries).toEqual([]);
+    expect(builtWorkspaceIds).toEqual([]);
+
+    // 7. Pagination & sorting remain intact across pre-filtered results.
+    const page1 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-page-1",
+      sort: [{ key: "name", direction: "asc" }],
+      page: { limit: 1 },
+    });
+    expect(page1.entries.map((e) => e.id)).toEqual(["wks_beta_1"]);
+    expect(page1.pageInfo.hasMore).toBe(true);
+    expect(page1.emptyProjects.map((p) => p.projectId)).toEqual(["prj_empty"]);
+
+    const page2 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r-page-2",
+      sort: [{ key: "name", direction: "asc" }],
+      page: { limit: 1, cursor: page1.pageInfo.nextCursor! },
+    });
+    expect(page2.entries.map((e) => e.id)).toEqual(["wks_alpha_1"]);
+    expect(page2.pageInfo.hasMore).toBe(false);
+    expect(page2.emptyProjects).toEqual([]);
+  });
 });
 
 test("Git observation targets exclude archived records without hydrating app descriptors", async () => {
@@ -731,12 +989,13 @@ test("Git observation targets exclude archived records without hydrating app des
     throw new Error("Watcher reconciliation hydrated app data");
   };
   const directory = new WorkspaceDirectory({
+    getArchivingAt: () => null,
     logger: createTestLogger(),
     projectRegistry: { list: async () => [project("active"), project("archived", NOW)] },
     workspaceRegistry: {
-      list: async () => [
+      get: async () => null,
+      listActive: async () => [
         workspace("observed", "active"),
-        workspace("hidden", "active", NOW),
         workspace("hidden-project", "archived"),
       ],
     },
@@ -744,6 +1003,7 @@ test("Git observation targets exclude archived records without hydrating app des
     workspaceLastUserMessageTimes: unexpectedHydration,
     listProviderSubagentActivity: unexpectedHydration,
     listTerminalActivityContributions: unexpectedHydration,
+    resolveWorkspaceName: (w) => resolveWorkspaceDisplayName(w),
     buildWorkspaceDescriptor: unexpectedHydration,
     isProviderVisibleToClient: () => true,
   });
@@ -799,13 +1059,22 @@ test("prompt recency reads archived records without projecting agents or exposin
       lastUserMessageAt: "2026-03-05T00:00:00.000Z",
     });
     await storage.upsert({ ...base, id: "output", lastActivityAt: "2026-03-06T00:00:00.000Z" });
+    await storage.upsert({ ...base, id: "live", lastUserMessageAt: "2026-03-09T00:00:00.000Z" });
     const unexpectedProjection = (): never => {
       throw new Error("Prompt sorting projected an agent payload");
     };
     const directory = new AgentDirectory({
       storage,
-      manager: { listAgents: () => [] },
-      workspaces: { get: async () => null, list: async () => [] },
+      manager: {
+        listAgents: () => [
+          {
+            id: "live",
+            workspaceId: "w",
+            lastUserMessageAt: new Date("2026-03-02T00:00:00.000Z"),
+          } as ManagedAgent,
+        ],
+      },
+      workspaces: { get: async () => null },
       projectLive: unexpectedProjection,
       projectStored: unexpectedProjection,
       isProviderVisible: () => false,
@@ -818,3 +1087,151 @@ test("prompt recency reads archived records without projecting agents or exposin
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("scoped descriptor builds allocate independently of archived history", async () => {
+  const home = await mkdtemp(join(tmpdir(), "descriptor-history-"));
+  try {
+    const logger = createTestLogger();
+    const agentsPath = join(home, "agents");
+    await mkdir(agentsPath);
+    const records = Array.from({ length: 10001 }, (_, i) =>
+      createPersistedWorkspaceRecord({
+        workspaceId: `w${i}`,
+        projectId: "p",
+        cwd: home,
+        kind: "directory",
+        displayName: "workspace",
+        createdAt: NOW,
+        updatedAt: NOW,
+        archivedAt: i ? NOW : null,
+      }),
+    );
+    await writeFile(join(home, "workspaces.json"), JSON.stringify(records));
+    for (let offset = 0; offset < 10000; offset += 100)
+      await Promise.all(
+        Array.from({ length: 100 }, (_, i) => {
+          const id = `a${offset + i}`;
+          return writeFile(
+            join(agentsPath, `${id}.json`),
+            JSON.stringify({
+              id,
+              provider: "codex",
+              cwd: home,
+              workspaceId: "w1",
+              createdAt: NOW,
+              updatedAt: NOW,
+              labels: {},
+              archivedAt: NOW,
+              lastUserMessageAt: NOW,
+            }),
+          );
+        }),
+      );
+    const storage = new AgentStorage(agentsPath, logger);
+    const registry = new FileBackedWorkspaceRegistry(join(home, "workspaces.json"), logger);
+    await storage.initialize();
+    await storage.upsert({
+      id: "parent",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "w2",
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    await storage.upsert({
+      id: "child",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "w0",
+      createdAt: NOW,
+      updatedAt: NOW,
+      lastStatus: "running",
+      labels: { "paseo.parent-agent-id": "parent" },
+    });
+    await registry.initialize();
+    const agents = new AgentDirectory({
+      storage,
+      workspaces: registry,
+      manager: { listAgents: () => [] },
+      projectLive: async () => {
+        throw new Error("Unexpected live projection");
+      },
+      projectStored: (record) =>
+        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+      isProviderVisible: () => true,
+      isStoredProviderAvailable: () => true,
+    });
+    const directory = new WorkspaceDirectory({
+      getArchivingAt: () => null,
+      logger,
+      workspaceRegistry: registry,
+      projectRegistry: {
+        list: async () => [
+          {
+            projectId: "p",
+            rootPath: home,
+            kind: "non_git",
+            displayName: "project",
+            createdAt: NOW,
+            updatedAt: NOW,
+            archivedAt: null,
+          },
+        ],
+      },
+      listAgentPayloads: (workspaceIds) =>
+        agents.list({ workspaceIds, includeBackground: true, includeAncestors: true }),
+      workspaceLastUserMessageTimes: (workspaceIds) =>
+        agents.workspaceLastUserMessageTimes(workspaceIds),
+      listProviderSubagentActivity: async () => [],
+      listTerminalActivityContributions: async () => [],
+      isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
+      buildWorkspaceDescriptor: async ({ workspace }) => ({
+        id: workspace.workspaceId,
+        projectId: "p",
+        projectDisplayName: "project",
+        projectRootPath: home,
+        projectKind: "non_git",
+        workspaceDirectory: home,
+        workspaceKind: "directory",
+        name: "workspace",
+        status: "done",
+        activityAt: null,
+        diffStat: null,
+        scripts: [],
+        gitRuntime: null,
+        githubRuntime: null,
+      }),
+    });
+    const scoped = await directory.buildDescriptorMap({
+      workspaceIds: new Set(["w0"]).values(),
+      includeGitData: false,
+    });
+    expect(scoped.get("w0")?.status).toBe("running");
+    const inspector = new InspectorSession();
+    inspector.connect();
+    let bytes = 0;
+    try {
+      await inspector.post("HeapProfiler.startSampling", {
+        samplingInterval: 16384,
+        includeObjectsCollectedByMajorGC: true,
+        includeObjectsCollectedByMinorGC: true,
+      });
+      for (let i = 0; i < 100; i++)
+        await directory.buildDescriptorMap({
+          workspaceIds: new Set(["w0"]).values(),
+          includeGitData: false,
+        });
+      const { profile } = await inspector.post("HeapProfiler.stopSampling");
+      function sum(node: HeapProfiler.SamplingHeapProfileNode): number {
+        return node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
+      }
+      bytes = sum(profile.head);
+    } finally {
+      inspector.disconnect();
+    }
+    expect(bytes).toBeLessThan(8 * 1024 * 1024);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30000);

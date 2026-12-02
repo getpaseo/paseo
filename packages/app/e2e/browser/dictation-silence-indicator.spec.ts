@@ -1,10 +1,13 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import {
+  dictationDaemonConfig,
   installDictationTranscriptHarness,
   installSyntheticMicrophone,
 } from "../support/helpers/dictation";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+
+test.use({ e2eDaemonConfig: dictationDaemonConfig });
 
 // Light theme tokens: surface3 while silent, accent while sound is heard.
 const SILENT_BACKGROUND = "rgb(228, 228, 231)";

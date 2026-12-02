@@ -1,4 +1,5 @@
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { getDesktopHost, type DesktopHostBridge } from "@/desktop/host";
 import {
@@ -7,10 +8,17 @@ import {
   resizeResidentBrowserWebview,
 } from "@/desktop/browser/resident-webviews";
 import {
+  installBrowserProxyRendererBridge,
+  prepareHostBrowserPartition as prepareHostBrowserPartitionDefault,
+  readHostBrowserRouting as readHostBrowserRoutingDefault,
+} from "@/desktop/browser/proxy";
+import { installBrowserFocusGuardBridge } from "./focus-guard";
+import {
   createFixedBrowserViewport,
   createWorkspaceBrowser,
   getBrowserRecord,
   useBrowserStore,
+  waitForBrowserHydration,
 } from "@/desktop/browser/store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
@@ -26,6 +34,7 @@ type BrowserAutomationExecuteResponse = Extract<
 type BrowserAutomationResponsePayload = BrowserAutomationExecuteResponse["payload"];
 type BrowserAutomationFailurePayload = Extract<BrowserAutomationResponsePayload, { ok: false }>;
 type BrowserAutomationErrorCode = BrowserAutomationFailurePayload["error"]["code"];
+type BrowserHostRegistration = Parameters<DaemonClient["registerBrowserHost"]>[0];
 
 interface BrowserAutomationClient {
   on(
@@ -40,6 +49,8 @@ export interface BrowserAutomationHandlerOptions {
   serverId?: string;
   getHost?: () => DesktopHostBridge | null;
   ensureResidentBrowserWebview?: typeof ensureResidentBrowserWebviewDefault;
+  readHostBrowserRouting?: typeof readHostBrowserRoutingDefault;
+  prepareHostBrowserPartition?: typeof prepareHostBrowserPartitionDefault;
   registrationWaitTimeoutMs?: number;
   registrationPollIntervalMs?: number;
 }
@@ -47,6 +58,8 @@ export interface BrowserAutomationHandlerOptions {
 export function mountBrowserAutomationHandler(
   options: BrowserAutomationHandlerOptions,
 ): () => void {
+  installBrowserProxyRendererBridge();
+  installBrowserFocusGuardBridge();
   const getHost = options.getHost ?? getDesktopHost;
   const unsubscribe = options.client.on("browser.automation.execute.request", (request) => {
     void handleBrowserAutomationRequest({
@@ -56,6 +69,9 @@ export function mountBrowserAutomationHandler(
       serverId: options.serverId,
       ensureResidentBrowserWebview:
         options.ensureResidentBrowserWebview ?? ensureResidentBrowserWebviewDefault,
+      readHostBrowserRouting: options.readHostBrowserRouting ?? readHostBrowserRoutingDefault,
+      prepareHostBrowserPartition:
+        options.prepareHostBrowserPartition ?? prepareHostBrowserPartitionDefault,
       ...(options.registrationWaitTimeoutMs !== undefined
         ? { registrationWaitTimeoutMs: options.registrationWaitTimeoutMs }
         : {}),
@@ -69,14 +85,24 @@ export function mountBrowserAutomationHandler(
   };
 }
 
+export function getDesktopBrowserHostRegistration(): BrowserHostRegistration | null {
+  const desktop = getDesktopHost();
+  if (typeof desktop?.browser?.executeAutomationCommand !== "function") return null;
+
+  return {
+    hostKind: "desktop app",
+    label: desktop.browserHostLabel,
+    instanceId: desktop.browserHostInstanceId,
+    supportedCommands: [...BROWSER_AUTOMATION_COMMAND_NAMES],
+  };
+}
+
 export function mountBrowserAutomationDaemonClientHandler(
-  client: import("@getpaseo/client/internal/daemon-client").DaemonClient,
+  client: DaemonClient,
+  registration: BrowserHostRegistration,
   options?: { serverId?: string },
 ): () => void {
-  const observation = client.registerBrowserHost({
-    hostKind: "desktop app",
-    supportedCommands: [...BROWSER_AUTOMATION_COMMAND_NAMES],
-  });
+  const observation = client.registerBrowserHost(registration);
   const unmount = mountBrowserAutomationHandler({
     client: {
       on: (_type, handler) =>
@@ -105,6 +131,8 @@ async function handleBrowserAutomationRequest(params: {
   request: BrowserAutomationExecuteRequest;
   serverId?: string;
   ensureResidentBrowserWebview: typeof ensureResidentBrowserWebviewDefault;
+  readHostBrowserRouting: typeof readHostBrowserRoutingDefault;
+  prepareHostBrowserPartition: typeof prepareHostBrowserPartitionDefault;
   registrationWaitTimeoutMs?: number;
   registrationPollIntervalMs?: number;
 }): Promise<void> {
@@ -114,6 +142,8 @@ async function handleBrowserAutomationRequest(params: {
     request,
     serverId,
     ensureResidentBrowserWebview,
+    readHostBrowserRouting,
+    prepareHostBrowserPartition,
     registrationWaitTimeoutMs,
     registrationPollIntervalMs,
   } = params;
@@ -129,6 +159,8 @@ async function handleBrowserAutomationRequest(params: {
           serverId,
           browserHost,
           ensureResidentBrowserWebview,
+          readHostBrowserRouting,
+          prepareHostBrowserPartition,
           ...(registrationWaitTimeoutMs !== undefined ? { registrationWaitTimeoutMs } : {}),
           ...(registrationPollIntervalMs !== undefined ? { registrationPollIntervalMs } : {}),
         }),
@@ -280,16 +312,25 @@ async function closeBrowserTabForRequest(params: {
     });
   }
 
-  useWorkspaceLayoutStore.getState().closeTab(workspaceTab.workspaceKey, workspaceTab.tabId);
-  useBrowserStore.getState().removeBrowser(browserId);
-  removeResidentBrowserWebview(browserId);
-  await browserHost?.unregisterWorkspaceBrowser?.(browserId);
+  await discardBrowserTab(workspaceTab.workspaceKey, workspaceTab.tabId, browserId, browserHost);
 
   return {
     requestId: request.requestId,
     ok: true,
     result: { command: "close_tab", browserId },
   };
+}
+
+async function discardBrowserTab(
+  workspaceKey: string,
+  tabId: string | null,
+  browserId: string,
+  browserHost: DesktopHostBridge["browser"] | undefined,
+) {
+  if (tabId) useWorkspaceLayoutStore.getState().closeTab(workspaceKey, tabId);
+  useBrowserStore.getState().removeBrowser(browserId);
+  removeResidentBrowserWebview(browserId);
+  await browserHost?.unregisterWorkspaceBrowser?.(browserId);
 }
 
 function findWorkspaceBrowserTab(input: {
@@ -323,6 +364,8 @@ async function openBrowserTabForRequest(params: {
   serverId?: string;
   browserHost: DesktopHostBridge["browser"] | undefined;
   ensureResidentBrowserWebview: typeof ensureResidentBrowserWebviewDefault;
+  readHostBrowserRouting: typeof readHostBrowserRoutingDefault;
+  prepareHostBrowserPartition: typeof prepareHostBrowserPartitionDefault;
   registrationWaitTimeoutMs?: number;
   registrationPollIntervalMs?: number;
 }): Promise<BrowserAutomationResponsePayload> {
@@ -331,6 +374,8 @@ async function openBrowserTabForRequest(params: {
     serverId,
     browserHost,
     ensureResidentBrowserWebview,
+    readHostBrowserRouting,
+    prepareHostBrowserPartition,
     registrationWaitTimeoutMs,
     registrationPollIntervalMs,
   } = params;
@@ -347,8 +392,6 @@ async function openBrowserTabForRequest(params: {
     });
   }
 
-  const url = command.args.url ?? "https://example.com";
-  const { browserId, url: normalizedUrl } = createWorkspaceBrowser({ initialUrl: url });
   const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
   if (!workspaceKey) {
     return browserAutomationFailure({
@@ -357,24 +400,59 @@ async function openBrowserTabForRequest(params: {
       message: "Cannot create a browser tab without a workspace context.",
     });
   }
-  useWorkspaceLayoutStore.getState().openTab({
+
+  const hostRouting = readHostBrowserRouting(serverId);
+  let targetPartition: string | undefined;
+  let routingMode: "host" | "local" | undefined;
+  if (hostRouting.kind === "remote") {
+    const prepared = await prepareHostBrowserPartition(serverId);
+    if (!prepared.ok) {
+      return browserAutomationFailure({
+        requestId: request.requestId,
+        code: "browser_unsupported",
+        message: prepared.message,
+      });
+    }
+    targetPartition = prepared.partition;
+    routingMode = "host";
+  }
+
+  await waitForBrowserHydration();
+  const url = command.args.url ?? "about:blank";
+  const { browserId, url: normalizedUrl } = createWorkspaceBrowser({
+    initialUrl: url,
+    routingMode,
+  });
+  const tabId = useWorkspaceLayoutStore.getState().openTab({
     workspaceKey,
     target: { kind: "browser", browserId },
     intent: "background",
   });
 
   if (browserHost?.executeAutomationCommand) {
-    ensureResidentBrowserWebview({ browserId, workspaceId, url: normalizedUrl });
-    const registered = await waitForBrowserRegistration({
-      request,
-      browserId,
-      workspaceId,
-      executeAutomationCommand: browserHost.executeAutomationCommand,
-      ...(registrationWaitTimeoutMs !== undefined ? { timeoutMs: registrationWaitTimeoutMs } : {}),
-      ...(registrationPollIntervalMs !== undefined
-        ? { pollIntervalMs: registrationPollIntervalMs }
-        : {}),
-    });
+    let registered = false;
+    try {
+      ensureResidentBrowserWebview({
+        browserId,
+        workspaceId,
+        url: normalizedUrl,
+        ...(targetPartition ? { partition: targetPartition } : {}),
+      });
+      registered = await waitForBrowserRegistration({
+        request,
+        browserId,
+        workspaceId,
+        executeAutomationCommand: browserHost.executeAutomationCommand,
+        ...(registrationWaitTimeoutMs !== undefined
+          ? { timeoutMs: registrationWaitTimeoutMs }
+          : {}),
+        ...(registrationPollIntervalMs !== undefined
+          ? { pollIntervalMs: registrationPollIntervalMs }
+          : {}),
+      });
+    } finally {
+      if (!registered) await discardBrowserTab(workspaceKey, tabId, browserId, browserHost);
+    }
     if (!registered) {
       return browserAutomationFailure({
         requestId: request.requestId,
