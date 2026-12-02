@@ -33,6 +33,7 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 
 export interface AgentSendOptions extends CommandOptions {
   behavior?: AgentActiveTurnBehavior;
+  batchable?: boolean;
   wait?: boolean;
   image?: string[];
   prompt?: string;
@@ -50,9 +51,14 @@ export function addSendOptions(cmd: Command): Command {
     .addOption(
       new Option(
         "--behavior <behavior>",
-        "Leave out unless the message cannot wait. From an agent (PASEO_AGENT_ID set): queue (default) waits for the running turn to end, steer joins it, interrupt replaces it. From a person: interrupt (default), steer, or queue",
+        "From an agent (PASEO_AGENT_ID set), queue is the default. Use steer when the recipient needs to see a message now. It joins the running turn. Queued messages stay waiting by default. Interrupt starts a replacement turn. From a person, interrupt is the default.",
       ).choices(["queue", "steer", "interrupt"]),
     )
+    .option(
+      "--batchable",
+      "Allow batching. A steer or interrupt includes batchable messages at the head of the queue.",
+    )
+    .option("--no-batchable", "Send this message on its own")
     .option("--no-wait", "Return immediately without waiting for completion");
 }
 
@@ -211,6 +217,8 @@ export async function runSendCommand(
     promptFile: options.promptFile,
   });
 
+  const sourceAgentId = process.env.PASEO_AGENT_ID?.trim() || undefined;
+
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
@@ -218,12 +226,12 @@ export async function runSendCommand(
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
-    const sourceAgentId = process.env.PASEO_AGENT_ID?.trim() || undefined;
     // Send the message
     const receipt = await client.sendAgentMessage(agentIdArg, promptInput, {
       images,
       sourceAgentId,
       activeTurnBehavior: options.behavior,
+      batchable: options.batchable,
     });
 
     // If --no-wait, return immediately

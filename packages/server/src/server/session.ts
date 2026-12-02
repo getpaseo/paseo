@@ -9983,7 +9983,13 @@ export class Session {
         // The switch takes its place in the agent's message order, so a message sent while the
         // target opens runs after it, on the target.
         const switched = await this.agentMessages.sendDirect(
-          { recipientId: agentId, prompt, uploadedImages, messageId: msg.messageId },
+          {
+            recipientId: agentId,
+            prompt,
+            uploadedImages,
+            messageId: msg.messageId,
+            switchesProvider: true,
+          },
           (joined) =>
             startProviderSwitchTurn({
               agentManager: this.agentManager,
@@ -10155,6 +10161,10 @@ export class Session {
         "agent.session.send_agent_message",
       );
       const requested = msg.activeTurnBehavior;
+      const behavior = msg.sourceAgentId
+        ? this.agentSenderBehavior(requested)
+        : (requested ?? "interrupt");
+      const batchable = msg.batchable;
       const request = {
         prompt,
         ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
@@ -10162,6 +10172,7 @@ export class Session {
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+        ...(batchable !== undefined ? { batchable } : {}),
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
       let queuedReceipt:
@@ -10187,7 +10198,8 @@ export class Session {
                 },
               }
             : {}),
-          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          activeTurnBehavior: behavior,
+          batchable,
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         });
@@ -10208,6 +10220,7 @@ export class Session {
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           messageId: msg.messageId,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
+          batchable,
           sessionMode: msg.sessionMode,
           clearPendingPermissions: true,
           beforeDispatch,

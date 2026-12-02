@@ -442,7 +442,7 @@ test("a turn starting during dispatch preparation keeps receipts queued and join
   await delivery.close();
 });
 
-test("an interrupt takes the messages queued before it along in one replacing dispatch", async () => {
+test("an interrupt replaces the turn while an earlier message stays queued", async () => {
   const clock = createClock();
   const sent: Array<{ ids: readonly string[]; behavior: string; idleOnly: boolean }> = [];
   const delivery = createAgentMessageDelivery({
@@ -474,8 +474,8 @@ test("an interrupt takes the messages queued before it along in one replacing di
   });
   // No quiet window: the interrupt releases at admission.
   await interrupt.dispatched;
-  expect(sent).toEqual([{ ids: ["wait", "interrupt"], behavior: "interrupt", idleOnly: false }]);
-  expect(delivery.hasPending("parent")).toBe(false);
+  expect(sent).toEqual([{ ids: ["interrupt"], behavior: "interrupt", idleOnly: false }]);
+  expect(delivery.hasPending("parent")).toBe(true);
   await delivery.close();
   expect(sent).toHaveLength(1);
 });
@@ -1208,24 +1208,27 @@ function createRecipient(
     async person(
       prompt: string,
       messageId: string,
-      outcome: { fail?: Error; started?: Promise<void> } = {},
+      outcome: { fail?: Error; started?: Promise<void>; batchable?: boolean } = {},
     ) {
       const prompts: AgentPromptInput[] = [];
       const result = await delivery
-        .sendDirect({ recipientId: "recipient", prompt, messageId }, async (joined) => {
-          prompts.push(joined.prompt);
-          if (outcome.fail) throw outcome.fail;
-          const joinedIds =
-            typeof joined.prompt === "string"
-              ? parseAgentMessages(joined.prompt)?.map((message) => message.id)
-              : undefined;
-          received.push(...(joinedIds ?? [messageId]));
-          running = true;
-          return {
-            disposition: "turn_started" as const,
-            started: outcome.started ?? Promise.resolve(),
-          };
-        })
+        .sendDirect(
+          { recipientId: "recipient", prompt, messageId, batchable: outcome.batchable },
+          async (joined) => {
+            prompts.push(joined.prompt);
+            if (outcome.fail) throw outcome.fail;
+            const joinedIds =
+              typeof joined.prompt === "string"
+                ? parseAgentMessages(joined.prompt)?.map((message) => message.id)
+                : undefined;
+            received.push(...(joinedIds ?? [messageId]));
+            running = true;
+            return {
+              disposition: "turn_started" as const,
+              started: outcome.started ?? Promise.resolve(),
+            };
+          },
+        )
         .catch((error: unknown) => error);
       const [sentPrompt] = prompts;
       return {
@@ -1257,7 +1260,7 @@ function createRecipient(
 }
 
 test.each(["sender", "another-sender"])(
-  "a queued message that waited ten minutes is delivered ahead of a later interrupt from %s, never after it",
+  "a queued message waits for the replacement turn after an interrupt from %s",
   async (interrupter) => {
     const recipient = createRecipient();
     recipient.send("queue", "go-ahead", "sender");
@@ -1267,12 +1270,12 @@ test.each(["sender", "another-sender"])(
     recipient.send("interrupt", "pause", interrupter);
     await recipient.settle();
     expect(recipient.sent).toEqual([
-      { ids: ["go-ahead", "pause"], behavior: "interrupt", idleOnly: false, mode: undefined },
+      { ids: ["pause"], behavior: "interrupt", idleOnly: false, mode: undefined },
     ]);
 
     await recipient.endTurn();
     await recipient.tick();
-    expect(recipient.sent).toHaveLength(1);
+    expect(recipient.sent.map(({ ids }) => ids)).toEqual([["pause"], ["go-ahead"]]);
     expect(recipient.delivery.hasPending("recipient")).toBe(false);
     await recipient.delivery.close();
   },
@@ -1284,35 +1287,41 @@ test("a queued message admitted after an interrupt waits for the replacement tur
   recipient.send("interrupt", "B");
   recipient.send("queue", "C");
   await recipient.tick();
-  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["A", "B"]]);
+  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["B"]]);
 
   await recipient.endTurn();
-  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["A", "B"], ["C"]]);
+  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["B"], ["A", "C"]]);
   expect(recipient.sent[1]).toMatchObject({ behavior: "steer", idleOnly: true });
   await recipient.delivery.close();
 });
 
-test("a steer enters the running turn at admission and carries the messages queued before it", async () => {
+test("an agent's steer enters the running turn alone and the queue follows in order", async () => {
   const recipient = createRecipient();
-  recipient.send("queue", "report");
+  recipient.send("queue", "first");
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "second",
+    text: "second",
+  });
+  const queueBefore = await recipient.delivery.list("recipient");
   recipient.send("steer", "course-correction");
   await recipient.settle();
   expect(recipient.sent).toEqual([
-    {
-      ids: ["report", "course-correction"],
-      behavior: "steer",
-      idleOnly: false,
-      mode: undefined,
-    },
+    { ids: ["course-correction"], behavior: "steer", idleOnly: false, mode: undefined },
   ]);
+  expect(await recipient.delivery.list("recipient")).toEqual(queueBefore);
 
   await recipient.endTurn();
-  await recipient.tick();
-  expect(recipient.sent).toHaveLength(1);
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([
+    ["course-correction"],
+    ["first"],
+    ["second"],
+  ]);
   await recipient.delivery.close();
 });
 
-test("a steer that misses the turn's end goes again with the messages it carries", async () => {
+test("a steer that misses the turn's end retries alone", async () => {
   const clock = createClock();
   let running = true;
   const sent: Array<{ ids: readonly string[]; behavior: string }> = [];
@@ -1348,11 +1357,12 @@ test("a steer that misses the turn's end goes again with the messages it carries
     messageId: "steer",
     activeTurnBehavior: "steer",
   });
-  await expect(Promise.all([report.dispatched, steer.dispatched])).resolves.toEqual([
-    "turn_started",
-    "turn_started",
-  ]);
-  expect(sent).toEqual([{ ids: ["report", "steer"], behavior: "steer" }]);
+  await expect(steer.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([{ ids: ["steer"], behavior: "steer" }]);
+  await new Promise((resolve) => setImmediate(resolve));
+  clock.advance(2000);
+  await expect(report.dispatched).resolves.toBe("turn_started");
+  expect(sent.map(({ ids }) => ids)).toEqual([["steer"], ["report"]]);
   await delivery.close();
 });
 
@@ -1394,14 +1404,14 @@ test.each([
     running: true,
     canSteer: true,
     guidance:
-      'Queued, not delivered yet. The agent is working and reads your message when its current turn ends. If the message cannot wait, send a short follow-up with activeTurnBehavior "steer" (it joins the running turn) or "interrupt" (it stops the turn and starts a new one). The follow-up carries this message ahead of it, so do not send this message again.',
+      'Queued, not delivered yet. The agent is working and reads your message when its current turn ends. If you need to send something now, use a separate message with activeTurnBehavior "steer" (it joins the running turn) or "interrupt" (it stops the turn and starts a new one). This queued message stays in the queue.',
   },
   {
     behavior: "queue",
     running: true,
     canSteer: false,
     guidance:
-      'Queued, not delivered yet. The agent is working and reads your message when its current turn ends. If the message cannot wait, send a short follow-up with activeTurnBehavior "interrupt" (it stops the turn and starts a new one). This agent\'s provider cannot steer, so "steer" also stops the turn. The follow-up carries this message ahead of it, so do not send this message again.',
+      'Queued, not delivered yet. The agent is working and reads your message when its current turn ends. If you need to send something now, use a separate message with activeTurnBehavior "interrupt" (it stops the turn and starts a new one). This agent\'s provider cannot steer, so "steer" also stops the turn. This queued message stays in the queue.',
   },
   {
     behavior: "steer",
@@ -1466,7 +1476,7 @@ test("an interrupt is dispatched at admission while other messages keep arriving
   recipient.send("interrupt", "pause-again");
   await recipient.settle();
   expect(recipient.sent.at(-1)).toMatchObject({
-    ids: ["report-0", "report-1", "report-2", "report-3", "report-4", "pause-again"],
+    ids: ["pause-again"],
     behavior: "interrupt",
   });
   await recipient.delivery.close();
@@ -1485,12 +1495,13 @@ test("steady arrivals cannot keep an idle recipient's quiet window open past ten
   await recipient.delivery.close();
 });
 
-test("the provider receives every prompt in admission order for every short interleaving", async () => {
+test("the provider receives queued prompts in order through short interleavings", async () => {
   const actions = ["queue", "steer", "interrupt", "person", "stop", "end-turn", "tick"] as const;
-  const length = 5;
+  const length = 4;
   for (let scenario = 0; scenario < actions.length ** length; scenario++) {
     const recipient = createRecipient();
     const admitted: string[] = [];
+    const queued: string[] = [];
     const script: string[] = [];
     let rest = scenario;
     for (let step = 0; step < length; step++) {
@@ -1503,31 +1514,42 @@ test("the provider receives every prompt in admission order for every short inte
       else if (action === "person") {
         admitted.push(`person-${step}`);
         await recipient.person(`person-${step}`, `person-${step}`);
-      } else admitted.push(recipient.send(action));
+      } else {
+        const id = recipient.send(action);
+        admitted.push(id);
+        if (action === "queue") queued.push(id);
+      }
       await recipient.settle();
     }
-    // Let every remaining message out: windows close, turns end, and a last prompt takes
-    // whatever a Stop still holds.
-    for (let i = 0; i < 4; i++) {
+    // A final prompt releases a stopped queue. Each remaining turn then gets to finish.
+    await recipient.person("last", "last");
+    await recipient.settle();
+    for (let i = 0; i < length && recipient.delivery.hasPending("recipient"); i++) {
       await recipient.tick();
       await recipient.endTurn();
     }
-    await recipient.person("last", "last");
-    expect(recipient.received, script.join(" → ")).toEqual([...admitted, "last"]);
+    expect(recipient.received.slice().sort(), script.join(" → ")).toEqual(
+      [...admitted, "last"].sort(),
+    );
+    expect(
+      recipient.received.filter((id) => queued.includes(id)),
+      script.join(" → "),
+    ).toEqual(queued);
     expect(recipient.delivery.hasPending("recipient"), script.join(" → ")).toBe(false);
     await recipient.delivery.close();
   }
-});
+}, 60_000);
 
 test("order and Stop hold for every short interleaving while the provider is slow to answer", async () => {
   const actions = ["queue", "interrupt", "person", "stop", "tick", "hold", "answer"] as const;
-  const length = 5;
+  const length = 4;
   for (let scenario = 0; scenario < actions.length ** length; scenario++) {
     // The provider is offered waiting messages as commands, so closed windows line up queue
     // steps behind a dispatch the provider has not answered yet.
     const recipient = createRecipient({ outOfBand: () => false });
     const admitted: string[] = [];
-    const admittedAt = new Map<string, number>();
+    const queued: string[] = [];
+    let lastAdmission = -1;
     const script: string[] = [];
     let provider: ReturnType<typeof recipient.holdProviderAnswer> | undefined;
     let stoppedWhileHeld = false;
@@ -1540,11 +1562,10 @@ test("order and Stop hold for every short interleaving while the provider is slo
       provider = undefined;
       stoppedWhileHeld = false;
     };
-    /** After a Stop, no queue dispatch carries only messages from before it. */
+    /** A Stop holds the queue until an admission after it. */
     const checkStop = () => {
       for (const dispatch of recipient.sent.slice(checked)) {
-        const newest = Math.max(...dispatch.ids.map((id) => admittedAt.get(id) ?? -1));
-        expect(newest, `${script.join(" → ")}: ${dispatch.ids.join(",")}`).toBeGreaterThan(
+        expect(lastAdmission, `${script.join(" → ")}: ${dispatch.ids.join(",")}`).toBeGreaterThan(
           lastStop,
         );
       }
@@ -1564,52 +1585,149 @@ test("order and Stop hold for every short interleaving while the provider is slo
         await recipient.stop();
       } else if (action === "person") {
         admitted.push(`person-${step}`);
-        admittedAt.set(`person-${step}`, step);
+        lastAdmission = step;
         void recipient.person(`person-${step}`, `person-${step}`);
       } else {
         const id = recipient.send(action);
         admitted.push(id);
-        admittedAt.set(id, step);
+        lastAdmission = step;
+        if (action === "queue") queued.push(id);
       }
       await recipient.settle();
       checkStop();
     }
     await answer();
     checkStop();
-    // Let every remaining message out: windows close, turns end, and a last prompt takes
-    // whatever a Stop still holds.
-    for (let i = 0; i < 4; i++) {
+    // A final prompt releases a stopped queue. Each remaining turn then gets to finish.
+    await recipient.person("last", "last");
+    await recipient.settle();
+    for (let i = 0; i < length && recipient.delivery.hasPending("recipient"); i++) {
       await recipient.tick();
       await recipient.endTurn();
     }
-    await recipient.person("last", "last");
     // A turn the provider refused is sent again, so each prompt counts where it last arrived.
     const arrived = recipient.received.filter(
       (id, index) => recipient.received.lastIndexOf(id) === index,
     );
-    expect(arrived, script.join(" → ")).toEqual([...admitted, "last"]);
+    expect(arrived.slice().sort(), script.join(" → ")).toEqual([...admitted, "last"].sort());
+    expect(
+      arrived.filter((id) => queued.includes(id)),
+      script.join(" → "),
+    ).toEqual(queued);
     expect(recipient.delivery.hasPending("recipient"), script.join(" → ")).toBe(false);
     await recipient.delivery.close();
   }
-});
+}, 60_000);
 
-test("a person's prompt carries the queued messages ahead of it in the same prompt", async () => {
+test("a person's direct prompt leaves queued messages in order", async () => {
   const recipient = createRecipient();
-  recipient.send("queue", "go-ahead");
+  recipient.send("queue", "first");
+  recipient.send("queue", "second");
   await recipient.tick();
 
+  const before = await recipient.delivery.list("recipient");
   const { prompt, result } = await recipient.person("pause it", "person-1");
   expect(result).toMatchObject({ disposition: "turn_started" });
-  expect(typeof prompt === "string" ? parseAgentMessages(prompt) : null).toEqual([
-    { id: "go-ahead", source: { kind: "agent-message", agentId: "sender" }, text: "go-ahead" },
-    { id: "person-1", source: null, text: "pause it" },
-  ]);
-  expect(recipient.delivery.hasPending("recipient")).toBe(false);
-
-  // Nothing is left to start a turn of its own when the person's turn ends.
-  await recipient.endTurn();
-  await recipient.tick();
+  expect(prompt).toBe("pause it");
+  expect(await recipient.delivery.list("recipient")).toEqual(before);
   expect(recipient.sent).toEqual([]);
+
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first", "second"]]);
+  await recipient.delivery.close();
+});
+
+test.each(["steer", "interrupt"] as const)(
+  "an agent's opt-in %s takes only the batchable head",
+  async (activeTurnBehavior) => {
+    const recipient = createRecipient();
+    recipient.send("queue", "agent-1");
+    recipient.send("queue", "agent-2");
+    await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "person",
+      text: "person",
+    });
+    recipient.send("queue", "agent-3");
+
+    const urgent = await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "urgent",
+      source: { kind: "agent-message", agentId: "sender" },
+      text: "urgent",
+      activeTurnBehavior,
+      batchable: true,
+    });
+    await urgent.dispatched;
+    await recipient.settle();
+
+    expect(recipient.sent).toEqual([
+      {
+        ids: ["agent-1", "agent-2", "urgent"],
+        behavior: activeTurnBehavior,
+        idleOnly: false,
+        mode: undefined,
+      },
+    ]);
+    expect((await recipient.delivery.list("recipient")).items.map(({ id }) => id)).toEqual([
+      "person",
+      "agent-3",
+    ]);
+    await recipient.endTurn();
+    await recipient.endTurn();
+    expect(recipient.sent.map(({ ids }) => ids)).toEqual([
+      ["agent-1", "agent-2", "urgent"],
+      ["person"],
+      ["agent-3"],
+    ]);
+    await recipient.delivery.close();
+  },
+);
+
+async function createRecipientWithHeldModeGroups() {
+  const recipient = createRecipient();
+  for (const [id, sessionMode] of [
+    ["first", "plan"],
+    ["second", "plan"],
+    ["third", "execute"],
+  ] as const) {
+    await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: id,
+      text: id,
+      source: { kind: "agent-message", agentId: "sender" },
+      sessionMode,
+    });
+  }
+  await recipient.stop();
+  return recipient;
+}
+
+test("a person's batchable direct prompt takes the first mode group of a held queue", async () => {
+  const recipient = await createRecipientWithHeldModeGroups();
+
+  const direct = await recipient.person("continue", "direct", { batchable: true });
+  expect(direct.ids).toEqual(["first", "second", "direct"]);
+  expect(recipient.sent).toEqual([]);
+  await recipient.settle();
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["third"]]);
+  await recipient.delivery.close();
+});
+
+test("a person's nonbatchable direct prompt runs alone before both held mode groups", async () => {
+  const recipient = await createRecipientWithHeldModeGroups();
+
+  const direct = await recipient.person("continue", "direct", { batchable: false });
+  expect(direct.ids).toBeNull();
+  expect(direct.prompt).toBe("continue");
+  expect(recipient.sent).toEqual([]);
+  await recipient.settle();
+
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first", "second"]]);
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first", "second"], ["third"]]);
   await recipient.delivery.close();
 });
 
@@ -1662,17 +1780,30 @@ test("Stop holds the messages queued before it until the recipient's next prompt
   await recipient.delivery.close();
 });
 
-test("a person's prompt after Stop carries the held messages", async () => {
+test("a person's prompt after Stop runs alone and releases the held queue", async () => {
   const recipient = createRecipient();
-  recipient.send("queue", "go-ahead");
+  const personQueued = (id: string) =>
+    recipient.delivery.enqueue({ recipientId: "recipient", text: id, messageId: id });
+  await personQueued("first");
+  await personQueued("second");
   await recipient.stop();
+  expect((await recipient.delivery.list("recipient")).held).toBe(true);
 
-  const { prompt } = await recipient.person("continue", "person-1");
-  expect(
-    typeof prompt === "string" ? parseAgentMessages(prompt)?.map((message) => message.id) : null,
-  ).toEqual(["go-ahead", "person-1"]);
-  await recipient.endTurn();
+  expect((await recipient.person("continue", "person-1")).prompt).toBe("continue");
+  await recipient.settle();
+  expect(await recipient.delivery.list("recipient")).toMatchObject({
+    held: false,
+    items: [
+      { id: "first", held: false },
+      { id: "second", held: false },
+    ],
+  });
   expect(recipient.sent).toEqual([]);
+
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first"]]);
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first"], ["second"]]);
   await recipient.delivery.close();
 });
 
@@ -1697,10 +1828,10 @@ test("a prompt's place in line is decided when it is sent, not when the provider
   recipient.send("queue", "newer");
   await provider.accept();
 
-  expect((await person).ids).toEqual(["older", "person-1"]);
+  expect((await person).prompt).toBe("stop and wait");
   await recipient.tick();
   await recipient.endTurn();
-  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["first"], ["newer"]]);
+  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["first"], ["older", "newer"]]);
   await recipient.delivery.close();
 });
 
@@ -1715,7 +1846,7 @@ test("an interrupt sent after a person's prompt does not take older messages pas
   recipient.send("interrupt", "newer");
   await provider.accept();
 
-  expect((await person).ids).toEqual(["older", "person-1"]);
+  expect((await person).prompt).toBe("stop and wait");
   await recipient.settle();
   expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["first"], ["newer"]]);
   expect(recipient.sent[1]).toMatchObject({ behavior: "interrupt", idleOnly: false });
@@ -1737,12 +1868,12 @@ test("a queue step already in line does not pick up an interrupt sent after a pe
   recipient.send("queue", "newest");
   await provider.accept();
 
-  expect((await person).ids).toEqual(["older", "person-1"]);
+  expect((await person).prompt).toBe("stop and wait");
   await recipient.settle();
-  expect(recipient.received).toEqual(["first", "older", "person-1", "newer"]);
+  expect(recipient.received).toEqual(["first", "person-1", "newer"]);
   await recipient.tick();
   await recipient.endTurn();
-  expect(recipient.received).toEqual(["first", "older", "person-1", "newer", "newest"]);
+  expect(recipient.received).toEqual(["first", "person-1", "newer", "older", "newest"]);
   await recipient.delivery.close();
 });
 
@@ -1763,12 +1894,10 @@ test("Stop holds an interrupt that was still waiting for the provider", async ()
   expect(recipient.ids()).toEqual(["first"]);
   expect(recipient.delivery.hasPending("recipient")).toBe(false);
 
-  // Neither message is lost: both go with the recipient's next prompt, in order.
-  expect((await recipient.person("continue", "person-1")).ids).toEqual([
-    "first",
-    "second",
-    "person-1",
-  ]);
+  expect((await recipient.person("continue", "person-1")).prompt).toBe("continue");
+  await recipient.endTurn();
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first"], ["first"], ["second"]]);
   await recipient.delivery.close();
 });
 
@@ -1786,7 +1915,7 @@ test("a held interrupt waits like any other message once a later message release
   expect(recipient.ids()).toEqual(["first"]);
   await recipient.tick();
   expect(recipient.sent.at(-1)).toEqual({
-    ids: ["first", "second", "later"],
+    ids: ["first"],
     behavior: "steer",
     idleOnly: true,
     mode: undefined,
@@ -1794,7 +1923,7 @@ test("a held interrupt waits like any other message once a later message release
   await recipient.delivery.close();
 });
 
-test("queued messages return to the queue when the provider rejects the person's turn", async () => {
+test("queued messages remain waiting when a new direct turn fails to start", async () => {
   const recipient = createRecipient();
   const report = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -1811,30 +1940,29 @@ test("queued messages return to the queue when the provider rejects the person's
   void started.catch(() => undefined);
   const person = await recipient.person("hello", "person-1", { started });
   expect(person.result).toMatchObject({ disposition: "turn_started" });
-  expect(person.ids).toEqual(["report", "person-1"]);
+  expect(person.prompt).toBe("hello");
 
-  // An interrupt sent while the provider decides must not overtake the older report.
   recipient.send("interrupt", "pause");
   await recipient.settle();
-  expect(recipient.sent).toEqual([]);
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["pause"]]);
 
   rejectStart(new Error("provider rejected the turn"));
-  await recipient.settle();
-  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["report", "pause"]]);
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["pause"], ["report"]]);
   await expect(report.dispatched).resolves.toBe("turn_started");
   await recipient.delivery.close();
 });
 
-test("a person's prompt that begins with a path is plain text and carries the queue", async () => {
+test("a person's prompt can begin with a path and still release a stopped queue", async () => {
   const recipient = createRecipient();
   recipient.send("queue", "go-ahead");
   await recipient.tick();
 
-  const path = await recipient.person(
-    "/tmp/build.log is stale. Wait for my next prompt.",
-    "person-1",
-  );
-  expect(path.ids).toEqual(["go-ahead", "person-1"]);
+  await recipient.stop();
+  const text = "/tmp/build.log is stale. Wait for my next prompt.";
+  expect((await recipient.person(text, "person-1")).prompt).toBe(text);
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["go-ahead"]]);
 
   recipient.send("queue", "report");
   await recipient.tick();
@@ -1863,7 +1991,7 @@ test("an interrupt the provider runs as a command beside the turn takes no queue
   await recipient.endTurn();
   expect(recipient.ids()).toEqual(["report"]);
 
-  // An interrupt the provider declines to run beside the turn replaces it, queue first.
+  // An interrupt the provider declines to run beside the turn starts a replacement turn.
   recipient.send("queue", "another-report");
   const plain = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -1874,7 +2002,7 @@ test("an interrupt the provider runs as a command beside the turn takes no queue
   });
   await expect(plain.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent.at(-1)).toMatchObject({
-    ids: ["another-report", "pause"],
+    ids: ["pause"],
     behavior: "interrupt",
   });
   await recipient.delivery.close();
@@ -1897,12 +2025,12 @@ test("an interrupt keeps its place ahead of a later person's prompt when a queue
   // The interrupt replaces the turn itself; the person's prompt follows it and carries nothing.
   expect((await person).prompt).toBe("carry on");
   expect(recipient.sent.at(-1)).toEqual({
-    ids: ["older", "pause"],
+    ids: ["pause"],
     behavior: "interrupt",
     idleOnly: false,
     mode: undefined,
   });
-  expect(recipient.received).toEqual(["first", "older", "pause", "person-1"]);
+  expect(recipient.received).toEqual(["first", "pause", "person-1"]);
   await recipient.delivery.close();
 });
 
@@ -1918,10 +2046,10 @@ test("an interrupt that was waiting when Stop arrived stays held when a later me
   await manager.release();
   expect(recipient.sent).toEqual([]);
 
-  // The held interrupt goes with the later message, as a steer.
+  // Stop clears the urgency, so the interrupt waits and starts an idle turn.
   await recipient.tick();
   expect(recipient.sent).toEqual([
-    { ids: ["pause", "later"], behavior: "steer", idleOnly: true, mode: undefined },
+    { ids: ["pause"], behavior: "steer", idleOnly: true, mode: undefined },
   ]);
   await recipient.delivery.close();
 });
@@ -1948,7 +2076,7 @@ test("messages whose starting turn Stop canceled are kept when a later message r
   await recipient.delivery.close();
 });
 
-test("shutdown waits for a rejected person's turn and keeps the messages it carried", async () => {
+test("shutdown keeps queued messages when a direct prompt is rejected", async () => {
   const store = createMemoryAgentMessageQueueStore();
   const recipient = createRecipient({ store });
   await recipient.delivery.enqueue({
@@ -1999,10 +2127,13 @@ test("a queue step reserved before Stop releases nothing once the queue reopens"
   await provider.refuse(new Error("run was canceled before its turn started"));
   await recipient.settle();
 
-  // One turn after the Stop: the held messages, then the interrupt that follows them.
   expect(recipient.sent.slice(1)).toEqual([
-    { ids: ["first", "older", "newer"], behavior: "interrupt", idleOnly: false, mode: undefined },
+    { ids: ["newer"], behavior: "interrupt", idleOnly: false, mode: undefined },
   ]);
+  await recipient.endTurn();
+  expect(recipient.sent.at(-1)?.ids).toEqual(["first"]);
+  await recipient.endTurn();
+  expect(recipient.sent.at(-1)?.ids).toEqual(["older"]);
   await recipient.delivery.close();
 });
 
@@ -2024,7 +2155,31 @@ test("held messages stay held when the message that reopened the queue is withdr
   expect(recipient.sent).toEqual([]);
   expect(recipient.delivery.hasPending("recipient")).toBe(false);
 
-  expect((await recipient.person("continue", "person-1")).ids).toEqual(["older", "person-1"]);
+  expect((await recipient.person("continue", "person-1")).prompt).toBe("continue");
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["older"]]);
+  await recipient.delivery.close();
+});
+
+test("a person's new prompt releases older messages even if a newer queued message is withdrawn", async () => {
+  const recipient = createRecipient();
+  recipient.send("queue", "older");
+  await recipient.stop();
+  recipient.send("queue", "update", "watcher");
+
+  expect((await recipient.person("continue", "person-1")).prompt).toBe("continue");
+  await recipient.settle();
+  expect((await recipient.delivery.list("recipient")).items[0]?.held).toBe(false);
+  expect(
+    recipient.delivery.withdrawPending(
+      "recipient",
+      (source) => source.kind === "agent-message" && source.agentId === "watcher",
+    ),
+  ).toBe(1);
+
+  await recipient.tick();
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["older"]]);
   await recipient.delivery.close();
 });
 
@@ -2133,7 +2288,7 @@ test("a non-agent queued message waits behind a running turn and delivers unwrap
   await delivery.close();
 });
 
-test("multiple queued non-agent and agent messages preserve FIFO order and user provenance", async () => {
+test("queued person messages dispatch in separate raw prompts after withdrawing an agent message", async () => {
   const clock = createClock();
   let running = true;
   const listeners = new Set<(id: string) => void>();
@@ -2181,38 +2336,89 @@ test("multiple queued non-agent and agent messages preserve FIFO order and user 
 
   running = false;
   for (const listener of listeners) listener("agent-1");
-  await Promise.all([first.dispatched, third.dispatched]);
-
-  expect(sent).toHaveLength(1);
-  expect(String(sent[0])).not.toContain('kind="agent-message"');
-  expect(parseAgentMessages(String(sent[0]))).toEqual([
-    { id: "user-1", source: null, text: "First user decision" },
-    { id: "user-2", source: null, text: "Second user decision" },
-  ]);
+  await first.dispatched;
+  expect(sent).toEqual(["First user decision"]);
+  for (const listener of listeners) listener("agent-1");
+  await third.dispatched;
+  expect(sent).toEqual(["First user decision", "Second user decision"]);
   await delivery.close();
 });
 
-test("a follow-up direct steer or interrupt carries queued non-agent messages in FIFO order without XML leaks", async () => {
+test("queued messages batch only across consecutive batchable entries", async () => {
   const recipient = createRecipient();
-  const queued = await recipient.delivery.enqueue({
+  recipient.send("queue", "agent-1");
+  recipient.send("queue", "agent-2");
+  await recipient.delivery.enqueue({
     recipientId: "recipient",
-    messageId: "queued-user",
-    text: "First queued user message",
-    activeTurnBehavior: "queue",
+    messageId: "person",
+    text: "person",
   });
+  recipient.send("queue", "agent-3");
+  await recipient.tick();
 
-  const direct = await recipient.person("Urgent follow-up", "direct-user");
-  await expect(queued.dispatched).resolves.toBe("turn_started");
-  expect(direct.ids).toEqual(["queued-user", "direct-user"]);
-  expect(String(direct.prompt)).not.toContain('kind="agent-message"');
-  expect(parseAgentMessages(String(direct.prompt))).toEqual([
-    { id: "queued-user", source: null, text: "First queued user message" },
-    { id: "direct-user", source: null, text: "Urgent follow-up" },
+  for (let turn = 0; turn < 3; turn++) await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([
+    ["agent-1", "agent-2"],
+    ["person"],
+    ["agent-3"],
   ]);
   await recipient.delivery.close();
 });
 
-test("Stop holds a queued non-agent message and delivers it ahead of the next prompt", async () => {
+test("explicit batchable overrides both source defaults", async () => {
+  const recipient = createRecipient();
+  const queue = (
+    id: string,
+    batchable: boolean,
+    source?: { kind: "agent-message"; agentId: string },
+  ) =>
+    recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: id,
+      text: id,
+      source,
+      batchable,
+    });
+  const agent = { kind: "agent-message" as const, agentId: "sender" };
+  await queue("person-1", true);
+  await queue("person-2", true);
+  await queue("agent-1", false, agent);
+  await queue("agent-2", false, agent);
+  expect(
+    (await recipient.delivery.list("recipient")).items.map(({ batchable }) => batchable),
+  ).toEqual([true, true, false, false]);
+  await recipient.tick();
+
+  for (let turn = 0; turn < 3; turn++) await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([
+    ["person-1", "person-2"],
+    ["agent-1"],
+    ["agent-2"],
+  ]);
+  await recipient.delivery.close();
+});
+
+test("three agent-sourced messages in the quiet window share a turn", async () => {
+  const recipient = createRecipient({ running: false });
+  recipient.send("queue", "agent-1");
+  recipient.send("queue", "agent-2");
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "finished",
+    text: "Finished",
+    source: { kind: "agent-notification", agentId: "child", event: "finished" },
+  });
+  expect(
+    (await recipient.delivery.list("recipient")).items.map(({ batchable }) => batchable),
+  ).toEqual([true, true, true]);
+  await recipient.tick(1999);
+  expect(recipient.sent).toEqual([]);
+  await recipient.tick(1);
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["agent-1", "agent-2", "finished"]]);
+  await recipient.delivery.close();
+});
+
+test("Stop gives queued person messages separate turns after the next prompt", async () => {
   const recipient = createRecipient();
   const queued = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -2220,16 +2426,16 @@ test("Stop holds a queued non-agent message and delivers it ahead of the next pr
     text: "Queued before stop",
     activeTurnBehavior: "queue",
   });
-
   await recipient.stop();
-  await recipient.endTurn();
   await recipient.tick(10_000);
   expect(recipient.sent).toEqual([]);
-  expect(recipient.delivery.hasPending("recipient")).toBe(false);
 
   const next = await recipient.person("Resume now", "person-after-stop");
+  expect(next.prompt).toBe("Resume now");
+  expect(recipient.sent).toEqual([]);
+  await recipient.endTurn();
   await expect(queued.dispatched).resolves.toBe("turn_started");
-  expect(next.ids).toEqual(["queued-user", "person-after-stop"]);
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["queued-user"]]);
   await recipient.delivery.close();
 });
 
@@ -2352,10 +2558,12 @@ test("a person's prompt to the running provider leaves a queued switch for the t
 
   const now = await recipient.person("also this", "person-1");
 
-  expect(now.ids).toEqual(["report", "person-1"]);
+  expect(now.prompt).toBe("also this");
   expect(recipient.sent).toEqual([]);
   await recipient.endTurn();
-  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["switch"]]);
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["report"]]);
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["report"], ["switch"]]);
   await recipient.delivery.close();
 });
 

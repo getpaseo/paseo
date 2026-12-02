@@ -8,6 +8,7 @@ import {
   createAgentMessageDelivery,
   createJsonAgentMessageQueueStore,
   MAX_AGENT_QUEUE_DEPTH,
+  parseAgentMessages,
   projectAgentMessages,
   type AgentMessageDelivery,
   type AgentMessageQueueStore,
@@ -63,6 +64,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
   const { store, settle } = trackWrites(createJsonAgentMessageQueueStore(paseoHome));
   const sent: Array<{ ids: readonly string[]; behavior: string; prompt: AgentPromptInput }> = [];
   const withdrawn: string[] = [];
+  const delivered: string[] = [];
   const errors: unknown[] = [];
   const timers = new Set<() => void>();
   const settleListeners = new Set<(recipientId: string) => void>();
@@ -86,6 +88,9 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     },
     recipientStatus: async (recipientId) => options.status?.[recipientId] ?? "active",
     readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
+    onDelivered: async ({ id }) => {
+      delivered.push(id);
+    },
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
       if (options.refuseStart?.()) throw new AgentTurnStartRejectedError("no turn");
@@ -111,6 +116,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     errors,
     sent,
     withdrawn,
+    delivered,
     settle,
     ids: () => sent.map((dispatch) => dispatch.ids),
     saved: async (recipientId: string) =>
@@ -214,6 +220,84 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   await restarted.delivery.close();
 });
 
+async function createInterruptedQueue() {
+  const home = await createHome();
+  const crashed = openDaemon(home, { running: true, neverAnswers: true });
+  await queue(crashed.delivery, "first");
+  await queue(crashed.delivery, "second");
+  await queue(crashed.delivery, "decision", { source: undefined });
+  await queue(crashed.delivery, "later");
+  return { home, crashed };
+}
+
+test("restart reconciles a batchable steer from the agent in dispatching state", async () => {
+  const { home, crashed } = await createInterruptedQueue();
+
+  await queue(crashed.delivery, "direct", { activeTurnBehavior: "steer", batchable: true });
+  await crashed.settle();
+  const prompt = crashed.sent[0]!.prompt;
+  const history = projectAgentMessages({ type: "user_message", text: String(prompt) });
+  expect(parseAgentMessages(String(prompt))?.map(({ id }) => id)).toEqual([
+    "first",
+    "second",
+    "direct",
+  ]);
+  expect(
+    (await crashed.saved("parent"))
+      .filter(({ state }) => state === "dispatching")
+      .map(({ id }) => id),
+  ).toEqual(["first", "second", "direct"]);
+  expect(crashed.delivered).toEqual([]);
+
+  const restarted = openDaemon(home, { running: true, history: { parent: history } });
+  await restarted.delivery.start();
+  await restarted.settle();
+  expect(restarted.delivered).toEqual(["first", "second", "direct"]);
+  expect((await restarted.saved("parent")).map(({ id }) => id)).toEqual(["decision", "later"]);
+  await restarted.endTurn();
+  await restarted.endTurn();
+  expect(restarted.ids()).toEqual([["decision"], ["later"]]);
+  expect(await restarted.saved("parent")).toEqual([]);
+  await restarted.delivery.close();
+});
+
+test("restart reconciles a batchable steer from the person in dispatching state", async () => {
+  const { home, crashed } = await createInterruptedQueue();
+
+  let prompt: AgentPromptInput = "";
+  await crashed.delivery.sendDirect(
+    { recipientId: "parent", prompt: "direct", messageId: "direct", batchable: true },
+    async (joined) => {
+      prompt = joined.prompt;
+      return { disposition: "turn_started" as const, started: new Promise<void>(() => {}) };
+    },
+  );
+  await crashed.settle();
+  const history = projectAgentMessages({ type: "user_message", text: String(prompt) });
+  expect(parseAgentMessages(String(prompt))?.map(({ id }) => id)).toEqual([
+    "first",
+    "second",
+    "direct",
+  ]);
+  expect(
+    (await crashed.saved("parent"))
+      .filter(({ state }) => state === "dispatching")
+      .map(({ id }) => id),
+  ).toEqual(["first", "second"]);
+  expect(crashed.delivered).toEqual([]);
+
+  const restarted = openDaemon(home, { running: true, history: { parent: history } });
+  await restarted.delivery.start();
+  await restarted.settle();
+  expect(restarted.delivered).toEqual(["first", "second"]);
+  expect((await restarted.saved("parent")).map(({ id }) => id)).toEqual(["decision", "later"]);
+  await restarted.endTurn();
+  await restarted.endTurn();
+  expect(restarted.ids()).toEqual([["decision"], ["later"]]);
+  expect(await restarted.saved("parent")).toEqual([]);
+  await restarted.delivery.close();
+});
+
 test("a person's lone prompt counts as received when the history ends with its exact text", async () => {
   const home = await createHome();
   const crashed = openDaemon(home, { neverAnswers: true });
@@ -284,27 +368,63 @@ test("Stop holds the queue across a restart until it is promoted", async () => {
   await second.delivery.close();
 });
 
-test("a prompt sent after a restart carries the held messages", async () => {
+test("restored urgent messages with session modes dispatch separately while the recipient is running", async () => {
+  const home = await createHome();
+  const store = createJsonAgentMessageQueueStore(home);
+  for (const id of ["first", "second"]) {
+    await store.enqueue({
+      id,
+      recipientId: "parent",
+      enqueuedAt: "2026-11-30T07:00:00.000Z",
+      text: id,
+      attachments: [],
+      source: peer,
+      batchable: true,
+      sessionMode: "plan",
+      unarchive: true,
+      clearPendingPermissions: false,
+      urgency: "steer",
+      held: false,
+    });
+  }
+
+  const daemon = openDaemon(home, { running: true });
+  await daemon.delivery.start();
+  await daemon.settle();
+  expect(daemon.ids()).toEqual([["first"]]);
+  await daemon.tick();
+  expect(daemon.ids()).toEqual([["first"], ["second"]]);
+  await daemon.delivery.close();
+});
+
+test("a person's prompt releases a saved hold across another restart", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });
   await queue(first.delivery, "held");
   await first.stop();
   await first.delivery.close();
 
-  const second = openDaemon(home);
+  const second = openDaemon(home, { running: true });
   await second.delivery.start();
   let prompt: AgentPromptInput = "";
   await second.delivery.sendDirect(
-    { recipientId: "parent", prompt: "continue", messageId: "next" },
-    async (joined) => {
-      prompt = joined.prompt;
+    { recipientId: "parent", prompt: "continue" },
+    async (direct) => {
+      prompt = direct.prompt;
       return { disposition: "turn_started" as const, started: Promise.resolve() };
     },
   );
   await second.settle();
-  expect(String(prompt)).toContain('message-id="held"');
-  expect(await second.saved("parent")).toEqual([]);
+  expect(prompt).toBe("continue");
+  expect(second.sent).toEqual([]);
+  expect(await second.saved("parent")).toEqual([{ id: "held", state: "queued", held: false }]);
   await second.delivery.close();
+
+  const third = openDaemon(home);
+  await third.delivery.start();
+  await third.tick();
+  expect(third.ids()).toEqual([["held"]]);
+  await third.delivery.close();
 });
 
 test("promoting releases the message and everything admitted before it, and nothing after", async () => {

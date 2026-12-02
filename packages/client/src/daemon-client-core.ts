@@ -542,6 +542,7 @@ export interface SendMessageOptions {
    * interrupt and may also pass steer or queue.
    */
   activeTurnBehavior?: AgentActiveTurnBehavior;
+  batchable?: boolean;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
 }
@@ -4601,18 +4602,7 @@ export class DaemonClientCore {
     text: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
-    if (
-      options.sourceAgentId &&
-      this.lastServerInfoMessage?.features?.agentMessageProvenance !== true
-    ) {
-      throw new Error("Update the Paseo host to send messages with agent provenance.");
-    }
-    if (
-      options.sourceAgentServerId &&
-      this.lastServerInfoMessage?.features?.agentMessageBatching !== true
-    ) {
-      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
-    }
+    this.assertSendAgentMessageSupported(options);
     const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
     const requestId = this.createRequestId();
     const messageId = options.messageId ?? crypto.randomUUID();
@@ -4626,6 +4616,7 @@ export class DaemonClientCore {
       sessionMode: options.sessionMode,
       ...(messageId ? { messageId } : {}),
       activeTurnBehavior,
+      batchable: options.batchable,
       images: options.images,
       attachments: options.attachments,
     });
@@ -4709,6 +4700,22 @@ export class DaemonClientCore {
       ...(payload.agent ? { agent: payload.agent } : {}),
       ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
     };
+  }
+
+  private assertSendAgentMessageSupported(options: SendMessageOptions): void {
+    const features = this.lastServerInfoMessage?.features;
+    // COMPAT(agentQueueBatchable): added after v0.18.2, remove after 2027-06-01 once the host floor supports it.
+    if (options.batchable !== undefined && features?.agentQueueBatchable !== true) {
+      throw Object.assign(new Error("Update the Paseo host to control message batching."), {
+        code: "QUEUE_BATCHABLE_UNSUPPORTED",
+      });
+    }
+    if (options.sourceAgentId && features?.agentMessageProvenance !== true) {
+      throw new Error("Update the Paseo host to send messages with agent provenance.");
+    }
+    if (options.sourceAgentServerId && features?.agentMessageBatching !== true) {
+      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
+    }
   }
 
   /** The behavior to put on the wire for this host. */

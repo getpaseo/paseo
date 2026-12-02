@@ -1,5 +1,6 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 
 import { createHostResolver, type HostOperations } from "./index.js";
 
@@ -16,7 +17,7 @@ class OlderHostSocket {
   private readonly createSent = Promise.withResolvers<Record<string, unknown>>();
   private readonly workspaceCreateSent = Promise.withResolvers<Record<string, unknown>>();
 
-  constructor() {
+  constructor(private readonly extraFeatures: Record<string, boolean> = {}) {
     queueMicrotask(() => this.onopen?.());
   }
 
@@ -43,6 +44,7 @@ class OlderHostSocket {
             providersSnapshotCwd: true,
             ownedSubscriptions: true,
             backgroundWorkspaces: true,
+            ...this.extraFeatures,
           },
         },
       });
@@ -58,6 +60,17 @@ class OlderHostSocket {
           requestId: message.requestId,
           entries: [workspace],
           pageInfo: emptyPage,
+        },
+      });
+    }
+    if (message.type === "send_agent_message_request") {
+      this.reply({
+        type: "send_agent_message_response",
+        payload: {
+          requestId: message.requestId,
+          agentId: message.agentId,
+          accepted: true,
+          error: null,
         },
       });
     }
@@ -100,8 +113,8 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
 });
 
-async function olderHost() {
-  const socket = new OlderHostSocket();
+async function olderHost(features?: Record<string, boolean>) {
+  const socket = new OlderHostSocket(features);
   const client = new DaemonClient({
     url: "ws://older.test",
     clientId: "older-host-test",
@@ -418,4 +431,70 @@ test("remote createWorkspace strips null metadata keys before forwarding", async
     metadata?: Record<string, unknown>;
   };
   expect(request.metadata).toEqual({ issues: ["#1"] });
+});
+
+const promptTarget: AgentSnapshotPayload = {
+  id: "recipient",
+  provider: "codex",
+  cwd: "/repo/older",
+  model: null,
+  title: "Recipient",
+  status: "idle",
+  createdAt: "2026-05-16T00:00:00.000Z",
+  updatedAt: "2026-05-16T00:00:00.000Z",
+  lastUserMessageAt: null,
+  currentModeId: null,
+  availableModes: [],
+  pendingPermissions: [],
+  persistence: null,
+  labels: {},
+  capabilities: {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: true,
+    supportsMcpServers: true,
+    supportsReasoningStream: true,
+    supportsToolInvocations: true,
+    supportsRewindConversation: false,
+    supportsRewindFiles: false,
+    supportsRewindBoth: false,
+  },
+};
+
+const explicitBatchingPrompt = {
+  agentId: "recipient",
+  prompt: "Summarize",
+  sessionMode: "full-access",
+  batchable: false,
+};
+
+test("remote send rejects explicit batching on an older host before sending or changing mode", async () => {
+  const { client, socket } = await olderHost();
+  vi.spyOn(client, "fetchAgent").mockResolvedValue({ agent: promptTarget, project: null });
+  const resolver = resolverFor(client, null);
+
+  await expect(
+    resolver.use("srv_older", (host) => host.sendPrompt(explicitBatchingPrompt, {} as never)),
+  ).rejects.toThrow("Update the Paseo host to control message batching.");
+  expect(socket.requests).toEqual([]);
+});
+
+test("remote send includes an explicit batching choice and mode in the same send", async () => {
+  const { client, socket } = await olderHost({ agentQueueBatchable: true });
+  vi.spyOn(client, "fetchAgent").mockResolvedValue({ agent: promptTarget, project: null });
+  const resolver = resolverFor(client, null);
+
+  const response = await resolver.use("srv_older", (host) =>
+    host.sendPrompt(explicitBatchingPrompt, {} as never),
+  );
+  expect(response.structuredContent).toMatchObject({ success: true });
+  expect(socket.requests).toEqual([
+    expect.objectContaining({
+      type: "send_agent_message_request",
+      agentId: "recipient",
+      text: "Summarize",
+      batchable: false,
+      sessionMode: "full-access",
+    }),
+  ]);
 });

@@ -40,12 +40,16 @@ export function cloneQueuedMessage(record: PersistedQueuedMessage): PersistedQue
     text: record.text,
     attachments: structuredClone(record.attachments),
     source: record.source ? structuredClone(record.source) : null,
+    batchable: record.batchable,
     unarchive: record.unarchive,
     clearPendingPermissions: record.clearPendingPermissions,
     urgency: record.urgency,
     held: record.held,
     state: record.state,
   };
+  if (record.promoted !== undefined) {
+    cloned.promoted = record.promoted;
+  }
   if (record.sessionMode !== undefined) {
     cloned.sessionMode = record.sessionMode;
   }
@@ -142,6 +146,7 @@ export function enqueueIntoQueue(
     text: input.text,
     attachments: structuredClone(input.attachments),
     source: input.source ? structuredClone(input.source) : null,
+    batchable: input.batchable,
     unarchive: input.unarchive,
     clearPendingPermissions: input.clearPendingPermissions,
     urgency: input.urgency,
@@ -267,6 +272,24 @@ export function markHeldInQueue(
   };
 }
 
+export function markUnheldInQueue(
+  current: RecipientQueueState,
+  ids: readonly string[],
+): TransitionOutcome<void> {
+  const targets = new Set(ids);
+  let changed = false;
+  const items = current.items.map((item) => {
+    if (!item.held || !targets.has(item.id)) return item;
+    changed = true;
+    return { ...item, held: false };
+  });
+  return {
+    nextState: changed ? { ...current, items } : current,
+    changed,
+    result: undefined,
+  };
+}
+
 export function promoteInQueue(
   current: RecipientQueueState,
   targetId: string,
@@ -288,9 +311,10 @@ export function promoteInQueue(
     // Prefix 0..targetIndex advances in FIFO admission order; items already
     // dispatching stay in flight untouched while queued items are released.
     if (index <= targetIndex && copy.state === "queued") {
-      if (copy.held || copy.urgency !== urgency) {
+      if (copy.held || copy.urgency !== urgency || !copy.promoted) {
         copy.held = false;
         copy.urgency = urgency;
+        copy.promoted = true;
         changed = true;
       }
       promoted.push(cloneQueuedMessage(copy));

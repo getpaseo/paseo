@@ -8,6 +8,7 @@ import {
   enqueueIntoQueue,
   markDispatchingInQueue,
   markHeldInQueue,
+  markUnheldInQueue,
   promoteInQueue,
   removeFromQueue,
   revertDispatchingInQueue,
@@ -61,6 +62,8 @@ export function createMemoryAgentMessageQueueStore(): AgentMessageQueueStore {
     revertDispatching: (recipientId, ids) =>
       mutate(recipientId, (current) => revertDispatchingInQueue(current, ids)),
     markHeld: (recipientId) => mutate(recipientId, (current) => markHeldInQueue(current)),
+    markUnheld: (recipientId, ids) =>
+      mutate(recipientId, (current) => markUnheldInQueue(current, ids)),
     promote: (recipientId, targetId, urgency) =>
       mutate(recipientId, (current) => promoteInQueue(current, targetId, urgency)),
     withdraw: (recipientId, id) => mutate(recipientId, (current) => withdrawFromQueue(current, id)),

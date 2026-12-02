@@ -15,12 +15,15 @@ export interface PersistedQueuedMessage {
   text: string;
   attachments: AgentAttachment[];
   source: AgentPromptSource | null;
+  batchable: boolean;
   sessionMode?: string;
   /** The recipient moves to this provider before the message runs there, alone. */
   providerSwitch?: QueuedProviderSwitch;
   unarchive: boolean;
   clearPendingPermissions: boolean;
   urgency: QueuedMessageUrgency | null;
+  /** Explicit Send now releases the prefix through the selected item. */
+  promoted?: boolean;
   held: boolean;
   state: QueuedMessageState;
   dispatchAttemptedAt?: string;
@@ -70,6 +73,7 @@ export interface AgentMessageQueueStore {
   ): Promise<PersistedQueuedMessage[]>;
   revertDispatching(recipientId: string, ids: readonly string[]): Promise<void>;
   markHeld(recipientId: string): Promise<PersistedQueuedMessage[]>;
+  markUnheld(recipientId: string, ids: readonly string[]): Promise<void>;
   promote(
     recipientId: string,
     targetId: string,
