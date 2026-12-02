@@ -1,5 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { View, Text, Image, ActivityIndicator, Modal, ImageBackground } from "react-native";
+import { View, Text, ActivityIndicator, Modal, StyleSheet as RNStyleSheet } from "react-native";
+import { Image } from "expo-image";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
@@ -8,6 +10,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { X, ZoomIn } from "lucide-react-native";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
+import { measureImage } from "@/components/zoomable-viewport/image-size";
 
 export interface ImageDiffCardProps {
   file: ParsedDiffFile;
@@ -15,6 +18,7 @@ export interface ImageDiffCardProps {
   cwd: string;
   baseRef?: string;
   targetRef?: string;
+  refreshKey?: string | number;
   client: DaemonClient | null;
 }
 
@@ -28,7 +32,6 @@ interface ImageDetails {
 const CHECKERBOARD_SVG =
   'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="16" height="16"%3E%3Crect width="8" height="8" fill="%2322272e"/%3E%3Crect x="8" width="8" height="8" fill="%231c2128"/%3E%3Crect y="8" width="8" height="8" fill="%231c2128"/%3E%3Crect x="8" y="8" width="8" height="8" fill="%2322272e"/%3E%3C/svg%3E';
 const CHECKERBOARD_SVG_SOURCE = { uri: CHECKERBOARD_SVG };
-const CHECKERBOARD_IMAGE_STYLE = { resizeMode: "repeat" as const };
 
 function formatFileSize(bytes: number): string {
   if (bytes <= 0) return "0 B";
@@ -51,14 +54,12 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function resolveImageDimensions(uri: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve) => {
-    Image.getSize(
-      uri,
-      (width, height) => resolve({ width, height }),
-      () => resolve({ width: 0, height: 0 }),
-    );
-  });
+async function resolveImageDimensions(uri: string): Promise<{ width: number; height: number }> {
+  try {
+    return await measureImage(uri);
+  } catch {
+    return { width: 0, height: 0 };
+  }
 }
 
 async function fetchBeforeImage(
@@ -163,15 +164,16 @@ const DiffSideCard = memo(function DiffSideCard({
         style={styles.imageViewport}
         accessibilityLabel="Inspect image"
       >
-        <ImageBackground
-          source={CHECKERBOARD_SVG_SOURCE}
-          style={styles.checkerboardBackground}
-          imageStyle={CHECKERBOARD_IMAGE_STYLE}
-        >
+        <View style={styles.checkerboardBackground}>
+          <Image
+            source={CHECKERBOARD_SVG_SOURCE}
+            style={RNStyleSheet.absoluteFill}
+            contentFit="cover"
+          />
           {imageSource ? (
-            <Image source={imageSource} style={styles.image} resizeMode="contain" />
+            <Image source={imageSource} style={styles.image} contentFit="contain" />
           ) : null}
-        </ImageBackground>
+        </View>
       </PressHighlight>
     </View>
   );
@@ -182,6 +184,7 @@ export function ImageDiffCard({
   cwd,
   baseRef = "HEAD",
   targetRef,
+  refreshKey,
   client,
 }: ImageDiffCardProps) {
   const isCompact = useIsCompactFormFactor();
@@ -243,7 +246,17 @@ export function ImageDiffCard({
     return () => {
       cancelled = true;
     };
-  }, [client, cwd, baseRef, targetRef, file.path, file.oldPath, file.isNew, file.isDeleted]);
+  }, [
+    client,
+    cwd,
+    baseRef,
+    targetRef,
+    refreshKey,
+    file.path,
+    file.oldPath,
+    file.isNew,
+    file.isDeleted,
+  ]);
 
   const sizeDelta = useMemo(() => {
     if (!before || !after || before.size <= 0) return null;
@@ -298,18 +311,20 @@ export function ImageDiffCard({
           animationType="fade"
           onRequestClose={handleCloseModal}
         >
-          <View style={styles.modalBackdrop}>
-            <PressHighlight
-              style={styles.modalCloseButton}
-              onPress={handleCloseModal}
-              accessibilityLabel="Close image preview"
-            >
-              <X size={20} color="#ffffff" />
-            </PressHighlight>
-            <View style={styles.modalContent}>
-              <ZoomableImage uri={fullscreenUri} />
+          <GestureHandlerRootView style={styles.modalRoot}>
+            <View style={styles.modalBackdrop}>
+              <PressHighlight
+                style={styles.modalCloseButton}
+                onPress={handleCloseModal}
+                accessibilityLabel="Close image preview"
+              >
+                <X size={20} color="#ffffff" />
+              </PressHighlight>
+              <View style={styles.modalContent}>
+                <ZoomableImage uri={fullscreenUri} />
+              </View>
             </View>
-          </View>
+          </GestureHandlerRootView>
         </Modal>
       ) : null}
     </View>
@@ -327,6 +342,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   containerCompact: {
     flexDirection: "column",
+    height: 480,
+    maxHeight: 480,
   },
   centerBox: {
     padding: theme.spacing[6],
@@ -404,6 +421,9 @@ const styles = StyleSheet.create((theme) => ({
   errorText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.statusDanger,
+  },
+  modalRoot: {
+    flex: 1,
   },
   modalBackdrop: {
     flex: 1,
