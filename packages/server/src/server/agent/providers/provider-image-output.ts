@@ -240,26 +240,51 @@ function encodeFilePath(value: string): string {
     .join("/");
 }
 
-function windowsFileUri(value: string): string | null {
-  const isWindowsNetworkPath = value.startsWith("\\\\");
-  let normalizedPath = value.replace(/\\/g, "/");
-  if (/^\/\/\?\/UNC\//i.test(normalizedPath)) {
-    normalizedPath = `//${normalizedPath.slice(8)}`;
-  } else if (/^\/\/\?\/[A-Za-z]:\//.test(normalizedPath)) {
-    normalizedPath = normalizedPath.slice(4);
-  }
+const EXTENDED_LOCAL_DRIVE_PATH = /^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$/;
+const WINDOWS_UNC_OR_DEVICE_PATH = /^[\\/]{2}/;
 
+function isDisallowedFileUri(value: string): boolean {
+  if (!/^file:/i.test(value)) {
+    return false;
+  }
+  if (!/^file:\/\/\//i.test(value)) {
+    return true;
+  }
+  const filePath = value.slice("file://".length);
+  let decoded = filePath;
+  try {
+    decoded = decodeURIComponent(filePath);
+  } catch {
+    decoded = filePath;
+  }
+  return /^\/[\\/]/.test(decoded);
+}
+
+function isRemoteOrDevicePath(value: string): boolean {
+  if (isDisallowedFileUri(value)) {
+    return true;
+  }
+  if (EXTENDED_LOCAL_DRIVE_PATH.test(value)) {
+    return false;
+  }
+  return WINDOWS_UNC_OR_DEVICE_PATH.test(value);
+}
+
+export function windowsFileUri(value: string): string | null {
+  const extendedDriveMatch = EXTENDED_LOCAL_DRIVE_PATH.exec(value);
+  const candidate = extendedDriveMatch?.[1] ?? value;
+  const normalizedPath = candidate.replace(/\\/g, "/");
   if (/^[A-Za-z]:\//.test(normalizedPath)) {
     const drive = normalizedPath.slice(0, 2);
     return `file:///${drive}${encodeFilePath(normalizedPath.slice(2))}`;
   }
-  if (isWindowsNetworkPath && normalizedPath.startsWith("//")) {
-    return `file:${encodeFilePath(normalizedPath)}`;
-  }
   return null;
 }
 
-function markdownImageSource(value: string): string {
+function markdownImageSource(value: string): string | null {
+  if (isRemoteOrDevicePath(value)) {
+    return null;
+  }
   const windowsUri = windowsFileUri(value);
   if (windowsUri) {
     return windowsUri;
@@ -271,7 +296,7 @@ function markdownImageSource(value: string): string {
 }
 
 function escapeMarkdownImageSource(value: string): string {
-  return markdownImageSource(value).replace(/\\/g, "\\\\").replace(/\)/g, "\\)");
+  return value.replace(/\\/g, "\\\\").replace(/\)/g, "\\)");
 }
 
 export async function renderProviderImageOutputAsAssistantMarkdown(
@@ -280,12 +305,15 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
 ): Promise<AgentTimelineItem | null> {
   const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
   if (source && !isDataImageSource(source)) {
-    const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-    return {
-      type: "assistant_message",
-      // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
-      text: `\n\n![${altText}](${escapeMarkdownImageSource(source)})\n\n`,
-    };
+    const resolvedSource = markdownImageSource(source);
+    if (resolvedSource) {
+      const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
+      return {
+        type: "assistant_message",
+        // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
+        text: `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
+      };
+    }
   }
 
   const data = nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
@@ -304,7 +332,8 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   } catch {
     materialized = null;
   }
-  if (!materialized?.path || isDataImageSource(materialized.path)) {
+  const materializedSource = materialized?.path ? markdownImageSource(materialized.path) : null;
+  if (!materializedSource || isDataImageSource(materialized!.path)) {
     return {
       type: "assistant_message",
       text: "Image output was omitted because it was not available as a file path or URL.",
@@ -314,6 +343,6 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
   return {
     type: "assistant_message",
-    text: `\n\n![${altText}](${escapeMarkdownImageSource(materialized.path)})\n\n`,
+    text: `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
   };
 }

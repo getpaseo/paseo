@@ -1,4 +1,4 @@
-import { localFileSourceToPath } from "@/attachments/utils";
+import { normalizeLocalImagePath } from "@/utils/assistant-image-source";
 import { isAbsolutePath } from "@/utils/path";
 
 function trimTrailingSeparators(value: string): string {
@@ -126,9 +126,16 @@ export function resolveMarkdownPreviewImageSource(input: {
     return source;
   }
 
-  const pathSource = source.replace(/[?#].*$/, "");
-  const path = localFileSourceToPath(
-    pathSource.startsWith("file://") ? pathSource : decodeRelativeSource(pathSource),
+  // Unwrap extended-length local drive paths (\\?\C:\...) before stripping URL query/fragment
+  // markers so the prefix's `?` is not mistaken for a query separator.
+  const extendedDrive = /^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$/.exec(source)?.[1];
+  if (!extendedDrive && /^[\\/]{2}/.test(source)) {
+    return null;
+  }
+
+  const pathSource = (extendedDrive ?? source).replace(/[?#].*$/, "");
+  const path = normalizeLocalImagePath(
+    /^file:/i.test(pathSource) ? pathSource : decodeRelativeSource(pathSource),
   );
   if (!path) {
     return null;

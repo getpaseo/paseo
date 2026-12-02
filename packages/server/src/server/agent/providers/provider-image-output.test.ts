@@ -18,6 +18,7 @@ import {
   MAX_PROVIDER_IMAGE_BYTES,
   isProviderImageMarkdown,
   renderProviderImageOutputAsAssistantMarkdown,
+  windowsFileUri,
 } from "./provider-image-output.js";
 
 const HASH = "a".repeat(64);
@@ -96,21 +97,38 @@ describe("isProviderImageMarkdown", () => {
     expect(markdown).toBe("\n\n![Image](file:///tmp/screenshot%231%3Fdraft.png)\n\n");
   });
 
-  test("preserves double-leading slashes in POSIX file paths", async () => {
-    const markdown = await renderImageMarkdown("//tmp/screenshot#1.png");
-
-    expect(markdown).toBe("\n\n![Image](file:////tmp/screenshot%231.png)\n\n");
+  test.each([
+    ["drive path", "C:\\foo\\bar.png", "file:///C:/foo/bar.png"],
+    ["extended-length local drive path", "\\\\?\\C:\\foo\\bar.png", "file:///C:/foo/bar.png"],
+  ])("converts %s via windowsFileUri", (_label, imagePath, expected) => {
+    expect(windowsFileUri(imagePath)).toBe(expected);
   });
 
   test.each([
-    ["UNC", "\\\\server\\share\\shot#1.png", "file://server/share/shot%231.png"],
-    [
-      "extended UNC",
-      "\\\\?\\UNC\\server\\share\\shot?draft.png",
-      "file://server/share/shot%3Fdraft.png",
-    ],
-  ])("encodes %s image paths as file URIs", async (_label, imagePath, expectedSource) => {
-    expect(await renderImageMarkdown(imagePath)).toBe(`\n\n![Image](${expectedSource})\n\n`);
+    ["UNC backslash path", "\\\\host\\share\\x.png"],
+    ["UNC forward-slash path", "//host/share/x.png"],
+    ["extended UNC path", "\\\\?\\UNC\\host\\share\\x.png"],
+    ["remote file URI", "file://host/share/x.png"],
+    ["Win32 device pipe path", "\\\\.\\pipe\\foo"],
+    ["Win32 volume device path", "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}"],
+  ])("rejects %s in windowsFileUri and provider markdown output", async (_label, imagePath) => {
+    expect(windowsFileUri(imagePath)).toBeNull();
+    expect(await renderProviderImageOutputAsAssistantMarkdown({ path: imagePath })).toBeNull();
+  });
+
+  test("preserves local drive file URIs and HTTPS URLs in provider markdown output", async () => {
+    expect(await renderImageMarkdown("file:///C:/foo/bar.png")).toBe(
+      "\n\n![Image](file:///C:/foo/bar.png)\n\n",
+    );
+    expect(await renderImageMarkdown("\\\\?\\C:\\foo\\bar.png")).toBe(
+      "\n\n![Image](file:///C:/foo/bar.png)\n\n",
+    );
+    expect(
+      await renderProviderImageOutputAsAssistantMarkdown({ url: "https://example.com/a.png" }),
+    ).toEqual({
+      type: "assistant_message",
+      text: "\n\n![Image](https://example.com/a.png)\n\n",
+    });
   });
 
   test("rejects user-authored markdown that is not a materialized attachment", () => {

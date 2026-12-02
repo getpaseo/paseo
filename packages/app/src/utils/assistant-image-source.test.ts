@@ -8,9 +8,17 @@ describe("resolveAssistantImageSource", () => {
       kind: "direct",
       uri: "https://example.com/image.png",
     });
+    expect(resolveAssistantImageSource({ source: "http://example.com/image.png" })).toEqual({
+      kind: "direct",
+      uri: "http://example.com/image.png",
+    });
     expect(resolveAssistantImageSource({ source: "data:image/png;base64,abc" })).toEqual({
       kind: "direct",
       uri: "data:image/png;base64,abc",
+    });
+    expect(resolveAssistantImageSource({ source: "blob:https://example.com/123" })).toEqual({
+      kind: "direct",
+      uri: "blob:https://example.com/123",
     });
   });
 
@@ -103,5 +111,39 @@ describe("resolveAssistantImageSource", () => {
       cwd: "C:/",
       path: "C:/Users/test/Desktop/screenshot.png",
     });
+  });
+
+  it.each([
+    ["backslash drive path", "C:\\foo\\bar.png"],
+    ["extended-length local drive path", "\\\\?\\C:\\foo\\bar.png"],
+    ["local Windows drive file URI", "file:///C:/foo/bar.png"],
+  ])("resolves %s to a local drive read target", (_label, source) => {
+    expect(resolveAssistantImageSource({ source, workspaceRoot: "D:/repo" })).toEqual({
+      kind: "file_rpc",
+      cwd: "C:/",
+      path: "C:/foo/bar.png",
+    });
+  });
+
+  it.each([
+    ["UNC backslash path", "\\\\host\\share\\x.png"],
+    ["UNC forward-slash path", "//host/share/x.png"],
+    ["UNC mixed-slash path", "/\\host\\share\\x.png"],
+    ["UNC reversed mixed-slash path", "\\/host/share/x.png"],
+    ["extended UNC path", "\\\\?\\UNC\\host\\share\\x.png"],
+    ["remote file URI", "file://host/share/x.png"],
+    ["uppercase remote file URI", "FILE://host/share/x.png"],
+    ["quad-slash file URI", "file:////host/share/x.png"],
+    ["backslash UNC in file URI", "file:///\\\\host\\share\\x.png"],
+    ["percent-encoded UNC in file URI", "file:///%5C%5Chost%5Cshare%5Cx.png"],
+    ["Win32 device pipe path", "\\\\.\\pipe\\foo"],
+    ["Win32 forward-slash device pipe path", "//./pipe/foo"],
+    ["Win32 volume device path", "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\x.png"],
+    ["Win32 bare volume device path", "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}"],
+    ["Win32 globalroot device path", "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x.png"],
+  ])("rejects %s (%s)", (_label, source) => {
+    expect(resolveAssistantImageSource({ source, workspaceRoot: "C:/repo" })).toBeNull();
+    expect(resolveAssistantImageSource({ source, workspaceRoot: "/repo" })).toBeNull();
+    expect(resolveAssistantImageSource({ source })).toBeNull();
   });
 });

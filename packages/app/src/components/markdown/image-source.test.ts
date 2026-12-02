@@ -167,6 +167,40 @@ describe("resolveMarkdownPreviewImageSource", () => {
       }),
     ).toBe("C:/Users/test/repo/images/hero.png");
   });
+
+  it("keeps extended-length local Windows drive paths and local drive file URIs", () => {
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "\\\\?\\C:\\foo\\bar.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: "C:\\repo",
+      }),
+    ).toBe("C:/foo/bar.png");
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "file:///C:/foo/bar.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: "C:\\repo",
+      }),
+    ).toBe("C:/foo/bar.png");
+  });
+
+  it.each([
+    "\\\\host\\share\\x.png",
+    "//host/share/x.png",
+    "\\\\?\\UNC\\host\\share\\x.png",
+    "file://host/share/x.png",
+    "\\\\.\\pipe\\foo",
+    "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}",
+  ])("rejects UNC, remote file URI, and Windows device source %s", (source) => {
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source,
+        markdownPath: "docs/guide.md",
+        workspaceRoot: "C:\\repo",
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("local assistant Markdown images", () => {
