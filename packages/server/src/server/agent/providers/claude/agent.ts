@@ -7380,6 +7380,30 @@ async function mapAssistantHistoryBlocksWithMessageId(
   return items;
 }
 
+function readGoalAcknowledgement(entry: ClaudeHistoryEntry): AgentTimelineItem | null {
+  if (
+    entry.type !== "system" ||
+    entry.subtype !== "local_command" ||
+    typeof entry.content !== "string" ||
+    !isObjectRecord(entry.commandRun) ||
+    entry.commandRun.command !== "goal"
+  ) {
+    return null;
+  }
+
+  const match = /^<local-command-stdout>(Goal set: [\s\S]+)<\/local-command-stdout>$/.exec(
+    entry.content,
+  );
+  if (!match) return null;
+
+  const messageId = readTrimmedString(entry.uuid);
+  return {
+    type: "assistant_message",
+    text: match[1].trim(),
+    ...(messageId ? { messageId } : {}),
+  };
+}
+
 function convertClaudeHistoryEntryPreamble(
   entry: ClaudeHistoryEntry,
 ): { shortCircuit: AgentTimelineItem[] } | { proceed: { content: unknown } } {
@@ -7411,6 +7435,10 @@ function convertClaudeHistoryEntryPreamble(
   const steeredPrompt = readSteeredPromptHistoryItem(entry);
   if (steeredPrompt) {
     return { shortCircuit: [steeredPrompt] };
+  }
+  const goalAcknowledgement = readGoalAcknowledgement(entry);
+  if (goalAcknowledgement) {
+    return { shortCircuit: [goalAcknowledgement] };
   }
   // Only user and assistant records are conversation turns. Claude Code 2.1.x also journals each
   // API request as `api-request-blob` records whose message replays the system context.
