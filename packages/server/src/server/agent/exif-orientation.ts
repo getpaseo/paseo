@@ -115,11 +115,13 @@ function rotate90(
   return new photon.PhotonImage(dst, h, w);
 }
 
-export function applyExifOrientation(options: {
+export interface ApplyExifOrientationOptions {
   photon: Photon;
   image: PhotonImage;
   originalBytes: Uint8Array;
-}): PhotonImage {
+}
+
+export function applyExifOrientation(options: ApplyExifOrientationOptions): PhotonImage {
   const { photon, image } = options;
   switch (readExifOrientation(options.originalBytes)) {
     case 2:

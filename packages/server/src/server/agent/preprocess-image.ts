@@ -34,18 +34,20 @@ export interface ImageLimits {
   maxBytes?: number;
 }
 
+export interface ImageTooLargeErrorOptions {
+  reason: string;
+  mimeType: string;
+  encodedBytes: number;
+  dimensions: ImageDimensions | null;
+}
+
 export class ImageTooLargeError extends Error {
   readonly mimeType: string;
   readonly encodedBytes: number;
   readonly width: number | null;
   readonly height: number | null;
 
-  constructor(options: {
-    reason: string;
-    mimeType: string;
-    encodedBytes: number;
-    dimensions: ImageDimensions | null;
-  }) {
+  constructor(options: ImageTooLargeErrorOptions) {
     super(`Image attachment rejected: ${options.reason}`);
     this.name = "ImageTooLargeError";
     this.mimeType = options.mimeType;
@@ -55,12 +57,18 @@ export class ImageTooLargeError extends Error {
   }
 }
 
+export interface ImageDecodeErrorOptions {
+  mimeType: string;
+  dimensions: ImageDimensions;
+  cause: unknown;
+}
+
 export class ImageDecodeError extends Error {
   readonly mimeType: string;
   readonly width: number;
   readonly height: number;
 
-  constructor(options: { mimeType: string; dimensions: ImageDimensions; cause: unknown }) {
+  constructor(options: ImageDecodeErrorOptions) {
     super(
       `Could not process a ${options.dimensions.width}x${options.dimensions.height} ${options.mimeType} attachment that is over the provider's limits`,
       { cause: options.cause },
@@ -72,11 +80,16 @@ export class ImageDecodeError extends Error {
   }
 }
 
+export interface TooManyImagesErrorOptions {
+  count: number;
+  limit: number;
+}
+
 export class TooManyImagesError extends Error {
   readonly count: number;
   readonly limit: number;
 
-  constructor(options: { count: number; limit: number }) {
+  constructor(options: TooManyImagesErrorOptions) {
     super(`Prompt carries ${options.count} images, more than the limit of ${options.limit}`);
     this.name = "TooManyImagesError";
     this.count = options.count;
@@ -261,11 +274,13 @@ function assertPassthroughWithinLimits(params: {
   });
 }
 
-export async function preprocessImage(options: {
+export interface PreprocessImageOptions {
   image: ImageAttachment;
   logger?: Logger;
   limits?: ImageLimits;
-}): Promise<ImageAttachment> {
+}
+
+export async function preprocessImage(options: PreprocessImageOptions): Promise<ImageAttachment> {
   const { image, logger } = options;
   const maxDimension = options.limits?.maxDimension ?? MAX_IMAGE_DIMENSION;
   const maxBytes = options.limits?.maxBytes ?? MAX_IMAGE_BYTES;
@@ -349,11 +364,15 @@ export async function preprocessImage(options: {
   return { data: Buffer.from(clamped.bytes).toString("base64"), mimeType: clamped.mimeType };
 }
 
-export async function preprocessImages(options: {
+export interface PreprocessImagesOptions {
   images: Array<ImageAttachment> | undefined;
   logger?: Logger;
   limits?: ImageLimits;
-}): Promise<Array<ImageAttachment> | undefined> {
+}
+
+export async function preprocessImages(
+  options: PreprocessImagesOptions,
+): Promise<Array<ImageAttachment> | undefined> {
   const { images } = options;
   if (!images || images.length === 0) {
     return images;
