@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
 import photon from "@silvia-odwyer/photon-node";
-import { isAnimatedContainer, readImageDimensions } from "./image-dimensions.js";
+import {
+  isAnimatedContainer,
+  readImageDimensions,
+  sniffRasterMimeType,
+} from "./image-dimensions.js";
 
 function raster(width: number, height: number): photon.PhotonImage {
   return new photon.PhotonImage(new Uint8Array(width * height * 4).fill(0x80), width, height);
@@ -165,4 +169,14 @@ describe("isAnimatedContainer", () => {
       expect(isAnimatedContainer(bytes)).toBe(false);
     });
   }
+});
+
+describe("sniffRasterMimeType", () => {
+  test("sniffs canonical MIME types for PNG, JPEG, GIF, and WebP", () => {
+    expect(sniffRasterMimeType(png(8, 8))).toBe("image/png");
+    expect(sniffRasterMimeType(jpeg(8, 8))).toBe("image/jpeg");
+    expect(sniffRasterMimeType(gif(8, 8))).toBe("image/gif");
+    expect(sniffRasterMimeType(lossyWebp(8, 8))).toBe("image/webp");
+    expect(sniffRasterMimeType(Buffer.from("not an image"))).toBeNull();
+  });
 });

@@ -5074,6 +5074,14 @@ export class Session {
             }),
           }
         : undefined;
+      if (agentInput?.attachments?.some((a) => a.type === "uploaded_file" && a.role === "image")) {
+        await resolveAgentPrompt({
+          paseoHome: this.paseoHome,
+          text: "",
+          attachments: agentInput.attachments,
+          logger: this.sessionLogger,
+        });
+      }
       const creation = await this.creationService.create(
         {
           kind: "workspace",
@@ -5273,6 +5281,14 @@ export class Session {
       this.validatePublicAgentWorkspaceIntent(msg);
       // Reject attachments before provisioning a workspace or worktree.
       const processedImages = await preprocessImages({ images, logger: this.sessionLogger });
+      if (attachments?.some((a) => a.type === "uploaded_file" && a.role === "image")) {
+        await resolveAgentPrompt({
+          paseoHome: this.paseoHome,
+          text: "",
+          attachments,
+          logger: this.sessionLogger,
+        });
+      }
       const trimmedPrompt = initialPrompt?.trim();
       const { provisionalTitle } = resolveCreateAgentTitles({
         configTitle: config.title,
@@ -9940,6 +9956,7 @@ export class Session {
         text: msg.text,
         images: msg.images,
         attachments: msg.attachments,
+        logger: this.sessionLogger,
       });
       const providerSwitch: QueuedProviderSwitch = {
         provider: msg.provider,

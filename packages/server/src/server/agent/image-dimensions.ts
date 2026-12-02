@@ -17,6 +17,8 @@ export interface ImageDimensions {
   height: number;
 }
 
+export type SupportedRasterMimeType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+
 function readUint16BE(bytes: Uint8Array, offset: number): number {
   return (bytes[offset]! << 8) | bytes[offset + 1]!;
 }
@@ -211,6 +213,26 @@ function isAnimatedWebp(bytes: Uint8Array): boolean {
  */
 export function isAnimatedContainer(bytes: Uint8Array): boolean {
   return startsWith(bytes, [0x47, 0x49, 0x46, 0x38]) || isAnimatedWebp(bytes);
+}
+
+/**
+ * Sniff the canonical MIME type of a raster container from its leading magic
+ * bytes, or return null when the bytes do not match PNG, JPEG, GIF, or WebP.
+ */
+export function sniffRasterMimeType(bytes: Uint8Array): SupportedRasterMimeType | null {
+  if (startsWith(bytes, PNG_SIGNATURE)) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (startsWith(bytes, [0x47, 0x49, 0x46, 0x38])) {
+    return "image/gif";
+  }
+  if (isWebp(bytes)) {
+    return "image/webp";
+  }
+  return null;
 }
 
 /**

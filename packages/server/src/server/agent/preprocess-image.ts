@@ -43,6 +43,7 @@ import { applyExifOrientation } from "./exif-orientation.js";
 import {
   isAnimatedContainer,
   readImageDimensions,
+  sniffRasterMimeType,
   type ImageDimensions,
 } from "./image-dimensions.js";
 
@@ -182,11 +183,22 @@ export class TooManyImagesError extends Error {
  */
 const PASSTHROUGH_MIME_TYPES = new Set(["image/gif", "image/svg+xml"]);
 
+function normalizeMimeTypeLabel(mimeType: string): string {
+  return mimeType.split(";")[0]!.trim().toLowerCase();
+}
+
 function isPassthrough(mimeType: string, bytes: Uint8Array): boolean {
-  return (
-    PASSTHROUGH_MIME_TYPES.has(mimeType.split(";")[0]!.trim().toLowerCase()) ||
-    isAnimatedContainer(bytes)
-  );
+  return PASSTHROUGH_MIME_TYPES.has(normalizeMimeTypeLabel(mimeType)) || isAnimatedContainer(bytes);
+}
+
+function withCorrectedMimeType(
+  image: ImageAttachment,
+  sniffedMimeType: string | null,
+): ImageAttachment {
+  if (!sniffedMimeType || normalizeMimeTypeLabel(image.mimeType) === sniffedMimeType) {
+    return image;
+  }
+  return { data: image.data, mimeType: sniffedMimeType };
 }
 
 let photonLoad: Promise<Photon> | undefined;
@@ -367,14 +379,41 @@ export interface PreprocessImageOptions {
   limits?: ImageLimits;
 }
 
+function assertPassthroughWithinLimits(params: {
+  dimensions: ImageDimensions | null;
+  encodedBytes: number;
+  mimeType: string;
+  maxDimension: number;
+  overBudget: boolean;
+}): void {
+  const { dimensions, encodedBytes, mimeType, maxDimension, overBudget } = params;
+  const oversizedFrame =
+    dimensions !== null && (dimensions.width > maxDimension || dimensions.height > maxDimension);
+  if (!oversizedFrame && !overBudget) {
+    return;
+  }
+  // There is no clamped version of these to send: flattening an animation or
+  // rasterising a vector is not the same image. Forwarding one the provider
+  // will reject is what poisons the conversation, so the send fails here.
+  throw new ImageTooLargeError({
+    reason:
+      dimensions && oversizedFrame
+        ? `it is ${dimensions.width}x${dimensions.height}, over the ${maxDimension}px limit, and an animated or vector image cannot be resized without changing what it is`
+        : `its encoded payload is ${encodedBytes} bytes, over the provider's byte budget, and an animated or vector image cannot be re-encoded without changing what it is`,
+    mimeType,
+    encodedBytes,
+    dimensions,
+  });
+}
+
 /**
  * Clamp one attachment to the provider's pixel and byte ceilings.
  *
- * Returns the attachment unchanged when it is already within both. Throws
- * `ImageTooLargeError` when the attachment is past a resource ceiling, or is
- * over a provider one in a format that cannot be re-encoded, and
- * `ImageDecodeError` when the codec cannot handle one that is over a provider
- * ceiling.
+ * Returns the attachment unchanged when it is already within both and its MIME
+ * type matches its container signature. Throws `ImageTooLargeError` when the
+ * attachment is past a resource ceiling, or is over a provider one in a format
+ * that cannot be re-encoded, and `ImageDecodeError` when the codec cannot
+ * handle one that is over a provider ceiling.
  */
 export async function preprocessImage(options: PreprocessImageOptions): Promise<ImageAttachment> {
   const { image, logger } = options;
@@ -391,27 +430,20 @@ export async function preprocessImage(options: PreprocessImageOptions): Promise<
   }
 
   const input = Buffer.from(image.data, "base64");
+  const sniffedMimeType = sniffRasterMimeType(input);
+  const effectiveMimeType = sniffedMimeType ?? image.mimeType;
   const dimensions = readImageDimensions(input);
   const overBudget = image.data.length > maxBytes;
 
-  if (isPassthrough(image.mimeType, input)) {
-    const oversizedFrame =
-      dimensions !== null && (dimensions.width > maxDimension || dimensions.height > maxDimension);
-    if (!oversizedFrame && !overBudget) {
-      return image;
-    }
-    // There is no clamped version of these to send: flattening an animation or
-    // rasterising a vector is not the same image. Forwarding one the provider
-    // will reject is what poisons the conversation, so the send fails here.
-    throw new ImageTooLargeError({
-      reason:
-        dimensions && oversizedFrame
-          ? `it is ${dimensions.width}x${dimensions.height}, over the ${maxDimension}px limit, and an animated or vector image cannot be resized without changing what it is`
-          : `its encoded payload is ${image.data.length} bytes, over the provider's byte budget, and an animated or vector image cannot be re-encoded without changing what it is`,
-      mimeType: image.mimeType,
-      encodedBytes: image.data.length,
+  if (isPassthrough(effectiveMimeType, input)) {
+    assertPassthroughWithinLimits({
       dimensions,
+      encodedBytes: image.data.length,
+      mimeType: effectiveMimeType,
+      maxDimension,
+      overBudget,
     });
+    return withCorrectedMimeType(image, sniffedMimeType);
   }
 
   if (!dimensions) {
@@ -419,11 +451,11 @@ export async function preprocessImage(options: PreprocessImageOptions): Promise<
     // the allocation the ceilings exist to avoid. Within the provider's budget
     // it costs nothing to forward, and past it there is nothing safe to do.
     if (image.data.length <= maxBytes) {
-      return image;
+      return withCorrectedMimeType(image, sniffedMimeType);
     }
     throw new ImageTooLargeError({
-      reason: `its encoded payload is over the provider's byte budget and its container (${image.mimeType}) is not one this daemon can resize`,
-      mimeType: image.mimeType,
+      reason: `its encoded payload is over the provider's byte budget and its container (${effectiveMimeType}) is not one this daemon can resize`,
+      mimeType: effectiveMimeType,
       encodedBytes: image.data.length,
       dimensions: null,
     });
@@ -433,7 +465,7 @@ export async function preprocessImage(options: PreprocessImageOptions): Promise<
   if (width * height > MAX_SOURCE_PIXELS) {
     throw new ImageTooLargeError({
       reason: `it declares ${width}x${height} pixels, over the ${MAX_SOURCE_PIXELS} pixel decode ceiling`,
-      mimeType: image.mimeType,
+      mimeType: effectiveMimeType,
       encodedBytes: image.data.length,
       dimensions,
     });
@@ -443,7 +475,7 @@ export async function preprocessImage(options: PreprocessImageOptions): Promise<
   // Anything already inside both ceilings leaves untouched and undecoded, which
   // is also what keeps a small PNG of flat UI from being transcoded for nothing.
   if (!oversized && !overBudget) {
-    return image;
+    return withCorrectedMimeType(image, sniffedMimeType);
   }
 
   const photon = await loadPhoton();
@@ -451,7 +483,7 @@ export async function preprocessImage(options: PreprocessImageOptions): Promise<
     photon,
     input,
     dimensions,
-    mimeType: image.mimeType,
+    mimeType: effectiveMimeType,
     maxDimension,
     maxBytes,
     logger,

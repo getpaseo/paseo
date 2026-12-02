@@ -1,7 +1,10 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import photon from "@silvia-odwyer/photon-node";
 import { afterEach, describe, expect, it } from "vitest";
+import { readImageDimensions } from "./image-dimensions.js";
+import { MAX_IMAGE_DIMENSION } from "./preprocess-image.js";
 
 import {
   buildAgentBranchNameSeed,
@@ -378,5 +381,44 @@ describe("resolveAgentPrompt uploaded images", () => {
         attachments: [{ ...baseImage, path: join(home, "uploads", "upload_1") }],
       }),
     ).rejects.toThrow(/not a file|regular file/i);
+  });
+
+  it("clamps oversized uploaded PNG screenshots under 2000px and corrects mismatched MIME types", async () => {
+    const home = await makeHome();
+    const raster = new photon.PhotonImage(new Uint8Array(2600 * 1300 * 4).fill(0x80), 2600, 1300);
+    let pngBytes: Uint8Array;
+    try {
+      pngBytes = raster.get_bytes();
+    } finally {
+      raster.free();
+    }
+    const imagePath = join(home, "uploads", "upload_1", "retina.jpg");
+    await writeFile(imagePath, pngBytes);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "Check this screenshot",
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_1",
+          fileName: "retina.jpg",
+          mimeType: "image/jpeg",
+          size: pngBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+
+    if (!Array.isArray(resolved.prompt)) throw new Error("Expected image prompt blocks");
+    const imageBlock = resolved.prompt.find((block) => block.type === "image");
+    if (!imageBlock || imageBlock.type !== "image") throw new Error("Expected an image block");
+    expect(imageBlock.mimeType).toBe("image/png");
+    expect(readImageDimensions(Buffer.from(imageBlock.data, "base64"))).toEqual({
+      width: MAX_IMAGE_DIMENSION,
+      height: 1000,
+    });
+    expect(resolved.uploadedImages[0]?.mimeType).toBe("image/png");
   });
 });

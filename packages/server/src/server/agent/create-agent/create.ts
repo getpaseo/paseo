@@ -255,6 +255,7 @@ async function resolveSessionCreateAgent(
     text: trimmedPrompt ?? "",
     images: input.images,
     attachments: input.attachments,
+    logger: dependencies.logger,
   });
   const hasPromptContent = Array.isArray(prompt) ? prompt.length > 0 : prompt.length > 0;
   const clientMessageId = normalizeClientMessageId(input.clientMessageId);

@@ -529,9 +529,13 @@ test("creation clamps image attachments before provider dispatch and later turns
     expect(prompts).toHaveLength(3);
     expect(prompts[2]).toBe("Continue without images.");
 
+    const oversizedGif = Buffer.alloc(13);
+    oversizedGif.write("GIF89a", 0, "ascii");
+    oversizedGif.writeUInt16LE(4864, 6);
+    oversizedGif.writeUInt16LE(2524, 8);
     await expect(
       client.sendMessage(agent.id, "Reject an oversized animation.", {
-        images: [{ data, mimeType: "image/gif" }],
+        images: [{ data: oversizedGif.toString("base64"), mimeType: "image/gif" }],
       }),
     ).rejects.toThrow("cannot be resized");
     await client.sendMessage(agent.id, "Continue after rejection.");

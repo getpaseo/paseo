@@ -337,10 +337,27 @@ describe("resource ceilings", () => {
     expect(error).toMatchObject({ width: 4000, height: 2000 });
   });
 
-  test("forwards a mislabelled GIF that is inside the limits untouched", async () => {
+  test("corrects a mislabelled GIF that is inside the limits without decoding", async () => {
     const image = { data: makeGifHeader(640, 480), mimeType: "image/png" };
 
-    expect(await preprocessImage({ image })).toBe(image);
+    expect(await preprocessImage({ image })).toEqual({
+      data: image.data,
+      mimeType: "image/gif",
+    });
+  });
+
+  test("corrects mismatched PNG and JPEG MIME labels from magic bytes without decoding", async () => {
+    const pngData = makePngHeader(800, 600, 32);
+    const jpegData = Buffer.from(makeJpeg(64, 64)).toString("base64");
+
+    expect(await preprocessImage({ image: { data: pngData, mimeType: "image/jpeg" } })).toEqual({
+      data: pngData,
+      mimeType: "image/png",
+    });
+    expect(await preprocessImage({ image: { data: jpegData, mimeType: "image/png" } })).toEqual({
+      data: jpegData,
+      mimeType: "image/jpeg",
+    });
   });
 
   test("refuses a passthrough attachment over the provider's byte budget", async () => {

@@ -4,8 +4,10 @@ import type {
   UploadedFileAttachment,
   UploadedImage,
 } from "@getpaseo/protocol/messages";
+import type { Logger } from "pino";
 import { readUploadedImageFile } from "../file-upload/index.js";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
+import { preprocessImages } from "./preprocess-image.js";
 
 const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
 
@@ -62,8 +64,9 @@ export async function resolveAgentPrompt(input: {
   text: string;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
+  logger?: Logger;
 }): Promise<ResolvedAgentPrompt> {
-  const resolvedImages: Array<{ data: string; mimeType: string }> = [...(input.images ?? [])];
+  const inlineImages: Array<{ data: string; mimeType: string }> = [...(input.images ?? [])];
   const uploadedImages: UploadedImage[] = [];
   const uploadedImageAttachments: Array<UploadedFileAttachment & { role: "image" }> = [];
   const remainingAttachments: AgentAttachment[] = [];
@@ -75,6 +78,7 @@ export async function resolveAgentPrompt(input: {
     }
   }
 
+  const uploadedPayloads: Array<{ data: string; mimeType: string }> = [];
   if (uploadedImageAttachments.length > 0) {
     if (!input.paseoHome) {
       throw new Error("paseoHome is required to resolve uploaded image attachments.");
@@ -91,7 +95,7 @@ export async function resolveAgentPrompt(input: {
         paseoHome: input.paseoHome,
         uploadedImage,
       });
-      resolvedImages.push({
+      uploadedPayloads.push({
         data: file.bytes.toString("base64"),
         mimeType: attachment.mimeType,
       });
@@ -102,8 +106,25 @@ export async function resolveAgentPrompt(input: {
       });
     }
   }
+
+  const combinedImages = [...inlineImages, ...uploadedPayloads];
+  const processedImages =
+    combinedImages.length > 0
+      ? ((await preprocessImages({ images: combinedImages, logger: input.logger })) ?? [])
+      : [];
+
+  for (let index = 0; index < uploadedImages.length; index += 1) {
+    const processed = processedImages[inlineImages.length + index];
+    if (processed) {
+      uploadedImages[index] = {
+        ...uploadedImages[index]!,
+        mimeType: processed.mimeType,
+      };
+    }
+  }
+
   return {
-    prompt: buildAgentPrompt(input.text, resolvedImages, remainingAttachments),
+    prompt: buildAgentPrompt(input.text, processedImages, remainingAttachments),
     uploadedImages,
   };
 }
