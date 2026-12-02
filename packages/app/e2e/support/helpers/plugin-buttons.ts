@@ -45,6 +45,9 @@ function Details({ workspaceId, theme, layout, close }) {
     owner.subscribe({ snapshot(value) { setOwnerId(value.subscriptionId); }, update() { setUpdates((n) => n + 1); } });
     return () => { void owner.release(); };
   }, [paseo]);
+  React.useEffect(() => {
+    globalThis.__buttonContentMounts = (globalThis.__buttonContentMounts ?? 0) + 1;
+  }, []);
   const rpc = useRpc(summary);
   const query = useQuery({ queryKey: ["summary"], queryFn: () => rpc({}) });
   if (failed) throw new Error("Button content failed");
@@ -196,6 +199,13 @@ async function expectSurfaceVisible(
 
 async function expectDetails(page: Page) {
   await expect(page.getByText("All systems operational", { exact: true })).toBeInViewport();
+}
+
+/** How many times button content has mounted on the page, counted by the content itself. */
+async function contentMounts(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (globalThis as { __buttonContentMounts?: number }).__buttonContentMounts ?? 0,
+  );
 }
 
 // The details render before the daemon answers their event subscription, and reopened
@@ -360,15 +370,18 @@ export async function withButtonShowcase(
     await run({
       verifyObservationLifetime: () =>
         test.step("closing and crashing content release its owner while sibling buttons and app remain live", async () => {
+          const mountsBefore = await contentMounts(page);
           await press(page, "Header status");
           await expectDetails(page);
           const first = await readContentObservation(page);
+          expect(await contentMounts(page)).toBe(mountsBefore + 1);
           await press(page, "Close deployment details");
           await expect.poll(() => released.has(first)).toBe(true);
           await press(page, "Composer status");
           await expectDetails(page);
           const second = await readContentObservation(page);
           expect(second).not.toBe(first);
+          expect(await contentMounts(page)).toBe(mountsBefore + 2);
           await workspace.client.renameProject(workspace.projectId, "Observer control");
           await expect(page.getByText("Observed updates: 1", { exact: true })).toBeVisible();
           await press(page, "Fail button content");
