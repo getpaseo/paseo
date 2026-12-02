@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { spawn, execFileSync } from "node:child_process";
-import { access, mkdtemp, readFile, readlink, rm } from "node:fs/promises";
+import { spawn, execFileSync, spawnSync } from "node:child_process";
+import { access, mkdir, mkdtemp, symlink, readFile, readlink, rm } from "node:fs/promises";
 import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   assertAggregateLimits,
   parseRun,
@@ -13,10 +14,44 @@ import {
   assertStoppable,
   parseProperties,
   superviseScope,
-  JOB_SHELL,
   ownerIsAlive,
   processStartTicks,
 } from "./agent-resources.mjs";
+
+function scopeTestSkip() {
+  if (process.platform !== "linux" || !process.env.XDG_RUNTIME_DIR)
+    return "requires Linux systemd scopes";
+  const result = spawnSync(
+    "systemctl",
+    [
+      "--user",
+      "show",
+      "agent-workloads.slice",
+      "--property=MemoryMax",
+      "--property=MemorySwapMax",
+      "--property=TasksMax",
+      "--property=CPUQuotaPerSecUSec",
+    ],
+    { encoding: "utf8" },
+  );
+  if (result.status !== 0) return "requires a systemd user manager";
+  try {
+    assertAggregateLimits(parseProperties(result.stdout));
+    return false;
+  } catch {
+    return "requires finite agent-workloads.slice budgets";
+  }
+}
+const realScopeSkip = scopeTestSkip();
+
+async function jobDirectory(prefix) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  await mkdir(path.join(dir, "paseo-heavy-jobs"));
+  // Only slot files are isolated; systemctl must reach the existing user manager.
+  await symlink(path.join(process.env.XDG_RUNTIME_DIR, "systemd"), path.join(dir, "systemd"));
+  await symlink(path.join(process.env.XDG_RUNTIME_DIR, "bus"), path.join(dir, "bus"));
+  return dir;
+}
 
 const unit = "paseo-agent-test-123.scope";
 const group = `/user.slice/user-1000.slice/user@1000.service/agent.slice/agent-workloads.slice/${unit}`;
@@ -173,27 +208,20 @@ for (const trigger of ["signal", "parentExit"]) {
   );
 }
 
-// The real kernel flock proves cross-process admission and release after exit.
-// Scope creation itself is exercised on a systemd host; no fake systemctl is used.
+// Exercise the CLI with real flock slots and systemd scopes; never fake systemctl.
 test(
   "two busy heavy-job slots queue the third command until a slot is released",
-  { skip: process.platform !== "linux" },
+  { skip: realScopeSkip, timeout: 15_000 },
   async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-job-slots-"));
+    const dir = await jobDirectory("paseo-job-slots-");
     const holders = [];
     let queued;
     try {
       for (const slot of [1, 2]) {
-        holders.push(await holdSlot(path.join(dir, `slot-${slot}`)));
+        holders.push(await holdSlot(path.join(dir, "paseo-heavy-jobs", `slot-${slot}`)));
       }
-      const ticks = processStartTicks(await readFile("/proc/self/stat", "utf8"));
-      queued = spawn(
-        "bash",
-        ["-c", JOB_SHELL, "job", dir, String(process.pid), ticks, "printf", "admitted"],
-        {
-          stdio: ["ignore", "pipe", "inherit"],
-        },
-      );
+      queued = queuedWrapper(dir, ["printf", "admitted"], ["ignore", "pipe", "inherit"]);
+      await queuedShell(queued, dir);
       let output = "";
       queued.stdout.on("data", (data) => {
         output += data;
@@ -201,7 +229,9 @@ test(
       const exited = new Promise((resolve) => queued.once("close", resolve));
       // Prove the slots remain locked by the original holders while the job waits.
       for (const slot of [1, 2]) {
-        assert.throws(() => execFileSync("flock", ["-n", path.join(dir, `slot-${slot}`), "true"]));
+        assert.throws(() =>
+          execFileSync("flock", ["-n", path.join(dir, "paseo-heavy-jobs", `slot-${slot}`), "true"]),
+        );
       }
       holders[0].stdin.end("finish\n");
       assert.equal(await exited, 0);
@@ -336,18 +366,28 @@ async function holdSlot(file) {
   return child;
 }
 
-function queuedWrapper(slots, command, stdio = "ignore") {
-  const launcher = `
-    import { launchQueuedCommand } from ${JSON.stringify(new URL("./agent-resources.mjs", import.meta.url).href)};
-    process.exitCode = await launchQueuedCommand({ slots: process.argv[1], command: process.argv.slice(2) });
-  `;
-  return spawn(process.execPath, ["--input-type=module", "-e", launcher, slots, ...command], {
-    stdio,
-    detached: true,
-  });
+function queuedWrapper(
+  runtimeDir,
+  command,
+  stdio = ["ignore", "ignore", "inherit"],
+  action = "job",
+) {
+  return spawn(
+    process.execPath,
+    [fileURLToPath(new URL("./agent-resources.mjs", import.meta.url)), action, "--", ...command],
+    {
+      stdio,
+      env: {
+        ...process.env,
+        XDG_RUNTIME_DIR: runtimeDir,
+      },
+      detached: true,
+    },
+  );
 }
 
-async function queuedShell(wrapper, slots) {
+async function queuedShell(wrapper, runtimeDir) {
+  const slots = path.join(runtimeDir, "paseo-heavy-jobs");
   let pid;
   await waitFor(async () => {
     const children = await readFile(`/proc/${wrapper.pid}/task/${wrapper.pid}/children`, "utf8");
@@ -367,12 +407,12 @@ async function queuedShell(wrapper, slots) {
   return pid;
 }
 
-for (const signal of ["SIGTERM", "SIGKILL"]) {
+for (const signal of ["SIGTERM", "SIGKILL", "SIGHUP"]) {
   test(
     `cancelling a queued wrapper with ${signal} never admits its command`,
-    { skip: process.platform !== "linux", timeout: 10_000 },
+    { skip: realScopeSkip, timeout: 15_000 },
     async (t) => {
-      const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-job-cancel-"));
+      const dir = await jobDirectory("paseo-job-cancel-");
       const holders = [];
       let wrapper;
       t.after(async () => {
@@ -386,7 +426,8 @@ for (const signal of ["SIGTERM", "SIGKILL"]) {
         for (const holder of holders) holder.stdin.end("finish\n");
         await rm(dir, { recursive: true, force: true });
       });
-      for (const slot of [1, 2]) holders.push(await holdSlot(path.join(dir, `slot-${slot}`)));
+      for (const slot of [1, 2])
+        holders.push(await holdSlot(path.join(dir, "paseo-heavy-jobs", `slot-${slot}`)));
       const marker = path.join(dir, "admitted");
       wrapper = queuedWrapper(dir, [
         process.execPath,
@@ -397,7 +438,7 @@ for (const signal of ["SIGTERM", "SIGKILL"]) {
       const shell = await queuedShell(wrapper, dir);
       const exited = once(wrapper, "exit");
       wrapper.kill(signal);
-      await exited;
+      assert.deepEqual(await exited, signal === "SIGKILL" ? [null, "SIGKILL"] : [143, null]);
       for (const holder of holders) holder.stdin.end("finish\n");
       await waitFor(async () => !(await processIsRunning(shell)), "cancelled queue shell survived");
       assert.equal(await exists(marker), false, "the cancelled command was admitted");
@@ -406,14 +447,14 @@ for (const signal of ["SIGTERM", "SIGKILL"]) {
 
   test(
     `cancelling an admitted wrapper with ${signal} also cancels its command`,
-    { skip: process.platform !== "linux", timeout: 10_000 },
+    { skip: realScopeSkip, timeout: 15_000 },
     async (t) => {
-      const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-job-active-cancel-"));
+      const dir = await jobDirectory("paseo-job-active-cancel-");
       const ready = path.join(dir, "ready");
       const wrapper = queuedWrapper(dir, [
         process.execPath,
         "-e",
-        'require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)',
+        'require("node:fs").writeFileSync(process.argv[1], JSON.stringify({ pid: process.pid, unit: process.env.PASEO_RESOURCE_SCOPE })); setInterval(() => {}, 1000)',
         ready,
       ]);
       t.after(async () => {
@@ -422,14 +463,15 @@ for (const signal of ["SIGTERM", "SIGKILL"]) {
         } catch (error) {
           if (error.code !== "ESRCH") throw error;
         }
+        await stopFixtureScope(ready);
         await rm(dir, { recursive: true, force: true });
       });
       await waitFor(() => exists(ready), "queued command was not admitted");
-      const commandPid = Number(await readFile(ready, "utf8"));
+      const { pid: commandPid, unit: scope } = JSON.parse(await readFile(ready, "utf8"));
       const shell = await queuedShell(wrapper, dir);
       const exited = once(wrapper, "exit");
       wrapper.kill(signal);
-      await exited;
+      assert.deepEqual(await exited, signal === "SIGKILL" ? [null, "SIGKILL"] : [143, null]);
       await waitFor(
         async () => !(await processIsRunning(shell)),
         "queue shell survived cancellation",
@@ -438,15 +480,16 @@ for (const signal of ["SIGTERM", "SIGKILL"]) {
         async () => !(await processIsRunning(commandPid)),
         "admitted command survived cancellation",
       );
+      await waitFor(() => !scopeIsActive(scope), "admitted scope survived cancellation");
     },
   );
 }
 
 test(
   "queued commands retain stdin and their exit status",
-  { skip: process.platform !== "linux", timeout: 10_000 },
+  { skip: realScopeSkip, timeout: 15_000 },
   async (t) => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-job-stdio-"));
+    const dir = await jobDirectory("paseo-job-stdio-");
     const wrapper = queuedWrapper(
       dir,
       [
@@ -472,5 +515,62 @@ test(
     wrapper.stdin.end("literal input\n");
     assert.deepEqual(await closed, [17, null]);
     assert.equal(output, "literal input\n");
+  },
+);
+
+function scopeIsActive(scope) {
+  const result = spawnSync(
+    "systemctl",
+    ["--user", "show", scope, "--property=ActiveState", "--value"],
+    { encoding: "utf8" },
+  );
+  return (
+    result.status === 0 && ["active", "activating", "deactivating"].includes(result.stdout.trim())
+  );
+}
+
+async function stopFixtureScope(ready) {
+  if (!(await exists(ready))) return;
+  const { unit: scope } = JSON.parse(await readFile(ready, "utf8"));
+  assert.match(scope, /^paseo-agent-.+\.scope$/);
+  spawnSync("systemctl", ["--user", "stop", scope], { stdio: "ignore", timeout: 15_000 });
+}
+
+test(
+  "SIGHUP through run CLI removes its scope and detached descendants",
+  { skip: realScopeSkip, timeout: 15_000 },
+  async (t) => {
+    const dir = await jobDirectory("paseo-run-hangup-");
+    const ready = path.join(dir, "ready");
+    const wrapper = queuedWrapper(
+      dir,
+      [
+        process.execPath,
+        "-e",
+        `
+    const { spawn } = require("node:child_process");
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+    child.unref();
+    require("node:fs").writeFileSync(process.argv[1], JSON.stringify({ pid: child.pid, unit: process.env.PASEO_RESOURCE_SCOPE }));
+    setInterval(() => {}, 1000);
+  `,
+        ready,
+      ],
+      "ignore",
+      "run",
+    );
+    t.after(async () => {
+      wrapper.kill("SIGKILL");
+      await stopFixtureScope(ready);
+      await rm(dir, { recursive: true, force: true });
+    });
+    await waitFor(() => exists(ready), "run did not create its detached child");
+    const { pid, unit: scope } = JSON.parse(await readFile(ready, "utf8"));
+    assert.equal(scopeIsActive(scope), true);
+    const exited = once(wrapper, "exit");
+    wrapper.kill("SIGHUP");
+    assert.deepEqual(await exited, [143, null]);
+    await waitFor(async () => !(await processIsRunning(pid)), "detached child survived hangup");
+    await waitFor(() => !scopeIsActive(scope), "scope survived hangup");
   },
 );

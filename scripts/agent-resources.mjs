@@ -195,9 +195,11 @@ function watchParentProcess(parent, interrupt) {
 }
 
 function interruptSignals(interrupt) {
+  process.on("SIGHUP", interrupt);
   process.on("SIGTERM", interrupt);
   process.on("SIGINT", interrupt);
   return () => {
+    process.off("SIGHUP", interrupt);
     process.off("SIGTERM", interrupt);
     process.off("SIGINT", interrupt);
   };
@@ -271,7 +273,7 @@ async function run(args) {
 
 // flock is held by the supervising shell for the complete scope lifetime. Kernel
 // locks release on crashes; there are no stale lock files to guess about or reap.
-export const JOB_SHELL = `
+const JOB_SHELL = `
 set -eu
 owner=$2
 owner_start=$3
@@ -339,7 +341,7 @@ async function job(args) {
   return launchQueuedCommand({ slots, command });
 }
 
-export async function launchQueuedCommand({ slots, command }) {
+async function launchQueuedCommand({ slots, command }) {
   const parent = process.ppid;
   const ticks = processStartTicks(await readFile("/proc/self/stat", "utf8"));
   // A private process group lets cancellation reach the polling sleep and the
