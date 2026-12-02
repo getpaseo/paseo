@@ -464,7 +464,12 @@ function PluginTabPanel({
     return (
       <SettingsCard>
         <View style={styles.overview}>
-          <MarkdownRenderer text={model.overview} external />
+          <MarkdownRenderer
+            text={model.overview}
+            destinations="https"
+            forgeShorthand={false}
+            softBreaks="join"
+          />
         </View>
       </SettingsCard>
     );
