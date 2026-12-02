@@ -1,6 +1,9 @@
+import { stripVTControlCharacters } from "node:util";
 import type { Command } from "commander";
+import { summarizeAgentQueue } from "@getpaseo/protocol/agent-queue";
+import { queueSourceLabel } from "./queue.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentQueueSummary, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 import { resolveDisplayModel } from "./display-model.js";
@@ -47,6 +50,7 @@ interface AgentInspect {
   }>;
   Worktree: string | null;
   ParentAgentId: string | null;
+  Queue?: AgentQueueSummary;
 }
 
 /** Key-value row for table display */
@@ -193,6 +197,16 @@ function toInspectRows(agent: AgentInspect): InspectRow[] {
   rows.push({ key: "Worktree", value: agent.Worktree ?? "null" });
   rows.push({ key: "ParentAgentId", value: agent.ParentAgentId ?? "null" });
 
+  if (agent.Queue) {
+    rows.push({ key: "QueueHeld", value: String(agent.Queue.held) });
+    rows.push(
+      ...agent.Queue.items.map(({ position, messageId, state, source, firstLine }) => ({
+        key: `Queue #${position}`,
+        value: `${messageId} (${state}, ${queueSourceLabel(source)}) ${stripVTControlCharacters(firstLine)}`,
+      })),
+    );
+  }
+
   return rows;
 }
 
@@ -230,9 +244,19 @@ export async function runInspectCommand(
       throw error;
     }
 
-    await client.close();
-
     const inspectData = toInspectData(fetchResult.agent);
+    // COMPAT(agentMessageQueue): omit the queue when inspecting an older host.
+    if (
+      !inspectData.Archived &&
+      client.getLastServerInfoMessage()?.features?.agentMessageQueue === true
+    ) {
+      try {
+        inspectData.Queue = summarizeAgentQueue(await client.listAgentQueue(fetchResult.agent.id));
+      } catch {
+        console.warn("Warning: Could not read the agent's message queue.");
+      }
+    }
+    await client.close();
 
     return {
       type: "list",

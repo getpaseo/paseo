@@ -1,9 +1,7 @@
-import type { QueuedAgentMessagePayload, QueuedMessageSender } from "@getpaseo/protocol/messages";
+import type { QueuedAgentMessagePayload } from "@getpaseo/protocol/messages";
 import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
-import type {
-  AgentMessageDelivery,
-  PersistedQueuedMessage,
-} from "../agent/agent-messages/index.js";
+import type { AgentMessageDelivery } from "../agent/agent-messages/index.js";
+import { toQueuedAgentMessagePayload } from "../agent/agent-messages/queue-presentation.js";
 import { createMemoryCollectionBackend, type MemoryCollectionBackend } from "../sync/index.js";
 
 export type AgentQueueBackend = MemoryCollectionBackend<
@@ -11,48 +9,6 @@ export type AgentQueueBackend = MemoryCollectionBackend<
   QueuedAgentMessagePayload,
   { held: boolean }
 >;
-
-function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): QueuedMessageSender {
-  if (!source) return { kind: "user" };
-  switch (source.kind) {
-    case "agent-message":
-      return {
-        kind: "agent_message",
-        agentId: source.agentId,
-        ...(source.serverId ? { serverId: source.serverId } : {}),
-        ...(source.title ? { title: source.title } : {}),
-      };
-    case "agent-notification":
-      return {
-        kind: "agent_notification",
-        agentId: source.agentId,
-        ...(source.serverId ? { serverId: source.serverId } : {}),
-        ...(source.title ? { title: source.title } : {}),
-        event: source.event,
-      };
-    case "change-request-update":
-      return {
-        kind: "change_request_update",
-        url: source.url,
-      };
-  }
-}
-
-export function toQueuedAgentMessagePayload(
-  record: PersistedQueuedMessage,
-): QueuedAgentMessagePayload {
-  return {
-    id: record.id,
-    seq: record.seq,
-    enqueuedAt: record.enqueuedAt,
-    text: record.text,
-    ...(record.attachments.length > 0 ? { attachments: record.attachments } : {}),
-    ...(record.providerSwitch ? { providerSwitch: record.providerSwitch } : {}),
-    sender: toQueuedMessageSender(record.source),
-    held: record.held,
-    state: record.state,
-  };
-}
 
 /**
  * The agent queue as a synced collection. Queue changes re-read only partitions someone

@@ -338,6 +338,24 @@ paseo logs <id> --tail 10        # Last 10 entries
 paseo logs <id> --filter tools   # Only tool calls
 ```
 
+## Managing queued messages
+
+```bash
+paseo agent queue ls <id> [--json]
+paseo agent queue cancel <id> <message-id>
+paseo agent queue send-now <id> <message-id> [--behavior steer|interrupt]
+paseo agent queue resume <id>
+```
+
+The list shows message IDs, position, state, sender, and the first line of each message.
+`paseo inspect <id>` also shows whether the queue is held. Cancel removes one message.
+Send now releases the selected message together with the messages ahead of it. It defaults to
+`steer`. Use `--behavior interrupt` to replace the running turn.
+
+`paseo stop <id>` reports any messages it held and prints the resume command. Resume releases
+the hold and the queue delivers in order when the agent is idle. Calling resume on an empty
+or active queue leaves the queue as it is.
+
 ## Waiting for agents
 
 Block until an agent finishes its current task:

@@ -70,6 +70,7 @@ export interface AgentMessageQueueStore {
   ): Promise<PersistedQueuedMessage[]>;
   revertDispatching(recipientId: string, ids: readonly string[]): Promise<void>;
   markHeld(recipientId: string): Promise<PersistedQueuedMessage[]>;
+  markResumed(recipientId: string): Promise<string[]>;
   promote(
     recipientId: string,
     targetId: string,

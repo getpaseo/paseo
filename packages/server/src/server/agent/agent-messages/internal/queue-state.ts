@@ -267,6 +267,20 @@ export function markHeldInQueue(
   };
 }
 
+export function markResumedInQueue(current: RecipientQueueState): TransitionOutcome<string[]> {
+  const resumedIds: string[] = [];
+  const items = current.items.map((item) => {
+    if (!item.held) return item;
+    resumedIds.push(item.id);
+    return { ...item, held: false };
+  });
+  return {
+    nextState: resumedIds.length ? { ...current, items } : current,
+    changed: resumedIds.length > 0,
+    result: resumedIds,
+  };
+}
+
 export function promoteInQueue(
   current: RecipientQueueState,
   targetId: string,

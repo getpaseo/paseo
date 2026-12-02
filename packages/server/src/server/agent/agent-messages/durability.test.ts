@@ -399,6 +399,31 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   await second.delivery.close();
 });
 
+test("resume clears the durable hold and waits for normal dispatch after restart", async () => {
+  const home = await createHome();
+  const first = openDaemon(home, { running: true });
+  await queue(first.delivery, "head");
+  await first.stop();
+  expect(await first.saved("parent")).toEqual([{ id: "head", state: "queued", held: true }]);
+  await first.delivery.close();
+
+  const busy = openDaemon(home, { running: true });
+  await busy.delivery.start();
+  expect(await busy.delivery.resume("parent")).toBe(true);
+  expect(await busy.delivery.resume("parent")).toBe(false);
+  await busy.tick();
+  expect(busy.ids()).toEqual([]);
+  expect(await busy.saved("parent")).toEqual([{ id: "head", state: "queued", held: false }]);
+  await busy.delivery.close();
+
+  const idle = openDaemon(home);
+  await idle.delivery.start();
+  await idle.settle();
+  expect(idle.ids()).toEqual([["head"]]);
+  expect(await idle.saved("parent")).toEqual([]);
+  await idle.delivery.close();
+});
+
 test("a provider that refuses to start the turn leaves the queue held, not retried", async () => {
   let refuse = true;
   const daemon = openDaemon(await createHome(), { refuseStart: () => refuse });

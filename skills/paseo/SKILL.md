@@ -106,6 +106,17 @@ Read `guidance` in the response. If it says your message is waiting and the mess
 
 A steer the agent has not read is lost if its turn stops or is interrupted, along with the messages it carried. For a message that must arrive, use `queue` or `interrupt`.
 
+### Held message queues
+
+Use `get_agent_status` or `paseo inspect <id>` to check the queue and whether it is held.
+`cancel_agent` and `paseo stop <id>` report messages held by the stop. To release them for
+delivery when the agent is idle, call `resume_agent_queue` with `{ agentId }` or run
+`paseo agent queue resume <id>`.
+
+`paseo agent queue ls <id> --json` lists queued messages. Use
+`paseo agent queue cancel <id> <message-id>` to withdraw one or
+`paseo agent queue send-now <id> <message-id>` to send it and any messages ahead of it.
+
 ## Agent profiles and provider discovery
 
 **`list_profiles`** — named launch bundles configured by the human. Before choosing how to launch a delegated agent, call this tool and read every profile's `notes`. Pick a named profile the user requested, or the profile whose notes best match the work.
