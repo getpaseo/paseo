@@ -78,6 +78,20 @@ describe("createForgeResolver", () => {
     });
   });
 
+  it("resolves an IPv6 workspace origin when the Tea login spells the address in full", async () => {
+    const logins = JSON.stringify([{ name: "local", ssh_host: "[0:0:0:0:0:0:0:1]:2222" }]);
+    const resolver = createForgeResolver({
+      resolveRemoteUrl: async () => "ssh://git@[::1]:2222/qa/demo.git",
+      resolveSshHostname: resolveSshHostnameAsLiteralHost,
+      probeForge: async (host) => (findTeaLoginNameForHost(logins, host) ? "forgejo" : null),
+    });
+
+    await expect(resolver.resolve("/repo")).resolves.toMatchObject({
+      forge: "forgejo",
+      host: "[::1]",
+    });
+  });
+
   it("resolves an SSH alias that maps to github.com", async () => {
     const probeForge = vi.fn(async () => {
       throw new Error("github cloud alias should not probe CLI auth");
