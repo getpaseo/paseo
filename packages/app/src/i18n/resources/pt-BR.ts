@@ -200,6 +200,7 @@ export const ptBR: TranslationResources = {
       addFile: "Enviar arquivo",
       addIssueOrPr: "Adicionar issue ou PR",
       addIssueOrPr_mr: "Adicionar issue ou MR",
+      attachPluginSource: "Anexar {{source}}",
       dropImagesHere: "Solte imagens aqui",
       dropFilesHere: "Solte arquivos aqui",
       openImage: "Abrir anexo de imagem",

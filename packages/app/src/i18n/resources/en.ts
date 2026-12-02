@@ -197,6 +197,7 @@ export const en = {
       addFile: "Upload file",
       addIssueOrPr: "Add issue or PR",
       addIssueOrPr_mr: "Add issue or MR",
+      attachPluginSource: "Attach {{source}}",
       dropImagesHere: "Drop images here",
       dropFilesHere: "Drop files here",
       openImage: "Open image attachment",

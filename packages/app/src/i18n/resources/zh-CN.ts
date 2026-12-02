@@ -199,6 +199,7 @@ export const zhCN: TranslationResources = {
       addFile: "Upload file",
       addIssueOrPr: "添加 issue 或 PR",
       addIssueOrPr_mr: "添加 issue 或 MR",
+      attachPluginSource: "附加 {{source}}",
       dropImagesHere: "将图片拖放到这里",
       dropFilesHere: "Drop files here",
       openImage: "打开图片附件",

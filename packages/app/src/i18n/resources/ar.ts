@@ -199,6 +199,7 @@ export const ar: TranslationResources = {
       addFile: "Upload file",
       addIssueOrPr: "أضف مشكلة أو PR",
       addIssueOrPr_mr: "أضف مشكلة أو MR",
+      attachPluginSource: "إرفاق {{source}}",
       dropImagesHere: "إسقاط الصور هنا",
       dropFilesHere: "Drop files here",
       openImage: "فتح مرفق الصورة",
