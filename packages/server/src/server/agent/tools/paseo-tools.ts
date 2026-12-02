@@ -2,7 +2,7 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { FinishSubscriptions, FinishRegistration } from "../finish-subscriptions/index.js";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import type { AgentMessageDelivery, AgentMessageReceipt } from "../agent-messages/index.js";
 import {
   createHostResolver,
   HostOperationRejectedError,
@@ -2149,6 +2149,24 @@ function createToolCatalog(
             ),
           );
       }
+      function formatQueuedResponse(receipt: AgentMessageReceipt) {
+        void receipt.dispatched.catch(() => {
+          rejectNotification();
+        });
+        return {
+          content: [],
+          structuredContent: {
+            success: true,
+            deliveryStatus: receipt.status,
+            messageId: receipt.messageId,
+            activeTurnBehavior: receipt.activeTurnBehavior,
+            status: agentManager.getAgent(agentId)?.lifecycle ?? "idle",
+            guidance: notifying
+              ? `${receipt.guidance} ${PROMPTED_AGENT_NOTIFICATION_GUIDANCE}`
+              : receipt.guidance,
+          },
+        };
+      }
 
       if (callerAgentId) {
         const receipt = await agentMessages()
@@ -2169,22 +2187,7 @@ function createToolCatalog(
             rejectNotification();
             throw error;
           });
-        void receipt.dispatched.catch(() => {
-          rejectNotification();
-        });
-        return {
-          content: [],
-          structuredContent: {
-            success: true,
-            deliveryStatus: receipt.status,
-            messageId: receipt.messageId,
-            activeTurnBehavior: receipt.activeTurnBehavior,
-            status: agentManager.getAgent(agentId)?.lifecycle ?? "idle",
-            guidance: notifying
-              ? `${receipt.guidance} ${PROMPTED_AGENT_NOTIFICATION_GUIDANCE}`
-              : receipt.guidance,
-          },
-        };
+        return formatQueuedResponse(receipt);
       }
 
       const dispatch = await sendPromptToAgent({
@@ -2193,7 +2196,7 @@ function createToolCatalog(
         agentStorage,
         agentId,
         prompt,
-        source: callerAgentId ? { kind: "agent-message", agentId: callerAgentId } : undefined,
+        source: undefined,
         sessionMode,
         activeTurnBehavior,
         onDispatch: confirmDispatch,
@@ -2207,6 +2210,9 @@ function createToolCatalog(
       });
 
       // Return once the provider has accepted the turn, so the status reports it running.
+      if (dispatch.disposition === "queued") {
+        return formatQueuedResponse(dispatch.receipt);
+      }
       const { disposition } = dispatch;
       if (dispatch.disposition === "turn_started") {
         await waitForAgentRunStartWithTimeout(agentManager, agentId, dispatch.started).catch(

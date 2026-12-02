@@ -2,6 +2,7 @@ import {
   prepareAgentMessage,
   type AgentMessageDelivery,
   type AgentPromptSource,
+  type DirectSendResult,
 } from "./agent-messages/index.js";
 import type { Logger } from "pino";
 
@@ -341,9 +342,13 @@ export interface SendPromptToAgentParams {
 /** A prompt that does not wait its turn. Messages queued for the agent go with it. */
 export interface SendDirectPromptParams extends SendPromptToAgentParams {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
+  /** The sender's identity for retries of `messageId` when queued behind a boundary. */
+  fingerprint?: string;
   /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
   resumesTurn?: boolean;
 }
+
+export type SendDirectPromptResult = DirectSendResult<PromptDispatchResult>;
 
 export interface StartCreatedAgentInitialPromptParams {
   agentStorage: AgentStorage;
@@ -449,8 +454,8 @@ async function resolvePromptSource(
  */
 export async function sendPromptToAgent(
   params: SendDirectPromptParams,
-): Promise<PromptDispatchResult> {
-  const { agentMessages, source, messageId, resumesTurn, ...send } = params;
+): Promise<SendDirectPromptResult> {
+  const { agentMessages, source, messageId, fingerprint, resumesTurn, ...send } = params;
   return agentMessages.sendDirect(
     {
       recipientId: params.agentId,
@@ -459,7 +464,11 @@ export async function sendPromptToAgent(
       source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
       messageId,
       sessionMode: params.sessionMode,
+      activeTurnBehavior: params.activeTurnBehavior === "steer" ? "steer" : "interrupt",
+      clearPendingPermissions: params.clearPendingPermissions,
+      fingerprint,
       unarchive: params.unarchive,
+      onDispatch: params.onDispatch,
       resumesTurn,
     },
     (joined) =>

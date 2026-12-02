@@ -1208,28 +1208,39 @@ function createRecipient(
     async person(
       prompt: string,
       messageId: string,
-      outcome: { fail?: Error; started?: Promise<void> } = {},
+      outcome: { fail?: Error; started?: Promise<void>; sessionMode?: string } = {},
     ) {
       const prompts: AgentPromptInput[] = [];
+      const modes: Array<string | undefined> = [];
       const result = await delivery
-        .sendDirect({ recipientId: "recipient", prompt, messageId }, async (joined) => {
-          prompts.push(joined.prompt);
-          if (outcome.fail) throw outcome.fail;
-          const joinedIds =
-            typeof joined.prompt === "string"
-              ? parseAgentMessages(joined.prompt)?.map((message) => message.id)
-              : undefined;
-          received.push(...(joinedIds ?? [messageId]));
-          running = true;
-          return {
-            disposition: "turn_started" as const,
-            started: outcome.started ?? Promise.resolve(),
-          };
-        })
+        .sendDirect(
+          {
+            recipientId: "recipient",
+            prompt,
+            messageId,
+            sessionMode: outcome.sessionMode,
+          },
+          async (joined) => {
+            prompts.push(joined.prompt);
+            modes.push(joined.sessionMode);
+            if (outcome.fail) throw outcome.fail;
+            const joinedIds =
+              typeof joined.prompt === "string"
+                ? parseAgentMessages(joined.prompt)?.map((message) => message.id)
+                : undefined;
+            received.push(...(joinedIds ?? [messageId]));
+            running = true;
+            return {
+              disposition: "turn_started" as const,
+              started: outcome.started ?? Promise.resolve(),
+            };
+          },
+        )
         .catch((error: unknown) => error);
       const [sentPrompt] = prompts;
       return {
         prompt: sentPrompt,
+        sessionMode: modes[0],
         result,
         ids:
           typeof sentPrompt === "string"
@@ -2424,4 +2435,441 @@ test("an agent's steer behind a queued switch does not cut the running turn to s
   await recipient.endTurn();
   expect(recipient.sent.map(({ ids }) => ids)).toEqual([["switch"]]);
   await recipient.delivery.close();
+});
+
+test("a direct broader-mode send does not coalesce a queued plan-mode message and preserves FIFO mode order", async () => {
+  const recipient = createRecipient();
+  const planned = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-1",
+    text: "Inspect files only",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.tick();
+
+  const direct = await recipient.person("Edit files now", "direct-1", {
+    sessionMode: "bypassPermissions",
+  });
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  // Direct send did NOT coalesce plan-1 into a bypassPermissions prompt.
+  expect(direct.prompt).toBeUndefined();
+  expect(direct.result).toMatchObject({ disposition: "queued" });
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["plan-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "plan",
+    },
+  ]);
+
+  // Once the plan turn finishes, the direct send runs separately in bypassPermissions.
+  await recipient.endTurn();
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["plan-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "plan",
+    },
+    {
+      ids: ["direct-1"],
+      behavior: "steer",
+      idleOnly: true,
+      mode: "bypassPermissions",
+    },
+  ]);
+  expect(recipient.received).toEqual(["plan-1", "direct-1"]);
+  expect(recipient.delivery.hasPending("recipient")).toBe(false);
+  await recipient.delivery.close();
+});
+
+test("a direct plan-mode send does not coalesce a queued broader-mode message and preserves FIFO mode order", async () => {
+  const recipient = createRecipient();
+  const broad = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "broad-1",
+    text: "Apply patch",
+    sessionMode: "bypassPermissions",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.tick();
+
+  const direct = await recipient.person("Now review read-only", "direct-plan", {
+    sessionMode: "plan",
+  });
+  await expect(broad.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  expect(direct.prompt).toBeUndefined();
+  expect(direct.result).toMatchObject({ disposition: "queued" });
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["broad-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "bypassPermissions",
+    },
+  ]);
+
+  await recipient.endTurn();
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["broad-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "bypassPermissions",
+    },
+    {
+      ids: ["direct-plan"],
+      behavior: "steer",
+      idleOnly: true,
+      mode: "plan",
+    },
+  ]);
+  expect(recipient.received).toEqual(["broad-1", "direct-plan"]);
+  await recipient.delivery.close();
+});
+
+test.each([
+  {
+    name: "same explicit mode",
+    queuedMode: "plan",
+    directMode: "plan",
+    expectedMode: "plan",
+  },
+  {
+    name: "queued explicit mode with unset direct mode",
+    queuedMode: "plan",
+    directMode: undefined,
+    expectedMode: "plan",
+  },
+  {
+    name: "unset queued mode with explicit direct mode",
+    queuedMode: undefined,
+    directMode: "bypassPermissions",
+    expectedMode: "bypassPermissions",
+  },
+])(
+  "a direct send still coalesces with a queued message when modes are compatible ($name)",
+  async ({ queuedMode, directMode, expectedMode }) => {
+    const recipient = createRecipient();
+    const queued = await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "queued-1",
+      text: "Queued note",
+      sessionMode: queuedMode,
+      activeTurnBehavior: "queue",
+    });
+    await recipient.tick();
+
+    const direct = await recipient.person("Direct follow-up", "direct-1", {
+      sessionMode: directMode,
+    });
+    await expect(queued.dispatched).resolves.toBe("turn_started");
+    expect(direct.result).toMatchObject({ disposition: "turn_started" });
+    expect(direct.ids).toEqual(["queued-1", "direct-1"]);
+    expect(direct.sessionMode).toBe(expectedMode);
+    expect(recipient.sent).toEqual([]);
+    expect(recipient.delivery.hasPending("recipient")).toBe(false);
+    await recipient.delivery.close();
+  },
+);
+
+test("multiple queued messages across a mode boundary followed by a direct send never merge across modes", async () => {
+  const recipient = createRecipient();
+  const planned = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-1",
+    text: "Plan first",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  const broad = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "broad-1",
+    text: "Edit second",
+    sessionMode: "bypassPermissions",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.tick();
+
+  const direct = await recipient.person("Edit third", "direct-broad", {
+    sessionMode: "bypassPermissions",
+  });
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  expect(direct.prompt).toBeUndefined();
+  expect(direct.result).toMatchObject({ disposition: "queued" });
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["plan-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "plan",
+    },
+  ]);
+
+  await recipient.endTurn();
+  await expect(broad.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["plan-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "plan",
+    },
+    {
+      ids: ["broad-1", "direct-broad"],
+      behavior: "steer",
+      idleOnly: true,
+      mode: "bypassPermissions",
+    },
+  ]);
+  expect(recipient.received).toEqual(["plan-1", "broad-1", "direct-broad"]);
+  await recipient.delivery.close();
+});
+
+test("a direct send with unset mode still respects an existing mode boundary in the queue", async () => {
+  const recipient = createRecipient();
+  const planned = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-1",
+    text: "Plan first",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "broad-1",
+    text: "Edit second",
+    sessionMode: "bypassPermissions",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.tick();
+
+  const direct = await recipient.person("Follow up", "direct-unset");
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  expect(direct.prompt).toBeUndefined();
+  expect(direct.result).toMatchObject({ disposition: "queued" });
+  expect(recipient.sent.map(({ ids, mode }) => ({ ids, mode }))).toEqual([
+    { ids: ["plan-1"], mode: "plan" },
+  ]);
+
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids, mode }) => ({ ids, mode }))).toEqual([
+    { ids: ["plan-1"], mode: "plan" },
+    { ids: ["broad-1", "direct-unset"], mode: "bypassPermissions" },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("a direct send behind a queued non-agent slash command keeps the command raw and alone", async () => {
+  const recipient = createRecipient();
+  const command = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "cmd-1",
+    text: "/review",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.tick();
+
+  const direct = await recipient.person("Summarize findings", "direct-1");
+  await expect(command.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  expect(direct.prompt).toBeUndefined();
+  expect(direct.result).toMatchObject({ disposition: "queued" });
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["cmd-1"]]);
+
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["cmd-1"], ["direct-1"]]);
+  await recipient.delivery.close();
+});
+
+test("an urgent interrupt with a conflicting mode does not coalesce a queued plan-mode message", async () => {
+  const recipient = createRecipient();
+  const planned = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-1",
+    text: "Inspect only",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  const urgent = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "urgent-broad",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "Modify now",
+    sessionMode: "bypassPermissions",
+    activeTurnBehavior: "interrupt",
+  });
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["plan-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "plan",
+    },
+  ]);
+
+  await recipient.endTurn();
+  await expect(urgent.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["plan-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "plan",
+    },
+    {
+      ids: ["urgent-broad"],
+      behavior: "steer",
+      idleOnly: true,
+      mode: "bypassPermissions",
+    },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("a direct broader-mode send after Stop reopens a held plan-mode message without coalescing across modes", async () => {
+  const recipient = createRecipient();
+  const planned = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-held",
+    text: "Plan before stop",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.stop();
+  await recipient.tick();
+  expect(recipient.sent).toEqual([]);
+
+  const direct = await recipient.person("Edit after stop", "direct-after-stop", {
+    sessionMode: "bypassPermissions",
+  });
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await recipient.settle();
+
+  expect(direct.prompt).toBeUndefined();
+  expect(direct.result).toMatchObject({ disposition: "queued" });
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["plan-held"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "plan",
+    },
+  ]);
+
+  await recipient.endTurn();
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["plan-held"],
+      behavior: "interrupt",
+      idleOnly: false,
+      mode: "plan",
+    },
+    {
+      ids: ["direct-after-stop"],
+      behavior: "steer",
+      idleOnly: true,
+      mode: "bypassPermissions",
+    },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("a direct broader-mode send does not coalesce a plan-mode dispatch returned to the queue after busy rejection", async () => {
+  const clock = createClock();
+  let busy = true;
+  let releaseFirstAttempt!: () => void;
+  const firstAttemptStarted = new Promise<void>((resolve) => {
+    releaseFirstAttempt = resolve;
+  });
+  let finishFirstAttempt!: () => void;
+  const firstAttemptGate = new Promise<void>((resolve) => {
+    finishFirstAttempt = resolve;
+  });
+  let wake!: (recipientId: string) => void;
+  let attempts = 0;
+  const dispatched: Array<{ ids: readonly string[]; mode?: string }> = [];
+  const directPrompts: AgentPromptInput[] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => busy,
+    subscribe: (listener) => {
+      wake = listener;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      attempts++;
+      if (attempts === 1) {
+        releaseFirstAttempt();
+        await firstAttemptGate;
+        throw new AgentTurnBusyError("turn started concurrently");
+      }
+      if (!request.admit()) throw new Error("not admitted");
+      dispatched.push({ ids: request.messageIds, mode: request.sessionMode });
+      busy = true;
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  busy = false;
+  const planned = await delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-1",
+    text: "Plan first",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  await firstAttemptStarted;
+
+  // plan-1 is currently marked dispatching/claimed in flight when the direct send arrives.
+  const directPromise = delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      messageId: "direct-1",
+      prompt: "Edit now",
+      sessionMode: "bypassPermissions",
+    },
+    async (joined) => {
+      directPrompts.push(joined.prompt);
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+  );
+
+  // First attempt fails with AgentTurnBusyError and hands plan-1 back to queued before direct runs.
+  busy = true;
+  finishFirstAttempt();
+  const directResult = await directPromise;
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+
+  expect(directPrompts).toEqual([]);
+  expect(directResult).toMatchObject({ disposition: "queued" });
+  expect(dispatched).toEqual([{ ids: ["plan-1"], mode: "plan" }]);
+
+  busy = false;
+  wake("recipient");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(dispatched).toEqual([
+    { ids: ["plan-1"], mode: "plan" },
+    { ids: ["direct-1"], mode: "bypassPermissions" },
+  ]);
+  await delivery.close();
 });

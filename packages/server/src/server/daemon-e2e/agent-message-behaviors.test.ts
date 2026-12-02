@@ -204,3 +204,88 @@ test("paseo.agents.ref().send with activeTurnBehavior queue works while running 
     await close();
   }
 });
+
+test("a direct broader-mode send behind a queued plan-mode message runs as two separate turns in their respective modes", async () => {
+  const artifacts = path.resolve(".artifacts");
+  await mkdir(artifacts, { recursive: true });
+  const root = await mkdtemp(path.join(artifacts, "agent-mode-boundary-"));
+  const executedTurns: Array<{ prompt: string; modeId: string | undefined }> = [];
+  let releaseInitialTurn!: () => void;
+  const initialTurnGate = new Promise<void>((resolve) => {
+    releaseInitialTurn = resolve;
+  });
+  let releasePlanTurn!: () => void;
+  const planTurnGate = new Promise<void>((resolve) => {
+    releasePlanTurn = resolve;
+  });
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      onStartTurn: (prompt, config) => {
+        executedTurns.push({ prompt: String(prompt), modeId: config.modeId });
+      },
+      beforeTurnComplete: async (prompt) => {
+        const text = String(prompt);
+        if (text.includes("Initial work")) await initialTurnGate;
+        else if (text.includes("Inspect files read-only")) await planTurnGate;
+      },
+    }),
+    paseoHomeRoot: path.join(root, "daemon"),
+    staticDir: path.join(root, "static"),
+    cleanup: false,
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: root,
+      modeId: "default",
+      title: "Mode Boundary Worker",
+    });
+
+    // Turn 0 is running.
+    await client.sendMessage(agent.id, "Initial work");
+    await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "running");
+
+    // Queue a read-only plan-mode message behind Turn 0.
+    const queuedReceipt = await client.sendAgentMessage(agent.id, "Inspect files read-only", {
+      activeTurnBehavior: "queue",
+      sessionMode: "plan",
+    });
+    expect(queuedReceipt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "queue" });
+
+    // Send a direct broader-mode message; must NOT coalesce with the queued plan-mode message.
+    const directReceipt = await client.sendAgentMessage(agent.id, "Edit production files", {
+      activeTurnBehavior: "interrupt",
+      sessionMode: "bypassPermissions",
+    });
+    expect(directReceipt).toMatchObject({
+      deliveryStatus: "queued",
+      activeTurnBehavior: "interrupt",
+    });
+
+    // Unblock Turn 0 if interrupt races with completion; Turn 1 must start in plan mode alone.
+    releaseInitialTurn();
+    await expect.poll(() => executedTurns.length, { timeout: 10_000 }).toBe(2);
+    expect(executedTurns[1]).toEqual({
+      prompt: "Inspect files read-only",
+      modeId: "plan",
+    });
+
+    // Once the plan turn finishes, Turn 2 runs separately in bypassPermissions mode.
+    releasePlanTurn();
+    await expect.poll(() => executedTurns.length, { timeout: 10_000 }).toBe(3);
+    expect(executedTurns[2]).toEqual({
+      prompt: "Edit production files",
+      modeId: "bypassPermissions",
+    });
+    await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle");
+  } finally {
+    releaseInitialTurn();
+    releasePlanTurn();
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
