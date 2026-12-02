@@ -9,6 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { once } from "node:events";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -44,7 +45,6 @@ const inspector = createTerminalWorkerProcessInspector();
 interface Harness {
   home: string;
   workDir: string;
-  port: number;
   supervisor: ChildProcess;
   output: () => string;
 }
@@ -83,28 +83,21 @@ async function waitFor<T>(
   throw new Error(`${detail}${lastError ? ` (last error: ${String(lastError)})` : ""}`);
 }
 
-async function getAvailablePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const address = server.address();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  if (!address || typeof address === "string") throw new Error("no port");
-  return address.port;
+async function readSupervisorListen(harness: Harness): Promise<string | null> {
+  const instance = await readDaemonInstance(harness.home);
+  return instance && instance.pid === harness.supervisor.pid ? instance.listen : null;
 }
 
-async function startSupervisor(
-  options: { home?: string; port?: number; pathPrefix?: string } = {},
-): Promise<Harness> {
-  const home = options.home ?? mkdtempSync(path.join(tmpdir(), "tw-life-"));
+async function startSupervisor(options: { pathPrefix?: string } = {}): Promise<Harness> {
+  const home = mkdtempSync(path.join(tmpdir(), "tw-life-"));
   const workDir = path.join(home, "work");
   mkdirSync(workDir, { recursive: true });
-  const port = options.port ?? (await getAvailablePort());
   const env: NodeJS.ProcessEnv = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_"))),
     HOME: home,
     USERPROFILE: home,
     PASEO_HOME: home,
-    PASEO_LISTEN: `127.0.0.1:${port}`,
+    PASEO_LISTEN: "127.0.0.1:0",
     PASEO_RELAY_ENABLED: "false",
     PASEO_NODE_INSPECT: "0",
     PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
@@ -123,13 +116,10 @@ async function startSupervisor(
   );
   supervisor.stdout?.on("data", (chunk) => (output = (output + String(chunk)).slice(-20_000)));
   supervisor.stderr?.on("data", (chunk) => (output = (output + String(chunk)).slice(-20_000)));
-  const harness: Harness = { home, workDir, port, supervisor, output: () => output };
+  const harness: Harness = { home, workDir, supervisor, output: () => output };
   harnesses.push(harness);
   await waitFor(
-    async () => {
-      const instance = await readDaemonInstance(home);
-      return instance?.pid === supervisor.pid && instance.listen ? instance : null;
-    },
+    () => readSupervisorListen(harness),
     () => {
       const logPath = path.join(home, "daemon.log");
       const log = existsSync(logPath) ? readFileSync(logPath, "utf8").slice(-20_000) : "";
@@ -141,9 +131,12 @@ async function startSupervisor(
 
 async function connect(harness: Harness): Promise<DaemonClient> {
   return waitFor(async () => {
+    const listen = await readSupervisorListen(harness);
+    if (!listen) return null;
     const client = new DaemonClient({
-      url: `ws://127.0.0.1:${harness.port}/ws`,
+      url: `ws://${listen}/ws`,
       connectTimeoutMs: 5_000,
+      reconnect: { enabled: false },
     });
     try {
       await client.connect();
@@ -400,11 +393,37 @@ describe("terminals across daemon restarts", { timeout: 240_000 }, () => {
     const workspaceId = await createWorkspace(client, harness);
     const terminal = await createMarkedTerminal(client, harness, workspaceId, "MARKER-CRASH");
     const daemonPid = await daemonWorkerPid(client);
-    process.kill(daemonPid, "SIGKILL");
-    await client.close();
-    client = await waitForReplacement(harness, daemonPid);
-    await expectKept(client, terminal, "MARKER-CRASH", "crash");
-    await client.close();
+    const supervisorPid = harness.supervisor.pid!;
+    const occupied = createServer((socket) => socket.destroy());
+    const listen = await readSupervisorListen(harness);
+    expect(listen).toBeTruthy();
+    const port = Number(new URL(`ws://${listen}`).port);
+    try {
+      if (POSIX) process.kill(supervisorPid, "SIGSTOP");
+      try {
+        process.kill(daemonPid, "SIGKILL");
+        await client.close();
+        if (POSIX) {
+          // Hold the old endpoint before the supervisor can launch the next worker.
+          await waitFor(
+            async () => {
+              occupied.listen(port, "127.0.0.1");
+              await once(occupied, "listening");
+              return true;
+            },
+            "could not occupy the old daemon endpoint",
+            5_000,
+          );
+        }
+      } finally {
+        if (POSIX) process.kill(supervisorPid, "SIGCONT");
+      }
+      client = await waitForReplacement(harness, daemonPid);
+      await expectKept(client, terminal, "MARKER-CRASH", "crash");
+      await client.close();
+    } finally {
+      occupied.close();
+    }
   });
 
   test("daemon.update.request restarts the daemon and keeps the terminal", async () => {
