@@ -236,8 +236,24 @@ export function findTeaLoginNameForBaseUrl(stdout: string, baseUrl: string): str
   return match?.name ?? null;
 }
 
+// Bracketed IPv6 literals keep their brackets in URLs and in Tea login
+// hosts (where a ":port" may follow the closing bracket). Compare hosts
+// with the brackets removed so "[::1]" and "[::1]:2222" match "::1".
+export function unwrapIpv6Brackets(host: string): string {
+  return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+}
+
+function normalizeTeaLoginCandidate(candidate: string): string {
+  const normalized = normalizeHost(candidate);
+  if (normalized.startsWith("[")) {
+    const closing = normalized.indexOf("]");
+    if (closing !== -1) return normalized.slice(1, closing);
+  }
+  return normalized;
+}
+
 export function findTeaLoginNameForHost(stdout: string, host: string): string | null {
-  const targetHost = normalizeHost(host);
+  const targetHost = unwrapIpv6Brackets(normalizeHost(host));
   const match = parseTeaLogins(stdout).find((login) => {
     const candidates = [login.ssh_host, login.name];
     if (login.url) {
@@ -247,7 +263,9 @@ export function findTeaLoginNameForHost(stdout: string, host: string): string | 
         // ignore malformed login url
       }
     }
-    return candidates.some((candidate) => candidate && normalizeHost(candidate) === targetHost);
+    return candidates.some(
+      (candidate) => candidate && normalizeTeaLoginCandidate(candidate) === targetHost,
+    );
   });
   return match?.name ?? null;
 }

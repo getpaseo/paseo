@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createForgeService } from "./forge-registry.js";
 import { createForgeResolver, forgeForHost, parseRemoteHost } from "./forge-resolver.js";
+import { findTeaLoginNameForHost } from "./gitea-checks.js";
 
 function createSshHostnameResolver(hostnameByAlias: Record<string, string | null>) {
   return vi.fn(async (host: string): Promise<string | null> => {
@@ -61,6 +62,20 @@ describe("createForgeResolver", () => {
     const resolution = await resolver.resolve("/repo");
     expect(resolution).toMatchObject({ forge: "gitlab", host: "gitlab.example.com" });
     expect(probeForge).toHaveBeenCalledWith("gitlab.example.com");
+  });
+
+  it("resolves an IPv6 workspace origin through its Tea login", async () => {
+    const logins = JSON.stringify([{ name: "local", ssh_host: "[::1]:2222" }]);
+    const resolver = createForgeResolver({
+      resolveRemoteUrl: async () => "ssh://git@[::1]:2222/qa/demo.git",
+      resolveSshHostname: resolveSshHostnameAsLiteralHost,
+      probeForge: async (host) => (findTeaLoginNameForHost(logins, host) ? "forgejo" : null),
+    });
+
+    await expect(resolver.resolve("/repo")).resolves.toMatchObject({
+      forge: "forgejo",
+      host: "[::1]",
+    });
   });
 
   it("resolves an SSH alias that maps to github.com", async () => {
