@@ -58,6 +58,7 @@ function DetailSectionBody({
 // ---- Content Component ----
 
 interface ToolCallDetailsContentProps {
+  borderless?: boolean;
   toolName?: string;
   mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
@@ -98,6 +99,7 @@ function resolveShouldFill(
 function useDetailStyles(
   detail: ToolCallDetail | undefined,
   fillAvailableHeight: boolean,
+  borderless: boolean,
 ): DetailStyles {
   const isFullBleed = resolveIsFullBleed(detail);
   const shouldFill = resolveShouldFill(detail, fillAvailableHeight);
@@ -115,13 +117,15 @@ function useDetailStyles(
     () => [styles.codeVerticalScroll, shouldFill && styles.fillHeight],
     [shouldFill],
   );
+  const scrollAreaStyle = borderless ? styles.borderless : styles.scrollArea;
   const scrollAreaFillStyle = useMemo(
-    () => [styles.scrollArea, shouldFill && styles.fillHeight],
-    [shouldFill],
+    () => [scrollAreaStyle, shouldFill && styles.fillHeight],
+    [scrollAreaStyle, shouldFill],
   );
-  const scrollAreaStyle = useMemo(() => [styles.scrollArea], []);
-  const jsonScrollCombined = styles.jsonScroll;
-  const jsonScrollErrorCombined = [styles.jsonScroll, styles.jsonScrollError];
+  const jsonScrollCombined = borderless ? styles.borderless : styles.jsonScroll;
+  const jsonScrollErrorCombined = borderless
+    ? styles.borderless
+    : [styles.jsonScroll, styles.jsonScrollError];
   const fullBleedContainerStyle = useMemo(
     () => [
       isFullBleed ? styles.fullBleedContainer : styles.paddedContainer,
@@ -565,13 +569,14 @@ export function ToolCallDetailsContent({
   detail,
   errorText,
   maxHeight,
+  borderless = false,
   fillAvailableHeight = false,
   showLoadingSkeleton = false,
 }: ToolCallDetailsContentProps) {
   const { t } = useTranslation();
   const resolvedMaxHeight = fillAvailableHeight ? undefined : (maxHeight ?? 300);
   // The allowance belongs to the whole disclosure, rather than each section.
-  const ds = useDetailStyles(detail, fillAvailableHeight);
+  const ds = useDetailStyles(detail, fillAvailableHeight, borderless);
 
   const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, ds, t);
 
@@ -718,6 +723,9 @@ const styles = StyleSheet.create((theme) => {
       minWidth: "100%",
       paddingHorizontal: insets.padding,
       paddingVertical: insets.padding,
+    },
+    borderless: {
+      backgroundColor: theme.colors.surface2,
     },
     scrollArea: {
       borderWidth: theme.borderWidth[1],
