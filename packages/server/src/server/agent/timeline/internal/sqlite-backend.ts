@@ -975,8 +975,9 @@ function findSubmittedPromptRecord(
   scopeId: number,
   clientMessageId: string,
 ): RowRecord | undefined {
+  // Without the hint SQLite walks timeline_rows_active to skip sorting, reading every active row.
   return sql.get<RowRecord>(
-    "SELECT seq_start, item_type, row FROM timeline_rows " +
+    "SELECT seq_start, item_type, row FROM timeline_rows INDEXED BY timeline_rows_client_message " +
       "WHERE scope_id = ? AND client_message_id = ? AND retired_by IS NULL " +
       "ORDER BY seq_start LIMIT 1",
     scopeId,

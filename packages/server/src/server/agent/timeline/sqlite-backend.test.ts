@@ -72,6 +72,7 @@ function dumpTables(database: DaemonDatabase): Record<string, unknown[]> {
 /** Counts the rows the backend's queries return, to prove a read touches a bounded slice. */
 class CountingDatabase implements DaemonDatabase {
   rowsRead = 0;
+  readonly queries: Array<{ query: string; params: Parameters<ReadSql["get"]>[1][] }> = [];
 
   constructor(private readonly inner: DaemonDatabase) {}
 
@@ -90,16 +91,19 @@ class CountingDatabase implements DaemonDatabase {
   private counting(sql: ReadSql): ReadSql {
     return {
       get: (query, ...params) => {
+        this.queries.push({ query, params });
         const row = sql.get(query, ...params);
         if (row !== undefined) this.rowsRead += 1;
         return row as never;
       },
       all: (query, ...params) => {
+        this.queries.push({ query, params });
         const rows = sql.all(query, ...params);
         this.rowsRead += rows.length;
         return rows as never;
       },
       iterate: <T>(query: string, ...params: Parameters<ReadSql["get"]>[1][]) => {
+        this.queries.push({ query, params });
         const rows = sql.iterate<T>(query, ...params);
         const count = () => (this.rowsRead += 1);
         return {
@@ -441,6 +445,28 @@ describe("SQLite timeline reads", () => {
       database.rowsRead = 0;
       read();
       expect(database.rowsRead).toBeLessThan(20);
+    }
+    database.close();
+  });
+
+  it("finds a submitted prompt by its client message id without walking the history", () => {
+    const { database, backend } = longHistory();
+    // Every send looks up its client message id before the prompt exists; the rows it returns
+    // stay bounded either way, so check that SQLite seeks the id instead of reading every row.
+    for (const lookup of [
+      () => backend.findSubmittedPrompt(scope, "absent"),
+      () => backend.attachProviderMessageId(scope, "absent", "provider-id"),
+    ]) {
+      database.queries.length = 0;
+      lookup();
+      const lookups = database.queries.filter(({ query }) => query.includes("client_message_id"));
+      expect(lookups).not.toHaveLength(0);
+      for (const { query, params } of lookups) {
+        const plan = database.read((sql) =>
+          sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params),
+        );
+        expect(plan.map((step) => step.detail).join("\n")).toContain("client_message_id=?");
+      }
     }
     database.close();
   });
