@@ -65,6 +65,7 @@ async function buildPayloads(input: {
   runtimeStore: WorkspaceScriptRuntimeStore;
   tunnelManager?: TunnelManager | null;
   resolveHealth?: (scriptName: string) => ScriptHealthState | null;
+  suppressedScriptNames?: ReadonlySet<string>;
 }) {
   const paseoConfig =
     input.paseoConfig !== undefined
@@ -74,6 +75,7 @@ async function buildPayloads(input: {
     workspaceId: input.workspaceId,
     paseoConfig,
     runtimeStore: input.runtimeStore,
+    suppressedScriptNames: input.suppressedScriptNames,
     tunnelManager: input.tunnelManager,
     resolveHealth: input.resolveHealth,
   });
@@ -384,6 +386,39 @@ describe("script-status-projection", () => {
     }
   });
 
+  it("hides a legacy script that a project launch supersedes", async () => {
+    const workspaceId = "workspace-superseded-service";
+    const workspace = createWorkspaceRepo({
+      paseoConfig: {
+        scripts: {
+          dev: { type: "service", command: "./bin/legacy-dev" },
+        },
+      },
+    });
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    runtimeStore.set({
+      workspaceId,
+      scriptName: "dev",
+      type: "service",
+      lifecycle: "running",
+      terminalId: "term-dev",
+      exitCode: null,
+    });
+
+    try {
+      expect(
+        await buildPayloads({
+          workspaceId,
+          workspaceDirectory: workspace.repoDir,
+          runtimeStore,
+          suppressedScriptNames: new Set(["dev"]),
+        }),
+      ).toEqual([]);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
   it("projects orphaned plain scripts as scripts instead of services", async () => {
     const workspaceId = "workspace-orphaned-script";
     const workspace = createWorkspaceRepo();
@@ -604,13 +639,15 @@ describe("script-status-projection", () => {
         messages.push(message);
       },
     };
+    const emitWorkspaceSnapshot = vi.fn(async () => {});
     const emitUpdate = createScriptStatusEmitter({
       sessions: () => [session],
       runtimeStore,
       tunnelManager,
-      resolveWorkspaceDirectory: async (requestedWorkspaceId) =>
-        requestedWorkspaceId === "workspace-emitter" ? workspace.repoDir : null,
+      resolveWorkspaceConfig: async (requestedWorkspaceId) =>
+        requestedWorkspaceId === workspaceId ? { workspaceDirectory: workspace.repoDir } : null,
       resolveHealth: (_wsId, scriptName) => (scriptName === "api" ? "healthy" : null),
+      emitWorkspaceSnapshot,
       logger: createTestLogger(),
     });
 
@@ -622,6 +659,7 @@ describe("script-status-projection", () => {
           health: "healthy",
         },
       ]);
+      expect(emitWorkspaceSnapshot).toHaveBeenCalledWith(workspaceId);
       expect(messages).toContainEqual({
         type: "script_status_update",
         payload: {
@@ -679,6 +717,61 @@ describe("script-status-projection", () => {
     } finally {
       await tunnelManager.closeAll();
       workspace.cleanup();
+    }
+  });
+
+  it("does not re-emit a superseded service on health changes", async () => {
+    const workspaceId = "workspace-emitter-superseded";
+    const workspace = createWorkspaceRepo({
+      paseoConfig: {
+        scripts: {
+          dev: { type: "service", command: "./bin/legacy-dev" },
+        },
+      },
+    });
+    const projectDirectory = mkdtempSync(path.join(tmpdir(), "launch-project-config-"));
+    writeFileSync(
+      path.join(projectDirectory, "paseo.json"),
+      JSON.stringify({ launches: { dev: { command: "./bin/project-dev" } } }),
+    );
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    runtimeStore.set({
+      workspaceId,
+      scriptName: "dev",
+      type: "service",
+      lifecycle: "running",
+      terminalId: "term-dev",
+      exitCode: null,
+    });
+    const session = { emit: vi.fn() };
+    const emitUpdate = createScriptStatusEmitter({
+      sessions: () => [session],
+      runtimeStore,
+      resolveWorkspaceConfig: async (requestedWorkspaceId) =>
+        requestedWorkspaceId === workspaceId
+          ? {
+              workspaceDirectory: workspace.repoDir,
+              projectConfigDirectory: projectDirectory,
+            }
+          : null,
+      logger: createTestLogger(),
+    });
+
+    try {
+      await emitUpdate(workspaceId, [
+        {
+          scriptName: "dev",
+          port: 33269,
+          health: "healthy",
+        },
+      ]);
+      expect(session.emit).toHaveBeenCalledWith({
+        type: "script_status_update",
+        payload: { workspaceId, scripts: [] },
+      });
+    } finally {
+      workspace.cleanup();
+      rmSync(projectDirectory, { recursive: true, force: true });
     }
   });
 });

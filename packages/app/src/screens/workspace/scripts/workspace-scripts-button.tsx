@@ -18,6 +18,8 @@ import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   type MenuPageDefinition,
   useDropdownMenuClose,
@@ -32,6 +34,11 @@ import { stripUrlProtocol, type WorkspaceScriptLinkTarget } from "@/utils/worksp
 import type { Theme } from "@/styles/theme";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import { extraMutedIconColorMapping } from "@/components/ui/icon-color";
+import {
+  WorkspaceLaunchesSection,
+  type WorkspaceLaunchesSectionProps,
+  useWorkspaceLaunchErrors,
+} from "@/screens/workspace/workspace-launches-button";
 import { ExitCodeBadge, ScriptIcon } from "./script-marks";
 import { scriptToneColorMapping } from "./script-status";
 import { TunnelProvidersPage } from "./tunnel-picker-page";
@@ -41,8 +48,12 @@ type RowActionIcon = "copy" | "external" | "open" | "restart" | "start" | "stop"
 
 interface WorkspaceScriptsButtonProps {
   actions: WorkspaceScriptActions;
+  serverId: string;
+  workspaceId: string;
   scripts: WorkspaceDescriptor["scripts"];
+  launches?: WorkspaceDescriptor["launches"];
   liveTerminalIds?: readonly string[];
+  onScriptTerminalStarted?: (terminalId: string) => void;
   onViewTerminal?: (terminalId: string) => void;
   onOpenUrlInBrowserTab?: (url: string) => void;
   hideLabels?: boolean;
@@ -605,16 +616,92 @@ function ScriptRow({
   );
 }
 
+interface WorkspaceScriptSectionProps {
+  label: string;
+  scripts: WorkspaceDescriptor["scripts"];
+  testID: string;
+  rowProps: Omit<ScriptRowProps, "script">;
+}
+
+function WorkspaceScriptSection({
+  label,
+  scripts,
+  testID,
+  rowProps,
+}: WorkspaceScriptSectionProps): ReactElement {
+  return (
+    <View testID={testID}>
+      <DropdownMenuLabel>{label}</DropdownMenuLabel>
+      {scripts.map((script) => (
+        <ScriptRow key={script.scriptName} script={script} {...rowProps} />
+      ))}
+    </View>
+  );
+}
+
+interface WorkspaceRunMenuContentProps {
+  launches: NonNullable<WorkspaceDescriptor["launches"]>;
+  launchSectionProps: Omit<WorkspaceLaunchesSectionProps, "launches">;
+  scripts: WorkspaceDescriptor["scripts"];
+  scriptRowProps: Omit<ScriptRowProps, "script">;
+  servicesLabel: string;
+  scriptsLabel: string;
+}
+
+function WorkspaceRunMenuContent({
+  launches,
+  launchSectionProps,
+  scripts,
+  scriptRowProps,
+  servicesLabel,
+  scriptsLabel,
+}: WorkspaceRunMenuContentProps): ReactElement {
+  const serviceScripts = scripts.filter((script) => (script.type ?? "service") === "service");
+  const plainScripts = scripts.filter((script) => (script.type ?? "service") === "script");
+  const hasScripts = serviceScripts.length > 0 || plainScripts.length > 0;
+
+  return (
+    <>
+      {launches.length > 0 ? (
+        <WorkspaceLaunchesSection launches={launches} {...launchSectionProps} />
+      ) : null}
+      {launches.length > 0 && hasScripts ? <DropdownMenuSeparator /> : null}
+      {serviceScripts.length > 0 ? (
+        <WorkspaceScriptSection
+          label={servicesLabel}
+          scripts={serviceScripts}
+          testID="workspace-scripts-services-section"
+          rowProps={scriptRowProps}
+        />
+      ) : null}
+      {serviceScripts.length > 0 && plainScripts.length > 0 ? <DropdownMenuSeparator /> : null}
+      {plainScripts.length > 0 ? (
+        <WorkspaceScriptSection
+          label={scriptsLabel}
+          scripts={plainScripts}
+          testID="workspace-scripts-scripts-section"
+          rowProps={scriptRowProps}
+        />
+      ) : null}
+    </>
+  );
+}
+
 export function WorkspaceScriptsButton({
   actions,
+  serverId,
+  workspaceId,
   scripts,
+  launches = [],
   liveTerminalIds = [],
+  onScriptTerminalStarted,
   onViewTerminal,
   onOpenUrlInBrowserTab,
   hideLabels,
 }: WorkspaceScriptsButtonProps): ReactElement | null {
   const { t } = useTranslation();
   const liveTerminalIdSet = useMemo(() => new Set(liveTerminalIds), [liveTerminalIds]);
+  const { launchErrors, onLaunchError, onClearLaunchError } = useWorkspaceLaunchErrors(workspaceId);
 
   const triggerStyle = useCallback(
     ({ hovered, pressed, open }: { hovered: boolean; pressed: boolean; open: boolean }) => [
@@ -651,12 +738,48 @@ export function WorkspaceScriptsButton({
       }));
   }, [actions, scripts, t]);
 
-  if (scripts.length === 0) {
+  const launchSectionProps = useMemo(
+    () => ({
+      serverId,
+      workspaceId,
+      launchErrors,
+      onLaunchError,
+      onClearLaunchError,
+      liveTerminalIds,
+      onLaunchTerminalStarted: onScriptTerminalStarted,
+      onViewTerminal,
+      onOpenUrlInBrowserTab,
+    }),
+    [
+      serverId,
+      workspaceId,
+      launchErrors,
+      onLaunchError,
+      onClearLaunchError,
+      liveTerminalIds,
+      onScriptTerminalStarted,
+      onViewTerminal,
+      onOpenUrlInBrowserTab,
+    ],
+  );
+
+  const scriptRowProps = useMemo(
+    () => ({
+      liveTerminalIdSet,
+      actions,
+      onViewTerminal,
+      onOpenUrlInBrowserTab,
+    }),
+    [liveTerminalIdSet, actions, onViewTerminal, onOpenUrlInBrowserTab],
+  );
+
+  if (scripts.length === 0 && launches.length === 0) {
     return null;
   }
 
-  // The trigger only says whether anything runs; health is for the rows inside.
-  const hasAnyRunning = scripts.some((s) => s.lifecycle === "running");
+  const hasAnyRunning =
+    scripts.some((script) => script.lifecycle === "running") ||
+    launches.some((launch) => launch.lifecycle === "running");
   const triggerPlayMapping = scriptToneColorMapping(hasAnyRunning ? "running" : "idle");
 
   return (
@@ -672,7 +795,7 @@ export function WorkspaceScriptsButton({
             <View style={styles.splitButtonContent}>
               <ThemedPlay size={14} uniProps={triggerPlayMapping} {...playFillTransparent} />
               {!hideLabels && (
-                <Text style={styles.splitButtonText}>{t("workspace.scripts.title")}</Text>
+                <Text style={styles.splitButtonText}>{t("workspace.scripts.actions.run")}</Text>
               )}
               <ThemedChevronDown size={16} uniProps={extraMutedIconColorMapping} />
             </View>
@@ -680,20 +803,20 @@ export function WorkspaceScriptsButton({
           <DropdownMenuContent
             align="end"
             minWidth={220}
-            maxWidth={300}
+            maxWidth={320}
+            maxHeight={460}
+            scrollable
             pages={tunnelPages}
             testID="workspace-scripts-menu"
           >
-            {scripts.map((script) => (
-              <ScriptRow
-                key={script.scriptName}
-                script={script}
-                liveTerminalIdSet={liveTerminalIdSet}
-                actions={actions}
-                onViewTerminal={onViewTerminal}
-                onOpenUrlInBrowserTab={onOpenUrlInBrowserTab}
-              />
-            ))}
+            <WorkspaceRunMenuContent
+              launches={launches}
+              launchSectionProps={launchSectionProps}
+              scripts={scripts}
+              scriptRowProps={scriptRowProps}
+              servicesLabel={t("sidebar.display.show.services")}
+              scriptsLabel={t("workspace.scripts.title")}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       </View>
