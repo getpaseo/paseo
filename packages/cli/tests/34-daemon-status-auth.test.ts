@@ -3,7 +3,7 @@
 import assert from "node:assert";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { writeTerminalCleanupRecord } from "../../server/src/terminal/terminal-worker-record.js";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { startTestDaemon } from "./helpers/test-daemon.ts";
@@ -68,6 +68,53 @@ try {
     assert(!("runningAgents" in status), "status should not fetch agent counts");
     assert(!("idleAgents" in status), "status should not fetch agent counts");
     console.log("✓ password-authenticated status remains reachable\n");
+  }
+
+  {
+    console.log("Regression: workspace ls preserves connection errors");
+    const env = {
+      PASEO_HOME: daemon.paseoHome,
+      PASEO_PASSWORD: "wrong-secret",
+    };
+    const endpoint =
+      process.platform === "win32"
+        ? `pipe://\\\\.\\pipe\\${basename(daemon.workDir)}-missing`
+        : `unix://${join(daemon.workDir, "missing.sock")}`;
+    const cases = [
+      {
+        args: [],
+        code: "AUTH_FAILED",
+        message: /: Incorrect password$/,
+        remedy: "The daemon rejected the password. Check PASEO_PASSWORD and retry.",
+      },
+      {
+        args: ["--host", endpoint],
+        code: "DAEMON_UNREACHABLE",
+        message: /: (?:Transport closed$|connect ENOENT )/,
+        remedy: "Check the selected endpoint and credentials.",
+      },
+    ];
+    for (const { args, code, message, remedy } of cases) {
+      const json = await runLocalPaseo(["workspace", "ls", ...args, "--json"], env);
+      const human = await runLocalPaseo(["workspace", "ls", ...args, "--no-color"], env);
+      assert.strictEqual(json.exitCode, 1, json.stderr);
+      assert.strictEqual(human.exitCode, 1, human.stderr);
+      assert.strictEqual(json.stdout, "");
+      assert.strictEqual(human.stdout, "");
+      assert.doesNotMatch(json.stderr + human.stderr, /shared-secret|wrong-secret/);
+      const { error } = JSON.parse(json.stderr);
+      assert.strictEqual(error.code, code, json.stderr);
+      assert.match(error.message, message, json.stderr);
+      assert(error.details.startsWith(remedy), json.stderr);
+      assert.strictEqual(human.stderr.trim(), `Error: ${error.message}\n${error.details}`);
+    }
+
+    const success = await runLocalPaseo(["workspace", "ls", "--json"], {
+      ...env,
+      PASEO_PASSWORD: "shared-secret",
+    });
+    assert.strictEqual(success.exitCode, 0, success.stderr);
+    assert.deepStrictEqual(JSON.parse(success.stdout), []);
   }
 
   {
