@@ -100,12 +100,6 @@ export class BrowserToolsBroker {
     }
     this.clients.delete(browserHostId);
 
-    for (const [browserId, ownerHostId] of this.browserHostByBrowserId) {
-      if (ownerHostId === browserHostId) {
-        this.browserHostByBrowserId.delete(browserId);
-      }
-    }
-
     for (const [requestId, pending] of this.pending) {
       if (pending.host !== current) continue;
       this.pending.delete(requestId);
@@ -340,6 +334,13 @@ export class BrowserToolsBroker {
       if (host) {
         return { ok: true, value: host };
       }
+      if (this.clients.size === 0) {
+        return { ok: false, payload: this.noBrowserHostFailure(requestId) };
+      }
+      if (this.clients.size === 1) {
+        return { ok: true, value: this.clients.values().next().value! };
+      }
+      return { ok: false, payload: this.strandedBrowserTabFailure({ requestId, browserId }) };
     }
 
     const firstHost = this.clients.values().next().value;
@@ -378,6 +379,18 @@ export class BrowserToolsBroker {
       requestId,
       code: "browser_no_host",
       message: "No browser automation host is connected.",
+      retryable: true,
+    });
+  }
+
+  private strandedBrowserTabFailure(params: {
+    requestId: string;
+    browserId: string;
+  }): BrowserToolsResponsePayload {
+    return browserToolsFailure({
+      requestId: params.requestId,
+      code: "browser_no_host",
+      message: `The app hosting browser tab ${params.browserId} disconnected.`,
       retryable: true,
     });
   }

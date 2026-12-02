@@ -807,7 +807,7 @@ describe("BrowserToolsBroker", () => {
     expect(client.receivedRequests).toEqual([]);
   });
 
-  test("unregistering a host clears its browser ids so a sole replacement host handles them and multiple hosts require list_tabs", async () => {
+  test("unregistering a host falls back to a sole replacement host and strands tabs when multiple hosts remain", async () => {
     const broker = createBroker();
     const owner = new FakeBrowserHostClient("host-1");
     const unregisterOwner = broker.registerClient(owner);
@@ -850,24 +850,45 @@ describe("BrowserToolsBroker", () => {
       result: {
         command: "snapshot",
         browserId: BROWSER_ID,
+        workspaceId: "workspace-1",
         url: "https://example.com",
         title: "Example",
-        text: "Hello",
+        format: "aria-yaml",
+        snapshot: "- document",
+        truncated: false,
+        stats: { nodeCount: 1, refCount: 0, textLength: 10 },
       },
     });
-    await expect(snapshotPromise).resolves.toMatchObject({ ok: true });
+    await expect(snapshotPromise).resolves.toMatchObject({
+      ok: true,
+      result: { command: "snapshot", browserId: BROWSER_ID },
+    });
 
-    const secondReplacement = new FakeBrowserHostClient("host-3");
-    broker.registerClient(secondReplacement);
+    // When multiple other hosts are connected and a tab's owner disconnects, keep it stranded.
+    const thirdHost = new FakeBrowserHostClient("host-3");
+    broker.registerClient(thirdHost);
+    const fourthHost = new FakeBrowserHostClient("host-4");
+    const unregisterFourth = broker.registerClient(fourthHost);
+    const fourthHostId = broker.listBrowserHosts().find((h) => h.label.includes("Connection 4"))?.browserHostId;
     const otherBrowserId = "tab-other";
-    const unregisterSecond = broker.registerClient(new FakeBrowserHostClient("host-4"));
     const otherTabPromise = broker.execute({
       command: { command: "new_tab", args: {} },
-      browserHostId: broker.listBrowserHosts().find((h) => h.label.includes("Connection 4"))?.browserHostId,
+      browserHostId: fourthHostId,
+      workspaceId: "workspace-1",
     });
-    // When multiple hosts are connected and the owner of an unmapped tab is gone, require browser_list_tabs.
-    unregisterSecond();
-    void otherTabPromise;
+    fourthHost.resolveLatestWith(broker, {
+      requestId: "req-1",
+      ok: true,
+      result: {
+        command: "new_tab",
+        browserId: otherBrowserId,
+        workspaceId: "workspace-1",
+        url: "https://example.org",
+      },
+    });
+    await otherTabPromise;
+
+    unregisterFourth();
     await expect(
       broker.execute({
         command: { command: "snapshot", args: { browserId: otherBrowserId } },
@@ -877,9 +898,9 @@ describe("BrowserToolsBroker", () => {
       requestId: "req-1",
       ok: false,
       error: {
-        code: "browser_tab_not_found",
-        message: `Browser tab ${otherBrowserId} is not associated with a connected browser automation host. Call browser_list_tabs and use one of the returned browserId values.`,
-        retryable: false,
+        code: "browser_no_host",
+        message: `The app hosting browser tab ${otherBrowserId} disconnected.`,
+        retryable: true,
       },
     });
   });
