@@ -80,7 +80,7 @@ export function setupDarwinInputWatchdog(win: BrowserWindow): void {
   let lastRecoveryAt = 0;
   let consecutiveRecoveries = 0;
   let canaryIndex = 0;
-  let expectedSeen = 0;
+  let expectedSeen: number | null = null;
   let screenLocked = false;
 
   const installProbe = async () => {
@@ -91,7 +91,7 @@ export function setupDarwinInputWatchdog(win: BrowserWindow): void {
       await win.webContents.executeJavaScript(INSTALL_PROBE_SOURCE);
       const seen = await win.webContents.executeJavaScript(READ_PROBE_SOURCE);
       if (typeof seen === "number") {
-        expectedSeen = seen;
+        expectedSeen = null;
         missedChecks = 0;
       }
     } catch {
@@ -136,8 +136,14 @@ export function setupDarwinInputWatchdog(win: BrowserWindow): void {
       return;
     }
 
-    const acknowledged = seen >= expectedSeen;
-    missedChecks = recordProbeResult(missedChecks, acknowledged);
+    // The first poll after a load has no canary to acknowledge.
+    if (expectedSeen !== null) {
+      const acknowledged = seen >= expectedSeen;
+      missedChecks = recordProbeResult(missedChecks, acknowledged);
+      if (acknowledged) {
+        consecutiveRecoveries = 0;
+      }
+    }
     expectedSeen = seen + 1;
 
     const [xOffset, yOffset] = CANARY_OFFSETS[canaryIndex % CANARY_OFFSETS.length];
@@ -161,8 +167,7 @@ export function setupDarwinInputWatchdog(win: BrowserWindow): void {
     }
   };
 
-  const handleDidFinishLoad = () => void installProbe();
-  win.webContents.on("did-finish-load", handleDidFinishLoad);
+  win.webContents.on("did-finish-load", () => void installProbe());
   const probeTimer = setInterval(() => void probeInputDelivery(), INPUT_PROBE_INTERVAL_MS);
   const handleScreenLocked = () => {
     screenLocked = true;
@@ -177,11 +182,8 @@ export function setupDarwinInputWatchdog(win: BrowserWindow): void {
 
   win.once("closed", () => {
     clearInterval(probeTimer);
-    // During app quit the webContents can already be destroyed by the time
-    // this handler runs; touching it then throws "Object has been destroyed".
-    if (!win.isDestroyed()) {
-      win.webContents.off("did-finish-load", handleDidFinishLoad);
-    }
+    // The webContents listeners die with the window; touching webContents
+    // here can throw "Object has been destroyed" during app quit.
     powerMonitor.off("lock-screen", handleScreenLocked);
     powerMonitor.off("unlock-screen", handleScreenUnlocked);
   });
