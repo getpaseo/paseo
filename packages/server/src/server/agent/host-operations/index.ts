@@ -29,6 +29,7 @@ import {
   type PaseoToolExecutionContext,
   type PaseoToolResult,
 } from "../tools/types.js";
+import type { AgentCallerPolicy } from "../agent-caller-policy.js";
 
 export class HostOperationRejectedError extends Error {
   readonly code: unknown;
@@ -212,6 +213,7 @@ export function createHostResolver(input: {
   callerAgentId?: string;
   /** The destination can't see the caller, so its background and mode defaults resolve before routing. */
   caller: () => (BackgroundCaller & { provider: string; currentModeId: string | null }) | null;
+  callerPolicy?: Pick<AgentCallerPolicy, "assertCanCreateAgent" | "assertCanModifyRemoteAgent">;
   lockedCwd?: string;
 }) {
   return {
@@ -229,6 +231,12 @@ export function createHostResolver(input: {
           async createAgent(args) {
             const parsed = remoteCreate.parse(args);
             const { provider, model } = resolveRequiredProviderModel(parsed.provider);
+            await input.callerPolicy?.assertCanCreateAgent({
+              targetProvider: provider,
+              requestedModeId: parsed.settings?.modeId,
+              requestedFeatures: parsed.settings?.features,
+              labels: parsed.labels,
+            });
             const caller = input.caller();
             // Same-provider children inherit the caller's mode, as they would on the same host.
             const modeId =
@@ -284,6 +292,21 @@ export function createHostResolver(input: {
             )?.agent;
             if (!agent)
               throw new HostOperationRejectedError(new Error(`Agent ${agentId} not found`));
+            if (input.callerAgentId && args.sessionMode !== undefined) {
+              await input.callerPolicy?.assertCanModifyRemoteAgent({
+                target: {
+                  id: agent.id,
+                  provider: agent.provider,
+                  cwd: agent.cwd,
+                  labels: agent.labels,
+                  availableModes: agent.availableModes,
+                },
+                remoteServerId: destination,
+                fetchRemoteAgent: async (id) => (await client.fetchAgent(id))?.agent ?? null,
+                requestedModeId: args.sessionMode as string,
+                action: "change the mode of",
+              });
+            }
             const receipt = await client
               .sendMessage(agentId, args.prompt as string, {
                 sessionMode: input.callerAgentId

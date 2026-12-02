@@ -18,11 +18,14 @@ import {
   type AgentCreateConfigParent,
   type AgentMode,
   type AgentModelDefinition,
+  type AgentOptionControl,
   type AgentProvider,
+  type AgentSessionConfig,
   type FetchCatalogOptions,
   type ProviderSnapshotEntry,
   type ProviderUsageEnvironment,
 } from "./agent-sdk-types.js";
+import { mergeAgentModeMetadata } from "./create-agent-mode.js";
 import { ProviderCatalogCache } from "./provider-catalog-cache.js";
 import {
   raceProviderRefreshAbort,
@@ -816,6 +819,29 @@ export class ProviderSnapshotManager {
     return entry.modes ?? [];
   }
 
+  getProviderModes(provider: AgentProvider): AgentMode[] {
+    return this.generation.definitions[provider]?.modes ?? [];
+  }
+
+  isConfigUnattended(input: {
+    provider: AgentProvider;
+    modeId: string | null;
+    config: AgentSessionConfig;
+    controls?: AgentOptionControl[];
+    availableModes?: readonly AgentMode[];
+  }): boolean {
+    const definition = this.generation.definitions[input.provider];
+    if (!definition) {
+      return false;
+    }
+    return definition.isCreateConfigUnattended({
+      modeId: input.modeId,
+      config: input.config,
+      controls: input.controls,
+      availableModes: mergeAgentModeMetadata(input.availableModes, definition.modes),
+    });
+  }
+
   async resolveDefaultModel(input: ResolveDefaultModelOptions): Promise<string | undefined> {
     try {
       const trimmed = input.requestedModel?.trim();
@@ -1068,7 +1094,7 @@ export class ProviderSnapshotManager {
           providerOptions: parent.effectiveOptions ?? parent.config.providerOptions,
         },
         controls: parent.controls,
-        availableModes: parent.availableModes ?? definition.modes ?? [],
+        availableModes: mergeAgentModeMetadata(parent.availableModes, definition.modes),
       }),
     };
   }

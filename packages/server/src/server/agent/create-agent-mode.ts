@@ -107,6 +107,46 @@ export function isDefaultAgentCreateConfigUnattended(
   return input.availableModes.some((mode) => mode.id === input.modeId && isUnattendedMode(mode));
 }
 
+/**
+ * Combines runtime/session modes with definition/catalog modes so runtime entries
+ * keep their dynamic fields while inheriting static metadata (`icon`, `colorTier`,
+ * `isUnattended`) from provider definitions.
+ */
+export function mergeAgentModeMetadata(
+  primary: readonly AgentMode[] | undefined,
+  secondary: readonly AgentMode[] | undefined,
+): AgentMode[] {
+  const byId = new Map<string, AgentMode>();
+  for (const mode of secondary ?? []) {
+    byId.set(mode.id, mode);
+  }
+  const merged: AgentMode[] = [];
+  for (const mode of primary ?? []) {
+    const fallback = byId.get(mode.id);
+    merged.push(
+      fallback
+        ? {
+            ...mode,
+            ...(mode.icon !== undefined || fallback.icon !== undefined
+              ? { icon: mode.icon ?? fallback.icon }
+              : {}),
+            ...(mode.colorTier !== undefined || fallback.colorTier !== undefined
+              ? { colorTier: mode.colorTier ?? fallback.colorTier }
+              : {}),
+            ...(mode.isUnattended !== undefined || fallback.isUnattended !== undefined
+              ? { isUnattended: mode.isUnattended ?? fallback.isUnattended }
+              : {}),
+          }
+        : mode,
+    );
+    byId.delete(mode.id);
+  }
+  for (const remaining of byId.values()) {
+    merged.push(remaining);
+  }
+  return merged;
+}
+
 function isUnattendedMode(mode: AgentMode): boolean {
   return mode.isUnattended === true;
 }

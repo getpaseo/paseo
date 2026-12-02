@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { CreationService } from "../creation/index.js";
 
 import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
+import { isDefaultAgentCreateConfigUnattended } from "../agent/create-agent-mode.js";
 
 import type { ProviderSnapshotEntry } from "../agent/agent-sdk-types.js";
 import type { ProviderSnapshot } from "../agent/provider-snapshot-manager.js";
@@ -183,6 +184,8 @@ export interface ProviderSnapshotManagerSpies {
   >;
   listModels: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModels"]>>;
   listModes: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModes"]>>;
+  getProviderModes: ReturnType<typeof vi.fn<ProviderSnapshotManager["getProviderModes"]>>;
+  isConfigUnattended: ReturnType<typeof vi.fn<ProviderSnapshotManager["isConfigUnattended"]>>;
   resolveCreateConfig: ReturnType<typeof vi.fn<ProviderSnapshotManager["resolveCreateConfig"]>>;
   resolveDefaultModel: ReturnType<typeof vi.fn<ProviderSnapshotManager["resolveDefaultModel"]>>;
   getProviderDiagnostic: ReturnType<typeof vi.fn<ProviderSnapshotManager["getProviderDiagnostic"]>>;
@@ -233,6 +236,15 @@ export function createProviderSnapshotManagerStub(): {
   );
   const listModels = vi.fn<ProviderSnapshotManager["listModels"]>(async () => []);
   const listModes = vi.fn<ProviderSnapshotManager["listModes"]>(async () => []);
+  const getProviderModes = vi.fn<ProviderSnapshotManager["getProviderModes"]>(() => []);
+  const isConfigUnattended = vi.fn<ProviderSnapshotManager["isConfigUnattended"]>((input) =>
+    isDefaultAgentCreateConfigUnattended({
+      modeId: input.modeId,
+      config: input.config,
+      controls: input.controls,
+      availableModes: input.availableModes ? [...input.availableModes] : [],
+    }),
+  );
   const resolveCreateConfig = vi.fn<ProviderSnapshotManager["resolveCreateConfig"]>(async () => ({
     modeId: undefined,
     providerOptions: undefined,
@@ -267,6 +279,8 @@ export function createProviderSnapshotManagerStub(): {
     validateAgentConfiguration,
     listModels,
     listModes,
+    getProviderModes,
+    isConfigUnattended,
     resolveCreateConfig,
     resolveDefaultModel,
     getProviderDiagnostic,
@@ -293,6 +307,8 @@ export function createProviderSnapshotManagerStub(): {
     validateAgentConfiguration,
     listModels,
     listModes,
+    getProviderModes,
+    isConfigUnattended,
     resolveCreateConfig,
     resolveDefaultModel,
     getProviderDiagnostic,
