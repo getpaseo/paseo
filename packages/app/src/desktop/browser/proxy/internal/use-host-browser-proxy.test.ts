@@ -304,6 +304,24 @@ describe("resolveBrowserProxyPaneState", () => {
       ).toMatchObject({ kind: "connecting", effectiveRoutingMode: "host" });
     });
 
+    it("waits for a profile whose slug matches an Object property name", () => {
+      expect(
+        resolveBrowserProxyPaneState({
+          ...base,
+          routing: supportedRouting,
+          effectiveRoutingMode: "host",
+          profileSlug: "constructor",
+          proxyStatusSnapshot: {
+            serverId: "srv-remote",
+            profilePartitions: { default: hostDefault },
+            status: "ready",
+            error: null,
+            socksPort: 41234,
+          },
+        }),
+      ).toMatchObject({ kind: "connecting", effectiveRoutingMode: "host" });
+    });
+
     it("mounts the host partition of the tab's profile once it is bound", () => {
       const snapshot = {
         serverId: "srv-remote",

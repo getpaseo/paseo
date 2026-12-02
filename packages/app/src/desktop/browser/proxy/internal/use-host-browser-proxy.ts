@@ -57,7 +57,11 @@ function readPreparedHostPartition(
   snapshot: ReturnType<typeof getCachedBrowserProxyStatus>,
   profileSlug: string,
 ): string | null {
-  if (!snapshot || snapshot.socksPort === null) {
+  if (
+    !snapshot ||
+    snapshot.socksPort === null ||
+    !Object.hasOwn(snapshot.profilePartitions, profileSlug)
+  ) {
     return null;
   }
   return snapshot.profilePartitions[profileSlug] ?? null;
