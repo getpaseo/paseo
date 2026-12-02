@@ -4,6 +4,7 @@ import {
   link,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
@@ -856,7 +857,9 @@ describe("file explorer service with NFD names", () => {
 
       expect(result).toEqual({ status: "ok", path: `${nfd("설정")}/새파일.txt` });
       await expect(stat(path.join(root, nfd("설정"), "새파일.txt"))).resolves.toBeDefined();
-      await expect(stat(path.join(root, "설정".normalize("NFC")))).rejects.toThrow();
+      // One directory, not an NFC twin beside it. (APFS treats both spellings as one name, so
+      // this is the check that holds on every filesystem.)
+      expect(await readdir(root)).toHaveLength(1);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

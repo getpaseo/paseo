@@ -276,7 +276,12 @@ function mergeAdjacentRanges(indices: readonly number[]): MatchRange[] {
 
 function wordRangeAt(text: string, offset: number): MatchRange {
   let end = offset;
-  while (end < text.length && WORD_CHARACTER.test(text[end])) end += 1;
+  while (end < text.length) {
+    // A code point can span two UTF-16 units (`𠮷`); a range must never end between them.
+    const character = String.fromCodePoint(text.codePointAt(end) as number);
+    if (!WORD_CHARACTER.test(character)) break;
+    end += character.length;
+  }
   return { start: offset, length: Math.max(end - offset, 1) };
 }
 

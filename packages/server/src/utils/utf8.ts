@@ -55,6 +55,9 @@ export interface Utf8TextSubscription {
 /**
  * Text from a byte stream, with characters split across chunks put back together. Bytes still
  * held when the stream ends are flushed, as U+FFFD if they never completed.
+ *
+ * This is not `stream.setEncoding("utf8")`: that switches every other `data` listener on the
+ * stream to strings too, and the SDKs and line readers that share these pipes expect Buffers.
  */
 export function onUtf8Text({ stream, onText }: Utf8TextSubscription): void {
   const decoder = new StringDecoder("utf8");

@@ -51,6 +51,8 @@ interface ChildEntry {
   resolvedPath: string;
   kind: DirectorySuggestionKind;
   viaSymlink: boolean;
+  /** Another entry in the same directory is this name in a different Unicode normalization. */
+  hasTwinSpelling: boolean;
 }
 
 interface RawChildEntry {
@@ -97,9 +99,21 @@ interface DirectoryListCacheEntry {
   entries: RawChildEntry[];
 }
 
+// Git reports paths exactly as stored on Linux and precomposed (NFC) on macOS, where readdir
+// still reports NFD. `exact` holds them as Git printed them; `composed` holds the same paths in
+// NFC for the macOS case.
+interface GitIgnoredPaths {
+  exact: Set<string>;
+  composed: Set<string>;
+}
+
 interface GitIgnoredPathsCacheEntry {
   expiresAt: number;
-  paths: Promise<Set<string>>;
+  paths: Promise<GitIgnoredPaths>;
+}
+
+function noGitIgnoredPaths(): GitIgnoredPaths {
+  return { exact: new Set(), composed: new Set() };
 }
 
 const DEFAULT_LIMIT = 30;
@@ -189,7 +203,7 @@ export async function searchDirectoryEntries(
 
   const gitIgnoredPaths = options.respectGitIgnore
     ? await loadGitIgnoredPaths(root)
-    : new Set<string>();
+    : noGitIgnoredPaths();
   const excludedDiscoveryPaths = await resolveExistingPaths(options.excludedDiscoveryPaths ?? []);
   const input = buildSearchInput(options, root, gitIgnoredPaths, excludedDiscoveryPaths);
   if (!input) return [];
@@ -203,9 +217,22 @@ export async function searchDirectoryEntries(
 
   const ranked = await searchCandidates(input);
   const results = sortAndFormat(ranked, input.root, input.pathFormat).slice(0, input.limit);
-  return exact
-    ? [exact, ...results.filter((entry) => !sameEntry(entry, exact))].slice(0, input.limit)
-    : results;
+  return exact ? putExactFirst({ exact, results }).slice(0, input.limit) : results;
+}
+
+// The exact probe resolves the typed spelling. On a file system that ignores Unicode
+// normalization (APFS) a typed NFC name finds a file the walk lists as NFD, so the same file
+// shows up twice under two spellings. The walk's spelling is what the disk reports, so it wins.
+function putExactFirst(input: {
+  exact: DirectorySuggestionEntry;
+  results: DirectorySuggestionEntry[];
+}): DirectorySuggestionEntry[] {
+  const { exact, results } = input;
+  const sameFile = (entry: DirectorySuggestionEntry) =>
+    entry.kind === exact.kind && entry.path.normalize("NFC") === exact.path.normalize("NFC");
+  const listed = results.find((entry) => sameEntry(entry, exact)) ?? results.find(sameFile);
+  if (!listed) return [exact, ...results];
+  return [listed, ...results.filter((entry) => entry !== listed)];
 }
 
 async function searchCandidates(input: SearchInput): Promise<RankedEntry[]> {
@@ -241,7 +268,9 @@ async function resolveTypedParent(input: SearchInput): Promise<WalkStart | null>
 }
 
 async function withResolvedSpelling(visiblePath: string, resolvedPath: string): Promise<string> {
-  if (visiblePath.toLowerCase() !== resolvedPath.toLowerCase()) return visiblePath;
+  if (visiblePath.normalize("NFC").toLowerCase() !== resolvedPath.normalize("NFC").toLowerCase()) {
+    return visiblePath;
+  }
 
   // Check the entire changed suffix. A symlink can keep its basename while redirecting
   // into a parent directory that differs only in case.
@@ -269,7 +298,7 @@ async function resolveExistingPaths(paths: readonly string[]): Promise<Set<strin
 function buildSearchInput(
   options: SearchDirectoryEntriesOptions,
   root: string,
-  gitIgnoredPaths: Set<string>,
+  gitIgnoredPaths: GitIgnoredPaths,
   excludedDiscoveryPaths: Set<string>,
 ): SearchInput | null {
   const includeDirectories = options.includeDirectories ?? true;
@@ -336,7 +365,7 @@ interface SearchInput {
   maxDepth: number;
   maxEntriesScanned: number;
   confidentResultScanThreshold: number | undefined;
-  gitIgnoredPaths: Set<string>;
+  gitIgnoredPaths: GitIgnoredPaths;
   excludedDiscoveryPaths: Set<string>;
 }
 
@@ -460,7 +489,23 @@ function shouldDiscover(entry: ChildEntry, input: SearchInput): boolean {
 // resolves to a path with different ancestors, so it still needs the full walk.
 function isNewlyGitIgnored(entry: ChildEntry, input: SearchInput): boolean {
   if (entry.viaSymlink) return isGitIgnoredPath(entry.resolvedPath, input);
-  return input.gitIgnoredPaths.has(entry.resolvedPath.normalize("NFC"));
+  return isIgnoredSpelling({
+    ignored: input.gitIgnoredPaths,
+    absolutePath: entry.resolvedPath,
+    hasTwinSpelling: entry.hasTwinSpelling,
+  });
+}
+
+// An exact hit always counts. The NFC fallback is for macOS, where Git says `ページ` and readdir
+// says its NFD form for the same file. It does not apply when the directory holds both spellings
+// as separate files (Linux), because then the ignore rule named only one of them.
+function isIgnoredSpelling(input: {
+  ignored: GitIgnoredPaths;
+  absolutePath: string;
+  hasTwinSpelling: boolean;
+}): boolean {
+  if (input.ignored.exact.has(input.absolutePath)) return true;
+  return !input.hasTwinSpelling && input.ignored.composed.has(input.absolutePath.normalize("NFC"));
 }
 
 // Same reasoning as Git-ignored paths: only a symlink can land inside an excluded path without
@@ -481,7 +526,14 @@ function isInsideExcludedPath(absolutePath: string, input: SearchInput): boolean
 function isGitIgnoredPath(absolutePath: string, input: SearchInput): boolean {
   let candidate = absolutePath;
   while (candidate !== input.root && isPathInsideRoot(input.root, candidate)) {
-    if (input.gitIgnoredPaths.has(candidate.normalize("NFC"))) return true;
+    if (
+      isIgnoredSpelling({
+        ignored: input.gitIgnoredPaths,
+        absolutePath: candidate,
+        hasTwinSpelling: false,
+      })
+    )
+      return true;
     candidate = path.dirname(candidate);
   }
   return false;
@@ -798,13 +850,19 @@ async function* readChildren(directory: string): AsyncGenerator<ChildEntry> {
     }
   }
 
+  const composedNameCounts = new Map<string, number>();
   for (const rawEntry of rawEntries) {
-    const entry = await resolveChild(directory, rawEntry);
+    const composedName = rawEntry.name.normalize("NFC");
+    composedNameCounts.set(composedName, (composedNameCounts.get(composedName) ?? 0) + 1);
+  }
+  for (const rawEntry of rawEntries) {
+    const hasTwinSpelling = (composedNameCounts.get(rawEntry.name.normalize("NFC")) ?? 0) > 1;
+    const entry = await resolveChild({ directory, entry: rawEntry, hasTwinSpelling });
     if (entry) yield entry;
   }
 }
 
-async function loadGitIgnoredPaths(root: string): Promise<Set<string>> {
+async function loadGitIgnoredPaths(root: string): Promise<GitIgnoredPaths> {
   const now = Date.now();
   const cached = gitIgnoredPathsCache.get(root);
   if (cached && cached.expiresAt > now) return cached.paths;
@@ -814,20 +872,16 @@ async function loadGitIgnoredPaths(root: string): Promise<Set<string>> {
     envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
     timeout: 10_000,
   })
-    .then(
-      (result) =>
-        new Set(
-          result.stdout
-            .split("\0")
-            .filter(Boolean)
-            // Git reports precomposed (NFC) names on macOS while readdir reports NFD, so the set
-            // is keyed by NFC and every lookup normalizes.
-            .map((relativePath) =>
-              path.resolve(root, relativePath.replace(/\/$/, "")).normalize("NFC"),
-            ),
-        ),
-    )
-    .catch(() => new Set<string>());
+    .then((result) => {
+      const exact = new Set(
+        result.stdout
+          .split("\0")
+          .filter(Boolean)
+          .map((relativePath) => path.resolve(root, relativePath.replace(/\/$/, ""))),
+      );
+      return { exact, composed: new Set([...exact].map((entry) => entry.normalize("NFC"))) };
+    })
+    .catch(noGitIgnoredPaths);
 
   gitIgnoredPathsCache.set(root, {
     expiresAt: now + GIT_IGNORED_PATHS_CACHE_TTL_MS,
@@ -856,17 +910,30 @@ function toRawChildEntry(dirent: Dirent): RawChildEntry | null {
   return null;
 }
 
-async function resolveChild(directory: string, entry: RawChildEntry): Promise<ChildEntry | null> {
+async function resolveChild(input: {
+  directory: string;
+  entry: RawChildEntry;
+  hasTwinSpelling: boolean;
+}): Promise<ChildEntry | null> {
+  const { directory, entry, hasTwinSpelling } = input;
   const visiblePath = path.join(directory, entry.name);
   if (entry.kind !== "symlink") {
-    return { name: entry.name, resolvedPath: visiblePath, kind: entry.kind, viaSymlink: false };
+    return {
+      name: entry.name,
+      resolvedPath: visiblePath,
+      kind: entry.kind,
+      viaSymlink: false,
+      hasTwinSpelling,
+    };
   }
 
   const resolvedPath = await realpath(visiblePath).catch(() => null);
   if (!resolvedPath) return null;
   const info = await stat(resolvedPath).catch(() => null);
   const kind = getEntryKind(info);
-  return kind ? { name: entry.name, resolvedPath, kind, viaSymlink: true } : null;
+  return kind
+    ? { name: entry.name, resolvedPath, kind, viaSymlink: true, hasTwinSpelling: false }
+    : null;
 }
 
 function getEntryKind(info: Stats | null): DirectorySuggestionKind | null {

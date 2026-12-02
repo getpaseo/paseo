@@ -1395,6 +1395,29 @@ describe("searchDirectoryEntries with NFD filenames", () => {
     expect(results.map((entry) => entry.path)).toEqual([nfd("설정/파일.txt")]);
   });
 
+  // APFS finds the NFD file for a typed NFC path, so the exact probe and the walk both report it
+  // and must collapse to one entry. Linux keeps NFC and NFD twins as separate files, which is the
+  // closest this suite gets to that: each spelling appears once, the typed one first.
+  it("lists each spelling of a suffix match once, with the typed spelling first", async () => {
+    mkdirSync(path.join(root, "설정".normalize("NFC")));
+    writeFileSync(path.join(root, "설정".normalize("NFC"), "파일.txt".normalize("NFC")), "");
+    writeFileSync(path.join(root, "설정".normalize("NFC"), nfd("파일.txt")), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "설정/파일.txt".normalize("NFC"),
+      includeFiles: true,
+      matchMode: "suffix",
+    });
+
+    const paths = results.map((entry) => entry.path);
+    const typed = "설정/파일.txt".normalize("NFC");
+    expect(paths[0]).toBe(typed);
+    expect(paths.slice().sort()).toEqual(
+      [typed, `${"설정".normalize("NFC")}/${nfd("파일.txt")}`, nfd("설정/파일.txt")].sort(),
+    );
+  });
+
   it("matches non-contiguous Japanese characters", async () => {
     const results = await searchRelativeDirectoryEntries({
       cwd: root,
@@ -1449,5 +1472,36 @@ describe.skipIf(isWindows)("searchDirectoryEntries with Git reporting precompose
     });
 
     expect(results.map((entry) => entry.path)).toEqual([nfd("설정/파일.txt")]);
+  });
+});
+
+// Only Linux keeps a precomposed and a decomposed spelling as two files; macOS and Windows
+// treat them as one name, so the twin cannot be created there.
+describe.skipIf(!isPlatform("linux"))("searchDirectoryEntries with twin Unicode spellings", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-search-twins-")));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("ignores only the spelling the ignore rule names", async () => {
+    const composed = "café.md".normalize("NFC");
+    const decomposed = "café.md".normalize("NFD");
+    initGitRepo(root, `${composed}\n`);
+    writeFileSync(path.join(root, composed), "");
+    writeFileSync(path.join(root, decomposed), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "caf",
+      includeFiles: true,
+      respectGitIgnore: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([decomposed]);
   });
 });

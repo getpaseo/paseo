@@ -14,6 +14,11 @@ export interface NfcText {
   originalSpan(start: number, end: number): { start: number; end: number };
 }
 
+// Combining marks and conjoining Hangul vowels/finals never start a character, so they always
+// belong to the chunk before them, even when no single step of composition merges them (`a` +
+// cedilla + acute only composes once the cedilla is already there).
+const NEVER_STARTS_CHUNK = /^[\p{M}\u1160-\u11FF\uD7B0-\uD7FF]/u;
+
 const IDENTITY_SPAN = (start: number, end: number) => ({ start, end });
 
 export function toNfc(text: string): NfcText {
@@ -36,10 +41,11 @@ export function toNfc(text: string): NfcText {
   };
   for (const character of text) {
     // A character that composes with what precedes it (a voiced mark on a kana, a Hangul jamo
-    // on its syllable) belongs to the same chunk; one that does not starts a new chunk.
+    // on its syllable) or that never starts a character belongs to the same chunk; any other
+    // starts a new chunk.
     const characterNfc = character.normalize("NFC");
     const joined = (chunkText + character).normalize("NFC");
-    if (chunkText && joined !== chunkNfc + characterNfc) {
+    if (chunkText && (NEVER_STARTS_CHUNK.test(character) || joined !== chunkNfc + characterNfc)) {
       chunkText += character;
       chunkNfc = joined;
     } else {

@@ -29,4 +29,22 @@ describe("toNfc", () => {
     const text = "가".normalize("NFD");
     expect(toNfc(text).originalSpan(0, 1)).toEqual({ start: 0, end: 2 });
   });
+
+  it("composes a multi-mark sequence exactly as String.normalize does", () => {
+    // Cedilla alone does not compose with `a`; only the cedilla-then-acute sequence is canonical.
+    for (const text of [
+      "a\u0327\u0301",
+      "xa\u0327\u0301y",
+      "e\u0301\u0323",
+      "\u1100\u1161\u11A8a",
+    ]) {
+      const nfc = toNfc(text);
+      expect(nfc.value).toBe(text.normalize("NFC"));
+      expect(nfc.originalSpan(0, nfc.value.length)).toEqual({ start: 0, end: text.length });
+    }
+    const text = "xa\u0327\u0301y";
+    const nfc = toNfc(text);
+    expect(nfc.originalSpan(1, 2)).toEqual({ start: 1, end: 4 });
+    expect(nfc.originalSpan(nfc.value.length - 1, nfc.value.length)).toEqual({ start: 4, end: 5 });
+  });
 });

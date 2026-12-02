@@ -385,4 +385,10 @@ describe("CJK matching", () => {
   it("does not reduce a CJK path query to its ASCII letters", () => {
     expect(scorePathMatch("資料/app", "src/app.ts")).toBeNull();
   });
+
+  it("marks a typo'd word that starts with a surrogate-pair Han character whole", () => {
+    // 𠮷 is two UTF-16 units; a range must not end between them.
+    const query = "𠮷野yx";
+    expect(markUp(query, "𠮷野xy", { fuzzy: fuzzyPolicyForToken(query) })).toBe("[𠮷野xy]");
+  });
 });
