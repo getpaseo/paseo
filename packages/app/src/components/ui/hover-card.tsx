@@ -27,6 +27,7 @@ import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import {
   computePosition,
   displayAreaBesideObstacles,
+  fitSurfaceWidth,
   measureElement,
   type Alignment,
   type Placement,
@@ -444,6 +445,7 @@ function HoverCardSurface({
   const overlayRef = useRef<View>(null);
   const [position, setPosition] = useState<CardPosition | null>(null);
   const [bridge, setBridge] = useState<RectLike | null>(null);
+  const [maxWidth, setMaxWidth] = useState<number | undefined>(undefined);
 
   const place = useCallback(() => {
     const trigger = triggerRef.current;
@@ -457,6 +459,10 @@ function HoverCardSurface({
         triggerRect: layout.trigger,
         obstacles: isWeb ? readPresentedBrowserRects() : [],
       });
+      // A pane narrower than the card needs both a width cap and position clamping.
+      setMaxWidth(
+        displayArea.width < width ? fitSurfaceWidth({}, displayArea.width).maxWidth : undefined,
+      );
       const { x, y, actualPlacement } = computePosition({
         triggerRect: layout.trigger,
         contentSize: layout.content,
@@ -517,7 +523,10 @@ function HoverCardSurface({
         : null,
     [bridge],
   );
-  const surfaceStyle = useMemo(() => [styles.surface, style], [style]);
+  const surfaceStyle = useMemo(
+    () => [styles.surface, style, maxWidth === undefined ? undefined : { maxWidth }],
+    [style, maxWidth],
+  );
 
   return (
     <View
