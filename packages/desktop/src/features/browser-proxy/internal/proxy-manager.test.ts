@@ -6,7 +6,7 @@ import {
   type DecodedNetworkTunnelFrame,
   type NetworkTunnelFrame,
 } from "@getpaseo/protocol/network-tunnel";
-import { getHostBrowserProxyPartition } from "./partition.js";
+import { getBrowserPartition } from "../../browser-partition.js";
 import {
   createBrowserProxyManager,
   type BrowserProxyManager,
@@ -204,10 +204,13 @@ describe("BrowserProxyManager", () => {
 
     const target = "tcp://10.0.0.5:6767";
     const ready = await manager.ensureHostProxy({ serverId: "remote-1", target });
-    const expectedPartition = getHostBrowserProxyPartition("remote-1");
+    const expectedPartition = getBrowserPartition(
+      { kind: "host", serverId: "remote-1" },
+      "default",
+    );
 
     expect(ready.status).toBe("ready");
-    expect(ready.partition).toBe(expectedPartition);
+    expect(ready.profilePartitions).toEqual({ default: expectedPartition });
     expect(ready.socksPort).toBeGreaterThan(0);
     expect(manager.isAllowedHostPartition(expectedPartition)).toBe(true);
     expect(manager.isProxiedSession(sessionsByPartition.get(expectedPartition)!)).toBe(true);
@@ -304,7 +307,12 @@ describe("BrowserProxyManager", () => {
     expect(result.status).toBe("error");
     expect(result.socksPort).toBeNull();
     expect(result.error).toMatch(/resolveProxy|proxy/i);
-    expect(manager.isAllowedHostPartition(result.partition)).toBe(false);
+    expect(result.profilePartitions).toEqual({});
+    expect(
+      manager.isAllowedHostPartition(
+        getBrowserPartition({ kind: "host", serverId: "remote-broken-proxy" }, "default"),
+      ),
+    ).toBe(false);
   });
 
   test("keeps socksPort null on initial tunnel failure, and preserves socksPort across later reconnect errors", async () => {
@@ -335,7 +343,7 @@ describe("BrowserProxyManager", () => {
     const initialFail = await manager.ensureHostProxy({ serverId: "remote-flaky", target });
     expect(initialFail.status).toBe("error");
     expect(initialFail.socksPort).toBeNull();
-    expect(manager.isAllowedHostPartition(initialFail.partition)).toBe(false);
+    expect(initialFail.profilePartitions).toEqual({});
 
     failTicket = false;
     const ready = await manager.ensureHostProxy({ serverId: "remote-flaky", target });
@@ -361,5 +369,86 @@ describe("BrowserProxyManager", () => {
     });
     expect(recovered.status).toBe("ready");
     expect(recovered.socksPort).toBe(ready.socksPort);
+  });
+
+  test("binds every profile session on a host to the same SOCKS5 port and tunnel", async () => {
+    const sessionsByPartition = new Map<string, ReturnType<typeof createFakeSession>>();
+    const wires: Array<ReturnType<typeof createEchoTunnelWire>> = [];
+    const statuses: BrowserProxyStatusSnapshot[] = [];
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async () => {
+        const created = createEchoTunnelWire();
+        wires.push(created);
+        return created.wire;
+      },
+      getSessionForPartition: (partition) => {
+        let session = sessionsByPartition.get(partition);
+        if (!session) {
+          session = createFakeSession();
+          sessionsByPartition.set(partition, session);
+        }
+        return session;
+      },
+      onStatusChange: (status) => statuses.push(status),
+    });
+    managers.push(manager);
+
+    const route = { kind: "host", serverId: "remote-profiles" } as const;
+    const defaultPartition = getBrowserPartition(route, "default");
+    const workPartition = getBrowserPartition(route, "work");
+    const target = "tcp://10.0.0.20:6767";
+
+    const [first, second] = await Promise.all([
+      manager.ensureHostProxy({ serverId: "remote-profiles", target }),
+      manager.ensureHostProxy({ serverId: "remote-profiles", target, profileSlug: "work" }),
+    ]);
+
+    expect(first.socksPort).toBeGreaterThan(0);
+    expect(second.socksPort).toBe(first.socksPort);
+    expect(second.profilePartitions).toEqual({ default: defaultPartition, work: workPartition });
+    expect(manager.getHostProxyStatus("remote-profiles")?.profilePartitions).toEqual({
+      default: defaultPartition,
+      work: workPartition,
+    });
+    expect(statuses.at(-1)?.profilePartitions).toEqual({
+      default: defaultPartition,
+      work: workPartition,
+    });
+    for (const partition of [defaultPartition, workPartition]) {
+      const session = sessionsByPartition.get(partition)!;
+      expect(session.lastProxyConfig?.proxyRules).toBe(`socks5://127.0.0.1:${first.socksPort}`);
+      expect(manager.isAllowedHostPartition(partition)).toBe(true);
+      expect(manager.isProxiedSession(session)).toBe(true);
+    }
+    expect(manager.listKnownPartitions().sort()).toEqual([defaultPartition, workPartition].sort());
+    expect(wires).toHaveLength(1);
+
+    const reply = await socks5ConnectAndExchange(first.socksPort!, "localhost", 5173, "work");
+    expect(reply).toBe("ECHO:work");
+    expect(wires).toHaveLength(1);
+
+    await manager.releaseHostProxy("remote-profiles");
+    expect(manager.isAllowedHostPartition(defaultPartition)).toBe(false);
+    expect(manager.isAllowedHostPartition(workPartition)).toBe(false);
+  });
+
+  test("refuses to bind an invalid profile slug", async () => {
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async () => createEchoTunnelWire().wire,
+      getSessionForPartition: () => createFakeSession(),
+    });
+    managers.push(manager);
+
+    await expect(
+      manager.ensureHostProxy({
+        serverId: "remote-invalid",
+        target: "tcp://10.0.0.21:6767",
+        profileSlug: "Not Valid",
+      }),
+    ).rejects.toThrow(/profile/i);
   });
 });

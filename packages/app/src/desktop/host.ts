@@ -177,7 +177,8 @@ export type DesktopBrowserProxyStatus = "idle" | "connecting" | "ready" | "recon
 
 export interface DesktopBrowserProxyStatusSnapshot {
   serverId: string;
-  partition: string;
+  /** Profile slug -> partition, for every profile session bound to this host's proxy. */
+  profilePartitions: Record<string, string>;
   status: DesktopBrowserProxyStatus;
   error: string | null;
   socksPort: number | null;
@@ -218,6 +219,7 @@ export interface DesktopBrowserBridge {
   ensureHostProxy?: (input: {
     serverId: string;
     target: HostTransportSpec;
+    profileSlug?: string;
     forceReconnect?: boolean;
   }) => Promise<DesktopBrowserProxyStatusSnapshot>;
   updateHostProxyTarget?: (input: { serverId: string; target: HostTransportSpec }) => Promise<void>;

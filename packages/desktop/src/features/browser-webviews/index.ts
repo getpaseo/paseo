@@ -1,6 +1,5 @@
 import { webContents as allWebContents, type WebContents } from "electron";
-import { isPaseoBrowserProfilePartition } from "../browser-profile.js";
-import { isHostBrowserProxyPartition } from "../browser-proxy/partition.js";
+import { parseBrowserPartition } from "../browser-partition.js";
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
   buildBrowserPopupWebPreferences,
@@ -52,13 +51,12 @@ export function isPaseoBrowserWebviewAttach(input: {
   if (!isAllowedBrowserWebviewUrl(input.src)) {
     return false;
   }
-  if (isPaseoBrowserProfilePartition(input.partition)) {
-    return true;
+  const parsed = parseBrowserPartition(input.partition);
+  if (!parsed || !input.partition) {
+    return false;
   }
-  return (
-    isHostBrowserProxyPartition(input.partition) &&
-    (input.isAllowedHostPartition?.(input.partition) ?? false)
-  );
+  // A host-routed partition attaches only once main bound its session to the host proxy.
+  return parsed.route === "local" || (input.isAllowedHostPartition?.(input.partition) ?? false);
 }
 
 export function listRegisteredPaseoBrowserIds(): string[] {
@@ -83,14 +81,11 @@ export function registerAttachedPaseoBrowser(input: RegisterAttachedBrowserInput
   if (!guest || guest.isDestroyed() || guest.hostWebContents !== input.sender) {
     return false;
   }
-  const sessionMatchesProfile =
-    isPaseoBrowserProfilePartition(input.partition) &&
-    guest.session === input.sessionFromPartition(input.partition);
-  const sessionMatchesHostProxy =
-    isHostBrowserProxyPartition(input.partition) &&
-    guest.session === input.sessionFromPartition(input.partition) &&
-    (input.isAllowedHostSession?.(guest.session) ?? false);
-  if (!sessionMatchesProfile && !sessionMatchesHostProxy) {
+  const parsed = parseBrowserPartition(input.partition);
+  if (!parsed || guest.session !== input.sessionFromPartition(input.partition)) {
+    return false;
+  }
+  if (parsed.route === "host" && !(input.isAllowedHostSession?.(guest.session) ?? false)) {
     return false;
   }
 
