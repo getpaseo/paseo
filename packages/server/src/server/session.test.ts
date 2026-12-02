@@ -4499,6 +4499,55 @@ describe("session workspace descriptors", () => {
     }
   });
 
+  test("signals rejected requestless audio and dictation once per burst", async () => {
+    const pending = deferred<void>();
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      maxInflightRequests: 4,
+      messages,
+      agentManager: {
+        getAgent: vi.fn(() => ({ lifecycle: "running" })),
+        clearAgentAttention: vi.fn(() => pending.promise),
+      },
+    });
+    const requests = Array.from({ length: 4 }, () =>
+      session.handleMessage({ type: "clear_agent_attention", agentId: "agent" }),
+    );
+
+    try {
+      expect(session.getRuntimeMetrics().inflightRequests).toBe(4);
+      const audio = { audio: "AA==", format: "audio/pcm;rate=16000;bits=16" };
+      for (const seq of [0, 1]) {
+        await session.handleMessage({ type: "voice_audio_chunk", ...audio, isLast: false });
+        await session.handleMessage({
+          type: "dictation_stream_chunk",
+          dictationId: "dictation",
+          seq,
+          ...audio,
+        });
+      }
+
+      expect.soft(messages.filter((message) => message.type === "rpc_error")).toMatchObject([
+        {
+          payload: {
+            requestId: "resource_limit:voice_audio_chunk",
+            requestType: "voice_audio_chunk",
+            code: "resource_limit",
+          },
+        },
+      ]);
+      expect
+        .soft(messages.filter((message) => message.type === "dictation_stream_error"))
+        .toMatchObject([
+          { payload: { dictationId: "dictation", reasonCode: "resource_limit", retryable: true } },
+        ]);
+    } finally {
+      pending.resolve(undefined);
+      await Promise.allSettled(requests);
+      await session.cleanup();
+    }
+  });
+
   test("fetch_workspaces_request includes project placement for a GitHub-backed workspace", async () => {
     const messages: unknown[] = [];
     const workspace = {
