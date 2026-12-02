@@ -140,6 +140,11 @@ export interface ProviderSnapshotEntry {
   defaultModeId?: string | null;
   /** The provider can run a session behind an `agent.open.before` wrap. Absent means it cannot. */
   launchWrap?: boolean;
+  /**
+   * The provider applies Paseo's instructions: an agent's saved system prompt, the host's
+   * instructions and plugin `appendSystemPrompt`. Absent means the provider receives none of them.
+   */
+  systemPrompt?: boolean;
   /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
   shownModels?: string[];
 }

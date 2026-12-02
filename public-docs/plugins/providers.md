@@ -207,6 +207,10 @@ A cancel can arrive after the request finished. Ignore a `requestId` you no long
 prompt, MCP servers, tool policy, model, mode, `providerOptions`, and persistence
 preference.
 
+`config.systemPrompt` joins the agent's saved prompt, the host's instructions and plugin
+instructions. When your sessions apply it, set `systemPrompt: true` on the registration. Paseo
+publishes it in the provider snapshot, so plugins know their instructions reach your provider.
+
 For persisted host-scoped plugin settings, use the handle returned by `server.registerSettings()`.
 Read it in catalog and session callbacks, and subscribe when the provider keeps in-memory
 configuration. See [settings](./reference.md#persisted-values) for the `read()` and `subscribe()`

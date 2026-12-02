@@ -908,6 +908,7 @@ export class PluginService {
           docsUrl: provider.docsUrl,
           command: provider.command,
           launchWrap: provider.launchWrap,
+          systemPrompt: provider.systemPrompt,
           requiresConfiguration: provider.requiresConfiguration,
           catalogRefresh: provider.catalogRefresh,
           status: provider.hasStatus

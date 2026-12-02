@@ -613,6 +613,35 @@ export default function contribute(server) {
     }
   });
 
+  it("carries a provider's system prompt declaration from the plugin process to its definition", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const directory = await createPlugin(
+      "provider-system-prompt",
+      `import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+export default function contribute(server) {
+  server.registerProvider({ ...runAcpProvider({ id: "prompted-agent", label: "Prompted", command: ["agent", "acp"] }), systemPrompt: true });
+  server.registerProvider(runAcpProvider({ id: "plain-agent", label: "Plain", command: ["agent", "acp"] }));
+  return () => {};
+}`,
+    );
+    const service = createService(home);
+
+    await service.start();
+    try {
+      await service.installDirectory({ path: directory });
+      const registrations = service.getProviderRegistrations();
+      expect(registrations.find(({ id }) => id === "prompted-agent")?.systemPrompt).toBe(true);
+      expect(registrations.find(({ id }) => id === "plain-agent")?.systemPrompt).toBeUndefined();
+      const registry = new PluginAgentClientRegistry(pino({ level: "silent" }));
+      registry.replace(registrations);
+      expect(registry.definitions()["prompted-agent"]?.supportsSystemPrompt).toBe(true);
+      expect(registry.definitions()["plain-agent"]?.supportsSystemPrompt).toBe(false);
+    } finally {
+      await service.stopAllPlugins();
+    }
+  });
+
   it("publishes provider registrations only while their plugin is running", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);

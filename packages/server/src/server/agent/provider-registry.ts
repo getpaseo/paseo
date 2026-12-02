@@ -79,6 +79,8 @@ export interface ProviderDefinition extends AgentProviderDefinition {
   derivedFromProviderId: string | null;
   supportsExactMcpPreapproval: boolean;
   supportsLaunchWrap: boolean;
+  /** Sessions apply the composed system prompt (saved, daemon and plugin instructions). */
+  supportsSystemPrompt: boolean;
   applyToolPolicy: (
     config: AgentSessionConfig,
     toolPolicy: ToolPolicy | undefined,
@@ -115,6 +117,7 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
   iconSvg?: string;
   supportsExactMcpPreapproval: boolean;
   supportsLaunchWrap: boolean;
+  supportsSystemPrompt: boolean;
   createClient: (logger: Logger, runtimeSettings?: ProviderRuntimeSettings) => AgentClient;
 }
 
@@ -164,17 +167,32 @@ interface ProviderContract {
   supportsExactMcpPreapproval: boolean;
   /** Sessions spawn their harness behind an `agent.open.before` wrap. */
   supportsLaunchWrap?: boolean;
+  /** Sessions apply the composed system prompt. ACP has no standard field for one. */
+  supportsSystemPrompt?: boolean;
   applyToolPolicy?: (provider: string, toolPolicy: ToolPolicy) => ToolPolicy;
 }
 
 // Every built-in provider that starts a local harness honors a wrap; the mock providers start none.
+// Copilot and the other ACP providers get no instructions: ACP has no system prompt field.
 const PROVIDER_CONTRACTS: Record<string, ProviderContract> = {
-  claude: { supportsExactMcpPreapproval: true, supportsLaunchWrap: true },
-  codex: { supportsExactMcpPreapproval: true, supportsLaunchWrap: true },
+  claude: {
+    supportsExactMcpPreapproval: true,
+    supportsLaunchWrap: true,
+    supportsSystemPrompt: true,
+  },
+  codex: {
+    supportsExactMcpPreapproval: true,
+    supportsLaunchWrap: true,
+    supportsSystemPrompt: true,
+  },
   copilot: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true },
-  opencode: { supportsExactMcpPreapproval: true, supportsLaunchWrap: true },
-  pi: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true },
-  omp: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true },
+  opencode: {
+    supportsExactMcpPreapproval: true,
+    supportsLaunchWrap: true,
+    supportsSystemPrompt: true,
+  },
+  pi: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true, supportsSystemPrompt: true },
+  omp: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true, supportsSystemPrompt: true },
 };
 
 const UNSUPPORTED_PROVIDER_CONTRACT: ProviderContract = {
@@ -773,6 +791,7 @@ function createRegistryEntry(
     derivedFromProviderId: resolved.derivedFromProviderId,
     supportsExactMcpPreapproval: resolved.contract.supportsExactMcpPreapproval,
     supportsLaunchWrap: resolved.contract.supportsLaunchWrap === true,
+    supportsSystemPrompt: resolved.contract.supportsSystemPrompt === true,
     applyToolPolicy: (config, toolPolicy) => {
       if (toolPolicy && !resolved.contract.supportsExactMcpPreapproval) {
         throw new ToolPolicyUnsupportedError(provider);
@@ -1031,6 +1050,7 @@ export function buildProviderRegistry(
         contract: {
           supportsExactMcpPreapproval: definition.supportsExactMcpPreapproval,
           supportsLaunchWrap: definition.supportsLaunchWrap,
+          supportsSystemPrompt: definition.supportsSystemPrompt,
         },
       }),
     );

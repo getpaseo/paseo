@@ -1168,6 +1168,7 @@ function createPluginProviderDefinition(
     // ProviderRuntime.openSession refuses it with ToolPolicyUnsupportedError when it is not offered.
     supportsExactMcpPreapproval: true,
     supportsLaunchWrap: registration.launchWrap === true,
+    supportsSystemPrompt: registration.systemPrompt === true,
     createClient,
   };
 }

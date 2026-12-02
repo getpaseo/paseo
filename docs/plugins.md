@@ -480,6 +480,11 @@ each live session. A plugin start, stop, or reload reruns only that plugin's cal
 swaps its tools in place, and reopens a session only when its launch would differ. A reopen closes
 the provider process, so a reload must not reopen agents the plugin does not change.
 
+Instructions (`appendSystemPrompt`, the daemon's, the agent's saved prompt) reach only providers whose
+snapshot entry has `systemPrompt: true`: `supportsSystemPrompt` in the contract table in
+`provider-registry.ts`, or `ProviderRegistration.systemPrompt` for a plugin provider. ACP has no
+system prompt field, so the ACP providers do not declare it.
+
 ### Launch wrap
 
 An `agent.open.before` result can carry `wrap: [executable, ...args]`. The provider then starts that

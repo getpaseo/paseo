@@ -575,6 +575,29 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("loading entries report which providers apply the system prompt", () => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        "my-claude": { extends: "claude", label: "My Claude" },
+        "my-acp": { extends: "acp", label: "My ACP", command: ["my-acp"] },
+      },
+    });
+    try {
+      const snapshot = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry);
+      const byProvider = (provider: string) =>
+        snapshot.find((entry) => entry.provider === provider);
+      for (const provider of ["claude", "codex", "opencode", "pi", "omp", "my-claude"]) {
+        expect(byProvider(provider)?.systemPrompt).toBe(true);
+      }
+      for (const provider of ["copilot", "my-acp"]) {
+        expect(byProvider(provider)?.systemPrompt).toBeUndefined();
+      }
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("providerOverrides with enabled:false marks the provider as unavailable without probing", async () => {
     const isAvailable = vi.fn(async () => true);
     const fetchCatalog = vi.fn(async () => ({
