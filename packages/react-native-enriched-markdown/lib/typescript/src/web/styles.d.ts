@@ -11,6 +11,7 @@ export declare const parseErrorFallbackStyle: CSSProperties;
 export interface Styles {
     paragraph: CSSProperties;
     paragraphInBlockquote: CSSProperties;
+    paragraphInList: CSSProperties;
     h1: CSSProperties;
     h2: CSSProperties;
     h3: CSSProperties;

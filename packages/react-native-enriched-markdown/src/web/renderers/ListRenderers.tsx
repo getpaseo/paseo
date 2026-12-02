@@ -114,12 +114,8 @@ function ListItemRenderer({
             </span>
           );
         }
-        const paragraphStyle = {
-          marginTop: style.paragraph.marginBottom,
-          marginBottom: 0,
-        };
         return (
-          <p key={childIndex} style={paragraphStyle}>
+          <p key={childIndex} style={styles.paragraphInList}>
             {leadingCheckbox}
             <span style={checkedStyle}>{renderChildren(child)}</span>
           </p>

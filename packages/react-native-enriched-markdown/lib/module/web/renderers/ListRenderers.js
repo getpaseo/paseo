@@ -91,12 +91,8 @@ function ListItemRenderer({
           })]
         }, childIndex);
       }
-      const paragraphStyle = {
-        marginTop: style.paragraph.marginBottom,
-        marginBottom: 0
-      };
       return /*#__PURE__*/_jsxs("p", {
-        style: paragraphStyle,
+        style: styles.paragraphInList,
         children: [leadingCheckbox, /*#__PURE__*/_jsx("span", {
           style: checkedStyle,
           children: renderChildren(child)

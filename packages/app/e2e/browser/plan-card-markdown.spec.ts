@@ -27,6 +27,8 @@ test("keeps a concluding paragraph below its nested list", async ({ page }) => {
         "  ```",
         "",
         "  Task conclusion.",
+        "",
+        "  Another task paragraph.",
         "- [ ]",
       ].join("\n"),
     },
@@ -71,7 +73,14 @@ async function expectTaskListBlocksRemainSeparate(page: Page) {
   const task = page.getByRole("listitem").filter({ has: checkedTask });
   await expect(task.getByText("Nested item", { exact: true })).toBeVisible();
   await expect(task.getByText("code stays separate", { exact: true })).toBeVisible();
-  await expect(task.getByText("Task conclusion.", { exact: true })).toBeVisible();
+  const conclusion = task.getByRole("paragraph").filter({ hasText: "Task conclusion." });
+  const nextParagraph = task.getByRole("paragraph").filter({ hasText: "Another task paragraph." });
+  await expect(nextParagraph).toBeVisible();
+  const conclusionBox = await conclusion.boundingBox();
+  const nextBox = await nextParagraph.boundingBox();
+  expect(nextBox!.y, "The final list keeps a gap between paragraphs").toBeGreaterThan(
+    conclusionBox!.y + conclusionBox!.height,
+  );
   const emptyTask = page.getByRole("checkbox", { name: "Task:", exact: true });
   await expect(emptyTask).toBeVisible();
   await expect(emptyTask).not.toBeChecked();

@@ -558,6 +558,7 @@ export const parseErrorFallbackStyle: CSSProperties = {
 export interface Styles {
   paragraph: CSSProperties;
   paragraphInBlockquote: CSSProperties;
+  paragraphInList: CSSProperties;
   h1: CSSProperties;
   h2: CSSProperties;
   h3: CSSProperties;
@@ -605,6 +606,7 @@ export function buildStyles(style: MarkdownStyleInternal): Styles {
   const result: Styles = {
     paragraph: paragraphStyle(style),
     paragraphInBlockquote: paragraphInBlockquoteStyle(style),
+    paragraphInList: { marginTop: style.paragraph.marginBottom, marginBottom: 0 },
     h1: headingStyle(style, '1'),
     h2: headingStyle(style, '2'),
     h3: headingStyle(style, '3'),
