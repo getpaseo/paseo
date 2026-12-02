@@ -115,6 +115,10 @@ function makeManagedAgent(args: {
 
 function createImportWorkspace(
   workspaceId: string,
+  options?: {
+    archivedAt?: string | null;
+    onDisableLegacyArchiveRestoreFallback?: () => void;
+  },
 ): Pick<WorkspaceProvisioningService, "runInImportWorkspace"> {
   return {
     async runInImportWorkspace(input, operation) {
@@ -126,9 +130,14 @@ function createImportWorkspace(
         displayName: "imported",
         createdAt: "2026-04-30T00:00:00.000Z",
         updatedAt: "2026-04-30T00:00:00.000Z",
+        archivedAt: options?.archivedAt ?? null,
       });
       return {
-        value: await operation(workspace),
+        value: await operation(workspace, {
+          disableLegacyArchiveRestoreFallback: () => {
+            options?.onDisableLegacyArchiveRestoreFallback?.();
+          },
+        }),
         createdWorkspace: null,
       };
     },
@@ -807,7 +816,12 @@ class ProviderImportHarness {
     };
   }
 
-  import(input: { providerHandleId: string; cwd?: string; labels?: Record<string, string> }) {
+  import(input: {
+    providerHandleId: string;
+    cwd?: string;
+    labels?: Record<string, string>;
+    workspaceProvisioning?: Pick<WorkspaceProvisioningService, "runInImportWorkspace">;
+  }) {
     return importProviderSession({
       request: {
         requestId: "import-thread",
@@ -816,7 +830,7 @@ class ProviderImportHarness {
         cwd: input.cwd,
         labels: input.labels,
       },
-      workspaceProvisioning: createImportWorkspace("ws-restored"),
+      workspaceProvisioning: input.workspaceProvisioning ?? createImportWorkspace("ws-restored"),
       agentManager: this.manager,
       agentStorage: this.storage,
       logger: createTestLogger(),
@@ -982,4 +996,53 @@ test("importProviderSession requires cwd from the selected provider row", async 
   await expect(harness.import({ providerHandleId: "thread-imported" })).rejects.toThrow(
     "Import requires cwd from the selected provider session",
   );
+});
+
+test("importProviderSession disables legacy workspace restore fallback only when reimporting an exact-stamp workspace agent", async () => {
+  const workspaceArchivedAt = "2026-04-30T12:00:00.000Z";
+  const matchingHarness = await ProviderImportHarness.create({ sessionId: "thread-matching" });
+  await matchingHarness.seed(
+    makeStoredProviderSession({
+      id: matchingHarness.snapshot.id,
+      workspaceId: "ws-archived",
+      cwd: matchingHarness.snapshot.cwd,
+      sessionId: "thread-matching",
+      archivedAt: workspaceArchivedAt,
+    }),
+  );
+  let matchingDisabledCount = 0;
+  await matchingHarness.import({
+    providerHandleId: "thread-matching",
+    cwd: matchingHarness.snapshot.cwd,
+    workspaceProvisioning: createImportWorkspace("ws-archived", {
+      archivedAt: workspaceArchivedAt,
+      onDisableLegacyArchiveRestoreFallback: () => {
+        matchingDisabledCount += 1;
+      },
+    }),
+  });
+  expect(matchingDisabledCount).toBe(1);
+
+  const separateHarness = await ProviderImportHarness.create({ sessionId: "thread-separate" });
+  await separateHarness.seed(
+    makeStoredProviderSession({
+      id: separateHarness.snapshot.id,
+      workspaceId: "ws-archived",
+      cwd: separateHarness.snapshot.cwd,
+      sessionId: "thread-separate",
+      archivedAt: "2026-04-30T11:59:59.000Z",
+    }),
+  );
+  let separateDisabledCount = 0;
+  await separateHarness.import({
+    providerHandleId: "thread-separate",
+    cwd: separateHarness.snapshot.cwd,
+    workspaceProvisioning: createImportWorkspace("ws-archived", {
+      archivedAt: workspaceArchivedAt,
+      onDisableLegacyArchiveRestoreFallback: () => {
+        separateDisabledCount += 1;
+      },
+    }),
+  });
+  expect(separateDisabledCount).toBe(0);
 });

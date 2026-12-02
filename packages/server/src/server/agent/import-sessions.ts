@@ -11,7 +11,10 @@ import type { AgentPersistenceHandle, AgentProvider } from "./agent-sdk-types.js
 import { ensureAgentLoaded, type AgentLoaderManager } from "./agent-loading.js";
 import { unarchiveAgentState } from "./agent-prompt.js";
 import { toRecentProviderSessionDescriptorPayload } from "./agent-projections.js";
-import type { WorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import type {
+  ImportWorkspaceOperationContext,
+  WorkspaceProvisioningService,
+} from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type {
   FetchRecentProviderSessionsRequestMessage,
@@ -202,7 +205,7 @@ export async function importProviderSession(
         requestedWorkspaceId: input.request.workspaceId,
         newWorkspace: input.request.newWorkspace,
       },
-      (workspace) => importProviderSessionNow(input, cwd, workspace.workspaceId),
+      (workspace, context) => importProviderSessionNow(input, cwd, workspace, context),
     );
     return { ...placement.value, createdWorkspace: placement.createdWorkspace };
   });
@@ -211,9 +214,11 @@ export async function importProviderSession(
 async function importProviderSessionNow(
   input: ImportProviderSessionInput,
   cwd: string,
-  workspaceId: string,
+  workspace: PersistedWorkspaceRecord,
+  context: ImportWorkspaceOperationContext,
 ): Promise<ImportedProviderSession> {
   const { provider, providerHandleId, labels } = input.request;
+  const workspaceId = workspace.workspaceId;
 
   const currentRecords = await input.agentStorage.listByProviderSession(provider, providerHandleId);
   const allMatchingRecords = await input.agentStorage.listByProviderSession(
@@ -248,6 +253,13 @@ async function importProviderSessionNow(
         agentStorage: input.agentStorage,
         logger: input.logger,
       });
+      if (
+        workspace.archivedAt &&
+        archivedRecord.workspaceId === workspaceId &&
+        archivedRecord.archivedAt === workspace.archivedAt
+      ) {
+        context.disableLegacyArchiveRestoreFallback();
+      }
       return {
         snapshot,
         timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,

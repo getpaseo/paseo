@@ -1044,6 +1044,57 @@ test("runInImportWorkspace keeps an archived workspace archived when an untarget
   expect(unarchivedWorkspaceAgentsCount).toBe(0);
 });
 
+test("runInImportWorkspace disables legacy archive restore fallback when requested by the import operation", async () => {
+  const cwd = path.join(tmpDir, "archived-import-no-legacy-fallback");
+  mkdirSync(cwd);
+  const restoreRequests: Array<{
+    workspaceId: string;
+    archivedAt: string;
+    allowLegacyFallback?: boolean;
+  }> = [];
+  const trackedProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async (request) => {
+      restoreRequests.push(request);
+    },
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: gitService(),
+    isDirectory,
+    logger,
+  });
+  const workspace = await trackedProvisioning.createWorkspaceForDirectory(cwd);
+  await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
+
+  await trackedProvisioning.runInImportWorkspace({ cwd }, async (_target, context) => {
+    context.disableLegacyArchiveRestoreFallback();
+    return "ok";
+  });
+
+  expect(restoreRequests).toEqual([
+    {
+      workspaceId: workspace.workspaceId,
+      archivedAt: ARCHIVED_AT,
+      allowLegacyFallback: false,
+    },
+  ]);
+
+  await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
+  await trackedProvisioning.runInImportWorkspace({ cwd }, async () => "ok");
+
+  expect(restoreRequests).toEqual([
+    {
+      workspaceId: workspace.workspaceId,
+      archivedAt: ARCHIVED_AT,
+      allowLegacyFallback: false,
+    },
+    {
+      workspaceId: workspace.workspaceId,
+      archivedAt: ARCHIVED_AT,
+      allowLegacyFallback: true,
+    },
+  ]);
+});
+
 test.each(["missing", "archived"] as const)(
   "runInImportWorkspace rejects a %s requested workspace before importing",
   async (state) => {

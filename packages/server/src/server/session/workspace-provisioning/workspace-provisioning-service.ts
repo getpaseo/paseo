@@ -40,6 +40,10 @@ export interface ImportWorkspaceInput {
   newWorkspace?: boolean;
 }
 
+export interface ImportWorkspaceOperationContext {
+  disableLegacyArchiveRestoreFallback(): void;
+}
+
 export interface ImportWorkspaceResult<T> {
   value: T;
   createdWorkspace: PersistedWorkspaceRecord | null;
@@ -75,7 +79,10 @@ export interface CreateWorktreeWorkspaceInput {
 export interface WorkspaceProvisioningService {
   runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
-    operation: (workspace: PersistedWorkspaceRecord) => Promise<T>,
+    operation: (
+      workspace: PersistedWorkspaceRecord,
+      context: ImportWorkspaceOperationContext,
+    ) => Promise<T>,
   ): Promise<ImportWorkspaceResult<T>>;
   findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
   resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
@@ -111,6 +118,10 @@ export class WorkspaceProvisioningError extends Error {
   }
 }
 
+const NOOP_IMPORT_WORKSPACE_CONTEXT: ImportWorkspaceOperationContext = {
+  disableLegacyArchiveRestoreFallback() {},
+};
+
 export function createWorkspaceProvisioningService(deps: {
   unarchiveWorkspaceAgents: (request: WorkspaceArchiveRestoreRequest) => Promise<void>;
   serverId?: string;
@@ -141,7 +152,10 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
-    operation: (workspace: PersistedWorkspaceRecord) => Promise<T>,
+    operation: (
+      workspace: PersistedWorkspaceRecord,
+      context: ImportWorkspaceOperationContext,
+    ) => Promise<T>,
   ): Promise<ImportWorkspaceResult<T>> {
     if (input.requestedWorkspaceId) {
       const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
@@ -156,7 +170,7 @@ export function createWorkspaceProvisioningService(deps: {
         throw new Error(`Import cwd does not match workspace: ${workspace.workspaceId}`);
       }
       return {
-        value: await operation(workspace),
+        value: await operation(workspace, NOOP_IMPORT_WORKSPACE_CONTEXT),
         createdWorkspace: null,
       };
     }
@@ -167,17 +181,26 @@ export function createWorkspaceProvisioningService(deps: {
       if (existing && !existing.archivedAt) {
         const workspace = await refreshWorkspaceRecord(existing);
         return {
-          value: await operation(workspace),
+          value: await operation(workspace, NOOP_IMPORT_WORKSPACE_CONTEXT),
           createdWorkspace: null,
         };
       }
       if (existing?.archivedAt) {
         // Wait for the import to succeed before unarchiving the workspace (and its
         // agents), so a failed import does not resurrect an archived workspace.
-        const value = await operation(existing);
+        let allowLegacyFallback = true;
+        const value = await operation(existing, {
+          disableLegacyArchiveRestoreFallback: () => {
+            allowLegacyFallback = false;
+          },
+        });
         const latest = (await workspaceRegistry.get(existing.workspaceId)) ?? existing;
         if (latest.archivedAt) {
-          await ensureWorkspaceRecordUnarchived(latest);
+          // If the import already cleared the only exact archive stamp, falling back
+          // to the legacy 60s window would restore separately archived agents.
+          const useLegacyFallback =
+            latest.archivedAt === existing.archivedAt ? allowLegacyFallback : true;
+          await ensureWorkspaceRecordUnarchived(latest, latest.archivedAt, useLegacyFallback);
         }
         return {
           value,
@@ -196,7 +219,7 @@ export function createWorkspaceProvisioningService(deps: {
 
     try {
       return {
-        value: await operation(createdWorkspace),
+        value: await operation(createdWorkspace, NOOP_IMPORT_WORKSPACE_CONTEXT),
         createdWorkspace,
       };
     } catch (error) {
@@ -543,8 +566,9 @@ export function createWorkspaceProvisioningService(deps: {
     workspace: PersistedWorkspaceRecord;
     next: PersistedWorkspaceRecord | null;
     archivedAt: string | null;
+    allowLegacyFallback: boolean;
   }): Promise<PersistedWorkspaceRecord> {
-    const { workspace, next, archivedAt } = input;
+    const { workspace, next, archivedAt, allowLegacyFallback } = input;
     const deferPublish = Boolean(
       archivedAt && workspaceRegistry.publishUpsert && (next || workspaceRegistry.deferBroadcast),
     );
@@ -568,7 +592,7 @@ export function createWorkspaceProvisioningService(deps: {
         await deps.unarchiveWorkspaceAgents({
           workspaceId: workspace.workspaceId,
           archivedAt,
-          allowLegacyFallback: Boolean(workspace.archivedAt),
+          allowLegacyFallback,
         });
       } finally {
         if (deferPublish) {
@@ -582,6 +606,7 @@ export function createWorkspaceProvisioningService(deps: {
   async function ensureWorkspaceRecordUnarchived(
     workspace: PersistedWorkspaceRecord,
     archivedAt = workspace.archivedAt,
+    allowLegacyFallback = Boolean(workspace.archivedAt),
   ): Promise<PersistedWorkspaceRecord> {
     const project = await projectRegistry.get(workspace.projectId);
     if (!project) throw new Error(`Unknown project: ${workspace.projectId}`);
@@ -629,7 +654,7 @@ export function createWorkspaceProvisioningService(deps: {
         });
       }
     }
-    return commitUnarchivedWorkspaceAndAgents({ workspace, next, archivedAt });
+    return commitUnarchivedWorkspaceAndAgents({ workspace, next, archivedAt, allowLegacyFallback });
   }
 
   async function refreshWorkspaceRecord(
