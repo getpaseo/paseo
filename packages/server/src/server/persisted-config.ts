@@ -285,6 +285,7 @@ export const PersistedConfigSchema = z
           .describe(
             'Express trusted proxy setting for X-Forwarded-* headers. Defaults to ["loopback"]. Use true only when the final trusted proxy overwrites client-supplied forwarded headers.',
           ),
+        // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
         mcp: z
           .object({
             enabled: z.boolean().optional(),
@@ -292,7 +293,23 @@ export const PersistedConfigSchema = z
           })
           .passthrough()
           .optional(),
+        tools: z
+          .object({
+            enabled: z.boolean().optional(),
+            groups: z
+              .object({
+                orchestration: z.boolean().optional(),
+                schedules: z.boolean().optional(),
+                changeRequests: z.boolean().optional(),
+                browser: z.boolean().optional(),
+              })
+              .strict()
+              .optional(),
+          })
+          .strict()
+          .optional(),
         usage: z.object({ enabled: z.boolean().optional() }).optional(),
+        // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
         browserTools: z
           .object({
             enabled: z.boolean().optional(),
@@ -333,30 +350,28 @@ export const PersistedConfigSchema = z
           })
           .strict()
           .optional(),
+        // COMPAT(serviceProxyRemoved): added in v0.19.0, remove after 2027-06-01.
+        // Parsed and ignored so existing config.json files do not fail strict validation on boot.
         serviceProxy: z
           .object({
-            // COMPAT(serviceProxyEnabled): added 2026-06-02, remove after 2026-12-02.
-            // Parsed only to suppress optional public/listen layers for old configs;
-            // localhost service proxying remains always enabled.
             enabled: z
               .boolean()
               .optional()
-              .describe(
-                "Compatibility shim. false suppresses optional service proxy listen/public layers only; localhost proxying remains enabled.",
-              ),
+              .describe("Deprecated and ignored. Removed in favor of tunnel providers."),
             listen: z
               .string()
               .optional()
-              .describe(
-                "Optional service-only listener address. Presence enables the standalone service proxy listener.",
-              ),
+              .describe("Deprecated and ignored. Removed in favor of tunnel providers."),
             publicBaseUrl: z
               .url()
               .optional()
-              .describe("Optional public base URL for service host aliases."),
+              .describe("Deprecated and ignored. Removed in favor of tunnel providers."),
           })
           .strict()
-          .optional(),
+          .optional()
+          .describe(
+            "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
+          ),
         auth: DaemonAuthSchema.optional(),
       })
       .strict()

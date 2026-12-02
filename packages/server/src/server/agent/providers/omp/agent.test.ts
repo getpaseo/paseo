@@ -1,4 +1,4 @@
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -41,6 +41,50 @@ const ABORTED_TERMINAL_RESPONSE: OmpAgentMessage = {
   stopReason: "aborted",
   errorMessage: "Interrupted by user",
 };
+
+test("exposes the OMP Fast setting before the first prompt", async () => {
+  const runtime = new FakeOmp();
+  runtime.queueSessionSetup((session) => {
+    session.state = { ...session.state, fastModeEnabled: false, fastModeActive: false };
+  });
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+  const config = { provider: "omp", cwd: process.cwd(), model: "openai-codex/gpt-5.6-sol" };
+
+  const draft = await client.listControls(config);
+  expect(draft).toEqual({
+    controls: [{ type: "toggle", key: "fast_mode", label: "Fast", icon: "zap" }],
+    options: { fast_mode: false },
+  });
+  expect(runtime.recordedLaunches[0]).toMatchObject({ model: config.model, noSession: true });
+  expect(runtime.latestSession().prompts).toEqual([]);
+  expect(runtime.latestSession().closed).toBe(true);
+
+  runtime.queueSessionSetup((session) => {
+    session.fastModeResult = { enabled: true, active: true };
+  });
+  const session = await client.createSession({
+    ...config,
+    providerOptions: { ...draft.options, fast_mode: true },
+  });
+  onTestFinished(() => session.close());
+  expect(runtime.latestSession().setFastModeRequests).toEqual([true]);
+  expect(session.controls).toEqual(draft.controls);
+});
+
+test("keeps the draft Fast control hidden when OMP does not report Fast state", async () => {
+  const runtime = new FakeOmp();
+  runtime.queueSessionSetup((session) => {
+    delete session.state.fastModeEnabled;
+    delete session.state.fastModeActive;
+  });
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+
+  await expect(client.listControls({ provider: "omp", cwd: process.cwd() })).resolves.toEqual({
+    controls: [],
+    options: {},
+  });
+  expect(runtime.latestSession().closed).toBe(true);
+});
 
 test("an idle follow-up is submitted as a prompt so OMP can start a turn", async () => {
   const runtime = new FakeOmp();
@@ -157,6 +201,22 @@ class ManualIdleScheduler implements OmpProviderIdleScheduler {
     if (!resolve) throw new Error("OMP has not requested an idle-state retry");
     resolve();
   }
+}
+
+/**
+ * The provider idle deadline compares Date.now() with the last provider event. Freeze that clock
+ * so the test decides how much silence passes, not the speed of the runner.
+ */
+function freezeProviderClock(): { advance(ms: number): void } {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  return {
+    advance(ms) {
+      vi.setSystemTime(Date.now() + ms);
+    },
+  };
 }
 
 class ManualNoTurnScheduler implements OmpNoTurnScheduler {
@@ -739,9 +799,8 @@ describe("OMP agent client and session", () => {
   });
 
   test("fails a turn when the provider idle gate passes its deadline", async () => {
+    const clock = freezeProviderClock();
     const scheduler = new ManualIdleScheduler();
-    // Long enough that the gate's first check, made right after the turn ends, cannot already
-    // be past it on a slow runner.
     const omp = new OmpHarness({ providerIdleScheduler: scheduler, providerIdleDeadlineMs: 50 });
     await omp.start();
     const { completion } = await omp.startPromptUntilProviderIdle("first", "first done", {
@@ -756,7 +815,7 @@ describe("OMP agent client and session", () => {
       args: { command: "sleep 30" },
     });
     expect(omp.runningToolCallIds()).toEqual(["tool-at-deadline"]);
-    await delay(60);
+    clock.advance(60);
     scheduler.retry();
     await expect(completion).rejects.toThrow(/provider idle/i);
     expect(omp.runningToolCallIds()).toEqual([]);
@@ -787,6 +846,7 @@ describe("OMP agent client and session", () => {
   });
 
   test("extends the idle deadline while the provider keeps producing events", async () => {
+    const clock = freezeProviderClock();
     const scheduler = new ManualIdleScheduler();
     const omp = new OmpHarness({ providerIdleScheduler: scheduler, providerIdleDeadlineMs: 80 });
     await omp.start();
@@ -796,9 +856,10 @@ describe("OMP agent client and session", () => {
     });
     await scheduler.waitForWaits(1);
 
-    await delay(50);
+    // 100 ms pass in all, more than the deadline, but OMP spoke 50 ms ago.
+    clock.advance(50);
     omp.runtime().emit({ type: "turn_start" });
-    await delay(50);
+    clock.advance(50);
     scheduler.retry();
     await waitForImmediate();
 

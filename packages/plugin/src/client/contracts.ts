@@ -159,6 +159,14 @@ export type PluginIcon<Props extends PluginIconProps = PluginIconProps> =
   | PluginSerializableIcon
   | ComponentType<Props>;
 
+export interface PluginProviderIconProps {
+  provider: string;
+  /** Target host ID. Defaults to the current plugin installation's host. */
+  hostId?: string;
+  size?: number;
+  color?: string;
+}
+
 export type PluginPanelLocation = "workspace" | "explorer";
 
 export interface PluginOpenPanelOptions {

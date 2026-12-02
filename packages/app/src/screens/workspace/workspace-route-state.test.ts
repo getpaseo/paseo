@@ -264,6 +264,7 @@ describe("post-restore handoff state machine", () => {
       visibleAgentsTimelineSynced: true,
       visibleAgentsVisibilityStatus: "ready",
       visibleAgentsLoadingOlder: false,
+      isRevealHeld: false,
       routeState: { kind: "ready" },
     });
     expect(waitingTabs.displayedRouteState).toBe(restoringState);
@@ -283,6 +284,7 @@ describe("post-restore handoff state machine", () => {
       visibleAgentsTimelineSynced: false,
       visibleAgentsVisibilityStatus: "checking",
       visibleAgentsLoadingOlder: false,
+      isRevealHeld: false,
       routeState: { kind: "ready" },
     });
     expect(waitingTimeline.displayedRouteState).toBe(restoringState);
@@ -301,6 +303,7 @@ describe("post-restore handoff state machine", () => {
       visibleAgentsTimelineSynced: true,
       visibleAgentsVisibilityStatus: "checking",
       visibleAgentsLoadingOlder: false,
+      isRevealHeld: false,
       routeState: { kind: "ready" },
     });
     expect(waitingCatchUp.displayedRouteState).toBe(restoringState);
@@ -319,6 +322,7 @@ describe("post-restore handoff state machine", () => {
       visibleAgentsTimelineSynced: true,
       visibleAgentsVisibilityStatus: "ready",
       visibleAgentsLoadingOlder: true,
+      isRevealHeld: false,
       routeState: { kind: "ready" },
     });
     expect(waitingOlderFill.isHandoffReadyToMount).toBe(true);
@@ -336,6 +340,7 @@ describe("post-restore handoff state machine", () => {
       visibleAgentsTimelineSynced: true,
       visibleAgentsVisibilityStatus: "ready",
       visibleAgentsLoadingOlder: false,
+      isRevealHeld: false,
       routeState: { kind: "ready" },
     });
     expect(revealed.displayedRouteState).toBe(restoringState);
@@ -355,6 +360,7 @@ describe("post-restore handoff state machine", () => {
       visibleAgentsTimelineSynced: true,
       visibleAgentsVisibilityStatus: "ready",
       visibleAgentsLoadingOlder: false,
+      isRevealHeld: false,
       routeState: { kind: "ready" },
     });
     expect(cleared.displayedRouteState).toEqual({ kind: "ready" });
@@ -372,9 +378,36 @@ describe("post-restore handoff state machine", () => {
       visibleAgentsTimelineSynced: false,
       visibleAgentsVisibilityStatus: "error",
       visibleAgentsLoadingOlder: false,
+      isRevealHeld: false,
       routeState: { kind: "ready" },
     });
     expect(errored.isHandoffReadyToRelease).toBe(true);
+  });
+
+  it("keeps Restoring up while on-screen workspace chrome holds the reveal", () => {
+    const handoff = nextPostRestoreHandoff({ current: null, scopeKey, routeState: restoringState });
+    const settled = {
+      handoff,
+      scopeKey,
+      hasActiveWorkspace: true,
+      hasHydratedWorkspaceLayoutStore: true,
+      hasHydratedAgents: true,
+      hasReconciledAutoOpenAgentTabs: true,
+      visibleAgentCount: 1,
+      visibleAgentsTimelineSynced: true,
+      visibleAgentsVisibilityStatus: "ready" as const,
+      visibleAgentsLoadingOlder: false,
+      routeState: { kind: "ready" as const },
+    };
+
+    // A tab row mounted behind the gate has not measured its tabs yet.
+    const held = resolvePostRestoreDisplayedRouteState({ ...settled, isRevealHeld: true });
+    expect(held.displayedRouteState).toBe(restoringState);
+    expect(held.isHandoffReadyToMount).toBe(true);
+    expect(held.isHandoffReadyToRelease).toBe(false);
+
+    const released = resolvePostRestoreDisplayedRouteState({ ...settled, isRevealHeld: false });
+    expect(released.isHandoffReadyToRelease).toBe(true);
   });
 
   it("marks handoff ready to release immediately when the workspace only has non-auto-open agents", () => {
@@ -394,6 +427,7 @@ describe("post-restore handoff state machine", () => {
       visibleAgentsTimelineSynced: false,
       visibleAgentsVisibilityStatus: "ready",
       visibleAgentsLoadingOlder: false,
+      isRevealHeld: false,
       routeState: { kind: "ready" },
     });
     expect(resolved.isHandoffReadyToRelease).toBe(true);

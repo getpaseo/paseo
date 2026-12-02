@@ -116,6 +116,53 @@ URLs are not accepted as registry media.
 Instead of declaring `media`, you can supply suitable public image URLs in the submission or
 review PR. The reviewer can add them to the listing without a new plugin release.
 
+## Funding links
+
+Add funding links to show sponsor buttons under your author card on `paseo.sh/plugins` and in the
+in-app plugin gallery. Every link must use HTTPS.
+
+Declare plugin-specific links in `paseo-plugin.json`:
+
+```json
+{
+  "id": "review-tools",
+  "funding": [
+    { "url": "https://github.com/sponsors/acme" },
+    { "url": "https://ko-fi.com/acme", "label": "Buy me a coffee" }
+  ]
+}
+```
+
+Each entry takes a required `url`, an optional `platform`, and an optional `label`. When you omit
+`platform`, the registry infers it from recognized URLs.
+
+The registry collects funding links in this order and stops at the first source that provides them:
+
+1. `listing.funding` in the registry record (maintainer override).
+2. `funding` in `paseo-plugin.json`.
+3. `funding` in `package.json` for both npm and Git plugins, in npm's string, object, or array form.
+4. `.github/FUNDING.yml` in the plugin repository or in the owner's `.github` repository on GitHub.
+
+An author's GitHub Sponsors profile is not added automatically unless `.github/FUNDING.yml` or a
+higher source includes it. To hide repository funding links for one plugin, set `"funding": []` in
+`paseo-plugin.json`.
+
+Recognized platforms render with their brand icon and default button label:
+
+| Platform        | Identifier       | Example URL                        |
+| --------------- | ---------------- | ---------------------------------- |
+| GitHub Sponsors | `github`         | `https://github.com/sponsors/acme` |
+| Ko-fi           | `kofi`           | `https://ko-fi.com/acme`           |
+| Buy Me a Coffee | `buymeacoffee`   | `https://buymeacoffee.com/acme`    |
+| Open Collective | `opencollective` | `https://opencollective.com/acme`  |
+| Patreon         | `patreon`        | `https://patreon.com/acme`         |
+| Polar           | `polar`          | `https://polar.sh/acme`            |
+| Liberapay       | `liberapay`      | `https://liberapay.com/acme`       |
+| PayPal          | `paypal`         | `https://paypal.me/acme`           |
+
+Other HTTPS funding URLs render as a generic Sponsor button. Supply `label` in `paseo-plugin.json`
+when you want custom button text. Duplicate URLs are removed automatically.
+
 ## Publish on npm
 
 ### 1. Set package identity

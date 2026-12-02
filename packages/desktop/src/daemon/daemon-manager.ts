@@ -132,6 +132,13 @@ function getPaseoHome(): string {
   return resolvePaseoHome(process.env);
 }
 
+/** The local credential, only when `listen` is the daemon this desktop app manages. */
+export async function readDesktopManagedLocalCredential(listen: string): Promise<string | null> {
+  const instance = await readDaemonInstance(getPaseoHome());
+  if (!instance?.desktopManaged) return null;
+  return readLocalCredentialForTarget(getPaseoHome(), listen);
+}
+
 function logFilePath(): string {
   return path.join(getPaseoHome(), DAEMON_LOG_FILENAME);
 }
@@ -506,11 +513,10 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
     }),
     desktop_daemon_status: () => resolveDesktopDaemonStatus(),
-    desktop_local_credential: async (args) => {
-      const instance = await readDaemonInstance(getPaseoHome());
-      if (!instance?.desktopManaged || typeof args?.listen !== "string") return null;
-      return readLocalCredentialForTarget(getPaseoHome(), args.listen);
-    },
+    desktop_local_credential: async (args) =>
+      typeof args?.listen === "string"
+        ? await readDesktopManagedLocalCredential(args.listen)
+        : null,
     start_desktop_daemon: () => startDaemon(),
     stop_desktop_daemon: (args) =>
       stopDesktopDaemon(

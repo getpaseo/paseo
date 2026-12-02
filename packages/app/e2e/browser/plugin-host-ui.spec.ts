@@ -9,7 +9,8 @@ import {
   expectRemovedPlugin,
 } from "../support/helpers/plugin-reconnect";
 import { verifyPluginTranslations } from "../support/helpers/plugin-translations";
-import { pluginRequirements } from "../support/helpers/plugin-fixture";
+import { copyPluginExample, pluginRequirements } from "../support/helpers/plugin-fixture";
+import { expectProviderIcon, readIconPaths } from "../support/helpers/plugin-provider-icons";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -26,7 +27,7 @@ const TINY_PNG = Buffer.from(
 );
 
 const PLUGIN_SOURCE = `import { usePaseo } from "@getpaseo/plugin/client";
-import { Icon, Modal, useToast, Markdown } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, ProviderIcon, useToast, Markdown } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -53,7 +54,7 @@ function ModalBody({ onSaved }) {
   </View>;
 }
 
-function Surface({ playAudio, pickImages }) {
+function Surface({ host, theme, playAudio, pickImages }) {
   const [audioStatus, setAudioStatus] = useState("Audio ready");
   const [picked, setPicked] = useState("No images picked");
   async function pick() {
@@ -67,6 +68,18 @@ function Surface({ playAudio, pickImages }) {
   }
   const [open, setOpen] = useState(false);
   return <View>
+    <View testID="plugin-provider-icon-builtin">
+      <ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
+    </View>
+    <View testID="plugin-provider-icon-plugin">
+      <ProviderIcon provider="direct-example" hostId={host.id} size={18} color={theme.colors.foreground} />
+    </View>
+    <View testID="plugin-provider-icon-fallback">
+      <ProviderIcon provider="unknown-provider-e2e" size={18} color={theme.colors.foreground} />
+    </View>
+    <View testID="plugin-provider-icon-bot-ref">
+      <Icon name="Bot" size={18} color={theme.colors.foreground} />
+    </View>
     <Text>{audioStatus}</Text>
     <Markdown>{"![Before](" + SCREENSHOT_PATH + ")\\n\\n![After](" + SCREENSHOT_FILE_URL + ")"}</Markdown>
     <Text>{picked}</Text>
@@ -93,7 +106,7 @@ function Surface({ playAudio, pickImages }) {
 }
 
 export default function contribute(plugin) {
-  plugin.addSurface("main", () => <Surface playAudio={plugin.playAudio} pickImages={plugin.pickImages} />);
+  plugin.addSurface("main", (props) => <Surface {...props} playAudio={plugin.playAudio} pickImages={plugin.pickImages} />);
   plugin.addSidebarItem({
     id: "main",
     title: "Host UI",
@@ -173,8 +186,9 @@ async function savePluginIssue(page: Page): Promise<void> {
   await expect(page.getByText("Plugin modal contexts ready", { exact: true })).not.toBeVisible();
 }
 
-test("plugin modal adapts its presentation and preserves host contexts", async ({ page }) => {
+test("plugin host UI renders provider icons and preserves modal contexts", async ({ page }) => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-host-ui-e2e-"));
+  const providerPlugin = await copyPluginExample("provider-direct");
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previousConfig = await client.getDaemonConfig();
   await writeFile(
@@ -194,9 +208,28 @@ test("plugin modal adapts its presentation and preserves host contexts", async (
 
   try {
     await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(providerPlugin.directory);
     await client.installDirectoryPlugin(directory);
     await useNonCompactLayout(page);
     await openHostUiPlugin(page);
+
+    await test.step("ProviderIcon renders built-in, daemon plugin SVG, and fallback icons", async () => {
+      const providerIconPaths = await readIconPaths(page, providerPlugin.directory);
+      await expectProviderIcon(page.getByTestId("plugin-provider-icon-plugin"), providerIconPaths);
+
+      const builtinSvg = page.getByTestId("plugin-provider-icon-builtin").locator("svg");
+      const fallbackSvg = page.getByTestId("plugin-provider-icon-fallback").locator("svg");
+      const botRefSvg = page.getByTestId("plugin-provider-icon-bot-ref").locator("svg");
+      await expect(builtinSvg).toBeVisible();
+      await expect(fallbackSvg).toBeVisible();
+      await expect(botRefSvg).toBeVisible();
+
+      const fallbackMarkup = await fallbackSvg.innerHTML();
+      const botRefMarkup = await botRefSvg.innerHTML();
+      const builtinMarkup = await builtinSvg.innerHTML();
+      expect(fallbackMarkup).toBe(botRefMarkup);
+      expect(builtinMarkup).not.toBe(botRefMarkup);
+    });
 
     await test.step("plugin screen Markdown renders local absolute and file:// PNG images inline", async () => {
       await expectLoadedMarkdownImage(page, "Before");
@@ -237,11 +270,13 @@ test("plugin modal adapts its presentation and preserves host contexts", async (
     });
   } finally {
     await client.removePlugin(PLUGIN_ID).catch(() => undefined);
+    await client.removePlugin("provider-direct-example").catch(() => undefined);
     await client
       .patchDaemonConfig({ pluginsEnabled: previousConfig.config.pluginsEnabled ?? false })
       .catch(() => undefined);
     await client.close().catch(() => undefined);
     await rm(directory, { recursive: true, force: true });
+    await providerPlugin.cleanup();
   }
 });
 

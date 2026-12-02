@@ -212,6 +212,62 @@ describe.each(
     expect(await timeline.lastAssistantMessage(root("a"))).toBe("Bye");
   });
 
+  it.each([
+    {
+      scenario: "the same reply",
+      firstTurnId: "turn",
+      firstMessageId: "m1",
+      lastMessageId: "m1",
+      expected: "First half and second half",
+    },
+    {
+      scenario: "different message IDs",
+      firstTurnId: "turn",
+      firstMessageId: "m0",
+      lastMessageId: "m1",
+      expected: " and second half",
+    },
+    {
+      scenario: "different turns",
+      firstTurnId: "earlier-turn",
+      firstMessageId: "m1",
+      lastMessageId: "m1",
+      expected: " and second half",
+    },
+    {
+      scenario: "missing message IDs",
+      firstTurnId: "turn",
+      firstMessageId: undefined,
+      lastMessageId: undefined,
+      expected: " and second half",
+    },
+  ])(
+    "reads the newest assistant message across notifications for $scenario",
+    async ({ firstTurnId, firstMessageId, lastMessageId, expected }) => {
+      const timeline = createTimeline();
+      const scope = root("a");
+      await timeline.create(scope);
+      const entries: TimelineEntry[] = [
+        {
+          turnId: firstTurnId,
+          item: { type: "assistant_message", text: "First half", messageId: firstMessageId },
+        },
+        { turnId: "turn", item: { type: "notification", level: "info", message: "Working" } },
+        { item: { type: "notification", level: "info", message: "Still working" } },
+        {
+          turnId: "turn",
+          item: { type: "assistant_message", text: " and second half", messageId: lastMessageId },
+        },
+      ];
+      await timeline.append(scope, entries);
+
+      expect(await timeline.lastAssistantMessage(scope)).toBe(expected);
+      expect((await timeline.readRows(scope)).map(({ item }) => item)).toEqual(
+        entries.map(({ item }) => item),
+      );
+    },
+  );
+
   it("keeps provider child history apart from its parent's", async () => {
     const timeline = createTimeline();
     const child = { agentId: "a", subagentId: "child" };
