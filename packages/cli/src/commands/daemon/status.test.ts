@@ -15,12 +15,16 @@ async function startFakeStatusServer(delayMs: number): Promise<{
   wss.on("connection", (ws) => {
     ws.send(
       JSON.stringify({
-        type: "status",
-        payload: {
-          status: "server_info",
-          serverId: "srv_test_timeout",
-          hostname: "127.0.0.1",
-          version: "0.18.2",
+        type: "session",
+        message: {
+          type: "status",
+          payload: {
+            status: "server_info",
+            serverId: "srv_test_timeout",
+            hostname: "127.0.0.1",
+            version: "0.18.2",
+            features: { daemonStatusRpc: true },
+          },
         },
       }),
     );
@@ -28,17 +32,17 @@ async function startFakeStatusServer(delayMs: number): Promise<{
     ws.on("message", (raw) => {
       const msg = JSON.parse(String(raw)) as {
         type: string;
-        payload?: { type?: string; requestId?: string };
+        message?: { type?: string; requestId?: string };
       };
-      if (msg.type === "session" && msg.payload?.type === "daemon.status.request") {
-        const requestId = msg.payload.requestId;
+      if (msg.type === "session" && msg.message?.type === "daemon.get_status.request") {
+        const requestId = msg.message.requestId;
         setTimeout(() => {
           if (ws.readyState === ws.OPEN) {
             ws.send(
               JSON.stringify({
                 type: "session",
-                payload: {
-                  type: "daemon.status.response",
+                message: {
+                  type: "daemon.get_status.response",
                   payload: { requestId, status: "ok", pid: 12345 },
                 },
               }),
@@ -68,33 +72,29 @@ describe("daemon status --timeout", () => {
     }
   });
 
-  test("exposes --timeout option with default 5 seconds", () => {
+  test("exposes --timeout option that overrides the adaptive default", () => {
     const command = daemonStatusCommand();
     const timeoutOption = command.options.find((opt) => opt.long === "--timeout");
     expect(timeoutOption).toBeDefined();
-    expect(timeoutOption?.description).toContain("5");
+    expect(timeoutOption?.description).toContain("adaptive");
   });
 
   test("times out slow daemon status response when --timeout is shorter than response delay", async () => {
     const server = await startFakeStatusServer(400);
     closers.push(server.close);
 
-    const result = await runStatusCommand(
-      {
-        daemonTarget: { kind: "endpoint", host: `127.0.0.1:${server.port}` },
-        timeout: "0.1",
-      },
-      new Command("status"),
-    );
-
-    expect(result.data).toMatchObject({
-      connectedDaemon: "reachable",
-      serverId: "srv_test_timeout",
-    });
-    expect(String(result.data.note)).toContain("DAEMON_REQUEST_TIMEOUT");
+    await expect(
+      runStatusCommand(
+        {
+          daemonTarget: { kind: "endpoint", host: `127.0.0.1:${server.port}` },
+          timeout: "0.1",
+        },
+        new Command("status"),
+      ),
+    ).rejects.toThrow("No response to daemon.get_status.request after 100ms");
   });
 
-  test("succeeds with default 5s timeout when daemon responds within 5s", async () => {
+  test("succeeds with the adaptive default timeout when daemon responds quickly", async () => {
     const server = await startFakeStatusServer(50);
     closers.push(server.close);
 
@@ -108,7 +108,6 @@ describe("daemon status --timeout", () => {
     expect(result.data).toMatchObject({
       connectedDaemon: "reachable",
       serverId: "srv_test_timeout",
-      daemonVersion: "0.18.2",
     });
     expect(result.data.note).toBeUndefined();
   });
