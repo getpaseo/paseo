@@ -75,4 +75,40 @@ describe("turn activity", () => {
       turnId: null,
     });
   });
+
+  it("does not re-open a turn from a lagging snapshot after stream_close ended it", () => {
+    const open = reduceTurnLiveness(TURN_LIVENESS_IDLE, {
+      type: "stream_open",
+      turn: { turnId: "turn-1", startedAt },
+    });
+    const closed = reduceTurnLiveness(open, { type: "stream_close", turnId: "turn-1" });
+    expect(closed.phase).toBe("idle");
+
+    // A stale running snapshot for the just-closed turn must not flash it back to open.
+    const afterStaleSnapshot = reduceTurnLiveness(closed, {
+      type: "snapshot",
+      activeTurn: { turnId: "turn-1", startedAt },
+    });
+    expect(afterStaleSnapshot).toBe(closed);
+    expect(resolveTurnPresentation(afterStaleSnapshot, false).isActive).toBe(false);
+
+    // An idle snapshot clears the closed turn marker back to canonical idle.
+    expect(reduceTurnLiveness(afterStaleSnapshot, { type: "snapshot", activeTurn: null })).toEqual(
+      TURN_LIVENESS_IDLE,
+    );
+
+    // A snapshot for a different turn still opens immediately.
+    const nextStartedAt = new Date("2026-07-31T10:01:00.000Z");
+    expect(
+      reduceTurnLiveness(closed, {
+        type: "snapshot",
+        activeTurn: { turnId: "turn-2", startedAt: nextStartedAt },
+      }),
+    ).toEqual({
+      phase: "open",
+      turnId: "turn-2",
+      startedAt: nextStartedAt,
+      cancellationRequestId: null,
+    });
+  });
 });
