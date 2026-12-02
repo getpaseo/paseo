@@ -1887,8 +1887,13 @@ export class ClaudeAgentClient implements AgentClient {
       resolveMcpServersDelivery: (launch) => this.resolveMcpServersDelivery(launch),
       rewindSdk: this.rewindSdk,
     });
-    await session.ensureHistoryReady();
-    return session;
+    try {
+      await session.ensureHistoryReady();
+      return session;
+    } catch (error) {
+      await session.close();
+      throw error;
+    }
   }
 
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
@@ -2689,7 +2694,7 @@ class ClaudeAgentSession implements AgentSession {
     { type: "provider_subagent" }
   >[] = [];
   private historyPending = false;
-  // Readiness never rejects; history/rebind failures are logged at their owning boundary.
+  // Clears back to null when a transcript read fails so a retry re-reads from disk.
   private historyReady: Promise<void> | null = null;
   private historySessionId: string | null = null;
   private replayingHistory = false;
@@ -3501,7 +3506,7 @@ class ClaudeAgentSession implements AgentSession {
       "provider.claude.session_close.start",
     );
     this.closed = true;
-    await this.ensureHistoryReady();
+    await this.historyReady?.catch(() => {});
     this.rejectAllPendingPermissions(new Error("Claude session closed"));
     // AgentManager settles the run after runtime release. Preserve cleanup records
     // without reporting this closure as an explicit turn cancellation.
@@ -3845,9 +3850,13 @@ class ClaudeAgentSession implements AgentSession {
         ]);
       }
     })();
-    this.historyReady = rebind.catch((error) => {
+    const tracked = rebind.catch((error) => {
+      if (this.historySessionId === sessionId && this.historyReady === tracked) {
+        this.historyReady = null;
+      }
       this.logger.warn({ err: error, sessionId }, "Failed to rebind Claude session");
     });
+    this.historyReady = tracked;
     return rebind;
   }
 
@@ -6143,9 +6152,18 @@ class ClaudeAgentSession implements AgentSession {
 
   ensureHistoryReady(): Promise<void> {
     if (!this.historyReady) {
-      this.historyReady = this.historySessionId
-        ? this.loadPersistedHistory(this.historySessionId)
-        : Promise.resolve();
+      if (!this.historySessionId) {
+        this.historyReady = Promise.resolve();
+      } else {
+        const load = this.loadPersistedHistory(this.historySessionId);
+        const pending = load.catch((error) => {
+          if (this.historyReady === pending) {
+            this.historyReady = null;
+          }
+          throw error;
+        });
+        this.historyReady = pending;
+      }
     }
     return this.historyReady;
   }
@@ -6164,36 +6182,70 @@ class ClaudeAgentSession implements AgentSession {
         return;
       }
       await withClaudeReplayHistory(historyPath, async (history) => {
-        const replay = await this.ingestPersistedSidechains(history);
-        await this.ingestPersistedHistory(history.parentEntries, replay);
+        const providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] =
+          [];
+        const replay = await this.ingestPersistedSidechains(history, providerSubagentEvents);
+        const timeline = await this.ingestPersistedHistory(
+          history.parentEntries,
+          replay,
+          providerSubagentEvents,
+        );
+        if (providerSubagentEvents.length > 0) {
+          this.persistedProviderSubagentEvents = [
+            ...this.persistedProviderSubagentEvents,
+            ...providerSubagentEvents,
+          ];
+          this.historyPending = true;
+        }
+        if (timeline.length > 0) {
+          this.persistedHistory = [...this.persistedHistory, ...timeline];
+          this.historyPending = true;
+        }
       });
     } catch (error) {
+      this.resetPersistedHistoryReplayState();
+      if (historyPath && isMissingTranscriptError({ error, historyPath })) {
+        this.logger.info(
+          { sessionId, cwd: this.config.cwd, historyPath },
+          "No Claude transcript to load history from",
+        );
+        return;
+      }
       this.logger.warn(
         { err: error, sessionId, historyPath },
         "Failed to load Claude history from transcript",
       );
+      throw error;
     } finally {
       this.replayingHistory = false;
     }
   }
 
+  private resetPersistedHistoryReplayState(): void {
+    this.persistedHistory = [];
+    this.persistedProviderSubagentEvents = [];
+    this.historyPending = false;
+    this.userMessageIds = [];
+    this.rewindTurnAnchors.length = 0;
+    this.taskState.reset();
+    this.taskProtocolSource.reset();
+  }
+
   private async ingestPersistedHistory(
     entries: Iterable<ClaudeHistoryEntry> | AsyncIterable<ClaudeHistoryEntry>,
     replay: ClaudeReplayOwnership,
-  ): Promise<void> {
+    providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[],
+  ): Promise<PersistedTimelineEntry[]> {
     const timeline: PersistedTimelineEntry[] = [];
     for await (const entry of entries) {
-      await this.ingestPersistedHistoryEntry(entry, timeline, replay);
+      await this.ingestPersistedHistoryEntry(entry, timeline, replay, providerSubagentEvents);
     }
-
-    if (timeline.length > 0) {
-      this.persistedHistory = [...this.persistedHistory, ...timeline];
-      this.historyPending = true;
-    }
+    return timeline;
   }
 
   private async ingestPersistedSidechains(
     history: ClaudeReplayHistory,
+    providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[],
   ): Promise<ClaudeReplayOwnership> {
     const sidecarToolCallIdsByTaskId = new Map<string, string>();
     for (const { agentId, meta } of history.subagents) {
@@ -6245,13 +6297,12 @@ class ClaudeAgentSession implements AgentSession {
     if (observations.length === 0) return replay;
 
     for (const event of foldSubagentObservations(observations)) {
-      this.persistedProviderSubagentEvents.push({
+      providerSubagentEvents.push({
         type: "provider_subagent",
         provider: "claude",
         event,
       });
     }
-    this.historyPending = true;
     return replay;
   }
 
@@ -6259,6 +6310,7 @@ class ClaudeAgentSession implements AgentSession {
     entry: ClaudeHistoryEntry,
     timeline: PersistedTimelineEntry[],
     replay: ClaudeReplayOwnership,
+    providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[],
   ): Promise<void> {
     if (entry.isSidechain) {
       return;
@@ -6274,7 +6326,7 @@ class ClaudeAgentSession implements AgentSession {
       : undefined;
     if (notificationOwner) {
       for (const item of await this.convertHistoryEntry(entry)) {
-        this.persistedProviderSubagentEvents.push({
+        providerSubagentEvents.push({
           type: "provider_subagent",
           provider: "claude",
           event: {
@@ -7951,4 +8003,9 @@ async function transcriptExists(file: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
+}
+
+function isMissingTranscriptError(input: { error: unknown; historyPath: string }): boolean {
+  const err = input.error as NodeJS.ErrnoException | null;
+  return err?.code === "ENOENT" && err.path === input.historyPath;
 }

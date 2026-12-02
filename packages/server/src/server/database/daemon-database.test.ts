@@ -368,6 +368,39 @@ describe("the WAL checkpointer", () => {
     await vi.waitFor(() => expect(exited).toBe(true), { timeout: 10_000, interval: 20 });
     expect(checkpointer.stop()).toBe(true);
   });
+
+  it("backs off and exits after repeated checkpoint failures instead of looping forever", async () => {
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      { write: (line: string) => void warnings.push(JSON.parse(line).msg) },
+    );
+    const blocker = new DatabaseSync(databasePath);
+    blocker.exec("CREATE TABLE notes_items (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+    blocker.exec("PRAGMA locking_mode = EXCLUSIVE");
+    blocker.exec("BEGIN EXCLUSIVE");
+    blocker.exec("INSERT INTO notes_items (text) VALUES ('locked')");
+
+    let exited = false;
+    const checkpointer = new WalCheckpointer({
+      path: databasePath,
+      logger,
+      onExit: () => {
+        exited = true;
+      },
+      intervalMs: 25,
+      maxConsecutiveFailures: 3,
+    });
+    try {
+      await vi.waitFor(() => expect(exited).toBe(true), { timeout: 5_000, interval: 20 });
+      expect(warnings.filter((msg) => msg === "Database WAL checkpoint failed")).toHaveLength(3);
+      expect(checkpointer.stop()).toBe(true);
+    } finally {
+      checkpointer.stop();
+      blocker.exec("ROLLBACK");
+      blocker.close();
+    }
+  });
 });
 
 describe("a checkpointer that ends while the database cannot take the fallback", () => {
