@@ -2,6 +2,7 @@ import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
+import { ensureDirectory } from "./ensure-directory.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
@@ -12,7 +13,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -257,6 +257,14 @@ function deferred<T>(): Deferred<T> {
   });
   return { promise, resolve, reject };
 }
+
+vi.mock("./ensure-directory.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ensure-directory.js")>();
+  return {
+    ...actual,
+    ensureDirectory: vi.fn(actual.ensureDirectory),
+  };
+});
 
 vi.mock("../utils/checkout-git.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils/checkout-git.js")>();
@@ -1057,30 +1065,30 @@ describe("session authorization permissions", () => {
 });
 
 describe("project command-center RPCs", () => {
-  test("clone into a filesystem root reaches the existing checkout check", async () => {
+  test("clone into a filesystem root passes the containment check", async () => {
     const targetDirectory = parse(resolvePath(tmpdir())).root;
-    const name = readdirSync(targetDirectory).find((entry) => /^[A-Za-z0-9_-]+$/u.test(entry));
-    if (!name) throw new Error(`No repository-compatible entry in ${targetDirectory}`);
-    const checkoutPath = join(targetDirectory, name);
+    const checkoutPath = resolvePath(targetDirectory, "repo");
     const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({ messages });
+    vi.mocked(ensureDirectory).mockRejectedValueOnce(new Error("stop after containment check"));
 
     await session.handleMessage({
       type: "project.github.clone.request",
-      repo: `https://example.invalid/owner/${name}.git`,
+      repo: "https://example.invalid/owner/repo.git",
       targetDirectory,
       requestId: "req-clone-root",
     });
 
+    expect(ensureDirectory).toHaveBeenCalledWith(targetDirectory);
     expect(messages).toEqual([
       {
         type: "project.github.clone.response",
         payload: {
           requestId: "req-clone-root",
-          repo: `owner/${name}`,
+          repo: "owner/repo",
           checkoutPath,
           project: null,
-          error: `Checkout path already exists: ${checkoutPath}`,
+          error: "stop after containment check",
         },
       },
     ]);
