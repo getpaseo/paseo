@@ -191,6 +191,20 @@ describe("createWorkspaceAgentInBackground", () => {
       }),
     ).toBe("next-creation");
   });
+  it("keeps text typed while workspace creation was pending that has not been published yet", () => {
+    const clearConsumedDraft = captureCleanup();
+    useDraftStore.getState().stageDraftText({ draftKey: DRAFT_KEY, text: "Keep this newer draft" });
+
+    // Creation completes before the staged text is published after the next paint.
+    clearConsumedDraft();
+    useDraftStore.getState().flushDraftText(DRAFT_KEY);
+
+    expect(draftText()).toBe("Keep this newer draft");
+    expect(
+      useDraftStore.getState().getDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY }),
+    ).toBeUndefined();
+  });
+
   it("keeps a newer draft written while workspace creation was pending", async () => {
     useWorkspaceAttachmentsStore.getState().addWorkspaceAttachment({
       scopeKey: SCOPE_KEY,

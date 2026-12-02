@@ -842,6 +842,7 @@ export class PluginService {
           id: source.id,
           label: source.label,
           icon: source.icon,
+          refresh: source.refresh,
           providers: source.providers ?? (source.provider ? [source.provider] : undefined),
           discover: async (scope) => {
             const launch =

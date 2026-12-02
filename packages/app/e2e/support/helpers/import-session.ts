@@ -132,10 +132,30 @@ export class ImportSessionFlow {
   }
   async retryProvider(provider: string, label: string) {
     await this.expectProviderError(label);
-    await this.page.getByTestId(`import-session-retry-${provider}`).click();
+    await this.startProviderRetry(provider);
     await expect(this.page.getByTestId(`import-session-retry-${provider}`)).toBeEnabled();
     await this.expectProviderError(label);
     await expect(this.page.getByRole("progressbar")).toHaveCount(0);
+  }
+  async startProviderRetry(provider: string) {
+    await this.page.getByTestId(`import-session-retry-${provider}`).click();
+  }
+  async expectProviderRetryPending(provider: string) {
+    await expect(this.page.getByTestId(`import-session-retry-${provider}`)).toBeDisabled();
+  }
+  async expectProviderRequestTimeout() {
+    await expect(
+      this.page
+        .getByText("No response to fetch_recent_provider_sessions_request after 100000ms", {
+          exact: true,
+        })
+        .first(),
+    ).toBeVisible();
+  }
+  async expectProviderRecovered(label: string) {
+    await expect(
+      this.page.getByText(`Could not load ${label} sessions`, { exact: true }),
+    ).toHaveCount(0);
   }
   async startImport(id: string) {
     await this.revealSession(id);

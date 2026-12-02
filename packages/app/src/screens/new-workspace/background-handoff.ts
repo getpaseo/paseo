@@ -81,6 +81,8 @@ export function captureWorkspaceDraftCleanup(
     if (store.getDraftCreationId(input) !== draftId) return;
     // Completion releases admission even when newer input must remain for the next creation.
     if (mode !== "handoff") store.clearDraftCreationId(input);
+    // Text typed into a newer draft is published after the next paint; it is newer state too.
+    useDraftStore.getState().flushDraftText(input.draftKey);
     // These stores update independently. A context-only edit does not bump the text version.
     // Any newer draft state owns the whole draft, including its unchanged context.
     if (

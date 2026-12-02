@@ -873,6 +873,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
       ...(script.localProxyUrl !== undefined ? { localProxyUrl: script.localProxyUrl } : {}),
       ...(script.publicProxyUrl !== undefined ? { publicProxyUrl: script.publicProxyUrl } : {}),
       proxyUrl: script.proxyUrl,
+      ...(script.tunnel !== undefined ? { tunnel: script.tunnel } : {}),
       lifecycle: script.lifecycle,
       health: script.health,
       exitCode: script.exitCode,

@@ -99,7 +99,7 @@ describe("resolveBrowserProxyPaneState", () => {
     const supportedRouting = {
       kind: "remote" as const,
       support: "supported" as const,
-      target: { type: "directTcp" as const, endpoint: "10.0.0.5:6767" },
+      target: "tcp://10.0.0.5:6767",
     };
 
     expect(
@@ -178,6 +178,85 @@ describe("resolveBrowserProxyPaneState", () => {
       hostLabel: "devbox",
       message: "Unable to create ticket",
       retry: noop,
+    });
+  });
+
+  describe("routed hosts", () => {
+    const routedTarget = { via: "unix:///tmp/paseo.sock", serverId: "srv-dev" };
+    const input = {
+      effectiveRoutingMode: "host" as const,
+      localPartition: "persist:paseo-browser",
+      hostLabel: "dev",
+      ensureError: null,
+      onRetry: noop,
+    };
+
+    it("connects through the origin, then mounts the routed host's own partition", () => {
+      const routing = {
+        kind: "remote" as const,
+        support: "supported" as const,
+        target: routedTarget,
+      };
+      expect(
+        resolveBrowserProxyPaneState({ ...input, routing, proxyStatusSnapshot: null }),
+      ).toEqual({
+        kind: "connecting",
+        isRemoteHost: true,
+        effectiveRoutingMode: "host",
+        hostLabel: "dev",
+        isReconnecting: false,
+      });
+      expect(
+        resolveBrowserProxyPaneState({
+          ...input,
+          routing,
+          proxyStatusSnapshot: {
+            serverId: "srv-dev",
+            partition: "persist:paseo-browser-host-dev",
+            status: "ready",
+            error: null,
+            socksPort: 41000,
+          },
+        }),
+      ).toEqual({
+        kind: "ready",
+        partition: "persist:paseo-browser-host-dev",
+        isRemoteHost: true,
+        effectiveRoutingMode: "host",
+        hostLabel: "dev",
+        proxyStatus: "ready",
+      });
+    });
+
+    it("shows the update prompt when the origin or routed daemon lacks routed tunnels", () => {
+      expect(
+        resolveBrowserProxyPaneState({
+          ...input,
+          routing: { kind: "remote", support: "daemon_update_required" },
+          proxyStatusSnapshot: null,
+        }),
+      ).toEqual({
+        kind: "daemon_update_required",
+        isRemoteHost: true,
+        effectiveRoutingMode: "host",
+        hostLabel: "dev",
+      });
+    });
+
+    it("keeps a prepared routed partition mounted while its origin reconnects", () => {
+      expect(
+        resolveBrowserProxyPaneState({
+          ...input,
+          routing: { kind: "remote", support: "host_connecting" },
+          proxyStatusSnapshot: {
+            serverId: "srv-dev",
+            partition: "persist:paseo-browser-host-dev",
+            status: "ready",
+            error: null,
+            socksPort: 41000,
+          },
+        }),
+      ).toMatchObject({ kind: "ready", proxyStatus: "reconnecting" });
     });
   });
 });

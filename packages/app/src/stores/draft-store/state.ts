@@ -4,6 +4,7 @@ import {
   type UserComposerAttachment,
 } from "@/attachments/types";
 import { PluginResourceComposerAttachmentSchema } from "@/plugins/attachments";
+import { AgentAttachmentSchema } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
@@ -38,7 +39,11 @@ export function editDraftRecordText(
   text: string,
   now: number,
 ): DraftRecord {
-  if (record?.lifecycle === "active" && record.input.text === text) return record;
+  if (
+    record?.input.text === text &&
+    (record.lifecycle === "active" || record.lifecycle === "abandoned")
+  )
+    return record;
   const attachments = record?.lifecycle === "active" ? record.input.attachments : [];
   return {
     input: { text, attachments },
@@ -115,6 +120,7 @@ export const UserComposerAttachmentSchema: z.ZodType<UserComposerAttachment> = z
     z.strictObject({ kind: z.literal("forge_change_request"), item: ChangeRequestItemSchema }),
     z.strictObject({ kind: z.literal("github_issue"), item: IssueItemSchema }),
     PluginResourceComposerAttachmentSchema,
+    z.strictObject({ kind: z.literal("agent_attachment"), attachment: AgentAttachmentSchema }),
     z.strictObject({
       kind: z.literal("github_pr"),
       item: ChangeRequestItemSchema,
