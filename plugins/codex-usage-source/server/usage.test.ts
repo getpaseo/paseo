@@ -273,7 +273,7 @@ test("reports a usd individual limit only when the unit says usd", async () => {
   });
 });
 
-test.each([undefined, null, "", "tokens", "points"])(
+test.each([undefined, null, "", "tokens", "points", "constructor", "__proto__", "toString"])(
   "omits the spend balance when the unit is %j",
   async (unit) => {
     const report = await usageWith({
@@ -330,6 +330,17 @@ test("keeps the windows when the spend amounts or unit are unreadable", async ()
     windows: [expect.objectContaining({ id: "individual_limit", usedPct: 1 })],
     balances: [],
   });
+});
+
+test.each([false, true, [], [5]])("does not read %j as an amount", async (value) => {
+  const report = await usageWith({
+    plan_type: "business",
+    spend_control: {
+      individual_limit: { unit: "credit", used: value, limit: value, remaining: value },
+    },
+    credits: { balance: value },
+  });
+  expect(report).toMatchObject({ status: "available", balances: [] });
 });
 
 test("keeps the spend credits balance when only the limit is unreadable", async () => {

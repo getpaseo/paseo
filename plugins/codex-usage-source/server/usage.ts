@@ -34,10 +34,12 @@ const authSchema = z.object({
     })
     .optional(),
 });
-/** Reads numbers and numeric strings; null and blank strings mean "not reported", never 0. */
+/** Reads numbers and numeric strings; anything else, including null and blank strings, is "not reported", never 0. */
 const optionalNumber = z.preprocess(
   (value) =>
-    value == null || (typeof value === "string" && value.trim() === "") ? undefined : value,
+    typeof value === "number" || (typeof value === "string" && value.trim() !== "")
+      ? value
+      : undefined,
   z.coerce.number().finite().optional(),
 );
 /** For optional extras such as spend amounts: an unreadable value is "not reported", not a failed report. */
@@ -281,11 +283,19 @@ function usageWindows({
   });
 }
 
-const spendUnits = {
-  credit: { id: "individual_limit_credits", label: "Spend credits", unit: "credits" },
-  credits: { id: "individual_limit_credits", label: "Spend credits", unit: "credits" },
-  usd: { id: "individual_limit_usd", label: "Spend limit", unit: "usd" },
-} as const;
+function spendBalanceIdentity(
+  unit: string | null | undefined,
+): Pick<UsageBalance, "id" | "label" | "unit"> | null {
+  switch (unit?.trim().toLowerCase()) {
+    case "credit":
+    case "credits":
+      return { id: "individual_limit_credits", label: "Spend credits", unit: "credits" };
+    case "usd":
+      return { id: "individual_limit_usd", label: "Spend limit", unit: "usd" };
+    default:
+      return null;
+  }
+}
 
 /**
  * The absolute amounts behind the individual spend limit, which `used_percent` rounds away.
@@ -295,7 +305,7 @@ const spendUnits = {
 function individualLimitBalance(
   limit: z.infer<typeof spendControlSchema>["individual_limit"],
 ): UsageBalance | null {
-  const spend = spendUnits[limit?.unit?.trim().toLowerCase() as keyof typeof spendUnits];
+  const spend = spendBalanceIdentity(limit?.unit);
   if (!limit || !spend) return null;
   const { used, limit: cap } = limit;
   const remaining =
