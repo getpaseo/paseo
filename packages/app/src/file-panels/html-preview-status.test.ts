@@ -6,8 +6,9 @@ import {
   MAX_PROBLEM_LENGTH,
   MAX_PROBLEMS,
   nextHtmlPreviewStatus,
+  DROPPED_MESSAGE_KEY,
   PROBLEM_MESSAGE_KEY,
-  problemFromMessage,
+  previewEventFromMessage,
 } from "./html-preview-status";
 
 const EVENTS: HtmlPreviewEvent[] = [
@@ -17,6 +18,8 @@ const EVENTS: HtmlPreviewEvent[] = [
   { type: "renderProcessGone", didCrash: false },
   { type: "problem", message: "Uncaught TypeError: x is null" },
   { type: "problem", message: "   " },
+  { type: "dropped", count: 3 },
+  { type: "dropped", count: 1 },
   { type: "reload" },
 ];
 
@@ -50,6 +53,8 @@ describe("nextHtmlPreviewStatus", () => {
           continue;
         }
         expect(status.generation).toBe(before.generation);
+        // The count of problems beyond the list only grows until the next reload.
+        expect(status.droppedProblems).toBeGreaterThanOrEqual(before.droppedProblems);
         // A renderer that is gone stays gone until the user reloads.
         if (event.type === "renderProcessGone" || before.phase === "stopped")
           expect(status.phase).toBe("stopped");
@@ -89,15 +94,25 @@ describe("nextHtmlPreviewStatus", () => {
   });
 });
 
-describe("problemFromMessage", () => {
-  it("reads only problem reports", () => {
-    expect(problemFromMessage(JSON.stringify({ [PROBLEM_MESSAGE_KEY]: "boom" }))).toBe("boom");
-    expect(problemFromMessage(JSON.stringify({ other: "boom" }))).toBeNull();
-    expect(problemFromMessage(JSON.stringify({ [PROBLEM_MESSAGE_KEY]: 4 }))).toBeNull();
-    expect(problemFromMessage("not json")).toBeNull();
-    expect(problemFromMessage("null")).toBeNull();
+describe("previewEventFromMessage", () => {
+  it("reads only the page's problem and count reports", () => {
+    expect(previewEventFromMessage(JSON.stringify({ [PROBLEM_MESSAGE_KEY]: "boom" }))).toEqual({
+      type: "problem",
+      message: "boom",
+    });
+    expect(previewEventFromMessage(JSON.stringify({ [DROPPED_MESSAGE_KEY]: 7 }))).toEqual({
+      type: "dropped",
+      count: 7,
+    });
+    expect(previewEventFromMessage(JSON.stringify({ other: "boom" }))).toBeNull();
+    expect(previewEventFromMessage(JSON.stringify({ [PROBLEM_MESSAGE_KEY]: 4 }))).toBeNull();
+    expect(previewEventFromMessage(JSON.stringify({ [DROPPED_MESSAGE_KEY]: -1 }))).toBeNull();
+    expect(previewEventFromMessage(JSON.stringify({ [DROPPED_MESSAGE_KEY]: 1.5 }))).toBeNull();
+    expect(previewEventFromMessage(JSON.stringify({ [DROPPED_MESSAGE_KEY]: "7" }))).toBeNull();
+    expect(previewEventFromMessage("not json")).toBeNull();
+    expect(previewEventFromMessage("null")).toBeNull();
     expect(
-      problemFromMessage(
+      previewEventFromMessage(
         JSON.stringify({ [PROBLEM_MESSAGE_KEY]: "x".repeat(MAX_PROBLEM_LENGTH * 20) }),
       ),
     ).toBeNull();

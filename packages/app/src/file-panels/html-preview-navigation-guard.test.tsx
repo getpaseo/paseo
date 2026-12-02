@@ -10,7 +10,8 @@ const DOCUMENT = "<html><body>report</body></html>";
 
 function renderGuard(initialActive: boolean) {
   let active = initialActive;
-  const view = renderHook(() => useHtmlPreviewNavigationGuard(DOCUMENT), {
+  let generation = 0;
+  const view = renderHook(() => useHtmlPreviewNavigationGuard(DOCUMENT, generation), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <RetainedPanelActivity active={active}>{children}</RetainedPanelActivity>
     ),
@@ -19,6 +20,10 @@ function renderGuard(initialActive: boolean) {
     navigate: (url: string) => view.result.current({ url }),
     setActive(next: boolean) {
       active = next;
+      view.rerender();
+    },
+    reload() {
+      generation += 1;
       view.rerender();
     },
   };
@@ -41,6 +46,16 @@ describe("useHtmlPreviewNavigationGuard", () => {
     // iOS destroys the native WebView of a hidden panel and makes a new one when it shows.
     guard.setActive(false);
     guard.setActive(true);
+
+    expect(guard.navigate("about:blank")).toBe(true);
+    expect(guard.navigate("about:blank")).toBe(false);
+  });
+
+  it("loads the document again in the WebView that Reload mounts", () => {
+    const guard = renderGuard(true);
+    expect(guard.navigate("about:blank")).toBe(true);
+
+    guard.reload();
 
     expect(guard.navigate("about:blank")).toBe(true);
     expect(guard.navigate("about:blank")).toBe(false);

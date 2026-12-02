@@ -17,11 +17,13 @@ export function htmlPreviewNavigationKind(url: string): HtmlPreviewNavigationKin
  */
 export function useHtmlPreviewNavigationGuard(
   document: string,
+  generation: number,
 ): (request: { url: string }) => boolean {
-  // Latched per document rather than once for the lifetime of the WebView: the
-  // file pane re-renders with new content on every live-file refresh, and each of
-  // those is a fresh initial load that has to be allowed through.
-  const loadedDocumentRef = useRef<string | null>(null);
+  // Latched per document and per WebView rather than once for the lifetime of the component: the
+  // file pane re-renders with new content on every live-file refresh, and Reload mounts a new
+  // WebView (a new generation) for the same document. Each is a fresh initial load that has to be
+  // allowed through.
+  const loadedDocumentRef = useRef<{ document: string; generation: number } | null>(null);
   // The latch belongs to one native WebView, not to this component. iOS destroys the WebView of a
   // hidden retained panel and makes a new one when the panel shows, and that one loads the
   // document again. Releasing the latch while hidden lets that load through; a page on a kept
@@ -35,10 +37,13 @@ export function useHtmlPreviewNavigationGuard(
       const navigationKind = htmlPreviewNavigationKind(url);
       if (navigationKind === "fragment") return true;
       if (navigationKind === "blocked") return false;
-      if (loadedDocumentRef.current === document) return false;
-      loadedDocumentRef.current = document;
+      const loaded = loadedDocumentRef.current;
+      if (loaded !== null && loaded.document === document && loaded.generation === generation) {
+        return false;
+      }
+      loadedDocumentRef.current = { document, generation };
       return true;
     },
-    [document],
+    [document, generation],
   );
 }

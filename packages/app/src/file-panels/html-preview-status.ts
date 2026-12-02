@@ -17,7 +17,7 @@ export interface HtmlPreviewStatus {
   failure: string | null;
   /** Problems the page raised, oldest first, at most MAX_PROBLEMS, each at most MAX_PROBLEM_LENGTH. */
   problems: PreviewProblem[];
-  /** Problems beyond MAX_PROBLEMS, counted but not kept. */
+  /** Problems beyond MAX_PROBLEMS, counted but not kept. The page counts its own, repeats included. */
   droppedProblems: number;
   /** Bumped by "reload" so the pane mounts a fresh WebView. */
   generation: number;
@@ -28,6 +28,7 @@ export type HtmlPreviewEvent =
   | { type: "loadError"; description: string }
   | { type: "renderProcessGone"; didCrash: boolean }
   | { type: "problem"; message: string }
+  | { type: "dropped"; count: number }
   | { type: "reload" };
 
 export const MAX_PROBLEMS = 20;
@@ -72,20 +73,37 @@ export function nextHtmlPreviewStatus(
         problems: [...status.problems, { id: status.problems.length, text: message }],
       };
     }
+    case "dropped":
+      // The page reports its running total, so a late or repeated report never lowers the count.
+      return event.count > status.droppedProblems
+        ? { ...status, droppedProblems: event.count }
+        : status;
   }
 }
 
-/** The key a problem message from the page carries, so other messages the page posts are ignored. */
+/** The keys of the two messages the page sends, so other messages the page posts are ignored. */
 export const PROBLEM_MESSAGE_KEY = "paseoPreviewProblem";
+export const DROPPED_MESSAGE_KEY = "paseoPreviewDropped";
+
+/** How long the page gathers problems beyond the list before it reports their count. */
+export const DROPPED_REPORT_DELAY_MS = 1000;
 
 /** Reads a message the page posted; anything but a problem report is ignored. */
-export function problemFromMessage(data: string): string | null {
+export function previewEventFromMessage(
+  data: string,
+): Extract<HtmlPreviewEvent, { type: "problem" | "dropped" }> | null {
   if (data.length > 10 * MAX_PROBLEM_LENGTH) return null;
   try {
     const parsed: unknown = JSON.parse(data);
     if (typeof parsed !== "object" || parsed === null) return null;
-    const value = (parsed as Record<string, unknown>)[PROBLEM_MESSAGE_KEY];
-    return typeof value === "string" ? value : null;
+    const record = parsed as Record<string, unknown>;
+    const message = record[PROBLEM_MESSAGE_KEY];
+    if (typeof message === "string") return { type: "problem", message };
+    const count = record[DROPPED_MESSAGE_KEY];
+    if (typeof count === "number" && Number.isSafeInteger(count) && count > 0) {
+      return { type: "dropped", count };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -94,30 +112,55 @@ export function problemFromMessage(data: string): string | null {
 /**
  * Placed as the document's first script (see withPreviewCsp), it reports what the page cannot do: uncaught
  * errors, rejected promises, and requests the preview's policy refuses (a fetch of a
- * data: URL, a remote image). The page can post the same message itself, which only
+ * data: URL, a remote image). The page can post the same messages itself, which only
  * puts its own text in its own problem list.
+ *
+ * A page can fail on every frame, so the page does the throttling: a problem already in the
+ * list is not sent again, and past MAX_PROBLEMS only a running count goes out, at most once per
+ * DROPPED_REPORT_DELAY_MS.
  */
 export const REPORT_PROBLEMS_SCRIPT = `(function () {
-  var post = function (message) {
+  var listed = {};
+  var listedCount = 0;
+  var dropped = 0;
+  var droppedTimer = null;
+  var post = function (payload) {
     try {
       if (window.ReactNativeWebView) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({ ${PROBLEM_MESSAGE_KEY}: String(message).slice(0, ${MAX_PROBLEM_LENGTH}) }));
+        window.ReactNativeWebView.postMessage(JSON.stringify(payload));
       }
     } catch (e) {}
   };
+  var report = function (message) {
+    var text = String(message).slice(0, ${MAX_PROBLEM_LENGTH});
+    if (Object.prototype.hasOwnProperty.call(listed, text)) return;
+    if (listedCount < ${MAX_PROBLEMS}) {
+      listed[text] = true;
+      listedCount += 1;
+      post({ ${PROBLEM_MESSAGE_KEY}: text });
+      return;
+    }
+    dropped += 1;
+    if (droppedTimer === null) {
+      droppedTimer = setTimeout(function () {
+        droppedTimer = null;
+        post({ ${DROPPED_MESSAGE_KEY}: dropped });
+      }, ${DROPPED_REPORT_DELAY_MS});
+    }
+  };
   window.addEventListener("error", function (event) {
-    if (event.target && event.target !== window) {
-      post("Could not load " + (event.target.src || event.target.href || event.target.tagName));
+    if (!(event instanceof ErrorEvent)) {
+      report("Could not load " + (event.target.src || event.target.href || event.target.tagName));
       return;
     }
     var where = event.filename ? " (line " + event.lineno + ")" : "";
-    post((event.message || "Script error") + where);
+    report((event.message || "Script error") + where);
   }, true);
   window.addEventListener("unhandledrejection", function (event) {
     var reason = event.reason;
-    post("Unhandled rejection: " + (reason && reason.message ? reason.message : String(reason)));
+    report("Unhandled rejection: " + (reason && reason.message ? reason.message : String(reason)));
   });
   document.addEventListener("securitypolicyviolation", function (event) {
-    post("Blocked by the preview: " + event.effectiveDirective + " " + (event.blockedURI || "inline"));
+    report("Blocked by the preview: " + event.effectiveDirective + " " + (event.blockedURI || "inline"));
   });
 })();`;

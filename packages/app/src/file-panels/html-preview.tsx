@@ -13,7 +13,7 @@ import {
   type HtmlPreviewStatus,
   initialHtmlPreviewStatus,
   nextHtmlPreviewStatus,
-  problemFromMessage,
+  previewEventFromMessage,
   REPORT_PROBLEMS_SCRIPT,
 } from "./html-preview-status";
 import { FilePanelLoading } from "./loading";
@@ -59,9 +59,9 @@ const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMute
 export function FileHtmlPreview({ html, testID }: { html: string; testID?: string }) {
   const document = useMemo(() => withPreviewCsp(html, REPORT_PROBLEMS_SCRIPT), [html]);
   const source = useMemo(() => ({ html: document, baseUrl: BASE_URL }), [document]);
-  const allowOnlyInitialDocument = useHtmlPreviewNavigationGuard(document);
   // A new document starts over: its own loading state, its own problems.
   const [status, dispatch] = useReducer(nextHtmlPreviewStatus, initialHtmlPreviewStatus);
+  const allowOnlyInitialDocument = useHtmlPreviewNavigationGuard(document, status.generation);
   const [shownDocument, setShownDocument] = useState(document);
   if (shownDocument !== document) {
     setShownDocument(document);
@@ -69,8 +69,8 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
   }
 
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
-    const problem = problemFromMessage(event.nativeEvent.data);
-    if (problem !== null) dispatch({ type: "problem", message: problem });
+    const previewEvent = previewEventFromMessage(event.nativeEvent.data);
+    if (previewEvent !== null) dispatch(previewEvent);
   }, []);
   const handleLoadEnd = useCallback(() => dispatch({ type: "loadEnd" }), []);
   const handleError = useCallback(
