@@ -193,6 +193,14 @@ describe("strikethrough tildes", () => {
     expect(paragraph.map((node) => node.type)).toEqual(["Strikethrough", "Text"]);
     expect(paragraph[1]?.content).toBe(" and ~kept~");
   });
+
+  it("keeps triple-tilde runs and unmatched double tildes literal", async () => {
+    for (const source of ["a ~~~text~~~ b", "a ~~unclosed b"]) {
+      const tree = await parseMarkdown(source, flags);
+      expect(types(tree)).not.toContain("Strikethrough");
+      expect(tree.children?.[0]?.children?.map((node) => node.content)).toEqual([source]);
+    }
+  });
 });
 
 it("preserves named and numeric entities as literal rendered text", () => {
