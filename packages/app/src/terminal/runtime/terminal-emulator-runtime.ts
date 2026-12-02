@@ -32,6 +32,7 @@ import {
 } from "../local-links/terminal-local-link-provider";
 import { isFindShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
 import { isMacUserAgent } from "@/utils/mac-user-agent";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { resolveTerminalFontFamily, resolveTerminalFontSize } from "./terminal-font";
 import { imageExtension, readTerminalFile, type TerminalFile } from "../file-paste";
 
@@ -390,7 +391,7 @@ export class TerminalEmulatorRuntime {
     >,
   ): void {
     terminal.attachCustomKeyEventHandler((event) => {
-      if (event.type !== "keydown" || event.isComposing) {
+      if (event.type !== "keydown" || isImeComposingKeyboardEvent(event)) {
         return true;
       }
 

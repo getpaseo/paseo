@@ -53,7 +53,7 @@ function typeFromIme(textarea: HTMLTextAreaElement, text: string): void {
     throw new Error("HTML textarea value setter is unavailable");
   }
   valueSetter.call(textarea, text);
-  textarea.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
+  textarea.dispatchEvent(new InputEvent("input", { bubbles: true, data: text, isComposing: true }));
 }
 
 afterEach(() => {

@@ -58,8 +58,20 @@ function matchesCode(prefixCode: string, eventCode: string): boolean {
   return /^(?:Digit|Numpad)[1-9]$/.test(eventCode);
 }
 
+// Keys that confirm, cancel, or navigate an IME candidate belong to the page's text field.
+// Matches isImeComposingKeyboardEvent in the app: a sandboxed preload cannot import it.
+function isImeComposing(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229 || event.key === "Process";
+}
+
 function stageShortcutForward(event: KeyboardEvent): void {
-  if (!event.isTrusted || event.defaultPrevented || !browserId || !matchesPolicy(event)) {
+  if (
+    !event.isTrusted ||
+    event.defaultPrevented ||
+    !browserId ||
+    isImeComposing(event) ||
+    !matchesPolicy(event)
+  ) {
     return;
   }
 

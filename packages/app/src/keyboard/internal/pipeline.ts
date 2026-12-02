@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import {
   resolveKeyboardShortcut,
   type ChordState,
@@ -34,7 +35,7 @@ export function createKeyboardPipeline(options: KeyboardPipelineOptions) {
     keyDown(input: KeyboardSourceInput): boolean {
       const event = input.event;
       if (options.overlays.dispatch(event)) return true;
-      if (event.isComposing || event.key === "Process" || options.isCapturing()) return false;
+      if (isImeComposingKeyboardEvent(event) || options.isCapturing()) return false;
       if (options.beforeResolve && !options.beforeResolve(input)) return false;
       const previous = chord;
       const result = resolveKeyboardShortcut({

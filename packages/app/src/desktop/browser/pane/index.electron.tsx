@@ -71,6 +71,7 @@ import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { getOverlayRoot } from "@/lib/overlay-root";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
 import {
   getDesktopHost,
@@ -1934,6 +1935,8 @@ function BrowserElementAnnotationCard({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // The comment field owns keys that act on an IME candidate.
+      if (isImeComposingKeyboardEvent(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

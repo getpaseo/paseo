@@ -80,7 +80,6 @@ import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
-import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { isNative, isWeb } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
@@ -250,9 +249,6 @@ type WebTextInputKeyPressEvent = NativeSyntheticEvent<
     ctrlKey?: boolean;
     shiftKey?: boolean;
     altKey?: boolean;
-    // Web-only: present on DOM KeyboardEvent during IME composition (CJK input).
-    isComposing?: boolean;
-    keyCode?: number;
   }
 >;
 
@@ -475,8 +471,6 @@ function handleDesktopKeyPressImpl(
   event: WebTextInputKeyPressEvent,
   ctx: DesktopKeyPressContext,
 ): void {
-  if (isImeComposingKeyboardEvent(event.nativeEvent)) return;
-
   const { shiftKey, metaKey, ctrlKey, altKey } = event.nativeEvent;
 
   if (ctx.onKeyPressCallback) {

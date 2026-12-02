@@ -258,6 +258,45 @@ describe("terminal-emulator-runtime", () => {
     },
   );
 
+  it("leaves keys the IME is processing to xterm, including WebKit's keyCode 229 confirm", () => {
+    const runtime = new TerminalEmulatorRuntime({ isMac: true });
+    let findRequests = 0;
+    runtime.setCallbacks({
+      callbacks: {
+        onFindRequest: () => {
+          findRequests += 1;
+        },
+      },
+    });
+    const imeKeyDown = {
+      type: "keydown",
+      key: "f",
+      keyCode: 229,
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      isComposing: false,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    } as KeyboardEvent;
+
+    let passedToXterm: boolean | undefined;
+    runtime.attachKeyEventHandler({
+      attachCustomKeyEventHandler: (handler) => {
+        passedToXterm = handler(imeKeyDown);
+      },
+      hasSelection: () => false,
+      getSelection: () => "",
+      paste: () => {},
+      input: () => {},
+      scrollToBottom: () => {},
+    });
+
+    expect(passedToXterm).toBe(true);
+    expect(findRequests).toBe(0);
+  });
+
   it("drains contiguous plain writes without waiting for each commit, gating a clear behind them", () => {
     const { runtime, terminal, writeCallbacks, writeTexts } = createRuntimeWithTerminal();
     const committed: string[] = [];

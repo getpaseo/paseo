@@ -227,3 +227,69 @@ describe("EditingTextInputNative", () => {
     expect(handleRef.current?.getText()).toBe("world");
   });
 });
+
+function typeNatively(input: HTMLTextAreaElement, text: string): void {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  if (!setValue) throw new Error("Expected input value setter");
+  setValue.call(input, text);
+  input.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
+}
+
+// RN forwards `defaultValue` as the native `text` prop. On Android Fabric each change of it
+// replaces the whole EditText buffer, which ends an IME composition mid-word.
+function mountMultiline(initialValue = "") {
+  const handleRef = createRef<EditingTextInputHandle>();
+  const render = (placeholder: string) => {
+    const element = (
+      <EditingTextInput
+        ref={handleRef}
+        initialValue={initialValue}
+        multiline
+        onChangeText={noop}
+        placeholder={placeholder}
+      />
+    );
+    act(() => root?.render(element));
+  };
+  render("first");
+  const input = container?.querySelector("textarea");
+  if (!input) throw new Error("Expected native editing surface");
+  const type = (text: string) => act(() => typeNatively(input, text));
+  return { handleRef, input, type, rerender: render };
+}
+
+describe("EditingTextInputNative native text prop", () => {
+  it("stays put while an IME composes, converts, and the owner rerenders", () => {
+    const { input, type, rerender } = mountMultiline("draft\n");
+    // Korean jamo merge into a syllable; Japanese kana convert to fewer kanji.
+    for (const text of ["draft\nㅎ", "draft\n하", "draft\n한", "draft\n한かんじ"]) {
+      type(text);
+    }
+    rerender("owner rerendered mid-composition");
+    type("draft\n한漢字");
+
+    expect(input.defaultValue).toBe("draft\n");
+  });
+
+  it("carries the current text when an edit removes lines, so Android re-measures", () => {
+    const { input, type } = mountMultiline();
+    type("one\ntwo\nthree");
+    expect(input.defaultValue).toBe("");
+
+    type("one\ntwo");
+    expect(input.defaultValue).toBe("one\ntwo");
+
+    type("one\ntw");
+    expect(input.defaultValue).toBe("one\ntwo");
+
+    type("");
+    expect(input.defaultValue).toBe("");
+  });
+
+  it("carries text that replaceText put in the field", () => {
+    const { handleRef, input } = mountMultiline();
+    act(() => handleRef.current?.replaceText("replaced\ntext"));
+
+    expect(input.defaultValue).toBe("replaced\ntext");
+  });
+});

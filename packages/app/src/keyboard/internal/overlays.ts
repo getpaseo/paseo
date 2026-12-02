@@ -1,7 +1,9 @@
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import type { KeyboardShortcutInput } from "../keyboard-shortcuts";
 
 export interface KeyboardInputEvent extends KeyboardShortcutInput {
   isComposing?: boolean;
+  keyCode?: number;
   preventDefault(): void;
   stopPropagation(): void;
 }
@@ -43,7 +45,7 @@ export function createOverlayRegistry() {
       };
     },
     dispatch(event: KeyboardInputEvent): boolean {
-      if (event.isComposing || event.key === "Process") return false;
+      if (isImeComposingKeyboardEvent(event)) return false;
       if (!getTop()?.onKeyDown(event)) return false;
       event.stopPropagation();
       return true;

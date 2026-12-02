@@ -27,6 +27,19 @@ type NativeInput = (TextInput | PasteTextInputInstance) & {
   getNativeRef?(): unknown;
 };
 
+function countLines(text: string): number {
+  let lines = 1;
+  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
+    lines += 1;
+  }
+  return lines;
+}
+
+function removesLines(previousText: string, nextText: string): boolean {
+  if (nextText === "") return previousText !== "";
+  return countLines(nextText) < countLines(previousText);
+}
+
 export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextInputProps>(
   function EditingTextInputNative(allProps, ref) {
     const isInsideBottomSheet = useIsInsideBottomSheet();
@@ -54,12 +67,20 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     // once the view is attached.
     const isAwaitingReplacementRef = useRef(false);
     const [replacement, setReplacement] = useState({ revision: 0, autoFocus: false });
-    // Fabric re-measures the Android input when its `text` prop changes. A native edit only
+    // `defaultValue` reaches native as the `text` prop, and every change of it is a write into
+    // the field. Fabric re-measures the Android input when that prop changes. A native edit only
     // refreshes a cached spannable, and batched IME deletes (Gboard hold-to-delete) leave the
-    // measured height at the previous content, so an emptied draft keeps several lines. Render
-    // again after every edit so `defaultValue` carries the current text and the input is
-    // re-measured. Only this leaf renders; the composer stays isolated from typing.
-    const [, bumpTextRevision] = useReducer((revision: number) => revision + 1, 0);
+    // measured height at the previous content, so an emptied draft keeps several lines (#4946).
+    // But on Android each write replaces the whole EditText buffer, which ends an IME
+    // composition: Korean syllables split and Japanese candidates commit early. So the prop
+    // only moves when an edit removes a line or empties the draft, which no composition does,
+    // and when replaceText writes the field anyway. Owner rerenders hand native the same value.
+    const nativeTextRef = useRef(initialTextRef.current);
+    const [, renderNativeText] = useReducer((revision: number) => revision + 1, 0);
+    const writeNativeText = useCallback((text: string) => {
+      nativeTextRef.current = text;
+      renderNativeText();
+    }, []);
 
     const assignInputRef = useCallback((input: NativeInput | null) => {
       inputRef.current = input;
@@ -91,6 +112,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         getText: () => textRef.current,
         replaceText: (nextText, selection) => {
           textRef.current = nextText;
+          writeNativeText(nextText);
           if (inputRef.current?.replaceText) {
             inputRef.current.replaceText(nextText, selection);
             return;
@@ -114,6 +136,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         },
         reset: () => {
           textRef.current = "";
+          nativeTextRef.current = "";
           const autoFocus = inputRef.current?.isFocused?.() ?? false;
           if (inputRef.current?.replaceText) {
             inputRef.current.replaceText("");
@@ -125,18 +148,19 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         },
         getNativeRef: () => inputRef.current?.getNativeRef?.() ?? inputRef.current,
       }),
-      [setReplacementFocus],
+      [setReplacementFocus, writeNativeText],
     );
 
     const handleChangeText = useCallback(
       (nextText: string) => {
+        const previousText = textRef.current;
         textRef.current = nextText;
         // Soft and hardware keyboards type without touching the app's root view.
         reportNativeUserActivity();
         onChangeText?.(nextText);
-        bumpTextRevision();
+        if (removesLines(previousText, nextText)) writeNativeText(nextText);
       },
-      [onChangeText],
+      [onChangeText, writeNativeText],
     );
     const handlePaste = useCallback(
       (error: string | null | undefined, files: PastedFile[]) => {
@@ -158,7 +182,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           autoFocus={autoFocus}
           key={replacement.revision}
           ref={assignInputRef as React.Ref<PasteTextInputInstance>}
-          defaultValue={textRef.current}
+          defaultValue={nativeTextRef.current}
           onChangeText={handleChangeText}
           onPaste={handlePaste}
         />
@@ -171,7 +195,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           autoFocus={autoFocus}
           key={replacement.revision}
           ref={assignInputRef as unknown as React.Ref<never>}
-          defaultValue={textRef.current}
+          defaultValue={nativeTextRef.current}
           onChangeText={handleChangeText}
         />
       );
@@ -182,7 +206,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         autoFocus={autoFocus}
         key={replacement.revision}
         ref={assignInputRef as React.Ref<TextInput>}
-        defaultValue={textRef.current}
+        defaultValue={nativeTextRef.current}
         onChangeText={handleChangeText}
       />
     );
