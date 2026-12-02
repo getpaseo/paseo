@@ -4,7 +4,11 @@ import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 import { createChangeRequestWatches } from "./index.js";
 import { AgentBackgroundWorkStore } from "../background-work/index.js";
-import { createAgentMessageDelivery, parseAgentMessages } from "../agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+  parseAgentMessages,
+} from "../agent-messages/index.js";
 import type { ChangeRequestRouter } from "../../../services/change-request-router.js";
 import type {
   ChangeRequestSnapshot,
@@ -47,6 +51,7 @@ function createHarness(
   const listeners = new Set<(id: string) => void>();
   const resolveCalls: string[] = [];
   const messages = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     isRunning: (id) => busy.has(id),
     subscribe(listener) {
       listeners.add(listener);
@@ -146,8 +151,8 @@ test("lists and stops each agent's subscription through the background work regi
       canStop: true,
     });
     expect(second).toMatchObject({ id: first.id, description: first.description });
-    expect(h.backgroundWork.summary("first")).toEqual({ count: 1 });
-    expect(h.backgroundWork.summary("second")).toEqual({ count: 1 });
+    expect(h.backgroundWork.summary("first")).toEqual({ count: 1, runningCount: 0 });
+    expect(h.backgroundWork.summary("second")).toEqual({ count: 1, runningCount: 0 });
 
     await h.watches.subscribe("first", url);
     await h.observations.get(url)!.snapshot(initial);
@@ -189,10 +194,10 @@ test.each([false, true])(
       await h.watches.start();
       await h.watches.subscribe("parent", url);
       h.busy.add("parent");
-      const report = h.messages.enqueue({
+      const report = await h.messages.enqueue({
         recipientId: "parent",
         source: { kind: "agent-message", agentId: "child" },
-        prompt: "Child report",
+        text: "Child report",
       });
       await h.observations.get(url)!.snapshot({
         ...initial,
@@ -417,7 +422,7 @@ test("recovers active watches even when pruning archived watchers cannot be writ
     });
     await h.watches.start();
     expect(h.backgroundWork.list("archived")).toEqual([]);
-    expect(h.backgroundWork.summary("active")).toEqual({ count: 1 });
+    expect(h.backgroundWork.summary("active")).toEqual({ count: 1, runningCount: 0 });
     await expect(h.watches.unsubscribe("archived", url)).resolves.toMatchObject({ removed: false });
     await expect(h.watches.subscribe("active", url)).resolves.toMatchObject({ subscribed: true });
     expect(await readFile(backup, "utf8")).toBe(stored);

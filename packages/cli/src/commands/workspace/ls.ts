@@ -1,7 +1,7 @@
 import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import type { Command } from "commander";
-import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
+import { connectToDaemon } from "../../utils/client.js";
 import type { CommandError, ListResult, OutputSchema } from "../../output/index.js";
 import { toWorkspaceRow, workspaceSchema } from "./shared.js";
 
@@ -78,14 +78,7 @@ export async function runLsCommand(
     } satisfies CommandError;
   }
 
-  const host = getDaemonHost({ target: options.daemonTarget });
-  const client = await connectToDaemon({ target: options.daemonTarget }).catch((error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error);
-    throw {
-      code: "DAEMON_NOT_RUNNING",
-      message: `Cannot connect to daemon at ${host}: ${message}`,
-    } satisfies CommandError;
-  });
+  const client = await connectToDaemon({ target: options.daemonTarget });
   try {
     // COMPAT(workspaceLabels): added in v0.5.0, remove gate after 2027-08-14.
     if (labelKeys.size && client.getLastServerInfoMessage()?.features?.workspaceLabels !== true) {

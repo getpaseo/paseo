@@ -1,5 +1,7 @@
+import { CancelledError } from "@tanstack/react-query";
 import type { AudioEngine } from "@/audio";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
 import type { PluginRegistry } from "./registry";
 import { pluginSettingsKey, pluginSettingsPrefix } from "./settings/query";
 
@@ -8,11 +10,14 @@ interface CatalogSyncInput {
   client: DaemonClient;
   audio: Pick<AudioEngine, "play"> | null;
   connected: boolean;
-  supported: boolean;
+  /** `null` while `server_info` has not yet arrived for this host. */
+  supported: boolean | null;
+  supportsProviderSnapshots?: boolean;
   registry: Pick<
     PluginRegistry,
     "installCatalog" | "getSnapshot" | "removeHost" | "setCatalogStatus"
   >;
+  onCatalogChanged?: () => void;
 }
 
 export function syncPluginCatalog({
@@ -21,8 +26,15 @@ export function syncPluginCatalog({
   audio,
   connected,
   supported,
+  supportsProviderSnapshots = false,
   registry,
+  onCatalogChanged,
 }: CatalogSyncInput): () => void {
+  if (supported === null) {
+    // Plugin support is unknown until `server_info` arrives; keep status "loading" so cold-launch
+    // plugin notification taps wait instead of falling back prematurely.
+    return () => {};
+  }
   if (!supported || !audio) {
     registry.removeHost(serverId);
     registry.setCatalogStatus(serverId, "ready");
@@ -33,27 +45,42 @@ export function syncPluginCatalog({
   registry.setCatalogStatus(serverId, "loading");
   const installationOptions = { client, audio };
   let cancelled = false;
+  const abortController = new AbortController();
   let refreshQueue = Promise.resolve();
+  async function prepareProviderIcons() {
+    if (!supportsProviderSnapshots) return;
+    try {
+      await fetchProvidersSnapshot({
+        client,
+        serverId,
+        cwd: null,
+        signal: abortController.signal,
+      });
+    } catch (error) {
+      if (!cancelled && !(error instanceof CancelledError)) {
+        console.warn(`[Plugins] Failed to load provider icons for ${serverId}`, error);
+      }
+    }
+  }
   function refresh(replacePluginId?: string) {
-    refreshQueue = refreshQueue.then(() => {
+    refreshQueue = refreshQueue.then(async () => {
       if (cancelled) return undefined;
       registry.setCatalogStatus(serverId, "loading");
-      return client
-        .getPluginCatalog()
-        .then((catalog) => {
-          if (!cancelled) {
-            registry.installCatalog(serverId, catalog, { ...installationOptions, replacePluginId });
-            registry.setCatalogStatus(serverId, "ready");
-          }
-          return undefined;
-        })
-        .catch((error) => {
-          if (!cancelled) {
-            registry.setCatalogStatus(serverId, "error");
-            console.warn(`[Plugins] Failed to load catalog for ${serverId}`, error);
-          }
-          return undefined;
-        });
+      await prepareProviderIcons();
+      if (cancelled) return undefined;
+      try {
+        const catalog = await client.getPluginCatalog();
+        if (!cancelled) {
+          registry.installCatalog(serverId, catalog, { ...installationOptions, replacePluginId });
+          registry.setCatalogStatus(serverId, "ready");
+        }
+      } catch (error) {
+        if (!cancelled) {
+          registry.setCatalogStatus(serverId, "error");
+          console.warn(`[Plugins] Failed to load catalog for ${serverId}`, error);
+        }
+      }
+      return undefined;
     });
     return refreshQueue;
   }
@@ -88,6 +115,7 @@ export function syncPluginCatalog({
         }
       }
       if (message.payload.status === "plugin_catalog_changed") {
+        onCatalogChanged?.();
         const pluginId = message.payload.pluginId;
         if (typeof pluginId === "string") void refresh(pluginId);
       }
@@ -95,6 +123,7 @@ export function syncPluginCatalog({
   });
   return () => {
     cancelled = true;
+    abortController.abort();
     void observation
       .release()
       .catch((error) => console.warn("[Plugins] Failed to release catalog", error));

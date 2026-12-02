@@ -30,15 +30,20 @@ export function requiresImportSessionsHostUpgrade(input: {
   return !input.supportsSnapshot || (Boolean(input.workspaceId) && !input.supportsWorkspaceTarget);
 }
 
+interface SessionsResponse {
+  entries: FetchRecentProviderSessionEntry[];
+  filteredAlreadyImportedCount?: number;
+  providerErrors?: Array<{ provider: string; message: string }>;
+}
+
+export interface SessionsListing {
+  response: SessionsResponse | undefined;
+  requestError: string | null;
+}
+
 export interface SessionsQueryResult {
-  data:
-    | {
-        entries: FetchRecentProviderSessionEntry[];
-        filteredAlreadyImportedCount?: number;
-        providerErrors?: Array<{ provider: string; message: string }>;
-      }
-    | undefined;
-  isError: boolean;
+  data: SessionsListing | undefined;
+  isFetching?: boolean;
   isLoading: boolean;
   isPending: boolean;
   isPlaceholderData?: boolean;
@@ -76,8 +81,8 @@ export function aggregateSessionEntries(
   const seen = new Set<string>();
   const collected: FetchRecentProviderSessionEntry[] = [];
   for (const query of queries) {
-    if (!query.data) continue;
-    for (const entry of query.data.entries) {
+    if (!query.data?.response) continue;
+    for (const entry of query.data.response.entries) {
       const key = `${entry.providerId}:${entry.providerHandleId}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -95,7 +100,7 @@ export function sumFilteredAlreadyImportedCount(
 ): number {
   let total = 0;
   for (const query of queries) {
-    total += query.data?.filteredAlreadyImportedCount ?? 0;
+    total += query.data?.response?.filteredAlreadyImportedCount ?? 0;
   }
   return total;
 }
@@ -112,7 +117,7 @@ export function hasMoreSessions(
 ): boolean {
   if (nextPageLimit(limit) === limit) return false;
   return queries.some((entryQuery) => {
-    const count = entryQuery.data?.entries.length ?? 0;
+    const count = entryQuery.data?.response?.entries.length ?? 0;
     return entryQuery.isPlaceholderData ? count > 0 : count >= limit;
   });
 }
@@ -120,6 +125,8 @@ export function hasMoreSessions(
 export interface ProviderErrorRow {
   provider: string;
   label: string;
+  message: string | null;
+  retrying: boolean;
 }
 
 /**
@@ -138,9 +145,18 @@ export function collectProviderErrorRows(
     const query = queries[index];
     const provider = providersToFetch[index];
     if (!query || provider === undefined) continue;
-    const failed = query.isError || (query.data?.providerErrors?.length ?? 0) > 0;
-    if (!failed) continue;
-    rows.push({ provider, label: providerLabelById.get(provider) ?? provider });
+    const failure = query.data?.response?.providerErrors?.find(
+      (error) => error.provider === provider,
+    );
+    const failureMessage = query.data?.requestError ?? failure?.message;
+    if (failureMessage === undefined) continue;
+    const message = failureMessage.trim() || null;
+    rows.push({
+      provider,
+      label: providerLabelById.get(provider) ?? provider,
+      message,
+      retrying: query.isFetching === true,
+    });
   }
   return rows;
 }

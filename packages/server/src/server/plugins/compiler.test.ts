@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
@@ -141,6 +145,29 @@ async function createRootAlias(directory: string): Promise<string> {
 }
 
 describe("plugin runtime entries", () => {
+  it("builds the same server bundle from unrelated launch directories", async () => {
+    const { directory, server } = await createSplitPlugin();
+    const launchDirectory = path.join(directory, "unrelated", "cli");
+    await mkdir(launchDirectory, { recursive: true });
+
+    const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+    const compiler = new URL("./compiler.ts", import.meta.url).href;
+    const script = `
+      const { compilePlugin } = await import(${JSON.stringify(compiler)});
+      const { serverBundle } = await compilePlugin({ client: null, server: process.argv[1] });
+      process.stdout.write(serverBundle);
+    `;
+    const args = ["--import", tsx, "--input-type=module", "--eval", script, server];
+    const run = promisify(execFile);
+    const [fromPlugin, fromUnrelated] = await Promise.all([
+      run(process.execPath, args, { cwd: directory }),
+      run(process.execPath, args, { cwd: launchDirectory }),
+    ]);
+
+    expect(fromPlugin.stdout).toContain("Server contribution");
+    expect(fromUnrelated.stdout).toBe(fromPlugin.stdout);
+  }, 15_000);
+
   it.each([
     'import type { AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types"; export type Detail = ToolCallDetail; export type Item = AgentTimelineItem;',
     'import { type AgentTimelineItem } from "@getpaseo/protocol/agent-types"; export type Item = AgentTimelineItem;',
@@ -388,6 +415,46 @@ export type Value = string;`,
       });
     },
   );
+
+  it.each([
+    { name: "import 'node' with Node types installed", source: 'import "node";', nodeTypes: true },
+    { name: "import 'node' without Node types", source: 'import "node";', nodeTypes: false },
+    {
+      name: "a node: builtin unknown to the host",
+      source: 'import type { Future } from "node:paseo-future-builtin";',
+      nodeTypes: false,
+    },
+  ])("treats Node declarations as host types in server dependencies: $name", async (fixture) => {
+    const entries = await createSplitPlugin();
+    const dependency = path.join(entries.directory, "node_modules/image-codec");
+    await mkdir(dependency, { recursive: true });
+    await writeFile(
+      path.join(dependency, "package.json"),
+      JSON.stringify({ name: "image-codec", main: "index.js", types: "index.d.ts" }),
+    );
+    await writeFile(path.join(dependency, "index.js"), 'module.exports = "decoded";');
+    await writeFile(
+      path.join(dependency, "index.d.ts"),
+      `${fixture.source}\ndeclare const value: string;\nexport = value;`,
+    );
+    if (fixture.nodeTypes) {
+      const nodeTypes = path.join(entries.directory, "node_modules/@types/node");
+      await mkdir(nodeTypes, { recursive: true });
+      await writeFile(
+        path.join(nodeTypes, "package.json"),
+        JSON.stringify({ name: "@types/node", types: "index.d.ts" }),
+      );
+      await writeFile(
+        path.join(nodeTypes, "index.d.ts"),
+        'declare module "node:paseo-future-builtin" { export * from "node:stream"; }\nimport type { Future } from "node:paseo-future-builtin";',
+      );
+    }
+    await writeFile(entries.server, 'import value from "image-codec"; export default value;');
+
+    await expect(compilePlugin({ client: null, server: entries.server })).resolves.toMatchObject({
+      serverBundle: expect.stringContaining("decoded"),
+    });
+  });
 
   it("checks the physical owner of type-only symlinks", async () => {
     const entries = await createSplitPlugin();
@@ -643,26 +710,37 @@ export default function contribute() { return title(" plugin "); }`;
     expect(Buffer.byteLength(clientBundle)).toBeLessThan(Buffer.byteLength(serverBundle) * 0.9);
   });
 
-  it("keeps distinct host exports eager when minifying in the worker", async () => {
+  it("keeps distinct host exports lazy with per-key closures when minifying in the worker", async () => {
     const entries = await createSplitPlugin();
     await writeFile(
       entries.client,
-      `import * as host from "zod";
+      `import * as host from "react-native";
 export default function contribute() { return [host.first, host.second]; }`,
     );
     const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
-    const host = { first: "first export", second: "second export" };
+    expect(clientBundle).toContain("(k=>()=>from[k])(key)");
+    expect(clientBundle).not.toContain("value:from[key]");
+
+    let throwingReads = 0;
+    const host = {
+      first: "first export",
+      second: "second export",
+      get PushNotificationIOS() {
+        throwingReads += 1;
+        throw new Error("`new NativeEventEmitter()` requires a non-null argument.");
+      },
+    };
     const factory = new Function(`return ${clientBundle}`)() as (
       require: (specifier: string) => typeof host,
     ) => { default: () => unknown };
     function requireHost(specifier: string): typeof host {
-      expect(specifier).toBe("zod");
+      expect(specifier).toBe("react-native");
       return host;
     }
     const exports = factory(requireHost);
-    host.first = "changed first export";
-    host.second = "changed second export";
+    expect(throwingReads).toBe(0);
     expect(exports.default()).toEqual(["first export", "second export"]);
+    expect(throwingReads).toBe(0);
   });
 
   it("rejects node imports from the client entry", async () => {

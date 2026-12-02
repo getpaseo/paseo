@@ -11,7 +11,6 @@ const { fetchWorkspaces, getLastServerInfoMessage, close } = vi.hoisted(() => ({
 
 vi.mock("../../utils/client.js", () => ({
   connectToDaemon: async () => ({ fetchWorkspaces, getLastServerInfoMessage, close }),
-  getDaemonHost: () => "example.test:6767",
 }));
 
 function workspace(id: string, extra: Record<string, unknown> = {}) {

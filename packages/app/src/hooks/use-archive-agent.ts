@@ -1,13 +1,13 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useCallback, useMemo } from "react";
 import {
-  useMutation,
   useQuery,
   useQueryClient,
+  type MutationOptions,
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
+import { i18n } from "@/i18n/i18next";
 import { useSessionStore } from "@/stores/session-store";
 import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "./agent-history-query-key";
 
@@ -380,87 +380,95 @@ export function usePendingArchiveAgentIds(serverId: string): ReadonlySet<string>
   );
 }
 
-export function useArchiveAgent() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  const pendingQuery = useArchiveAgentPendingQuery();
-
-  const archiveMutation = useMutation({
-    mutationFn: async (input: ArchiveAgentInput): Promise<{ archivedAt: string }> => {
-      const client = useSessionStore.getState().sessions[input.serverId]?.client ?? null;
+/**
+ * Archives an agent: hides it right away, then asks the daemon, and puts it back if that fails.
+ */
+export async function archiveAgent(
+  queryClient: QueryClient,
+  input: ArchiveAgentInput,
+): Promise<void> {
+  const options: MutationOptions<
+    { archivedAt: string },
+    Error,
+    ArchiveAgentInput,
+    ArchiveAgentMutationContext
+  > = {
+    mutationFn: async (variables) => {
+      const client = useSessionStore.getState().sessions[variables.serverId]?.client ?? null;
       if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
+        throw new Error(i18n.t("common.errors.daemonClientUnavailable"));
       }
-      return await client.archiveAgent(input.agentId);
+      return await client.archiveAgent(variables.agentId);
     },
-    onMutate: (input) => {
+    onMutate: (variables) => {
       const context: ArchiveAgentMutationContext = {
-        agent: getStoredAgentSnapshot(input),
-        lists: getArchivedAgentListCacheSnapshot(queryClient, input.serverId),
+        agent: getStoredAgentSnapshot(variables),
+        lists: getArchivedAgentListCacheSnapshot(queryClient, variables.serverId),
       };
       const archivedAt = new Date().toISOString();
 
       applyArchivedAgentCloseResults({
         queryClient,
-        serverId: input.serverId,
-        results: [{ agentId: input.agentId, archivedAt }],
+        serverId: variables.serverId,
+        results: [{ agentId: variables.agentId, archivedAt }],
         invalidateQueries: false,
       });
       setAgentArchiving({
         queryClient,
-        serverId: input.serverId,
-        agentId: input.agentId,
+        serverId: variables.serverId,
+        agentId: variables.agentId,
         isArchiving: true,
       });
       return context;
     },
-    onSuccess: (result, input) => {
+    onSuccess: (result, variables) => {
       markAgentArchivedInStore({
-        serverId: input.serverId,
-        agentId: input.agentId,
+        serverId: variables.serverId,
+        agentId: variables.agentId,
         archivedAt: result.archivedAt,
       });
     },
-    onError: (_error, input, context) => {
+    onError: (_error, variables, context) => {
       if (!context) {
         return;
       }
       restoreAgentSnapshot({
-        serverId: input.serverId,
-        agentId: input.agentId,
+        serverId: variables.serverId,
+        agentId: variables.agentId,
         agent: context.agent,
       });
-      restoreArchivedAgentListCacheSnapshot(queryClient, input.serverId, context.lists);
+      restoreArchivedAgentListCacheSnapshot(queryClient, variables.serverId, context.lists);
     },
-    onSettled: (_result, _error, input) => {
+    onSettled: (_result, _error, variables) => {
       clearArchiveAgentPending({
         queryClient,
-        serverId: input.serverId,
-        agentId: input.agentId,
+        serverId: variables.serverId,
+        agentId: variables.agentId,
       });
       void queryClient.invalidateQueries({
-        queryKey: ["sidebarAgentsList", input.serverId],
+        queryKey: ["sidebarAgentsList", variables.serverId],
       });
       void queryClient.invalidateQueries({
-        queryKey: ["allAgents", input.serverId],
+        queryKey: ["allAgents", variables.serverId],
       });
       void queryClient.invalidateQueries({
-        queryKey: agentHistoryQueryKey(input.serverId),
+        queryKey: agentHistoryQueryKey(variables.serverId),
       });
       void queryClient.invalidateQueries({
         queryKey: allAgentHistoryQueryRootKey(),
       });
     },
-  });
+  };
+  await queryClient.getMutationCache().build(queryClient, options).execute(input);
+}
 
-  const archiveMutateAsync = archiveMutation.mutateAsync;
+export function useArchiveAgent() {
+  const queryClient = useQueryClient();
+  const pendingQuery = useArchiveAgentPendingQuery();
 
-  const archiveAgent = useCallback(
-    async (input: ArchiveAgentInput): Promise<void> => {
-      await archiveMutateAsync(input);
-    },
-    [archiveMutateAsync],
+  const archive = useCallback(
+    (input: ArchiveAgentInput): Promise<void> => archiveAgent(queryClient, input),
+    [queryClient],
   );
 
   const isArchivingAgent = useCallback(
@@ -475,7 +483,7 @@ export function useArchiveAgent() {
   );
 
   return {
-    archiveAgent,
+    archiveAgent: archive,
     isArchivingAgent,
   };
 }

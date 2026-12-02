@@ -13,6 +13,7 @@ import {
   useAttachmentPreviewUrl,
 } from "@/attachments/use-attachment-preview-url";
 import { isNative } from "@/constants/platform";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { SPACING } from "@/styles/theme";
 import { WindowChromeRootRegion } from "@/utils/desktop-window";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
@@ -42,11 +43,20 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
   const contentSize = source?.type === "uri" ? source.contentSize : undefined;
   const [errored, setErrored] = useState(false);
   const failed = errored || image.status === "failed";
-  const modalLayer = useGlobalOverlayLayer("modal", source !== null);
+  const panelActive = useRetainedPanelActive();
+  const open = source !== null && panelActive;
+  const modalLayer = useGlobalOverlayLayer("modal", open);
 
   useEffect(() => {
     setErrored(false);
   }, [metadata?.id, url]);
+
+  // The image belongs to the panel that opened it and closes for good when that panel leaves the
+  // screen. On web the Modal portals out of the hidden panel, and the hidden chat is frozen on the
+  // next commit, so the lightbox must also unmount in this inactive commit (see MenuSurface).
+  useEffect(() => {
+    if (source !== null && !panelActive) onClose();
+  }, [onClose, panelActive, source]);
 
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
@@ -60,7 +70,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
   );
   const setOverlayScope = useOverlayRegistration({
     keys: ["Escape"],
-    active: source !== null,
+    active: open,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
   });
@@ -79,7 +89,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
 
   const handleImageError = useCallback(() => setErrored(true), []);
 
-  if (!source) {
+  if (!open) {
     return null;
   }
 

@@ -14,6 +14,7 @@ import { buildForgeSearchQueryOptions, type ForgeSearchClient } from "@/git/use-
 import { extractForgeRefs, type ForgeRef } from "@/git/forge-refs";
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import { isAttachmentSelectedForForgeItem, toggleForgeAttachment } from "./actions";
+import { forgeItemKey } from "./attachments/forge-item-key";
 
 const AUTO_ATTACH_DEBOUNCE_MS = 300;
 
@@ -148,7 +149,7 @@ export function useComposerForgeAutoAttach(
   ]);
 
   const markForgeAttachmentRemoved = useCallback((attachment: ComposerAttachment | undefined) => {
-    const key = attachmentKey(attachment);
+    const key = forgeItemKey(attachment);
     if (key) {
       removedRefKeysRef.current.add(key);
     }
@@ -505,7 +506,7 @@ function isSameLookupTarget(
 }
 
 function hasForgeAttachment(attachments: UserComposerAttachment[], ref: ForgeRef): boolean {
-  return attachments.some((attachment) => attachmentKey(attachment) === forgeRefKey(ref));
+  return attachments.some((attachment) => forgeItemKey(attachment) === forgeRefKey(ref));
 }
 
 function forgeItemMatchesRef(item: ForgeSearchItem, ref: ForgeRef): boolean {
@@ -518,16 +519,4 @@ function forgeItemKind(ref: ForgeRef): ForgeSearchItem["kind"] {
 
 function forgeRefKey(ref: ForgeRef): string {
   return `${forgeItemKind(ref)}:${ref.number}`;
-}
-
-function attachmentKey(attachment: ComposerAttachment | undefined): string | null {
-  if (
-    attachment?.kind !== "forge_change_request" &&
-    attachment?.kind !== "forge_issue" &&
-    attachment?.kind !== "github_pr" &&
-    attachment?.kind !== "github_issue"
-  ) {
-    return null;
-  }
-  return `${attachment.item.kind}:${attachment.item.number}`;
 }
