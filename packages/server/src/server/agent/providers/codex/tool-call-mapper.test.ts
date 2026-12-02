@@ -465,7 +465,7 @@ describe("codex tool-call mapper", () => {
       type: "collabAgentToolCall",
       id: "call-sub-agent-serde-completed",
       tool: "close_agent",
-      status: "completed",
+      status: "inProgress",
       receiver_thread_ids: ["child-thread-1"],
       agents_states: {
         "child-thread-1": { completed: "DONE" },
