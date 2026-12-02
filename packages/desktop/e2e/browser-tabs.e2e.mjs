@@ -24,6 +24,7 @@ import {
   FOCUS_FIXTURE_PATH,
   runBrowserFocusIsolationRegression,
 } from "./browser-focus.electron.mjs";
+import { runBrowserPermissionsRegression } from "./browser-permissions.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
@@ -1593,6 +1594,22 @@ async function main() {
         resizeWindow: (size) => resizeDesktopWindow(inspectorPort, size),
         evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
       });
+    const checkPermissions = (browserClient) =>
+      runBrowserPermissionsRegression({
+        page,
+        call: (name, args) => callBrowserTool(browserClient, name, args),
+        serverId: status.serverId,
+        targetUrl: target.url,
+        browserWorkspaceId: workspaceIds[0],
+      });
+    if (process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1") {
+      const callerAgentId = await createCallerAgent(daemonPort);
+      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+      const permissions = await checkPermissions(client);
+      writeJson(path.join(artifactDir, "result.json"), { permissions });
+      console.log("Desktop browser permissions regression passed.");
+      return;
+    }
     if (process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1") {
       const callerAgentId = await createCallerAgent(daemonPort);
       const typingAgent = {
@@ -1648,6 +1665,7 @@ async function main() {
       artifactDir,
     });
     const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
+    const permissions = await checkPermissions(client);
     const pluginLinks = await checkPluginLinks();
     const routingClient = await connectBrowserToolClient(daemonPort, typingAgent.agentId);
     try {
@@ -1665,6 +1683,7 @@ async function main() {
     writeJson(path.join(artifactDir, "result.json"), {
       ...report,
       focusIsolation,
+      permissions,
       settingsMemory,
       pluginLinks,
       adaptiveTheme,

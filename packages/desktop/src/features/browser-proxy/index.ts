@@ -13,6 +13,7 @@ import {
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
 import { parseBrowserProxyTarget } from "./internal/target.js";
+import { installBrowserWebviewSessionPermissions } from "../session-permissions.js";
 import {
   openTunnelWireConnection,
   type LocalCredentialReader,
@@ -108,7 +109,11 @@ export function createElectronBrowserProxyController(deps: {
     requestTicket: requestTicketFromRenderer,
     openTunnelWire: (input) =>
       openTunnelWireConnection({ ...input, localCredential: deps.readLocalCredential }),
-    getSessionForPartition: (partition) => electronSession.fromPartition(partition),
+    getSessionForPartition: (partition) => {
+      const hostSession = electronSession.fromPartition(partition);
+      installBrowserWebviewSessionPermissions(hostSession);
+      return hostSession;
+    },
     onStatusChange: broadcastStatus,
     log: {
       info: (message, details) => log.info(message, details),

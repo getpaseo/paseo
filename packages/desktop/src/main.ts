@@ -95,6 +95,11 @@ import {
   readLegacyPaseoBrowserIds,
 } from "./features/browser-profile.js";
 import {
+  installAppSessionPermissions,
+  installBrowserWebviewSessionPermissions,
+  resolveAppTrustedOrigin,
+} from "./features/session-permissions.js";
+import {
   applyProxiedWebContentsPolicy,
   createElectronBrowserProxyController,
   isHostBrowserProxyPartition,
@@ -304,6 +309,7 @@ function installBrowserWindowOpenHandler(input: {
 
   contents.on("did-create-window", (popupWindow) => {
     const popupContents = popupWindow.webContents;
+    installBrowserWebviewSessionPermissions(popupContents.session);
     applyProxiedWebContentsPolicy(popupContents, browserProxy.manager);
     registerBrowserWebviewNavigationGuards(popupContents);
     popupContents.on("context-menu", (_event, params) => {
@@ -882,6 +888,9 @@ async function createWindow(
       event.preventDefault();
       return;
     }
+    if (params.partition) {
+      installBrowserWebviewSessionPermissions(session.fromPartition(params.partition));
+    }
     webPreferences.nodeIntegration = false;
     // The sandboxed keyboard preload must run in every frame so focused iframes keep
     // the same page-first shortcut boundary. Node integration remains disabled.
@@ -899,6 +908,7 @@ async function createWindow(
     webPreferences.preload = getBrowserKeyboardPreloadPath();
   });
   mainWindow.webContents.on("did-attach-webview", (_event, contents) => {
+    installBrowserWebviewSessionPermissions(contents.session);
     applyProxiedWebContentsPolicy(contents, browserProxy.manager);
     preparePaseoBrowserWebContents(contents);
     contents.once("destroyed", () => {
@@ -1066,6 +1076,13 @@ async function bootstrap(): Promise<void> {
   }
 
   await app.whenReady();
+  installAppSessionPermissions(session.defaultSession, {
+    trustedOrigin: resolveAppTrustedOrigin({
+      isPackaged: app.isPackaged,
+      appScheme: APP_SCHEME,
+      devServerUrl: DEV_SERVER_URL,
+    }),
+  });
   try {
     const profiles = await profileCatalog.list();
     await pruneOrphanedBrowserProfilePartitions(
