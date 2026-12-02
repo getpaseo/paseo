@@ -48,6 +48,12 @@ export async function runPluginLinksRegression({
   externalOpenLog,
 }) {
   const pluginEntry = page.getByRole("button", { name: "Plugin links QA", exact: true });
+  const approvalPrompt = page.getByTestId("plugin-execution-approval");
+  await expect(pluginEntry.or(approvalPrompt)).toBeVisible({ timeout: 90_000 });
+  if (await approvalPrompt.isVisible()) {
+    await approvalPrompt.getByRole("button", { name: "Allow", exact: true }).click();
+    await expect(approvalPrompt).toBeHidden();
+  }
   await expect(pluginEntry).toBeVisible({ timeout: 90_000 });
   await page.evaluate((port) => {
     const key = "@paseo:daemon-registry";

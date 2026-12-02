@@ -82,6 +82,11 @@ export class PluginExecutionApprovals {
     return this.decisions.get(serverId)?.get(pluginId) ?? null;
   }
 
+  getDecidedPluginIds(serverId: string): string[] {
+    const hostMap = this.decisions.get(serverId);
+    return hostMap ? [...hostMap.keys()] : [];
+  }
+
   isApproved(serverId: string, pluginId: string): boolean {
     if (!this.hydrated && !this.preHydrationOverrides.has(pluginKey(serverId, pluginId))) {
       return false;
@@ -159,6 +164,31 @@ export class PluginExecutionApprovals {
     const hadDecision = this.removeDecision(serverId, pluginId);
     const removedPending = this.pruneQueue(
       (item) => item.serverId === serverId && item.pluginId === pluginId,
+    );
+    if (!hadDecision && !removedPending) return;
+    this.schedulePersist();
+    this.publish();
+  }
+
+  /**
+   * Clears saved decisions and pending prompts for plugins no longer present in the host's
+   * installed plugin list (e.g. uninstalled via CLI or another client). Disabled plugins stay
+   * in `installedPluginIds` and keep their decisions.
+   */
+  pruneHostPlugins(serverId: string, installedPluginIds: readonly string[]): void {
+    if (!this.hydrated) return;
+    const installed = new Set(installedPluginIds);
+    let hadDecision = false;
+    const hostMap = this.decisions.get(serverId);
+    if (hostMap) {
+      for (const pluginId of hostMap.keys()) {
+        if (!installed.has(pluginId) && this.removeDecision(serverId, pluginId)) {
+          hadDecision = true;
+        }
+      }
+    }
+    const removedPending = this.pruneQueue(
+      (item) => item.serverId === serverId && !installed.has(item.pluginId),
     );
     if (!hadDecision && !removedPending) return;
     this.schedulePersist();

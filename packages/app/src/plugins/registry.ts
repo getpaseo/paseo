@@ -144,6 +144,21 @@ export class PluginRegistry {
     );
   }
 
+  /** Disposes any active installations for `serverId` that are no longer approved (e.g. blocked offline). */
+  pruneDisallowed(serverId: string): void {
+    const previous = this.byHost.get(serverId);
+    if (!previous || previous.length === 0) return;
+    const kept = previous.filter((plugin) => this.isAllowed(serverId, plugin.id));
+    const removed = previous.filter((plugin) => !this.isAllowed(serverId, plugin.id));
+    if (removed.length === 0) return;
+    for (const plugin of removed) {
+      this.evaluationErrors.delete(`${serverId}/${plugin.id}`);
+    }
+    this.byHost.set(serverId, kept);
+    this.publish();
+    for (const plugin of removed) this.dispose(plugin);
+  }
+
   removeHost(serverId: string): void {
     const hadCatalog = this.catalogStatuses.delete(serverId);
     const installed = this.byHost.get(serverId);

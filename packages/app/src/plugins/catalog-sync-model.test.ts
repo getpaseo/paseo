@@ -53,7 +53,14 @@ class SettingsStore {
 /** In-memory daemon port; it delivers owned snapshots and stops updates on release. */
 class CatalogClient extends DaemonClient {
   catalog = catalog("one");
+  installedPlugins: Array<{
+    id: string;
+    path: string;
+    enabled: boolean;
+    status: "running" | "disabled" | "failed";
+  }> = [];
   fetches = 0;
+  listFetches = 0;
   releases = 0;
   events: Parameters<DaemonClient["observeEvents"]>[0] = [];
   private readonly observers = new Set<Observer>();
@@ -65,6 +72,11 @@ class CatalogClient extends DaemonClient {
   override async getPluginCatalog(): Promise<Catalog> {
     this.fetches++;
     return this.catalog;
+  }
+
+  override async listPlugins() {
+    this.listFetches++;
+    return this.installedPlugins;
   }
 
   override observeEvents(events: Parameters<DaemonClient["observeEvents"]>[0]): Observation {
@@ -823,4 +835,65 @@ it("does not prompt for incompatible plugins and drops queued prompts on disconn
 
   stop();
   expect(h.approvals.getQueueState().current).toBeNull();
+});
+
+it("disposes retained client plugins immediately when blocked while the host is offline", async () => {
+  const h = approvalHarness({ host: { alpha: "approved" } });
+  h.client.catalog = [probeEntry("alpha")];
+  const stopConnected = h.sync();
+
+  await expect.poll(() => h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["alpha"]);
+  stopConnected();
+
+  // Host drops offline: alpha stays retained until blocked.
+  const stopOffline = h.sync({ connected: false });
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["alpha"]);
+
+  h.approvals.setDecision("host", "alpha", "declined");
+  expect(h.registry.getSnapshot()).toEqual([]);
+  expect(h.disposals()).toBe(1);
+  stopOffline();
+});
+
+it("clears saved decisions after external uninstall while preserving decisions for disabled plugins", async () => {
+  const h = approvalHarness({ host: { alpha: "approved", beta: "approved" } });
+  h.client.catalog = [probeEntry("alpha"), probeEntry("beta")];
+  h.client.installedPlugins = [
+    { id: "alpha", path: "/tmp/alpha", enabled: true, status: "running" },
+    { id: "beta", path: "/tmp/beta", enabled: true, status: "running" },
+  ];
+  h.sync({ pluginManagementSupported: true });
+
+  await expect
+    .poll(() => h.registry.getSnapshot().map((plugin) => plugin.id))
+    .toEqual(["alpha", "beta"]);
+  expect(h.client.listFetches).toBe(0);
+
+  // beta is disabled (stays in installedPlugins), alpha is uninstalled via CLI/another device.
+  h.client.catalog = [];
+  h.client.installedPlugins = [
+    { id: "beta", path: "/tmp/beta", enabled: false, status: "disabled" },
+  ];
+  h.client.update({
+    type: "status",
+    payload: { status: "plugin_catalog_changed", pluginId: "alpha" },
+  });
+
+  await expect.poll(() => h.client.listFetches).toBe(1);
+  expect(h.approvals.getDecision("host", "alpha")).toBeNull();
+  expect(h.approvals.getDecision("host", "beta")).toBe("approved");
+
+  // Reinstalling alpha requires a fresh prompt; re-enabling beta runs without prompting.
+  h.client.catalog = [probeEntry("alpha"), probeEntry("beta")];
+  h.client.installedPlugins = [
+    { id: "alpha", path: "/tmp/alpha", enabled: true, status: "running" },
+    { id: "beta", path: "/tmp/beta", enabled: true, status: "running" },
+  ];
+  h.client.update({
+    type: "status",
+    payload: { status: "plugin_catalog_changed", pluginId: "alpha" },
+  });
+
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("alpha");
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["beta"]);
 });

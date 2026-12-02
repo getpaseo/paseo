@@ -232,4 +232,29 @@ describe("PluginExecutionApprovals", () => {
     expect(approvals.getDecision("host-a", "gamma")).toBe("approved");
     expect(approvals.getDecision("host-b", "beta")).toBeNull();
   });
+
+  it("prunes uninstalled plugins while keeping disabled plugins that remain listed", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+
+    approvals.setDecision("host-a", "alpha", "approved");
+    approvals.setDecision("host-a", "disabled-plugin", "declined");
+    approvals.setDecision("host-b", "alpha", "approved");
+
+    expect(approvals.getDecidedPluginIds("host-a").sort()).toEqual(["alpha", "disabled-plugin"]);
+
+    // alpha was uninstalled; disabled-plugin is still listed on the host.
+    approvals.pruneHostPlugins("host-a", ["disabled-plugin"]);
+
+    expect(approvals.getDecision("host-a", "alpha")).toBeNull();
+    expect(approvals.getDecision("host-a", "disabled-plugin")).toBe("declined");
+    expect(approvals.getDecision("host-b", "alpha")).toBe("approved");
+
+    await approvals.flushPersistence();
+    const reloaded = new PluginExecutionApprovals(storage);
+    await reloaded.load();
+    expect(reloaded.getDecision("host-a", "alpha")).toBeNull();
+    expect(reloaded.getDecision("host-a", "disabled-plugin")).toBe("declined");
+  });
 });

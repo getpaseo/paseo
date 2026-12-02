@@ -19,7 +19,6 @@ import {
   connectionFromListen,
   createRemoteSshHostConnection,
   forgetUnreadableHost,
-  isHostIdentityReplaced,
   pinRelayProtectedSecurityInProfiles,
   readHostRegistry,
   upsertHostConnectionInProfiles,
@@ -2601,12 +2600,7 @@ export class HostRuntimeStore {
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
-    const identityReplaced = isHostIdentityReplaced({
-      profiles: this.hosts,
-      serverId: input.serverId,
-      connection: input.connection,
-    });
-    const next = upsertHostConnectionInProfiles({
+    const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({
       profiles: this.hosts,
       serverId: input.serverId,
       label: input.label,
@@ -2787,7 +2781,7 @@ export class HostRuntimeStore {
       if (this.hostObservations.get(serverId)?.client !== client) return;
       for (const target of directory.hosts) {
         if (!target.serverId || target.serverId === serverId) continue;
-        const next = upsertHostConnectionInProfiles({
+        const { profiles: next } = upsertHostConnectionInProfiles({
           profiles: this.hosts,
           serverId: target.serverId,
           label: target.label ?? undefined,

@@ -20,6 +20,7 @@ export function PluginCatalogSync({
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeatureAvailability(serverId, "plugins");
   const supportsProviderSnapshots = useHostFeature(serverId, "providersSnapshot");
+  const pluginManagementSupported = useHostFeature(serverId, "pluginManagement");
   const queryClient = useQueryClient();
 
   useEffect(
@@ -31,13 +32,23 @@ export function PluginCatalogSync({
         connected,
         supported,
         supportsProviderSnapshots,
+        pluginManagementSupported,
         registry: pluginRegistry,
         approvals: pluginExecutionApprovals,
         onCatalogChanged: () => {
           void queryClient.invalidateQueries({ queryKey: pluginListQueryKey(serverId) });
         },
       }),
-    [audio, client, connected, queryClient, serverId, supported, supportsProviderSnapshots],
+    [
+      audio,
+      client,
+      connected,
+      pluginManagementSupported,
+      queryClient,
+      serverId,
+      supported,
+      supportsProviderSnapshots,
+    ],
   );
 
   useEffect(

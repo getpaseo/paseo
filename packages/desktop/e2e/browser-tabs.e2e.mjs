@@ -232,16 +232,27 @@ async function waitForDesktopStatus(page) {
   );
 }
 
+async function approvePluginExecutionIfVisible(page) {
+  const approvalPrompt = page.getByTestId("plugin-execution-approval");
+  if (await approvalPrompt.isVisible()) {
+    await approvalPrompt.getByRole("button", { name: "Allow", exact: true }).click();
+    await expect(approvalPrompt).toBeHidden();
+  }
+}
+
 async function settleDesktopStartup(page) {
   // The plugin-links regression adds a second host with the same workspace IDs.
   await expect(
     page.getByTestId(/^sidebar-workspace-row-.*:desktop-browser-original$/).first(),
   ).toBeVisible({ timeout: desktopStartupTimeoutMs });
+  // Seeded client plugins require one-time execution approval before dismissing startup prompts.
+  await approvePluginExecutionIfVisible(page);
   // The dev launcher supplies its package directory as an open-project request.
   // Before the local host connects, that request opens the connection prompt.
   // Finish startup before exercising the unrelated Settings/browser workflows.
   const connectionPrompt = page.getByTestId("add-host-method-modal");
   if (await connectionPrompt.isVisible()) {
+    await approvePluginExecutionIfVisible(page);
     await connectionPrompt.getByRole("button", { name: "Close", exact: true }).click();
     await expect(connectionPrompt).toBeHidden();
   }
