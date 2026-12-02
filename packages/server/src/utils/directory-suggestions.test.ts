@@ -1482,6 +1482,27 @@ describe.skipIf(!isPlatform("linux"))("searchDirectoryEntries with twin Unicode 
     expect(results.map((entry) => entry.path)).toEqual([decomposed]);
   });
 
+  // The ignore rule hides the typed spelling from the walk, so the only listed entry is its twin.
+  // The typed path is a different file and must still come first, not be replaced by the twin.
+  it("keeps the typed file when only its twin is discovered", async () => {
+    const composed = "docs/café.md".normalize("NFC");
+    const decomposed = "docs/café.md".normalize("NFD");
+    initGitRepo(root, `${composed}\n`);
+    mkdirSync(path.join(root, "docs"));
+    writeFileSync(path.join(root, composed), "");
+    writeFileSync(path.join(root, decomposed), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: composed,
+      includeFiles: true,
+      matchMode: "suffix",
+      respectGitIgnore: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([composed, decomposed]);
+  });
+
   // On APFS the typed NFC path and the walk's NFD path are one file and collapse to one entry
   // (macOS CI covers that). Here they are three separate files, so none may be merged away.
   it("lists byte-distinct twin files separately, with the typed spelling first", async () => {
