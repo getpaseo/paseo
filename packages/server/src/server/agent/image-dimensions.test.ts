@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import photon from "@silvia-odwyer/photon-node";
+import { readExifOrientation } from "./exif-orientation.js";
 import {
   isAnimatedContainer,
   readImageDimensions,
@@ -178,5 +179,25 @@ describe("sniffRasterMimeType", () => {
     expect(sniffRasterMimeType(gif(8, 8))).toBe("image/gif");
     expect(sniffRasterMimeType(lossyWebp(8, 8))).toBe("image/webp");
     expect(sniffRasterMimeType(Buffer.from("not an image"))).toBeNull();
+  });
+});
+
+describe("readExifOrientation", () => {
+  test("handles malformed WebP chunks with bit-31 sizes without looping", () => {
+    const bytes = Buffer.alloc(24);
+    bytes.write("RIFF", 0, "ascii");
+    bytes.writeUInt32LE(16, 4);
+    bytes.write("WEBP", 8, "ascii");
+    bytes.write("JUNK", 12, "ascii");
+    bytes.writeUInt32LE(0x8000_0000, 16);
+    expect(readExifOrientation(bytes)).toBe(1);
+  });
+
+  test("ignores EXIF payloads with invalid TIFF byte-order markers", () => {
+    const bytes = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe1, 0x00, 0x16, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x2a, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12,
+    ]);
+    expect(readExifOrientation(bytes)).toBe(1);
   });
 });
