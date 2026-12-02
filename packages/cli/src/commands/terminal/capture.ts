@@ -1,5 +1,6 @@
 import type { Command } from "commander";
-import { renderErrorAsync, toCommandError } from "../../output/render-async.js";
+import { isHumanOutput } from "../../output/index.js";
+import { terminalIoResult } from "./schema.js";
 import {
   connectTerminalClient,
   resolveTerminalId,
@@ -18,41 +19,7 @@ export async function runCaptureCommand(
   terminalId: string,
   options: TerminalCaptureOptions,
   _command: Command,
-): Promise<void> {
-  try {
-    const payload = await executeCaptureCommand(terminalId, options);
-    if (options.json) {
-      process.stdout.write(
-        JSON.stringify(
-          {
-            terminalId: payload.terminalId,
-            lines: payload.lines,
-            totalLines: payload.totalLines,
-          },
-          null,
-          2,
-        ) + "\n",
-      );
-      return;
-    }
-
-    if (payload.lines.length > 0) {
-      process.stdout.write(payload.lines.join("\n") + "\n");
-    }
-  } catch (err) {
-    const output = await renderErrorAsync(toCommandError(err), {
-      format: options.json ? "json" : "table",
-      noColor: options.color === false,
-    });
-    process.stderr.write(output + "\n");
-    process.exit(1);
-  }
-}
-
-async function executeCaptureCommand(
-  terminalId: string,
-  options: TerminalCaptureOptions,
-): Promise<{ terminalId: string; lines: string[]; totalLines: number }> {
+) {
   const { client, close } = await connectTerminalClient(options.daemonTarget);
 
   try {
@@ -68,11 +35,17 @@ async function executeCaptureCommand(
     const start = options.scrollback ? 0 : parseLineNumber("--start", options.start);
     const end = parseLineNumber("--end", options.end);
 
-    return await client.terminals.ref(resolvedId).capture({
+    const capture = await client.terminals.ref(resolvedId).capture({
       ...(start === undefined ? {} : { start }),
       ...(end === undefined ? {} : { end }),
       stripAnsi: !options.ansi,
     });
+    const { lines, totalLines } = capture;
+    // A single empty captured line still writes a newline in plain text.
+    if (isHumanOutput(options) && lines.length > 0) {
+      process.stdout.write(lines.join("\n") + "\n");
+    }
+    return terminalIoResult({ terminalId: capture.terminalId, lines, totalLines });
   } catch (err) {
     throw toTerminalCommandError("TERMINAL_CAPTURE_FAILED", "capture terminal output", err);
   } finally {

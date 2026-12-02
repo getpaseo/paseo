@@ -56,12 +56,22 @@ try {
     ],
   });
   await waitForTerminalOutput(ctx.paseo, terminal.id, "READY");
+  const captureArgs = ["terminal", "capture", terminal.id];
+  const capture = await cli(captureArgs);
+  const formatted = await ctx.paseo(["--format", "json", ...captureArgs]);
+  assert.equal(formatted.exitCode, 0, formatted.stderr);
+  assert.deepEqual(JSON.parse(formatted.stdout), capture);
+  const blank = await ctx.paseo([...captureArgs, "--start", "-1", "--end", "-1"]);
+  assert.equal(blank.exitCode, 0, blank.stderr);
+  assert.equal(blank.stdout, "\n");
   assert.deepEqual(await cli(["terminal", "send-keys", terminal.id, "-l", "Enter"]), {
     terminalId: terminal.id,
     keysSent: 5,
   });
   await waitForTerminalOutput(ctx.paseo, terminal.id, "HEX:456e746572");
-  assert.deepEqual(await cli(["terminal", "send-keys", terminal.id, "Enter"]), {
+  const sent = await ctx.paseo(["terminal", "send-keys", terminal.id, "Enter", "-o", "json"]);
+  assert.equal(sent.exitCode, 0, sent.stderr);
+  assert.deepEqual(JSON.parse(sent.stdout), {
     terminalId: terminal.id,
     keysSent: 1,
   });
@@ -71,6 +81,9 @@ try {
     success: true,
   });
   await cli(["terminal", "kill", feature.id]);
+  const missing = await ctx.paseo(["terminal", "capture", feature.id, "-o", "json"]);
+  assert.equal(missing.exitCode, 1);
+  assert.equal(JSON.parse(missing.stderr).error.code, "TERMINAL_NOT_FOUND");
   assert.deepEqual(await cli(["terminal", "ls", "--workspace", second.id]), []);
   assert.deepEqual(await cli(["terminal", "ls", "--workspace", first.id]), [main]);
   console.log("Terminal workspace CLI: ownership, lists, input, capture, kill, and errors passed");
