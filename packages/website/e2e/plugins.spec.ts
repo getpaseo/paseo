@@ -217,9 +217,10 @@ test("submits the visible search term when its input event was missed", async ({
   await page.keyboard.press("Enter");
 
   await expect(page).toHaveURL(/\/plugins\/all\?q=graphite&window=month$/);
+  // The URL changes before the results route finishes loading its data and code.
   await expect(
     page.getByRole("heading", { level: 1, name: /^Results for “graphite”/ }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole("link", { name: "This month" })).toHaveAttribute(
     "aria-current",
     "true",
