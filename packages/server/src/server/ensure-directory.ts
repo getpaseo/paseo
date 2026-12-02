@@ -8,7 +8,12 @@ import { mkdir, stat } from "node:fs/promises";
  * An existing root therefore has to be recognized before calling `mkdir`.
  */
 export async function ensureDirectory(directoryPath: string): Promise<void> {
-  const info = await stat(directoryPath).catch(() => null);
+  const info = await stat(directoryPath).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  });
   if (info?.isDirectory()) {
     return;
   }
