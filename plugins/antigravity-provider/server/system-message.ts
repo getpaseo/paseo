@@ -26,15 +26,41 @@ const BARE_PREAMBLE_RE =
 const BARE_ENVELOPE_RE =
   /(^|\r?\n)[ \t]*<SYSTEM_MESSAGE>[ \t]*\r?\n(?:\[Message\]\s+timestamp=\S+\s+sender=\S+\s+priority=\S+|Reminder:\s+work efficiently\.|Stop hook blocked termination:|Task id "|The following system message was injected by )/g;
 
-const PARTIAL_MESSAGE_HEADER_RE =
-  /^\[Message\](?:\s+(?:timestamp(?:=(?:\S*(?:\s+(?:sender(?:=(?:\S*(?:\s+(?:priority(?:=(?:\S*)?)?)?)?)?)?)?)?)?)?)?)?$/;
-
 const STRAY_TRAILING_DELIMITERS_RE = /^[}\]\s]+$/;
 const BOUNDARY_PUNCTUATION_RE = /[。！？.!?…」』)）\]]/;
+const MESSAGE_HEADER_MARKER = "[Message]";
+const MESSAGE_HEADER_FIELDS = ["timestamp=", "sender=", "priority="] as const;
 
 interface CharRange {
   start: number;
   end: number;
+}
+
+interface MatchSpan {
+  cutIndex: number;
+  matchEnd: number;
+}
+
+interface OutsideFencesQuery {
+  text: string;
+  pattern: RegExp;
+  fencedRanges: readonly CharRange[];
+}
+
+interface StripEnvelopeSpanInput {
+  text: string;
+  cutIndex: number;
+  afterTriggerIndex: number;
+  streaming: boolean;
+}
+
+interface LeakPrefixInput {
+  tail: string;
+  atLineStart: boolean;
+}
+
+export interface SanitizeAntigravityMessageOptions {
+  streaming?: boolean;
 }
 
 function scanFencedCodeBlocks(text: string): {
@@ -93,11 +119,11 @@ function isInsideRanges(index: number, ranges: readonly CharRange[]): boolean {
   return false;
 }
 
-function findFirstOutsideFences(
-  text: string,
-  pattern: RegExp,
-  fencedRanges: readonly CharRange[],
-): { cutIndex: number; matchEnd: number } | null {
+function findFirstOutsideFences({
+  text,
+  pattern,
+  fencedRanges,
+}: OutsideFencesQuery): MatchSpan | null {
   pattern.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
@@ -111,21 +137,18 @@ function findFirstOutsideFences(
   return null;
 }
 
-function earliestMatch(
-  left: { cutIndex: number; matchEnd: number } | null,
-  right: { cutIndex: number; matchEnd: number } | null,
-): { cutIndex: number; matchEnd: number } | null {
+function earliestMatch(left: MatchSpan | null, right: MatchSpan | null): MatchSpan | null {
   if (!left) return right;
   if (!right) return left;
   return left.cutIndex <= right.cutIndex ? left : right;
 }
 
-function stripEnvelopeSpanFrom(
-  text: string,
-  cutIndex: number,
-  afterTriggerIndex: number,
-  streaming: boolean,
-): { nextText: string; unclosed: boolean } {
+function stripEnvelopeSpanFrom({
+  text,
+  cutIndex,
+  afterTriggerIndex,
+  streaming,
+}: StripEnvelopeSpanInput): { nextText: string; unclosed: boolean } {
   const closeIdx = text.indexOf(ENVELOPE_CLOSE_TAG, afterTriggerIndex);
   if (closeIdx === -1) {
     return { nextText: text.slice(0, cutIndex).trimEnd(), unclosed: true };
@@ -172,12 +195,36 @@ function isBarePreambleWithTagPrefix(candidate: string): boolean {
   return ENVELOPE_OPEN_TAG.startsWith(rest) || /^<SYSTEM_MESSAGE>[ \t]*$/.test(rest);
 }
 
+function isPartialMessageHeader(line: string): boolean {
+  if (MESSAGE_HEADER_MARKER.startsWith(line)) return true;
+  if (!line.startsWith(MESSAGE_HEADER_MARKER)) return false;
+  const afterMarker = line.slice(MESSAGE_HEADER_MARKER.length);
+  if (!/^\s/.test(afterMarker)) return false;
+
+  let rest = afterMarker.replace(/^\s+/, "");
+  for (const fieldPrefix of MESSAGE_HEADER_FIELDS) {
+    if (rest.length === 0) return true;
+    const match = /^(\S+)(\s+([\s\S]*))?$/.exec(rest);
+    if (!match) return true;
+    const token = match[1]!;
+    const hasTrailingWhitespace = match[2] !== undefined;
+    if (!hasTrailingWhitespace) {
+      return fieldPrefix.startsWith(token) || token.startsWith(fieldPrefix);
+    }
+    if (!token.startsWith(fieldPrefix) || token.length <= fieldPrefix.length) {
+      return false;
+    }
+    rest = match[3] ?? "";
+  }
+  return rest.length === 0;
+}
+
 function couldBeEnvelopeHeaderPrefix(line: string): boolean {
   if (line.length === 0) return true;
   for (const prefix of ENVELOPE_HEADER_PREFIXES) {
     if (prefix.startsWith(line)) return true;
   }
-  return PARTIAL_MESSAGE_HEADER_RE.test(line);
+  return isPartialMessageHeader(line);
 }
 
 function isOpenTagOrPrefix(line: string): boolean {
@@ -218,7 +265,7 @@ function couldBeBareBoundaryPrefix(s: string, lines: readonly string[]): boolean
   );
 }
 
-function couldBeLeakPrefix(tail: string, atLineStart: boolean): boolean {
+function couldBeLeakPrefix({ tail, atLineStart }: LeakPrefixInput): boolean {
   const s = tail.replace(/^[ \t]+/, "");
   if (s.length === 0) return true;
   const lines = s.split(/\r?\n/);
@@ -254,7 +301,10 @@ function findStreamingHoldIndex(text: string): number {
   const scanFrom = lineStarts[lineStarts.length - 1] ?? 0;
   for (const start of lineStarts) {
     if (start >= holdIndex) continue;
-    if (!isInsideRanges(start, ranges) && couldBeLeakPrefix(text.slice(start), true)) {
+    if (
+      !isInsideRanges(start, ranges) &&
+      couldBeLeakPrefix({ tail: text.slice(start), atLineStart: true })
+    ) {
       holdIndex = start;
     }
   }
@@ -263,7 +313,7 @@ function findStreamingHoldIndex(text: string): number {
     if (BOUNDARY_PUNCTUATION_RE.test(text[i]!)) {
       const cut = i + 1;
       if (cut < holdIndex && !isInsideRanges(cut, ranges)) {
-        if (couldBeLeakPrefix(text.slice(cut), false)) {
+        if (couldBeLeakPrefix({ tail: text.slice(cut), atLineStart: false })) {
           holdIndex = cut;
           break;
         }
@@ -283,7 +333,7 @@ function findStreamingHoldIndex(text: string): number {
  */
 export function sanitizeAntigravityAssistantMessage(
   rawText: string,
-  options?: { streaming?: boolean },
+  options?: SanitizeAntigravityMessageOptions,
 ): string {
   const streaming = options?.streaming === true;
   if (!rawText) return "";
@@ -298,24 +348,41 @@ export function sanitizeAntigravityAssistantMessage(
       const { ranges: fencedRanges } = scanFencedCodeBlocks(current);
 
       const earliestUser = earliestMatch(
-        findFirstOutsideFences(current, USER_PREAMBLE_BOUNDARY_RE, fencedRanges),
-        findFirstOutsideFences(current, USER_ENVELOPE_BOUNDARY_RE, fencedRanges),
+        findFirstOutsideFences({
+          text: current,
+          pattern: USER_PREAMBLE_BOUNDARY_RE,
+          fencedRanges,
+        }),
+        findFirstOutsideFences({
+          text: current,
+          pattern: USER_ENVELOPE_BOUNDARY_RE,
+          fencedRanges,
+        }),
       );
-      if (earliestUser) {
-        return current.slice(0, earliestUser.cutIndex).trimEnd();
+      const earliestBare = earliestMatch(
+        findFirstOutsideFences({
+          text: current,
+          pattern: BARE_PREAMBLE_RE,
+          fencedRanges,
+        }),
+        findFirstOutsideFences({
+          text: current,
+          pattern: BARE_ENVELOPE_RE,
+          fencedRanges,
+        }),
+      );
+      if (earliestUser && (!earliestBare || earliestUser.cutIndex <= earliestBare.cutIndex)) {
+        current = current.slice(0, earliestUser.cutIndex).trimEnd();
+        break;
       }
 
-      const earliestBare = earliestMatch(
-        findFirstOutsideFences(current, BARE_PREAMBLE_RE, fencedRanges),
-        findFirstOutsideFences(current, BARE_ENVELOPE_RE, fencedRanges),
-      );
       if (earliestBare) {
-        const res = stripEnvelopeSpanFrom(
-          current,
-          earliestBare.cutIndex,
-          earliestBare.matchEnd,
+        const res = stripEnvelopeSpanFrom({
+          text: current,
+          cutIndex: earliestBare.cutIndex,
+          afterTriggerIndex: earliestBare.matchEnd,
           streaming,
-        );
+        });
         current = res.nextText;
         if (res.unclosed) break;
         continue;

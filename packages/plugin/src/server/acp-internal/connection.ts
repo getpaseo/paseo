@@ -102,6 +102,20 @@ interface AcpBoundarySession {
   mutationLane: Promise<void>;
 }
 
+interface ActiveAssistantMessage {
+  id: string;
+  messageId?: string;
+  suppressedFromTurnEnd?: boolean;
+}
+
+interface EmitAssistantMessageInput {
+  id: string;
+  rawText: string;
+  streaming: boolean;
+  messageId?: string;
+  recordForTurnEnd?: boolean;
+}
+
 export async function createAcpProviderConnection(
   options: RunAcpProviderOptions,
   request: ProviderConnectRequest,
@@ -620,7 +634,7 @@ class AcpRuntime {
   private emit: (event: ProviderEvent) => void;
   private readonly messages = new Map<string, string>();
   private readonly emittedAssistantMessages = new Map<string, string>();
-  private activeAssistantMessage: { id: string; messageId?: string } | null = null;
+  private activeAssistantMessage: ActiveAssistantMessage | null = null;
   private readonly toolCalls = new Map<string, AcpToolCallState>();
   private mcpServerNames: readonly string[] = [];
   private readonly liveOpenToolIds = new Set<string>();
@@ -1800,7 +1814,13 @@ class AcpRuntime {
         }
         const messageId = update.messageId ?? undefined;
         this.activeAssistantMessage = { id, messageId };
-        this.emitAssistantMessage(id, text, true, messageId);
+        this.emitAssistantMessage({
+          id,
+          rawText: text,
+          streaming: true,
+          messageId,
+          recordForTurnEnd: true,
+        });
       } else {
         this.recordLastAssistantMessage(undefined);
         this.emit({
@@ -1834,19 +1854,26 @@ class AcpRuntime {
     this.activeAssistantMessage = null;
     const rawText = this.messages.get(active.id);
     if (rawText === undefined) return;
-    this.emitAssistantMessage(active.id, rawText, false, active.messageId);
+    this.emitAssistantMessage({
+      id: active.id,
+      rawText,
+      streaming: false,
+      messageId: active.messageId,
+      recordForTurnEnd: !active.suppressedFromTurnEnd,
+    });
   }
 
-  private emitAssistantMessage(
-    id: string,
-    rawText: string,
-    streaming: boolean,
-    messageId?: string,
-  ): void {
+  private emitAssistantMessage({
+    id,
+    rawText,
+    streaming,
+    messageId,
+    recordForTurnEnd = true,
+  }: EmitAssistantMessageInput): void {
     const hasTransformer = this.transformers.some((transformer) => transformer.assistantMessage);
     if (!hasTransformer) {
       if (!streaming) return;
-      this.recordLastAssistantMessage(rawText);
+      if (recordForTurnEnd) this.recordLastAssistantMessage(rawText);
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
@@ -1871,14 +1898,14 @@ class AcpRuntime {
     }
     const previous = this.emittedAssistantMessages.get(id);
     if (previous === undefined && text.length === 0) {
-      if (!streaming) this.recordLastAssistantMessage(undefined);
+      if (!streaming && recordForTurnEnd) this.recordLastAssistantMessage(undefined);
       return;
     }
     if (previous !== undefined && !text.startsWith(previous)) {
-      if (!streaming) this.recordLastAssistantMessage(previous);
+      if (!streaming && recordForTurnEnd) this.recordLastAssistantMessage(previous);
       return;
     }
-    this.recordLastAssistantMessage(text);
+    if (recordForTurnEnd) this.recordLastAssistantMessage(text);
     if (text === previous) return;
     this.emittedAssistantMessages.set(id, text);
     this.emit({
@@ -2104,6 +2131,10 @@ class AcpRuntime {
     if (update.sessionUpdate === "tool_call") {
       this.flushAssistantMessage();
       this.fallbackChunkIds.clear();
+    } else if (this.activeAssistantMessage) {
+      // Keep buffered text across tool status updates that allow the same message to continue,
+      // while keeping lastAssistantMessage cleared unless another message chunk follows.
+      this.activeAssistantMessage.suppressedFromTurnEnd = true;
     }
     this.recordLastAssistantMessage(undefined);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";

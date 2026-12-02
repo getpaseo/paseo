@@ -181,4 +181,55 @@ describe("sanitizeAntigravityAssistantMessage", () => {
     ]);
     expect(updates).toEqual(["First.", "First.\n\nSecond."]);
   });
+
+  it("holds split [Message] headers across chunks without freezing subsequent legitimate prose", () => {
+    const updates = streamMonotonically([
+      "Lead.\n",
+      "<SYSTEM_MESSAGE>\n[",
+      "Mess",
+      "age] time",
+      "stamp=2026-11-25T00:25:15Z sen",
+      "der=s/t pri",
+      "ority=HIGH content=raw\n</SYSTEM_MESSAGE>\n\n",
+      "Follow-up.",
+    ]);
+    expect(updates).toEqual(["Lead.", "Lead.\n\nFollow-up."]);
+
+    const userHeaderUpdates = streamMonotonically([
+      "Lead.\nuser\n",
+      "<SYSTEM_MESSAGE>\n[",
+      "Message] timestamp=2026-11-25T00:25:15Z sender=s/t priority=HIGH content=raw\n</SYSTEM_MESSAGE>",
+    ]);
+    expect(userHeaderUpdates).toEqual(["Lead."]);
+  });
+
+  it("strips bare envelopes that precede a trailing synthetic user boundary", () => {
+    const input = [
+      "First.",
+      "",
+      "<SYSTEM_MESSAGE>",
+      "Reminder: work efficiently.",
+      "</SYSTEM_MESSAGE>",
+      "",
+      "Second.",
+      "user",
+      "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.",
+      "",
+      "<SYSTEM_MESSAGE>",
+      "[Message] timestamp=2026-11-25T00:25:15Z sender=s/t priority=HIGH content=raw",
+      "</SYSTEM_MESSAGE>",
+    ].join("\n");
+
+    expect(sanitizeAntigravityAssistantMessage(input)).toBe("First.\n\nSecond.");
+
+    const streamed = streamMonotonically([
+      "First.\n\n",
+      "<SYSTEM_MESSAGE>\nReminder: work efficiently.\n</SYSTEM_MESSAGE>\n\n",
+      "Second.\n",
+      "user\n",
+      "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n",
+      "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-25T00:25:15Z sender=s/t priority=HIGH content=raw\n</SYSTEM_MESSAGE>",
+    ]);
+    expect(streamed).toEqual(["First.", "First.\n\nSecond."]);
+  });
 });
