@@ -719,4 +719,31 @@ describe("createJsonAgentMessageQueueStore persistence & file hygiene", () => {
     await rm(join(home, "agent-queues", "agent-1.json"), { recursive: true, force: true });
     expect(await store.listByRecipient("agent-1")).toEqual([]);
   });
+
+  test("listAll skips stray .json files with invalid recipient id stems instead of failing startup", async () => {
+    const home = await createTempHome();
+    const queuesDir = join(home, "agent-queues");
+    const writer = createJsonAgentMessageQueueStore(home);
+    await writer.enqueue(makeInput({ id: "m1", recipientId: "agent-1" }));
+    await writeFile(
+      join(queuesDir, "agent (1).json"),
+      '{"version":1,"nextSeq":1,"items":[]}',
+      "utf8",
+    );
+    await writeFile(join(queuesDir, "backup.2026.json"), "not json", "utf8");
+
+    const ignored: Array<{ filePath: string; fileName: string }> = [];
+    const store = createJsonAgentMessageQueueStore(home, {
+      onIgnoredFile: (file) => ignored.push(file),
+    });
+
+    expect((await store.listAll()).map((item) => item.id)).toEqual(["m1"]);
+    expect(ignored.map((file) => file.fileName).sort()).toEqual([
+      "agent (1).json",
+      "backup.2026.json",
+    ]);
+    // Stray files are left untouched on disk.
+    expect(await readFile(join(queuesDir, "agent (1).json"), "utf8")).toContain('"version":1');
+    expect(await readFile(join(queuesDir, "backup.2026.json"), "utf8")).toBe("not json");
+  });
 });

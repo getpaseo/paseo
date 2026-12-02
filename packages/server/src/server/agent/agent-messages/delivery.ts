@@ -325,7 +325,9 @@ function hasConflictingSessionMode(input: {
   groupMode: string | undefined;
   nextMode: string | undefined;
 }): boolean {
-  return Boolean(input.groupMode && input.nextMode && input.groupMode !== input.nextMode);
+  // An explicit sessionMode switches modes for this message and onward, so it cannot coalesce
+  // onto an earlier group with either a different mode or an unset (implicit) mode.
+  return input.nextMode !== undefined && input.groupMode !== input.nextMode;
 }
 
 /**
@@ -350,7 +352,10 @@ function dispatchGroups<Entry>(input: {
       groups.push([entry]);
       continue;
     }
-    if (hasConflictingSessionMode({ groupMode: mode, nextMode: boundary.sessionMode })) {
+    if (
+      group.length > 0 &&
+      hasConflictingSessionMode({ groupMode: mode, nextMode: boundary.sessionMode })
+    ) {
       groups.push(group);
       group = [];
       mode = undefined;
@@ -371,11 +376,15 @@ function boundaryOfAdmitted(message: Admitted): DispatchBoundary {
   };
 }
 
-function boundaryOfDirect(direct: DirectPrompt): DispatchBoundary {
+function boundaryOfDirect(input: {
+  direct: DirectPrompt;
+  includeProviderSwitch: boolean;
+}): DispatchBoundary {
   return {
-    prompt: direct.prompt,
-    source: direct.source,
-    sessionMode: direct.sessionMode,
+    prompt: input.direct.prompt,
+    source: input.direct.source,
+    sessionMode: input.direct.sessionMode,
+    ...(input.includeProviderSwitch ? { providerSwitch: input.direct.providerSwitch } : {}),
   };
 }
 
@@ -384,9 +393,18 @@ function modeGroups(messages: readonly Admitted[]): Admitted[][] {
 }
 
 function canCoalesceDirect(input: { ahead: readonly Admitted[]; direct: DirectPrompt }): boolean {
+  // A direct provider switch only carries a Stop-held queue when every held message has no
+  // explicit sessionMode and the switch itself requests no mode override. Any unheld message
+  // or explicit mode belongs to the current provider and must not move across providers.
+  const carriesHeldSwitch =
+    Boolean(input.direct.providerSwitch) &&
+    !input.direct.providerSwitch?.modeId &&
+    input.direct.sessionMode === undefined &&
+    input.ahead.length > 0 &&
+    input.ahead.every((message) => message.held && message.sessionMode === undefined);
   const entries: DispatchBoundary[] = [
     ...input.ahead.map(boundaryOfAdmitted),
-    boundaryOfDirect(input.direct),
+    boundaryOfDirect({ direct: input.direct, includeProviderSwitch: !carriesHeldSwitch }),
   ];
   return dispatchGroups({ entries, boundaryOf: (entry) => entry }).length <= 1;
 }

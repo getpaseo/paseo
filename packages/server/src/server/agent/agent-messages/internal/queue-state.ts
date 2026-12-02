@@ -21,8 +21,12 @@ export interface TransitionOutcome<Result> {
   result: Result;
 }
 
+export function isValidRecipientId(recipientId: string): boolean {
+  return RECIPIENT_ID_PATTERN.test(recipientId);
+}
+
 export function assertValidRecipientId(recipientId: string): void {
-  if (!RECIPIENT_ID_PATTERN.test(recipientId)) {
+  if (!isValidRecipientId(recipientId)) {
     throw new Error(`Invalid agent queue recipient id: ${recipientId}`);
   }
 }

@@ -289,3 +289,84 @@ test("a direct broader-mode send behind a queued plan-mode message runs as two s
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a direct bypassPermissions send behind a queued implicit-mode message on a restricted-mode agent runs as two separate turns", async () => {
+  const artifacts = path.resolve(".artifacts");
+  await mkdir(artifacts, { recursive: true });
+  const root = await mkdtemp(path.join(artifacts, "agent-implicit-mode-boundary-"));
+  const executedTurns: Array<{ prompt: string; modeId: string | undefined }> = [];
+  let releaseInitialTurn!: () => void;
+  const initialTurnGate = new Promise<void>((resolve) => {
+    releaseInitialTurn = resolve;
+  });
+  let releaseImplicitTurn!: () => void;
+  const implicitTurnGate = new Promise<void>((resolve) => {
+    releaseImplicitTurn = resolve;
+  });
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      onStartTurn: (prompt, config) => {
+        executedTurns.push({ prompt: String(prompt), modeId: config.modeId });
+      },
+      beforeTurnComplete: async (prompt) => {
+        const text = String(prompt);
+        if (text.includes("Initial restricted turn")) await initialTurnGate;
+        else if (text.includes("Queued in existing mode")) await implicitTurnGate;
+      },
+    }),
+    paseoHomeRoot: path.join(root, "daemon"),
+    staticDir: path.join(root, "static"),
+    cleanup: false,
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: root,
+      modeId: "always-ask",
+      title: "Implicit Mode Worker",
+    });
+
+    await client.sendMessage(agent.id, "Initial restricted turn");
+    await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "running");
+
+    // Queue a message without explicit sessionMode while the agent runs in always-ask mode.
+    const queuedReceipt = await client.sendAgentMessage(agent.id, "Queued in existing mode", {
+      activeTurnBehavior: "queue",
+    });
+    expect(queuedReceipt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "queue" });
+
+    // Send a direct bypassPermissions prompt; must NOT retroactively promote the queued message.
+    const directReceipt = await client.sendAgentMessage(agent.id, "Apply edits in bypass mode", {
+      activeTurnBehavior: "interrupt",
+      sessionMode: "bypassPermissions",
+    });
+    expect(directReceipt).toMatchObject({
+      deliveryStatus: "queued",
+      activeTurnBehavior: "interrupt",
+    });
+
+    releaseInitialTurn();
+    await expect.poll(() => executedTurns.length, { timeout: 10_000 }).toBe(2);
+    expect(executedTurns[1]).toEqual({
+      prompt: "Queued in existing mode",
+      modeId: "always-ask",
+    });
+
+    releaseImplicitTurn();
+    await expect.poll(() => executedTurns.length, { timeout: 10_000 }).toBe(3);
+    expect(executedTurns[2]).toEqual({
+      prompt: "Apply edits in bypass mode",
+      modeId: "bypassPermissions",
+    });
+    await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle");
+  } finally {
+    releaseInitialTurn();
+    releaseImplicitTurn();
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
