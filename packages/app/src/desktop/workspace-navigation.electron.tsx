@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  readWorkspaceDeepLinkTarget,
-  type WorkspaceDeepLinkTarget,
-} from "@getpaseo/protocol/workspace-deep-link";
+import type { WorkspaceDeepLinkTarget } from "@getpaseo/protocol/workspace-deep-link";
 import { getDesktopHost } from "@/desktop/host";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { useAddHost } from "@/hosts/add-host";
@@ -15,6 +12,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
+  createWorkspaceLinkSelection,
   registerLinkedProject,
   resolveWorkspaceDeepLinkAction,
 } from "./workspace-navigation-model";
@@ -23,16 +21,23 @@ function WorkspaceTargetResolver({
   target,
   isCurrent,
   onHandled,
+  onDirectoryReadError,
 }: {
   target: WorkspaceDeepLinkTarget;
   isCurrent: () => boolean;
   onHandled: () => void;
+  onDirectoryReadError: () => void;
 }) {
   const isConnected = useHostRuntimeIsConnected(target.serverId);
   const hasLiveDirectory = useSessionStore(
     (state) => state.sessions[target.serverId]?.hasLiveWorkspaceDirectory ?? false,
   );
-  useDirectoryDemand(target.serverId);
+  const handleReadError = useCallback(() => {
+    if (!useSessionStore.getState().sessions[target.serverId]?.hasLiveWorkspaceDirectory) {
+      onDirectoryReadError();
+    }
+  }, [onDirectoryReadError, target]);
+  useDirectoryDemand(target.serverId, handleReadError);
   const workspaces = useSessionStore(
     (state) => state.sessions[target.serverId]?.workspaces ?? EMPTY_WORKSPACES,
   );
@@ -106,22 +111,28 @@ export function WorkspaceNavigationListener() {
   const hosts = useHosts();
   const hostRegistryLoaded = useHostRegistryLoaded();
   const [target, setTarget] = useState<WorkspaceDeepLinkTarget | null>(null);
-  const currentTarget = useRef<WorkspaceDeepLinkTarget | null>(null);
-  const isCurrent = useCallback(() => currentTarget.current === target, [target]);
-  const connectionRequest = useRef<{ target: WorkspaceDeepLinkTarget; close: () => void } | null>(
-    null,
-  );
   const toast = useToast();
-  const updateTarget = useCallback((next: WorkspaceDeepLinkTarget | null) => {
-    currentTarget.current = next;
-    const previousRequest = connectionRequest.current;
-    connectionRequest.current = null;
-    previousRequest?.close();
-    setTarget(next);
-  }, []);
+  const dismissDirectoryError = useRef<(() => void) | null>(null);
+  const [selection] = useState(() =>
+    createWorkspaceLinkSelection((next) => {
+      dismissDirectoryError.current?.();
+      dismissDirectoryError.current = null;
+      setTarget(next);
+    }),
+  );
+  const isCurrent = useCallback(() => selection.isCurrent(target), [selection, target]);
   const handleTargetHandled = useCallback(() => {
-    if (isCurrent()) updateTarget(null);
-  }, [isCurrent, updateTarget]);
+    if (isCurrent()) selection.replace(null);
+  }, [isCurrent, selection]);
+  const handleDirectoryReadError = useCallback(() => {
+    if (!target) return;
+    selection.handleReadError(target, () => {
+      dismissDirectoryError.current = toast.show(
+        "Could not load workspaces from this host. Open the link again to retry.",
+        { variant: "error", durationMs: null },
+      );
+    });
+  }, [selection, target, toast]);
   const handleAddedHost = useCallback(
     (serverId: string) => {
       if (!target || !isCurrent()) return;
@@ -130,9 +141,9 @@ export function WorkspaceNavigationListener() {
         handleTargetHandled();
         return;
       }
-      updateTarget({ ...target });
+      selection.replace({ ...target });
     },
-    [handleTargetHandled, isCurrent, target, toast, updateTarget],
+    [handleTargetHandled, isCurrent, selection, target, toast],
   );
   const addRemoteSshHost = useAddHost({
     method: "ssh",
@@ -142,10 +153,10 @@ export function WorkspaceNavigationListener() {
   const hostExists = !!target && hosts.some((host) => host.serverId === target.serverId);
 
   useEffect(() => {
-    if (!hostRegistryLoaded || !target || !isCurrent()) return;
-    if (hostExists || connectionRequest.current?.target === target) return;
-    connectionRequest.current = { target, close: addRemoteSshHost() };
-  }, [addRemoteSshHost, hostExists, hostRegistryLoaded, isCurrent, target]);
+    if (hostRegistryLoaded && target && !hostExists) {
+      selection.requestConnection(target, addRemoteSshHost);
+    }
+  }, [addRemoteSshHost, hostExists, hostRegistryLoaded, selection, target]);
 
   useEffect(() => {
     const host = getDesktopHost();
@@ -154,21 +165,10 @@ export function WorkspaceNavigationListener() {
 
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
-    const accept = (payload: unknown) => {
-      if (disposed) return;
-      if (payload === null) {
-        updateTarget(null);
-        return;
-      }
-      const next = readWorkspaceDeepLinkTarget(payload);
-      if (!next) return;
-      const current = currentTarget.current;
-      if (current?.serverId === next.serverId && current.path === next.path) return;
-      updateTarget(next);
-    };
-
     void (async () => {
-      const dispose = await listenToDesktopEvent("open-workspace", accept);
+      const dispose = await listenToDesktopEvent("open-workspace", (payload) => {
+        if (!disposed) selection.accept(payload);
+      });
       if (disposed) {
         dispose();
         return;
@@ -180,21 +180,20 @@ export function WorkspaceNavigationListener() {
     return () => {
       disposed = true;
       unsubscribe?.();
-      const request = connectionRequest.current;
-      connectionRequest.current = null;
-      currentTarget.current = null;
-      request?.close();
+      selection.reset();
+      dismissDirectoryError.current?.();
+      dismissDirectoryError.current = null;
     };
-  }, [updateTarget]);
+  }, [selection]);
 
-  if (!target || !hostRegistryLoaded || !hostExists || connectionRequest.current?.target === target)
-    return null;
+  if (!target || !hostRegistryLoaded || !hostExists || selection.isConnecting(target)) return null;
   return (
     <WorkspaceTargetResolver
       key={`${target.serverId}\u0000${target.path}`}
       target={target}
       isCurrent={isCurrent}
       onHandled={handleTargetHandled}
+      onDirectoryReadError={handleDirectoryReadError}
     />
   );
 }

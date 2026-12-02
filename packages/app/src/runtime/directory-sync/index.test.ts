@@ -23,6 +23,11 @@ import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snap
 import { deriveProjectPlacementFromCwd } from "@/utils/project-placement";
 import { selectWorkspaceDirectoryServerIds } from "@/stores/session-store-hooks/selectors";
 import { useWorkspaceLabels } from "@/workspace-labels";
+import {
+  createWorkspaceLinkSelection,
+  resolveWorkspaceDeepLinkAction,
+} from "@/desktop/workspace-navigation-model";
+import type { WorkspaceDeepLinkTarget } from "@getpaseo/protocol/workspace-deep-link";
 import type { DirectoryCheckpoint, DirectoryReplicaMutation } from "@/runtime/replica-cache";
 import {
   DirectoryRefreshSupersededError,
@@ -48,6 +53,7 @@ class FakeDirectoryClient {
   observeAgentsCalls = 0;
   lastAgentOptions: unknown;
   fetchWorkspacesCalls = 0;
+  nextWorkspaceFetchError: Error | null = null;
   observeWorkspacesCalls = 0;
   lastWorkspaceOptions: unknown;
   listProjectsCalls = 0;
@@ -139,6 +145,12 @@ class FakeDirectoryClient {
 
   async fetchWorkspaces(options?: unknown): Promise<WorkspaceFetchResult> {
     this.fetchWorkspacesCalls += 1;
+    if (this.nextWorkspaceFetchError) {
+      const error = this.nextWorkspaceFetchError;
+      this.nextWorkspaceFetchError = null;
+      throw error;
+    }
+
     this.lastWorkspaceOptions = options;
     if (this.pendingWorkspaceFetch) {
       const pending = this.pendingWorkspaceFetch;
@@ -309,6 +321,74 @@ afterEach(() => {
   for (const serverId of serverIds) useSessionStore.getState().clearSession(serverId);
   serverIds.clear();
   useWorkspaceLabels.setState({ hosts: {} });
+});
+
+it("retries the same workspace link after a workspace read times out while another consumer holds demand", async () => {
+  const serverId = "srv_link_retry";
+  const { client, directory } = createDirectory(serverId);
+  useSessionStore.getState().initializeSession(serverId, client as unknown as DaemonClient, 1);
+  useSessionStore.getState().updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true },
+  });
+  const link = { serverId, path: "/repo/linked" };
+  const accepted: Array<WorkspaceDeepLinkTarget | null> = [];
+  const selection = createWorkspaceLinkSelection((target) => accepted.push(target));
+  const workspaceReadErrors: string[] = [];
+  const sidebarDemand = {};
+  const firstLinkDemand = {};
+  const retryLinkDemand = {};
+
+  try {
+    client.nextWorkspaceFetchError = new Error("Request timed out");
+    directory.setDemand(sidebarDemand, true);
+    selection.accept(link);
+    const first = accepted[0]!;
+    directory.setDemand(firstLinkDemand, true, () => {
+      selection.handleReadError(first, () => workspaceReadErrors.push("Retry the link"));
+    });
+    selection.accept(link);
+    expect(accepted).toEqual([link]);
+    await expect(directory.refreshDemand()).rejects.toThrow("Request timed out");
+    expect(client.fetchWorkspacesCalls).toBe(1);
+    expect(accepted).toEqual([link, null]);
+    expect(workspaceReadErrors).toEqual(["Retry the link"]);
+    expect(useSessionStore.getState().sessions[serverId].hasLiveWorkspaceDirectory).toBe(false);
+    directory.setDemand(firstLinkDemand, false);
+
+    const release = client.holdWorkspaceFetch();
+    selection.accept(link);
+    const retry = accepted[2]!;
+    expect(retry).toEqual(first);
+    expect(selection.isCurrent(first)).toBe(false);
+    expect(selection.isCurrent(retry)).toBe(true);
+    directory.setDemand(retryLinkDemand, true, () => {
+      selection.handleReadError(retry, () => workspaceReadErrors.push("Retry the link"));
+    });
+    await expect.poll(() => client.fetchWorkspacesCalls).toBe(2);
+    release({
+      requestId: "retried-directory",
+      entries: [createWorkspaceEntry("linked")],
+      emptyProjects: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+    });
+    await expect
+      .poll(() => {
+        const session = useSessionStore.getState().sessions[serverId];
+        return resolveWorkspaceDeepLinkAction({
+          target: retry,
+          hostExists: true,
+          directoryReady: session.hasLiveWorkspaceDirectory,
+          workspaces: session.workspaces.values(),
+        });
+      })
+      .toEqual({ kind: "open-workspace", workspaceId: "linked" });
+    expect(workspaceReadErrors).toEqual(["Retry the link"]);
+  } finally {
+    directory.dispose();
+  }
 });
 
 describe("DirectorySync session readiness", () => {

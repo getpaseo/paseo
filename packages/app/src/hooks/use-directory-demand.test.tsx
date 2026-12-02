@@ -30,7 +30,7 @@ describe("useDirectoryDemand", () => {
 
     act(() => root?.render(<Probe serverId="srv_a" />));
     expect(acquire).toHaveBeenCalledTimes(1);
-    expect(acquire).toHaveBeenCalledWith("srv_a");
+    expect(acquire).toHaveBeenCalledWith("srv_a", undefined);
     expect(release).not.toHaveBeenCalled();
 
     act(() => root?.render(<Probe serverId={null} />));
