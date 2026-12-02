@@ -1545,6 +1545,7 @@ function useChangesWorkingMode({
   serverId,
   workspaceId,
   cwd,
+  baseRef,
   status,
   diffMode,
   reviewActions,
@@ -1557,6 +1558,7 @@ function useChangesWorkingMode({
   serverId: string;
   workspaceId?: string | null;
   cwd: string;
+  baseRef?: string | null;
   status: CheckoutStatusPayload | null;
   diffMode: "uncommitted" | "base" | "all";
   reviewActions: ReturnType<typeof useWorkingDiff>["reviewActions"];
@@ -1630,6 +1632,8 @@ function useChangesWorkingMode({
   return useMemo(
     () => ({
       kind: "working" as const,
+      cwd,
+      baseRef: baseRef ?? undefined,
       reviewActions,
       focusPath: pendingFocusRequest?.path,
       focusRequestId: pendingFocusRequest?.revision,
@@ -1649,6 +1653,8 @@ function useChangesWorkingMode({
       onRevert: onRevertPath,
     }),
     [
+      cwd,
+      baseRef,
       reviewActions,
       pendingFocusRequest?.path,
       pendingFocusRequest?.revision,
@@ -1852,6 +1858,7 @@ export function ChangesSurface({
     serverId,
     workspaceId,
     cwd,
+    baseRef,
     status,
     diffMode,
     reviewActions,
