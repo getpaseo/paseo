@@ -109,7 +109,7 @@ export interface FileUploadStoreOptions {
   staleUploadTimeoutMs?: number;
   limits?: UploadLimits;
   principalBudget?: UploadBudget;
-  hostLinkBudget?: () => UploadBudget | undefined;
+  hostLinkBudget?: (source: object) => UploadBudget | undefined;
   logger?: Pick<Logger, "warn" | "info">;
 }
 
@@ -138,7 +138,7 @@ export class FileUploadStore {
   private readonly staleUploadTimeoutMs: number;
   private readonly budget: UploadBudget;
   private readonly principalBudget?: UploadBudget;
-  private readonly hostLinkBudget?: () => UploadBudget | undefined;
+  private readonly hostLinkBudget?: (source: object) => UploadBudget | undefined;
   private readonly logger?: Pick<Logger, "warn" | "info">;
   private droppedFramesInBurst = 0;
   private lastDroppedFrameAt?: number;
@@ -174,7 +174,7 @@ export class FileUploadStore {
     if (existingUpload) void this.cancel(existingUpload).catch(() => {});
     const budgets = [this.budget];
     if (this.principalBudget) budgets.push(this.principalBudget);
-    const hostLinkBudget = this.hostLinkBudget?.();
+    const hostLinkBudget = this.hostLinkBudget?.(source);
     if (hostLinkBudget) budgets.push(hostLinkBudget);
     if (budgets.some((budget) => budget.open.atCapacity)) {
       finished(buildResourceLimitResponse(request.requestId, "Too many concurrent uploads"));

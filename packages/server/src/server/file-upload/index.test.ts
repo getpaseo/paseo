@@ -145,7 +145,7 @@ describe("file uploads", () => {
     const routed = new FileUploadStore({
       paseoHome,
       principalBudget,
-      hostLinkBudget: () => hostLinkBudget,
+      hostLinkBudget: (_source) => hostLinkBudget,
     });
     const local = new FileUploadStore({ paseoHome, principalBudget });
     const request = {

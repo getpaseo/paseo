@@ -524,7 +524,6 @@ export interface WebSocketLike {
 interface SessionConnectionBase {
   hostLinkInflightBudget?: InflightBudget;
   hostLinkUploadBudget?: UploadBudget;
-  sharedUploadBudget: { current?: UploadBudget };
   hubExecutionAgents?: HubExecutionAgents;
   permissionCeiling?: readonly DaemonPermission[];
   session: Session;
@@ -562,7 +561,6 @@ interface PrincipalInflightBudget {
 }
 
 interface SocketSessionOptions {
-  sharedUploadBudget: SessionConnectionBase["sharedUploadBudget"];
   sharedInflightBudget?: InflightBudget;
   principalId: string;
   sourceId?: string;
@@ -658,6 +656,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly handedOffTunnelSockets = new WeakSet<WebSocketLike>();
   private readonly pendingConnections: Map<WebSocketLike, PendingConnection> = new Map();
   private readonly sessions: Map<WebSocketLike, SessionConnection> = new Map();
+  private readonly socketUploadBudgets = new WeakMap<object, UploadBudget>();
   private readonly socketLocalEndpoints = new WeakMap<object, string>();
   private readonly socketViaSessionIds = new WeakMap<WebSocketLike, string>();
   private readonly socketIdentities: Map<WebSocketLike, WebSocketConnectionIdentity> = new Map();
@@ -1778,9 +1777,12 @@ export class VoiceAssistantWebSocketServer {
     } = params;
     let connection: SessionConnection | null = null;
 
-    const sharedUploadBudget = { current: admission.sharedUploadBudget };
+    if (admission.sharedUploadBudget) {
+      this.socketUploadBudgets.set(ws, admission.sharedUploadBudget);
+    } else {
+      this.socketUploadBudgets.delete(ws);
+    }
     const session = this.createSocketSession({
-      sharedUploadBudget,
       sharedInflightBudget: admission.sharedInflightBudget,
       principalId: admission.principalId,
       clientId,
@@ -1843,7 +1845,6 @@ export class VoiceAssistantWebSocketServer {
     });
 
     const base: SessionConnectionBase = {
-      sharedUploadBudget,
       session,
       principalId: admission.principalId,
       hubExecutionAgents: admission.hubExecutionAgents,
@@ -1877,7 +1878,7 @@ export class VoiceAssistantWebSocketServer {
       fileUploadOptions: {
         limits: this.uploadLimits?.session,
         principalBudget: principal.uploads,
-        hostLinkBudget: () => options.sharedUploadBudget.current,
+        hostLinkBudget: (source) => this.socketUploadBudgets.get(source),
       },
       maxInflightRequests: this.maxInflightRequests,
       sharedInflightBudget: options.sharedInflightBudget,
@@ -2317,7 +2318,11 @@ export class VoiceAssistantWebSocketServer {
     if (admission.sharedInflightBudget) {
       existing.session.setSharedInflightBudget(admission.sharedInflightBudget);
     }
-    existing.sharedUploadBudget.current = admission.sharedUploadBudget;
+    if (admission.sharedUploadBudget) {
+      this.socketUploadBudgets.set(ws, admission.sharedUploadBudget);
+    } else {
+      this.socketUploadBudgets.delete(ws);
+    }
     existing.session.setPermissions(admission.permissions);
     existing.session.setRouted(message.routed === true);
     this.assignHostSource(existing, message, admission.principalId);
