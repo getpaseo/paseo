@@ -3347,6 +3347,7 @@ export class DaemonClientCore {
   }
 
   private requireWorkspacePrStatus(): void {
+    // COMPAT(workspacePrStatus): introduced by PR #11107 after v0.18.2; remove once the daemon floor supports workspace PR status.
     if (this.lastServerInfoMessage?.features?.workspacePrStatus !== true) {
       throw new Error("Update the host to use workspace PR status.");
     }

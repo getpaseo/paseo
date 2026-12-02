@@ -32,6 +32,7 @@ import {
   getCheckoutWorktreeState,
   getPullRequestStatus,
   forgeAuthStateFromError,
+  isForgeAuthError,
   projectUpstreamStatus,
   hasOriginRemote,
   listBranchSuggestions,
@@ -988,8 +989,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
 
     const target = this.ensureWorkspaceTarget(cwd);
-    const retainAfterRefresh = !existing || target.releaseTimer !== null;
-    if (retainAfterRefresh) this.cancelWorkspaceRelease(target);
+    this.cancelWorkspaceRelease(target);
     this.explicitPrRefreshCount += 1;
     const work = this.getSnapshot(cwd, {
       force: true,
@@ -1015,14 +1015,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         this.explicitPrRefreshCount -= 1;
         target.explicitPrRefresh = null;
         target.explicitPrRefreshCompletedAtMs = this.deps.now().getTime();
-        if (retainAfterRefresh && target.listeners.size === 0 && !target.closed) {
-          this.cancelWorkspaceRelease(target);
-          // Keep an on-demand-only snapshot available for follow-up cached reads.
-          target.releaseTimer = setTimeout(
-            () => this.removeWorkspaceTarget(target),
-            this.releaseGraceMs,
-          );
-          target.releaseTimer.unref?.();
+        if (target.listeners.size === 0 && !target.closed) {
+          this.scheduleWorkspaceRelease(target);
         }
       });
     target.explicitPrRefresh = withTimeout(
@@ -4344,7 +4338,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return;
       }
       target.latestForgeWeb = next;
-      this.rememberSnapshot(target, this.combineSnapshot(target), { forceEmit: false });
+      const snapshot = target.latestSnapshot;
+      if (snapshot?.git.remoteUrl === next.remoteUrl) {
+        this.rememberSnapshot(target, { ...snapshot, forgeWeb: next.forgeWeb }, { linkOnly: true });
+      }
     } finally {
       if (target.forgeWebLookupEntry === entry) {
         target.forgeWebLookupEntry = null;
@@ -4393,9 +4390,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!this.isCurrentForgePrStatusPoll(target, pollKey)) return;
 
     const message = error instanceof Error ? error.message : String(error);
+    const authState = isForgeAuthError(error) ? forgeAuthStateFromError(error) : null;
     const published = target.publishedForgeStatus;
     if (published) {
-      target.publishedForgeStatus = { ...published, error: message };
+      target.publishedForgeStatus = {
+        ...published,
+        authState: authState ?? published.authState,
+        error: message,
+      };
       return;
     }
 
@@ -4403,7 +4405,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.publishedForgeStatus = {
       snapshot: target.latestSnapshot ?? this.combineSnapshot(target),
       forge,
-      authState: null,
+      authState,
       updatedAtMs: null,
       pullRequest: null,
       error: message,
@@ -4441,7 +4443,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private rememberSnapshot(
     target: WorkspaceGitTarget,
     snapshot: WorkspaceGitRuntimeSnapshot,
-    options?: { forceEmit?: boolean },
+    options?: { forceEmit?: boolean; linkOnly?: true },
   ): void {
     if (target.folderMissing) {
       return;
@@ -4451,10 +4453,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     target.latestSnapshot = snapshot;
-    this.publishForgeStatus(target, snapshot);
     this.retainedSnapshots.delete(target.cwd);
-    if (target.listeners.size > 0) {
-      this.updateForgePrStatusPollForTarget(target);
+    if (!options?.linkOnly) {
+      this.publishForgeStatus(target, snapshot);
+      if (target.listeners.size > 0) {
+        this.updateForgePrStatusPollForTarget(target);
+      }
     }
     const fingerprint = JSON.stringify(snapshot);
     const fingerprintMatches = target.latestFingerprint === fingerprint;
@@ -4804,17 +4808,26 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
 
-    if (this.releaseGraceMs <= 0 || !this.isWorkspaceObservationEstablished(target)) {
+    if (
+      !target.explicitPrRefresh &&
+      (this.releaseGraceMs <= 0 || !this.isWorkspaceObservationEstablished(target))
+    ) {
       this.removeWorkspaceTarget(target);
       return;
     }
-    // Keep the snapshot and watchers warm for a reconnecting client; stop forge polling now.
+
     this.stopForgePrStatusPollForTarget(target);
+    // The underlying work owns the target until it settles, even after the caller times out.
+    if (!target.explicitPrRefresh) this.scheduleWorkspaceRelease(target);
+  }
+
+  private scheduleWorkspaceRelease(target: WorkspaceGitTarget): void {
     this.cancelWorkspaceRelease(target);
     target.releaseTimer = setTimeout(() => {
       target.releaseTimer = null;
       if (
         !target.closed &&
+        !target.explicitPrRefresh &&
         target.listeners.size === 0 &&
         this.workspaceTargets.get(target.cwd) === target
       ) {

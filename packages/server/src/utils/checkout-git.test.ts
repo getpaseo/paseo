@@ -4353,8 +4353,8 @@ const x = 1;
       cwd: repoDir,
     });
 
-    __setPullRequestStatusCacheTtlForTests(50);
-    const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    let nowMs = 1_000;
+    __setPullRequestStatusCacheTtlForTests(50, () => nowMs);
     try {
       const service = createGitHubServiceForStatus(null);
       const commandError = new TeaCommandError({
@@ -4369,13 +4369,12 @@ const x = 1;
         .mockRejectedValueOnce(commandError);
 
       const failure = await getPullRequestStatus(repoDir, service);
-      clock.mockReturnValue(1_100);
+      nowMs += 100;
 
       await expect(getPullRequestStatus(repoDir, service)).rejects.toBe(commandError);
       expect(failure).toEqual({ status: null, authState, githubFeaturesEnabled: false });
     } finally {
       __resetPullRequestStatusCacheForTests();
-      clock.mockRestore();
     }
   });
 
