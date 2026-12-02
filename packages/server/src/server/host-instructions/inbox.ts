@@ -2,7 +2,11 @@ import { HostInstructionWorkspaceOverridesSchema } from "@getpaseo/protocol/mess
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
-import { InstructionFileWriter, readInstructionFile } from "./storage.js";
+import {
+  InstructionFileWriter,
+  InstructionReceiptArchive,
+  readInstructionFile,
+} from "./storage.js";
 
 const Id = z.string().min(1).max(256);
 const Target = z.discriminatedUnion("kind", [
@@ -70,6 +74,10 @@ export type HostInstruction = z.infer<typeof HostInstructionSchema>;
 export type InboxRequest = z.infer<typeof RecordSchema>;
 type InboxData = z.infer<typeof InboxFile>;
 type Principal = Pick<HostInstructionGrant, "id" | "sourceId">;
+type ValidateTarget = (target: HostInstruction["target"]) => Promise<boolean>;
+function receiptKey(sourceId: string, instructionId: string) {
+  return JSON.stringify([sourceId, instructionId]);
+}
 
 function digestToken(token: string): Buffer {
   return createHash("sha256").update(token).digest();
@@ -96,13 +104,21 @@ export class HostInstructionInbox {
   private constructor(
     private data: InboxData,
     private readonly writer: InstructionFileWriter,
+    private readonly archive: InstructionReceiptArchive<InboxRequest>,
     private readonly now: () => number,
   ) {}
 
   static async open(paseoHome: string, now: () => number = Date.now) {
     const file = path.join(paseoHome, "host-instructions", "inbox.json");
     const data = await readInstructionFile(file, InboxFile.parse, { grants: [], requests: [] });
-    const inbox = new HostInstructionInbox(data, new InstructionFileWriter(file), now);
+    const archive = new InstructionReceiptArchive({
+      directory: path.join(path.dirname(file), "inbox-receipts"),
+      parse: RecordSchema.parse,
+      key: (entry) => receiptKey(entry.sourceId, entry.instruction.id),
+      isTerminal: ({ state }) =>
+        !unstarted(state) && state !== "dispatching" && state !== "running",
+    });
+    const inbox = new HostInstructionInbox(data, new InstructionFileWriter(file), archive, now);
     let recovered = false;
     for (const request of data.requests) {
       if (request.state === "dispatching" || request.state === "running") {
@@ -111,7 +127,7 @@ export class HostInstructionInbox {
         recovered = true;
       }
     }
-    if (recovered) await inbox.commit(data);
+    if (recovered || archive.partition(data.requests).archived.length) await inbox.commit(data);
     await inbox.expire();
     return inbox;
   }
@@ -127,13 +143,19 @@ export class HostInstructionInbox {
     return { ...structuredClone(grant), token };
   }
 
-  async setHostPolicy(
-    sourceId: string,
-    policy: HostInstructionGrant["policy"],
-    workspaceOverrides: NonNullable<HostInstructionGrant["workspaceOverrides"]>,
-    prepare: () => Promise<(id: string) => string>,
-    recoverRegistration = false,
-  ) {
+  async setHostPolicy({
+    sourceId,
+    policy,
+    workspaceOverrides,
+    prepare,
+    recoverRegistration,
+  }: {
+    sourceId: string;
+    policy: HostInstructionGrant["policy"];
+    workspaceOverrides: NonNullable<HostInstructionGrant["workspaceOverrides"]>;
+    prepare: () => Promise<(id: string) => string>;
+    recoverRegistration?: boolean;
+  }) {
     await this.writer.settled();
     const credential =
       !this.hostGrant(sourceId) || recoverRegistration ? await prepare() : undefined;
@@ -168,10 +190,20 @@ export class HostInstructionInbox {
     return token ? { id: current.id, token } : null;
   }
 
-  async canDiscover(principal: Principal, target: HostInstruction["target"]): Promise<boolean> {
-    return this.writer.readSettled(
-      () => this.effectivePolicy(this.requireGrant(principal), target) !== "blocked",
-    );
+  async discover<T extends { workspaceId: string; agentId: string }>(
+    principal: Principal,
+    candidates: T[],
+  ): Promise<T[]> {
+    return this.writer.readSettled(() => {
+      const grant = this.requireGrant(principal);
+      if (!grant.workspaceOverrides) return [];
+      const host = this.hostGrant(grant.sourceId) ?? grant;
+      return candidates.filter(
+        ({ workspaceId, agentId }) =>
+          this.effectivePolicy(grant, { kind: "conversation", workspaceId, agentId }, host) !==
+          "blocked",
+      );
+    });
   }
 
   private hostGrant(sourceId: string) {
@@ -243,106 +275,112 @@ export class HostInstructionInbox {
     });
   }
 
-  async submit(
-    principal: Principal,
-    input: HostInstruction,
-    validateTarget?: (target: HostInstruction["target"]) => Promise<boolean>,
-  ): Promise<InboxRequest> {
-    return this.receive(principal, input, validateTarget);
+  async submit(options: {
+    principal: Principal;
+    input: HostInstruction;
+    validateTarget?: ValidateTarget;
+  }): Promise<InboxRequest> {
+    return this.receive(options);
   }
 
-  async cancelDelivery(
-    principal: Principal,
-    input: HostInstruction,
-    canWithdrawClaim?: (request: InboxRequest) => boolean,
-  ) {
-    await this.receive(
+  async cancelDelivery({
+    principal,
+    input,
+    canWithdrawClaim,
+  }: {
+    principal: Principal;
+    input: HostInstruction;
+    canWithdrawClaim?: (request: InboxRequest) => boolean;
+  }) {
+    await this.receive({
       principal,
       input,
-      undefined,
-      (request) =>
+      canCancel: (request) =>
         unstarted(request.state) ||
         (request.state === "dispatching" && canWithdrawClaim?.(request) === true),
-    );
+    });
     return this.status(principal, input.id);
   }
 
-  private async receive(
-    principal: Principal,
-    input: HostInstruction,
-    validateTarget?: (target: HostInstruction["target"]) => Promise<boolean>,
-    canCancel?: (request: InboxRequest) => boolean,
-  ): Promise<InboxRequest> {
-    const cancel = Boolean(canCancel);
+  private async receive({
+    principal,
+    input,
+    validateTarget,
+    canCancel,
+  }: {
+    principal: Principal;
+    input: HostInstruction;
+    validateTarget?: ValidateTarget;
+    canCancel?: (request: InboxRequest) => boolean;
+  }): Promise<InboxRequest> {
     await this.expire();
-    await this.writer.settled();
-    this.requireGrant(principal);
     const instruction = HostInstructionSchema.parse(input);
-    const validTarget =
-      this.find(principal.sourceId, instruction.id) || !validateTarget
-        ? true
-        : await validateTarget(instruction.target);
-    const grant = this.requireGrant(principal);
-    const fingerprint = createHash("sha256").update(JSON.stringify(instruction)).digest("hex");
-    const existing = this.find(principal.sourceId, instruction.id);
-    if (existing) {
-      if (existing.grantId !== grant.id || existing.fingerprint !== fingerprint) {
-        throw new Error("Instruction ID is already in use");
+    const exists = validateTarget
+      ? await this.withReceipt(principal, instruction.id, (request) => Boolean(request))
+      : false;
+    const validTarget = exists || !validateTarget || (await validateTarget(instruction.target));
+
+    return this.withReceipt(principal, instruction.id, (existing) => {
+      const grant = this.requireGrant(principal);
+      const fingerprint = createHash("sha256").update(JSON.stringify(instruction)).digest("hex");
+      if (existing) {
+        if (existing.grantId !== grant.id || existing.fingerprint !== fingerprint) {
+          throw new Error("Instruction ID is already in use");
+        }
+        if (canCancel?.(existing)) {
+          return this.update(existing, { state: "cancelled" });
+        }
+        return structuredClone(existing);
       }
-      if (canCancel?.(existing)) {
-        return this.update(existing, { state: "cancelled" });
+
+      if (!validTarget) throw new Error("Instruction target is unavailable");
+      const permission = targetPermission(grant, instruction.target);
+      const policy = this.effectivePolicy(grant, instruction.target);
+      // A workspace policy can reopen before a delayed submission arrives.
+      if (!permission || (!canCancel && policy === "blocked")) {
+        throw new Error("Instruction target is outside the grant");
       }
-      await this.writer.settled();
-      return structuredClone(existing);
-    }
 
-    if (!validTarget) throw new Error("Instruction target is unavailable");
-    const permission = targetPermission(grant, instruction.target);
-    const policy = this.effectivePolicy(grant, instruction.target);
-    // A workspace policy can reopen before a delayed submission arrives.
-    if (!permission || (!cancel && policy === "blocked")) {
-      throw new Error("Instruction target is outside the grant");
-    }
+      const remaining = instruction.expiresAt - this.now();
+      if (
+        (!canCancel && remaining <= 0) ||
+        remaining > HOST_INSTRUCTION_TTL_MS + HOST_INSTRUCTION_CLOCK_SKEW_MS
+      ) {
+        throw new Error("Instruction expiry is outside the allowed window");
+      }
+      if (
+        !canCancel &&
+        this.data.requests.filter(
+          (request) => request.grantId === grant.id && unstarted(request.state),
+        ).length >= MAX_PENDING_PER_GRANT
+      ) {
+        throw new Error("Too many pending instructions");
+      }
 
-    const remaining = instruction.expiresAt - this.now();
-    if (
-      (!cancel && remaining <= 0) ||
-      remaining > HOST_INSTRUCTION_TTL_MS + HOST_INSTRUCTION_CLOCK_SKEW_MS
-    ) {
-      throw new Error("Instruction expiry is outside the allowed window");
-    }
-    if (
-      !cancel &&
-      this.data.requests.filter(
-        (request) => request.grantId === grant.id && unstarted(request.state),
-      ).length >= MAX_PENDING_PER_GRANT
-    ) {
-      throw new Error("Too many pending instructions");
-    }
-
-    const initialState = policy === "ask" ? "awaiting_approval" : "queued";
-    const request: InboxRequest = {
-      grantId: grant.id,
-      sourceId: grant.sourceId,
-      instruction,
-      fingerprint,
-      approved: false,
-      state: cancel ? "cancelled" : initialState,
-      profileId: typeof permission === "string" ? permission : undefined,
-      messageId: randomUUID(),
-    };
-    await this.commit({ ...this.data, requests: [...this.data.requests, request] });
-    return structuredClone(request);
+      const initialState = policy === "ask" ? "awaiting_approval" : "queued";
+      const request: InboxRequest = {
+        grantId: grant.id,
+        sourceId: grant.sourceId,
+        instruction,
+        fingerprint,
+        approved: false,
+        state: canCancel ? "cancelled" : initialState,
+        profileId: typeof permission === "string" ? permission : undefined,
+        messageId: randomUUID(),
+      };
+      return this.commit({ ...this.data, requests: [...this.data.requests, request] }).then(() =>
+        structuredClone(request),
+      );
+    });
   }
 
   async status(principal: Principal, instructionId: string) {
     await this.expire();
-    return this.writer.readSettled(() => {
-      this.requireGrant(principal);
-      const request = this.find(principal.sourceId, instructionId);
-      if (request?.grantId !== principal.id) return null;
-      return { id: instructionId, state: request.state, reply: request.reply };
-    });
+    return this.withReceipt(principal, instructionId, (request) =>
+      request?.grantId === principal.id
+        ? { id: instructionId, state: request.state, reply: request.reply }
+        : null,
+    );
   }
 
   async cancel(principal: Principal, instructionId: string) {
@@ -353,7 +391,15 @@ export class HostInstructionInbox {
     return this.status(principal, instructionId);
   }
 
-  async decide(sourceId: string, instructionId: string, approve: boolean): Promise<InboxRequest> {
+  async decide({
+    sourceId,
+    instructionId,
+    approve,
+  }: {
+    sourceId: string;
+    instructionId: string;
+    approve: boolean;
+  }): Promise<InboxRequest> {
     await this.expire();
     const request = this.requireRequest(sourceId, instructionId);
     if (request.state !== "awaiting_approval")
@@ -365,9 +411,15 @@ export class HostInstructionInbox {
     return this.update(request, { approved: approve, state: approve ? "queued" : "denied" });
   }
 
-  async list(): Promise<InboxRequest[]> {
+  async list(state?: InboxRequest["state"]): Promise<InboxRequest[]> {
     await this.expire();
-    return this.writer.readSettled(() => structuredClone(this.data.requests));
+    return this.writer.readSettled(() =>
+      structuredClone(
+        state
+          ? this.data.requests.filter((request) => request.state === state)
+          : this.data.requests,
+      ),
+    );
   }
 
   flush(): Promise<void> {
@@ -405,8 +457,8 @@ export class HostInstructionInbox {
     currentTarget: HostInstruction["target"] | null,
   ) {
     await this.expire();
-    const request = this.requireRequest(sourceId, instructionId);
-    if (request.state !== "queued" || request.heldAfterStop) return null;
+    const request = this.find(sourceId, instructionId);
+    if (request?.state !== "queued" || request.heldAfterStop) return null;
     const grant = this.requireGrant({ id: request.grantId, sourceId });
     const target = currentTarget === null ? null : Target.parse(currentTarget);
     if (
@@ -425,9 +477,9 @@ export class HostInstructionInbox {
   }
 
   async markBusy(sourceId: string, instructionId: string): Promise<void> {
-    const request = this.requireRequest(sourceId, instructionId);
+    const request = this.find(sourceId, instructionId);
     // An authenticated cancellation can already have withdrawn an unadmitted claim.
-    if (request.state === "cancelled") return;
+    if (!request || request.state === "cancelled") return;
     if (request.state !== "dispatching") throw new Error("Instruction has no dispatch claim");
     const grant = this.data.grants.find((entry) => entry.id === request.grantId);
     await this.update(request, { state: this.pendingState(request, grant) });
@@ -555,8 +607,27 @@ export class HostInstructionInbox {
     return structuredClone(updated);
   }
 
+  private withReceipt<T>(
+    principal: Principal,
+    instructionId: string,
+    withRequest: (request: InboxRequest | null) => T,
+  ): Promise<T> {
+    return this.writer.readWithFallback({
+      read: () => this.find(principal.sourceId, instructionId),
+      load: () => this.archive.read(receiptKey(principal.sourceId, instructionId)),
+      withValue: (request) => {
+        this.requireGrant(principal);
+        return withRequest(request);
+      },
+    });
+  }
+
   private async commit(data: InboxData): Promise<void> {
-    this.data = data;
-    await this.writer.persist(data);
+    const { active, archived } = this.archive.partition(data.requests);
+    this.data = { ...data, requests: active };
+    await this.writer.persist(
+      this.data,
+      archived.length ? () => this.archive.save(archived) : undefined,
+    );
   }
 }

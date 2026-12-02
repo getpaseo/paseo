@@ -3925,6 +3925,7 @@ export const HostInstructionsResponseSchema = z.object({
           id: z.string(),
           sourceId: z.string(),
           agentId: z.string(),
+          agentTitle: z.string().optional(),
           workspaceId: z.string(),
           prompt: z.string(),
         }),

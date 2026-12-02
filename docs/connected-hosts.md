@@ -74,6 +74,8 @@ The policy covers existing conversations in the receiving workspace. Both daemon
 with workspace instruction policies, and the receiving host must have relay enabled.
 
 Ask an agent on the sending host to use `list_instruction_targets` and `send_host_instruction`.
+If discovery returns `nextPages`, pass an entry back to `list_instruction_targets` to continue
+that host's list.
 Use the receipt with `get_host_instruction_status` or `cancel_host_instruction`. The sending daemon
 retries delivery when the receiver wakes. The receiving daemon waits for a busy conversation to finish
 its current turn. **Stop** holds already queued instructions until a new prompt starts a turn.

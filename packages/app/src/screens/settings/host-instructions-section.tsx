@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -7,6 +8,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
+import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -21,6 +23,7 @@ const styles = StyleSheet.create({
   footer: { justifyContent: "flex-end" },
 });
 const footerRow = [settingsStyles.row, styles.footer];
+const emptyWorkspaces: Workspace[] = [];
 const emptyOverrides: HostInstructionWorkspaceOverrides = [];
 const borderedRow = [settingsStyles.row, settingsStyles.rowBorder];
 
@@ -50,8 +53,57 @@ export function HostInstructionsSection({ host }: { host: HostProfile }) {
   );
 }
 
+async function loadInstructionWorkspaces(client: DaemonClient): Promise<Workspace[]> {
+  const workspaces: Workspace[] = [];
+  let cursor: string | undefined;
+  do {
+    const { entries, pageInfo } = await client.fetchWorkspaces({ page: { limit: 200, cursor } });
+    workspaces.push(...entries.map(({ id, name }) => ({ id, name })));
+    cursor = pageInfo.nextCursor ?? undefined;
+  } while (cursor);
+  return workspaces;
+}
+
 function findSourcePolicy(directory: Directory | undefined, sourceId: string | undefined) {
   return directory?.hostPolicies?.find((entry) => entry.sourceId === sourceId);
+}
+
+function useInstructionDirectory(serverId: string, client: DaemonClient) {
+  const queryClient = useQueryClient();
+  const queryKey = ["host-instructions", serverId] as const;
+  const {
+    mutate,
+    isPending: busy,
+    error: mutationError,
+  } = useMutation({
+    mutationFn: (operation: () => Promise<unknown>) => operation(),
+    onMutate: () => queryClient.cancelQueries({ queryKey }),
+    onSettled: async () => {
+      await queryClient.cancelQueries({ queryKey });
+      await queryClient.invalidateQueries({ queryKey });
+    },
+  });
+  const { data: directory, error: directoryError } = useFetchQuery({
+    queryKey,
+    queryFn: () => client.manageHostInstructions({ action: "list" }),
+    dataShape: "value",
+    staleTimeMs: 0,
+    gcTime: 0,
+    refetchInterval: busy ? false : 4000,
+  });
+  const { data: workspaces = emptyWorkspaces, error: workspaceError } = useFetchQuery({
+    queryKey: ["host-instruction-workspaces", serverId],
+    queryFn: () => loadInstructionWorkspaces(client),
+    dataShape: "list",
+    staleTimeMs: 0,
+  });
+  return {
+    directory,
+    workspaces,
+    busy,
+    error: mutationError ?? directoryError ?? workspaceError,
+    mutate,
+  };
 }
 
 function HostInstructionsForm({ host, client }: { host: HostProfile; client: DaemonClient }) {
@@ -64,74 +116,23 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         .map((item) => ({ id: item.serverId, value: item.serverId, label: item.label })),
     [hosts, host.serverId],
   );
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [directory, setDirectory] = useState<Directory>();
+  const { directory, workspaces, busy, error, mutate } = useInstructionDirectory(
+    host.serverId,
+    client,
+  );
   const [sourceId, setSourceId] = useState<string>();
   const [draftPolicy, setDraftPolicy] = useState<"ask" | "unattended">();
   const [draftOverrides, setDraftOverrides] = useState<HostInstructionWorkspaceOverrides>();
   const saved = findSourcePolicy(directory, sourceId);
   const policy = draftPolicy ?? saved?.policy ?? "ask";
   const workspaceOverrides = draftOverrides ?? saved?.workspaceOverrides ?? emptyOverrides;
-  const [busy, setBusy] = useState(false);
   const canEditPolicy = Boolean(directory) && !busy;
-  const [error, setError] = useState<string>();
-
-  useEffect(() => {
-    let live = true;
-    const loadWorkspaces = async () => {
-      const all: Workspace[] = [];
-      let cursor: string | undefined;
-      do {
-        const { entries, pageInfo } = await client.fetchWorkspaces({
-          page: { limit: 200, cursor },
-        });
-        if (!live) return;
-        all.push(...entries.map((workspace) => ({ id: workspace.id, name: workspace.name })));
-        cursor = pageInfo.nextCursor ?? undefined;
-      } while (cursor);
-      setWorkspaces(all);
-    };
-    const refresh = async () => {
-      try {
-        const result = await client.manageHostInstructions({ action: "list" });
-        if (live) setDirectory(result);
-      } catch (cause) {
-        if (live) setError(String(cause));
-      }
-    };
-    void loadWorkspaces().catch((cause: unknown) => {
-      if (live) setError(String(cause));
-    });
-    void refresh();
-    const timer = setInterval(refresh, 4000);
-    return () => {
-      live = false;
-      clearInterval(timer);
-    };
-  }, [client]);
 
   const hostLabel = (id: string) => hosts.find((item) => item.serverId === id)?.label ?? id;
   const workspaceLabel = (id: string) => workspaces.find((item) => item.id === id)?.name ?? id;
-  const act = useCallback(
-    async (operation: () => Promise<unknown>) => {
-      setBusy(true);
-      setError(undefined);
-      try {
-        await operation();
-        setDirectory(await client.manageHostInstructions({ action: "list" }));
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [client],
-  );
   const runCommand = useCallback(
-    (command: Command) => {
-      void act(() => client.manageHostInstructions(command));
-    },
-    [act, client],
+    (command: Command) => mutate(() => client.manageHostInstructions(command)),
+    [mutate, client],
   );
   const selectSource = useCallback((id: string) => {
     setSourceId(id);
@@ -140,7 +141,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
   }, []);
   const save = useCallback(() => {
     if (!sourceId || !directory) return;
-    void act(async () => {
+    mutate(async () => {
       const current = findSourcePolicy(
         await client.manageHostInstructions({ action: "list" }),
         sourceId,
@@ -182,7 +183,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         });
       }
     });
-  }, [act, client, directory, host.serverId, policy, sourceId, t, workspaceOverrides]);
+  }, [client, directory, host.serverId, mutate, policy, sourceId, t, workspaceOverrides]);
 
   const policies = useMemo(
     () =>
@@ -202,7 +203,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowHint}>{t("settings.host.instructions.help")}</Text>
           <Text style={settingsStyles.rowHint}>{t("settings.host.instructions.trust")}</Text>
-          {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
+          {error ? <Text style={settingsStyles.rowError}>{error.message}</Text> : null}
         </View>
       </View>
       <View style={settingsStyles.row}>
@@ -433,6 +434,9 @@ function InstructionRequestRow({
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>{t("settings.host.instructions.pending")}</Text>
         <Text style={settingsStyles.rowHint}>{title}</Text>
+        <Text selectable style={settingsStyles.rowHint}>
+          {request.agentTitle ? `${request.agentTitle} · ${request.agentId}` : request.agentId}
+        </Text>
         <Text selectable style={settingsStyles.rowTitle}>
           {request.prompt}
         </Text>

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,7 +37,7 @@ describe("host instruction outbox", () => {
     transport = {
       submit: async (_registration, instruction) => {
         if (!online) return null;
-        await inbox.submit(grant, instruction);
+        await inbox.submit({ principal: grant, input: instruction });
         if (loseNextReceipt) {
           loseNextReceipt = false;
           return null;
@@ -46,7 +46,7 @@ describe("host instruction outbox", () => {
       },
       status: async (_registration, id) => (online ? inbox.status(grant, id) : null),
       cancel: async (_registration, instruction) =>
-        online ? inbox.cancelDelivery(grant, instruction) : null,
+        online ? inbox.cancelDelivery({ principal: grant, input: instruction }) : null,
     };
     outbox = await HostInstructionOutbox.open(path.join(home, "source"), transport, now);
   });
@@ -69,7 +69,7 @@ describe("host instruction outbox", () => {
     await outbox.flush(registration);
     expect((await outbox.status(id)).state).toBe("awaiting_approval");
     expect(await inbox.list()).toHaveLength(1);
-    await inbox.decide("minibox", id, true);
+    await inbox.decide({ sourceId: "minibox", instructionId: id, approve: true });
     await outbox.flush(registration);
     expect((await outbox.status(id)).state).toBe("queued");
   });
@@ -89,6 +89,23 @@ describe("host instruction outbox", () => {
       status.mockRestore();
     }
     expect((await outbox.status(pending.id)).state).toBe("awaiting_approval");
+  });
+
+  it("keeps older receipts addressable after removing them from the active snapshot", async () => {
+    const { id } = await outbox.submit(registration, request);
+    const expected = await outbox.cancel(id);
+    for (let index = 0; index < 100; index++) {
+      const old = await outbox.submit(registration, request);
+      await outbox.cancel(old.id);
+    }
+    const source = path.join(home, "source");
+    expect(
+      readFileSync(path.join(source, "host-instructions", "outbox.json"), "utf8"),
+    ).not.toContain(id);
+    outbox = await HostInstructionOutbox.open(source, transport, now);
+    expect(await outbox.status(id)).toEqual(expected);
+    expect(await outbox.cancel(id)).toEqual(expected);
+    expect(outbox.pendingRegistrations()).toEqual([]);
   });
 
   it("writes receipts only when the returned state or reply changes", async () => {
@@ -150,12 +167,12 @@ describe("host instruction outbox", () => {
     expect((await outbox.status(id)).cancellationPending).toBe(true);
 
     const prepare = async () => (grantId: string) => `${grantId}.${"a".repeat(43)}`;
-    await inbox.setHostPolicy(
-      "minibox",
-      "unattended",
-      [{ workspaceId: "checkout", policy: "blocked" }],
+    await inbox.setHostPolicy({
+      sourceId: "minibox",
+      policy: "unattended",
+      workspaceOverrides: [{ workspaceId: "checkout", policy: "blocked" }],
       prepare,
-    );
+    });
     online = true;
     await outbox.flush(registration);
     expect(await outbox.status(id)).toMatchObject({
@@ -164,7 +181,12 @@ describe("host instruction outbox", () => {
     });
 
     inbox = await HostInstructionInbox.open(path.join(home, "destination"), now);
-    await inbox.setHostPolicy("minibox", "unattended", [], prepare);
+    await inbox.setHostPolicy({
+      sourceId: "minibox",
+      policy: "unattended",
+      workspaceOverrides: [],
+      prepare,
+    });
     expect(await lateSubmit?.()).toEqual({ id, state: "cancelled", reply: undefined });
     expect(await inbox.claim("minibox", id, request.target)).toBeNull();
     expect(await inbox.list()).toHaveLength(1);

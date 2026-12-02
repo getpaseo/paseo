@@ -30,6 +30,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 
 import { AgentManager } from "../agent/agent-manager.js";
+import type { AgentStorage } from "../agent/agent-storage.js";
 import {
   parseAgentMessage,
   parseAgentMessages,
@@ -60,6 +61,45 @@ import { WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 
 const nodeMajor = Number((process.versions.node ?? "0").split(".")[0] ?? "0");
 const shouldRunRelayE2e = process.env.FORCE_RELAY_E2E === "1" || nodeMajor < 25;
+
+async function checkInstructionTargetPagination({
+  mcp,
+  serverId,
+  agentId,
+  storage,
+}: {
+  mcp: McpClient;
+  serverId: string;
+  agentId: string;
+  storage: AgentStorage;
+}) {
+  const record = await storage.get(agentId);
+  const workspaceId = record?.workspaceId;
+  if (!record || !workspaceId) throw new Error("Expected the receiving conversation to be saved");
+  const firstPageIds = Array.from(
+    { length: 200 },
+    (_, index) => `!target-${String(index).padStart(3, "0")}`,
+  );
+  for (const id of firstPageIds.toReversed()) {
+    await storage.upsert({ ...record, id, title: id });
+  }
+  const firstPage = await mcp.callTool({
+    name: "list_instruction_targets",
+    arguments: { serverId },
+  });
+  const next = { serverId, afterAgentId: firstPageIds.at(-1) };
+  expect(firstPage.structuredContent?.targets).toEqual(
+    firstPageIds.map((id) => expect.objectContaining({ agentId: id, workspaceId })),
+  );
+  expect(firstPage.structuredContent?.nextPages).toEqual([next]);
+  const finalPage = await mcp.callTool({ name: "list_instruction_targets", arguments: next });
+  expect(finalPage.structuredContent).toEqual({
+    targets: [expect.objectContaining({ agentId, workspaceId })],
+  });
+  return async () => {
+    for (const id of firstPageIds) await storage.remove(id);
+  };
+}
 
 function lastHumanPrompt(manager: AgentManager, agentId: string) {
   return manager.getAgent(agentId)?.lastUserMessageAt ?? null;
@@ -557,10 +597,17 @@ async function waitForCapturedLog(
               workspaceId: workspace.id,
             }),
           ]);
+        const removePaginationFixtures = await checkInstructionTargetPagination({
+          mcp,
+          serverId,
+          agentId: agent.id,
+          storage: destination.daemon.agentStorage,
+        });
         const result = await mcp.callTool({
           name: "send_host_instruction",
           arguments: { serverId, agentId: agent.id, prompt: "Run the local check" },
         });
+        await removePaginationFixtures();
         const id = result.structuredContent?.id;
         if (typeof id !== "string") throw new Error("No submission receipt");
         await expect
@@ -574,6 +621,7 @@ async function waitForCapturedLog(
               id,
               sourceId,
               agentId: agent.id,
+              agentTitle: "Local checks",
               prompt: "Run the local check",
             }),
           ]);

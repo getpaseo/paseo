@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
-import { InstructionFileWriter, readInstructionFile } from "./storage.js";
+import {
+  InstructionFileWriter,
+  InstructionReceiptArchive,
+  readInstructionFile,
+} from "./storage.js";
 import {
   HOST_INSTRUCTION_TTL_MS,
   HostInstructionSchema,
@@ -51,6 +55,7 @@ export class HostInstructionOutbox {
   private constructor(
     private requests: OutgoingInstruction[],
     private readonly writer: InstructionFileWriter,
+    private readonly archive: InstructionReceiptArchive<OutgoingInstruction>,
     private readonly transport: HostInstructionTransport,
     private readonly now: () => number,
   ) {}
@@ -62,7 +67,21 @@ export class HostInstructionOutbox {
   ) {
     const file = path.join(paseoHome, "host-instructions", "outbox.json");
     const requests = await readInstructionFile(file, OutboxFile.parse, []);
-    return new HostInstructionOutbox(requests, new InstructionFileWriter(file), transport, now);
+    const archive = new InstructionReceiptArchive({
+      directory: path.join(path.dirname(file), "outbox-receipts"),
+      parse: Outgoing.parse,
+      key: (entry) => entry.instruction.id,
+      isTerminal: (entry) => terminal(entry.receipt?.state),
+    });
+    const outbox = new HostInstructionOutbox(
+      requests,
+      new InstructionFileWriter(file),
+      archive,
+      transport,
+      now,
+    );
+    if (archive.partition(requests).archived.length) await outbox.commit(requests);
+    return outbox;
   }
 
   async submit(registrationId: string, input: Pick<HostInstruction, "target" | "prompt">) {
@@ -81,26 +100,31 @@ export class HostInstructionOutbox {
   }
 
   async status(id: string) {
-    return this.writer.readSettled(async () => {
-      const request = this.requireRequest(id);
-      if (!request.attempted && !request.receipt && this.now() >= request.instruction.expiresAt) {
-        await this.update(id, { receipt: { id, state: "expired" } });
-        return { id, state: "expired" as const, cancellationPending: false };
-      }
-      return {
-        id,
-        state: request.receipt?.state ?? "waiting_for_host",
-        cancellationPending: request.cancellationPending,
-        reply: request.receipt?.reply,
-      };
+    return this.writer.readWithFallback({
+      read: () => this.findRequest(id),
+      load: () => this.archive.read(id),
+      withValue: async (request) => {
+        if (!request) throw new Error("Outgoing instruction does not exist");
+        if (!request.attempted && !request.receipt && this.now() >= request.instruction.expiresAt) {
+          await this.update(id, { receipt: { id, state: "expired" } });
+          return { id, state: "expired" as const, cancellationPending: false };
+        }
+        return {
+          id,
+          state: request.receipt?.state ?? "waiting_for_host",
+          cancellationPending: request.cancellationPending,
+          reply: request.receipt?.reply,
+        };
+      },
     });
   }
 
   async cancel(id: string) {
     const status = await this.status(id);
-    if (terminal(this.requireRequest(id).receipt?.state) || status.state === "running")
+    const request = this.findRequest(id);
+    if (!request || terminal(request.receipt?.state) || request.receipt?.state === "running")
       return status;
-    if (this.requireRequest(id).attempted) {
+    if (request.attempted) {
       await this.update(id, { cancellationPending: true });
     } else {
       await this.update(id, { receipt: { id, state: "cancelled" } });
@@ -139,8 +163,8 @@ export class HostInstructionOutbox {
       const id = request.instruction.id;
       await this.status(id);
       if (!canContinue()) return;
-      const current = this.requireRequest(id);
-      if (terminal(current.receipt?.state)) continue;
+      const current = this.findRequest(id);
+      if (!current || terminal(current.receipt?.state)) continue;
 
       const receipt = await this.exchange(current, canContinue);
       if (receipt) {
@@ -148,7 +172,8 @@ export class HostInstructionOutbox {
         if (!parsed.success || parsed.data.id !== id) continue;
         const confirmed = parsed.data;
         await this.writer.readSettled(() => {
-          const saved = this.requireRequest(id);
+          const saved = this.findRequest(id);
+          if (!saved || terminal(saved.receipt?.state)) return;
           const cancellationPending =
             saved.cancellationPending &&
             !terminal(confirmed.state) &&
@@ -188,10 +213,8 @@ export class HostInstructionOutbox {
     }
   }
 
-  private requireRequest(id: string): OutgoingInstruction {
-    const request = this.requests.find((entry) => entry.instruction.id === id);
-    if (!request) throw new Error("Outgoing instruction does not exist");
-    return request;
+  private findRequest(id: string) {
+    return this.requests.find((entry) => entry.instruction.id === id);
   }
 
   private async update(id: string, changes: Partial<OutgoingInstruction>): Promise<void> {
@@ -203,7 +226,11 @@ export class HostInstructionOutbox {
   }
 
   private async commit(requests: OutgoingInstruction[]): Promise<void> {
-    this.requests = requests;
-    await this.writer.persist(requests);
+    const { active, archived } = this.archive.partition(requests);
+    this.requests = active;
+    await this.writer.persist(
+      active,
+      archived.length ? () => this.archive.save(archived) : undefined,
+    );
   }
 }

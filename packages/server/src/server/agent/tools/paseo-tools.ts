@@ -1501,12 +1501,20 @@ function createToolCatalog(
       {
         title: "List instruction targets",
         description:
-          "List conversations on other hosts that have granted this daemon permission to send instructions.",
-        inputSchema: {},
+          "List conversations on hosts that have granted this daemon permission to send instructions. Pass a returned nextPages entry as input to continue listing that host.",
+        inputSchema: {
+          serverId: z.string().min(1).max(256).optional().describe("Limit results to this host."),
+          afterAgentId: z
+            .string()
+            .min(1)
+            .max(256)
+            .optional()
+            .describe("Continue this host's list from a nextPages entry. Requires serverId."),
+        },
       },
-      async () => ({
+      async (filters) => ({
         content: [],
-        structuredContent: ensureValidJson({ targets: await instructions.listDestinations() }),
+        structuredContent: ensureValidJson(await instructions.listDestinations(filters)),
       }),
     );
     registerTool(
@@ -1531,7 +1539,7 @@ function createToolCatalog(
       async ({ serverId, agentId, prompt, workspaceId }) => ({
         content: [],
         structuredContent: ensureValidJson(
-          await instructions.submit(serverId, agentId, prompt, workspaceId),
+          await instructions.submit({ destinationId: serverId, agentId, prompt, workspaceId }),
         ),
       }),
     );

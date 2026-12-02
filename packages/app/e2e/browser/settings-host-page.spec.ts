@@ -7,6 +7,7 @@ import {
 import { readFile, mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
@@ -59,13 +60,27 @@ async function holdInstructionPolicy(page: Page, port: string) {
       if (typeof message === "string" && message.includes('"fetch_workspaces_response"')) {
         fetchedWorkspaces = true;
       }
-      if (
-        !releasePolicy &&
-        typeof message === "string" &&
-        message.includes('"host.instructions.manage.response"')
-      ) {
-        heldResponses.push(() => browser.send(message));
-        return;
+      if (typeof message === "string" && message.includes('"host.instructions.manage.response"')) {
+        const frame = WSOutboundMessageSchema.parse(JSON.parse(message));
+        if (
+          frame.type === "session" &&
+          frame.message.type === "host.instructions.manage.response"
+        ) {
+          frame.message.payload.requests = ["Build review", "Release review"].map(
+            (agentTitle, index) => ({
+              id: `request-${index}`,
+              sourceId: "test-instruction-sender",
+              workspaceId: "receiving-workspace",
+              agentId: `conversation-${index}`,
+              agentTitle,
+              prompt: "Run the local checks",
+            }),
+          );
+          const sendResponse = () => browser.send(JSON.stringify(frame));
+          if (releasePolicy) sendResponse();
+          else heldResponses.push(sendResponse);
+          return;
+        }
       }
       browser.send(message);
     });
@@ -151,6 +166,10 @@ test.describe("Settings host page", () => {
     hydration.release();
     await expect(page.getByTestId("host-instruction-policy")).toBeEnabled();
     await expect(page.getByTestId("host-instruction-workspace")).toBeEnabled();
+    const instructions = page.getByTestId("host-instructions-section");
+    await expect(instructions.getByText("Build review · conversation-0")).toBeVisible();
+    await expect(instructions.getByText("Release review · conversation-1")).toBeVisible();
+    await expect(instructions.getByText("Run the local checks", { exact: true })).toHaveCount(2);
   });
 
   test("a failed remote daemon update remains visible in the host UI", async ({
