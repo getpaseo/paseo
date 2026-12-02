@@ -853,15 +853,33 @@ function parseGiteaRepoFromUrl(url: string): { owner?: string; name?: string } {
   return {};
 }
 
-function resolveGiteaHeadRef(head: GiteaCurrentPullRequestApi["head"], baseOwner?: string): string {
-  const headOwner = head.repo?.owner?.login;
-  const isFork = headOwner !== undefined && baseOwner !== undefined && headOwner !== baseOwner;
+function splitOwnerPrefix(value: string | undefined): { owner?: string; ref: string } {
+  if (!value) {
+    return { ref: "" };
+  }
+  const colon = value.indexOf(":");
+  if (colon > 0) {
+    return { owner: value.slice(0, colon), ref: value.slice(colon + 1) };
+  }
+  return { ref: value };
+}
+
+function resolveGiteaHeadRef(options: {
+  head: GiteaCurrentPullRequestApi["head"];
+  baseOwner?: string;
+}): string {
+  const { head, baseOwner } = options;
+  const labelParts = splitOwnerPrefix(head.label);
+  const headOwner = head.repo?.owner?.login ?? labelParts.owner;
+  const isFork =
+    headOwner !== undefined &&
+    (baseOwner !== undefined ? headOwner !== baseOwner : labelParts.owner !== undefined);
 
   // Gitea overwrites head.ref to `refs/pull/<n>/head` after merging while keeping
   // the original branch (optionally prefixed with `owner:`) in head.label.
   let bareRef = head.ref;
   if (bareRef.startsWith("refs/pull/") && head.label) {
-    bareRef = stripHeadOwner(head.label);
+    bareRef = labelParts.ref;
   }
   if (bareRef.startsWith("refs/heads/")) {
     bareRef = bareRef.slice("refs/heads/".length);
@@ -872,7 +890,7 @@ function resolveGiteaHeadRef(head: GiteaCurrentPullRequestApi["head"], baseOwner
 
 function currentPullRequestApiToListItem(item: GiteaCurrentPullRequestApi): GiteaPrListItem {
   const baseOwner = item.base.repo?.owner?.login;
-  const head = resolveGiteaHeadRef(item.head, baseOwner);
+  const head = resolveGiteaHeadRef({ head: item.head, baseOwner });
   return {
     index: String(item.number),
     state: item.merged ? "merged" : item.state,

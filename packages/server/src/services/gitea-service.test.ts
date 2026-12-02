@@ -3518,6 +3518,51 @@ describe("merged pull request head resolution", () => {
       baseRefName: "main",
     });
   });
+
+  it("preserves the label owner when a deleted fork shares a branch name with the base repo", async () => {
+    const deletedForkPrApi = {
+      number: 81,
+      html_url: "https://gitea.com/example-user/sample-repo/pulls/81",
+      title: "Deleted fork PR",
+      body: "",
+      state: "closed",
+      merged: true,
+      mergeable: true,
+      updated_at: "2026-09-25T10:00:00Z",
+      labels: [],
+      head: {
+        label: "fork-user:feat/shared-name",
+        ref: "refs/pull/81/head",
+        sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        repo: null,
+      },
+      base: {
+        ref: "main",
+        repo: {
+          owner: { login: "example-user" },
+          name: "sample-repo",
+        },
+      },
+    };
+
+    const { service } = makeService((args) => {
+      if (args[0] === "pr" && args[1] === "list") {
+        return ok("[]");
+      }
+      if (args[0] === "api" && args[1].includes("/pulls?state=all")) {
+        return ok(JSON.stringify([deletedForkPrApi]));
+      }
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/shared-name",
+      headSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+
+    expect(status).toBeNull();
+  });
 });
 
 describe("detectGiteaFamilySoftware", () => {
