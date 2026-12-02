@@ -4,6 +4,7 @@ import type { StreamingTranscriptionSession } from "../../speech-provider.js";
 import type { TurnDetectionSession } from "../../turn-detection-provider.js";
 import { getLocalSpeechModelDir, type LocalSttModelId, type LocalTtsModelId } from "./models.js";
 import { getLocalSttEngine, getLocalTtsEngine } from "./sherpa/model-catalog.js";
+import { createSttModelCache } from "./stt-model-cache.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa/sherpa-offline-recognizer.js";
 import { SherpaOnnxParakeetSTT } from "./sherpa/sherpa-parakeet-stt.js";
 import { SherpaParakeetRealtimeTranscriptionSession } from "./sherpa/sherpa-parakeet-realtime-session.js";
@@ -27,8 +28,6 @@ const logger = pino({
   level: process.env.PASEO_LOG_LEVEL ?? "info",
 }).child({ module: "speech", component: "local-worker" });
 
-const sttEngines = new Map<string, LocalSttEngine>();
-const sttProviders = new Map<string, SherpaOnnxParakeetSTT>();
 const ttsProviders = new Map<string, SherpaOnnxTTS>();
 const sessions = new Map<string, StreamingTranscriptionSession | TurnDetectionSession>();
 const unsubscribeBySessionId = new Map<string, Array<() => void>>();
@@ -60,18 +59,6 @@ function ttsModelId(config: LocalSpeechWorkerConfig): LocalTtsModelId {
   return config.voiceTtsModel as LocalTtsModelId;
 }
 
-// Whisper and SenseVoice take the language when the recognizer is built, so each language
-// needs its own engine. Other families ignore it and must not load a second copy.
-function sttEngineKey(
-  config: LocalSpeechWorkerConfig,
-  modelId: LocalSttModelId,
-  language: string | undefined,
-): string {
-  const { family } = getLocalSttEngine(modelId);
-  const languageKey = family === "whisper" || family === "sense_voice" ? (language ?? "") : "";
-  return `${config.modelsDir}:${modelId}:${languageKey}`;
-}
-
 function ttsKey(config: LocalSpeechWorkerConfig): string {
   return [
     config.modelsDir,
@@ -81,49 +68,37 @@ function ttsKey(config: LocalSpeechWorkerConfig): string {
   ].join(":");
 }
 
-function getSttEngine(
-  config: LocalSpeechWorkerConfig,
-  model: "voice" | "dictation",
-  language?: string,
-): LocalSttEngine {
-  const modelId = sttModelId(config, model);
-  const key = sttEngineKey(config, modelId, language);
-  const existing = sttEngines.get(key);
-  if (existing) {
-    return existing;
-  }
-  const modelDir = getLocalSpeechModelDir(config.modelsDir, modelId);
-  const created = new SherpaOfflineRecognizerEngine(
-    {
-      modelDir,
-      engine: getLocalSttEngine(modelId),
-      language,
-      numThreads: 2,
-      debug: 0,
-    },
-    logger,
-  );
-  sttEngines.set(key, created);
-  return created;
+interface LoadedSttModel {
+  engine: LocalSttEngine;
+  provider: SherpaOnnxParakeetSTT;
 }
 
-function getSttProvider(
+const sttModels = createSttModelCache<LoadedSttModel>({
+  load: ({ modelsDir, modelId, language }) => {
+    const engine = new SherpaOfflineRecognizerEngine(
+      {
+        modelDir: getLocalSpeechModelDir(modelsDir, modelId),
+        engine: getLocalSttEngine(modelId),
+        language,
+        numThreads: 2,
+        debug: 0,
+      },
+      logger,
+    );
+    return { engine, provider: new SherpaOnnxParakeetSTT({ engine }, logger) };
+  },
+});
+
+function getSttModel(
   config: LocalSpeechWorkerConfig,
   model: "voice" | "dictation",
   language?: string,
-): SherpaOnnxParakeetSTT {
-  const modelId = sttModelId(config, model);
-  const key = sttEngineKey(config, modelId, language);
-  const existing = sttProviders.get(key);
-  if (existing) {
-    return existing;
-  }
-  const created = new SherpaOnnxParakeetSTT(
-    { engine: getSttEngine(config, model, language) },
-    logger,
-  );
-  sttProviders.set(key, created);
-  return created;
+): LoadedSttModel {
+  return sttModels.get({
+    modelsDir: config.modelsDir,
+    modelId: sttModelId(config, model),
+    language,
+  });
 }
 
 function getTtsProvider(config: LocalSpeechWorkerConfig): SherpaOnnxTTS {
@@ -225,10 +200,10 @@ async function createSession(
   }
 
   const model = message.kind === "voiceStt" ? "voice" : "dictation";
-  const engine = getSttEngine(message.config, model, message.language);
+  const { engine, provider } = getSttModel(message.config, model, message.language);
   const session =
     message.kind === "voiceStt"
-      ? getSttProvider(message.config, "voice", message.language).createSession({ logger })
+      ? provider.createSession({ logger })
       : new SherpaParakeetRealtimeTranscriptionSession({ engine });
   trackTranscriptionSession(message.sessionId, session);
   await session.connect();
@@ -304,7 +279,7 @@ async function handleRequest(message: LocalSpeechWorkerRequest): Promise<void> {
   }
 
   if (message.type === "stt.transcribe") {
-    const result = await getSttProvider(message.config, message.model).transcribeAudio(
+    const result = await getSttModel(message.config, message.model).provider.transcribeAudio(
       workerBytesToBuffer(message.audio),
       message.format,
     );
@@ -344,7 +319,7 @@ process.once("disconnect", () => {
       // ignore
     }
   }
-  for (const engine of sttEngines.values()) {
+  for (const { engine } of sttModels.models()) {
     engine.free();
   }
 });

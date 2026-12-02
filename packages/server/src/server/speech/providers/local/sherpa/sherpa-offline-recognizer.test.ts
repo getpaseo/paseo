@@ -12,15 +12,21 @@ const senseVoice = { family: "sense_voice", model: "model.onnx", tokens: "tokens
 
 describe("buildModelConfig language", () => {
   it("passes the configured language to whisper and sense_voice", () => {
-    expect(buildModelConfig("/m", whisper, "ja")).toMatchObject({ whisper: { language: "ja" } });
-    expect(buildModelConfig("/m", senseVoice, "ko")).toMatchObject({
+    expect(buildModelConfig({ modelDir: "/m", engine: whisper, language: "ja" })).toMatchObject({
+      whisper: { language: "ja" },
+    });
+    expect(buildModelConfig({ modelDir: "/m", engine: senseVoice, language: "ko" })).toMatchObject({
       senseVoice: { language: "ko" },
     });
   });
 
   it("leaves the language empty so the model detects it when none is configured", () => {
-    expect(buildModelConfig("/m", whisper, undefined)).toMatchObject({ whisper: { language: "" } });
-    expect(buildModelConfig("/m", senseVoice, undefined)).toMatchObject({
+    expect(
+      buildModelConfig({ modelDir: "/m", engine: whisper, language: undefined }),
+    ).toMatchObject({ whisper: { language: "" } });
+    expect(
+      buildModelConfig({ modelDir: "/m", engine: senseVoice, language: undefined }),
+    ).toMatchObject({
       senseVoice: { language: "" },
     });
   });

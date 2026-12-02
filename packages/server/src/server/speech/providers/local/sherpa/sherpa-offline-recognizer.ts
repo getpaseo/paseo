@@ -12,11 +12,12 @@ function assertFileExists(filePath: string, label: string): void {
 }
 
 // Each engine family takes its own block under sherpa's modelConfig.
-export function buildModelConfig(
-  modelDir: string,
-  engine: SttEngine,
-  language: string | undefined,
-): Record<string, unknown> {
+export function buildModelConfig(params: {
+  modelDir: string;
+  engine: SttEngine;
+  language: string | undefined;
+}): Record<string, unknown> {
+  const { modelDir, engine, language } = params;
   const file = (name: string) => path.join(modelDir, name);
   switch (engine.family) {
     case "transducer":
@@ -105,7 +106,11 @@ export class SherpaOfflineRecognizerEngine {
         featureDim: config.featureDim ?? 80,
       },
       modelConfig: {
-        ...buildModelConfig(config.modelDir, config.engine, config.language),
+        ...buildModelConfig({
+          modelDir: config.modelDir,
+          engine: config.engine,
+          language: config.language,
+        }),
         tokens: path.join(config.modelDir, config.engine.tokens),
         numThreads: config.numThreads ?? 1,
         provider: config.provider ?? "cpu",
