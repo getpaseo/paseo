@@ -20,7 +20,11 @@ import {
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
-import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
+import {
+  areEquivalentPaths,
+  createAsyncPathVariantResolver,
+  createRealpathAwarePathMatcher,
+} from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
 
@@ -475,9 +479,17 @@ export function createWorkspaceProvisioningService(deps: {
     if (metadataUntrustedSource) {
       return { hasEvidence: true, untrustedSource: metadataUntrustedSource };
     }
-    const matchesCheckout = createRealpathAwarePathMatcher(checkoutRoot);
-    const active = (await workspaceRegistry.listActive()).filter((candidate) =>
-      matchesCheckout(candidate.worktreeRoot ?? candidate.cwd),
+    const resolver = createAsyncPathVariantResolver();
+    const activeWorkspaces = await workspaceRegistry.listActive();
+    const matched = await Promise.all(
+      activeWorkspaces.map(async (candidate) =>
+        (await resolver.matches(checkoutRoot, candidate.worktreeRoot ?? candidate.cwd))
+          ? candidate
+          : null,
+      ),
+    );
+    const active = matched.filter(
+      (candidate): candidate is PersistedWorkspaceRecord => candidate !== null,
     );
     if (active.length === 0) {
       return { hasEvidence: false, untrustedSource: undefined };

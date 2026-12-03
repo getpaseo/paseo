@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   areEquivalentPaths,
+  createAsyncPathVariantResolver,
   createPathContainmentMatcher,
   createPathEquivalenceMatcher,
   getRealpathAwareRelativePath,
@@ -147,4 +148,84 @@ describe("indexed path containment", () => {
     expect(empty.matches("/repo/file")).toBe(false);
     expect(empty.matchesExact("/repo/file")).toBe(false);
   });
+});
+
+describe("async path variant resolver", () => {
+  test("short-circuits lexical matches without invoking realpath", async () => {
+    let realpathCalls = 0;
+    const resolver = createAsyncPathVariantResolver({
+      resolveRealpath: async (value) => {
+        realpathCalls += 1;
+        return value;
+      },
+    });
+
+    await expect(resolver.matches("/repo/project/", "/repo/project")).resolves.toBe(true);
+    await expect(resolver.isInsideRoot("/repo", "/repo/packages/server")).resolves.toBe(true);
+    expect(realpathCalls).toBe(0);
+  });
+
+  test("deduplicates realpath lookups across repeated path comparisons", async () => {
+    const calls = new Map<string, number>();
+    const resolver = createAsyncPathVariantResolver({
+      resolveRealpath: async (value) => {
+        calls.set(value, (calls.get(value) ?? 0) + 1);
+        if (value === "/alias/root") return "/real/root";
+        if (value === "/real/root/sub") return "/real/root/sub";
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      },
+    });
+
+    await expect(resolver.matches("/alias/root", "/real/root")).resolves.toBe(true);
+    await expect(resolver.matches("/alias/root", "/missing/one")).resolves.toBe(false);
+    await expect(resolver.isInsideRoot("/alias/root", "/real/root/sub")).resolves.toBe(true);
+    await expect(resolver.isInsideRoot("/missing/two", "/real/root/sub")).resolves.toBe(false);
+
+    expect(calls.get("/alias/root")).toBe(1);
+    expect(calls.get("/real/root")).toBe(1);
+    expect(calls.get("/real/root/sub")).toBe(1);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "resolves symlinks asynchronously for matches, containment, and identity",
+    async () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "paseo-async-path-"));
+      try {
+        const realRoot = join(tempDir, "real-root");
+        const nestedPath = join(realRoot, "packages", "app");
+        const aliasRoot = join(tempDir, "root-alias");
+        mkdirSync(nestedPath, { recursive: true });
+        symlinkSync(realRoot, aliasRoot, "dir");
+
+        const resolver = createAsyncPathVariantResolver();
+        await expect(resolver.matches(aliasRoot, realRoot)).resolves.toBe(true);
+        await expect(resolver.isInsideRoot(aliasRoot, nestedPath)).resolves.toBe(true);
+        await expect(resolver.normalizeIdentity(aliasRoot)).resolves.toBe(
+          await resolver.normalizeIdentity(realRoot),
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "handles circular symlinks (ELOOP) without failing or falling back synchronously",
+    async () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "paseo-async-eloop-"));
+      try {
+        const linkA = join(tempDir, "loop-a");
+        const linkB = join(tempDir, "loop-b");
+        symlinkSync(linkB, linkA, "dir");
+        symlinkSync(linkA, linkB, "dir");
+
+        const resolver = createAsyncPathVariantResolver();
+        await expect(resolver.matches(linkA, linkB)).resolves.toBe(false);
+        await expect(resolver.isInsideRoot(linkA, join(tempDir, "other"))).resolves.toBe(false);
+        await expect(resolver.normalizeIdentity(linkA)).resolves.toEqual(expect.any(String));
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

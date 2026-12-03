@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync } from "fs";
+import type { Dirent } from "fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from "fs";
+import { readdir, stat } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import {
@@ -282,6 +284,37 @@ describe("findProjectIcon", () => {
       expect(result).toBe(join(tempDir, "packages", "app", "public", "favicon.ico"));
     });
   });
+
+  it("falls back to stat when Dirent reports DT_UNKNOWN", async () => {
+    mkdirSync(join(tempDir, "public", "favicon.svg"), { recursive: true });
+    mkdirSync(join(tempDir, "public", "nested"), { recursive: true });
+    writeFileSync(join(tempDir, "public", "nested", "favicon.png"), "nested icon");
+
+    const dtUnknownFs = {
+      readdir: async (dir: string, options: { withFileTypes: true }): Promise<Dirent[]> => {
+        const entries = await readdir(dir, options);
+        return entries.map(
+          (entry) =>
+            ({
+              name: entry.name,
+              parentPath: entry.parentPath,
+              path: entry.path,
+              isFile: () => false,
+              isDirectory: () => false,
+              isSymbolicLink: () => false,
+              isBlockDevice: () => false,
+              isCharacterDevice: () => false,
+              isFIFO: () => false,
+              isSocket: () => false,
+            }) as unknown as Dirent,
+        );
+      },
+      stat,
+    };
+
+    const result = await findProjectIcon(tempDir, { fs: dtUnknownFs });
+    expect(result).toBe(join(tempDir, "public", "nested", "favicon.png"));
+  });
 });
 
 describe("getProjectIcon", () => {
@@ -494,4 +527,35 @@ describe("getProjectIcon", () => {
     const result = await getProjectIcon(tempDir);
     expect(result).toBeNull();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "discovers icons inside symlinked priority directories and symlinked icon files",
+    async () => {
+      const externalAssets = createTempDir();
+      try {
+        const iconFile = join(externalAssets, "brand.png");
+        writeFileSync(iconFile, squarePng);
+        mkdirSync(join(tempDir, "public"));
+        symlinkSync(iconFile, join(tempDir, "public", "favicon.png"));
+
+        const result = await getProjectIcon(tempDir);
+        expect(result).toEqual({
+          mimeType: "image/png",
+          data: squarePng.toString("base64"),
+        });
+
+        rmSync(join(tempDir, "public"), { recursive: true, force: true });
+        const linkedDir = join(externalAssets, "static-target");
+        mkdirSync(linkedDir);
+        writeFileSync(join(linkedDir, "favicon.svg"), "<svg/>");
+        symlinkSync(linkedDir, join(tempDir, "static"));
+
+        await expect(findProjectIcon(tempDir)).resolves.toBe(
+          join(tempDir, "static", "favicon.svg"),
+        );
+      } finally {
+        rmSync(externalAssets, { recursive: true, force: true });
+      }
+    },
+  );
 });

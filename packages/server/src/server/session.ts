@@ -229,6 +229,7 @@ import { wrapSpokenInput } from "./voice-config.js";
 import { isVoicePermissionAllowed } from "./voice-permission-policy.js";
 import {
   ProjectIconReader,
+  type SessionProjectIcons,
   removeProjectCustomIcon,
   setProjectCustomIcon,
 } from "../utils/project-custom-icon.js";
@@ -283,10 +284,9 @@ import {
   type AgentUpdatesService,
 } from "./session/agent-updates/agent-updates-service.js";
 import {
-  createRealpathAwarePathMatcher,
+  createAsyncPathVariantResolver,
+  createPathEquivalenceMatcher,
   expandTilde,
-  isRealpathInsideRoot,
-  normalizePathForIdentity,
 } from "../utils/path.js";
 import {
   searchDirectoryEntries,
@@ -666,6 +666,8 @@ export interface SessionOptions {
   scriptRuntimeStore?: WorkspaceScriptRuntimeStore;
   workspaceSetupObservation?: WorkspaceSetupObservation;
   workspaceSetupRuntime?: WorkspaceSetupRuntime;
+  /** Shared by every session so icon scans and invalidations reuse one daemon cache. */
+  projectIcons?: ProjectIconReader;
   /** Shared by every session so an undo from any connection reaches the archive it cancels. */
   workspaceArchiveOperations?: WorkspaceArchiveOperations;
   onBranchChanged?: (
@@ -788,6 +790,13 @@ function resolveWorkspaceLabelService(
   return service ?? null;
 }
 
+function resolveProjectIcons(
+  paseoHome: string,
+  projectIcons: ProjectIconReader | undefined,
+): SessionProjectIcons {
+  return (projectIcons ?? new ProjectIconReader(paseoHome)).forSession();
+}
+
 function hasInitialCreationPrompt(
   request?: Pick<AgentCreateRequest, "initialPrompt" | "images" | "attachments">,
 ): boolean {
@@ -903,7 +912,7 @@ export class Session {
     | null;
   private readonly sessionLogger: pino.Logger;
   private readonly paseoHome: string;
-  private readonly projectIcons: ProjectIconReader;
+  private readonly projectIcons: SessionProjectIcons;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonState: DaemonStateGuard;
   private readonly rewindInitiators = new Map<string, object | undefined>();
@@ -1094,7 +1103,7 @@ export class Session {
     this.ownsAgentQueue = !options.agentQueue;
     this.agentQueue = this.resolveAgentQueue(options);
     this.creationService = options.creationService;
-    this.projectIcons = new ProjectIconReader(paseoHome);
+    this.projectIcons = resolveProjectIcons(paseoHome, options.projectIcons);
     this.worktreesRoot = worktreesRoot;
     this.daemonState = new DaemonStateGuard({
       paseoHome,
@@ -1182,13 +1191,15 @@ export class Session {
         worktreeManagerPluginId,
         excludeWorkspaceId,
       }) => {
-        const matchesCheckout = createRealpathAwarePathMatcher(worktreeRoot);
+        const resolver = createAsyncPathVariantResolver();
         const workspaces = await this.workspaceRegistry.listAll();
         const timestamp = new Date().toISOString();
         for (const candidate of workspaces) {
           if (candidate.workspaceId === excludeWorkspaceId) continue;
-          if (!matchesCheckout(candidate.worktreeRoot ?? candidate.cwd)) continue;
           if ((candidate.worktreeManagerPluginId ?? null) === worktreeManagerPluginId) continue;
+          if (!(await resolver.matches(worktreeRoot, candidate.worktreeRoot ?? candidate.cwd))) {
+            continue;
+          }
           const { worktreeManagerPluginId: _previous, ...withoutManager } = candidate;
           const updated: PersistedWorkspaceRecord = worktreeManagerPluginId
             ? { ...withoutManager, worktreeManagerPluginId, updatedAt: timestamp }
@@ -1800,6 +1811,9 @@ export class Session {
   }
 
   emitProjectUpdate(update: ProjectUpdate): Promise<void> {
+    if (update.kind === "remove") {
+      this.projectIcons.forget(update.projectId);
+    }
     if (!this.wantsEvent("project.update")) return Promise.resolve();
     const queued = this.projectUpdateQueue
       .catch(() => undefined)
@@ -4441,6 +4455,7 @@ export class Session {
         source: request.source,
         projects: this.projectRegistry,
       });
+      this.projectIcons.invalidate(projectId);
 
       this.emit({
         type: "project.icon.set.response",
@@ -4525,6 +4540,7 @@ export class Session {
         }
 
         await this.projectRegistry.remove(resolvedProjectId);
+        this.projectIcons.invalidate(resolvedProjectId);
         await removeProjectCustomIcon({
           paseoHome: this.paseoHome,
           projectId: resolvedProjectId,
@@ -7058,26 +7074,66 @@ export class Session {
     return this.workspaceArchiveOperations.withCheckout(checkoutPath, () => run(checkoutPath));
   }
 
-  private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
-    const normalizedCwd = resolve(cwd);
-    const matchesCwd = createRealpathAwarePathMatcher(normalizedCwd);
-    const workspaces = await this.workspaceRegistry.listAll();
-    let matchingWorkspace = workspaces.find((workspace) => matchesCwd(workspace.cwd));
-    if (!matchingWorkspace) {
-      let bestDepth = -1;
-      for (const workspace of workspaces) {
-        if (
-          workspace.worktreeRoot !== null &&
-          isRealpathInsideRoot(workspace.worktreeRoot, normalizedCwd)
-        ) {
-          const depth = normalizePathForIdentity(workspace.worktreeRoot).length;
-          if (depth > bestDepth) {
-            bestDepth = depth;
-            matchingWorkspace = workspace;
-          }
-        }
+  private async findCheckoutMatchingWorkspace(
+    workspaces: readonly PersistedWorkspaceRecord[],
+    normalizedCwd: string,
+  ): Promise<PersistedWorkspaceRecord | undefined> {
+    const matchesCwdLexically = createPathEquivalenceMatcher(normalizedCwd);
+    const lexicalMatch = workspaces.find((workspace) => matchesCwdLexically(workspace.cwd));
+    if (lexicalMatch) {
+      return lexicalMatch;
+    }
+
+    const resolver = createAsyncPathVariantResolver();
+    const seenCwds = new Set<string>();
+    const uniqueCwdWorkspaces: PersistedWorkspaceRecord[] = [];
+    for (const workspace of workspaces) {
+      if (seenCwds.has(workspace.cwd)) continue;
+      seenCwds.add(workspace.cwd);
+      uniqueCwdWorkspaces.push(workspace);
+    }
+    const cwdMatches = await Promise.all(
+      uniqueCwdWorkspaces.map((workspace) => resolver.matches(normalizedCwd, workspace.cwd)),
+    );
+    const realpathCwdIndex = cwdMatches.findIndex(Boolean);
+    if (realpathCwdIndex !== -1) {
+      return uniqueCwdWorkspaces[realpathCwdIndex];
+    }
+
+    const seenWorktreeRoots = new Set<string>();
+    const uniqueWorktreeWorkspaces: Array<{
+      workspace: PersistedWorkspaceRecord;
+      worktreeRoot: string;
+    }> = [];
+    for (const workspace of workspaces) {
+      if (workspace.worktreeRoot === null || seenWorktreeRoots.has(workspace.worktreeRoot))
+        continue;
+      seenWorktreeRoots.add(workspace.worktreeRoot);
+      uniqueWorktreeWorkspaces.push({ workspace, worktreeRoot: workspace.worktreeRoot });
+    }
+    const insideMatches = await Promise.all(
+      uniqueWorktreeWorkspaces.map(({ worktreeRoot }) =>
+        resolver.isInsideRoot(worktreeRoot, normalizedCwd),
+      ),
+    );
+    let bestWorkspace: PersistedWorkspaceRecord | undefined;
+    let bestDepth = -1;
+    for (let index = 0; index < uniqueWorktreeWorkspaces.length; index += 1) {
+      if (!insideMatches[index]) continue;
+      const candidate = uniqueWorktreeWorkspaces[index];
+      const depth = (await resolver.normalizeIdentity(candidate.worktreeRoot)).length;
+      if (depth > bestDepth) {
+        bestDepth = depth;
+        bestWorkspace = candidate.workspace;
       }
     }
+    return bestWorkspace;
+  }
+
+  private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
+    const normalizedCwd = resolve(cwd);
+    const workspaces = await this.workspaceRegistry.listAll();
+    const matchingWorkspace = await this.findCheckoutMatchingWorkspace(workspaces, normalizedCwd);
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {
       checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {

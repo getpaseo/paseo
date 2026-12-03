@@ -21,7 +21,11 @@ import type {
   WorkspaceArchiveContext,
   WorkspaceRegistry,
 } from "./workspace-registry.js";
-import { createRealpathAwarePathMatcher, isRealpathInsideRoot } from "../utils/path.js";
+import {
+  type AsyncPathVariantResolver,
+  createAsyncPathVariantResolver,
+  createRealpathAwarePathMatcher,
+} from "../utils/path.js";
 import { runWithGitCommandPriority } from "../utils/run-git-command.js";
 import {
   readPaseoWorktreeMetadata,
@@ -157,9 +161,16 @@ export async function resolveWorkspaceIdAtPath(
   dependencies: Pick<ArchiveDependencies, "findWorkspaceIdForCwd" | "listActiveWorkspaces">,
   targetPath: string,
 ): Promise<string | null> {
-  const matchesTarget = createRealpathAwarePathMatcher(targetPath);
+  const resolver = createAsyncPathVariantResolver();
   const activeWorkspaces = await dependencies.listActiveWorkspaces();
-  const exactMatches = activeWorkspaces.filter((workspace) => matchesTarget(workspace.cwd));
+  const matched = await Promise.all(
+    activeWorkspaces.map(async (workspace) =>
+      (await resolver.matches(targetPath, workspace.cwd)) ? workspace : null,
+    ),
+  );
+  const exactMatches = matched.filter(
+    (workspace): workspace is ActiveWorkspaceRef => workspace !== null,
+  );
   const worktreeMatch = exactMatches.find((workspace) => workspace.kind === "worktree");
   if (worktreeMatch) {
     return worktreeMatch.workspaceId;
@@ -294,13 +305,13 @@ async function listActiveWorkspacesOnBacking(
   activeWorkspaces: ActiveWorkspaceRef[],
   backingPath: string,
   dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
+  resolver: AsyncPathVariantResolver = createAsyncPathVariantResolver(),
 ): Promise<ActiveWorkspaceRef[]> {
-  const matchesBackingDirectory = createRealpathAwarePathMatcher(backingPath);
   return (
     await Promise.all(
       activeWorkspaces.map(async (workspace) => {
         const backingDirectory = await resolveWorkspaceBackingDirectory(workspace, dependencies);
-        return matchesBackingDirectory(backingDirectory.path) ? workspace : null;
+        return (await resolver.matches(backingPath, backingDirectory.path)) ? workspace : null;
       }),
     )
   ).filter((workspace): workspace is ActiveWorkspaceRef => workspace !== null);
@@ -370,17 +381,18 @@ async function resolveArchiveTarget(
   }
 
   const backing = await resolveBackingDirectory(scope.targetPath, dependencies);
-  const matchesBackingDirectory = createRealpathAwarePathMatcher(backing.path);
+  const resolver = createAsyncPathVariantResolver();
   const targetWorkspaces = await listActiveWorkspacesOnBacking(
     activeWorkspaces,
     backing.path,
     dependencies,
+    resolver,
   );
   const recordedId = await dependencies.findWorkspaceIdForCwd(backing.path);
   const recorded = recordedId ? await dependencies.getWorkspace?.(recordedId) : null;
   const record =
     targetWorkspaces.find((workspace) => workspace.kind === "worktree") ??
-    (recorded && matchesBackingDirectory(recorded.worktreeRoot ?? recorded.cwd)
+    (recorded && (await resolver.matches(backing.path, recorded.worktreeRoot ?? recorded.cwd))
       ? recorded
       : null) ??
     targetWorkspaces[0];
@@ -817,15 +829,15 @@ async function isDirectoryUnreferenced(
   dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
 ): Promise<boolean> {
   const target = targetDirectory.path;
-  const matchesTarget = createRealpathAwarePathMatcher(target);
+  const resolver = createAsyncPathVariantResolver();
   for (const workspace of activeWorkspaces) {
     if (archivedWorkspaceIds.has(workspace.workspaceId)) continue;
     const backingDirectory = await resolveWorkspaceBackingDirectory(workspace, dependencies);
-    if (matchesTarget(backingDirectory.path)) return false;
+    if (await resolver.matches(target, backingDirectory.path)) return false;
     if (
       (targetDirectory.worktreeManagerPluginId || backingDirectory.worktreeManagerPluginId) &&
-      (isRealpathInsideRoot(target, backingDirectory.path) ||
-        isRealpathInsideRoot(target, workspace.cwd))
+      ((await resolver.isInsideRoot(target, backingDirectory.path)) ||
+        (await resolver.isInsideRoot(target, workspace.cwd)))
     ) {
       return false;
     }

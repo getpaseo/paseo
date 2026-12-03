@@ -52,11 +52,13 @@ export async function setProjectCustomIcon(input: {
   });
 }
 
-/** Resolves the icon a project renders with, whichever mode it is in. */
-export async function readProjectIcon(input: {
+export interface ProjectIconReadInput {
   paseoHome: string;
   project: PersistedProjectRecord;
-}): Promise<ProjectIcon | null> {
+}
+
+/** Resolves the icon a project renders with, whichever mode it is in. */
+export async function readProjectIcon(input: ProjectIconReadInput): Promise<ProjectIcon | null> {
   return (await readProjectIconSnapshot(input)).icon;
 }
 
@@ -65,28 +67,116 @@ export interface ProjectIconSnapshot {
   revision: string;
 }
 
-/** Keeps the icon bytes served by a session aligned with its advertised revision. */
+export type ReadProjectIconSnapshot = (input: ProjectIconReadInput) => Promise<ProjectIconSnapshot>;
+
+export interface ProjectIconReaderOptions {
+  ttlMs?: number;
+  now?: () => number;
+  readSnapshot?: ReadProjectIconSnapshot;
+}
+
+const AUTOMATIC_ICON_CACHE_TTL_MS = 30_000;
+
+interface CachedProjectIconSnapshot {
+  key: string;
+  snapshot: ProjectIconSnapshot;
+  expiresAt: number;
+}
+
+export interface SessionProjectIcons {
+  snapshot(project: PersistedProjectRecord): Promise<ProjectIconSnapshot>;
+  read(project: PersistedProjectRecord): Promise<ProjectIcon | null>;
+  invalidate(projectId: string): void;
+  forget(projectId: string): void;
+}
+
+/** Shares filesystem scans across sessions while keeping their advertised icons independent. */
 export class ProjectIconReader {
-  private readonly snapshots = new Map<string, ProjectIconSnapshot>();
+  private readonly snapshots = new Map<string, CachedProjectIconSnapshot>();
+  private readonly inFlight = new Map<
+    string,
+    { key: string; promise: Promise<ProjectIconSnapshot> }
+  >();
+  private readonly ttlMs: number;
+  private readonly now: () => number;
+  private readonly readSnapshot: ReadProjectIconSnapshot;
 
-  constructor(private readonly paseoHome: string) {}
-
-  async snapshot(project: PersistedProjectRecord): Promise<ProjectIconSnapshot> {
-    const snapshot = await readProjectIconSnapshot({ paseoHome: this.paseoHome, project });
-    this.snapshots.set(project.projectId, snapshot);
-    return snapshot;
+  constructor(
+    private readonly paseoHome: string,
+    options?: ProjectIconReaderOptions,
+  ) {
+    this.ttlMs = options?.ttlMs ?? AUTOMATIC_ICON_CACHE_TTL_MS;
+    this.now = options?.now ?? (() => Date.now());
+    this.readSnapshot = options?.readSnapshot ?? readProjectIconSnapshot;
   }
 
-  async read(project: PersistedProjectRecord): Promise<ProjectIcon | null> {
-    return (this.snapshots.get(project.projectId) ?? (await this.snapshot(project))).icon;
+  invalidate(projectId: string): void {
+    this.snapshots.delete(projectId);
+    this.inFlight.delete(projectId);
+  }
+
+  async snapshot(project: PersistedProjectRecord): Promise<ProjectIconSnapshot> {
+    const key = projectIconCacheKey(project);
+    const cached = this.snapshots.get(project.projectId);
+    const now = this.now();
+    if (
+      cached &&
+      cached.key === key &&
+      (project.customIconRevision !== null || now < cached.expiresAt)
+    ) {
+      return cached.snapshot;
+    }
+    const existing = this.inFlight.get(project.projectId);
+    if (existing && existing.key === key) {
+      return existing.promise;
+    }
+    const promise = this.readSnapshot({ paseoHome: this.paseoHome, project })
+      .then((snapshot) => {
+        // Only commit if invalidate() was not called while this scan was in flight.
+        if (this.inFlight.get(project.projectId)?.promise === promise) {
+          this.snapshots.set(project.projectId, {
+            key,
+            snapshot,
+            expiresAt: this.now() + this.ttlMs,
+          });
+        }
+        return snapshot;
+      })
+      .finally(() => {
+        if (this.inFlight.get(project.projectId)?.promise === promise) {
+          this.inFlight.delete(project.projectId);
+        }
+      });
+    this.inFlight.set(project.projectId, { key, promise });
+    return promise;
+  }
+
+  forSession(): SessionProjectIcons {
+    const advertised = new Map<string, ProjectIconSnapshot>();
+    return {
+      snapshot: async (project) => {
+        const snapshot = await this.snapshot(project);
+        advertised.set(project.projectId, snapshot);
+        return snapshot;
+      },
+      read: async (project) =>
+        (advertised.get(project.projectId) ?? (await this.snapshot(project))).icon,
+      invalidate: (projectId) => this.invalidate(projectId),
+      forget: (projectId) => {
+        advertised.delete(projectId);
+      },
+    };
   }
 }
 
+function projectIconCacheKey(project: PersistedProjectRecord): string {
+  return `${project.rootPath}\0${project.customIconRevision ?? ""}`;
+}
+
 /** Reads the effective icon and gives that exact result a stable identity. */
-export async function readProjectIconSnapshot(input: {
-  paseoHome: string;
-  project: PersistedProjectRecord;
-}): Promise<ProjectIconSnapshot> {
+export async function readProjectIconSnapshot(
+  input: ProjectIconReadInput,
+): Promise<ProjectIconSnapshot> {
   if (input.project.customIconRevision) {
     let icon: ProjectIcon | null = null;
     try {
