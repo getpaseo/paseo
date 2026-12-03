@@ -751,6 +751,7 @@ export class HostRuntimeController {
   private switchRequestVersion = 0;
   private probeRequestVersion = 0;
   private probeCycleInFlight: Promise<void> | null = null;
+  private probingConnectionIds = new Set<string>();
   private readonly authRejectedConnectionIds = new Set<string>();
 
   constructor(input: {
@@ -1007,14 +1008,15 @@ export class HostRuntimeController {
     this.setConnectionProbe(connectionId, { status: "available", latencyMs: rttMs });
   }
 
-  async runProbeCycleNow(): Promise<void> {
-    if (this.probeCycleInFlight) {
+  async runProbeCycleNow(options?: { refreshAfterLoss?: boolean }): Promise<void> {
+    if (this.probeCycleInFlight && !options?.refreshAfterLoss) {
       return this.probeCycleInFlight;
     }
 
     const cycle = this.runProbeCycle().finally(() => {
       if (this.probeCycleInFlight === cycle) {
         this.probeCycleInFlight = null;
+        this.probingConnectionIds.clear();
       }
     });
     this.probeCycleInFlight = cycle;
@@ -1049,13 +1051,19 @@ export class HostRuntimeController {
       }
       const firstSeen = this.connectionFirstSeenAt.get(connection.id) ?? now;
       const isActiveOnline = isOnline && connection.id === activeConnectionId;
-      const interval = probeIntervalForConnection(
-        firstSeen,
-        isActiveOnline,
-        hasActiveOnlineConnection,
-        inactiveOnlineIntervalMs,
-        now,
-      );
+      const isRecoveringDirect =
+        isOnline &&
+        this.snapshot.activeConnection?.type === "routed" &&
+        connection.type !== "routed";
+      const interval = isRecoveringDirect
+        ? PROBE_STEADY_MS
+        : probeIntervalForConnection(
+            firstSeen,
+            isActiveOnline,
+            hasActiveOnlineConnection,
+            inactiveOnlineIntervalMs,
+            now,
+          );
       return now - lastProbed >= interval;
     });
 
@@ -1063,6 +1071,8 @@ export class HostRuntimeController {
       return;
     }
 
+    const probingConnectionIds = new Set(connectionsToProbe.map((connection) => connection.id));
+    this.probingConnectionIds = probingConnectionIds;
     const initialProbes = new Map(this.snapshot.probeByConnectionId);
     for (const connection of connectionsToProbe) {
       this.connectionLastProbedAt.set(connection.id, performance.now());
@@ -1078,7 +1088,6 @@ export class HostRuntimeController {
     }
     this.updateSnapshot({ probeByConnectionId: initialProbes });
 
-    let remaining = connectionsToProbe.length;
     let probeAuthFailure: "password_required" | "incorrect_password" | null = null;
     let activationLock: Promise<void> | null = null;
 
@@ -1091,29 +1100,36 @@ export class HostRuntimeController {
       this.setConnectionProbe(connectionId, probe);
     };
 
-    const maybeActivateFirstAvailable = async (
-      connectionId: string,
+    const maybeActivateProbeClient = async (
+      connection: HostConnection,
       client: DaemonClient,
+      replaceRoute = false,
     ): Promise<boolean> => {
-      while (!this.snapshot.activeConnectionId) {
-        if (!activationLock) {
-          activationLock = this.switchToConnection({
-            connectionId,
-            expectedProbeVersion: requestVersion,
-            existingClient: client,
-          }).finally(() => {
-            activationLock = null;
-          });
-          await activationLock;
-          return this.snapshot.activeConnectionId === connectionId;
-        }
-        await activationLock;
+      const canActivate = () =>
+        this.isCurrentProbeRequest(requestVersion) &&
+        client.isConnected &&
+        (!this.snapshot.activeConnectionId ||
+          (replaceRoute && this.snapshot.activeConnection?.type === "routed"));
+
+      for (let pendingSwitch = activationLock; pendingSwitch; pendingSwitch = activationLock) {
+        if (!canActivate()) return false;
+        await pendingSwitch;
       }
-      return false;
+      if (!canActivate()) return false;
+
+      activationLock = this.switchToConnection({
+        connectionId: connection.id,
+        expectedProbeVersion: requestVersion,
+        existingClient: client,
+      }).finally(() => {
+        activationLock = null;
+      });
+      await activationLock;
+      return this.snapshot.client === client;
     };
 
     const finalizeProbeCycle = async (): Promise<void> => {
-      if (remaining > 0 || !this.isCurrentProbeRequest(requestVersion)) {
+      if (!this.isCurrentProbeRequest(requestVersion)) {
         return;
       }
 
@@ -1168,8 +1184,11 @@ export class HostRuntimeController {
       // rolling minimum of recent active heartbeats filters out single busy/stalled ticks so a
       // loaded working socket does not lose to an idle probe, and a proportional threshold avoids
       // flapping on normal jitter on high-RTT links.
+      const activeIsRouted = this.snapshot.activeConnection?.type === "routed";
       const sampledCandidates = connectionsToProbe.filter(
-        (connection) => connection.id !== currentActiveConnectionId,
+        (connection) =>
+          connection.id !== currentActiveConnectionId &&
+          (connection.type === "routed") === activeIsRouted,
       );
       if (sampledCandidates.length === 0) {
         // An active-only tick carries no evidence about any candidate.
@@ -1225,104 +1244,105 @@ export class HostRuntimeController {
       }
     };
 
-    await new Promise<void>((resolve) => {
-      const settleProbe = (): void => {
-        remaining -= 1;
-        void finalizeProbeCycle().finally(() => {
-          if (remaining === 0) {
-            resolve();
-          }
-        });
-      };
-
-      for (const connection of connectionsToProbe) {
-        void (async () => {
-          let connectedClient: DaemonClient | null = null;
-          let shouldCloseClient = false;
-          try {
-            const activeClient =
-              this.snapshot.activeConnectionId === connection.id ? this.snapshot.client : null;
-
-            if (activeClient) {
-              connectedClient = activeClient;
-            } else {
-              const { client, serverId } = await this.deps.connectToDaemon({
-                host: this.host,
-                connection,
-              });
-              if (serverId !== this.host.serverId) {
-                if (isPlaceholderServerId(this.host.serverId) && this.onReconcileServerId) {
-                  this.onReconcileServerId(this.host.serverId, serverId);
-                } else {
-                  await client.close().catch(() => undefined);
-                  throw new Error(
-                    `Connection resolved to ${serverId}, expected ${this.host.serverId}.`,
-                  );
-                }
-              }
-              connectedClient = client;
-              shouldCloseClient = true;
-            }
-
-            if (!this.isCurrentProbeRequest(requestVersion)) {
-              return;
-            }
-
-            const activated = await maybeActivateFirstAvailable(connection.id, connectedClient);
-            shouldCloseClient = shouldCloseClient && !activated;
-
-            if (activeClient) {
-              if (activeClient.getConnectionState().status !== "connected") {
-                publishConnectionProbe(connection.id, {
-                  status: "unavailable",
-                  latencyMs: null,
-                });
-                return;
-              }
-              const rttMs = activeClient.getLastLivenessRttMs();
-              if (!this.isCurrentProbeRequest(requestVersion)) {
-                return;
-              }
-              if (rttMs !== null) {
-                this.recordActiveRttSample(rttMs, performance.now());
-                publishConnectionProbe(connection.id, {
-                  status: "available",
-                  latencyMs: rttMs,
-                });
-              }
-              return;
-            }
-
-            const rttMs = await connectedClient.measureLatency({ timeoutMs: 5000 });
-            if (!this.isCurrentProbeRequest(requestVersion)) {
-              return;
-            }
-
-            publishConnectionProbe(connection.id, {
-              status: "available",
-              latencyMs: rttMs,
-            });
-          } catch (error) {
-            if (this.isCurrentProbeRequest(requestVersion)) {
-              const authFailure = getConnectionAuthFailureReason(error);
-              if (authFailure) {
-                this.authRejectedConnectionIds.add(connection.id);
-                probeAuthFailure = authFailure;
-              }
-              publishConnectionProbe(connection.id, {
-                status: "unavailable",
-                latencyMs: null,
-              });
-            }
-          } finally {
-            if (connectedClient && shouldCloseClient) {
-              await connectedClient.close().catch(() => undefined);
-            }
-            settleProbe();
-          }
-        })();
+    const probeActiveClient = (connectionId: string, client: DaemonClient): void => {
+      if (client.getConnectionState().status !== "connected") {
+        publishConnectionProbe(connectionId, { status: "unavailable", latencyMs: null });
+        return;
       }
-    });
+      const rttMs = client.getLastLivenessRttMs();
+      if (rttMs !== null) {
+        this.recordActiveRttSample(rttMs, performance.now());
+        publishConnectionProbe(connectionId, { status: "available", latencyMs: rttMs });
+      }
+    };
+
+    const probeConnection = async (
+      connection: HostConnection,
+      nonRoutedProbes?: Promise<void[]>,
+    ): Promise<void> => {
+      let connectedClient: DaemonClient | null = null;
+      let shouldCloseClient = false;
+      try {
+        const activeClient =
+          this.snapshot.activeConnectionId === connection.id ? this.snapshot.client : null;
+
+        if (activeClient) {
+          probeActiveClient(connection.id, activeClient);
+          return;
+        }
+
+        connectedClient = await this.connectProbeCandidate(connection);
+        shouldCloseClient = true;
+
+        // A route may finish connecting first. Give every direct candidate a
+        // chance to connect before adopting it at startup.
+        if (nonRoutedProbes && !this.snapshot.activeConnectionId) await nonRoutedProbes;
+        if (!this.isCurrentProbeRequest(requestVersion)) return;
+
+        if (!connectedClient.isConnected) throw new Error("Connection closed during probe");
+        if (await maybeActivateProbeClient(connection, connectedClient)) {
+          shouldCloseClient = false;
+        }
+
+        const rttMs = await connectedClient.measureLatency({ timeoutMs: 5000 });
+        if (!this.isCurrentProbeRequest(requestVersion)) {
+          return;
+        }
+
+        publishConnectionProbe(connection.id, {
+          status: "available",
+          latencyMs: rttMs,
+        });
+        if (
+          connection.type !== "routed" &&
+          this.snapshot.activeConnection?.type === "routed" &&
+          (await maybeActivateProbeClient(connection, connectedClient, true))
+        ) {
+          shouldCloseClient = false;
+        }
+      } catch (error) {
+        if (this.isCurrentProbeRequest(requestVersion)) {
+          const authFailure = getConnectionAuthFailureReason(error);
+          if (authFailure) {
+            this.authRejectedConnectionIds.add(connection.id);
+            probeAuthFailure = authFailure;
+          }
+          publishConnectionProbe(connection.id, {
+            status: "unavailable",
+            latencyMs: null,
+          });
+        }
+      } finally {
+        if (connectedClient && shouldCloseClient) {
+          await connectedClient.close().catch(() => undefined);
+        }
+        probingConnectionIds.delete(connection.id);
+      }
+    };
+
+    const nonRoutedProbes = Promise.all(
+      connectionsToProbe
+        .filter((connection) => connection.type !== "routed")
+        .map((connection) => probeConnection(connection)),
+    );
+    await Promise.all([
+      nonRoutedProbes,
+      ...connectionsToProbe
+        .filter((connection) => connection.type === "routed")
+        .map((connection) => probeConnection(connection, nonRoutedProbes)),
+    ]);
+    await finalizeProbeCycle();
+  }
+
+  private async connectProbeCandidate(connection: HostConnection): Promise<DaemonClient> {
+    const { client, serverId } = await this.deps.connectToDaemon({ host: this.host, connection });
+    if (serverId === this.host.serverId) return client;
+    if (isPlaceholderServerId(this.host.serverId) && this.onReconcileServerId) {
+      this.onReconcileServerId(this.host.serverId, serverId);
+      return client;
+    }
+    await client.close().catch(() => undefined);
+    throw new Error(`Connection resolved to ${serverId}, expected ${this.host.serverId}.`);
   }
 
   // The client clears its heartbeat RTT when a socket connects, so a connected client's RTT
@@ -1723,6 +1743,8 @@ export class HostRuntimeController {
         return;
       }
       if (state.status === "connected") this.learnRelaySecurity(client, connection.id);
+      const lostActiveConnection =
+        state.status !== "connected" && this.snapshot.connectionStatus === "online";
       // Switch evidence belongs to the socket it was measured against.
       if (state.status !== "connected") {
         this.resetSwitchCandidate();
@@ -1735,7 +1757,31 @@ export class HostRuntimeController {
         ...this.buildAgentDirectoryStatusPatch(),
         client,
         authFailureReason: null,
+        ...(lostActiveConnection
+          ? {
+              probeByConnectionId: new Map(this.snapshot.probeByConnectionId).set(connection.id, {
+                status: "unavailable",
+                latencyMs: null,
+              }),
+            }
+          : {}),
       });
+      if (lostActiveConnection) {
+        // The client reports heartbeat timeouts here as well as transport
+        // closure, including a routed origin disconnecting.
+        queueMicrotask(() => {
+          if (!this.started || this.activeClient !== client || client.isConnected) return;
+          const needsProbe = this.host.connections.some(
+            (item) =>
+              item.id !== connection.id &&
+              !this.authRejectedConnectionIds.has(item.id) &&
+              !this.probingConnectionIds.has(item.id),
+          );
+          if (!needsProbe) return;
+          this.connectionLastProbedAt.clear();
+          void this.runProbeCycleNow({ refreshAfterLoss: true });
+        });
+      }
     });
   }
 
