@@ -250,6 +250,8 @@ By default, Paseo selects the workspace whose directory is the current directory
 
 The output includes each script's lifecycle and supervised terminal ID. Services also include their assigned port, proxy URL, and health. See [Git worktrees](/docs/worktrees#scripts-and-services) for `paseo.json` configuration.
 
+Use `paseo script forward web --workspace <id> --host <connection>` to reach a running service from this computer. It listens only on IPv4 loopback, using the service port or a free port if it is taken. Pass `--local-port <port>` to require a specific port. Ctrl+C closes the forward and leaves the service running.
+
 ## Plugins
 
 > **Trust every plugin you add.** `paseo plugin add` and `paseo plugin install` mean “I trust this codebase.” Plugin server code and Git preparation commands run unsandboxed with the daemon user's access on the daemon host; client contributions run inside Paseo. Dependencies and future updates are part of that decision. With the global `--host` option, commands run on the remote daemon host.
