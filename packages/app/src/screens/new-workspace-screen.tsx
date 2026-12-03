@@ -1049,6 +1049,8 @@ export function NewWorkspaceScreen(props: NewWorkspaceScreenProps) {
     const hydrate = async () => {
       await workspaceDraftSetups.hydrate();
       if (!useDraftStore.persist.hasHydrated()) await useDraftStore.persist.rehydrate();
+      // Zustand reports read failures through its callback rather than rejecting rehydrate().
+      if (!useDraftStore.persist.hasHydrated()) throw new Error("Saved draft hydration failed");
     };
     void hydrate().then(
       () => {

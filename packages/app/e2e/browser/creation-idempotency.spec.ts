@@ -1552,3 +1552,75 @@ test("a workspace draft checkpoints submitted context before dispatch and recove
     await project.cleanup();
   }
 });
+
+test("ordinary new-workspace retries stay gated until saved creation ownership hydrates", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const delay = await delayBrowserWorkspaceCreatedResponse(page);
+  const client = await connectNewWorkspaceDaemonClient();
+  const prompt = "Recover the start after draft reads fail";
+  try {
+    await creation.openWorkspaceForm("local");
+    const route = page.url();
+    expect(new URL(route).searchParams.has("draftId")).toBe(false);
+    await creation.submitPrompt(prompt, "Create");
+    await delay.waitForCreateRequest();
+    await creation.leaveWorkspaceForm();
+    const saved = await page.evaluate(() => localStorage.getItem("paseo-drafts"));
+    const ownerKey = JSON.stringify([getServerId(), "new-workspace"]);
+    const owner = JSON.parse(saved!).state.creationIdByDraftKey[ownerKey];
+    expect(typeof owner).toBe("string");
+    await page.addInitScript(() => {
+      const runtime = globalThis as typeof globalThis & {
+        draftStorageReady?: boolean;
+        draftReadFailures?: number;
+        readSavedDrafts?: () => string | null;
+      };
+      const read = Storage.prototype.getItem;
+      runtime.readSavedDrafts = () => read.call(localStorage, "paseo-drafts");
+      Storage.prototype.getItem = function (key) {
+        if (key === "paseo-drafts" && !runtime.draftStorageReady) {
+          runtime.draftReadFailures = (runtime.draftReadFailures ?? 0) + 1;
+          throw new Error("Transient draft storage read failure");
+        }
+        return read.call(this, key);
+      };
+    });
+    await page.goto(route);
+    await expect(page.getByRole("alert")).toHaveText("Could not load the saved draft.");
+    await expect(page.getByRole("button", { name: "Create", exact: true })).toHaveCount(0);
+    const readFailures = () =>
+      page.evaluate(
+        () => (globalThis as typeof globalThis & { draftReadFailures: number }).draftReadFailures,
+      );
+    const beforeRetry = await readFailures();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect.poll(readFailures).toBeGreaterThan(beforeRetry);
+    await expect(page.getByRole("alert")).toHaveText("Could not load the saved draft.");
+    await expect(page.getByRole("button", { name: "Create", exact: true })).toHaveCount(0);
+    const retained = await page.evaluate(() => {
+      const runtime = globalThis as typeof globalThis & { readSavedDrafts: () => string | null };
+      return runtime.readSavedDrafts();
+    });
+    expect(JSON.parse(retained!).state.creationIdByDraftKey[ownerKey]).toBe(owner);
+    await page.evaluate(() => {
+      (globalThis as typeof globalThis & { draftStorageReady?: boolean }).draftStorageReady = true;
+    });
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(composerLocator(page)).toHaveValue(prompt);
+    delay.release({ discard: true });
+    await startup.release();
+    await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
+    await creation.submitPrompt(prompt, "Create");
+    await creation.expectPromptVisible(prompt);
+    expect((await client.fetchAgents()).entries).toHaveLength(1);
+    expect((await client.fetchWorkspaces()).entries).toHaveLength(2);
+  } finally {
+    delay.release({ discard: true });
+    await startup.release();
+    await client.close();
+  }
+});

@@ -155,3 +155,32 @@ it("flush waits for retirement already started by an automatic asynchronous writ
   await flushed;
   await automatic;
 });
+
+it("preserves saved drafts through failed reads and background writes until hydration recovers", async () => {
+  let failed = true;
+  let saved: StorageValue<DraftState> = { state: { text: "saved creation owner" } };
+  const drafts = createDraftPersistStorage<DraftState>({
+    getItem: () => {
+      if (failed) throw new Error("Read unavailable");
+      return saved;
+    },
+    setItem: (_name, value) => {
+      saved = value;
+    },
+    removeItem: () => {},
+  });
+  await expect(Promise.resolve().then(() => drafts.getItem("drafts"))).rejects.toThrow(
+    "Read unavailable",
+  );
+  drafts.setItem("drafts", { state: { text: "empty startup defaults" } });
+  await drafts.flush();
+  expect(saved).toEqual({ state: { text: "saved creation owner" } });
+  await expect(
+    drafts.checkpoint("drafts", { state: { text: "unhydrated checkpoint" } }),
+  ).rejects.toThrow();
+  failed = false;
+  expect(await drafts.getItem("drafts")).toEqual({ state: { text: "saved creation owner" } });
+  drafts.setItem("drafts", { state: { text: "recovered edit" } });
+  await drafts.flush();
+  expect(saved).toEqual({ state: { text: "recovered edit" } });
+});

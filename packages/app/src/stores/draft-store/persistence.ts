@@ -56,6 +56,9 @@ export function createDraftPersistStorage<T>(
   let timer: unknown = null;
   let lastWriteAt = -Infinity;
   let writes: Promise<void> | null = null;
+  let reads = 0;
+  let readFailed = false;
+  const blocked = () => reads > 0 || readFailed;
 
   function track(pendingWrite: Promise<void>): Promise<void> {
     writes = pendingWrite;
@@ -90,6 +93,7 @@ export function createDraftPersistStorage<T>(
     cancelTimer();
     const write = pending;
     pending = null;
+    if (blocked()) return;
     if (write) lastWriteAt = scheduler.now();
     try {
       if (write) await enqueue(() => storage.setItem(write.name, write.value));
@@ -101,13 +105,30 @@ export function createDraftPersistStorage<T>(
 
   return {
     checkpoint: async (name, value) => {
+      if (blocked()) throw new Error("Draft storage has not hydrated");
       cancelTimer();
       pending = null;
       lastWriteAt = scheduler.now();
       await enqueue(() => storage.setItem(name, value));
     },
-    getItem: (name) => storage.getItem(name),
+    getItem: async (name) => {
+      // Never replay defaults queued before a failed hydration over the saved owner.
+      cancelTimer();
+      pending = null;
+      reads++;
+      try {
+        const value = await storage.getItem(name);
+        readFailed = false;
+        return value;
+      } catch (error) {
+        readFailed = true;
+        throw error;
+      } finally {
+        reads--;
+      }
+    },
     setItem: (name, value) => {
+      if (blocked()) return;
       pending = { name, value };
       const delay = DRAFT_PERSIST_INTERVAL_MS - (scheduler.now() - lastWriteAt);
       if (delay <= 0) {
