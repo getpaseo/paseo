@@ -61,6 +61,8 @@ import {
   type SteerResult,
   type ToolCallDetail,
   type ToolCallTimelineItem,
+  type ConversationRewindCut,
+  RewindNotAppliedError,
 } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import {
@@ -3777,14 +3779,18 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
-  async revertBoth(input: { messageId: string }): Promise<void> {
-    await this.reconnectIfServerExited();
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    await this.reconnectIfServerExited().catch((error: unknown) => {
+      throw RewindNotAppliedError.from(error);
+    });
+    // A rejected revert may still have staged its removal, so its error is left unknown.
     await revertOpenCodeConversationAndFiles({
       client: this.client,
       sessionId: this.sessionId,
       cwd: this.config.cwd,
       messageId: input.messageId,
     });
+    return { kind: "at_target" };
   }
 
   private abortSession(turnId: string | null, reason: string): Promise<void> {
@@ -4940,19 +4946,27 @@ class OpenCodeAgentSession implements AgentSession {
       sessionID: this.sessionId,
       directory: this.config.cwd,
     });
+    if (sessionResponse.error || !sessionResponse.data) {
+      throw new Error(
+        `Failed to load OpenCode session ${this.sessionId}: ${
+          sessionResponse.error ? toDiagnosticErrorMessage(sessionResponse.error) : "empty response"
+        }`,
+      );
+    }
+
     const response = await this.client.session.messages({
       sessionID: this.sessionId,
       directory: this.config.cwd,
     });
-
     if (response.error || !response.data) {
-      return;
+      throw new Error(
+        `Failed to load OpenCode session messages for ${this.sessionId}: ${
+          response.error ? toDiagnosticErrorMessage(response.error) : "empty response"
+        }`,
+      );
     }
 
-    const messages = filterOpenCodeRevertedMessages(
-      response.data,
-      sessionResponse.error ? null : sessionResponse.data?.revert,
-    );
+    const messages = filterOpenCodeRevertedMessages(response.data, sessionResponse.data.revert);
     for (const message of messages) {
       for (const event of buildOpenCodeReplayTimelineEvents(message)) {
         yield event;

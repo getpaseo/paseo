@@ -1,3 +1,4 @@
+import { Session } from "node:inspector/promises";
 import { getPluginClientApi } from "./client-state/api";
 import { filePanelTitle } from "@/file-panels/choice/presentation";
 import { i18n } from "@/i18n/i18next";
@@ -34,12 +35,15 @@ function registry(
     getLocale: () => "en",
     subscribe: () => () => {},
   },
+  isExecutionApproved: ((serverId: string, pluginId: string) => boolean) | null = null,
 ) {
   const setupClients = new Map<string, PaseoApi>();
   const plugins = new PluginRegistry({
     localeSource,
     version: "0.8.0",
+    isExecutionApproved,
     createRuntime: (installation) => {
+      expect(installation.composerSections).toEqual([]);
       setupClients.set(installation.id, installation.paseo);
       return {
         hosts: createPluginHosts(
@@ -61,6 +65,9 @@ function registry(
         composers: () => [],
         openSettings: () => {},
         playAudio: async () => {},
+        workspaceLayout: () => {
+          throw new Error("Layouts are not used here");
+        },
         openPanel: () => {},
         addComposerPill: () => ({ update() {}, remove() {} }),
         addHeaderButton: () => ({ update() {}, remove() {} }),
@@ -81,6 +88,48 @@ function catalog(id: string, body = "return function() {};") {
     clientBundle: `(function() { return { default: function(plugin) { plugin.paseo.observeEvents(["${id}"]); ${body} } }; })`,
   };
 }
+
+test("composer sections follow execution approval, replacement and removal", async () => {
+  let approved = false;
+  const h = registry(undefined, () => approved);
+  const entry = catalog(
+    "suggestions",
+    `
+    plugin.addComposerSection({ id: "replies", Component: function Replies() { return null; } });
+    return function() {};
+  `,
+  );
+  try {
+    h.plugins.installCatalog("host", [entry], { client: h.client, audio });
+    expect(h.plugins.getSnapshot()).toEqual([]);
+    expect(h.open.size).toBe(0);
+
+    approved = true;
+    h.plugins.installCatalog("host", [entry], { client: h.client, audio });
+    const [first] = h.plugins.getSnapshot();
+    expect(first.composerSections.map(({ id }) => id)).toEqual(["replies"]);
+    h.plugins.installCatalog("host", [entry], { client: h.client, audio });
+    expect(h.plugins.getSnapshot()[0]).toBe(first);
+
+    h.plugins.installCatalog("host", [entry], {
+      client: h.client,
+      audio,
+      replacePluginId: entry.id,
+    });
+    const [replacement] = h.plugins.getSnapshot();
+    expect(replacement).not.toBe(first);
+    expect(first.lifetime.signal.aborted).toBe(true);
+    expect(replacement.composerSections.map(({ id }) => id)).toEqual(["replies"]);
+
+    approved = false;
+    h.plugins.pruneDisallowed("host");
+    expect(h.plugins.getSnapshot()).toEqual([]);
+    expect(replacement.lifetime.signal.aborted).toBe(true);
+    await expect.poll(() => h.open.size).toBe(0);
+  } finally {
+    h.plugins.removeHost("host");
+  }
+});
 
 test("setup and every surface share the installation's one Paseo client", () => {
   const h = registry();
@@ -232,4 +281,28 @@ test("locale snapshots preserve installation state and observations, then releas
   h.plugins.removeHost("host");
   expect(listeners.size).toBe(0);
   await expect.poll(() => h.open.size).toBe(0);
+});
+
+test("reloading a plugin releases the previous installation", async () => {
+  const h = registry();
+  const options = { client: h.client, audio };
+  const entry = catalog("reloaded");
+  h.plugins.installCatalog("host", [entry], options);
+  // The published snapshot is a copy. Its lifetime belongs to the installation itself.
+  const previous = new WeakRef(h.plugins.getSnapshot()[0]!.lifetime);
+
+  h.plugins.installCatalog("host", [entry], { ...options, replacePluginId: entry.id });
+  expect(h.plugins.getSnapshot()[0]?.lifetime).not.toBe(previous.deref());
+
+  const inspector = new Session();
+  inspector.connect();
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await inspector.post("HeapProfiler.collectGarbage");
+    expect(previous.deref() === undefined).toBe(true);
+    expect(h.plugins.getSnapshot()).toHaveLength(1);
+  } finally {
+    inspector.disconnect();
+    h.plugins.removeHost("host");
+  }
 });

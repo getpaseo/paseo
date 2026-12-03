@@ -12,26 +12,32 @@ category: Orchestration
 
 ## Configuration
 
-| Setting                       | Default | Purpose                                            |
-| ----------------------------- | ------- | -------------------------------------------------- |
-| `daemon.mcp.enabled`          | `true`  | Run the MCP server.                                |
-| `daemon.mcp.injectIntoAgents` | `false` | Give agents launched by Paseo access to its tools. |
+| Setting                              | Default | Purpose                                                       |
+| ------------------------------------ | ------- | ------------------------------------------------------------- |
+| `daemon.tools.enabled`               | `true`  | Give agents launched by Paseo access to its tools.            |
+| `daemon.tools.groups.orchestration`  | `true`  | Hosts, workspaces, agents, providers, scripts, and terminals. |
+| `daemon.tools.groups.schedules`      | `true`  | Schedules and heartbeats.                                     |
+| `daemon.tools.groups.changeRequests` | `true`  | Watching pull requests and merge requests.                    |
+| `daemon.tools.groups.browser`        | `false` | [Browser automation](/docs/browser).                          |
 
-Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing injection settings.
+In the app, open **Settings → Host → Tools & prompts**. Turn on **Enable tools**, then expand it to turn each group on or off. Tools added by plugins follow **Enable tools**.
+
+Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing tool settings.
+
+If `daemon.tools` is absent, Paseo reads the older `daemon.mcp.injectIntoAgents` and `daemon.browserTools.enabled` settings.
 
 ## Limit Paseo tools by provider
 
-Use provider policies when different agent profiles should receive different Paseo tools. Enable
-tool injection globally, then add `paseoTools` to the exact provider IDs you launch:
+Use provider policies when different agent profiles should receive different Paseo tools. Keep
+`daemon.tools.enabled` on, then add `paseoTools` to the exact provider IDs you launch:
 
 ```json
 {
   "$schema": "https://paseo.sh/schemas/paseo.config.v1.json",
   "version": 1,
   "daemon": {
-    "mcp": {
-      "enabled": true,
-      "injectIntoAgents": true
+    "tools": {
+      "enabled": true
     }
   },
   "agents": {
@@ -66,7 +72,7 @@ Omitting `paseoTools` enables the complete catalog. Set `enabled` to `false` to 
 or list exact tool IDs in `disabledTools` to remove selected tools. Custom profiles do not inherit
 this policy from `extends`; configure each custom provider ID separately.
 
-Browser tools still require browser tools to be enabled and a connected browser host. The
+Browser tools still require the `browser` tool group and a connected browser host. The
 voice-only `speak` tool is separate from this policy.
 
 This setting limits the catalog presented to an agent. It is not a security boundary for an agent
@@ -104,14 +110,17 @@ Paseo agents receive finish, error, and permission notifications by default; set
 
 ### Workspaces
 
-| Tool                | Function                                                                                                                                                                                                                                                                                                        |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_workspace`  | Create a local or worktree-isolated workspace. Worktrees can branch off, check out a branch, or a PR. `background: true` hides it from default lists and the sidebar while preserving history and access by ID. Omission inherits the calling agent’s workspace setting, or defaults to false without a caller. |
-| `list_workspaces`   | List active workspaces and their directories and isolation. Use `includeBackground: true` to include background workspaces.                                                                                                                                                                                     |
-| `rename_workspace`  | Change the user-visible name of the current or specified workspace.                                                                                                                                                                                                                                             |
-| `archive_workspace` | Archive a workspace and the sessions it owns.                                                                                                                                                                                                                                                                   |
+| Tool                | Function                                                                                                                                                                                                                                                                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_workspace`  | Create a local or worktree-isolated workspace, optionally with initial `metadata`. Worktrees can branch off, check out a branch, or a PR. `background: true` hides it from default lists and the sidebar while preserving history and access by ID. Omission inherits the calling agent’s workspace setting, or defaults to false without a caller. |
+| `list_workspaces`   | List active workspaces with their directories, isolation, and `metadata`. Use `includeBackground: true` to include background workspaces.                                                                                                                                                                                                           |
+| `update_workspace`  | Update the current or specified workspace's `title` (`null` clears it) and/or structured `metadata` (top-level keys replace; `null` removes a key).                                                                                                                                                                                                 |
+| `rename_workspace`  | Change the user-visible name of the current or specified workspace.                                                                                                                                                                                                                                                                                 |
+| `archive_workspace` | Archive a workspace and the sessions it owns.                                                                                                                                                                                                                                                                                                       |
 
 For worktree isolation, `create_workspace` accepts the same useful choices as the app: branch off from a base, check out an existing branch, or check out a pull request. The worktree remains an implementation detail of the workspace lifecycle.
+
+Workspace `metadata` stores arbitrary JSON values under string keys and persists across daemon restarts. Common keys include `issues` (an array of issue URLs or references) and `body`, `summary`, or `notes`, alongside any custom keys your workflow needs. Pass `null` for a key in `update_workspace` to remove it.
 
 ### Workspace scripts
 

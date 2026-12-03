@@ -4,6 +4,8 @@ import path from "node:path";
 import { expect, test } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
+import { gotoAppShell } from "../support/helpers/app";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { openSubagentFromCompactTrack, seedSubagent } from "../support/helpers/subagents";
 import { closeSheet, sheet } from "../support/helpers/sheet";
@@ -43,6 +45,8 @@ for (const width of [1200, 390]) {
       await writeFile(path.join(directory, "index.client.tsx"), SOURCE);
       await client.patchDaemonConfig({ pluginsEnabled: true });
       await client.installDirectoryPlugin(directory);
+      await gotoAppShell(page);
+      await approveClientPluginsInUi(page, [PLUGIN_ID]);
       const child = await seedSubagent(
         { client: workspace.client, repoPath: workspace.cwd, workspaceId: workspace.workspaceId },
         { parentId: workspace.agentId, title: "Section child" },

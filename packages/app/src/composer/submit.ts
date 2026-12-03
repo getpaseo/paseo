@@ -11,11 +11,13 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   forceSend?: boolean;
   isAgentRunning: boolean;
   canSubmit: boolean;
-  queueMessage: (input: { message: string; attachments: TAttachment[] }) => void;
+  /** Resolves once the host has the message in its queue. */
+  queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
+  getDraftRevision: () => number;
   setSendError: (message: string | null) => void;
   setIsProcessing: (isProcessing: boolean) => void;
   onSubmitError?: (error: unknown) => void;
@@ -42,31 +44,28 @@ export async function submitAgentInput<TAttachment>(
     return "noop";
   }
 
-  if (input.isAgentRunning && !input.forceSend) {
-    input.queueMessage({ message: trimmedMessage, attachments });
-    if (shouldClearOnSubmit) {
-      input.setUserInput("");
-      input.setAttachments([]);
-    }
-    return "queued";
-  }
+  const shouldQueue = input.isAgentRunning && !input.forceSend;
 
   // Clear immediately so the submitted timeline row and composer state stay in sync.
   if (shouldClearOnSubmit) {
     input.setUserInput("");
     input.setAttachments([]);
   }
+  const submittedRevision = shouldClearOnSubmit ? input.getDraftRevision() : null;
   input.setSendError(null);
   input.setIsProcessing(true);
 
   try {
-    await input.submitMessage({ message: trimmedMessage, attachments });
-    input.clearDraft("sent");
+    const deliver = shouldQueue ? input.queueMessage : input.submitMessage;
+    await deliver({ message: trimmedMessage, attachments });
+    if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
+      input.clearDraft("sent");
+    }
     input.setIsProcessing(false);
-    return "submitted";
+    return shouldQueue ? "queued" : "submitted";
   } catch (error) {
     input.onSubmitError?.(error);
-    if (shouldClearOnSubmit) {
+    if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
       input.setUserInput(trimmedMessage);
       input.setAttachments(attachments);
     }

@@ -22,10 +22,68 @@ function row(index: number, height = ROW_HEIGHT): Extract<StreamItem, { kind: "u
   };
 }
 
+function assistantRow(
+  index: number,
+  height = ROW_HEIGHT,
+): Extract<StreamItem, { kind: "assistant_message" }> {
+  return {
+    kind: "assistant_message",
+    id: `assistant-${index}`,
+    text: String(height),
+    timestamp: new Date(`2026-04-20T00:00:${String(index % 60).padStart(2, "0")}.000Z`),
+  };
+}
+
+function thoughtRow(index: number, height = ROW_HEIGHT): Extract<StreamItem, { kind: "thought" }> {
+  return {
+    kind: "thought",
+    id: `thought-${index}`,
+    text: String(height),
+    status: "ready",
+    timestamp: new Date(`2026-04-20T00:00:${String(index % 60).padStart(2, "0")}.000Z`),
+  };
+}
+
+function pluginRow(
+  index: number,
+  height: number | null = ROW_HEIGHT,
+  idPrefix = "plugin",
+): Extract<StreamItem, { kind: "plugin" }> {
+  return {
+    kind: "plugin",
+    id: `${idPrefix}-${index}`,
+    timestamp: new Date(`2026-04-20T00:00:${String(index % 60).padStart(2, "0")}.000Z`),
+    pluginId: "test-plugin",
+    pluginItemId: `${idPrefix}-${index}`,
+    itemKind: height === null ? "empty" : "compact",
+    version: 1,
+    data: { height },
+  };
+}
+
 const rowStyleByHeight = new Map<number, { height: number }>();
 
 function renderRow(item: StreamItem) {
-  const height = item.kind === "user_message" ? Number(item.text) : ROW_HEIGHT;
+  if (item.kind === "plugin") {
+    const pluginHeight =
+      item.data && typeof item.data === "object" && !Array.isArray(item.data)
+        ? (item.data as { height?: number | null }).height
+        : ROW_HEIGHT;
+    if (pluginHeight === null) {
+      return null;
+    }
+    const resolvedHeight = typeof pluginHeight === "number" ? pluginHeight : ROW_HEIGHT;
+    let style = rowStyleByHeight.get(resolvedHeight);
+    if (!style) {
+      style = { height: resolvedHeight };
+      rowStyleByHeight.set(resolvedHeight, style);
+    }
+    return <div style={style}>{item.id}</div>;
+  }
+  const height =
+    item.kind === "user_message" || item.kind === "assistant_message" || item.kind === "thought"
+      ? Number(item.text)
+      : ROW_HEIGHT;
   let style = rowStyleByHeight.get(height);
   if (!style) {
     style = { height };
@@ -36,6 +94,14 @@ function renderRow(item: StreamItem) {
 
 let root: Root;
 let host: HTMLDivElement;
+const injectedStyles: HTMLStyleElement[] = [];
+
+function injectTestStyle(cssText: string) {
+  const style = document.createElement("style");
+  style.textContent = cssText;
+  document.head.appendChild(style);
+  injectedStyles.push(style);
+}
 
 beforeEach(() => {
   host = document.createElement("div");
@@ -47,6 +113,9 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  for (const style of injectedStyles.splice(0)) {
+    style.remove();
+  }
 });
 
 type OlderHistoryInput = Pick<
@@ -57,18 +126,37 @@ type OlderHistoryInput = Pick<
 interface MountTimelineOptions {
   olderHistory?: OlderHistoryInput;
   isMobileBreakpoint?: boolean;
+  historyVirtualized?: StreamItem[];
+  liveHead?: StreamItem[];
+  viewportHeight?: number;
+  hostMarginTop?: number;
+  onReadingPositionChange?: StreamRenderInput["onReadingPositionChange"];
 }
 
 function mountTimeline(
   historyMounted: StreamItem[],
-  { olderHistory, isMobileBreakpoint = true }: MountTimelineOptions = {},
+  {
+    olderHistory,
+    isMobileBreakpoint = true,
+    historyVirtualized = [],
+    liveHead = [],
+    viewportHeight = VIEWPORT_HEIGHT,
+    hostMarginTop = 0,
+    onReadingPositionChange,
+  }: MountTimelineOptions = {},
 ) {
+  host.style.height = `${viewportHeight}px`;
+  host.style.marginTop = hostMarginTop > 0 ? `${hostMarginTop}px` : "";
   const strategy = createWebStreamStrategy({ isMobileBreakpoint });
   const viewportRef = React.createRef<StreamViewportHandle>();
-  const input: StreamRenderInput = {
+  let currentInput: StreamRenderInput = {
     agentId: "agent",
-    segments: { historyVirtualized: [], historyMounted, liveHead: [] },
-    boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
+    segments: { historyVirtualized, historyMounted, liveHead },
+    boundary: {
+      hasVirtualizedHistory: historyVirtualized.length > 0,
+      hasMountedHistory: historyMounted.length > 0,
+      hasLiveHead: liveHead.length > 0,
+    },
     renderers: {
       renderHistoryVirtualizedRow: renderRow,
       renderHistoryMountedRow: renderRow,
@@ -80,6 +168,7 @@ function mountTimeline(
     routeBottomAnchorRequest: null,
     isAuthoritativeHistoryReady: true,
     onNearBottomChange: () => {},
+    onReadingPositionChange,
     onNearHistoryStart: async () => true,
     isLoadingOlderHistory: false,
     hasOlderHistory: false,
@@ -91,8 +180,23 @@ function mountTimeline(
     contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
     ...olderHistory,
   };
-  const render = (segments: Partial<StreamRenderInput["segments"]>) =>
-    root.render(strategy.render({ ...input, segments: { ...input.segments, ...segments } }));
+  const render = (
+    segments: Partial<StreamRenderInput["segments"]>,
+    overrides: Partial<Omit<StreamRenderInput, "segments">> = {},
+  ) => {
+    const nextSegments = { ...currentInput.segments, ...segments };
+    currentInput = {
+      ...currentInput,
+      ...overrides,
+      segments: nextSegments,
+      boundary: {
+        hasVirtualizedHistory: nextSegments.historyVirtualized.length > 0,
+        hasMountedHistory: nextSegments.historyMounted.length > 0,
+        hasLiveHead: nextSegments.liveHead.length > 0,
+      },
+    };
+    root.render(strategy.render(currentInput));
+  };
   act(() => render({}));
 
   const scrollContainer = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
@@ -104,7 +208,10 @@ function mountTimeline(
   };
 
   return {
-    render: (segments: Partial<StreamRenderInput["segments"]>) => act(() => render(segments)),
+    render: (
+      segments: Partial<StreamRenderInput["segments"]>,
+      overrides?: Partial<Omit<StreamRenderInput, "segments">>,
+    ) => act(() => render(segments, overrides)),
     hold: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge = "top") =>
       act(() => viewportRef.current!.holdRow(rowId, apply, triggerEdge)),
     rowTop: (id: string) =>
@@ -129,9 +236,9 @@ function mountTimeline(
         scrollContainer.dispatchEvent(new Event("scroll"));
       }),
     // Resize observers and the hold's settle run on animation frames.
-    settle: () =>
+    settle: (frames = 4) =>
       act(async () => {
-        for (let frame = 0; frame < 4; frame += 1) {
+        for (let frame = 0; frame < frames; frame += 1) {
           await new Promise((resolve) => requestAnimationFrame(resolve));
         }
       }),
@@ -308,5 +415,491 @@ describe("web history start", () => {
     await timeline.settle();
 
     expect(olderHistoryLoads).toBe(1);
+  });
+});
+
+describe("web virtualizer reconcile stability", () => {
+  it("settles without nested update loops when virtualized rows grow far past estimates above a mounted anchor", async () => {
+    const mounted = Array.from({ length: 10 }, (_, index) => row(500 + index));
+    const timeline = mountTimeline(mounted, { viewportHeight: 200 });
+    await timeline.settle();
+    timeline.scrollUp(200);
+    await timeline.settle();
+    const readingTop = timeline.rowTop("message-500");
+
+    const virtualized = Array.from({ length: 500 }, (_, index) => thoughtRow(index, 800));
+    timeline.render({ historyVirtualized: virtualized, historyMounted: mounted });
+    await timeline.settle();
+
+    expect(timeline.rowTop("message-500")).toBe(readingTop);
+    expect(timeline.rowBottom("thought-499")).toBe(readingTop);
+  });
+
+  it("does not overflow React update depth via reconcileReadingPosition when growing virtualized rows reach the start on desktop", async () => {
+    const mounted = Array.from({ length: 10 }, (_, index) => row(400 + index));
+    const timeline = mountTimeline(mounted, {
+      viewportHeight: 200,
+      isMobileBreakpoint: false,
+    });
+    await timeline.settle();
+    timeline.scrollUp(200);
+    await timeline.settle();
+    const readingTop = timeline.rowTop("message-400");
+
+    const virtualized = Array.from({ length: 170 }, (_, index) => thoughtRow(index, 800));
+    timeline.render({ historyVirtualized: virtualized, historyMounted: mounted });
+    await timeline.settle();
+
+    expect(timeline.rowTop("message-400")).toBe(readingTop);
+    expect(timeline.rowBottom("thought-169")).toBe(readingTop);
+  });
+
+  it("does not runaway-loop when unmeasured virtualized rows shrink near the bottom of a long chat", async () => {
+    const virtualized = Array.from({ length: 2000 }, (_, index) => assistantRow(index, 20));
+    const mounted = Array.from({ length: 10 }, (_, index) => row(2000 + index, 40));
+    const timeline = mountTimeline(mounted, {
+      historyVirtualized: virtualized,
+      viewportHeight: 600,
+    });
+    await timeline.settle(10);
+    timeline.scrollUp(120);
+    await timeline.settle(10);
+
+    const readingTop = timeline.rowTop("message-2000");
+    timeline.render({}, { contentMaxWidth: 360 });
+    await timeline.settle(10);
+
+    expect(timeline.rowTop("message-2000")).toBe(readingTop);
+    expect(timeline.rowBottom("assistant-1999")).toBe(readingTop);
+    expect(timeline.rowTop("assistant-1990")).toBe(readingTop - 200);
+  });
+
+  it("keeps a mounted anchor near the bottom when prepended virtualized rows shrink below estimate", async () => {
+    const mounted = Array.from({ length: 10 }, (_, index) => row(40 + index, 40));
+    const timeline = mountTimeline(mounted, { viewportHeight: 200 });
+    await timeline.settle();
+    timeline.scrollUp(60);
+    await timeline.settle();
+    const readingTop = timeline.rowTop("message-44");
+
+    const virtualized = Array.from({ length: 40 }, (_, index) => assistantRow(index, 40));
+    timeline.render({ historyVirtualized: virtualized, historyMounted: mounted });
+    await timeline.settle();
+
+    expect(timeline.rowTop("message-44")).toBe(readingTop);
+    expect(timeline.rowBottom("assistant-39")).toBe(timeline.rowTop("message-40"));
+  });
+
+  it("settles across frames without hitting React update depth limits for hundreds of tiny virtualized rows", async () => {
+    const mounted = Array.from({ length: 4 }, (_, index) => row(800 + index, 40));
+    const virtualized = Array.from({ length: 800 }, (_, index) => assistantRow(index, 2));
+    const timeline = mountTimeline(mounted, {
+      historyVirtualized: virtualized,
+      viewportHeight: 1200,
+    });
+    await timeline.settle(16);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    const readingTop = timeline.rowTop("message-800");
+    timeline.hold("message-800", () => timeline.render({}, { contentMaxWidth: 360 }));
+    await timeline.settle(16);
+
+    expect(timeline.rowTop("message-800")).toBe(readingTop);
+    expect(timeline.rowBottom("assistant-799")).toBe(readingTop);
+    expect(timeline.rowTop("assistant-700")).toBe(readingTop - 200);
+  });
+
+  it("resumes following when a layout commit precedes the scroll event at the bottom", async () => {
+    const mounted = Array.from({ length: 10 }, (_, index) => row(index, 40));
+    const timeline = mountTimeline(mounted, { viewportHeight: 200 });
+    await timeline.settle();
+    timeline.scrollUp(120);
+    await timeline.settle();
+
+    timeline.scrollTo(1000);
+    timeline.render({ historyMounted: [...mounted] });
+    await timeline.settle();
+
+    timeline.render({ liveHead: [row(10, 40)] });
+    await timeline.settle();
+
+    expect(timeline.distanceFromEnd()).toBe(0);
+  });
+
+  it("mounts the top of a newly virtualized block when all history fits in the viewport", async () => {
+    const timeline = mountTimeline([row(99, 40)], {
+      viewportHeight: 1200,
+      isMobileBreakpoint: false,
+    });
+    await timeline.settle();
+
+    timeline.render({
+      historyVirtualized: Array.from({ length: 24 }, (_, index) => thoughtRow(index, 40)),
+    });
+    await timeline.settle();
+
+    expect(timeline.scrollTop()).toBe(0);
+    expect(timeline.rowTop("thought-0")).toBe(48);
+    expect(timeline.rowTop("message-99")).toBe(48 + 24 * 40);
+  });
+
+  it("mounts the top of a newly virtualized block when a mounted row shrinks in the same commit", async () => {
+    const timeline = mountTimeline([row(99, 1100)], {
+      viewportHeight: 1200,
+      isMobileBreakpoint: false,
+    });
+    await timeline.settle();
+    expect(timeline.scrollTop()).toBe(0);
+
+    timeline.render({
+      historyVirtualized: Array.from({ length: 24 }, (_, index) => thoughtRow(index, 40)),
+      historyMounted: [row(99, 40)],
+    });
+    await timeline.settle();
+
+    expect(timeline.scrollTop()).toBe(0);
+    expect(timeline.rowTop("message-99")).toBe(1008);
+    expect(timeline.rowTop("thought-0")).toBe(48);
+  });
+
+  it("scrolls smoothly up across mixed compact, 0px, and display:none plugin rows without anchor jumps", async () => {
+    injectTestStyle(`[data-history-row-id^="hidden-plugin-"] { display: none !important; }`);
+    const virtualized = Array.from({ length: 120 }, (_, index) => {
+      if (index % 3 === 0) return pluginRow(index, 24, "hidden-plugin");
+      if (index % 3 === 1) return pluginRow(index, null, "empty-plugin");
+      return pluginRow(index, 24, "plugin");
+    });
+    const mounted = Array.from({ length: 10 }, (_, index) => row(120 + index, 40));
+    const reportedReadingIds: (string | null)[] = [];
+    const timeline = mountTimeline(mounted, {
+      historyVirtualized: virtualized,
+      viewportHeight: 320,
+      hostMarginTop: 60,
+      onReadingPositionChange: (rowId) => {
+        reportedReadingIds.push(rowId);
+      },
+    });
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    const scrollContainer = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+    expect(scrollContainer.getBoundingClientRect().top).toBeGreaterThanOrEqual(60);
+
+    const findVisibleRowNearTop = () => {
+      const containerTop = scrollContainer.getBoundingClientRect().top;
+      for (const element of host.querySelectorAll<HTMLElement>("[data-history-row-id]")) {
+        const bounds = element.getBoundingClientRect();
+        if (bounds.height <= 0) continue;
+        const relativeTop = bounds.top - containerTop;
+        if (relativeTop >= 0 && relativeTop < 160) {
+          return { id: element.dataset.historyRowId!, top: relativeTop };
+        }
+      }
+      throw new Error("Expected a visible non-empty row near the top of the viewport");
+    };
+
+    const stepPx = 120;
+    for (let step = 0; step < 6; step += 1) {
+      const anchor = findVisibleRowNearTop();
+      timeline.scrollUp(stepPx);
+      await timeline.settle(8);
+      expect(timeline.rowTop(anchor.id)).toBe(anchor.top + stepPx);
+    }
+
+    expect(reportedReadingIds.some((id) => id?.startsWith("hidden-plugin-"))).toBe(false);
+    expect(reportedReadingIds.at(-1)).toMatch(/^(plugin|message)-/);
+  });
+
+  it("preserves mounted anchor projection when display:none plugin rows lead or precede the anchor", async () => {
+    injectTestStyle(`[data-history-row-id^="hidden-plugin-"] { display: none !important; }`);
+    const mounted: StreamItem[] = [
+      pluginRow(200, 24, "hidden-plugin"),
+      row(100, 40),
+      pluginRow(201, 24, "hidden-plugin"),
+      pluginRow(202, null, "empty-plugin"),
+      ...Array.from({ length: 8 }, (_, index) => row(101 + index, 40)),
+    ];
+    const reportedReadingIds: (string | null)[] = [];
+    const timeline = mountTimeline(mounted, {
+      viewportHeight: 200,
+      hostMarginTop: 60,
+      onReadingPositionChange: (rowId) => {
+        reportedReadingIds.push(rowId);
+      },
+    });
+    await timeline.settle();
+    timeline.scrollUp(120);
+    await timeline.settle();
+
+    const readingTop = timeline.rowTop("message-101");
+
+    const firstVirtualizedBatch = Array.from({ length: 60 }, (_, index) => {
+      if (index === 59) return pluginRow(index, 24, "plugin");
+      if (index % 3 === 0) return pluginRow(index, 24, "hidden-plugin");
+      if (index % 3 === 1) return pluginRow(index, null, "empty-plugin");
+      return pluginRow(index, 24, "plugin");
+    });
+    timeline.render({
+      historyVirtualized: firstVirtualizedBatch,
+      historyMounted: mounted,
+    });
+    await timeline.settle(8);
+
+    expect(timeline.rowTop("message-101")).toBe(readingTop);
+    expect(timeline.rowBottom("plugin-59")).toBe(timeline.rowTop("message-100"));
+
+    const olderVirtualizedBatch = Array.from({ length: 40 }, (_, index) =>
+      index % 2 === 0
+        ? pluginRow(1000 + index, 24, "hidden-plugin")
+        : pluginRow(1000 + index, 24, "plugin"),
+    );
+    timeline.render({
+      historyVirtualized: [...olderVirtualizedBatch, ...firstVirtualizedBatch],
+      historyMounted: mounted,
+    });
+    await timeline.settle(8);
+
+    expect(timeline.rowTop("message-101")).toBe(readingTop);
+    expect(timeline.rowBottom("plugin-59")).toBe(timeline.rowTop("message-100"));
+    expect(reportedReadingIds.some((id) => id?.startsWith("hidden-plugin-"))).toBe(false);
+  });
+
+  it.each(["historyMounted", "liveHead", "historyVirtualized"] as const)(
+    "hands anchor ownership to the next visible row when the anchored %s plugin row becomes display:none",
+    async (lane) => {
+      const items: StreamItem[] = [
+        ...Array.from({ length: 10 }, (_, index) => row(index, 40)),
+        pluginRow(10, 40, "dynamic-anchor"),
+        ...Array.from({ length: 9 }, (_, index) => row(11 + index, 40)),
+      ];
+      const splitSegments = (source: StreamItem[]) => {
+        if (lane === "liveHead") {
+          return {
+            historyVirtualized: [],
+            historyMounted: source.slice(0, 8),
+            liveHead: source.slice(8),
+          };
+        }
+        if (lane === "historyVirtualized") {
+          return {
+            historyVirtualized: source.slice(0, 16),
+            historyMounted: source.slice(16),
+            liveHead: [],
+          };
+        }
+        return {
+          historyVirtualized: [],
+          historyMounted: source,
+          liveHead: [],
+        };
+      };
+
+      const initial = splitSegments(items);
+      const reportedReadingIds: (string | null)[] = [];
+      const timeline = mountTimeline(initial.historyMounted, {
+        historyVirtualized: initial.historyVirtualized,
+        liveHead: initial.liveHead,
+        viewportHeight: 200,
+        onReadingPositionChange: (rowId) => {
+          reportedReadingIds.push(rowId);
+        },
+      });
+      await timeline.settle(8);
+      timeline.scrollUp(216);
+      await timeline.settle(8);
+
+      expect(reportedReadingIds.at(-1)).toBe("dynamic-anchor-10");
+      const scrollTopBeforeHide = timeline.scrollTop();
+
+      injectTestStyle(`[data-history-row-id="dynamic-anchor-10"] { display: none !important; }`);
+      await timeline.settle(8);
+
+      expect(reportedReadingIds.at(-1)).toBe("message-11");
+      expect(timeline.scrollTop()).toBe(scrollTopBeforeHide);
+      const nextVisibleTop = timeline.rowTop("message-11");
+
+      const grownItems = items.map((item, index) => (index === 8 ? row(8, 120) : item));
+      timeline.render(splitSegments(grownItems));
+      await timeline.settle(8);
+
+      expect(timeline.rowTop("message-11")).toBe(nextVisibleTop);
+      expect(reportedReadingIds.at(-1)).toBe("message-11");
+    },
+  );
+
+  it.each(["historyMounted", "liveHead", "historyVirtualized"] as const)(
+    "compensates upper-row growth in the same commit when the anchored %s plugin row becomes display:none",
+    async (lane) => {
+      const items: StreamItem[] = [
+        ...Array.from({ length: 10 }, (_, index) => row(index, 40)),
+        pluginRow(10, 40, "same-commit-anchor"),
+        ...Array.from({ length: 9 }, (_, index) => row(11 + index, 40)),
+      ];
+      const splitSegments = (source: StreamItem[]) => {
+        if (lane === "liveHead") {
+          return {
+            historyVirtualized: [],
+            historyMounted: source.slice(0, 8),
+            liveHead: source.slice(8),
+          };
+        }
+        if (lane === "historyVirtualized") {
+          return {
+            historyVirtualized: source.slice(0, 16),
+            historyMounted: source.slice(16),
+            liveHead: [],
+          };
+        }
+        return {
+          historyVirtualized: [],
+          historyMounted: source,
+          liveHead: [],
+        };
+      };
+
+      const initial = splitSegments(items);
+      const reportedReadingIds: (string | null)[] = [];
+      const timeline = mountTimeline(initial.historyMounted, {
+        historyVirtualized: initial.historyVirtualized,
+        liveHead: initial.liveHead,
+        viewportHeight: 200,
+        onReadingPositionChange: (rowId) => {
+          reportedReadingIds.push(rowId);
+        },
+      });
+      await timeline.settle(8);
+      timeline.scrollUp(216);
+      await timeline.settle(8);
+
+      expect(reportedReadingIds.at(-1)).toBe("same-commit-anchor-10");
+      expect(timeline.rowTop("same-commit-anchor-10")).toBe(0);
+
+      // Hide the current anchor and grow an upper row by 80px in the same layout commit.
+      const grownItems = items.map((item, index) => (index === 8 ? row(8, 120) : item));
+      injectTestStyle(
+        `[data-history-row-id="same-commit-anchor-10"] { display: none !important; }`,
+      );
+      timeline.render(splitSegments(grownItems));
+      await timeline.settle(8);
+
+      expect(timeline.rowTop("message-11")).toBe(0);
+      expect(reportedReadingIds.at(-1)).toBe("message-11");
+    },
+  );
+
+  it("keeps the next visible virtualized row mounted and anchored when a hidden virtual anchor shifts past the viewport window", async () => {
+    const virtualized: StreamItem[] = [
+      ...Array.from({ length: 100 }, (_, index) => thoughtRow(index, 40)),
+      pluginRow(100, 40, "cross-window-anchor"),
+      row(101, 40),
+      ...Array.from({ length: 38 }, (_, index) => thoughtRow(102 + index, 40)),
+    ];
+    const mounted = Array.from({ length: 10 }, (_, index) => row(140 + index, 40));
+    const reportedReadingIds: (string | null)[] = [];
+    const timeline = mountTimeline(mounted, {
+      historyVirtualized: virtualized,
+      viewportHeight: 200,
+      onReadingPositionChange: (rowId) => {
+        reportedReadingIds.push(rowId);
+      },
+    });
+    await timeline.settle(8);
+    timeline.scrollUp(1776);
+    await timeline.settle(8);
+    timeline.scrollUp(40);
+    await timeline.settle(8);
+
+    expect(reportedReadingIds.at(-1)).toBe("cross-window-anchor-100");
+    expect(timeline.rowTop("cross-window-anchor-100")).toBe(0);
+
+    // Hide the anchored virtual row and grow an upper row by +600px (> viewport + overscan) in one commit.
+    const grownVirtualized = virtualized.map((item, index) =>
+      index === 92 ? thoughtRow(92, 640) : item,
+    );
+    injectTestStyle(
+      `[data-history-row-id="cross-window-anchor-100"] { display: none !important; }`,
+    );
+    timeline.render({
+      historyVirtualized: grownVirtualized,
+      historyMounted: mounted,
+    });
+    await timeline.settle(8);
+
+    expect(host.querySelector('[data-history-row-id="message-101"]')).not.toBeNull();
+    expect(timeline.rowTop("message-101")).toBe(0);
+    expect(reportedReadingIds.at(-1)).toBe("message-101");
+  });
+
+  it("clears cached positive height when a measured mounted plugin row becomes display:none before virtualization", async () => {
+    const tallPlugin = pluginRow(0, 800, "tall-plugin");
+    const trailingRows = Array.from({ length: 50 }, (_, index) => row(index + 1, 40));
+    const timeline = mountTimeline([tallPlugin, ...trailingRows], {
+      viewportHeight: 200,
+    });
+    await timeline.settle(8);
+
+    const scrollContainer = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+    expect(scrollContainer.scrollHeight).toBe(48 + 800 + 50 * 40 + 16);
+
+    injectTestStyle(`[data-history-row-id="tall-plugin-0"] { display: none !important; }`);
+    await timeline.settle(8);
+
+    timeline.render({
+      historyVirtualized: [tallPlugin, ...trailingRows.slice(0, 44)],
+      historyMounted: trailingRows.slice(44),
+    });
+    await timeline.settle(8);
+
+    expect(host.querySelector('[data-history-row-id="tall-plugin-0"]')).toBeNull();
+    expect(scrollContainer.scrollHeight).toBe(48 + 50 * 40 + 16);
+  });
+
+  it("ignores layout and reading reports while an active viewport is hidden by an ancestor display:none", async () => {
+    const mounted = Array.from({ length: 30 }, (_, index) => row(index, 40));
+    const reportedReadingIds: (string | null)[] = [];
+    const timeline = mountTimeline(mounted, {
+      viewportHeight: 200,
+      onReadingPositionChange: (rowId) => {
+        reportedReadingIds.push(rowId);
+      },
+    });
+    await timeline.settle(8);
+    timeline.scrollUp(616);
+    await timeline.settle(8);
+
+    expect(reportedReadingIds.at(-1)).toBe("message-10");
+    const readingTopBeforeHide = timeline.rowTop("message-10");
+    const scrollTopBeforeHide = timeline.scrollTop();
+    reportedReadingIds.length = 0;
+
+    host.style.display = "none";
+    await timeline.settle(4);
+    timeline.render({ historyMounted: [...mounted] });
+    await timeline.settle(4);
+
+    expect(reportedReadingIds).toEqual([]);
+
+    host.style.display = "flex";
+    await timeline.settle(8);
+
+    expect(reportedReadingIds.at(-1)).toBe("message-10");
+    expect(timeline.scrollTop()).toBe(scrollTopBeforeHide);
+    expect(timeline.rowTop("message-10")).toBe(readingTopBeforeHide);
+
+    const grown = mounted.map((item, index) => (index === 5 ? row(5, 120) : item));
+    timeline.render({ historyMounted: grown });
+    await timeline.settle(8);
+
+    expect(timeline.rowTop("message-10")).toBe(readingTopBeforeHide);
+
+    // Jumping back to top right after becoming visible must not snap back to the pre-hide offset.
+    host.style.display = "none";
+    await timeline.settle(4);
+    host.style.display = "flex";
+    timeline.scrollTo(0);
+    timeline.render({ historyMounted: [...grown] });
+    await timeline.settle(4);
+
+    expect(timeline.scrollTop()).toBe(0);
   });
 });
