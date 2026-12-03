@@ -1,15 +1,15 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { type PluginScreenProps, usePaseo } from "@getpaseo/plugin/client";
-import { AgentTimeline, type AgentTimelineComposer } from "@getpaseo/plugin/client/ui";
+import { AgentChat, type AgentChatComposer } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 
 type ComposerChoice = "simple" | "full" | "no-composer";
 
-const COMPOSERS: Record<ComposerChoice, false | AgentTimelineComposer> = {
+const COMPOSERS: Record<ComposerChoice, false | AgentChatComposer> = {
   simple: { controls: "none", placeholder: "Message this agent" },
-  full: { controls: { attachments: "hidden" } },
+  full: { controls: "all" },
   "no-composer": false,
 };
 
@@ -132,7 +132,7 @@ export function Agents({ theme, layout, navigation }: PluginScreenProps) {
     if (selected) navigation?.openAgent({ agentId: selected });
   }, [navigation, selected]);
 
-  // On a phone the list and the timeline take turns filling the screen.
+  // On a phone the list and the chat take turns filling the screen.
   const showList = !layout.compact || selected === null;
 
   return (
@@ -168,12 +168,12 @@ export function Agents({ theme, layout, navigation }: PluginScreenProps) {
               />
             ))}
           </View>
-          {/* Older hosts have no AgentTimeline; send the user to the agent's tab instead. */}
-          {typeof AgentTimeline === "function" ? (
-            <AgentTimeline
+          {/* Older apps have no AgentChat; send the user to the agent's tab instead. */}
+          {typeof AgentChat === "function" ? (
+            <AgentChat
               agentId={selected}
               composer={COMPOSERS[choice]}
-              testID="example-agent-timeline"
+              testID="example-agent-chat"
             />
           ) : (
             <Pressable accessibilityRole="button" onPress={openAgent}>

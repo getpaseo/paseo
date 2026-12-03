@@ -1,5 +1,4 @@
-import { useComposerControlsScope } from "@/composer/controls-scope";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { router } from "expo-router";
 import {
@@ -92,11 +91,9 @@ import {
   useEffortCycleShortcut,
   useModelPickerShortcut,
 } from "@/composer/agent-controls/control-items";
-import { AgentSettingsDrawer } from "@/composer/agent-controls/agent-settings-drawer";
 import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
 import type { AgentSheetControls } from "@/composer/agent-controls/sheet-home";
 import { useComposerSheetBridge } from "@/composer/agent-controls/sheet-bridge";
-import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import { draftComposerAgent } from "@/composer/draft/composer-agent";
 import { agentComposer } from "@/composer/agent-composer";
 import { composerModelFromHalves } from "@/composer/halves-model";
@@ -566,17 +563,15 @@ function ControlledAgentControls({
     [controlPresence, minimumDensity, toolbarGeometry],
   );
 
-  // Web delivers a layout event to the handler it read when the resize was observed, after an
-  // async measure. A resize that also flips `minimumDensity` (a desktop window narrowed to phone
-  // width) can land that event after the flip, so the handler goes through the latest update.
-  const updateDensityForWidthRef = useRef(updateDensityForWidth);
-  updateDensityForWidthRef.current = updateDensityForWidth;
-  const handleLayout = useCallback((event: LayoutChangeEvent) => {
-    const availableWidth = readMeasuredWidth(event);
-    if (availableWidth === null) return;
-    availableWidthRef.current = availableWidth;
-    updateDensityForWidthRef.current(availableWidth);
-  }, []);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const availableWidth = readMeasuredWidth(event);
+      if (availableWidth === null) return;
+      availableWidthRef.current = availableWidth;
+      updateDensityForWidth(availableWidth);
+    },
+    [updateDensityForWidth],
+  );
 
   useEffect(() => {
     if (availableWidthRef.current > 0) {
@@ -728,9 +723,6 @@ function ControlledAgentControls({
             showLabels={presentation.showModelLabel}
             modelSelectorServerId={modelSelectorServerId}
             canSwitchProvider={Boolean(onSelectProviderAndModel)}
-            activeSheet={activeSheet}
-            handleOpenSheet={handleOpenSheet}
-            handleCloseSheet={handleCloseSheet}
           />
         )}
         {!isCompact ? (
@@ -783,6 +775,8 @@ interface DesktopAgentControlsContentProps extends AgentControlsContentProps {
 }
 
 function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
+  const sheetBridge = useComposerSheetBridge();
+  const { theme } = useUnistyles();
   const { t } = useTranslation();
   const {
     provider,
@@ -826,6 +820,10 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     }),
     [glyphs.label, presentation.showCarets, modelTooltipLabel, modelKeys],
   );
+  const featuresSheetHeader = useMemo<SheetHeader>(
+    () => ({ title: t("agentControls.features.title") }),
+    [t],
+  );
   const handleOpenFeatures = useCallback(() => handleOpenSheet("features"), [handleOpenSheet]);
   const hasFeatures = featureItems.length > 0 || hasPluginItems;
   return (
@@ -868,22 +866,40 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
       {modeControl ? <AgentModeControl {...modeControl} onClose={onDropdownClose} /> : null}
 
       {presentation.aggregateFeatures && hasFeatures ? (
-        <FeaturesSheet
-          glyphs={glyphs}
-          disabled={disabled}
-          visible={activeSheet === "features"}
-          onOpen={handleOpenFeatures}
-          onClose={handleCloseSheet}
-        >
-          <ComposerControls
-            items={featureItems}
-            surface="sheet"
+        <>
+          <Pressable
+            onPress={handleOpenFeatures}
             disabled={disabled}
-            openId={openSelector}
-            onOpenIdChange={handleSheetOpenChange}
-          />
-          <PluginComposerItems serverId={modelSelectorServerId} surface="sheet" />
-        </FeaturesSheet>
+            style={styles.modeIconBadge}
+            accessibilityRole="button"
+            accessibilityLabel={t("agentControls.features.open")}
+            testID="agent-controls-features"
+          >
+            <ComposerToolbarGlyph role="icon">
+              <Settings2
+                size={glyphs.icon.size}
+                strokeWidth={glyphs.icon.strokeWidth}
+                color={toolbarGlyphColor(theme, glyphs.icon.tone)}
+              />
+            </ComposerToolbarGlyph>
+          </Pressable>
+          <AdaptiveModalSheet
+            header={featuresSheetHeader}
+            visible={activeSheet === "features"}
+            onClose={handleCloseSheet}
+            contextBridge={sheetBridge}
+            testID="agent-features-sheet"
+          >
+            <ComposerControls
+              items={featureItems}
+              surface="sheet"
+              disabled={disabled}
+              openId={openSelector}
+              onOpenIdChange={handleSheetOpenChange}
+            />
+            <PluginComposerItems serverId={modelSelectorServerId} surface="sheet" />
+          </AdaptiveModalSheet>
+        </>
       ) : (
         <ComposerControls
           items={featureItems}
@@ -898,77 +914,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
   );
 }
 
-/** The settings button that opens the controls with no room inline. */
-function FeaturesButton({
-  glyphs,
-  disabled,
-  onPress,
-}: {
-  glyphs: ToolbarGlyphs;
-  disabled: boolean;
-  onPress: () => void;
-}) {
-  const { theme } = useUnistyles();
-  const { t } = useTranslation();
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      style={styles.modeIconBadge}
-      accessibilityRole="button"
-      accessibilityLabel={t("agentControls.features.open")}
-      testID="agent-controls-features"
-    >
-      <ComposerToolbarGlyph role="icon">
-        <Settings2
-          size={glyphs.icon.size}
-          strokeWidth={glyphs.icon.strokeWidth}
-          color={toolbarGlyphColor(theme, glyphs.icon.tone)}
-        />
-      </ComposerToolbarGlyph>
-    </Pressable>
-  );
-}
-
-/** The settings button and the sheet it opens, holding controls that have no room inline. */
-function FeaturesSheet({
-  glyphs,
-  disabled,
-  visible,
-  onOpen,
-  onClose,
-  children,
-}: {
-  glyphs: ToolbarGlyphs;
-  disabled: boolean;
-  visible: boolean;
-  onOpen: () => void;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const sheetBridge = useComposerSheetBridge();
-  const { t } = useTranslation();
-  const header = useMemo<SheetHeader>(() => ({ title: t("agentControls.features.title") }), [t]);
-  return (
-    <>
-      <FeaturesButton glyphs={glyphs} disabled={disabled} onPress={onOpen} />
-      <AdaptiveModalSheet
-        header={header}
-        visible={visible}
-        onClose={onClose}
-        contextBridge={sheetBridge}
-        testID="agent-features-sheet"
-      >
-        {children}
-      </AdaptiveModalSheet>
-    </>
-  );
-}
-
 interface SheetAgentControlsContentProps extends AgentControlsContentProps {
-  activeSheet: ActiveSheet;
-  handleOpenSheet: (sheet: Exclude<ActiveSheet, null>) => void;
-  handleCloseSheet: () => void;
   showLabels: boolean;
   displayThinking: string | null;
   handleSheetModelSelect: (providerId: string, modelId: string) => void;
@@ -1005,11 +951,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     showLabels,
     modelSelectorServerId,
     canSwitchProvider,
-    activeSheet,
-    handleOpenSheet,
-    handleCloseSheet,
   } = props;
-  const handleOpenFeatures = useCallback(() => handleOpenSheet("features"), [handleOpenSheet]);
 
   const sheetControls = useMemo<AgentSheetControls>(
     () => ({ thinkingItems, featureItems, modeControl: modeControl ?? null }),
@@ -1049,97 +991,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
       openControlId={openSelector}
       onOpenControlIdChange={handleSheetOpenChange}
     />
-  ) : (
-    // A host that hides the model picker still folds the other controls into a drawer.
-    <CompactFeaturesSheet
-      glyphs={glyphs}
-      disabled={disabled}
-      visible={activeSheet === "features"}
-      onOpen={handleOpenFeatures}
-      onClose={handleCloseSheet}
-      contextBridge={sheetBridge}
-      controls={sheetControls}
-      pluginItems={pluginItems}
-      openControlId={openSelector}
-      onOpenControlIdChange={handleSheetOpenChange}
-    />
-  );
-}
-
-/**
- * The folded controls of a composer without the model picker. Phones get the Agent settings drawer
- * without its Model row; a narrow pane in a wide window lists the controls in one sheet.
- */
-function CompactFeaturesSheet({
-  glyphs,
-  disabled,
-  visible,
-  onOpen,
-  onClose,
-  contextBridge,
-  controls,
-  pluginItems,
-  openControlId,
-  onOpenControlIdChange,
-}: {
-  glyphs: ToolbarGlyphs;
-  disabled: boolean;
-  visible: boolean;
-  onOpen: () => void;
-  onClose: () => void;
-  contextBridge: ContextBridge | null;
-  controls: AgentSheetControls;
-  pluginItems: ReactNode;
-  openControlId: string | null;
-  onOpenControlIdChange: (id: string | null) => void;
-}) {
-  const usesBottomSheet = useIsCompactFormFactor();
-  if (!usesBottomSheet) {
-    return (
-      <FeaturesSheet
-        glyphs={glyphs}
-        disabled={disabled}
-        visible={visible}
-        onOpen={onOpen}
-        onClose={onClose}
-      >
-        <View style={styles.combinedSheetControls} testID="agent-controls-combined-sheet-controls">
-          <ComposerControls
-            items={controls.thinkingItems}
-            surface="sheet"
-            disabled={disabled}
-            openId={openControlId}
-            onOpenIdChange={onOpenControlIdChange}
-          />
-          {controls.modeControl ? (
-            <AgentModeControl {...controls.modeControl} surface="sheet" />
-          ) : null}
-          <ComposerControls
-            items={controls.featureItems}
-            surface="sheet"
-            disabled={disabled}
-            openId={openControlId}
-            onOpenIdChange={onOpenControlIdChange}
-          />
-          {pluginItems}
-        </View>
-      </FeaturesSheet>
-    );
-  }
-  return (
-    <>
-      <FeaturesButton glyphs={glyphs} disabled={disabled} onPress={onOpen} />
-      <AgentSettingsDrawer
-        visible={visible}
-        onClose={onClose}
-        contextBridge={contextBridge}
-        disabled={disabled}
-        controls={controls}
-        pluginItems={pluginItems}
-        model={null}
-      />
-    </>
-  );
+  ) : null;
 }
 
 function useAgentOptionControls(
@@ -1152,23 +1004,6 @@ function useAgentOptionControls(
     () => ({ controls: controls ?? [], options: options ?? EMPTY_OPTIONS, onSetOption }),
     [controls, onSetOption, options],
   );
-}
-
-/** The agent's controls, minus the ones the surrounding composer scope hides. */
-function useScopedAgentControls(input: {
-  onSelectModel: (modelId: string) => Promise<void>;
-  thinkingOptions: AgentControlOption[];
-  optionControls: ComposerOptionControls | undefined;
-  modeControl: AgentModeControlValue | null;
-}) {
-  const scope = useComposerControlsScope();
-  const hasThinking = scope.thinking && input.thinkingOptions.length > 0;
-  return {
-    onSelectModel: scope.model ? input.onSelectModel : undefined,
-    thinkingOptions: hasThinking ? input.thinkingOptions : undefined,
-    optionControls: scope.options ? input.optionControls : undefined,
-    modeControl: scope.mode ? input.modeControl : null,
-  };
 }
 
 function resolveActiveStagedSwitch(
@@ -1821,13 +1656,6 @@ export const AgentControls = memo(function AgentControls({
     [refreshSnapshot],
   );
 
-  const scoped = useScopedAgentControls({
-    onSelectModel: handleSelectModel,
-    thinkingOptions,
-    optionControls: agentOptionControls,
-    modeControl,
-  });
-
   if (!agent) {
     return null;
   }
@@ -1854,24 +1682,20 @@ export const AgentControls = memo(function AgentControls({
             {...resolvedControlProps}
             modelSelectorProviders={agentModelSelectorProviders}
             modelOptions={modelOptions}
-            onSelectModel={scoped.onSelectModel}
-            onSelectProviderAndModel={
-              scoped.onSelectModel ? resolvedControlProps.onSelectProviderAndModel : undefined
-            }
+            onSelectModel={handleSelectModel}
             agentProfiles={agentProfiles}
             onApplyAgentProfile={agentProfiles?.applyProfile}
             onEditAgentProfiles={handleEditAgentProfiles}
             onCreateAgentProfile={profileActions.create}
             onEditAgentProfile={profileActions.edit}
-            thinkingOptions={scoped.thinkingOptions}
             onSelectThinkingOption={handleSelectThinkingOption}
-            optionControls={scoped.optionControls}
+            optionControls={agentOptionControls}
             onModelSelectorOpen={handleModelSelectorOpen}
             onRetryModelProvider={handleRetryModelProvider}
             isRetryingModelProvider={snapshotIsRefreshing}
             onDropdownClose={onDropdownClose}
             disabled={!client}
-            modeControl={scoped.modeControl}
+            modeControl={modeControl}
             modelSelectorServerId={serverId}
             isCompactLayout={isCompactLayout}
           />
@@ -2130,8 +1954,5 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     backgroundColor: "transparent",
     borderRadius: theme.borderRadius.full,
-  },
-  combinedSheetControls: {
-    gap: theme.spacing[1],
   },
 }));

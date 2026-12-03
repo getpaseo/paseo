@@ -143,8 +143,7 @@ import {
   persistAttachmentFromFileUri,
 } from "@/attachments/service";
 import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
-import type { ComposerInputMode } from "@/composer/input-mode";
-import { useComposerControlsScope, useComposerPresentation } from "@/composer/controls-scope";
+import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { useIsInputLive } from "./input/use-input-live";
 import { resolveActiveSendBehavior } from "./input/state";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
@@ -1306,9 +1305,7 @@ function ComposerContentImpl({
   submitLabel,
   placeholder,
 }: ComposerContentProps) {
-  const mode = useComposerPresentation(inputMode);
-  // A host that hides attachments refuses files by any route, not only the button.
-  const controlsScope = useComposerControlsScope();
+  const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -1468,9 +1465,8 @@ function ComposerContentImpl({
     workspaceId,
     agentId,
   });
-  // One switch for every client-side command, built-in or plugin: a host that turns them off
-  // sends all text to the agent as typed, on every path (send, queue, autocomplete).
-  const handlesClientCommands = controlsScope.clientCommands;
+  // One switch for every client-side command, built-in or plugin, on the send and queue paths.
+  const handlesClientCommands = mode.runsClientCommands;
   const pluginClientSlashCommands = handlesClientCommands
     ? installedPluginClientSlashCommands
     : NO_PLUGIN_CLIENT_SLASH_COMMANDS;
@@ -2299,7 +2295,7 @@ function ComposerContentImpl({
     ],
   );
 
-  const showsUsage = controlsScope.usage;
+  const showsUsage = mode.showUsage;
   const beforeVoiceContent = useMemo(
     () =>
       hasAgent && showsUsage ? (
@@ -2611,7 +2607,8 @@ function ComposerContentImpl({
       onGenericFiles: handleGenericFilesDropped,
       onWorkspaceFile: handleWorkspaceFileDropped,
     },
-    { disabled: isSubmitLoadingVisible || !controlsScope.attachments },
+    // A mode without attachments refuses files by any route, not only the button.
+    { disabled: isSubmitLoadingVisible || !mode.showAttachments },
   );
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
@@ -2709,9 +2706,9 @@ function ComposerContentImpl({
         cwd={cwd}
         attachmentMenuItems={attachmentMenuItems}
         onAttachButtonRef={handleAttachButtonRef}
-        onAddImages={controlsScope.attachments ? addImages : undefined}
-        onPasteFiles={controlsScope.attachments ? handlePasteFiles : undefined}
-        onPasteImages={controlsScope.attachments ? handleNativePasteImages : undefined}
+        onAddImages={mode.showAttachments ? addImages : undefined}
+        onPasteFiles={mode.showAttachments ? handlePasteFiles : undefined}
+        onPasteImages={mode.showAttachments ? handleNativePasteImages : undefined}
         client={client}
         isReadyForDictation={isDictationReady}
         placeholder={messagePlaceholder}

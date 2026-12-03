@@ -15,15 +15,6 @@ import { pluginComposersSource } from "./composer-items/source";
 import type { InstalledPlugin } from "./types";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 
-const PluginInstallationContext = createContext<InstalledPlugin | null>(null);
-
-/** The installation whose surface is rendering, for host UI that acts on the plugin's host. */
-export function usePluginInstallation(): InstalledPlugin {
-  const plugin = useContext(PluginInstallationContext);
-  if (!plugin) throw new Error("Plugin host UI must render inside a plugin surface");
-  return plugin;
-}
-
 const PluginInstallationServerIdContext = createContext<string | undefined>(undefined);
 
 /** Host server ID for the enclosing plugin installation, or undefined outside a plugin surface. */
@@ -31,40 +22,17 @@ export function usePluginInstallationServerId(): string | undefined {
   return useContext(PluginInstallationServerIdContext);
 }
 
-/** Every installation context host UI reads. The portal bridge rebuilds all of them from here. */
-function provideInstallation(
-  plugin: InstalledPlugin | null,
-  serverId: string | undefined,
-  children: ReactNode,
-) {
-  return (
-    <PluginInstallationContext.Provider value={plugin}>
+/** Rebuilds the plugin installation's host server ID across React Native portals. */
+export function usePluginInstallationServerIdBridge() {
+  const serverId = usePluginInstallationServerId();
+  return useCallback(
+    (children: ReactNode) => (
       <PluginInstallationServerIdContext.Provider value={serverId}>
         {children}
       </PluginInstallationServerIdContext.Provider>
-    </PluginInstallationContext.Provider>
+    ),
+    [serverId],
   );
-}
-
-/** Rebuilds the plugin installation and its host server ID across React Native portals. */
-export function usePluginInstallationBridge() {
-  const plugin = useContext(PluginInstallationContext);
-  const serverId = usePluginInstallationServerId();
-  return useCallback(
-    (children: ReactNode) => provideInstallation(plugin, serverId, children),
-    [plugin, serverId],
-  );
-}
-
-/** The installation and its host server ID, for host UI rendered inside a plugin surface. */
-function InstallationContexts({
-  plugin,
-  children,
-}: {
-  plugin: InstalledPlugin;
-  children: ReactNode;
-}) {
-  return provideInstallation(plugin, plugin.serverId, children);
 }
 
 /** Where the handle hooks, such as `useComposer` and `useWorkspaceLayout`, get their handles. */
@@ -103,7 +71,7 @@ export function PluginInstallationProvider({
     [plugin.serverId, surfaceState],
   );
   return (
-    <InstallationContexts plugin={plugin}>
+    <PluginInstallationServerIdContext.Provider value={plugin.serverId}>
       <QueryClientProvider client={plugin.queryClient}>
         <PaseoApiProvider paseo={getPluginClientApi(plugin).paseo}>
           <PluginRpcProvider invoke={plugin.invoke} subscribe={plugin.subscribe}>
@@ -115,6 +83,6 @@ export function PluginInstallationProvider({
           </PluginRpcProvider>
         </PaseoApiProvider>
       </QueryClientProvider>
-    </InstallationContexts>
+    </PluginInstallationServerIdContext.Provider>
   );
 }

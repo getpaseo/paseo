@@ -4,7 +4,7 @@ import { usePluginRuntimeContextBridge } from "@getpaseo/plugin/client/host";
 import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from "react";
 import { useAssistantFileLinkEnvironmentBridge } from "@/assistant-file-links";
 import { ToastApiProvider, useToast as useAppToast } from "@/contexts/toast-api-context";
-import { usePluginInstallationBridge } from "../installation-provider";
+import { usePluginInstallationServerIdBridge } from "../installation-provider";
 
 interface ModalContextValue {
   open: boolean;
@@ -42,17 +42,17 @@ function ModalContent({
   const queryClient = useQueryClient();
   const toast = useAppToast();
   const bridgePluginRuntime = usePluginRuntimeContextBridge();
-  const bridgePluginInstallation = usePluginInstallationBridge();
+  const bridgePluginServerId = usePluginInstallationServerIdBridge();
   const bridgeFileLinkEnvironment = useAssistantFileLinkEnvironmentBridge();
   const contextBridge = useCallback(
     (content: ReactNode) => (
       <QueryClientProvider client={queryClient}>
         <ToastApiProvider api={toast}>
-          {bridgeFileLinkEnvironment(bridgePluginInstallation(bridgePluginRuntime(content)))}
+          {bridgeFileLinkEnvironment(bridgePluginServerId(bridgePluginRuntime(content)))}
         </ToastApiProvider>
       </QueryClientProvider>
     ),
-    [bridgeFileLinkEnvironment, bridgePluginInstallation, bridgePluginRuntime, queryClient, toast],
+    [bridgeFileLinkEnvironment, bridgePluginRuntime, bridgePluginServerId, queryClient, toast],
   );
   const { AdaptiveModalSheet } =
     require("../../components/adaptive-modal-sheet") as typeof import("../../components/adaptive-modal-sheet");

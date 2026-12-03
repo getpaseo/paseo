@@ -1,13 +1,13 @@
 {
-  "name": "@getpaseo/plugin-example-agent-timeline",
+  "name": "@getpaseo/plugin-example-agent-chat",
   "version": "0.1.0",
-  "description": "Paseo plugin example: an agent list beside an embedded agent timeline",
+  "description": "Paseo plugin example: an agent list beside an embedded agent chat",
   "homepage": "https://paseo.sh/docs/plugins",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/getpaseo/paseo.git",
-    "directory": "plugin-examples/agent-timeline"
+    "directory": "plugin-examples/agent-chat"
   },
   "files": [
     "paseo-plugin.json",

@@ -7,24 +7,23 @@ import { seedMockAgentWorkspace, type MockAgentWorkspace } from "../support/help
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 
-const PLUGIN_ID = "agent-timeline-scope-e2e";
+const PLUGIN_ID = "agent-chat-focus-e2e";
 const SCREEN_TITLE = "Embeds";
 const PHONE = { width: 390, height: 844 };
 
 interface EmbedComposer {
-  controls?: "all" | "none" | Record<string, "shown" | "hidden">;
-  items?: "all" | "none" | string[];
+  controls?: "all" | "none";
 }
 
 /**
- * A screen with one `AgentTimeline` per agent under a header of its own, plus a client slash
- * command and two composer items, so the embed's scope has something to hide. A button opens the
- * first agent's timeline in a plugin modal too.
+ * A screen with one `AgentChat` per agent under a header of its own, plus a client slash command
+ * that a full composer runs and a `controls: "none"` composer sends as text. A button opens the
+ * first agent's chat in a plugin modal too.
  */
 function pluginSource(input: { agentIds: string[]; composer: EmbedComposer }): string {
   return `import { useCallback } from "react";
 import { Pressable, Text, View } from "react-native";
-import { AgentTimeline, Modal, SidebarRow, Toggle } from "@getpaseo/plugin/client/ui";
+import { AgentChat, Modal, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 
 const AGENT_IDS = ${JSON.stringify(input.agentIds)};
@@ -40,13 +39,13 @@ function Embeds() {
       </Pressable>
       <Modal title="Agent in a modal" open={modalOpen} onOpenChange={setModalOpen}>
         <Modal.Content scrollable={false}>
-          <AgentTimeline agentId={AGENT_IDS[0]} composer={COMPOSER} testID="modal-embed" />
+          <AgentChat agentId={AGENT_IDS[0]} composer={COMPOSER} testID="modal-embed" />
         </Modal.Content>
       </Modal>
       <View style={{ flex: 1, flexDirection: "row" }}>
         {AGENT_IDS.map((agentId) => (
           <View key={agentId} style={{ flex: 1, minWidth: 0 }}>
-            <AgentTimeline agentId={agentId} composer={COMPOSER} testID={"embed-" + agentId} />
+            <AgentChat agentId={agentId} composer={COMPOSER} testID={"embed-" + agentId} />
           </View>
         ))}
       </View>
@@ -59,24 +58,9 @@ function EmbedsItem({ currentScreen, openScreen }) {
   return <SidebarRow icon="Bot" active={currentScreen?.screenId === "main"} onPress={open} />;
 }
 
-function Flag({ title }) {
-  const [value, setValue] = useState(false);
-  return <Toggle title={title} icon="Flag" value={value} onValueChange={({ value: next }) => setValue(next)} />;
-}
-
-function Alpha() {
-  return <Flag title="Alpha flag" />;
-}
-
-function Beta() {
-  return <Flag title="Beta flag" />;
-}
-
 export default function contribute(plugin) {
   plugin.addScreen({ id: "main", title: "${SCREEN_TITLE}", Component: Embeds });
   plugin.addSidebarHeaderItem({ id: "main", title: "${SCREEN_TITLE}", Component: EmbedsItem });
-  plugin.addComposerItem({ id: "alpha", Component: Alpha });
-  plugin.addComposerItem({ id: "beta", Component: Beta });
   plugin.addSlashCommand({
     name: "stamp",
     context: "agent",
@@ -101,12 +85,12 @@ async function withEmbeds(
   const agents: MockAgentWorkspace[] = [];
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previous = await client.getDaemonConfig();
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-agent-timeline-scope-"));
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-agent-chat-focus-"));
   try {
     for (const agent of input.agents) {
       agents.push(
         await seedMockAgentWorkspace({
-          repoPrefix: "agent-timeline-scope-",
+          repoPrefix: "agent-chat-focus-",
           title: agent.title,
           model: agent.model,
           initialPrompt: agent.prompt,
@@ -214,54 +198,7 @@ test("Escape interrupts only the embed that has focus", async ({ page }) => {
   );
 });
 
-test("a phone-width embed without the model picker keeps its other controls", async ({ page }) => {
-  test.setTimeout(180_000);
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await withEmbeds(
-    page,
-    {
-      agents: [{ title: "Compact agent", model: "e2e-fast-stream", prompt: "Say hello." }],
-      composer: { controls: { model: "hidden" } },
-    },
-    async ({ agents: [agent], embed }) => {
-      await page.setViewportSize(PHONE);
-      const toolbar = embed(agent.agentId).getByTestId("agent-controls-toolbar");
-      await expect(toolbar).toBeVisible();
-      await toolbar.getByRole("button", { name: "Open agent features", exact: true }).click();
-      // The Agent settings drawer lands at the app root, outside the embed, without a Model row.
-      const sheet = page.getByTestId("agent-controls-settings-list");
-      await expect(sheet).toBeVisible();
-      await expect(page.getByTestId("agent-controls-model")).toHaveCount(0);
-      await expect(sheet.getByTestId("mode-control")).toBeVisible();
-      await expect(sheet.getByRole("button", { name: "Alpha flag", exact: true })).toBeVisible();
-      await expect(sheet.getByRole("button", { name: "Beta flag", exact: true })).toBeVisible();
-    },
-  );
-});
-
-test("a phone-width embed's control sheet shows only the items the plugin named", async ({
-  page,
-}) => {
-  test.setTimeout(180_000);
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await withEmbeds(
-    page,
-    {
-      agents: [{ title: "Items agent", model: "e2e-fast-stream", prompt: "Say hello." }],
-      composer: { items: ["alpha"] },
-    },
-    async ({ agents: [agent], embed }) => {
-      await page.setViewportSize(PHONE);
-      const toolbar = embed(agent.agentId).getByTestId("agent-controls-toolbar");
-      await toolbar.getByRole("button", { name: /^Select model/ }).click();
-      const list = page.getByTestId("agent-controls-settings-list");
-      await expect(list.getByRole("button", { name: "Alpha flag", exact: true })).toBeVisible();
-      await expect(list.getByRole("button", { name: "Beta flag", exact: true })).toHaveCount(0);
-    },
-  );
-});
-
-test("a phone-width plugin modal shows an agent's timeline", async ({ page }) => {
+test("a phone-width plugin modal shows an agent's chat", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   await withEmbeds(

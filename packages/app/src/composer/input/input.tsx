@@ -89,8 +89,7 @@ import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useComposerHeight } from "./height";
 import { ComposerInputPresentation } from "./presentation";
-import type { ComposerInputMode } from "@/composer/input-mode";
-import { useComposerPresentation } from "@/composer/controls-scope";
+import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { pasteLinkedClipboardText } from "@/composer/pasted-text";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
 import {
@@ -1377,7 +1376,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       submitLabel,
     } = resolveMessageInputProps(props);
     const { isPaneFocused } = useComposerKeyboardScope();
-    const mode = useComposerPresentation(inputMode);
+    const mode = resolveComposerInputMode(inputMode);
     const { t } = useTranslation();
     const isCompact = useIsCompactFormFactor();
     const { height: windowHeight } = useWindowDimensions();

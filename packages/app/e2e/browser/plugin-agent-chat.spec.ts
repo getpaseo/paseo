@@ -4,12 +4,12 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 
-const PLUGIN_ID = "agent-timeline-example";
+const PLUGIN_ID = "agent-chat-example";
 const AGENT_TITLE = "Billing retries";
 const FIRST_PROMPT = "Summarize the billing retry failures.";
 
 function embed(page: Page) {
-  return page.getByTestId("example-agent-timeline");
+  return page.getByTestId("example-agent-chat");
 }
 
 async function openAgentInEmbed(page: Page): Promise<void> {
@@ -27,28 +27,28 @@ async function sendFromEmbed(page: Page, text: string): Promise<void> {
   await box.press("Enter");
 }
 
-test.describe("AgentTimeline", () => {
-  test("a plugin screen embeds an agent's timeline with the composer it chose", async ({
+test.describe("AgentChat", () => {
+  test("a plugin screen embeds an agent's chat with the composer it chose", async ({
     page,
     context,
   }) => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 1280, height: 800 });
     const agent = await seedMockAgentWorkspace({
-      repoPrefix: "plugin-agent-timeline-",
+      repoPrefix: "plugin-agent-chat-",
       title: AGENT_TITLE,
       initialPrompt: FIRST_PROMPT,
     });
     const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
     const previous = await client.getDaemonConfig();
-    const example = await copyPluginExample("agent-timeline");
+    const example = await copyPluginExample("agent-chat");
     try {
       await agent.client.waitForFinish(agent.agentId, 30_000);
       await client.patchDaemonConfig({ pluginsEnabled: true });
       await client.installDirectoryPlugin(example.directory);
       await openAgentInEmbed(page);
 
-      await test.step("the simple composer is a message box and Send", async () => {
+      await test.step("controls: none is a message box and Send", async () => {
         await expect(embed(page).getByTestId("user-message")).toContainText(FIRST_PROMPT);
         await expect(embed(page).getByTestId("assistant-message").first()).toBeVisible();
         await expect(
@@ -58,8 +58,8 @@ test.describe("AgentTimeline", () => {
         await expect(embed(page).getByTestId("message-input-attach-button")).toHaveCount(0);
         await expect(embed(page).getByTestId("context-window-meter")).toHaveCount(0);
         const choices = await page.getByTestId("example-composer-choices").boundingBox();
-        const timeline = await embed(page).boundingBox();
-        expect(timeline!.y).toBeGreaterThanOrEqual(choices!.y + choices!.height);
+        const chat = await embed(page).boundingBox();
+        expect(chat!.y).toBeGreaterThanOrEqual(choices!.y + choices!.height);
       });
 
       await test.step("a message sent from the embed streams into it", async () => {
@@ -78,14 +78,14 @@ test.describe("AgentTimeline", () => {
         expect(fetched?.agent.archivedAt ?? null).toBeNull();
       });
 
-      await test.step("the full composer hides only the controls the plugin named", async () => {
+      await test.step("the full composer is the agent tab's", async () => {
         await page.getByRole("button", { name: "Full", exact: true }).click();
         await expect(embed(page).getByTestId("agent-controls-toolbar")).toBeVisible();
-        await expect(embed(page).getByTestId("message-input-attach-button")).toHaveCount(0);
+        await expect(embed(page).getByTestId("message-input-attach-button")).toBeVisible();
         await expect(embed(page).getByTestId("context-window-meter")).toBeVisible();
       });
 
-      await test.step("composer={false} shows the timeline without a composer", async () => {
+      await test.step("composer={false} shows the conversation without a composer", async () => {
         await page.getByRole("button", { name: "No composer", exact: true }).click();
         await expect(embed(page).getByTestId("user-message").first()).toContainText(FIRST_PROMPT);
         await expect(embed(page).getByRole("textbox", { name: "Message agent..." })).toHaveCount(0);

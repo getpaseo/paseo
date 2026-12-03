@@ -31,6 +31,7 @@ import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RetainedChatContent } from "./retained-chat-content";
 import { Composer } from "@/composer";
+import type { ComposerInputMode } from "@/composer/input-mode";
 import { AgentCommandsProvider } from "@/agent-commands";
 import {
   useComposerEditingSession,
@@ -352,21 +353,33 @@ function resolveConversationAgentId(target: ConversationTarget): string | undefi
 
 /**
  * Where a conversation is shown. A pane is a workspace tab or sheet; an embed is a plugin's
- * `AgentTimeline`, which has no tab to retarget or close and shows a composer only when asked.
+ * `AgentChat`, which has no tab to retarget or close and shows a composer only when asked.
  * `id` names the viewer: the tab in a pane, the embed instance otherwise.
  */
 export type ConversationSurface =
   | { kind: "pane"; id: string; host: PaneHost }
-  | { kind: "embed"; id: string; composer: EmbeddedComposerOptions | null };
+  | {
+      kind: "embed";
+      id: string;
+      composer: EmbeddedComposer | null;
+      /** The pane or screen around the embed is the one in front. */
+      isActive: boolean;
+    };
 
-export interface EmbeddedComposerOptions {
+export interface EmbeddedComposer {
+  /** `chat` is the agent tab's composer; `message` is a text box and Send. */
+  inputMode: Extract<ComposerInputMode, "chat" | "message">;
   /** Replaces the default placeholder. */
   placeholder: string | undefined;
 }
 
-/** An embed with a composer is where the user acts on the agent, with key focus or without. */
+/**
+ * An embed with a composer is where the user acts on the agent, so while it is in front it clears
+ * "needs attention" without key focus. One without a composer is a preview: a plugin can show many
+ * at once, and a glance is not the user handling the agent.
+ */
 function surfaceClearsAttention(surface: ConversationSurface, isPaneFocused: boolean): boolean {
-  return surface.kind === "embed" ? surface.composer !== null : isPaneFocused;
+  return surface.kind === "embed" ? surface.composer !== null && surface.isActive : isPaneFocused;
 }
 
 /** The track's pills open tabs and sheets of the workspace, which an embed is not in. */
@@ -1780,54 +1793,29 @@ const AgentComposerSection = memo(function AgentComposerSection({
   if (isArchivingCurrentAgent) {
     return null;
   }
-  if (surface.kind === "embed") {
-    return (
-      <EmbeddedAgentComposer
-        agentId={agentId}
-        isPaneFocused={isPaneFocused}
-        placeholder={surface.composer?.placeholder}
-        serverId={serverId}
-        cwd={cwd}
-        agentInputDraft={agentInputDraft}
-        editingSession={editingSession}
-        onAttentionInputFocus={onAttentionInputFocus}
-        onAttentionPromptSend={onAttentionPromptSend}
-        onComposerHeightChange={onComposerHeightChange}
-        onMessageSent={onMessageSent}
-      />
-    );
-  }
 
-  return (
-    <ActiveAgentComposer
-      agentId={agentId}
-      serverId={serverId}
-      isPaneFocused={isPaneFocused}
-      cwd={cwd}
-      isSubmitLoading={isSubmitLoading}
-      agentInputDraft={agentInputDraft}
-      editingSession={editingSession}
-      onAttentionInputFocus={onAttentionInputFocus}
-      onAttentionPromptSend={onAttentionPromptSend}
-      onComposerHeightChange={onComposerHeightChange}
-      onMessageSent={onMessageSent}
-    />
-  );
+  const composer: AgentComposerProps = {
+    agentId,
+    serverId,
+    isPaneFocused,
+    cwd,
+    isSubmitLoading,
+    agentInputDraft,
+    editingSession,
+    onAttentionInputFocus,
+    onAttentionPromptSend,
+    onComposerHeightChange,
+    onMessageSent,
+  };
+  if (surface.kind === "embed") {
+    return surface.composer ? (
+      <EmbeddedAgentComposer {...composer} options={surface.composer} />
+    ) : null;
+  }
+  return <PaneAgentComposer {...composer} />;
 });
 
-function ActiveAgentComposer({
-  agentId,
-  serverId,
-  isPaneFocused,
-  cwd,
-  isSubmitLoading,
-  agentInputDraft,
-  editingSession,
-  onAttentionInputFocus,
-  onAttentionPromptSend,
-  onComposerHeightChange,
-  onMessageSent,
-}: {
+interface AgentComposerProps {
   agentId: string;
   serverId: string;
   isPaneFocused: boolean;
@@ -1839,12 +1827,83 @@ function ActiveAgentComposer({
   onAttentionPromptSend: () => void;
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
-}) {
+}
+
+/** What differs between the composer of a workspace tab and that of an embed. */
+interface AgentComposerSurfaceProps {
+  workspaceId: string | null;
+  onClientSlashCommand: (command: ClientSlashCommand) => Promise<void>;
+  attachmentScopeKeys?: readonly string[];
+  onOpenWorkspaceAttachment?: (attachment: WorkspaceComposerAttachment) => void;
+  autoFocus: boolean;
+  inputMode?: ComposerInputMode;
+  placeholder?: string;
+}
+
+function AgentComposer({
+  agentId,
+  serverId,
+  isPaneFocused,
+  cwd,
+  isSubmitLoading,
+  agentInputDraft,
+  editingSession,
+  onAttentionInputFocus,
+  onAttentionPromptSend,
+  onComposerHeightChange,
+  onMessageSent,
+  workspaceId,
+  onClientSlashCommand,
+  attachmentScopeKeys,
+  onOpenWorkspaceAttachment,
+  autoFocus,
+  inputMode,
+  placeholder,
+}: AgentComposerProps & AgentComposerSurfaceProps) {
   const isCompactFormFactor = useIsCompactFormFactor();
   const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
     COMPACT_CONTENT_WIDTH,
     { initialIsBelow: isCompactFormFactor },
   );
+  return (
+    <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
+      <Composer
+        agentId={agentId}
+        serverId={serverId}
+        workspaceId={workspaceId}
+        blurOnSubmit={isNative}
+        isPaneFocused={isPaneFocused}
+        textSource={agentInputDraft.textSource}
+        onChangeText={agentInputDraft.editText}
+        textReplacement={agentInputDraft.textReplacement}
+        attachments={agentInputDraft.attachments}
+        attachmentScopeKeys={attachmentScopeKeys}
+        onOpenWorkspaceAttachment={onOpenWorkspaceAttachment}
+        onChangeAttachments={agentInputDraft.setAttachments}
+        cwd={cwd}
+        getDraftRevision={agentInputDraft.getRevision}
+        clearDraft={agentInputDraft.clear}
+        editingSession={editingSession}
+        autoFocus={autoFocus}
+        autoFocusKey={String(agentInputDraft.attachmentFocusRequestId)}
+        isSubmitLoading={isSubmitLoading}
+        onAttentionInputFocus={onAttentionInputFocus}
+        onAttentionPromptSend={onAttentionPromptSend}
+        onComposerHeightChange={onComposerHeightChange}
+        onMessageSent={onMessageSent}
+        onClientSlashCommand={onClientSlashCommand}
+        inputMode={inputMode}
+        placeholder={placeholder}
+        isCompactLayout={isCompactComposerLayout}
+      />
+    </View>
+  );
+}
+
+/** A workspace tab's composer: `/exit` and `/clear` close or retarget the tab. */
+function PaneAgentComposer(props: AgentComposerProps) {
+  const { agentId, serverId, cwd } = props;
+  const isCompactFormFactor = useIsCompactFormFactor();
   const paneContext = usePaneContext();
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const { workspaceId, tabId, retargetCurrentTab } = paneContext;
@@ -1914,79 +1973,32 @@ function ActiveAgentComposer({
   );
 
   return (
-    <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
-      <Composer
-        agentId={agentId}
-        serverId={serverId}
-        workspaceId={workspaceId}
-        blurOnSubmit={isNative}
-        isPaneFocused={isPaneFocused}
-        textSource={agentInputDraft.textSource}
-        onChangeText={agentInputDraft.editText}
-        textReplacement={agentInputDraft.textReplacement}
-        attachments={agentInputDraft.attachments}
-        attachmentScopeKeys={attachmentScopeKeys}
-        onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
-        onChangeAttachments={agentInputDraft.setAttachments}
-        cwd={cwd}
-        getDraftRevision={agentInputDraft.getRevision}
-        clearDraft={agentInputDraft.clear}
-        editingSession={editingSession}
-        autoFocus
-        autoFocusKey={String(agentInputDraft.attachmentFocusRequestId)}
-        isSubmitLoading={isSubmitLoading}
-        onAttentionInputFocus={onAttentionInputFocus}
-        onAttentionPromptSend={onAttentionPromptSend}
-        onComposerHeightChange={onComposerHeightChange}
-        onMessageSent={onMessageSent}
-        onClientSlashCommand={handleClientSlashCommand}
-        isCompactLayout={isCompactComposerLayout}
-      />
-    </View>
+    <AgentComposer
+      {...props}
+      workspaceId={workspaceId}
+      onClientSlashCommand={handleClientSlashCommand}
+      attachmentScopeKeys={attachmentScopeKeys}
+      onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
+      autoFocus
+    />
   );
 }
 
 /**
- * The composer of an embedded timeline. It has no tab: `/clear` archives the agent and opens a
- * fresh draft in the agent's workspace, as forking to a tab does. The composer runs client commands
- * only where the controls scope allows them, so the plain message box sends every text as typed.
+ * The composer of an embed. It has no tab: `/clear` archives the agent and opens a fresh draft in
+ * the agent's workspace, as forking to a tab does. It does not take focus on mount; the plugin's
+ * screen decides where the user starts.
  */
 function EmbeddedAgentComposer({
-  agentId,
-  isPaneFocused,
-  placeholder,
-  serverId,
-  cwd,
-  agentInputDraft,
-  editingSession,
-  onAttentionInputFocus,
-  onAttentionPromptSend,
-  onComposerHeightChange,
-  onMessageSent,
-}: {
-  agentId: string;
-  /** The embed has the user's focus, so its composer owns the key handlers. */
-  isPaneFocused: boolean;
-  placeholder: string | undefined;
-  serverId: string;
-  cwd: string;
-  agentInputDraft: AgentInputDraft;
-  editingSession: ComposerEditingSession;
-  onAttentionInputFocus: () => void;
-  onAttentionPromptSend: () => void;
-  onComposerHeightChange: (height: number) => void;
-  onMessageSent: () => void;
-}) {
-  const isCompactFormFactor = useIsCompactFormFactor();
-  const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
-    COMPACT_CONTENT_WIDTH,
-    { initialIsBelow: isCompactFormFactor },
-  );
+  options,
+  ...props
+}: AgentComposerProps & { options: EmbeddedComposer }) {
+  const { agentId, serverId } = props;
   const workspaceId = useSessionStore(
     (state) => resolveChatAgentFromSession(state, serverId, agentId)?.workspaceId ?? null,
   );
   const { archiveAgent } = useArchiveAgent();
-  const runClientSlashCommand = useCallback(
+  const handleClientSlashCommand = useCallback(
     async (command: ClientSlashCommand) => {
       const agent = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
       if (!agent) {
@@ -2008,30 +2020,14 @@ function EmbeddedAgentComposer({
   );
 
   return (
-    <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
-      <Composer
-        agentId={agentId}
-        serverId={serverId}
-        workspaceId={workspaceId}
-        blurOnSubmit={isNative}
-        isPaneFocused={isPaneFocused}
-        textSource={agentInputDraft.textSource}
-        onChangeText={agentInputDraft.editText}
-        textReplacement={agentInputDraft.textReplacement}
-        attachments={agentInputDraft.attachments}
-        onChangeAttachments={agentInputDraft.setAttachments}
-        cwd={cwd}
-        clearDraft={agentInputDraft.clear}
-        editingSession={editingSession}
-        onAttentionInputFocus={onAttentionInputFocus}
-        onAttentionPromptSend={onAttentionPromptSend}
-        onComposerHeightChange={onComposerHeightChange}
-        onMessageSent={onMessageSent}
-        onClientSlashCommand={runClientSlashCommand}
-        placeholder={placeholder}
-        isCompactLayout={isCompactComposerLayout}
-      />
-    </View>
+    <AgentComposer
+      {...props}
+      workspaceId={workspaceId}
+      onClientSlashCommand={handleClientSlashCommand}
+      autoFocus={false}
+      inputMode={options.inputMode}
+      placeholder={options.placeholder}
+    />
   );
 }
 

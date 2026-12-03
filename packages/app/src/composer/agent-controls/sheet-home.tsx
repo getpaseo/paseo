@@ -61,8 +61,8 @@ export function AgentSheetHome({
 }: {
   controls: AgentSheetControls;
   disabled: boolean;
-  /** The Model row; null when the host hides the model picker. */
-  topCard: ReactNode | null;
+  /** The Model row. */
+  topCard: ReactNode;
   /** Drawn after the controls, such as plugin items. */
   footer?: ReactNode;
   onOpenSelect: (controlId: string) => void;
@@ -88,7 +88,7 @@ export function AgentSheetHome({
       {/* Themed insets sit on a View: the sheet scroller drops a themed contentContainerStyle on web. */}
       <View style={styles.content}>
         <ListSettingsRows>
-          {topCard ? <View style={styles.block}>{topCard}</View> : null}
+          <View style={styles.block}>{topCard}</View>
           {blocks.map((block) => (
             <HomeBlock
               key={blockKey(block)}
@@ -360,11 +360,7 @@ export function SelectChoiceRow({
 }): ReactElement {
   const { pending, run } = usePendingRun();
   const option = useMemo<ComboboxOption>(
-    () => ({
-      id: choice.value,
-      label: choice.label,
-      description: choice.description,
-    }),
+    () => ({ id: choice.value, label: choice.label, description: choice.description }),
     [choice],
   );
   const selected = option.id === (item.value ?? "");
@@ -373,12 +369,7 @@ export function SelectChoiceRow({
     onPicked?.();
   }, [item, onPicked, option.id, run]);
   if (item.renderOption) {
-    return item.renderOption({
-      option,
-      selected,
-      active: false,
-      onPress: handlePress,
-    });
+    return item.renderOption({ option, selected, active: false, onPress: handlePress });
   }
   return (
     <SheetRadioRow

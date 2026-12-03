@@ -1452,14 +1452,14 @@ The component adds no page padding or scroll container. Use a surrounding layout
 scroll view when needed. Fetching content and showing loading or error states belong
 to your plugin.
 
-### Agent timeline
+### Agent chat
 
-Import `AgentTimeline` from `@getpaseo/plugin/client/ui` to show an agent's timeline the way its
-tab shows it, inside a screen, panel, or modal. This screen lists agents on the left and talks to
-the selected one on the right through a plain message box:
+Import `AgentChat` from `@getpaseo/plugin/client/ui` to show an agent's conversation the way its
+tab shows it, inside a screen, panel, or modal, without the tab's header. This screen lists agents
+on the left and talks to the selected one on the right through a plain message box:
 
 ```tsx
-import { AgentTimeline } from "@getpaseo/plugin/client/ui";
+import { AgentChat } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { View } from "react-native";
 import { AgentList } from "./agent-list";
@@ -1469,67 +1469,64 @@ export function Overseer() {
   return (
     <View style={{ flex: 1, flexDirection: "row" }}>
       <AgentList selected={agentId} onSelect={setAgentId} />
-      {agentId ? <AgentTimeline agentId={agentId} composer={{ controls: "none" }} /> : null}
+      {agentId ? <AgentChat agentId={agentId} composer={{ controls: "none" }} /> : null}
     </View>
   );
 }
 ```
 
-| Prop       | Default                  | Meaning                                                                 |
-| ---------- | ------------------------ | ----------------------------------------------------------------------- |
-| `agentId`  | Required                 | The agent to show.                                                      |
-| `serverId` | The surface's host       | The host the agent runs on.                                             |
-| `composer` | The agent tab's composer | `false` shows the timeline without a composer; an object configures it. |
-| `testID`   | None                     | Test identifier for the timeline's root.                                |
+| Prop       | Default                        | Meaning                                                                     |
+| ---------- | ------------------------------ | --------------------------------------------------------------------------- |
+| `agentId`  | Required                       | The agent to show.                                                          |
+| `hostId`   | The plugin installation's host | The host the agent runs on.                                                 |
+| `composer` | The agent tab's composer       | `false` shows the conversation without a composer; an object configures it. |
+| `testID`   | None                           | Test identifier for the chat's root.                                        |
 
 `composer` takes:
 
-| Field         | Values                                                                            | Meaning                                                                                                                                                                           |
-| ------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `controls`    | `"all"` (default), `"none"`, or `{ model, mode, thinking, options, attachments }` | `"none"` leaves a message box and Send. The object hides each control set to `"hidden"`; an omitted control is shown. Hiding `attachments` also refuses pasted and dropped files. |
-| `items`       | `"all"` (default), `"none"`, or a list of item IDs                                | [Composer items](#composer-items) in the toolbar. A list keeps only your plugin's items with those IDs. Ignored with `controls: "none"`.                                          |
-| `placeholder` | A string                                                                          | Replaces the message box's placeholder.                                                                                                                                           |
+| Field         | Values                        | Meaning                                                                                                                                                                                             |
+| ------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `controls`    | `"all"` (default) or `"none"` | `"all"` is the agent tab's composer. `"none"` leaves a text box and Send: no model, mode, or thinking controls, no attachments (pasted and dropped files too), voice, autocomplete, or usage meter. |
+| `placeholder` | A string                      | Replaces the text box's placeholder.                                                                                                                                                                |
 
-The timeline is the host's own: [timeline items](#timeline-items) your plugin and others
-contribute, older history as the user scrolls up, streaming, and the loading, error, and archived
-states. The component fills its parent and adds no header; the composer sits at its bottom. On
-compact layouts give it the whole screen, as the example's list and timeline take turns doing.
+The conversation is the host's own: [timeline items](#timeline-items) your plugin and others
+contribute, older history as the user scrolls up, streaming, permissions, rewind, and the loading,
+error, and archived states. The component fills its parent and adds no header; the composer sits at
+its bottom and moves above the on-screen keyboard. On compact layouts give it the whole screen, as
+the example's list and chat take turns doing.
 
 Behavior that differs from the agent's tab:
 
-- **Permissions and questions.** The user answers them in the timeline, with or without a
-  composer, as in the agent's tab.
-- **Needs attention.** A timeline with a composer clears the agent's attention when it is shown,
-  like a focused tab. A timeline without one never clears it, so a page of previews doesn't hide
-  agents that need the user.
+- **Permissions and questions.** The user answers them in the chat, with or without a composer.
+- **Needs attention.** A chat with a composer clears the agent's attention while it is shown, like
+  a focused tab. A chat without one never clears it, so a page of previews doesn't hide agents that
+  need the user.
+- **Keyboard.** With several chats on one screen, the one the user last pressed or typed in owns
+  Escape (interrupt) and send, as a focused pane does in a workspace.
 - **Slash text.** With `controls: "none"` everything the user types, including `/exit` and
-  `/clear`, is sent to the agent as written. With the toolbar, `/exit` archives the agent and
-  `/clear` archives it and opens a fresh draft in its workspace, which leaves your screen.
+  `/clear`, is sent to the agent as written. With the tab's composer, `/exit` archives the agent
+  and `/clear` archives it and opens a fresh draft in its workspace, which leaves your screen.
 - **No pill track.** Tasks, subagents, and [composer pills](#composer-pills) open tabs and sheets
-  of a workspace, so the timeline does not show them.
+  of a workspace, so the chat does not show them.
 
-Showing an agent that is also open in a tab, or in several timelines, adds no work: Paseo keeps one
+Showing an agent that is also open in a tab, or in several chats, adds no work: Paseo keeps one
 live subscription per agent.
 
-Hiding the model control changes this view only. The user can still change the model from the
-agent's tab. To choose the model, call `setModel` on the agent's composer from
-[`useComposers({ agentId })`](#reach-a-composer-by-reference).
-
-`AgentTimeline` needs Paseo 0.16.0 or later. Declare `"requirements": { "paseo": ">=0.16.0" }`,
-or keep supporting older apps, where the export is undefined, by checking for it:
+Apps older than this API have no `AgentChat`; the export is undefined there. Check for it and fall
+back to the agent's tab:
 
 ```tsx
 {
-  typeof AgentTimeline === "function" ? (
-    <AgentTimeline agentId={agentId} composer={{ controls: "none" }} />
+  typeof AgentChat === "function" ? (
+    <AgentChat agentId={agentId} composer={{ controls: "none" }} />
   ) : (
     <Button title="Open agent" onPress={() => navigation?.openAgent({ agentId })} />
   );
 }
 ```
 
-The runnable [agent timeline example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-timeline)
-switches between the message box, the toolbar with attachments hidden, and no composer.
+The runnable [agent chat example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-chat)
+switches between the message box, the tab's composer, and no composer.
 
 ### Modal
 
