@@ -7121,7 +7121,7 @@ test("peer sends wait for a manual restore to acquire an interactive session", a
         throw new Error("Manual send finished before opening the provider session");
       }),
     ]);
-    expect((await storage.get(recipient.id))?.archivedAt).toBeNull();
+    expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
     expect(manager.hasPendingSendRestore(recipient.id)).toBe(true);
 
     await session.handleMessage({ ...peer, requestId: "peer-during-restore" });

@@ -4298,7 +4298,7 @@ describe("send_agent_prompt MCP tool", () => {
           throw new Error("Manual send finished before interactive open");
         }),
       ]);
-      expect((await storage.get(recipient.id))?.archivedAt).toBeNull();
+      expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
       expect(manager.hasPendingSendRestore(recipient.id)).toBe(true);
 
       releaseRegistration.resolve();

@@ -1035,6 +1035,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (dependencies.recipientStatus) await requireActivePeerRecipient(item.recipientId);
       if (isWithdrawn(item)) throw new ArchivedAgentMessageError(item.recipientId);
     } catch (error) {
+      item.persisted = false;
       await store.remove(item.recipientId, [item.id]);
       throw error;
     }
@@ -1087,8 +1088,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (result.status === "conflict") throw new Error("agent_request_key_conflict");
       if (result.status === "full")
         throw new Error(`Agent ${recipientId} already has ${result.limit} queued messages`);
-      if (!item.unarchive) await verifySavedPeer(item);
       item.persisted = true;
+      if (!item.unarchive) await verifySavedPeer(item);
       // A dispatch the store never saw removed already reached the recipient.
       if (result.status === "duplicate" && result.record.state === "dispatching")
         claim(item, "turn_started");

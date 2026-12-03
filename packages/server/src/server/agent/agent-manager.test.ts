@@ -7606,7 +7606,8 @@ async function setupFailedInteractiveRestore(
   const workdir = mkdtempSync(join(tmpdir(), "agent-history-archive-rollback-"));
   const cwd = join(workdir, "checkout");
   mkdirSync(cwd);
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
   const pluginSessions = instructionPluginSessions(() => []);
   const interactiveOpenStarted = Promise.withResolvers<void>();
   const releaseInteractiveOpen = Promise.withResolvers<void>();
@@ -7675,6 +7676,7 @@ async function setupFailedInteractiveRestore(
       cleanup,
       manager,
       storage,
+      storagePath,
       release: releaseInteractiveOpen.resolve,
       async beginSend() {
         const send = sendPreparedPromptToAgent({
@@ -7708,6 +7710,53 @@ test("a send restores the archive timestamp when upgrading a history session fai
     expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
     expect(fixture.manager.getAgent(fixture.agentId)).toBeNull();
   } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("shutdown before interactive registration leaves the archived agent archived on restart", async () => {
+  const fixture = await setupFailedInteractiveRestore({ allowFirstOpen: true });
+  let send: ReturnType<typeof sendPreparedPromptToAgent> | undefined;
+  try {
+    ({ send } = await fixture.beginSend());
+    fixture.manager.prepareForShutdown();
+    await fixture.storage.flush();
+    // Read the crash image before the old process can run compensation.
+    const interruptedStorage = new AgentStorage(fixture.storagePath, logger);
+    expect((await interruptedStorage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
+
+    fixture.release();
+    await expect(send).rejects.toThrow("Agent manager is shutting down");
+    await fixture.manager.closeAgent(fixture.agentId);
+    await fixture.manager.flushForShutdown();
+    await fixture.storage.flush();
+
+    const nextStorage = new AgentStorage(fixture.storagePath, logger);
+    expect((await nextStorage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
+    const nextManager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: nextStorage,
+      logger,
+    });
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager: nextManager,
+        agentStorage: nextStorage,
+        agentId: fixture.agentId,
+        prompt: "Peer follow-up",
+        logger,
+        unarchive: false,
+        rejectIfArchived: true,
+      }),
+    ).rejects.toMatchObject({
+      name: "AbortError",
+      message: `Agent ${fixture.agentId} is archived`,
+    });
+    expect(nextManager.getAgent(fixture.agentId)).toBeNull();
+  } finally {
+    fixture.release();
+    await Promise.allSettled([send]);
+    await fixture.manager.flushForShutdown();
     await fixture.cleanup();
   }
 });
@@ -7884,7 +7933,8 @@ test("a failed interactive restore leaves independently admitted messages queued
   fixture.manager.setAgentArchivedCallback(onArchive);
   try {
     const { send } = await fixture.beginSend();
-    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBeNull();
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
+    expect(fixture.manager.hasPendingSendRestore(fixture.agentId)).toBe(true);
     const receipt = await delivery.enqueue({
       recipientId: fixture.agentId,
       text: "Independent work",
