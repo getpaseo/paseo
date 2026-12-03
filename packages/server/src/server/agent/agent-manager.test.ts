@@ -5894,13 +5894,14 @@ function stalePluginSessions() {
   };
 }
 
-async function createPluginChangeHarness() {
+async function createPluginChangeHarness(canStopRuntime?: () => Promise<boolean>) {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-plugin-change-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const sessions: CloseRecordingTestAgentSession[] = [];
   class RecordingClient extends TestAgentClient {
     override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
       const session = new CloseRecordingTestAgentSession(config);
+      Object.assign(session, { canStopRuntime });
       sessions.push(session);
       return session;
     }
@@ -5993,6 +5994,30 @@ test.each(Object.keys(backgroundWorkEvents))(
     expect(h.closedSessions()).toEqual([true, false]);
   },
 );
+
+test("a plugin launch change waits for provider work absent from the background inventory", async () => {
+  let safeToStop = false;
+  const h = await createPluginChangeHarness(async () => safeToStop);
+
+  h.markStale();
+  await h.prompt("while provider work runs");
+  expect(h.manager.listAgentBackgroundWork(h.agentId)).toEqual([]);
+  expect(h.closedSessions()).toEqual([false]);
+
+  safeToStop = true;
+  await h.prompt("after provider work ends");
+  expect(h.closedSessions()).toEqual([true, false]);
+});
+
+test("a failed provider safety probe keeps the session open and lets the prompt run", async () => {
+  const h = await createPluginChangeHarness(async () => {
+    throw new Error("Provider inventory is unavailable");
+  });
+
+  h.markStale();
+  await h.prompt("while provider runtime safety is unknown");
+  expect(h.closedSessions()).toEqual([false]);
+});
 
 test("a plugin change that alters the launch reopens an agent whose only background work is a heartbeat", async () => {
   const h = await createPluginChangeHarness();

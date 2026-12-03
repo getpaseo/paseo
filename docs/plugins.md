@@ -483,7 +483,8 @@ configuration; `agent.open.before` contributes launch-only `env`, `tools`, `mcpS
 each live session. A plugin start, stop, or reload reruns only that plugin's callback per session,
 swaps its tools in place, and reopens a session only when its launch would differ. A reopen closes
 the provider process, so a reload must not reopen agents the plugin does not change, and a changed
-launch waits until the agent's provider subagents and background work end.
+launch waits until the agent's provider subagents and background work end. If the provider cannot
+confirm that its runtime is safe to stop, the session stays open for the prompt.
 
 ### Launch wrap
 

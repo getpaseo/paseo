@@ -615,7 +615,8 @@ the session continues as if the plugin stopped.
   Provider subagents, background shells, and monitors that outlive the turn also finish first: the
   session reopens at the first idle prompt after they end. An agent that keeps a background process
   running, such as a dev server, stays on its old launch until that process ends or you apply the
-  change immediately.
+  change immediately. If the provider cannot confirm that its runtime is safe to stop, the session
+  stays open for the prompt.
   A callback whose result depends on `reason` always differs from a `create` open. Reverting the
   change before that prompt cancels the reopen.
 - If nothing differs, the session keeps running with its background work and subagents. A plugin
