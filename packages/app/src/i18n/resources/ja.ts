@@ -2158,6 +2158,51 @@ export const ja: TranslationResources = {
       daysAgo: "{{count}}日前",
     },
   },
+  hostRefusal: {
+    passwordRequired: {
+      title: "パスワードが必要です",
+      description: "接続するにはこのホストのパスワードを入力してください。",
+    },
+    incorrectPassword: {
+      title: "パスワードが正しくありません",
+      description: "保存されたパスワードがこのホストによって拒否されました。",
+    },
+    updateRequired: {
+      title: "接続するにはPaseoを更新してください",
+      incompatibleDescription: "このホストには新しいバージョンのPaseoが必要です。",
+      unsupportedAuthDescription:
+        "このホストには、このバージョンのPaseoでサポートされていないサインイン方法が必要です。",
+    },
+    pairingRequired: {
+      title: "ペアリングが必要です",
+      description: "接続するには、このデバイスをホストと再度ペアリングしてください。",
+    },
+    refusedByHost: {
+      title: "{{hostName}} によって接続が拒否されました",
+      description: "このホストの設定を確認して、もう一度お試しください。",
+    },
+    messageFromHost: "{{hostName}} からのメッセージ: 「{{message}}」",
+    shortStatus: {
+      passwordRequired: "パスワードが必要",
+      updateRequired: "更新が必要",
+      pairingRequired: "ペアリングが必要",
+      refused: "拒否されました",
+    },
+    actions: {
+      enterPassword: "パスワードを入力",
+      pairLink: "ペアリングリンクを貼り付け",
+      scanQr: "QRコードをスキャン",
+      checkForUpdates: "アップデートを確認",
+    },
+    passwordSheet: {
+      title: "{{hostName}} のパスワード",
+      label: "パスワード",
+      placeholder: "ホストのパスワードを入力",
+      connect: "接続",
+      connecting: "接続中...",
+      requiredError: "続行するにはパスワードを入力してください。",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "{{host}} のパスワード",

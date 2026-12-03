@@ -2173,6 +2173,51 @@ export const ru: TranslationResources = {
       daysAgo: "{{count}} дн назад",
     },
   },
+  hostRefusal: {
+    passwordRequired: {
+      title: "Требуется пароль",
+      description: "Введите пароль этого хоста для подключения.",
+    },
+    incorrectPassword: {
+      title: "Неверный пароль",
+      description: "Сохранённый пароль был отклонён этим хостом.",
+    },
+    updateRequired: {
+      title: "Обновите Paseo для подключения",
+      incompatibleDescription: "Для этого хоста требуется более новая версия Paseo.",
+      unsupportedAuthDescription:
+        "Этот хост требует способ входа, который не поддерживается этой версией Paseo.",
+    },
+    pairingRequired: {
+      title: "Требуется сопряжение",
+      description: "Повторно выполните сопряжение этого устройства с хостом для подключения.",
+    },
+    refusedByHost: {
+      title: "Подключение отклонено хостом {{hostName}}",
+      description: "Проверьте настройки этого хоста и повторите попытку.",
+    },
+    messageFromHost: "Сообщение от {{hostName}}: «{{message}}»",
+    shortStatus: {
+      passwordRequired: "Требуется пароль",
+      updateRequired: "Требуется обновление",
+      pairingRequired: "Требуется сопряжение",
+      refused: "Отклонено",
+    },
+    actions: {
+      enterPassword: "Ввести пароль",
+      pairLink: "Вставить ссылку сопряжения",
+      scanQr: "Сканировать QR-код",
+      checkForUpdates: "Проверить обновления",
+    },
+    passwordSheet: {
+      title: "Пароль для {{hostName}}",
+      label: "Пароль",
+      placeholder: "Введите пароль хоста",
+      connect: "Подключиться",
+      connecting: "Подключение...",
+      requiredError: "Введите пароль, чтобы продолжить.",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "Пароль для {{host}}",

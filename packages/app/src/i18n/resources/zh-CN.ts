@@ -2115,6 +2115,50 @@ export const zhCN: TranslationResources = {
       daysAgo: "{{count}} 天前",
     },
   },
+  hostRefusal: {
+    passwordRequired: {
+      title: "需要密码",
+      description: "输入此主机的密码以连接。",
+    },
+    incorrectPassword: {
+      title: "密码错误",
+      description: "已保存的密码被此主机拒绝。",
+    },
+    updateRequired: {
+      title: "更新 Paseo 以连接",
+      incompatibleDescription: "此主机需要更新版本的 Paseo。",
+      unsupportedAuthDescription: "此主机需要当前版本的 Paseo 不支持的登录方式。",
+    },
+    pairingRequired: {
+      title: "需要配对",
+      description: "请将此设备重新与此主机配对以连接。",
+    },
+    refusedByHost: {
+      title: "连接被 {{hostName}} 拒绝",
+      description: "请检查此主机的设置并重试。",
+    },
+    messageFromHost: "来自 {{hostName}} 的消息：“{{message}}”",
+    shortStatus: {
+      passwordRequired: "需要密码",
+      updateRequired: "需要更新",
+      pairingRequired: "需要配对",
+      refused: "已拒绝",
+    },
+    actions: {
+      enterPassword: "输入密码",
+      pairLink: "粘贴配对链接",
+      scanQr: "扫描二维码",
+      checkForUpdates: "检查更新",
+    },
+    passwordSheet: {
+      title: "{{hostName}} 的密码",
+      label: "密码",
+      placeholder: "输入主机密码",
+      connect: "连接",
+      connecting: "正在连接...",
+      requiredError: "请输入密码以继续。",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "{{host}} 的密码",

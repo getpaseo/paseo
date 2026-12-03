@@ -2151,6 +2151,51 @@ export const ko: TranslationResources = {
       daysAgo: "{{count}}일 전",
     },
   },
+  hostRefusal: {
+    passwordRequired: {
+      title: "비밀번호가 필요합니다",
+      description: "연결하려면 이 호스트의 비밀번호를 입력하세요.",
+    },
+    incorrectPassword: {
+      title: "비밀번호가 올바르지 않습니다",
+      description: "저장된 비밀번호가 이 호스트에서 거부되었습니다.",
+    },
+    updateRequired: {
+      title: "연결하려면 Paseo를 업데이트하세요",
+      incompatibleDescription: "이 호스트에는 최신 버전의 Paseo가 필요합니다.",
+      unsupportedAuthDescription:
+        "이 호스트에는 현재 버전의 Paseo에서 지원하지 않는 로그인 방식이 필요합니다.",
+    },
+    pairingRequired: {
+      title: "페어링이 필요합니다",
+      description: "연결하려면 이 기기를 호스트와 다시 페어링하세요.",
+    },
+    refusedByHost: {
+      title: "{{hostName}}에서 연결을 거부했습니다",
+      description: "이 호스트의 설정을 확인한 후 다시 시도하세요.",
+    },
+    messageFromHost: "{{hostName}}의 메시지: “{{message}}”",
+    shortStatus: {
+      passwordRequired: "비밀번호 필요",
+      updateRequired: "업데이트 필요",
+      pairingRequired: "페어링 필요",
+      refused: "거부됨",
+    },
+    actions: {
+      enterPassword: "비밀번호 입력",
+      pairLink: "페어링 링크 붙여넣기",
+      scanQr: "QR 코드 스캔",
+      checkForUpdates: "업데이트 확인",
+    },
+    passwordSheet: {
+      title: "{{hostName}} 비밀번호",
+      label: "비밀번호",
+      placeholder: "호스트 비밀번호 입력",
+      connect: "연결",
+      connecting: "연결 중...",
+      requiredError: "계속하려면 비밀번호를 입력하세요.",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "{{host}}의 비밀번호",

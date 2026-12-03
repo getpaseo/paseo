@@ -2192,6 +2192,51 @@ export const es: TranslationResources = {
       daysAgo: "hace {{count}} d",
     },
   },
+  hostRefusal: {
+    passwordRequired: {
+      title: "Contraseña requerida",
+      description: "Introduce la contraseña de este host para conectar.",
+    },
+    incorrectPassword: {
+      title: "Contraseña incorrecta",
+      description: "Este host rechazó la contraseña guardada.",
+    },
+    updateRequired: {
+      title: "Actualiza Paseo para conectar",
+      incompatibleDescription: "Este host requiere una versión más reciente de Paseo.",
+      unsupportedAuthDescription:
+        "Este host requiere un método de inicio de sesión que esta versión de Paseo no admite.",
+    },
+    pairingRequired: {
+      title: "Emparejamiento requerido",
+      description: "Vuelve a emparejar este dispositivo con el host para conectar.",
+    },
+    refusedByHost: {
+      title: "Conexión rechazada por {{hostName}}",
+      description: "Revisa la configuración de este host e inténtalo de nuevo.",
+    },
+    messageFromHost: "Mensaje de {{hostName}}: «{{message}}»",
+    shortStatus: {
+      passwordRequired: "Contraseña requerida",
+      updateRequired: "Actualización requerida",
+      pairingRequired: "Emparejamiento requerido",
+      refused: "Rechazado",
+    },
+    actions: {
+      enterPassword: "Introducir contraseña",
+      pairLink: "Pegar enlace de emparejamiento",
+      scanQr: "Escanear código QR",
+      checkForUpdates: "Buscar actualizaciones",
+    },
+    passwordSheet: {
+      title: "Contraseña para {{hostName}}",
+      label: "Contraseña",
+      placeholder: "Introduce la contraseña del host",
+      connect: "Conectar",
+      connecting: "Conectando...",
+      requiredError: "Introduce una contraseña para continuar.",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "Contraseña de {{host}}",

@@ -2188,6 +2188,51 @@ export const fr: TranslationResources = {
       daysAgo: "il y a {{count}} j",
     },
   },
+  hostRefusal: {
+    passwordRequired: {
+      title: "Mot de passe requis",
+      description: "Saisissez le mot de passe de cet hôte pour vous connecter.",
+    },
+    incorrectPassword: {
+      title: "Mot de passe incorrect",
+      description: "Le mot de passe enregistré a été refusé par cet hôte.",
+    },
+    updateRequired: {
+      title: "Mettez à jour Paseo pour vous connecter",
+      incompatibleDescription: "Cet hôte nécessite une version plus récente de Paseo.",
+      unsupportedAuthDescription:
+        "Cet hôte nécessite une méthode de connexion non prise en charge par cette version de Paseo.",
+    },
+    pairingRequired: {
+      title: "Appairage requis",
+      description: "Associez de nouveau cet appareil à l'hôte pour vous connecter.",
+    },
+    refusedByHost: {
+      title: "Connexion refusée par {{hostName}}",
+      description: "Vérifiez les paramètres de cet hôte et réessayez.",
+    },
+    messageFromHost: "Message de {{hostName}} : « {{message}} »",
+    shortStatus: {
+      passwordRequired: "Mot de passe requis",
+      updateRequired: "Mise à jour requise",
+      pairingRequired: "Appairage requis",
+      refused: "Refusé",
+    },
+    actions: {
+      enterPassword: "Saisir le mot de passe",
+      pairLink: "Coller le lien d'appairage",
+      scanQr: "Scanner le code QR",
+      checkForUpdates: "Rechercher des mises à jour",
+    },
+    passwordSheet: {
+      title: "Mot de passe pour {{hostName}}",
+      label: "Mot de passe",
+      placeholder: "Saisissez le mot de passe de l'hôte",
+      connect: "Se connecter",
+      connecting: "Connexion…",
+      requiredError: "Saisissez un mot de passe pour continuer.",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "Mot de passe pour {{host}}",
