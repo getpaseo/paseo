@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentSession, AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
 import { PluginRuntime } from "./runtime.js";
+import { createPluginWorker } from "./plugin-process.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 
@@ -1001,6 +1002,123 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
         await runtime.stopAll();
       }
     },
+  );
+
+  it("shares worker shutdown until the transport has finished closing", async () => {
+    const closing = Promise.withResolvers<() => void>();
+    const disconnect = vi.fn();
+    const worker = createPluginWorker({
+      contribute: () => () => undefined,
+      channel: {
+        onMessage: () => () => undefined,
+        send(message, callback) {
+          if (message.type === "paseo_close" && callback) closing.resolve(callback);
+        },
+        disconnect,
+      },
+    });
+
+    const first = worker.shutdown();
+    expect(worker.shutdown()).toBe(first);
+    expect(disconnect).not.toHaveBeenCalled();
+    const acknowledge = await closing.promise;
+    acknowledge();
+    await first;
+    expect(worker.shutdown()).toBe(first);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { mode: "held", closeResult: "Plugin worker disconnected: builtin-native", retired: false },
+    { mode: "rejected", closeResult: "Built-in close failed", retired: false },
+    { mode: "successful", closeResult: "closed", retired: true },
+  ])(
+    "settles a built-in provider's transport after a $mode close with retirement=$retired",
+    async ({ mode, closeResult, retired }) => {
+      const pluginId = "builtin-native";
+      const root = await mkdtemp(path.join(tmpdir(), "builtin-native-archive-"));
+      temporaryDirectories.push(root);
+      const flag = (name: string) => path.join(root, name);
+      const directory = await createPlugin(
+        pluginId,
+        `import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const mode = ${JSON.stringify(mode)};
+const root = ${JSON.stringify(root)};
+const provider: ProviderRegistration = {
+  id: "builtin-native-provider",
+  label: "Built-in native provider",
+  async connect() {
+    return {
+      version: 1,
+      capabilities: ["session.persistence", "session.archive"],
+      async send(input) {
+        if (input.type === "session.archive") writeFileSync(join(root, "archive"), "");
+      },
+      onEvent() { return () => undefined; },
+      async close() {
+        writeFileSync(join(root, "closing"), "");
+        if (mode === "rejected") throw new Error("Built-in close failed");
+        if (mode === "held") {
+          while (!existsSync(join(root, "release"))) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        }
+        writeFileSync(join(root, "close-completed"), "");
+      },
+    };
+  },
+};
+export default function contribute(server: { registerProvider(p: ProviderRegistration): void }) {
+  server.registerProvider(provider);
+  return () => undefined;
+}`,
+      );
+      const runtime = createTestRuntime();
+      const adapters = new PluginAgentClientRegistry(pino({ level: "silent" }));
+      const controller = new AbortController();
+      let archive: Promise<boolean | void> | undefined;
+      try {
+        await runtime.startBuiltinPlugin({ id: pluginId, directory });
+        const [metadata] = runtime.getProviderRegistrations(pluginId);
+        const registration = adaptRuntimeProvider(runtime, pluginId, metadata!);
+        const connect = vi.spyOn(registration, "connect");
+        adapters.replace([registration]);
+        const client = adapters.clients()[metadata!.id]!;
+        const archiveSettled = vi.fn();
+        archive = client.archiveNativeSession!(
+          {
+            provider: metadata!.id,
+            sessionId: 'plugin:{"version":1,"data":{"token":"saved"}}',
+          },
+          { signal: controller.signal },
+        );
+        void archive.then(archiveSettled, archiveSettled);
+        await expect.poll(() => readTextIfPresent(flag("archive"))).toBe("");
+        const connection = await connect.mock.results[0]!.value;
+        // This acknowledgement follows the accepted archive on the same transport.
+        await connection.send({ type: "catalog", requestId: "archive-barrier" });
+
+        const result = connection.close().then(
+          () => "closed",
+          (error: Error) => error.message,
+        );
+        await expect.poll(() => readTextIfPresent(flag("closing"))).toBe("");
+        await expect(runtime.stopPluginById(pluginId)).resolves.toBe(true);
+        await expect(result).resolves.toBe(closeResult);
+        await expect.poll(() => archiveSettled.mock.calls.length).toBe(retired ? 1 : 0);
+        expect(await readTextIfPresent(flag("close-completed"))).toBe(retired ? "" : null);
+      } finally {
+        controller.abort();
+        await writeFile(flag("release"), "");
+        await Promise.allSettled([archive, adapters.shutdown(), runtime.stopAll()]);
+        if (mode === "held" && (await readTextIfPresent(flag("closing"))) === "") {
+          await expect.poll(() => readTextIfPresent(flag("close-completed"))).toBe("");
+        }
+      }
+    },
+    15_000,
   );
 
   it.each(["close rejected", "close IPC failed"] as const)(

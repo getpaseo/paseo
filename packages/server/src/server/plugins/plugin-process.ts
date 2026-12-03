@@ -660,9 +660,15 @@ export function createPluginWorker(options: {
     readySent = true;
   }
 
-  async function shutdown(): Promise<void> {
-    if (stopping) return;
+  let shutdownPromise: Promise<void> | null = null;
+
+  function shutdown(): Promise<void> {
     stopping = true;
+    shutdownPromise ??= runShutdown();
+    return shutdownPromise;
+  }
+
+  async function runShutdown(): Promise<void> {
     const releaseApi = paseo
       ?.dispose()
       .catch((error) => console.error("Plugin API cleanup failed", error));

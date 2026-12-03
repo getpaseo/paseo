@@ -1877,7 +1877,8 @@ export class PluginRuntime {
     if (state.teardownDone) return;
     loaded.providerConnections.delete(connectionId);
     this.settleProviderConnectionClose(state, closeFailure);
-    const isProcessRetired = !loaded.child || loaded.childExited;
+    const isProcessRetired =
+      !loaded.child || (loaded.childExited && !(loaded.child instanceof InternalPluginChild));
     if (!closeFailure || isProcessRetired) {
       this.confirmProviderConnectionRetired(loaded, state);
     } else {
@@ -1909,14 +1910,19 @@ export class PluginRuntime {
   }
 
   private async handleChildClose(loaded: LoadedPlugin): Promise<void> {
-    loaded.childExited = true;
+    const isInternalChild = loaded.child instanceof InternalPluginChild;
+    loaded.childExited = !isInternalChild;
     loaded.sessionSocket?.peerClosed();
     const wasPublished = this.plugins.get(loaded.id) === loaded;
     if (wasPublished) {
       this.plugins.delete(loaded.id);
     }
     this.notifications.clearPlugin(loaded.id);
-    const error = new Error(`Plugin process exited: ${loaded.id}`);
+    const error = new Error(
+      isInternalChild
+        ? `Plugin worker disconnected: ${loaded.id}`
+        : `Plugin process exited: ${loaded.id}`,
+    );
     this.rejectPending(loaded, error.message);
     const connections = [
       ...loaded.providerConnections.values(),
@@ -1925,8 +1931,10 @@ export class PluginRuntime {
     loaded.providerConnections.clear();
     loaded.unconfirmedProviderConnections.clear();
     for (const state of connections) {
+      if (isInternalChild) this.beginProviderConnectionClose(state, error);
       this.settleProviderConnectionClose(state, error);
-      this.confirmProviderConnectionRetired(loaded, state, error);
+      // Disconnecting a built-in worker cannot stop work running in this process.
+      if (!isInternalChild) this.confirmProviderConnectionRetired(loaded, state, error);
     }
     const exposures = [...loaded.tunnelExposures.values()];
     loaded.tunnelExposures.clear();
@@ -1937,7 +1945,7 @@ export class PluginRuntime {
       exposure.onClosed(`Plugin process exited: ${loaded.id}`);
     }
     await loaded.sessionClosed;
-    if (wasPublished) this.notify(loaded.id, `Plugin process exited: ${loaded.id}`);
+    if (wasPublished) this.notify(loaded.id, error.message);
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
