@@ -2772,6 +2772,24 @@ export const en = {
         unavailable: "This plugin settings screen is unavailable.",
         backToPlugins: "Back to plugins",
       },
+      clientExecution: {
+        promptTitle: "Allow plugin in this app?",
+        promptDescription:
+          "This plugin runs unsandboxed code in Paseo and can reach your connected hosts. Only allow plugins you trust.",
+        pluginLabel: "Plugin",
+        hostLabel: "Host",
+        queueProgress: "{{step}} of {{total}}",
+        allow: "Allow",
+        decline: "Don't allow",
+        blockedBadge: "blocked",
+        blockedTitle: "Blocked on this device",
+        blockedDescription: "This plugin runs on the host, but its app code is blocked here.",
+        surfaceBlocked: "App code for this plugin is blocked on this device.",
+        allowAction: "Allow on this device",
+        blockAction: "Block on this device",
+        allowedToast: "Allowed {{name}} on this device",
+        blockedToast: "Blocked {{name}} on this device",
+      },
       trustedTitle: "Plugins are trusted code",
       trustedDescription:
         "They run on this host and inside the app without sandboxing. Install only code you trust.",
@@ -2913,9 +2931,18 @@ export const en = {
       title: "General",
       sending: "Sending",
       setup: {
-        label: "First-run setup",
-        description: "Walk through appearance, providers, projects and phone pairing again",
-        action: "Show setup again",
+        label: "Setup",
+        description: "Run the welcome guide again",
+        action: "Show",
+      },
+      pluginExecutionBypass: {
+        label: "Run plugins without asking",
+        description:
+          "Any connected host can run plugin code inside Paseo and reach your other hosts",
+        confirmTitle: "Run plugins without asking?",
+        confirmMessage:
+          "Any connected host can run plugin code inside Paseo and reach your other connected hosts. Only turn this on if you trust every host you connect to.",
+        confirmAction: "Turn on",
       },
       browserData: {
         title: "Browser data",
