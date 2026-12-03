@@ -128,6 +128,7 @@ import {
   type AgentPermissionAction,
   type AgentCapabilityFlags,
   type AgentClient,
+  type AgentClientAvailability,
   type AgentCreateSessionOptions,
   type AgentDraftControls,
   type AgentOptionControl,
@@ -2108,6 +2109,30 @@ export class ClaudeAgentClient implements AgentClient {
     return availability.available;
   }
 
+  async checkAvailability(
+    signal?: AbortSignal,
+    options?: FetchCatalogOptions,
+  ): Promise<AgentClientAvailability> {
+    const launch = await resolveProviderLaunch({
+      commandConfig: this.runtimeSettings?.command,
+      defaultBinary: "claude",
+    });
+    const availability = await checkProviderLaunchAvailable(launch);
+    if (!availability.available) return { status: "unavailable" };
+    const loggedIn = await readClaudeLoggedIn({
+      launch,
+      availability,
+      runtimeSettings: this.runtimeSettings,
+      // Project settings (`.claude/settings.json`) can supply credentials for one workspace.
+      cwd: options?.scope === "workspace" ? options.cwd : undefined,
+      signal,
+    });
+    signal?.throwIfAborted();
+    return loggedIn === false
+      ? { status: "error", message: CLAUDE_NOT_LOGGED_IN_MESSAGE }
+      : { status: "available" };
+  }
+
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     try {
       const launch = await resolveProviderLaunch({
@@ -2262,32 +2287,63 @@ function parseReportedClaudeVersion({ stdout, stderr }: { stdout: string; stderr
   return version ? version.join(".") : null;
 }
 
+const CLAUDE_NOT_LOGGED_IN_MESSAGE =
+  "Claude Code is not logged in. Run `claude auth login`, or set ANTHROPIC_API_KEY.";
+
+interface ClaudeAuthStatusInput {
+  launch: ResolvedProviderLaunch;
+  availability: { resolvedPath: string | null };
+  runtimeSettings?: ProviderRuntimeSettings;
+  args: string[];
+  cwd?: string;
+  signal?: AbortSignal;
+}
+
+/** Runs `claude auth status`. A non-zero exit (logged out) still returns its output. */
+async function runClaudeAuthStatus(
+  input: ClaudeAuthStatusInput,
+): Promise<{ stdout: string; stderr: string }> {
+  const executable = input.availability.resolvedPath ?? input.launch.command;
+  try {
+    return await execCommand(executable, [...input.launch.args, "auth", "status", ...input.args], {
+      ...createProviderEnvSpec({ runtimeSettings: input.runtimeSettings }),
+      cwd: input.cwd,
+      timeout: 5_000,
+      signal: input.signal,
+    });
+  } catch (error) {
+    const err = toObjectRecord(error);
+    const stdout = typeof err?.stdout === "string" ? err.stdout : "";
+    const stderr = typeof err?.stderr === "string" ? err.stderr : "";
+    const fallbackMessage = typeof err?.message === "string" ? err.message : "";
+    return { stdout, stderr: stderr || fallbackMessage };
+  }
+}
+
+/**
+ * `loggedIn` as `claude auth status --json` reports it, or null when the command gives no such
+ * report (a CLI without `auth status`, a wrapper command, a timeout). Claude Code itself counts
+ * ANTHROPIC_API_KEY, auth tokens, apiKeyHelper and Bedrock/Vertex as logged in.
+ */
+async function readClaudeLoggedIn(
+  input: Omit<ClaudeAuthStatusInput, "args">,
+): Promise<boolean | null> {
+  const { stdout } = await runClaudeAuthStatus({ ...input, args: ["--json"] });
+  try {
+    const loggedIn = toObjectRecord(JSON.parse(stdout))?.loggedIn;
+    return typeof loggedIn === "boolean" ? loggedIn : null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveClaudeAuth(
   launch: ResolvedProviderLaunch,
   availability: { resolvedPath: string | null },
   runtimeSettings?: ProviderRuntimeSettings,
 ): Promise<string | null> {
-  const run = async (
-    executable: string,
-    args: string[],
-  ): Promise<{ stdout: string; stderr: string }> => {
-    try {
-      return await execCommand(executable, args, {
-        ...createProviderEnvSpec({ runtimeSettings }),
-        timeout: 5_000,
-      });
-    } catch (error) {
-      const err = toObjectRecord(error);
-      const stdout = typeof err?.stdout === "string" ? err.stdout : "";
-      const stderr = typeof err?.stderr === "string" ? err.stderr : "";
-      const fallbackMessage = typeof err?.message === "string" ? err.message : "";
-      return { stdout, stderr: stderr || fallbackMessage };
-    }
-  };
-
   try {
-    const executable = availability.resolvedPath ?? launch.command;
-    const result = await run(executable, [...launch.args, "auth", "status"]);
+    const result = await runClaudeAuthStatus({ launch, availability, runtimeSettings, args: [] });
 
     const combined = [result.stdout, result.stderr]
       .map((s) => s.trim())
