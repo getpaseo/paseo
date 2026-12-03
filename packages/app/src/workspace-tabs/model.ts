@@ -8,7 +8,8 @@ export interface WorkspaceDraftTabSetup {
   modeId: string | null;
   model: string | null;
   thinkingOptionId: string | null;
-  featureValues: Record<string, unknown>;
+  providerOptions: Record<string, unknown>;
+  systemPrompt?: string | null;
 }
 
 export interface WorkspaceWorkingDiffTabTarget {
@@ -65,4 +66,18 @@ export function buildWorkspaceTabPersistenceKey(input: {
     return null;
   }
   return `${serverId}:${workspaceId}`;
+}
+
+/** The inverse of {@link buildWorkspaceTabPersistenceKey}. Server ids contain no colon. */
+export function parseWorkspaceTabPersistenceKey(
+  workspaceKey: string,
+): { serverId: string; workspaceId: string } | null {
+  const separator = workspaceKey.indexOf(":");
+  if (separator <= 0 || separator === workspaceKey.length - 1) {
+    return null;
+  }
+  return {
+    serverId: workspaceKey.slice(0, separator),
+    workspaceId: workspaceKey.slice(separator + 1),
+  };
 }

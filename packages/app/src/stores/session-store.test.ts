@@ -5,6 +5,8 @@ import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 
 import {
   normalizeWorkspaceDescriptor,
+  selectAgentLoadingWait,
+  selectAgentSentMessages,
   selectAgentTurnPresentation,
   selectAgentTimelineState,
   useSessionStore,
@@ -64,6 +66,8 @@ function createWorkspace(
   input: Partial<WorkspaceDescriptor> & Pick<WorkspaceDescriptor, "id">,
 ): WorkspaceDescriptor {
   return {
+    createdAt: null,
+    lastUserMessageAt: null,
     id: input.id,
     projectId: input.projectId ?? "project-1",
     projectDisplayName: input.projectDisplayName ?? "Project 1",
@@ -233,6 +237,25 @@ describe("agent timeline state", () => {
     ).toEqual({ status: "synced", items: [], range: null, older: "none", newer: "none" });
   });
 
+  it("lists sent messages newest first, including the live head", () => {
+    initializeTestSession();
+    const sent = (id: string, text: string) => ({ ...submittedMessage(id), text });
+    useSessionStore.getState().applyAgentTimelineResponseState("test-server", "agent-1", {
+      items: [sent("m1", "fix the auth bug"), sent("m2", "add tests"), sent("m3", "add tests")],
+      head: [sent("m4", "  "), sent("m5", "refactor the wrong module")],
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: 5 },
+      older: "none",
+      newer: false,
+      synchronized: true,
+      acknowledgedClientMessageIds: [],
+    });
+
+    expect(
+      selectAgentSentMessages(useSessionStore.getState().sessions["test-server"], "agent-1"),
+    ).toEqual(["refactor the wrong module", "add tests", "fix the auth bug"]);
+    expect(selectAgentSentMessages(undefined, "agent-1")).toEqual([]);
+  });
+
   it("preserves older availability when an applied response leaves it unchanged", () => {
     initializeTestSession();
     const store = useSessionStore.getState();
@@ -289,6 +312,44 @@ describe("agent timeline state", () => {
       phase: "idle",
       cancellationRequestId: null,
     });
+  });
+});
+
+describe("what a loading agent pane waits on", () => {
+  const session = () => useSessionStore.getState().sessions["test-server"];
+  const wait = (agentId = "agent-1") => selectAgentLoadingWait(session(), agentId);
+
+  it("waits on the cache for an agent until the cached directory is read", () => {
+    initializeTestSession();
+
+    expect(wait()).toEqual({ waitingFor: "agent", source: "cache" });
+  });
+
+  it("waits on the host for an agent the cached directory did not have", () => {
+    initializeTestSession();
+    useSessionStore.getState().markCachedDirectoryRestored("test-server");
+
+    expect(wait()).toEqual({ waitingFor: "agent", source: "host" });
+  });
+
+  it("waits on the history cache for a cached agent once the directory is read", () => {
+    initializeTestSession();
+    useSessionStore
+      .getState()
+      .setAgents("test-server", new Map([["agent-1", createTestAgent("agent-1")]]));
+    useSessionStore.getState().markCachedDirectoryRestored("test-server");
+
+    expect(wait()).toEqual({ waitingFor: "history", source: "cache" });
+  });
+
+  it("waits on the host for history the cache did not have", () => {
+    initializeTestSession();
+    useSessionStore
+      .getState()
+      .setAgents("test-server", new Map([["agent-1", createTestAgent("agent-1")]]));
+    useSessionStore.getState().markCachedTimelineRestored("test-server", "agent-1");
+
+    expect(wait()).toEqual({ waitingFor: "history", source: "host" });
   });
 });
 
@@ -533,6 +594,33 @@ describe("normalizeWorkspaceDescriptor", () => {
       scripts: [],
     });
     expect(blank.workspaceDirectory).toBe("");
+  });
+
+  it("preserves informational workspace parentage", () => {
+    const payload = {
+      id: "child",
+      parentWorkspaceId: "parent",
+      projectId: "1",
+      projectDisplayName: "Project 1",
+      projectRootPath: "/repo",
+      workspaceDirectory: "/repo",
+      projectKind: "git",
+      workspaceKind: "checkout",
+      name: "main",
+      archivingAt: null,
+      status: "done",
+      statusEnteredAt: null,
+      activityAt: null,
+      diffStat: null,
+      scripts: [],
+    } as WorkspaceDescriptorPayload;
+
+    const workspace = normalizeWorkspaceDescriptor(payload);
+
+    expect(workspace.parentWorkspaceId).toBe("parent");
+    expect(
+      normalizeWorkspaceDescriptor({ ...payload, parentWorkspaceId: undefined }).parentWorkspaceId,
+    ).toBeUndefined();
   });
 
   it("defaults missing scripts to an empty array", () => {

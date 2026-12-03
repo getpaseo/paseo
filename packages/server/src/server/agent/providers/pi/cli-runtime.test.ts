@@ -1,9 +1,14 @@
+import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import pino from "pino";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 
+import { PiRpcAgentClient } from "./agent.js";
 import { PiCliRuntime } from "./cli-runtime.js";
 import type { PiRuntimeLaunch } from "./runtime.js";
 
@@ -163,6 +168,63 @@ describe("PiCliRuntime", () => {
         argv: ["pi", "--mode", "rpc"],
       }),
     ]);
+  });
+
+  test("starts Pi behind the session's launch wrap and talks to it through the wrap", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pi-launch-wrap-"));
+    try {
+      const fakePi = path.join(root, "fake-pi.mjs");
+      await writeFile(
+        fakePi,
+        [
+          'import { createInterface } from "node:readline";',
+          'createInterface({ input: process.stdin }).on("line", (line) => {',
+          "  const command = JSON.parse(line);",
+          '  const data = { sessionId: "wrapped", argv: process.argv.slice(2) };',
+          '  process.stdout.write(JSON.stringify({ type: "response", id: command.id, command: command.type, success: true, data }) + "\\n");',
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const launcher = path.join(root, "launcher.mjs");
+      await writeFile(
+        launcher,
+        [
+          'import { spawn } from "node:child_process";',
+          'import { writeFileSync } from "node:fs";',
+          "const [command, ...args] = process.argv.slice(2);",
+          'writeFileSync(new URL("./wrapped.json", import.meta.url), JSON.stringify([command, ...args]));',
+          'const child = spawn(command, args, { stdio: "inherit" });',
+          'child.on("exit", (code) => process.exit(code ?? 1));',
+          "",
+        ].join("\n"),
+      );
+      const runtime = new PiCliRuntime({
+        logger: pino({ level: "silent" }),
+        command: [process.execPath, fakePi],
+      });
+
+      const session = await runtime.startSession({
+        cwd: root,
+        wrap: [process.execPath, launcher],
+      });
+      try {
+        await expect(session.getState()).resolves.toMatchObject({
+          sessionId: "wrapped",
+          argv: ["--mode", "rpc"],
+        });
+        expect(JSON.parse(await readFile(path.join(root, "wrapped.json"), "utf8"))).toEqual([
+          process.execPath,
+          fakePi,
+          "--mode",
+          "rpc",
+        ]);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test("passes an MCP config path to Pi", async () => {
@@ -331,6 +393,27 @@ describe("PiCliRuntime", () => {
     }
   });
 
+  test("prompt waits beyond the control-plane timeout while Pi runs extension preflight", async () => {
+    vi.useFakeTimers();
+    const child = createPiChild();
+    const pendingPrompt = capturePendingCommand(child, "prompt");
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+
+    try {
+      const promptPromise = session.prompt("hello");
+      void promptPromise.catch(() => {});
+      const promptCommand = await pendingPrompt;
+      // An extension asks the user a question before the run starts; they answer two minutes later.
+      await vi.advanceTimersByTimeAsync(120_000);
+      writePiResponse(child, promptCommand, {});
+
+      await expect(promptPromise).resolves.toMatchObject({ requestId: promptCommand.id });
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
   test("compact waits beyond the default control-plane timeout for a late response", async () => {
     vi.useFakeTimers();
     const child = createPiChild();
@@ -385,6 +468,26 @@ describe("PiCliRuntime", () => {
     expect(child.killedSignals).toContain("SIGTERM");
   });
 
+  test("queues a prompt that arrives while Pi runs a turn it started itself", async () => {
+    // Pi starts runs on its own (an extension message, a background result) and reports
+    // them only at agent_start. Until then it rejects a prompt without streamingBehavior.
+    const child = createPiChild();
+    replyToCommands(child, (command) => {
+      if (command.type !== "prompt") return {};
+      if (!command.streamingBehavior) {
+        throw new Error(
+          "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
+        );
+      }
+      return { disposition: "queued" };
+    });
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+
+    await expect(session.prompt("check the build")).resolves.toMatchObject({
+      requestId: expect.any(String),
+    });
+  });
+
   test("sends the steer RPC frame", async () => {
     const child = createPiChild();
     replyToCommands(child, () => ({}));
@@ -413,6 +516,97 @@ describe("PiCliRuntime", () => {
     const command = await steerCommand;
     expect(command).toMatchObject({ type: "steer", message: "focus on error handling" });
     expect(command.images).toBeUndefined();
+  });
+
+  test.each([
+    { disposition: "started", agentInvoked: true },
+    { disposition: "queued", agentInvoked: true },
+  ])(
+    "maps a $disposition prompt disposition to agentInvoked $agentInvoked",
+    async ({ disposition, agentInvoked }) => {
+      const child = createPiChild();
+      replyToCommands(child, (command) => (command.type === "prompt" ? { disposition } : {}));
+      const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+
+      await expect(session.prompt("summarize README.md")).resolves.toMatchObject({ agentInvoked });
+    },
+  );
+
+  test("preserves an explicit agentInvoked result in a prompt response", async () => {
+    const child = createPiChild();
+    replyToCommands(child, () => ({ disposition: "started", agentInvoked: false }));
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+
+    await expect(session.prompt("hello")).resolves.toEqual({
+      requestId: expect.any(String),
+      agentInvoked: false,
+    });
+  });
+
+  test("completes when an input extension handles a prompt without a model run", async () => {
+    const child = createPiChild();
+    replyToCommands(child, (command) => {
+      if (command.type === "prompt") {
+        const notification = {
+          type: "extension_ui_request",
+          id: "handled",
+          method: "notify",
+          message: "Handled by extension",
+        };
+        child.stdout.write(`${JSON.stringify(notification)}\n`);
+        return { disposition: "handled" };
+      }
+      return { sessionId: "pi-session-1", isStreaming: false };
+    });
+    const client = new PiRpcAgentClient({
+      logger: pino({ level: "silent" }),
+      runtime: createRuntime(child),
+    });
+    const session = await client.createSession({ provider: "pi", cwd: "/workspace/project" });
+    onTestFinished(() => session.close());
+
+    await expect(session.run("hello")).resolves.toMatchObject({
+      timeline: expect.arrayContaining([
+        expect.objectContaining({ type: "notification", message: "Handled by extension" }),
+      ]),
+    });
+  });
+
+  test("waits for the reply when a handled slash command starts a model run", async () => {
+    const child = createPiChild();
+    let isStreaming = false;
+    replyToCommands(child, (command) => {
+      if (command.type === "prompt") {
+        isStreaming = true;
+        return { disposition: "handled" };
+      }
+      return { sessionId: "pi-session-1", isStreaming };
+    });
+    const client = new PiRpcAgentClient({
+      logger: pino({ level: "silent" }),
+      runtime: createRuntime(child),
+    });
+    const session = await client.createSession({ provider: "pi", cwd: "/workspace/project" });
+    onTestFinished(() => session.close());
+
+    const reply = session.run("/ask hello");
+    // Pi acknowledges the command while its model run is starting, before agent_start.
+    await waitForImmediate();
+    await waitForImmediate();
+    child.stdout.write(`${JSON.stringify({ type: "agent_start" })}\n`);
+    const message = { role: "assistant", content: [{ type: "text", text: "Hello" }] };
+    const update = {
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_delta", delta: "Hello" },
+    };
+    child.stdout.write(`${JSON.stringify(update)}\n`);
+    child.stdout.write(
+      `${JSON.stringify({ type: "agent_end", messages: [message], willRetry: false })}\n`,
+    );
+    child.stdout.write(`${JSON.stringify({ type: "agent_settled" })}\n`);
+
+    await expect(reply).resolves.toMatchObject({ finalText: "Hello" });
   });
 
   test("sends the clear_queue RPC frame", async () => {
@@ -544,4 +738,103 @@ describe("PiCliRuntime", () => {
 
     await expect(session.abort()).resolves.toBeUndefined();
   });
+});
+
+async function createHistoryTestDirectory(prefix: string): Promise<string> {
+  const artifacts = path.resolve(".artifacts/pi-timeline");
+  await mkdir(artifacts, { recursive: true });
+  return mkdtemp(path.join(artifacts, prefix));
+}
+
+test("reads complete persisted history instead of compacted RPC context", async () => {
+  const root = await createHistoryTestDirectory("runtime-");
+  const file = path.join(root, "session.jsonl");
+  const records = [
+    { type: "session", version: 3, id: "session" },
+    {
+      type: "message",
+      id: "old-user",
+      parentId: "system",
+      message: { role: "user", content: "before compaction" },
+    },
+    {
+      type: "message",
+      id: "old-answer",
+      parentId: "old-user",
+      message: { role: "assistant", content: [{ type: "text", text: "old answer" }] },
+    },
+    { type: "compaction", id: "compact", parentId: "old-answer", summary: "summary" },
+    {
+      type: "message",
+      id: "new-user",
+      parentId: "compact",
+      message: { role: "user", content: "after compaction" },
+    },
+  ];
+  records.splice(1, 0, {
+    type: "message",
+    id: "system",
+    parentId: null,
+    message: { role: "system", content: "private instructions" },
+  });
+  const contents = records.map((row) => JSON.stringify(row)).join("\n");
+  await writeFile(file, contents);
+  const child = createPiChild();
+  onPiCommand(child, (command) =>
+    writePiResponse(
+      child,
+      command,
+      command.type === "get_state" ? { sessionFile: file } : { messages: [records[5].message] },
+    ),
+  );
+  const runtime = await createRuntime(child).startSession({ cwd: root });
+  try {
+    const history = await runtime.getHistory();
+    expect(history.userEntries.map((entry) => entry.id)).toEqual(["old-user", "new-user"]);
+    expect(history.messages).toEqual([records[2].message, records[3].message, records[5].message]);
+    expect(await readFile(file, "utf8")).toBe(contents);
+    await writeFile(
+      file,
+      contents +
+        '\n{"type":"custom","id":"rewind","parentId":"old-answer","customType":"paseo_rewind"}',
+    );
+    expect((await runtime.getHistory()).userEntries.map((entry) => entry.id)).toEqual(["old-user"]);
+    await writeFile(
+      file,
+      contents + '\n{"type":"custom","id":"rewind","parentId":null,"customType":"paseo_rewind"}',
+    );
+    expect((await runtime.getHistory()).messages).toEqual([]);
+    await writeFile(file, contents + '\n{"type":"custom","id":"bad","parentId":"missing"}');
+    await expect(runtime.getHistory()).rejects.toThrow("Missing Pi transcript ancestor");
+  } finally {
+    await runtime.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("permits the unpersisted empty new session but refuses a missing resumed transcript", async () => {
+  const root = await createHistoryTestDirectory("empty-");
+  const file = path.join(root, "not-created.jsonl");
+  const child = createPiChild();
+  onPiCommand(child, (command) =>
+    writePiResponse(child, command, { sessionFile: file, messageCount: 0 }),
+  );
+  const runtime = createRuntime(child);
+  const fresh = await runtime.startSession({ cwd: root });
+  try {
+    expect(await fresh.getHistory()).toEqual({ messages: [], userEntries: [] });
+  } finally {
+    await fresh.close();
+  }
+  const resumedChild = createPiChild();
+  onPiCommand(resumedChild, (command) =>
+    writePiResponse(resumedChild, command, { sessionFile: file, messageCount: 0 }),
+  );
+  const resumed = await createRuntime(resumedChild).startSession({ cwd: root, session: file });
+  try {
+    await expect(resumed.getHistory()).rejects.toThrow("ENOENT");
+  } finally {
+    await resumed.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

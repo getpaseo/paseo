@@ -25,6 +25,7 @@ import { vscodiumTarget } from "./targets/vscodium.js";
 import { vscodeInsidersTarget } from "./targets/vscode-insiders.js";
 import { vscodeTarget } from "./targets/vscode.js";
 import { webstormTarget } from "./targets/webstorm.js";
+import { xcodeTarget } from "./targets/xcode.js";
 import { zedTarget } from "./targets/zed.js";
 
 export const EDITOR_TARGETS: readonly EditorTarget[] = [
@@ -37,6 +38,7 @@ export const EDITOR_TARGETS: readonly EditorTarget[] = [
   zedTarget,
   antigravityTarget,
   androidStudioTarget,
+  xcodeTarget,
   intellijIdeaTarget,
   aquaTarget,
   clionTarget,
@@ -54,15 +56,33 @@ export const EDITOR_TARGETS: readonly EditorTarget[] = [
   fileManagerTarget,
 ];
 
+export interface ListEditorTargetsOptions {
+  /**
+   * Absolute workspace root. Without it, targets that declare
+   * `supportsWorkspace` are left out — there is nothing to match them against.
+   */
+  workspacePath?: string;
+}
+
 export async function listAvailableEditorTargets(
   runtime: EditorTargetRuntime,
   targets: readonly EditorTarget[] = EDITOR_TARGETS,
+  options: ListEditorTargetsOptions = {},
 ): Promise<EditorTargetDescriptor[]> {
+  const workspacePath =
+    options.workspacePath && runtime.isAbsolutePath(options.workspacePath)
+      ? options.workspacePath
+      : null;
   const descriptors: EditorTargetDescriptor[] = [];
   for (const target of targets) {
-    if (await target.isInstalled(runtime)) {
+    if (!(await target.isInstalled(runtime))) continue;
+    if (!target.supportsWorkspace) {
       descriptors.push(await target.describe(runtime));
+      continue;
     }
+    if (!workspacePath) continue;
+    if (!(await target.supportsWorkspace(workspacePath, runtime))) continue;
+    descriptors.push(await target.describe(runtime));
   }
   return descriptors;
 }
@@ -76,25 +96,31 @@ export function getEditorTarget(
   return target;
 }
 
+// Assistant replies name paths like `~/Downloads/x`; expand them before the absolute-path guard.
+function resolveLocalPath(path: string, label: string, runtime: EditorTargetRuntime): string {
+  const expanded = runtime.expandHomePath(path);
+  if (!runtime.isAbsolutePath(expanded)) {
+    throw new Error(`${label} must be an absolute local path`);
+  }
+  if (!runtime.pathExists(expanded)) {
+    throw new Error(`Path does not exist: ${expanded}`);
+  }
+  return expanded;
+}
+
 export async function openEditorTarget(
-  input: EditorTargetLaunchInput & { editorId: string },
+  request: EditorTargetLaunchInput & { editorId: string },
   runtime: EditorTargetRuntime,
   targets: readonly EditorTarget[] = EDITOR_TARGETS,
 ): Promise<void> {
-  if (!runtime.isAbsolutePath(input.workspacePath)) {
-    throw new Error("Editor target workspace path must be an absolute local path");
-  }
-  if (!runtime.pathExists(input.workspacePath)) {
-    throw new Error(`Path does not exist: ${input.workspacePath}`);
-  }
-  if (input.filePath) {
-    if (!runtime.isAbsolutePath(input.filePath)) {
-      throw new Error("Editor target file path must be an absolute local path");
-    }
-    if (!runtime.pathExists(input.filePath)) {
-      throw new Error(`Path does not exist: ${input.filePath}`);
-    }
-  }
+  const input = {
+    ...request,
+    workspacePath: resolveLocalPath(request.workspacePath, "Editor target workspace path", runtime),
+    filePath:
+      request.filePath === undefined
+        ? undefined
+        : resolveLocalPath(request.filePath, "Editor target file path", runtime),
+  };
 
   const target = getEditorTarget(input.editorId, targets);
   if (!(await target.isInstalled(runtime))) {
@@ -102,4 +128,9 @@ export async function openEditorTarget(
     throw new Error(`Editor target unavailable: ${descriptor.label}`);
   }
   await target.launch(input, runtime);
+}
+
+/** Opens a file with whatever application the operating system associates with it. */
+export async function openInDefaultApp(path: string, runtime: EditorTargetRuntime): Promise<void> {
+  await runtime.openPath(resolveLocalPath(path, "Default app path", runtime));
 }

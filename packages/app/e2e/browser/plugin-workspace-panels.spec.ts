@@ -1,3 +1,4 @@
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,7 +37,7 @@ function pluginClientSource(input: {
 }): string {
   return `import React, { useRef } from "react";
 import { Pressable, Text, View } from "react-native";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useAgent, useWorkspace, openExternalUrl } from "@getpaseo/plugin/client";
 import { ExternalLink } from "@getpaseo/plugin/client/ui";
 import { recordComposerOpen } from "./shared/rpc";
@@ -297,6 +298,7 @@ test.describe("plugin workspace panels and Command Center", () => {
       await primaryClient.installDirectoryPlugin(directory);
       await page.setViewportSize(WIDE_VIEWPORT);
       await gotoAppShell(page);
+      await approveClientPluginsInUi(page, [PLUGIN_ID]);
       await addConnectedHostAndReload(page, {
         serverId: secondaryDaemon.serverId,
         label: "Secondary plugin host",

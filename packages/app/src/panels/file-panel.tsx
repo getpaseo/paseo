@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { FilePane } from "@/file-pane/pane";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel } from "@/panels/panel-registry";
+import { fileTabLabel } from "@/panels/tab-labels";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import { createMaterialFileIcon } from "@/components/material-file-icon";
 
@@ -16,7 +17,7 @@ const CENTERED_PADDED_STYLE = {
 } as const;
 
 function useFilePanelDescriptor(target: { kind: "file"; path: string }) {
-  const fileName = target.path.split("/").findLast(Boolean) ?? target.path;
+  const fileName = fileTabLabel(target.path);
   const icon = useMemo(() => createMaterialFileIcon(fileName), [fileName]);
   return {
     label: fileName,
@@ -30,7 +31,7 @@ function useFilePanelDescriptor(target: { kind: "file"; path: string }) {
 
 function FilePanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, target, fileNavigationRevision } = usePaneContext();
+  const { serverId, workspaceId, target, panelRevision } = usePaneContext();
   const workspaceDirectory = useWorkspaceDirectory(serverId, workspaceId);
   invariant(target.kind === "file", "FilePanel requires file target");
   if (!workspaceDirectory) {
@@ -43,9 +44,10 @@ function FilePanel() {
   return (
     <FilePane
       serverId={serverId}
+      workspaceId={workspaceId}
       workspaceRoot={workspaceDirectory}
       location={target}
-      navigationRevision={fileNavigationRevision ?? 0}
+      navigationRevision={panelRevision ?? 0}
     />
   );
 }

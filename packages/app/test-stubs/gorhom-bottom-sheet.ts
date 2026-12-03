@@ -11,6 +11,7 @@ export const BottomSheetModalProvider = PassThrough;
 export const BottomSheetBackdrop = Stub;
 export const BottomSheetHandle = Stub;
 export const BottomSheetScrollView = PassThrough;
+export const BottomSheetFlatList = PassThrough;
 export const BottomSheetView = PassThrough;
 export const BottomSheetTextInput = Stub;
 
@@ -21,6 +22,10 @@ export function useBottomSheetModal(): never {
 // A sheet host scope only redirects where sheets draw; with no sheet drawn there is nothing to host.
 export function useBottomSheet(): never {
   throw new Error("useBottomSheet is unavailable in tests");
+}
+// A drag area only hands its gesture to a sheet; with no sheet drawn there is nothing to drag.
+export function useBottomSheetGestureHandlers(): never {
+  throw new Error("useBottomSheetGestureHandlers is unavailable in tests");
 }
 export const BottomSheetModalInternalProvider = PassThrough;
 export const INITIAL_CONTAINER_LAYOUT = {

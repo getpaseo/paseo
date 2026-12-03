@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -8,7 +9,7 @@ import { streamOmpCoreHistory, type OmpCapturedUserMessageEntry } from "./messag
 import type { OmpAgentMessage } from "./rpc-types.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
 import { OMP_HISTORY_MAPPER_HOOKS } from "./history-hooks.js";
-import { readOmpHistoryTodoState, streamOmpHistory } from "./history.js";
+import { readActiveOmpEntryChain, readOmpHistoryTodoState, streamOmpHistory } from "./history.js";
 
 async function collectHistory(
   messages: OmpAgentMessage[],
@@ -59,6 +60,70 @@ describe("OMP history mapper", () => {
         error: null,
       })),
     );
+  });
+
+  test("replays stored intent on historical tool starts and results", async () => {
+    const events = await collectHistory([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "intent-1",
+            name: "read",
+            arguments: { path: "file", i: "Inspect file." },
+            intent: "Inspect file",
+          },
+          {
+            type: "toolCall",
+            id: "intent-2",
+            name: "bash",
+            arguments: { command: "false" },
+            intent: "Check failure",
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "intent-1",
+        toolName: "read",
+        content: [{ type: "text", text: "contents" }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "intent-2",
+        toolName: "bash",
+        content: [{ type: "text", text: "failed" }],
+        isError: true,
+      },
+    ]);
+    expect(events.map((event) => event.item)).toMatchObject([
+      { callId: "intent-1", status: "running", metadata: { intent: "Inspect file" } },
+      { callId: "intent-2", status: "running", metadata: { intent: "Check failure" } },
+      { callId: "intent-1", status: "completed", metadata: { intent: "Inspect file" } },
+      { callId: "intent-2", status: "failed", metadata: { intent: "Check failure" } },
+    ]);
+  });
+
+  test("does not replay a tool argument named i as intent", async () => {
+    const events = await collectHistory([
+      {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "own-i", name: "search", arguments: { i: "ordinary input" } },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "own-i",
+        toolName: "search",
+        content: [{ type: "text", text: "found" }],
+      },
+    ]);
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event.item).not.toHaveProperty("metadata");
+    }
   });
 
   test("replays a web search details error as failed when OMP sets isError false", async () => {
@@ -159,6 +224,61 @@ describe("OMP history mapper", () => {
       status: "failed",
       error: "No browser automation host is connected.",
     });
+  });
+
+  test("ignores non-string persisted tool intents during journal replay", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "omp-intent-history-"));
+    try {
+      const sessionFile = join(dir, "session.jsonl");
+      await writeFile(
+        sessionFile,
+        [
+          { type: "session", id: "root" },
+          {
+            type: "message",
+            id: "assistant",
+            parentId: "root",
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "toolCall",
+                  id: "valid",
+                  name: "read",
+                  arguments: { path: "file" },
+                  intent: "Read file",
+                },
+                {
+                  type: "toolCall",
+                  id: "number",
+                  name: "read",
+                  arguments: { path: "file" },
+                  intent: 42,
+                },
+                {
+                  type: "toolCall",
+                  id: "object",
+                  name: "read",
+                  arguments: { path: "file" },
+                  intent: { text: "invalid" },
+                },
+              ],
+            },
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n"),
+      );
+      const items: AgentStreamEvent["item"][] = [];
+      for await (const event of streamOmpHistory({ sessionFile, provider: "omp" }))
+        items.push(event.item);
+      expect(items).toHaveLength(3);
+      expect(items[0]).toMatchObject({ callId: "valid", metadata: { intent: "Read file" } });
+      expect(items[1]).not.toHaveProperty("metadata");
+      expect(items[2]).not.toHaveProperty("metadata");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("restores blocked and abandoned todo state from a session file", async () => {
@@ -636,7 +756,7 @@ describe("OMP history mapper", () => {
             subAgentType: "explore",
             description: "Inspect files",
             childSessionId: "/tmp/omp-task/Explore.jsonl",
-            log: "done\ntranscript: /tmp/omp-task/Explore.jsonl",
+            log: "",
           },
           error: null,
         },
@@ -877,7 +997,7 @@ describe("OMP history mapper", () => {
 
     const events: AgentStreamEvent[] = [];
     for await (const event of streamOmpHistory({ sessionFile, provider: "omp" })) {
-      events.push(event);
+      if (event.type === "timeline") events.push(event);
     }
     expect(events.map((event) => event.item)).toEqual([
       { type: "assistant_message", text: "Before.", messageId: "resp-1" },
@@ -1244,4 +1364,54 @@ describe("OMP history mapper", () => {
       ]),
     );
   });
+});
+
+test("indexes out-of-order branches, duplicate IDs and cycles before selecting history", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "omp-history-branches-"));
+  const sessionFile = join(directory, "session.jsonl");
+  const root = { id: "root", parentId: null };
+  const earlyLeaf = {
+    id: "early",
+    parentId: "root",
+    message: { role: "user", content: "你好🌍".repeat(15000) },
+  };
+  const branch = { id: "branch", parentId: "root" };
+  const active = { id: "active", parentId: "branch" };
+  const duplicate = {
+    id: "branch",
+    parentId: "root",
+    message: { role: "user", content: "replacement" },
+  };
+  try {
+    await writeFile(
+      sessionFile,
+      [earlyLeaf, active, root, branch, duplicate]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n") + '\n{"id":',
+    );
+    // The final record is a branch ancestor, not the active leaf. Latest duplicate wins
+    // when following parents; the invalid tail contributes neither a leaf nor a parent.
+    await expect(readActiveOmpEntryChain(sessionFile)).resolves.toEqual([root, duplicate, active]);
+    await expect(readActiveOmpEntryChain(sessionFile, "early")).resolves.toEqual([root, earlyLeaf]);
+    await expect(readActiveOmpEntryChain(sessionFile, "missing")).resolves.toEqual([
+      root,
+      duplicate,
+      active,
+    ]);
+    const cycle = [
+      { id: "a", parentId: "b" },
+      { id: "b", parentId: "a" },
+    ];
+    await writeFile(sessionFile, cycle.map((entry) => JSON.stringify(entry)).join("\n"));
+    await expect(readActiveOmpEntryChain(sessionFile)).resolves.toEqual(cycle);
+    await writeFile(sessionFile, "null\n{}\ninvalid\n");
+    await expect(readActiveOmpEntryChain(sessionFile)).resolves.toEqual([]);
+    await expect(readActiveOmpEntryChain(directory)).rejects.toMatchObject({ code: "EISDIR" });
+    await expect(readActiveOmpEntryChain(join(directory, "missing"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(readOmpHistoryTodoState(join(directory, "missing"))).resolves.toBeNull();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

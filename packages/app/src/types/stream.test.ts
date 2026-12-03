@@ -329,6 +329,104 @@ describe("user message identity", () => {
       },
     ]);
   });
+
+  it("assigns distinct row ids to batched user messages that share a provider messageId", () => {
+    const sharedProviderMessageId = "9ffc3d6e-f0ff-4005-8675-e76e9c5eb5a8";
+    const firstTimestamp = new Date("2026-11-29T13:00:00.000Z");
+    const secondTimestamp = new Date("2026-11-29T13:00:01.000Z");
+
+    const hydrated = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: {
+              type: "user_message",
+              text: "first queued prompt",
+              messageId: sharedProviderMessageId,
+              clientMessageId: "client-queued-1",
+            },
+          },
+          timestamp: firstTimestamp,
+          timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+        },
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: {
+              type: "user_message",
+              text: "second direct prompt",
+              messageId: sharedProviderMessageId,
+              clientMessageId: "client-direct-2",
+            },
+          },
+          timestamp: secondTimestamp,
+          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+        },
+      ],
+      { source: "canonical" },
+    );
+
+    expect(hydrated).toHaveLength(2);
+    expect(hydrated.map((item) => item.id)).toEqual(["client-queued-1", "client-direct-2"]);
+    expect(hydrated).toMatchObject([
+      {
+        kind: "user_message",
+        id: "client-queued-1",
+        clientMessageId: "client-queued-1",
+        messageId: sharedProviderMessageId,
+        text: "first queued prompt",
+      },
+      {
+        kind: "user_message",
+        id: "client-direct-2",
+        clientMessageId: "client-direct-2",
+        messageId: sharedProviderMessageId,
+        text: "second direct prompt",
+      },
+    ]);
+
+    const afterFirstLive = applyStreamEvent({
+      tail: [],
+      head: [],
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "user_message",
+          text: "first queued prompt",
+          messageId: sharedProviderMessageId,
+          clientMessageId: "client-queued-1",
+        },
+      },
+      timestamp: firstTimestamp,
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    });
+    const afterSecondLive = applyStreamEvent({
+      tail: afterFirstLive.tail,
+      head: afterFirstLive.head,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "user_message",
+          text: "second direct prompt",
+          messageId: sharedProviderMessageId,
+          clientMessageId: "client-direct-2",
+        },
+      },
+      timestamp: secondTimestamp,
+      timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+    });
+
+    expect(afterSecondLive.tail).toHaveLength(2);
+    expect(afterSecondLive.tail.map((item) => item.id)).toEqual([
+      "client-queued-1",
+      "client-direct-2",
+    ]);
+  });
 });
 
 function assistantTimeline(
@@ -631,6 +729,37 @@ describe("stream reducer tool call idempotency", () => {
 });
 
 describe("stream reducer canonical tool calls", () => {
+  it("keeps metadata.intent across lifecycle updates that omit it", () => {
+    const base = { provider: "codex" as const, callId: "call-intent", name: "shell" };
+    const state = hydrateStreamState([
+      {
+        event: canonicalToolTimeline({
+          ...base,
+          status: "running",
+          metadata: { intent: "Inspect" },
+        }),
+        timestamp: new Date(0),
+      },
+      {
+        event: canonicalToolTimeline({ ...base, status: "running" }),
+        timestamp: new Date(1),
+      },
+      {
+        event: canonicalToolTimeline({
+          ...base,
+          status: "completed",
+          metadata: { exitReason: "done" },
+        }),
+        timestamp: new Date(2),
+      },
+    ]);
+
+    expect(findToolByCallId(state, base.callId)?.payload.data.metadata).toEqual({
+      intent: "Inspect",
+      exitReason: "done",
+    });
+  });
+
   it("keeps repeated call ids in different turns as distinct timeline rows", () => {
     const callId = "tool-reused-across-turns";
     const state = hydrateStreamState([
@@ -659,6 +788,82 @@ describe("stream reducer canonical tool calls", () => {
     const tools = state.filter(isAgentToolCallItem);
     expect(tools.map((tool) => tool.turnId)).toEqual(["autonomous-turn-1", "autonomous-turn-2"]);
     expect(new Set(tools.map((tool) => tool.id)).size).toBe(2);
+  });
+
+  it.each(["live", "canonical"] as const)(
+    "keeps current tool identity during %s updates when an older turn reports late",
+    (source) => {
+      let state: StreamItem[] = [];
+      const events = [
+        { callId: "background", turnId: "codex-turn-17", status: "running" as const },
+        { callId: "exec-current", turnId: "codex-turn-18", status: "running" as const },
+        { callId: "background", turnId: "codex-turn-17", status: "completed" as const },
+        { callId: "exec-current", turnId: "codex-turn-18", status: "completed" as const },
+      ];
+      for (const [index, item] of events.entries()) {
+        state = reduceStreamUpdate(
+          state,
+          canonicalToolTimeline({
+            provider: "codex",
+            name: "exec_command",
+            ...item,
+          }),
+          new Date(index * 1000),
+          { source },
+        );
+      }
+      expect(
+        state.filter(isAgentToolCallItem).map((item) => ({
+          id: item.id,
+          turnId: item.turnId,
+          status: item.payload.data.status,
+        })),
+      ).toEqual([
+        {
+          id: "agent_tool_turn:codex-turn-17/background",
+          turnId: "codex-turn-17",
+          status: "completed",
+        },
+        {
+          id: "agent_tool_turn:codex-turn-18/exec-current",
+          turnId: "codex-turn-18",
+          status: "completed",
+        },
+      ]);
+    },
+  );
+
+  it("does not move reasoning into an older turn when a late tool update finalizes it", () => {
+    const background = canonicalToolTimeline({
+      provider: "codex",
+      name: "exec_command",
+      callId: "background",
+      turnId: "old",
+      status: "running",
+    });
+    let state = reduceStreamUpdate([], background, new Date(0));
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "codex",
+        turnId: "current",
+        item: { type: "reasoning", text: "Working on the current request" },
+      },
+      new Date(1),
+    );
+    state = reduceStreamUpdate(
+      state,
+      canonicalToolTimeline({
+        provider: "codex",
+        name: "exec_command",
+        callId: "background",
+        turnId: "old",
+        status: "completed",
+      }),
+      new Date(2),
+    );
+    expect(state.at(-1)).toMatchObject({ kind: "thought", turnId: "current", status: "ready" });
   });
 
   it("merges lifecycle updates for the same call occurrence", () => {
@@ -933,7 +1138,7 @@ describe("stream reducer canonical tool calls", () => {
   });
 
   it("keeps the timeline position on the whole assistant message", () => {
-    const timelineCursor = { epoch: "epoch-1", seq: 42 };
+    const timelineCursor = { epoch: "epoch-1", seq: 42, anchorSeq: 42 };
     const result = applyStreamEvent({
       tail: [],
       head: [],
@@ -1814,7 +2019,7 @@ describe("turn lifecycle events", () => {
       new Date("2025-01-01T15:03:11Z"),
       {
         source: "canonical",
-        timelineCursor: { epoch: "epoch-1", seq: 42 },
+        timelineCursor: { epoch: "epoch-1", seq: 42, anchorSeq: 42 },
       },
     );
 
@@ -1826,7 +2031,11 @@ describe("turn lifecycle events", () => {
     assert.strictEqual(userMessage.messageId, "provider-owned-canonical");
     assert.strictEqual(userMessage.text, "Analyze this");
     assert.strictEqual(userMessage.timestamp.getTime(), submittedTimestamp.getTime());
-    assert.deepStrictEqual(userMessage.timelineCursor, { epoch: "epoch-1", seq: 42 });
+    assert.deepStrictEqual(userMessage.timelineCursor, {
+      epoch: "epoch-1",
+      seq: 42,
+      anchorSeq: 42,
+    });
     assert.deepStrictEqual(userMessage.images, [image]);
     assert.deepStrictEqual(userMessage.attachments, [attachment]);
   });
@@ -2329,4 +2538,77 @@ it("retains agent-message provenance through live delivery and repeated history"
   const replay = reduceStreamUpdate(live, event, new Date(2));
   expect(replay).toHaveLength(1);
   expect(replay[0]).toMatchObject({ payload: { data: { agentMessage } } });
+});
+
+it("preserves daemon-uploaded images on canonical user_message events including image-only messages and keeps local optimistic previews on reconciliation", () => {
+  const uploaded = {
+    id: "upload_1",
+    fileName: "photo.jpg",
+    mimeType: "image/jpeg",
+    size: 4096,
+    path: "/home/user/.paseo/uploads/upload_1/photo.jpg",
+  };
+
+  // Reload / cross-device: canonical image-only message renders with daemon-upload image metadata.
+  const imageOnly = applyStreamEvent({
+    tail: [],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      item: {
+        type: "user_message",
+        text: "",
+        messageId: "msg-img-only",
+        clientMessageId: "client-img-only",
+        images: [uploaded],
+      },
+    },
+    timestamp: new Date("2026-11-28T00:00:00.000Z"),
+  });
+  expect(imageOnly.tail).toHaveLength(1);
+  expect(imageOnly.tail[0]).toMatchObject({
+    kind: "user_message",
+    text: "",
+    images: [{ ...uploaded, storageType: "daemon-upload" }],
+  });
+
+  // Optimistic local send keeps instant local AttachmentMetadata when canonical echo arrives.
+  const localMeta = {
+    id: "local-1",
+    mimeType: "image/jpeg",
+    storageType: "web-indexeddb" as const,
+    storageKey: "local-1",
+    fileName: "photo.jpg",
+    byteSize: 4096,
+    createdAt: 1,
+  };
+  const optimistic = createUserMessage({
+    clientMessageId: "client-1",
+    text: "Check this",
+    timestamp: new Date("2026-11-28T00:00:01.000Z"),
+    images: [localMeta],
+  });
+  const reconciled = applyStreamEvent({
+    tail: [optimistic],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      item: {
+        type: "user_message",
+        text: "Check this",
+        messageId: "provider-1",
+        clientMessageId: "client-1",
+        images: [uploaded],
+      },
+    },
+    timestamp: new Date("2026-11-28T00:00:02.000Z"),
+  });
+  expect(reconciled.tail).toHaveLength(1);
+  expect(reconciled.tail[0]).toMatchObject({
+    kind: "user_message",
+    messageId: "provider-1",
+    images: [localMeta],
+  });
 });

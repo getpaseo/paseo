@@ -4,6 +4,7 @@ import type {
   CommandCenterRegistration,
   CommandCenterRegistrationOwner,
 } from "./contributions";
+import { compareText } from "@/utils/collation";
 
 export interface CommandCenterRegistry {
   getSnapshot(): CommandCenterContributionSnapshot;
@@ -28,10 +29,10 @@ function compareContributions(
   right: CommandCenterContribution,
 ): number {
   if (left.groupRank !== right.groupRank) return left.groupRank - right.groupRank;
-  const groupDelta = left.group.localeCompare(right.group);
+  const groupDelta = compareText(left.group, right.group);
   if (groupDelta !== 0) return groupDelta;
   if (left.rank !== right.rank) return left.rank - right.rank;
-  return left.id.localeCompare(right.id);
+  return compareText(left.id, right.id);
 }
 
 function sameContributions(
