@@ -2822,9 +2822,18 @@ export const ptBR: TranslationResources = {
       title: "Geral",
       sending: "Envio",
       setup: {
-        label: "Configuração inicial",
-        description: "Rever aparência, provedores, projetos e pareamento do celular",
-        action: "Mostrar configuração novamente",
+        label: "Configuração",
+        description: "Abrir o guia de boas-vindas novamente",
+        action: "Mostrar",
+      },
+      pluginExecutionBypass: {
+        label: "Executar plugins sem perguntar",
+        description:
+          "Qualquer host conectado pode executar código de plugin no Paseo e acessar seus outros hosts",
+        confirmTitle: "Executar plugins sem perguntar?",
+        confirmMessage:
+          "Qualquer host conectado pode executar código de plugin no Paseo e acessar seus outros hosts conectados. Ative esta opção apenas se você confia em todos os hosts aos quais se conecta.",
+        confirmAction: "Ativar",
       },
       browserData: {
         title: "Dados do navegador",

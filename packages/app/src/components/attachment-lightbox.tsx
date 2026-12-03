@@ -2,7 +2,6 @@ import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { X } from "lucide-react-native";
@@ -12,7 +11,6 @@ import {
   type AttachmentPreviewUrl,
   useAttachmentPreviewUrl,
 } from "@/attachments/use-attachment-preview-url";
-import { isNative } from "@/constants/platform";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { SPACING } from "@/styles/theme";
 import { WindowChromeRootRegion } from "@/utils/desktop-window";
@@ -30,7 +28,6 @@ interface AttachmentLightboxProps {
   onClose: () => void;
 }
 
-const ModalRoot = isNative ? GestureHandlerRootView : View;
 const LIGHTBOX_FIT = { padding: SPACING[4], maxWidth: 960, maxHeight: 640 };
 
 export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps) {
@@ -95,7 +92,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
 
   return (
     <Modal transparent animationType="fade" statusBarTranslucent visible onRequestClose={onClose}>
-      <ModalRoot style={styles.root}>
+      <View style={styles.root}>
         {/* The modal draws over the whole window: its insets are the window's, not the ones left
             where the image was opened (inside a sheet tab, the bottom one is already spent). */}
         <WindowSafeArea>
@@ -129,7 +126,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
             </View>
           </WindowChromeRootRegion>
         </WindowSafeArea>
-      </ModalRoot>
+      </View>
     </Modal>
   );
 }
