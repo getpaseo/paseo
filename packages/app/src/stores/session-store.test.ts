@@ -5,6 +5,8 @@ import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 
 import {
   normalizeWorkspaceDescriptor,
+  selectAgentLoadingWait,
+  selectAgentSentMessages,
   selectAgentTurnPresentation,
   selectAgentTimelineState,
   useSessionStore,
@@ -64,6 +66,8 @@ function createWorkspace(
   input: Partial<WorkspaceDescriptor> & Pick<WorkspaceDescriptor, "id">,
 ): WorkspaceDescriptor {
   return {
+    createdAt: null,
+    lastUserMessageAt: null,
     id: input.id,
     projectId: input.projectId ?? "project-1",
     projectDisplayName: input.projectDisplayName ?? "Project 1",
@@ -233,6 +237,25 @@ describe("agent timeline state", () => {
     ).toEqual({ status: "synced", items: [], range: null, older: "none", newer: "none" });
   });
 
+  it("lists sent messages newest first, including the live head", () => {
+    initializeTestSession();
+    const sent = (id: string, text: string) => ({ ...submittedMessage(id), text });
+    useSessionStore.getState().applyAgentTimelineResponseState("test-server", "agent-1", {
+      items: [sent("m1", "fix the auth bug"), sent("m2", "add tests"), sent("m3", "add tests")],
+      head: [sent("m4", "  "), sent("m5", "refactor the wrong module")],
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: 5 },
+      older: "none",
+      newer: false,
+      synchronized: true,
+      acknowledgedClientMessageIds: [],
+    });
+
+    expect(
+      selectAgentSentMessages(useSessionStore.getState().sessions["test-server"], "agent-1"),
+    ).toEqual(["refactor the wrong module", "add tests", "fix the auth bug"]);
+    expect(selectAgentSentMessages(undefined, "agent-1")).toEqual([]);
+  });
+
   it("preserves older availability when an applied response leaves it unchanged", () => {
     initializeTestSession();
     const store = useSessionStore.getState();
@@ -289,6 +312,44 @@ describe("agent timeline state", () => {
       phase: "idle",
       cancellationRequestId: null,
     });
+  });
+});
+
+describe("what a loading agent pane waits on", () => {
+  const session = () => useSessionStore.getState().sessions["test-server"];
+  const wait = (agentId = "agent-1") => selectAgentLoadingWait(session(), agentId);
+
+  it("waits on the cache for an agent until the cached directory is read", () => {
+    initializeTestSession();
+
+    expect(wait()).toEqual({ waitingFor: "agent", source: "cache" });
+  });
+
+  it("waits on the host for an agent the cached directory did not have", () => {
+    initializeTestSession();
+    useSessionStore.getState().markCachedDirectoryRestored("test-server");
+
+    expect(wait()).toEqual({ waitingFor: "agent", source: "host" });
+  });
+
+  it("waits on the history cache for a cached agent once the directory is read", () => {
+    initializeTestSession();
+    useSessionStore
+      .getState()
+      .setAgents("test-server", new Map([["agent-1", createTestAgent("agent-1")]]));
+    useSessionStore.getState().markCachedDirectoryRestored("test-server");
+
+    expect(wait()).toEqual({ waitingFor: "history", source: "cache" });
+  });
+
+  it("waits on the host for history the cache did not have", () => {
+    initializeTestSession();
+    useSessionStore
+      .getState()
+      .setAgents("test-server", new Map([["agent-1", createTestAgent("agent-1")]]));
+    useSessionStore.getState().markCachedTimelineRestored("test-server", "agent-1");
+
+    expect(wait()).toEqual({ waitingFor: "history", source: "host" });
   });
 });
 
@@ -533,6 +594,33 @@ describe("normalizeWorkspaceDescriptor", () => {
       scripts: [],
     });
     expect(blank.workspaceDirectory).toBe("");
+  });
+
+  it("preserves informational workspace parentage", () => {
+    const payload = {
+      id: "child",
+      parentWorkspaceId: "parent",
+      projectId: "1",
+      projectDisplayName: "Project 1",
+      projectRootPath: "/repo",
+      workspaceDirectory: "/repo",
+      projectKind: "git",
+      workspaceKind: "checkout",
+      name: "main",
+      archivingAt: null,
+      status: "done",
+      statusEnteredAt: null,
+      activityAt: null,
+      diffStat: null,
+      scripts: [],
+    } as WorkspaceDescriptorPayload;
+
+    const workspace = normalizeWorkspaceDescriptor(payload);
+
+    expect(workspace.parentWorkspaceId).toBe("parent");
+    expect(
+      normalizeWorkspaceDescriptor({ ...payload, parentWorkspaceId: undefined }).parentWorkspaceId,
+    ).toBeUndefined();
   });
 
   it("defaults missing scripts to an empty array", () => {
@@ -798,5 +886,90 @@ describe("removeWorkspace", () => {
     expect(after.sessions).toBe(before.sessions);
     expect(after.session).toBe(before.session);
     expect(after.workspaces).toBe(before.workspaces);
+  });
+});
+
+describe("setAgentOverlay", () => {
+  it("rolls back cleanly when an overlaid agent moves from agentDetails to agents mid-write", () => {
+    const store = useSessionStore.getState();
+    initializeTestSession();
+    const initial = { ...createTestAgent("agent-1"), thinkingOptionId: "low" };
+    store.setAgentDetails("test-server", new Map([["agent-1", initial]]));
+
+    // User edits thinking while the agent is only in agentDetails.
+    store.setAgentOverlay("test-server", "agent-1", (agent) => ({
+      ...agent,
+      thinkingOptionId: "high",
+    }));
+    expect(
+      useSessionStore.getState().sessions["test-server"]?.agentDetails.get("agent-1")
+        ?.thinkingOptionId,
+    ).toBe("high");
+
+    // Directory accept promotes the agent into `agents`, then clears `agentDetails`.
+    store.setAgents("test-server", new Map([["agent-1", initial]]));
+    store.setAgentDetails("test-server", new Map());
+    expect(
+      useSessionStore.getState().sessions["test-server"]?.agents.get("agent-1")?.thinkingOptionId,
+    ).toBe("high");
+
+    // Write fails -> clearing the overlay rolls `agents` back to the daemon value ("low").
+    store.setAgentOverlay("test-server", "agent-1", null);
+    expect(
+      useSessionStore.getState().sessions["test-server"]?.agents.get("agent-1")?.thinkingOptionId,
+    ).toBe("low");
+  });
+});
+
+describe("updateSessionServerInfo", () => {
+  it("preserves and updates password status, auth mode, and permissions", () => {
+    const store = useSessionStore.getState();
+    initializeTestSession();
+
+    store.updateSessionServerInfo("test-server", {
+      serverId: "srv-1",
+      hostname: "devbox",
+      version: "0.19.0",
+      passwordConfigured: false,
+      passwordManagedByEnv: false,
+      localCredentialAuth: true,
+      permissions: ["daemon.manage", "access.manage"],
+      features: { daemonPasswordManagement: true },
+    });
+
+    const first = useSessionStore.getState().sessions["test-server"]?.serverInfo;
+    expect(first?.passwordConfigured).toBe(false);
+    expect(first?.passwordManagedByEnv).toBe(false);
+    expect(first?.localCredentialAuth).toBe(true);
+    expect(first?.permissions).toEqual(["daemon.manage", "access.manage"]);
+
+    // Content-equal update keeps session identity stable.
+    const beforeSame = getTestSessionReferences();
+    store.updateSessionServerInfo("test-server", {
+      serverId: "srv-1",
+      hostname: "devbox",
+      version: "0.19.0",
+      passwordConfigured: false,
+      passwordManagedByEnv: false,
+      localCredentialAuth: true,
+      permissions: ["daemon.manage", "access.manage"],
+      features: { daemonPasswordManagement: true },
+    });
+    expect(getTestSessionReferences().session).toBe(beforeSame.session);
+
+    // Live password change propagates immediately.
+    store.updateSessionServerInfo("test-server", {
+      serverId: "srv-1",
+      hostname: "devbox",
+      version: "0.19.0",
+      passwordConfigured: true,
+      passwordManagedByEnv: false,
+      localCredentialAuth: true,
+      permissions: ["daemon.manage", "access.manage"],
+      features: { daemonPasswordManagement: true },
+    });
+    const updated = useSessionStore.getState().sessions["test-server"]?.serverInfo;
+    expect(updated?.passwordConfigured).toBe(true);
+    expect(updated?.localCredentialAuth).toBe(true);
   });
 });

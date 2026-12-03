@@ -1,3 +1,7 @@
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "../agent/agent-messages/index.js";
 import pino from "pino";
 import { randomUUID } from "node:crypto";
 import { afterEach, vi } from "vitest";
@@ -6,7 +10,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CreationService } from "../creation/index.js";
 
-import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
+import {
+  AGENT_PROVIDER_DEFINITIONS,
+  DEV_AGENT_PROVIDER_DEFINITIONS,
+  getAgentProviderDefinition,
+} from "@getpaseo/protocol/provider-manifest";
+import {
+  classifyModePrivilege,
+  isDefaultAgentCreateConfigUnattended,
+  mergeAgentModeMetadata,
+} from "../agent/create-agent-mode.js";
 
 import type { ProviderSnapshotEntry } from "../agent/agent-sdk-types.js";
 import type { ProviderSnapshot } from "../agent/provider-snapshot-manager.js";
@@ -36,6 +49,8 @@ export function asAgentManager(stub: {
   return createStub<SessionOptions["agentManager"]>({
     listProviderSubagentActivity: () => [],
     getRetiredInternalAgent: () => null,
+    effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
+    getAgentBackgroundWorkSummary: () => undefined,
     ...stub,
   });
 }
@@ -44,6 +59,19 @@ export function asAgentStorage(stub: {
   [K in keyof SessionOptions["agentStorage"]]?: unknown;
 }): SessionOptions["agentStorage"] {
   return createStub<SessionOptions["agentStorage"]>({
+    listAll: async () => [],
+    listActive: async function (options) {
+      return (await this.listAll()).filter(
+        (record) => options?.includeArchived || !record.archivedAt,
+      );
+    },
+    listByWorkspaces: async function (ids, options) {
+      const selected = new Set(ids);
+      return (await this.listActive(options)).filter((record) =>
+        selected.has(record.workspaceId ?? ""),
+      );
+    },
+    lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
     listByProviderSession: async () => [],
     listByWorkspace: async () => [],
     ...stub,
@@ -97,12 +125,6 @@ export function asWorkspaceGitService(stub: {
   [K in keyof SessionOptions["workspaceGitService"]]?: unknown;
 }): SessionOptions["workspaceGitService"] {
   return createStub<SessionOptions["workspaceGitService"]>(stub);
-}
-
-export function asServiceProxy(stub: {
-  [K in keyof NonNullable<SessionOptions["serviceProxy"]>]?: unknown;
-}): NonNullable<SessionOptions["serviceProxy"]> {
-  return createStub<NonNullable<SessionOptions["serviceProxy"]>>(stub);
 }
 
 export function asWorkspaceScriptRuntimeStore(stub: {
@@ -170,6 +192,7 @@ export interface ProviderSnapshotManagerSpies {
   >;
   listModels: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModels"]>>;
   listModes: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModes"]>>;
+  classifyMode: ReturnType<typeof vi.fn<ProviderSnapshotManager["classifyMode"]>>;
   resolveCreateConfig: ReturnType<typeof vi.fn<ProviderSnapshotManager["resolveCreateConfig"]>>;
   resolveDefaultModel: ReturnType<typeof vi.fn<ProviderSnapshotManager["resolveDefaultModel"]>>;
   getProviderDiagnostic: ReturnType<typeof vi.fn<ProviderSnapshotManager["getProviderDiagnostic"]>>;
@@ -220,9 +243,33 @@ export function createProviderSnapshotManagerStub(): {
   );
   const listModels = vi.fn<ProviderSnapshotManager["listModels"]>(async () => []);
   const listModes = vi.fn<ProviderSnapshotManager["listModes"]>(async () => []);
+  const classifyMode = vi.fn<ProviderSnapshotManager["classifyMode"]>((input) => {
+    const definition = [...AGENT_PROVIDER_DEFINITIONS, ...DEV_AGENT_PROVIDER_DEFINITIONS].find(
+      (candidate) => candidate.id === input.provider,
+    );
+    const availableModes = mergeAgentModeMetadata(input.availableModes, definition?.modes);
+    const isUnattended = isDefaultAgentCreateConfigUnattended({
+      modeId: input.modeId,
+      config: {
+        provider: input.provider,
+        cwd: input.cwd,
+        ...(input.modeId ? { modeId: input.modeId } : {}),
+        ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+      },
+      controls: input.controls,
+      availableModes,
+    });
+    return classifyModePrivilege({
+      provider: input.provider,
+      modeId: input.modeId,
+      isUnattended,
+      availableModes,
+      defaultModeId: input.useDefaultModeFallback ? definition?.defaultModeId : undefined,
+    });
+  });
   const resolveCreateConfig = vi.fn<ProviderSnapshotManager["resolveCreateConfig"]>(async () => ({
     modeId: undefined,
-    featureValues: undefined,
+    providerOptions: undefined,
   }));
   const resolveDefaultModel = vi.fn<ProviderSnapshotManager["resolveDefaultModel"]>(
     async () => undefined,
@@ -254,6 +301,7 @@ export function createProviderSnapshotManagerStub(): {
     validateAgentConfiguration,
     listModels,
     listModes,
+    classifyMode,
     resolveCreateConfig,
     resolveDefaultModel,
     getProviderDiagnostic,
@@ -280,6 +328,7 @@ export function createProviderSnapshotManagerStub(): {
     validateAgentConfiguration,
     listModels,
     listModes,
+    classifyMode,
     resolveCreateConfig,
     resolveDefaultModel,
     getProviderDiagnostic,
@@ -290,7 +339,8 @@ export function createProviderSnapshotManagerStub(): {
 
 export function createMessageReceiptsStub(): SessionOptions["messageReceipts"] {
   return {
-    send: (input) => input.send(),
+    send: (input) => input.send(async () => {}),
+    accept: (input) => input.admit(),
   };
 }
 
@@ -319,4 +369,17 @@ export function createTestCreationService(): SessionOptions["creationService"] {
   const directory = join(tmpdir(), `session-creation-${randomUUID()}`);
   creationDirectories.push(directory);
   return new CreationService(directory, pino({ level: "silent" }));
+}
+
+/** Session fixtures without agent-originated sends still own the delivery lifetime. */
+export function createAgentMessageDeliveryStub(): SessionOptions["agentMessages"] {
+  return createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    dispatch: async () => {
+      throw new Error("Unexpected agent message in session fixture");
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
 }

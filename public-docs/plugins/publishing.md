@@ -49,6 +49,37 @@ overview, including development or setup examples. Link to your README for those
 Also supply a one-sentence description: use `package.json`'s `description` for npm or the manifest's
 `description` for Git. The reviewer can fill in a missing description in the registry.
 
+### Other languages
+
+Listings show in English and Simplified Chinese. English is required and translations are optional.
+Add a translated `name` and `description` to `paseo-plugin.json`, keyed by language tag:
+
+```json
+{
+  "id": "review-tools",
+  "name": "Review tools",
+  "description": "Reviews changes before merge",
+  "translations": {
+    "zh-CN": { "name": "审查工具", "description": "在合并前审查改动" }
+  }
+}
+```
+
+Each field is optional, and a missing one shows the English text. The registry checks
+`translations` when it publishes the plugin: keys are canonical language tags other than `en`, and
+each value sets only `name` or `description`, as non-empty strings. Paseo itself does not read
+`translations`, so a mistake there fails publication, not installation.
+
+To translate the overview, publish a complete copy named for the language next to `OVERVIEW.md`,
+such as `OVERVIEW.zh-CN.md`. The scaffold's `files` list already includes `OVERVIEW.*.md`. The
+registry reads `OVERVIEW.<tag>.md` as a translation when the tag is a canonical language tag with a
+two- or three-letter language code, other than `en`. It ignores other names, such as
+`OVERVIEW.backup.md` or `OVERVIEW.zh-cn.md`. A three-letter name such as `OVERVIEW.old.md` counts as
+a language, so do not use one for a non-translation. Readers in that language see the
+translation; others see the English overview with a notice. The overview rules above apply to
+translations, so update them when `OVERVIEW.md` changes. Reviewers can add or correct translations
+in the registry.
+
 ## Icons and screenshots
 
 Themes, panels and other visual plugin interfaces need at least one image showing the current
@@ -84,6 +115,53 @@ URLs are not accepted as registry media.
 
 Instead of declaring `media`, you can supply suitable public image URLs in the submission or
 review PR. The reviewer can add them to the listing without a new plugin release.
+
+## Funding links
+
+Add funding links to show sponsor buttons under your author card on `paseo.sh/plugins` and in the
+in-app plugin gallery. Every link must use HTTPS.
+
+Declare plugin-specific links in `paseo-plugin.json`:
+
+```json
+{
+  "id": "review-tools",
+  "funding": [
+    { "url": "https://github.com/sponsors/acme" },
+    { "url": "https://ko-fi.com/acme", "label": "Buy me a coffee" }
+  ]
+}
+```
+
+Each entry takes a required `url`, an optional `platform`, and an optional `label`. When you omit
+`platform`, the registry infers it from recognized URLs.
+
+The registry collects funding links in this order and stops at the first source that provides them:
+
+1. `listing.funding` in the registry record (maintainer override).
+2. `funding` in `paseo-plugin.json`.
+3. `funding` in `package.json` for both npm and Git plugins, in npm's string, object, or array form.
+4. `.github/FUNDING.yml` in the plugin repository or in the owner's `.github` repository on GitHub.
+
+An author's GitHub Sponsors profile is not added automatically unless `.github/FUNDING.yml` or a
+higher source includes it. To hide repository funding links for one plugin, set `"funding": []` in
+`paseo-plugin.json`.
+
+Recognized platforms render with their brand icon and default button label:
+
+| Platform        | Identifier       | Example URL                        |
+| --------------- | ---------------- | ---------------------------------- |
+| GitHub Sponsors | `github`         | `https://github.com/sponsors/acme` |
+| Ko-fi           | `kofi`           | `https://ko-fi.com/acme`           |
+| Buy Me a Coffee | `buymeacoffee`   | `https://buymeacoffee.com/acme`    |
+| Open Collective | `opencollective` | `https://opencollective.com/acme`  |
+| Patreon         | `patreon`        | `https://patreon.com/acme`         |
+| Polar           | `polar`          | `https://polar.sh/acme`            |
+| Liberapay       | `liberapay`      | `https://liberapay.com/acme`       |
+| PayPal          | `paypal`         | `https://paypal.me/acme`           |
+
+Other HTTPS funding URLs render as a generic Sponsor button. Supply `label` in `paseo-plugin.json`
+when you want custom button text. Duplicate URLs are removed automatically.
 
 ## Publish on npm
 

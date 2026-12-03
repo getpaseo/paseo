@@ -1,3 +1,4 @@
+import { getPluginClientApi } from "./client-state/api";
 import { createPluginHosts } from "./hosts";
 import { afterEach, expect, it } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -11,7 +12,9 @@ function registry(version: string) {
   let starts = 0;
   let cleanups = 0;
   const result = new PluginRegistry({
+    localeSource: { getLocale: () => "en", subscribe: () => () => {} },
     version,
+    isExecutionApproved: null,
     createRuntime(installation) {
       starts++;
       return {
@@ -24,7 +27,8 @@ function registry(version: string) {
           },
           installation.lifetime.signal,
         ),
-        paseo: installation.paseo,
+        paseo: getPluginClientApi(installation).paseo,
+        i18n: installation.i18n,
         rpc: async () => {
           throw new Error("No RPC in this plugin");
         },
@@ -33,10 +37,17 @@ function registry(version: string) {
         },
         openScreen() {},
         openSurface() {},
+        composers: () => [],
         async playAudio() {},
+        workspaceLayout: () => {
+          throw new Error("Layouts are not used here");
+        },
         openPanel() {},
         addComposerPill: () => ({ update() {}, remove() {} }),
         addHeaderButton: () => ({ update() {}, remove() {} }),
+        subscribe: () => {
+          throw new Error("Subscriptions are not used here");
+        },
       };
     },
   });
@@ -98,4 +109,65 @@ it("unloads on a requirement-only edit and recovers after correction", () => {
   expect(starts()).toBe(2);
   expect(result.getSnapshot().map(({ id }) => id)).toEqual(["example"]);
   expect(result.getEvaluationError("host", "example")).toBeUndefined();
+});
+
+it("unloads on a requirements.app-only edit", () => {
+  const { result, starts, cleanups } = registry("0.10.0");
+  const install = (app: string) =>
+    result.installCatalog(
+      "host",
+      [{ id: "example", clientBundle, requirements: { paseo: ">=0.8.0", app } }],
+      { client, audio },
+    );
+  install(">=0.10.0");
+  expect(result.getSnapshot().map(({ id }) => id)).toEqual(["example"]);
+  install(">=0.11.0");
+  expect(cleanups()).toBe(1);
+  expect(result.getSnapshot()).toEqual([]);
+  expect(result.getEvaluationError("host", "example")).toBe(
+    'Plugin "example" requires Paseo app >=0.11.0. Your app is 0.10.0. Use a compatible plugin version or update the app.',
+  );
+  install(">=0.10.0");
+  expect(starts()).toBe(2);
+  expect(result.getSnapshot().map(({ id }) => id)).toEqual(["example"]);
+});
+
+it("rejects the unreleased translation API on 0.12.0 before evaluating its imports", () => {
+  const { result, starts } = registry("0.12.0");
+  result.installCatalog(
+    "host",
+    [
+      {
+        id: "translated",
+        requirements: { paseo: ">=0.12.1" },
+        clientBundle: `(function(require) { require("@getpaseo/plugin/client").defineTranslations({ resources: { en: { title: "Notes" } } }); throw new Error("unsupported API evaluated"); })`,
+      },
+    ],
+    { client, audio },
+  );
+  expect(starts()).toBe(0);
+  expect(result.getSnapshot()).toEqual([]);
+  expect(result.getEvaluationError("host", "translated")).toBe(
+    'Plugin "translated" requires Paseo >=0.12.1. Your app is 0.12.0. Use a compatible plugin version or update the app.',
+  );
+});
+
+it("skips file-panel bundles on older apps and installs them on the required app", () => {
+  const entry = {
+    id: "files",
+    requirements: { paseo: ">=0.13.0" },
+    clientBundle: `(function() { return { default(client) {
+      client.addFilePanel({ id: "pdf", title: "PDF", icon: "FileText",
+        files: { extensions: ["pdf"] }, document: "bytes", Component() { return null; } });
+      return () => {};
+    } }; })`,
+  };
+  const old = registry("0.12.0");
+  old.result.installCatalog("host", [entry], { client, audio });
+  expect(old.starts()).toBe(0);
+  expect(old.result.getSnapshot()).toEqual([]);
+  const current = registry("0.13.0");
+  current.result.installCatalog("host", [entry], { client, audio });
+  expect(current.starts()).toBe(1);
+  expect(current.result.getSnapshot()[0]?.filePanels.map((panel) => panel.id)).toEqual(["pdf"]);
 });

@@ -1,8 +1,14 @@
+import { lastAssistantMessageText } from "../../../assistant-message.js";
+import { projectTimelineRows } from "../../../timeline-projection.js";
+import { collectTimelineSnapshot } from "../test-utils/v2-timeline.js";
 import type { SessionMessageAssistant } from "@opencode/client";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { V2Timeline } from "./timeline.js";
+import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.js";
+
+isolatePaseoHome();
 
 function assistant(content: SessionMessageAssistant["content"]): SessionMessageAssistant {
   return {
@@ -15,7 +21,7 @@ function assistant(content: SessionMessageAssistant["content"]): SessionMessageA
   };
 }
 
-test("a completed edit carries the replaced and replacement text", () => {
+test("a completed edit carries the replaced and replacement text", async () => {
   // Captured from OpenCode 2.0.18, whose edit tool takes `path` instead of `filePath`.
   const edit = assistant([
     {
@@ -45,7 +51,7 @@ test("a completed edit carries the replaced and replacement text", () => {
     },
   ]);
 
-  expect(new V2Timeline().messages([edit])).toMatchObject([
+  expect(await collectTimelineSnapshot(new V2Timeline(), [edit])).toMatchObject([
     {
       item: {
         type: "tool_call",
@@ -57,7 +63,7 @@ test("a completed edit carries the replaced and replacement text", () => {
   ]);
 });
 
-test("a tool's image output is shown as an image, not as base64 in the tool output", () => {
+test("a tool's image output is shown as an image, not as base64 in the tool output", async () => {
   const png =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
   const screenshot = assistant([
@@ -80,7 +86,7 @@ test("a tool's image output is shown as an image, not as base64 in the tool outp
   ]);
   const timeline = new V2Timeline();
 
-  const events = timeline.messages([screenshot]);
+  const events = await collectTimelineSnapshot(timeline, [screenshot]);
 
   expect(JSON.stringify(events)).not.toContain(png);
   expect(events.map((event) => event.type === "timeline" && event.item)).toMatchObject([
@@ -95,7 +101,7 @@ test("a tool's image output is shown as an image, not as base64 in the tool outp
       text: expect.stringMatching(/^\n\n!\[Image\]\(file:\/\/.*paseo-attachments.*\.png\)\n\n$/),
     },
   ]);
-  expect(timeline.messages([screenshot])).toEqual([]);
+  expect(await collectTimelineSnapshot(timeline, [screenshot])).toEqual([]);
 });
 
 test("a surrogate pair split across deltas streams back intact", () => {
@@ -130,5 +136,39 @@ test.each(["delta", "snapshot"] as const)(
     const chunks = 2000;
     const textBytes = chunks * 64;
     expect(retainedBytesAfterStreaming(mode, chunks)).toBeLessThan(textBytes * 32);
+  },
+);
+
+test.each(["snapshot", "stream"] as const)(
+  "empty reasoning between two text parts keeps their paragraphs distinct in %s",
+  async (mode) => {
+    const timeline = new V2Timeline();
+    const message = assistant([
+      { type: "text", text: "I checked content search." },
+      { type: "reasoning", text: "" },
+      { type: "text", text: "The newly named tool works." },
+    ]);
+    const liveEvents = [];
+    if (mode === "stream") {
+      const commentary = { assistantMessageID: message.id, type: "text" as const, ordinal: 0 };
+      timeline.startPart(commentary);
+      liveEvents.push(timeline.delta({ ...commentary, delta: "I checked content search." }));
+      const final = { ...commentary, ordinal: 1 };
+      timeline.startPart(final);
+      liveEvents.push(timeline.delta({ ...final, delta: "The newly" }));
+    }
+    const replayEvents = await collectTimelineSnapshot(timeline, [message]);
+    const rows = [...liveEvents, ...replayEvents].flatMap((event, index) =>
+      event?.type === "timeline"
+        ? [{ item: event.item, timestamp: event.timestamp, seq: index + 1, turnId: "turn" }]
+        : [],
+    );
+    const replies = projectTimelineRows({ rows, mode: "projected" }).flatMap(({ item }) =>
+      item.type === "assistant_message" ? [item.text] : [],
+    );
+
+    const expected = "I checked content search.\n\nThe newly named tool works.";
+    expect.soft(replies).toEqual([expected]);
+    expect.soft(lastAssistantMessageText(rows)).toBe(expected);
   },
 );

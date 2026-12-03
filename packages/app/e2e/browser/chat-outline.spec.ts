@@ -2,7 +2,7 @@ import { expect, test } from "../support/fixtures";
 import { trackPromptJumpRequests } from "../support/helpers/agent-timeline-gate";
 import {
   clickChatOutlineRowEdge,
-  disableChatOutlineFromAppearance,
+  disableChatOutline,
   expectActiveChatOutlinePrompt,
   expectActiveChatOutlinePromptMovedFrom,
   expectChatOutlinePreview,
@@ -25,7 +25,9 @@ import {
   expectReadingStreamedMarkdown,
 } from "../support/helpers/chat-outline";
 import { createCreationScenario } from "../support/helpers/creation";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import {
+  PROMPT_PLUGIN_ID,
   attachPromptTimelineEvidence,
   expectPromptsDrawnByPlugin,
   expectVirtualizedPluginPromptVisible,
@@ -118,6 +120,7 @@ test.describe("desktop chat outline", () => {
       await withPromptTimelinePlugin(async () => {
         await page.setViewportSize(WIDE_VIEWPORT);
         await openAgentTimeline(page, agent);
+        await approveClientPluginsInUi(page, [PROMPT_PLUGIN_ID]);
         await expectChatOutlinePrompts(page, 80);
         await expectPromptsDrawnByPlugin(page);
         await expectTimelinePromptNotMounted(page, agent.prompts[39]);
@@ -148,6 +151,7 @@ test.describe("desktop chat outline", () => {
         const history = await holdOlderHistoryPages(page, agent);
         await page.setViewportSize(WIDE_VIEWPORT);
         await openAgentTimeline(page, agent);
+        await approveClientPluginsInUi(page, [PROMPT_PLUGIN_ID]);
         await expectChatOutlinePrompts(page, 80);
         await scrollThroughOlderHistoryPages(page, 2, history);
         await scrollTimelineToNewestLoadedEdge(page);
@@ -314,13 +318,13 @@ test.describe("desktop chat outline", () => {
     }
   });
 
-  test("can be disabled from Appearance settings", async ({ page }) => {
+  test("can be disabled from Chat settings", async ({ page }) => {
     const agent = await seedLongMockAgentTimeline({ turns: 2 });
     try {
       await page.setViewportSize(WIDE_VIEWPORT);
       await openAgentTimeline(page, agent);
 
-      await disableChatOutlineFromAppearance(page);
+      await disableChatOutline(page);
 
       await expectNoChatOutline(page);
     } finally {

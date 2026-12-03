@@ -1,10 +1,11 @@
-import { join } from "node:path";
+import { basename } from "node:path";
 
-import { getPaseoWorktreesRoot, isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
+import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
 import {
   archiveByScope,
   resolveWorkspaceIdAtPath,
   type ArchiveDependencies,
+  type ArchiveResult,
   type ArchiveScope,
 } from "../workspace-archive-service.js";
 import type {
@@ -45,10 +46,7 @@ export interface CreatePaseoWorktreeCommandDependencies<
   createPaseoWorktreeWorkflow?: CreatePaseoWorktreeWorkflow<Result>;
 }
 
-export type CreatePaseoWorktreeCommandInput = Omit<
-  CreatePaseoWorktreeInput,
-  "paseoHome" | "runSetup"
-> & {
+export type CreatePaseoWorktreeCommandInput = Omit<CreatePaseoWorktreeInput, "paseoHome"> & {
   paseoHome?: string;
   worktreesRoot?: string;
 };
@@ -75,7 +73,7 @@ export async function createPaseoWorktreeCommand<Result extends CreatePaseoWorkt
 
     const createdWorktree = await dependencies.createPaseoWorktreeWorkflow({
       ...input,
-      runSetup: false,
+
       paseoHome: input.paseoHome ?? dependencies.paseoHome,
       worktreesRoot: input.worktreesRoot ?? dependencies.worktreesRoot,
     });
@@ -107,13 +105,14 @@ export interface ArchiveCommandInput {
   branchName?: string;
   workspaceId?: string;
   scope?: ArchiveScope["kind"];
+  force?: boolean;
 }
 
 export type ArchiveCommandResult =
-  | {
+  | ({
       ok: true;
       removedAgents: string[];
-    }
+    } & Pick<ArchiveResult, "removedDirectory" | "directoryLeftBehind">)
   | {
       ok: false;
       code: "NOT_ALLOWED";
@@ -144,12 +143,15 @@ export async function archiveCommand(
 
     const result = await archiveByScope(dependencies, {
       scope: { kind: "worktree", targetPath },
+      force: input.force,
       requestId: input.requestId,
     });
 
     return {
       ok: true,
       removedAgents: result.archivedAgentIds,
+      removedDirectory: result.removedDirectory,
+      directoryLeftBehind: result.directoryLeftBehind,
     };
   }
 
@@ -164,17 +166,21 @@ export async function archiveCommand(
     return {
       ok: true,
       removedAgents: [],
+      removedDirectory: false,
     };
   }
 
   const result = await archiveByScope(dependencies, {
     scope: { kind: "workspace", workspaceId },
+    force: input.force,
     requestId: input.requestId,
   });
 
   return {
     ok: true,
     removedAgents: result.archivedAgentIds,
+    removedDirectory: result.removedDirectory,
+    directoryLeftBehind: result.directoryLeftBehind,
   };
 }
 
@@ -211,10 +217,18 @@ async function resolveWorktreeSlugPath(
   repoRoot: string,
   worktreeSlug: string,
 ): Promise<string> {
-  const worktreesRoot = await getPaseoWorktreesRoot(
-    repoRoot,
-    dependencies.paseoHome,
-    dependencies.paseoWorktreesBaseRoot,
-  );
-  return join(worktreesRoot, worktreeSlug);
+  // Worktrees can live anywhere (legacy root or wherever
+  // a plugin placed them), so a slug resolves against the
+  // discovered worktree list for the repo, never a guessed path.
+  const worktrees = await dependencies.workspaceGitService.listWorktrees(repoRoot);
+  const match = worktrees.find((entry) => basename(entry.path) === worktreeSlug);
+  if (!match) {
+    const found = worktrees.map((entry) => basename(entry.path));
+    throw new Error(
+      found.length > 0
+        ? `Paseo worktree not found for slug ${worktreeSlug}: found ${found.join(", ")}`
+        : `Paseo worktree not found for slug ${worktreeSlug}`,
+    );
+  }
+  return match.path;
 }

@@ -17,6 +17,7 @@ import {
   resolveProvidersToFetch,
   requiresImportSessionsHostUpgrade,
   type SessionsQueryResult,
+  type SessionsListing,
   sumFilteredAlreadyImportedCount,
 } from "@/components/import-session-sheet-view-model";
 
@@ -37,15 +38,13 @@ function entry(
 }
 
 function settled(
-  data: SessionsQueryResult["data"],
-  flags?: Partial<Omit<SessionsQueryResult, "data">>,
+  response: SessionsListing["response"],
+  requestError: string | null = null,
 ): SessionsQueryResult {
   return {
-    data,
-    isError: false,
+    data: response || requestError !== null ? { response, requestError } : undefined,
     isLoading: false,
     isPending: false,
-    ...flags,
   };
 }
 
@@ -181,10 +180,12 @@ describe("collectProviderErrorRows", () => {
   it("returns a row for each provider whose request failed", () => {
     const rows = collectProviderErrorRows(
       ["claude", "codex"],
-      [settled(undefined, { isError: true }), settled({ entries: [] })],
+      [settled(undefined, ""), settled({ entries: [] })],
       new Map([["claude", "Claude Code"]]),
     );
-    expect(rows).toEqual([{ provider: "claude", label: "Claude Code" }]);
+    expect(rows).toEqual([
+      { provider: "claude", label: "Claude Code", message: null, retrying: false },
+    ]);
   });
 
   it("returns a row for a provider the daemon reported as failed in a good response", () => {
@@ -198,16 +199,47 @@ describe("collectProviderErrorRows", () => {
       ],
       new Map([["codex", "Codex"]]),
     );
-    expect(rows).toEqual([{ provider: "codex", label: "Codex" }]);
+    expect(rows).toEqual([
+      { provider: "codex", label: "Codex", message: "timed out", retrying: false },
+    ]);
   });
 
   it("uses provider id when the label map has no entry", () => {
-    const rows = collectProviderErrorRows(
-      ["codex"],
-      [settled(undefined, { isError: true })],
-      new Map(),
+    const rows = collectProviderErrorRows(["codex"], [settled(undefined, "")], new Map());
+    expect(rows).toEqual([{ provider: "codex", label: "codex", message: null, retrying: false }]);
+  });
+
+  it("shows the current request failure instead of an older provider error", () => {
+    const query = settled(
+      { entries: [], providerErrors: [{ provider: "codex", message: "old provider failure" }] },
+      "  Connection closed. Reconnect the host and retry.  ",
     );
-    expect(rows).toEqual([{ provider: "codex", label: "codex" }]);
+    expect(collectProviderErrorRows(["codex"], [query], new Map())).toEqual([
+      {
+        provider: "codex",
+        label: "codex",
+        message: "Connection closed. Reconnect the host and retry.",
+        retrying: false,
+      },
+    ]);
+  });
+
+  it("keeps the provider failure visible while its retry is in flight", () => {
+    const query = {
+      ...settled({
+        entries: [],
+        providerErrors: [{ provider: "codex", message: "Run codex login and retry." }],
+      }),
+      isFetching: true,
+    };
+    expect(collectProviderErrorRows(["codex"], [query], new Map())).toEqual([
+      {
+        provider: "codex",
+        label: "codex",
+        message: "Run codex login and retry.",
+        retrying: true,
+      },
+    ]);
   });
 });
 
@@ -238,7 +270,7 @@ describe("hasMoreSessions", () => {
 
   it("keeps reporting more while the next page replaces placeholder rows", () => {
     expect(
-      hasMoreSessions([settled({ entries: [entry()] }, { isPlaceholderData: true })], 45),
+      hasMoreSessions([{ ...settled({ entries: [entry()] }), isPlaceholderData: true }], 45),
     ).toBe(true);
   });
 });
@@ -337,6 +369,12 @@ describe("resolveImportTarget", () => {
         isScopedListing: false,
       }),
     ).toEqual({ crossWorkspace: true });
+  });
+
+  it("asks for a new workspace when the sheet was opened to create one", () => {
+    expect(
+      resolveImportTarget({ entryCwd: "/repo/paseo", isScopedListing: false, newWorkspace: true }),
+    ).toEqual({ newWorkspace: true, crossWorkspace: true });
   });
 
   it("treats a sheet with no workspace as cross-workspace", () => {

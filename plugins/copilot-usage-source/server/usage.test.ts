@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { discover, fetchUsage } from "./usage.js";
+import { discover, discoverSession, fetchUsage } from "./usage.js";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
 
 function mockFetch(handlers: Map<string, () => Response>): typeof fetch {
@@ -170,4 +170,402 @@ it.each([401, 403])("reports an existing login rejected with HTTP %i", async (st
     if (previous === undefined) delete process.env["COPILOT_TOKEN"];
     else process.env["COPILOT_TOKEN"] = previous;
   }
+});
+
+it.each([
+  { remaining: 1500, percentRemaining: 100, usedPct: 0 },
+  { remaining: 1125, percentRemaining: 75, usedPct: 25 },
+  { remaining: 0, percentRemaining: 0, usedPct: 100 },
+])(
+  "reports premium quota with $remaining requests remaining",
+  async ({ remaining, percentRemaining, usedPct }) => {
+    const report = await fetchPremiumQuota({
+      entitlement: 1500,
+      remaining,
+      percent_remaining: percentRemaining,
+      unlimited: false,
+    });
+    expect(report).toMatchObject({
+      status: "available",
+      planLabel: "individual",
+      windows: [
+        {
+          id: "premium_interactions",
+          label: "Premium requests",
+          usedPct,
+          remainingPct: percentRemaining,
+          resetsAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      details: expect.arrayContaining([
+        {
+          id: "premium_remaining",
+          label: "Premium requests remaining",
+          value: `${remaining} / 1500`,
+        },
+      ]),
+    });
+  },
+);
+
+it("clamps negative remaining counts and percentages when premium quota is exceeded", async () => {
+  const report = await fetchPremiumQuota({
+    entitlement: 20000,
+    remaining: -6,
+    percent_remaining: -0.03,
+    unlimited: false,
+  });
+  expect(report).toMatchObject({
+    status: "available",
+    planLabel: "individual",
+    windows: [
+      {
+        id: "premium_interactions",
+        label: "Premium requests",
+        usedPct: 100,
+        remainingPct: 0,
+        resetsAt: "2026-12-01T00:00:00.000Z",
+      },
+    ],
+    details: expect.arrayContaining([
+      {
+        id: "premium_remaining",
+        label: "Premium requests remaining",
+        value: "0 / 20000",
+      },
+    ]),
+  });
+});
+
+it.each([
+  undefined,
+  null,
+  { unlimited: true, percent_remaining: 100, remaining: 1500, entitlement: 1500 },
+])(
+  "does not invent a finite quota for absent or unlimited premium snapshots (%j)",
+  async (premium) => {
+    const report = await fetchPremiumQuota(premium);
+    expect(report).toMatchObject({
+      status: "available",
+      windows: [],
+      details: [{ id: "reset", label: "Quota reset", value: "2026-12-01" }],
+    });
+  },
+);
+
+it("reports a percentage without inventing missing counts and falls back to the legacy reset", async () => {
+  const report = await fetchPremiumQuota({ percent_remaining: 60, unlimited: false }, null);
+  expect(report).toMatchObject({
+    status: "available",
+    windows: [{ usedPct: 40, remainingPct: 60, resetsAt: "2026-12-01" }],
+    details: [{ id: "reset", label: "Quota reset", value: "2026-12-01" }],
+  });
+});
+
+async function fetchPremiumQuota(
+  premium: unknown,
+  utcReset: string | null = "2026-12-01T00:00:00.000Z",
+) {
+  const { writeFile } = await import("node:fs/promises");
+  const directory = mkdtempSync(join(tmpdir(), "copilot-premium-"));
+  const locator = join(directory, "hosts.yml");
+  try {
+    await writeFile(locator, "github.com:\n  oauth_token: fixture-copilot\n");
+    return await fetchUsage({ store: "file", locator }, async () =>
+      jsonResponse({
+        copilot_plan: "individual",
+        quota_reset_date: "2026-12-01",
+        quota_reset_date_utc: utcReset,
+        quota_snapshots: {
+          premium_interactions: premium,
+          chat: { unlimited: true, percent_remaining: 100 },
+          completions: { unlimited: true, percent_remaining: 100 },
+        },
+      }),
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+describe("session discovery", () => {
+  it.each(["github-copilot/gpt-4o", "github-copilot-enterprise/gpt-4o"])(
+    "discovers Copilot accounts for OpenCode model %s",
+    async (model) => {
+      const dir = mkdtempSync(join(tmpdir(), "copilot-session-"));
+      const previous = process.env["COPILOT_TOKEN"];
+      try {
+        process.env["COPILOT_TOKEN"] = "session-copilot-token";
+        expect(
+          await discoverSession({
+            kind: "session",
+            provider: "opencode",
+            model,
+            env: { HOME: dir, COPILOT_TOKEN: "session-copilot-token" },
+          }),
+        ).toEqual([{ key: "default", input: { store: "env", locator: "COPILOT_TOKEN" } }]);
+        expect(
+          await discoverSession({
+            kind: "session",
+            provider: "opencode",
+            model: "openai/gpt-5.4",
+            env: { HOME: dir, COPILOT_TOKEN: "session-copilot-token" },
+          }),
+        ).toEqual([]);
+      } finally {
+        if (previous === undefined) delete process.env["COPILOT_TOKEN"];
+        else process.env["COPILOT_TOKEN"] = previous;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("gh hosts.yml scoping and parsing", () => {
+  let homeDir: string;
+  let originalEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    homeDir = mkdtempSync(join(tmpdir(), "copilot-hosts-home-"));
+    originalEnv = { ...process.env };
+    for (const key of ["COPILOT_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT", "APPDATA"]) {
+      delete process.env[key];
+    }
+    process.env["HOME"] = homeDir;
+    process.env["USERPROFILE"] = homeDir;
+  });
+
+  afterEach(() => {
+    rmSync(homeDir, { recursive: true, force: true });
+    for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
+    for (const key in originalEnv) process.env[key] = originalEnv[key];
+  });
+
+  function writeHostsYml(content: string): string {
+    const ghDir = join(homeDir, ".config", "gh");
+    mkdirSync(ghDir, { recursive: true });
+    const locator = join(ghDir, "hosts.yml");
+    writeFileSync(locator, content, "utf8");
+    return locator;
+  }
+
+  async function captureAuthorizationHeader(locator: string): Promise<string | null> {
+    let authHeader: string | null = null;
+    await fetchUsage({ store: "file", locator }, async (url, init) => {
+      expect(url.toString()).toBe("https://api.github.com/copilot_internal/user");
+      authHeader = new Headers(init?.headers).get("Authorization");
+      return jsonResponse({ copilot_plan: "individual" });
+    });
+    return authHeader;
+  }
+
+  it("picks github.com token when a GHE host is listed before github.com", async () => {
+    const locator = writeHostsYml(
+      [
+        "ghe.corp.internal:8443:",
+        "  oauth_token: gho_enterprise_secret",
+        "  user: corp-user",
+        "  git_protocol: https",
+        "github.com:",
+        "  oauth_token: gho_public_github_token",
+        "  user: octocat",
+        "  git_protocol: https",
+        "",
+      ].join("\n"),
+    );
+
+    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await captureAuthorizationHeader(locator)).toBe("token gho_public_github_token");
+  });
+
+  it("discovers no account and never sends GHE token for GHE-only hosts.yml", async () => {
+    const locator = writeHostsYml(
+      [
+        "ghe.corp.internal:",
+        "  oauth_token: gho_enterprise_only_secret",
+        "  user: corp-user",
+        "  git_protocol: https",
+        "",
+      ].join("\n"),
+    );
+
+    expect(await discover()).toEqual([]);
+    expect(
+      await discoverSession({
+        kind: "session",
+        provider: "copilot",
+        env: { HOME: homeDir },
+      }),
+    ).toEqual([]);
+
+    const fetchApi = vi.fn(async () => jsonResponse({ copilot_plan: "enterprise" }));
+    await expect(
+      fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
+    ).rejects.toThrow("Copilot login store no longer exists");
+    expect(fetchApi).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["lookalike suffix host", "my-github.com:\n  oauth_token: gho_not_github_com\n"],
+    ["lookalike subdomain host", "enterprise.github.com:\n  oauth_token: gho_subdomain\n"],
+    ["lookalike prefix host", "github.com.corp.internal:\n  oauth_token: gho_prefix\n"],
+    [
+      "github.com nested under another host",
+      "ghe.corp.internal:\n  user: corp\n  github.com:\n    oauth_token: gho_nested\n",
+    ],
+  ])("ignores %s", async (_label, content) => {
+    const locator = writeHostsYml(content);
+    expect(await discover()).toEqual([]);
+    const fetchApi = vi.fn(async () => jsonResponse({}));
+    await expect(
+      fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
+    ).rejects.toThrow("Copilot login store no longer exists");
+    expect(fetchApi).not.toHaveBeenCalled();
+  });
+
+  it("picks the active user token from modern gh multi-account github.com format", async () => {
+    const locator = writeHostsYml(
+      [
+        "ghe.corp.internal:",
+        "  users:",
+        "    corp:",
+        "      oauth_token: gho_enterprise_user",
+        "  user: corp",
+        "github.com:",
+        "  git_protocol: https",
+        "  users:",
+        "    alice:",
+        "      oauth_token: gho_alice_inactive",
+        "    bob:",
+        "      oauth_token: gho_bob_active",
+        "  user: bob",
+        "",
+      ].join("\n"),
+    );
+
+    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await captureAuthorizationHeader(locator)).toBe("token gho_bob_active");
+  });
+
+  it("handles user declared before users in multi-account github.com format", async () => {
+    const locator = writeHostsYml(
+      [
+        "github.com:",
+        "  user: alice",
+        "  users:",
+        "    bob:",
+        "      oauth_token: gho_bob_inactive",
+        "    alice:",
+        "      oauth_token: gho_alice_active",
+        "",
+      ].join("\n"),
+    );
+
+    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await captureAuthorizationHeader(locator)).toBe("token gho_alice_active");
+  });
+
+  it("returns no account when active user has no oauth_token in multi-account hosts.yml", async () => {
+    const locator = writeHostsYml(
+      [
+        "github.com:",
+        "  users:",
+        "    alice:",
+        "      oauth_token: gho_alice_other_user",
+        "    bob: {}",
+        "  user: bob",
+        "",
+      ].join("\n"),
+    );
+
+    expect(await discover()).toEqual([]);
+    const fetchApi = vi.fn(async () => jsonResponse({}));
+    await expect(
+      fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
+    ).rejects.toThrow("Copilot login store no longer exists");
+    expect(fetchApi).not.toHaveBeenCalled();
+  });
+
+  it("returns no account when users block has no active user field", async () => {
+    const locator = writeHostsYml(
+      ["github.com:", "  users:", "    alice:", "      oauth_token: gho_alice_only", ""].join("\n"),
+    );
+
+    expect(await discover()).toEqual([]);
+    const fetchApi = vi.fn(async () => jsonResponse({}));
+    await expect(
+      fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
+    ).rejects.toThrow("Copilot login store no longer exists");
+    expect(fetchApi).not.toHaveBeenCalled();
+  });
+
+  it("reads standard single-account github.com format", async () => {
+    const locator = writeHostsYml(
+      [
+        "---",
+        "# GitHub CLI hosts",
+        "github.com:",
+        "  user: octocat",
+        "  oauth_token: gho_single_account_token # inline comment",
+        "  git_protocol: https",
+        "",
+      ].join("\r\n"),
+    );
+
+    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await captureAuthorizationHeader(locator)).toBe("token gho_single_account_token");
+  });
+
+  it.each([
+    [
+      "double-quoted token and host",
+      '"github.com":\n  oauth_token: "gho_double_quoted_123"\n',
+      "token gho_double_quoted_123",
+    ],
+    [
+      "single-quoted token and host",
+      "'github.com':\n  oauth_token: 'gho_single_quoted_456'\n",
+      "token gho_single_quoted_456",
+    ],
+    [
+      "unquoted token with trailing comment",
+      "github.com:\n  oauth_token: gho_unquoted_789 # comment\n",
+      "token gho_unquoted_789",
+    ],
+  ])("parses %s", async (_label, content, expectedHeader) => {
+    const locator = writeHostsYml(content);
+    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await captureAuthorizationHeader(locator)).toBe(expectedHeader);
+  });
+
+  it.each([
+    ["empty token", "github.com:\n  oauth_token:\n"],
+    ["empty quoted token", 'github.com:\n  oauth_token: ""\n'],
+    ["null token", "github.com:\n  oauth_token: null\n"],
+    ["tilde null token", "github.com:\n  oauth_token: ~\n"],
+    ["unclosed double quote", 'github.com:\n  oauth_token: "gho_unclosed\n'],
+    ["unclosed single quote", "github.com:\n  oauth_token: 'gho_unclosed\n"],
+    ["trailing junk after quoted value", 'github.com:\n  oauth_token: "gho_abc" extra\n'],
+    ["tab indentation", "github.com:\n\toauth_token: gho_tab\n"],
+    ["misaligned indentation", "github.com:\n    oauth_token: gho_bad\n  user: octocat\n"],
+    ["non-mapping line inside mapping", "github.com:\n  not a mapping\n  oauth_token: gho_bad\n"],
+    ["unclosed flow mapping", "github.com: { oauth_token: gho_unclosed\n"],
+    ["nested mapping under oauth_token", "github.com:\n  oauth_token:\n    nested: gho_bad\n"],
+    [
+      "duplicate github.com hosts",
+      "github.com:\n  oauth_token: gho_first\ngithub.com:\n  oauth_token: gho_second\n",
+    ],
+    [
+      "token containing header-breaking newline",
+      'github.com:\n  oauth_token: "gho_bad\\r\\nX-Injected: 1"\n',
+    ],
+  ])("fails closed on %s", async (_label, content) => {
+    const locator = writeHostsYml(content);
+    expect(await discover()).toEqual([]);
+    const fetchApi = vi.fn(async () => jsonResponse({}));
+    await expect(
+      fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
+    ).rejects.toThrow("Copilot login store no longer exists");
+    expect(fetchApi).not.toHaveBeenCalled();
+  });
 });

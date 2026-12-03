@@ -4,18 +4,33 @@ import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { openCommandCenter } from "./command-center";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 export const SHOWCASE_PLUGIN_ID = "sidebar-showcase";
 export const LEGACY_PLUGIN_ID = "legacy-sidebar";
 export const BOTS_PLUGIN_ID = "sidebar-bots";
+
+export async function approveSidebarPluginsInUi(page: Page): Promise<void> {
+  await approveClientPluginsInUi(page, [SHOWCASE_PLUGIN_ID, LEGACY_PLUGIN_ID, BOTS_PLUGIN_ID]);
+}
 export const WIDE = { width: 1440, height: 900 };
 export const COMPACT = { width: 390, height: 844 };
 
 /** A plugin written against the current API: a screen, header and footer items, a command. */
 const SHOWCASE_SOURCE = `import React from "react";
 import { Pressable, Text, View } from "react-native";
+import { useWorkspaces } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
+
+function WorkspacesScreen({ theme }) {
+  const workspaces = useWorkspaces();
+  return (
+    <View style={{ flex: 1, padding: 24, gap: 8 }}>
+      {workspaces.map((ref) => <Text key={ref.id} style={{ color: theme.colors.foreground }}>{"Workspace " + ref.id}</Text>)}
+    </View>
+  );
+}
 
 function DeploysScreen({ theme }) {
   return <View style={{ flex: 1, padding: 24 }}><Text style={{ color: theme.colors.foreground }}>Deploys screen body</Text></View>;
@@ -63,11 +78,13 @@ function Broken() {
 
 export default function contribute(client) {
   client.addScreen({ id: "deploys", title: "Deploys", Component: DeploysScreen });
+  client.addScreen({ id: "workspaces", title: "Workspaces", Component: WorkspacesScreen });
   client.addSidebarHeaderItem({ id: "deploys", title: "Deploys", Component: DeploysItem });
   client.addSidebarHeaderItem({ id: "broken", title: "Broken header", Component: Broken });
   client.addSidebarFooterItem({ id: "sync", title: "Sync", Component: SyncItem });
   client.addSidebarFooterItem({ id: "broken", title: "Broken footer", Component: Broken });
   client.addCommandCenterItem({ id: "open-deploys", title: "Open deploys", icon: "Rocket", context: "global", onSelect: (ctx) => ctx.openScreen({ screenId: "deploys" }) });
+  client.addCommandCenterItem({ id: "open-workspaces", title: "Open plugin workspaces", icon: "List", context: "global", onSelect: (ctx) => ctx.openScreen({ screenId: "workspaces" }) });
   return () => {};
 }
 `;

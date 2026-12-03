@@ -60,16 +60,21 @@ export function setPanelInstanceAttributes(
   for (const listener of allListeners) listener();
 }
 
+/** Calls back when any panel's attributes change. */
+export function subscribeAllPanelInstanceAttributes(listener: () => void): () => void {
+  allListeners.add(listener);
+  return () => {
+    allListeners.delete(listener);
+  };
+}
+
 export function useModifiedPanelTabIds(input: {
   serverId: string;
   workspaceId: string;
   tabIds: string[];
 }): Set<string> {
   const revision = useSyncExternalStore(
-    useCallback((listener: () => void) => {
-      allListeners.add(listener);
-      return () => allListeners.delete(listener);
-    }, []),
+    subscribeAllPanelInstanceAttributes,
     () => attributesRevision,
     () => attributesRevision,
   );

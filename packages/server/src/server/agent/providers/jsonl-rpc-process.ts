@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 
 import { spawnProcess } from "../../../utils/spawn.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
-import { JsonlFrameDecoder } from "./jsonl-frame-decoder.js";
+import { JsonlFrameDecoder, ProviderStreamLimitError } from "./jsonl-frame-decoder.js";
 export { supportsJsonlRpcProtocolV2 } from "./jsonl-frame-decoder.js";
 
 /** Default wall-clock timeout for control-plane / short RPC calls. */
@@ -14,6 +14,12 @@ export const JSONL_RPC_DEFAULT_TIMEOUT_MS = 30_000;
  */
 export const JSONL_RPC_NO_TIMEOUT = null;
 
+// Pi clears its queue before aborting. Both requests and process teardown must fit
+// inside the manager's 15-second interruption budget.
+const STOP_WORK_TIMEOUT_MS = 5_000;
+
+class JsonlRpcRequestTimeout extends Error {}
+
 const STDERR_BUFFER_LIMIT = 8192;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
@@ -23,6 +29,8 @@ export interface JsonlRpcLaunch {
   args: string[];
   cwd: string;
   env?: Record<string, string>;
+  /** Start the process as `[...wrap, command, ...args]`. */
+  wrap?: readonly [string, ...string[]];
 }
 
 interface JsonlRpcResponse {
@@ -44,6 +52,7 @@ export interface JsonlRpcExit {
   code: number | null;
   signal: NodeJS.Signals | null;
   error: Error;
+  stopTimedOut: boolean;
 }
 
 export interface JsonlRpcProcessOptions {
@@ -64,6 +73,7 @@ function assertChildWithPipes(
 
 function spawnJsonlRpcProcess(launch: JsonlRpcLaunch): ChildProcessWithoutNullStreams {
   const child = spawnProcess(launch.command, launch.args, {
+    wrap: launch.wrap,
     cwd: launch.cwd,
     envOverlay: launch.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -81,7 +91,9 @@ export class JsonlRpcProcess {
   private stderrBuffer = "";
   private nextRequestId = 1;
   private disposed = false;
+  private streamFailure: ProviderStreamLimitError | null = null;
   private exited = false;
+  private stopTimedOut = false;
   private closing: Promise<void> | null = null;
   private readonly frameDecoder: JsonlFrameDecoder;
 
@@ -90,6 +102,14 @@ export class JsonlRpcProcess {
     this.frameDecoder = new JsonlFrameDecoder({
       frame: (message) => this.dispatchFrame(message),
       problem: (problem, detail) => {
+        if (problem === "line-too-large" && detail instanceof ProviderStreamLimitError) {
+          // Stop the producer: silently skipping a response or turn event loses state.
+          this.streamFailure = detail;
+          void this.close(detail).catch((err) => {
+            this.options.logger.warn({ err }, `Failed to close ${this.diagnosticName}`);
+          });
+          return;
+        }
         this.options.logger.warn(
           { problem, detail },
           `Ignoring invalid ${this.diagnosticName} frame`,
@@ -98,7 +118,7 @@ export class JsonlRpcProcess {
     });
     this.child = (options.spawn ?? spawnJsonlRpcProcess)(options.launch);
     this.child.stdout.on("data", (chunk) => {
-      this.handleStdoutChunk(chunk.toString());
+      this.handleStdoutChunk(chunk);
     });
     this.child.stderr.on("data", (chunk) => {
       this.stderrBuffer += chunk.toString();
@@ -114,10 +134,12 @@ export class JsonlRpcProcess {
     });
     this.child.on("exit", (code, signal) => {
       this.exited = true;
-      const error = new Error(
-        `${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"}\n${this.stderrBuffer}`.trim(),
-      );
-      const exit = { code, signal, error };
+      const error =
+        this.streamFailure ??
+        new Error(
+          `${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"}\n${this.stderrBuffer}`.trim(),
+        );
+      const exit = { code, signal, error, stopTimedOut: this.stopTimedOut };
       for (const subscriber of this.exitSubscribers) {
         subscriber(exit);
       }
@@ -160,7 +182,7 @@ export class JsonlRpcProcess {
       const timer = createRequestTimeout(requestTimeoutMs, () => {
         this.pending.delete(id);
         reject(
-          new Error(
+          new JsonlRpcRequestTimeout(
             `${this.diagnosticName} request timed out phase=${command.type} elapsedMs=${Date.now() - startedAt} timeoutMs=${requestTimeoutMs}\n${this.stderrBuffer}`.trim(),
           ),
         );
@@ -190,14 +212,28 @@ export class JsonlRpcProcess {
    */
   async requestStopWork(
     command: { type: string; [key: string]: unknown },
-    timeoutMs?: number | null,
+    {
+      canRetire,
+      timeoutMs = canRetire ? STOP_WORK_TIMEOUT_MS : undefined,
+    }: {
+      canRetire?: () => boolean;
+      timeoutMs?: number;
+    } = {},
   ): Promise<void> {
     if (this.exited) {
       return;
     }
     try {
+      if (this.stopTimedOut) {
+        await this.retireAfterStopTimeout();
+        return;
+      }
       await this.request(command, timeoutMs);
     } catch (error) {
+      if (error instanceof JsonlRpcRequestTimeout && !this.exited && canRetire?.()) {
+        await this.retireAfterStopTimeout();
+        return;
+      }
       // A dying child breaks its stdin pipe a fraction before it emits `exit`, which
       // fails this request and starts a termination. Wait for that termination to reach
       // an answer rather than refusing a stop the runtime went on to honor.
@@ -205,6 +241,19 @@ export class JsonlRpcProcess {
       if (!this.exited) {
         throw error;
       }
+    }
+  }
+
+  private async retireAfterStopTimeout(): Promise<void> {
+    this.stopTimedOut = true;
+    // Keep pending requests alive until exit so the session observes the intentional
+    // retirement before a pending prompt reports an unrelated transport failure.
+    this.closing ??= this.terminate().finally(() => {
+      this.closing = null;
+    });
+    await this.closing;
+    if (!this.exited) {
+      throw new Error(`${this.diagnosticName} process did not exit after Stop timed out`);
     }
   }
 
@@ -224,6 +273,7 @@ export class JsonlRpcProcess {
   }
 
   async close(error = new Error(`${this.diagnosticName} process is closed`)): Promise<void> {
+    if (this.closing) return this.closing;
     if (this.disposed) return;
     this.failAll(error);
     this.closing = this.terminate();
@@ -231,18 +281,23 @@ export class JsonlRpcProcess {
   }
 
   private async terminate(): Promise<void> {
-    try {
-      this.child.stdin.end();
-    } catch {
-      // Ignore cleanup races.
+    if (!this.stopTimedOut) {
+      try {
+        this.child.stdin.end();
+      } catch {
+        // Ignore cleanup races.
+      }
     }
     const result = await terminateWithTreeKill(this.child, {
+      // A soft signal or EOF can let the launcher exit before its tool processes.
+      // Force the timed-out tree while those processes are still discoverable.
+      gracefulSignal: this.stopTimedOut ? "SIGKILL" : "SIGTERM",
       gracefulTimeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
       forceTimeoutMs: FORCE_SHUTDOWN_TIMEOUT_MS,
       onForceSignal: () => {
         this.options.logger.warn(
           { timeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS },
-          `${this.diagnosticName} process did not exit after SIGTERM; sending SIGKILL`,
+          `${this.diagnosticName} process did not exit after the first signal; sending SIGKILL`,
         );
       },
     });
@@ -254,7 +309,7 @@ export class JsonlRpcProcess {
     }
   }
 
-  private handleStdoutChunk(chunk: string): void {
+  private handleStdoutChunk(chunk: Buffer | string): void {
     this.frameDecoder.write(chunk);
   }
 

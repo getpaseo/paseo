@@ -3,15 +3,18 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { ScriptRouteStore } from "./script-proxy.js";
 import {
   buildWorkspaceScriptPayloads,
   createScriptStatusEmitter,
+  readPaseoConfigForProjection,
 } from "./script-status-projection.js";
 import { WorkspaceScriptPayloadSchema } from "@getpaseo/protocol/messages";
+import { buildServiceTunnelExposureId } from "./tunnels/index.js";
 import type { ScriptHealthState } from "./script-health-monitor.js";
+import { TunnelManager, type RegisteredTunnelProvider } from "./tunnels/index.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { readPaseoConfig } from "../utils/worktree.js";
+import { readPaseoConfigForEdit, writePaseoConfigForEdit } from "../utils/paseo-config-file.js";
 import type { PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
 import { createTestLogger } from "../test-utils/test-logger.js";
 
@@ -50,31 +53,60 @@ function createWorkspaceRepo(options?: {
   };
 }
 
-function buildPayloads(input: {
+async function loadConfig(repoRoot: string): Promise<PaseoConfig | null> {
+  const result = await readPaseoConfig(repoRoot);
+  return result.ok ? result.config : null;
+}
+
+async function buildPayloads(input: {
   workspaceId: string;
   workspaceDirectory: string;
   paseoConfig?: PaseoConfig | null;
-  routeStore?: ScriptRouteStore;
-  serviceProxy?: ScriptRouteStore;
   runtimeStore: WorkspaceScriptRuntimeStore;
-  daemonPort: number | null;
-  serviceProxyPublicBaseUrl?: string | null;
-  gitMetadata?: { projectSlug: string; currentBranch: string | null };
-  resolveHealth?: (hostname: string) => ScriptHealthState | null;
+  tunnelManager?: TunnelManager | null;
+  resolveHealth?: (scriptName: string) => ScriptHealthState | null;
 }) {
   const paseoConfig =
-    input.paseoConfig !== undefined ? input.paseoConfig : loadConfig(input.workspaceDirectory);
-  const { routeStore, serviceProxy, ...rest } = input;
+    input.paseoConfig !== undefined
+      ? input.paseoConfig
+      : await loadConfig(input.workspaceDirectory);
   return buildWorkspaceScriptPayloads({
-    ...rest,
-    serviceProxy: serviceProxy ?? routeStore ?? new ScriptRouteStore(),
+    workspaceId: input.workspaceId,
     paseoConfig,
+    runtimeStore: input.runtimeStore,
+    tunnelManager: input.tunnelManager,
+    resolveHealth: input.resolveHealth,
   });
 }
 
-function loadConfig(repoRoot: string): PaseoConfig | null {
-  const result = readPaseoConfig(repoRoot);
-  return result.ok ? result.config : null;
+function createFakeTunnelProvider(): {
+  provider: RegisteredTunnelProvider;
+  emit: (event: Parameters<Parameters<RegisteredTunnelProvider["open"]>[2]["onEvent"]>[0]) => void;
+  closeCalls: number;
+} {
+  let activeCallbacks: Parameters<RegisteredTunnelProvider["open"]>[2] | null = null;
+  const state = {
+    closeCalls: 0,
+    emit(event: Parameters<Parameters<RegisteredTunnelProvider["open"]>[2]["onEvent"]>[0]) {
+      activeCallbacks?.onEvent(event);
+    },
+    provider: {
+      id: "cloudflared",
+      pluginId: "cloudflared-tunnel",
+      label: "Cloudflare Tunnel",
+      status: async () => ({ status: "available" as const, detail: "quick tunnel" }),
+      open(_id, _target, callbacks) {
+        activeCallbacks = callbacks;
+        return {
+          async close() {
+            state.closeCalls += 1;
+            callbacks.onClosed();
+          },
+        };
+      },
+    } satisfies RegisteredTunnelProvider,
+  };
+  return state;
 }
 
 describe("script-status-projection", () => {
@@ -93,7 +125,7 @@ describe("script-status-projection", () => {
     ).toBeNull();
   });
 
-  it("projects plain scripts and services differently", () => {
+  it("projects plain scripts and services with no legacy local proxy URL", async () => {
     const workspaceId = "workspace-plain-and-service";
     const workspace = createWorkspaceRepo({
       paseoConfig: {
@@ -103,7 +135,6 @@ describe("script-status-projection", () => {
         },
       },
     });
-    const routeStore = new ScriptRouteStore();
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     runtimeStore.set({
       workspaceId,
@@ -116,12 +147,10 @@ describe("script-status-projection", () => {
 
     try {
       expect(
-        buildPayloads({
+        await buildPayloads({
           workspaceId,
           workspaceDirectory: workspace.repoDir,
-          routeStore,
           runtimeStore,
-          daemonPort: 6767,
         }),
       ).toEqual([
         {
@@ -129,7 +158,10 @@ describe("script-status-projection", () => {
           type: "script",
           hostname: "typecheck",
           port: null,
+          localProxyUrl: null,
+          publicProxyUrl: null,
           proxyUrl: null,
+          tunnel: null,
           lifecycle: "stopped",
           health: null,
           exitCode: 0,
@@ -138,11 +170,12 @@ describe("script-status-projection", () => {
         {
           scriptName: "web",
           type: "service",
-          hostname: "web--repo.localhost",
+          hostname: "web",
           port: 3000,
-          localProxyUrl: "http://web--repo.localhost:6767",
+          localProxyUrl: null,
           publicProxyUrl: null,
-          proxyUrl: "http://web--repo.localhost:6767",
+          proxyUrl: null,
+          tunnel: null,
           lifecycle: "stopped",
           health: null,
           exitCode: null,
@@ -154,112 +187,14 @@ describe("script-status-projection", () => {
     }
   });
 
-  it("builds service hostnames from service-provided git metadata", () => {
-    const workspaceId = "workspace-service-metadata";
-    const workspace = createWorkspaceRepo({
-      branchName: "local-branch-that-should-not-be-read",
-      paseoConfig: {
-        scripts: {
-          web: { type: "service", command: "npm run web", port: 3000 },
-        },
-      },
-    });
-    const routeStore = new ScriptRouteStore();
-    const runtimeStore = new WorkspaceScriptRuntimeStore();
-
-    try {
-      const payloads = buildPayloads({
-        workspaceId,
-        workspaceDirectory: workspace.repoDir,
-        serviceProxy: routeStore,
-        runtimeStore,
-        daemonPort: 6767,
-        gitMetadata: {
-          projectSlug: "service-provided",
-          currentBranch: "feature/from-service",
-        },
-      });
-
-      expect(payloads).toEqual([
-        {
-          scriptName: "web",
-          type: "service",
-          hostname: "web--feature-from-service--service-provided.localhost",
-          port: 3000,
-          localProxyUrl: "http://web--feature-from-service--service-provided.localhost:6767",
-          publicProxyUrl: null,
-          proxyUrl: "http://web--feature-from-service--service-provided.localhost:6767",
-          lifecycle: "stopped",
-          health: null,
-          exitCode: null,
-          terminalId: null,
-        },
-      ]);
-    } finally {
-      workspace.cleanup();
-    }
-  });
-
-  it("projects local and public service URLs while keeping proxyUrl public-first", () => {
-    const workspaceId = "workspace-public-service";
-    const workspace = createWorkspaceRepo({
-      paseoConfig: {
-        scripts: {
-          web: { type: "service", command: "npm run web", port: 3000 },
-        },
-      },
-    });
-    const routeStore = new ScriptRouteStore();
-    const runtimeStore = new WorkspaceScriptRuntimeStore();
-
-    try {
-      expect(
-        buildPayloads({
-          workspaceId,
-          workspaceDirectory: workspace.repoDir,
-          routeStore,
-          runtimeStore,
-          daemonPort: 6767,
-          serviceProxyPublicBaseUrl: "https://services.example.com",
-          gitMetadata: { projectSlug: "repo", currentBranch: "feature/card" },
-        }),
-      ).toEqual([
-        {
-          scriptName: "web",
-          type: "service",
-          hostname: "web--feature-card--repo.localhost",
-          port: 3000,
-          localProxyUrl: "http://web--feature-card--repo.localhost:6767",
-          publicProxyUrl: "https://web--feature-card--repo.services.example.com",
-          proxyUrl: "https://web--feature-card--repo.services.example.com",
-          lifecycle: "stopped",
-          health: null,
-          exitCode: null,
-          terminalId: null,
-        },
-      ]);
-    } finally {
-      workspace.cleanup();
-    }
-  });
-
-  it("overlays runtime, route, and health state for running services", () => {
+  it("overlays runtime port, health, and active tunnel state onto running services", async () => {
     const workspaceId = "workspace-running-service";
     const workspace = createWorkspaceRepo({
-      branchName: "feature/card",
       paseoConfig: {
         scripts: {
           web: { type: "service", command: "npm run web" },
         },
       },
-    });
-    const routeStore = new ScriptRouteStore();
-    routeStore.registerRoute({
-      hostname: "web--feature-card--repo.localhost",
-      port: 4321,
-      workspaceId,
-      projectSlug: "repo",
-      scriptName: "web",
     });
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     runtimeStore.set({
@@ -269,27 +204,83 @@ describe("script-status-projection", () => {
       lifecycle: "running",
       terminalId: "term-web",
       exitCode: null,
+      port: 4321,
+    });
+    const tunnelManager = new TunnelManager();
+    const fake = createFakeTunnelProvider();
+    tunnelManager.registerProvider(fake.provider);
+    await tunnelManager.expose({
+      id: buildServiceTunnelExposureId(workspaceId, "web"),
+      providerId: "cloudflared",
+      host: "127.0.0.1",
+      port: 4321,
+      waitForReady: false,
     });
 
     try {
-      expect(
-        buildPayloads({
-          workspaceId,
-          workspaceDirectory: workspace.repoDir,
-          routeStore,
-          runtimeStore,
-          daemonPort: 6767,
-          resolveHealth: () => "healthy",
-        }),
-      ).toEqual([
+      const connecting = await buildPayloads({
+        workspaceId,
+        workspaceDirectory: workspace.repoDir,
+        runtimeStore,
+        tunnelManager,
+        resolveHealth: () => "healthy",
+      });
+      expect(connecting).toEqual([
         {
           scriptName: "web",
           type: "service",
-          hostname: "web--feature-card--repo.localhost",
+          hostname: "web",
           port: 4321,
-          localProxyUrl: "http://web--feature-card--repo.localhost:6767",
+          localProxyUrl: null,
           publicProxyUrl: null,
-          proxyUrl: "http://web--feature-card--repo.localhost:6767",
+          proxyUrl: null,
+          tunnel: {
+            exposureId: "service:workspace-running-service:web",
+            providerId: "cloudflared",
+            state: "connecting",
+            url: null,
+            stability: null,
+            detail: null,
+            error: null,
+          },
+          lifecycle: "running",
+          health: "healthy",
+          exitCode: null,
+          terminalId: "term-web",
+        },
+      ]);
+
+      fake.emit({
+        type: "ready",
+        url: "https://demo.trycloudflare.com",
+        stability: "ephemeral",
+      });
+
+      const ready = await buildPayloads({
+        workspaceId,
+        workspaceDirectory: workspace.repoDir,
+        runtimeStore,
+        tunnelManager,
+        resolveHealth: () => "healthy",
+      });
+      expect(ready).toEqual([
+        {
+          scriptName: "web",
+          type: "service",
+          hostname: "web",
+          port: 4321,
+          localProxyUrl: null,
+          publicProxyUrl: "https://demo.trycloudflare.com",
+          proxyUrl: "https://demo.trycloudflare.com",
+          tunnel: {
+            exposureId: "service:workspace-running-service:web",
+            providerId: "cloudflared",
+            state: "ready",
+            url: "https://demo.trycloudflare.com",
+            stability: "ephemeral",
+            detail: null,
+            error: null,
+          },
           lifecycle: "running",
           health: "healthy",
           exitCode: null,
@@ -297,11 +288,12 @@ describe("script-status-projection", () => {
         },
       ]);
     } finally {
+      await tunnelManager.closeAll();
       workspace.cleanup();
     }
   });
 
-  it("maps internal pending health to null on the wire", () => {
+  it("maps internal pending health to null on the wire", async () => {
     const workspaceId = "workspace-pending-health";
     const workspace = createWorkspaceRepo({
       paseoConfig: {
@@ -310,14 +302,6 @@ describe("script-status-projection", () => {
         },
       },
     });
-    const routeStore = new ScriptRouteStore();
-    routeStore.registerRoute({
-      hostname: "web--repo.localhost",
-      port: 4321,
-      workspaceId,
-      projectSlug: "repo",
-      scriptName: "web",
-    });
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     runtimeStore.set({
       workspaceId,
@@ -326,27 +310,27 @@ describe("script-status-projection", () => {
       lifecycle: "running",
       terminalId: "term-web",
       exitCode: null,
+      port: 4321,
     });
 
     try {
       expect(
-        buildPayloads({
+        await buildPayloads({
           workspaceId,
           workspaceDirectory: workspace.repoDir,
-          routeStore,
           runtimeStore,
-          daemonPort: 6767,
           resolveHealth: () => "pending",
         }),
       ).toEqual([
         {
           scriptName: "web",
           type: "service",
-          hostname: "web--repo.localhost",
+          hostname: "web",
           port: 4321,
-          localProxyUrl: "http://web--repo.localhost:6767",
+          localProxyUrl: null,
           publicProxyUrl: null,
-          proxyUrl: "http://web--repo.localhost:6767",
+          proxyUrl: null,
+          tunnel: null,
           lifecycle: "running",
           health: null,
           exitCode: null,
@@ -358,17 +342,9 @@ describe("script-status-projection", () => {
     }
   });
 
-  it("includes orphaned running runtime entries even after config removal", () => {
+  it("includes orphaned running runtime entries even after config removal", async () => {
     const workspaceId = "workspace-orphaned-service";
     const workspace = createWorkspaceRepo();
-    const routeStore = new ScriptRouteStore();
-    routeStore.registerRoute({
-      hostname: "docs--repo.localhost",
-      port: 3002,
-      workspaceId,
-      projectSlug: "repo",
-      scriptName: "docs",
-    });
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     runtimeStore.set({
       workspaceId,
@@ -377,26 +353,26 @@ describe("script-status-projection", () => {
       lifecycle: "running",
       terminalId: "term-docs",
       exitCode: null,
+      port: 3002,
     });
 
     try {
       expect(
-        buildPayloads({
+        await buildPayloads({
           workspaceId,
           workspaceDirectory: workspace.repoDir,
-          routeStore,
           runtimeStore,
-          daemonPort: 6767,
         }),
       ).toEqual([
         {
           scriptName: "docs",
           type: "service",
-          hostname: "docs--repo.localhost",
+          hostname: "docs",
           port: 3002,
-          localProxyUrl: "http://docs--repo.localhost:6767",
+          localProxyUrl: null,
           publicProxyUrl: null,
-          proxyUrl: "http://docs--repo.localhost:6767",
+          proxyUrl: null,
+          tunnel: null,
           lifecycle: "running",
           health: null,
           exitCode: null,
@@ -408,10 +384,9 @@ describe("script-status-projection", () => {
     }
   });
 
-  it("projects orphaned plain scripts as scripts instead of services", () => {
+  it("projects orphaned plain scripts as scripts instead of services", async () => {
     const workspaceId = "workspace-orphaned-script";
     const workspace = createWorkspaceRepo();
-    const routeStore = new ScriptRouteStore();
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     runtimeStore.set({
       workspaceId,
@@ -424,12 +399,10 @@ describe("script-status-projection", () => {
 
     try {
       expect(
-        buildPayloads({
+        await buildPayloads({
           workspaceId,
           workspaceDirectory: workspace.repoDir,
-          routeStore,
           runtimeStore,
-          daemonPort: 6767,
         }),
       ).toEqual([
         {
@@ -437,7 +410,10 @@ describe("script-status-projection", () => {
           type: "script",
           hostname: "typecheck",
           port: null,
+          localProxyUrl: null,
+          publicProxyUrl: null,
           proxyUrl: null,
+          tunnel: null,
           lifecycle: "running",
           health: null,
           exitCode: null,
@@ -449,7 +425,7 @@ describe("script-status-projection", () => {
     }
   });
 
-  it("readPaseoConfig fails with configPath and error when paseo.json is malformed", () => {
+  it("readPaseoConfig fails with configPath and error when paseo.json is malformed", async () => {
     const workspace = createWorkspaceRepo();
     const configPath = path.join(workspace.repoDir, "paseo.json");
     writeFileSync(
@@ -458,7 +434,7 @@ describe("script-status-projection", () => {
     );
 
     try {
-      const result = readPaseoConfig(workspace.repoDir);
+      const result = await readPaseoConfig(workspace.repoDir);
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error("unreachable");
       expect(result.configPath).toBe(configPath);
@@ -468,10 +444,85 @@ describe("script-status-projection", () => {
     }
   });
 
-  it("buildWorkspaceScriptPayloads given paseoConfig=null still surfaces orphaned runtime scripts", () => {
+  it("keeps every workspace's scripts when a listing's paseo.json checks do not finish in time", async () => {
+    const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "script-projection-many-")));
+    const workspaces = Array.from({ length: 300 }, (_, index) => {
+      const directory = path.join(tempDir, `workspace-${index}`);
+      mkdirSync(directory);
+      writeFileSync(
+        path.join(directory, "paseo.json"),
+        JSON.stringify({ scripts: { api: { type: "service", command: "npm run dev" } } }),
+      );
+      return directory;
+    });
+    const logger = createTestLogger();
+    try {
+      await Promise.all(
+        workspaces.map((directory) => readPaseoConfigForProjection(directory, logger)),
+      );
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const listing = Promise.all(
+        workspaces.map((directory) => readPaseoConfigForProjection(directory, logger)),
+      );
+      vi.advanceTimersByTime(5_000);
+      const configs = await listing;
+
+      expect(configs.filter((config) => config?.scripts?.api === undefined)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the saved scripts when the first check after an in-app save is late", async () => {
+    const workspace = createWorkspaceRepo({
+      paseoConfig: { scripts: { api: { type: "service", command: "npm run dev" } } },
+    });
+    const logger = createTestLogger();
+    try {
+      const current = await readPaseoConfigForEdit(workspace.repoDir);
+      if (!current.ok) throw new Error("expected a readable paseo.json");
+      const saved = await writePaseoConfigForEdit({
+        repoRoot: workspace.repoDir,
+        config: { scripts: { web: { type: "service", command: "npm run web" } } },
+        expectedRevision: current.revision,
+      });
+      expect(saved.ok).toBe(true);
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const listing = readPaseoConfigForProjection(workspace.repoDir, logger);
+      vi.advanceTimersByTime(5_000);
+
+      expect(Object.keys((await listing)?.scripts ?? {})).toEqual(["web"]);
+    } finally {
+      vi.useRealTimers();
+      workspace.cleanup();
+    }
+  });
+
+  it("shows an external paseo.json edit on the next listing", async () => {
+    const workspace = createWorkspaceRepo({
+      paseoConfig: { scripts: { api: { type: "service", command: "npm run dev" } } },
+    });
+    try {
+      await readPaseoConfigForProjection(workspace.repoDir, createTestLogger());
+      writeFileSync(
+        path.join(workspace.repoDir, "paseo.json"),
+        JSON.stringify({ scripts: { web: { type: "service", command: "npm run web" } } }),
+      );
+
+      const config = await readPaseoConfigForProjection(workspace.repoDir, createTestLogger());
+
+      expect(Object.keys(config?.scripts ?? {})).toEqual(["web"]);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("buildWorkspaceScriptPayloads given paseoConfig=null still surfaces orphaned runtime scripts", async () => {
     const workspaceId = "workspace-null-config";
     const workspace = createWorkspaceRepo();
-    const routeStore = new ScriptRouteStore();
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     runtimeStore.set({
       workspaceId,
@@ -484,13 +535,11 @@ describe("script-status-projection", () => {
 
     try {
       expect(
-        buildPayloads({
+        await buildPayloads({
           workspaceId,
           workspaceDirectory: workspace.repoDir,
           paseoConfig: null,
-          routeStore,
           runtimeStore,
-          daemonPort: 6767,
         }),
       ).toEqual([
         {
@@ -498,7 +547,10 @@ describe("script-status-projection", () => {
           type: "script",
           hostname: "typecheck",
           port: null,
+          localProxyUrl: null,
+          publicProxyUrl: null,
           proxyUrl: null,
+          tunnel: null,
           lifecycle: "running",
           health: null,
           exitCode: null,
@@ -510,7 +562,7 @@ describe("script-status-projection", () => {
     }
   });
 
-  it("createScriptStatusEmitter overlays health onto the projected workspace script list", async () => {
+  it("createScriptStatusEmitter overlays health and tunnel state onto projected workspace scripts", async () => {
     const workspaceId = "workspace-emitter";
     const workspace = createWorkspaceRepo({
       paseoConfig: {
@@ -520,14 +572,6 @@ describe("script-status-projection", () => {
         },
       },
     });
-    const routeStore = new ScriptRouteStore();
-    routeStore.registerRoute({
-      hostname: "api--repo.localhost",
-      port: 3001,
-      workspaceId,
-      projectSlug: "repo",
-      scriptName: "api",
-    });
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     runtimeStore.set({
       workspaceId,
@@ -536,31 +580,49 @@ describe("script-status-projection", () => {
       lifecycle: "running",
       terminalId: "term-api",
       exitCode: null,
+      port: 3001,
+    });
+    const tunnelManager = new TunnelManager();
+    const fake = createFakeTunnelProvider();
+    tunnelManager.registerProvider(fake.provider);
+    await tunnelManager.expose({
+      id: buildServiceTunnelExposureId(workspaceId, "api"),
+      providerId: "cloudflared",
+      host: "127.0.0.1",
+      port: 3001,
+      waitForReady: false,
+    });
+    fake.emit({
+      type: "ready",
+      url: "https://api.trycloudflare.com",
+      stability: "ephemeral",
     });
 
-    const session = { emit: vi.fn() };
+    const messages: unknown[] = [];
+    const session = {
+      emit: (message: unknown) => {
+        messages.push(message);
+      },
+    };
     const emitUpdate = createScriptStatusEmitter({
       sessions: () => [session],
-      serviceProxy: routeStore,
       runtimeStore,
-      daemonPort: 6767,
+      tunnelManager,
       resolveWorkspaceDirectory: async (requestedWorkspaceId) =>
         requestedWorkspaceId === "workspace-emitter" ? workspace.repoDir : null,
+      resolveHealth: (_wsId, scriptName) => (scriptName === "api" ? "healthy" : null),
       logger: createTestLogger(),
     });
 
     try {
-      emitUpdate(workspaceId, [
+      await emitUpdate(workspaceId, [
         {
           scriptName: "api",
-          hostname: "api--repo.localhost",
           port: 3001,
           health: "healthy",
         },
       ]);
-      await Promise.resolve();
-
-      expect(session.emit).toHaveBeenCalledWith({
+      expect(messages).toContainEqual({
         type: "script_status_update",
         payload: {
           workspaceId,
@@ -568,11 +630,20 @@ describe("script-status-projection", () => {
             {
               scriptName: "api",
               type: "service",
-              hostname: "api--repo.localhost",
+              hostname: "api",
               port: 3001,
-              localProxyUrl: "http://api--repo.localhost:6767",
-              publicProxyUrl: null,
-              proxyUrl: "http://api--repo.localhost:6767",
+              localProxyUrl: null,
+              publicProxyUrl: "https://api.trycloudflare.com",
+              proxyUrl: "https://api.trycloudflare.com",
+              tunnel: {
+                exposureId: "service:workspace-emitter:api",
+                providerId: "cloudflared",
+                state: "ready",
+                url: "https://api.trycloudflare.com",
+                stability: "ephemeral",
+                detail: null,
+                error: null,
+              },
               lifecycle: "running",
               health: "healthy",
               exitCode: null,
@@ -583,7 +654,10 @@ describe("script-status-projection", () => {
               type: "script",
               hostname: "typecheck",
               port: null,
+              localProxyUrl: null,
+              publicProxyUrl: null,
               proxyUrl: null,
+              tunnel: null,
               lifecycle: "stopped",
               health: null,
               exitCode: null,
@@ -592,7 +666,18 @@ describe("script-status-projection", () => {
           ],
         },
       });
+
+      await emitUpdate(workspaceId, [{ scriptName: "api", port: 3001, health: "unhealthy" }]);
+      expect(messages.at(-1)).toMatchObject({
+        payload: {
+          scripts: [
+            { scriptName: "api", health: "unhealthy" },
+            { scriptName: "typecheck", health: null },
+          ],
+        },
+      });
     } finally {
+      await tunnelManager.closeAll();
       workspace.cleanup();
     }
   });

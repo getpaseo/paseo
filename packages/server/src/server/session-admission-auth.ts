@@ -4,7 +4,7 @@ import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { matchesLocalCredential } from "./local-credential.js";
 import type { SessionAdmission } from "./websocket-server.js";
 
-export type AdmissionFailure = "password_required" | "incorrect_password";
+export type AdmissionFailure = "password_required" | "incorrect_password" | "throttled";
 
 type AdmissionResolution = { admission: SessionAdmission } | { rejection: AdmissionFailure };
 
@@ -12,26 +12,63 @@ export async function resolveSessionAdmission(input: {
   credential: WSHelloMessage["auth"];
   passwordHash: string | undefined;
   localCredential: string | null;
-  transport: "direct" | "relay";
+  verifyPassword?: (candidate: string) => Promise<{ ok: boolean; throttled: boolean }>;
 }): Promise<AdmissionResolution> {
-  const { credential, passwordHash, localCredential, transport } = input;
+  const { credential, passwordHash, localCredential, verifyPassword } = input;
+  // Check localCredential before returning early on !passwordHash so local desktop
+  // and CLI sessions connected before a password exists carry authMethod: "local_credential".
+  if (credential?.kind === "localCredential") {
+    if (localCredential && matchesLocalCredential(localCredential, credential.token)) {
+      return {
+        admission: {
+          principalId: "owner",
+          permissions: OWNER_PERMISSIONS,
+          authMethod: "local_credential",
+        },
+      };
+    }
+    if (passwordHash) {
+      return { rejection: "incorrect_password" };
+    }
+  }
   if (!passwordHash) {
-    return { admission: { principalId: "owner", permissions: OWNER_PERMISSIONS } };
+    return {
+      admission: {
+        principalId: "owner",
+        permissions: OWNER_PERMISSIONS,
+        authMethod: "unprotected",
+      },
+    };
   }
   if (!credential) {
-    // COMPAT(relayPasswordOptional): added in v0.9.1, remove once release N mobile builds are live on App Store and Play.
-    if (transport === "relay") {
-      return { admission: { principalId: "owner", permissions: OWNER_PERMISSIONS } };
-    }
     return { rejection: "password_required" };
   }
-  if (credential.kind === "localCredential") {
-    if (localCredential && matchesLocalCredential(localCredential, credential.token)) {
-      return { admission: { principalId: "owner", permissions: OWNER_PERMISSIONS } };
-    }
+  if (credential.kind !== "password") {
     return { rejection: "incorrect_password" };
   }
-  return (await compare(credential.password, passwordHash))
-    ? { admission: { principalId: "owner", permissions: OWNER_PERMISSIONS } }
+  if (verifyPassword) {
+    const verification = await verifyPassword(credential.password);
+    if (verification.throttled) {
+      return { rejection: "throttled" };
+    }
+    return verification.ok
+      ? {
+          admission: {
+            principalId: "owner",
+            permissions: OWNER_PERMISSIONS,
+            authMethod: "password",
+          },
+        }
+      : { rejection: "incorrect_password" };
+  }
+  const ok = await compare(credential.password, passwordHash);
+  return ok
+    ? {
+        admission: {
+          principalId: "owner",
+          permissions: OWNER_PERMISSIONS,
+          authMethod: "password",
+        },
+      }
     : { rejection: "incorrect_password" };
 }
