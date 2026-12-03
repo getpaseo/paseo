@@ -53,13 +53,11 @@ it("dismisses the link's SSH session when a newer link targets a saved host", ()
 });
 
 it.each([
-  { approved: false, current: true, writes: 0 },
-  { approved: true, current: false, writes: 0 },
-  { approved: true, current: true, writes: 1 },
-])("registers only an approved, current link (%o)", async ({ approved, current, writes }) => {
+  { current: false, writes: 0 },
+  { current: true, writes: 1 },
+])("registers only a current link after confirmation (%o)", async ({ current, writes }) => {
   const register = vi.fn(async () => true);
   await registerLinkedProject({
-    confirm: async () => approved,
     isCurrent: () => current,
     register,
   });

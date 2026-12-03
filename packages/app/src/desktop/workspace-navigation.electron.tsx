@@ -10,7 +10,7 @@ import { useToast } from "@/contexts/toast-context";
 import { useHostRegistryLoaded, useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
-import { confirmDialog } from "@/utils/confirm-dialog";
+import { WorkspaceRegistrationSheet } from "./workspace-registration-sheet";
 import {
   createWorkspaceLinkSelection,
   registerLinkedProject,
@@ -44,6 +44,7 @@ function WorkspaceTargetResolver({
   const openProject = useStableEvent(useOpenProject(target.serverId));
   const toast = useToast();
   const attemptRef = useRef<WorkspaceDeepLinkTarget | null>(null);
+  const [submitted, setSubmitted] = useState<WorkspaceDeepLinkTarget | null>(null);
   const action = resolveWorkspaceDeepLinkAction({
     target,
     hostExists: true,
@@ -53,56 +54,51 @@ function WorkspaceTargetResolver({
   const workspaceId = action.kind === "open-workspace" ? action.workspaceId : null;
 
   useEffect(() => {
-    if (!isCurrent()) return;
-    if (workspaceId) {
-      navigateToWorkspace({ serverId: target.serverId, workspaceId });
-      onHandled();
-      return;
-    }
-    if (action.kind !== "register-project") return;
-    if (attemptRef.current === target) return;
-    attemptRef.current = target;
-    void (async () => {
-      try {
-        const result = await registerLinkedProject({
-          confirm: () =>
-            confirmDialog({
-              title: "Add project from link?",
-              message: `Host: ${target.serverId}\nDirectory: ${target.path}`,
-              confirmLabel: "Add project",
-              defaultToCancel: true,
-            }),
-          isCurrent,
-          register: async () => {
-            const latest = useSessionStore.getState().sessions[target.serverId];
-            const latestAction = resolveWorkspaceDeepLinkAction({
-              target,
-              hostExists: !!latest,
-              directoryReady: latest?.hasLiveWorkspaceDirectory === true,
-              workspaces: latest?.workspaces.values() ?? [],
-            });
-            if (latestAction.kind === "open-workspace") {
-              navigateToWorkspace({
-                serverId: target.serverId,
-                workspaceId: latestAction.workspaceId,
-              });
-              return null;
-            }
-            if (latestAction.kind === "register-project") return openProject(target.path);
-            toast.error("The workspace directory changed. Open the link again to retry.");
-            return null;
-          },
-        });
-        if (result && !result.ok) toast.error(result.error ?? "Could not open the linked project.");
-      } catch {
-        toast.error("Could not open the linked project.");
-      } finally {
-        onHandled();
-      }
-    })();
-  }, [action.kind, isCurrent, onHandled, openProject, target, toast, workspaceId]);
+    if (!workspaceId || !isCurrent()) return;
+    navigateToWorkspace({ serverId: target.serverId, workspaceId });
+    onHandled();
+  }, [isCurrent, onHandled, target.serverId, workspaceId]);
 
-  return null;
+  const register = useCallback(async () => {
+    if (!isCurrent() || attemptRef.current === target) return;
+    attemptRef.current = target;
+    setSubmitted(target);
+    try {
+      const result = await registerLinkedProject({
+        isCurrent,
+        register: async () => {
+          const latest = useSessionStore.getState().sessions[target.serverId];
+          const latestAction = resolveWorkspaceDeepLinkAction({
+            target,
+            hostExists: !!latest,
+            directoryReady: latest?.hasLiveWorkspaceDirectory === true,
+            workspaces: latest?.workspaces.values() ?? [],
+          });
+          if (latestAction.kind === "open-workspace") {
+            navigateToWorkspace({
+              serverId: target.serverId,
+              workspaceId: latestAction.workspaceId,
+            });
+            return null;
+          }
+          if (latestAction.kind === "register-project") return openProject(target.path);
+          toast.error("The workspace directory changed. Open the link again to retry.");
+          return null;
+        },
+      });
+      if (isCurrent() && result && !result.ok) {
+        toast.error(result.error ?? "Could not open the linked project.");
+      }
+    } catch {
+      if (isCurrent()) toast.error("Could not open the linked project.");
+    } finally {
+      onHandled();
+    }
+  }, [isCurrent, onHandled, openProject, target, toast]);
+
+  if (action.kind !== "register-project" || submitted === target) return null;
+
+  return <WorkspaceRegistrationSheet target={target} onCancel={onHandled} onConfirm={register} />;
 }
 
 const EMPTY_WORKSPACES = new Map();
