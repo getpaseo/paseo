@@ -488,10 +488,10 @@ function resolveAuthConfig(
 ): PaseoDaemonConfig["auth"] {
   const envPassword = env.PASEO_PASSWORD?.trim();
   if (envPassword) {
-    return { password: hashDaemonPassword(envPassword) };
+    return { password: hashDaemonPassword(envPassword), managedByEnv: true };
   }
   return persisted.daemon?.auth?.password
-    ? { password: persisted.daemon.auth.password }
+    ? { password: persisted.daemon.auth.password, managedByEnv: false }
     : undefined;
 }
 

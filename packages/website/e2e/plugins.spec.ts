@@ -185,9 +185,7 @@ test("filters by search and clears to all plugins", async ({ page }) => {
 
   await submitSearch(page, "graphite");
   await expect(page).toHaveURL(/\/plugins\/all\?q=graphite$/);
-  await expect(
-    page.getByRole("heading", { level: 1, name: /^Results for “graphite”/ }),
-  ).toBeVisible();
+  await expectSearchResultsAfterDirectory(page, "graphite");
   await expect(page.getByRole("main").getByRole("link", { name: /Graphite/ })).toBeVisible();
   await expect(page.getByRole("link", { name: /Dracula/ })).toHaveCount(0);
 
@@ -217,10 +215,7 @@ test("submits the visible search term when its input event was missed", async ({
   await page.keyboard.press("Enter");
 
   await expect(page).toHaveURL(/\/plugins\/all\?q=graphite&window=month$/);
-  // The URL changes before the results route finishes loading its data and code.
-  await expect(
-    page.getByRole("heading", { level: 1, name: /^Results for “graphite”/ }),
-  ).toBeVisible({ timeout: 10000 });
+  await expectSearchResultsAfterDirectory(page, "graphite");
   await expect(page.getByRole("link", { name: "This month" })).toHaveAttribute(
     "aria-current",
     "true",
@@ -286,7 +281,7 @@ test("searches from the directory on submit, and Back returns to the directory",
 
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/plugins\/all\?q=gra$/);
-  await expect(page.getByRole("heading", { level: 1, name: /^Results for “gra”/ })).toBeVisible();
+  await expectSearchResultsAfterDirectory(page, "gra");
   expect(await historyLength(page)).toBe(entries + 1);
 
   await page.goBack();
@@ -499,6 +494,14 @@ async function expectDirectorySearch(page: Page, term: string, window: string) {
       url.searchParams.get("q") === term &&
       url.searchParams.get("window") === window,
   );
+}
+
+// The URL changes as soon as the directory submits, but the results route shows only after
+// its registry server call returns. On a loaded CI runner that call has taken over 4 s.
+async function expectSearchResultsAfterDirectory(page: Page, term: string) {
+  await expect(
+    page.getByRole("heading", { level: 1, name: new RegExp(`^Results for “${term}”`) }),
+  ).toBeVisible({ timeout: 10000 });
 }
 
 async function typeSearch(page: Page, term: string) {

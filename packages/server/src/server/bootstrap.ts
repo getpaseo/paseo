@@ -215,6 +215,7 @@ import {
   isAgentMcpRequestAuthorized,
   type DaemonAuthConfig,
 } from "./auth.js";
+import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { deleteLocalCredential, writeLocalCredential } from "./local-credential.js";
 import { createWebUiMiddleware } from "./web-ui.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
@@ -875,7 +876,21 @@ async function assemblePaseoDaemon({
   mountWebUi(app, config, logger);
 
   let localCredential: string | null = null;
-  const daemonAuth = { ...config.auth, localCredential: () => localCredential };
+  const passwordStore =
+    config.auth?.passwordStore ??
+    new DaemonPasswordStore({
+      initialHash: config.auth?.password,
+      managedByEnv: config.auth?.managedByEnv === true,
+      persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
+    });
+  daemonConfigStore.attachPasswordOwner(passwordStore);
+  const daemonAuth: DaemonAuthConfig = {
+    getPasswordHash: () => passwordStore.getPasswordHash(),
+    verifyPassword: (token) => passwordStore.verify(token),
+    localCredential: () => localCredential,
+    managedByEnv: passwordStore.getStatus().managedByEnv,
+    passwordStore,
+  };
   app.use(
     createRequireBearerMiddleware(daemonAuth, (context) => {
       logger.warn(context, "Rejected HTTP request with invalid daemon password");
@@ -894,6 +909,7 @@ async function assemblePaseoDaemon({
 
   app.get("/api/status", (_req, res) => {
     const machineKind = getCachedHostMachineKind();
+    const passwordStatus = passwordStore.getStatus();
     res.json({
       status: "server_info",
       serverId,
@@ -901,6 +917,8 @@ async function assemblePaseoDaemon({
       version: daemonVersion,
       ...(machineKind ? { machineKind } : {}),
       listen: formatListenTarget(boundListenTarget ?? listenTarget),
+      passwordConfigured: passwordStatus.configured,
+      passwordManagedByEnv: passwordStatus.managedByEnv,
     });
   });
 
@@ -1441,6 +1459,7 @@ async function assemblePaseoDaemon({
         {
           principalId: options.principalId,
           permissions: options.permissions,
+          authMethod: "hub",
           hubExecutionAgents: options.agents,
         },
         options.sessionProtocol === "legacy"
@@ -1813,7 +1832,8 @@ async function assemblePaseoDaemon({
       // wide open on its agent control plane.
       if (
         !(await isAgentMcpRequestAuthorized({
-          password: config.auth?.password,
+          password: passwordStore.getPasswordHash(),
+          verifyPassword: (token) => passwordStore.verify(token),
           capabilityToken: agentMcpAuthToken,
           authorizationHeader: req.header("authorization"),
         }))

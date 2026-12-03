@@ -451,4 +451,165 @@ describe("BrowserProxyManager", () => {
       }),
     ).rejects.toThrow(/profile/i);
   });
+
+  function createGate() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  test("releaseProfile revokes host partitions, blocks in-flight route and bind calls, and allows clean re-binding", async () => {
+    const sessionsByPartition = new Map<string, ReturnType<typeof createFakeSession>>();
+    const statuses: BrowserProxyStatusSnapshot[] = [];
+    let setProxyCallsForWork = 0;
+    let resolveProxyCallsForWork = 0;
+    let bindStartedGate: ReturnType<typeof createGate> | null = null;
+    let releaseBindGate: ReturnType<typeof createGate> | null = null;
+    let routeStartedGate: ReturnType<typeof createGate> | null = null;
+    let releaseRouteGate: ReturnType<typeof createGate> | null = null;
+
+    const route = { kind: "host", serverId: "remote-release" } as const;
+    const defaultPartition = getBrowserPartition(route, "default");
+    const workPartition = getBrowserPartition(route, "work");
+    const target = "tcp://10.0.0.22:6767";
+
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async () => {
+        if (routeStartedGate && releaseRouteGate) {
+          routeStartedGate.resolve();
+          await releaseRouteGate.promise;
+        }
+        return createEchoTunnelWire().wire;
+      },
+      getSessionForPartition: (partition) => {
+        let session = sessionsByPartition.get(partition);
+        if (!session) {
+          const base = createFakeSession();
+          session = {
+            ...base,
+            setProxy: async (config) => {
+              if (partition === workPartition) {
+                setProxyCallsForWork += 1;
+                if (bindStartedGate && releaseBindGate) {
+                  bindStartedGate.resolve();
+                  await releaseBindGate.promise;
+                }
+              }
+              await base.setProxy(config);
+              session!.lastProxyConfig = base.lastProxyConfig;
+            },
+            resolveProxy: async (url) => {
+              if (partition === workPartition) {
+                resolveProxyCallsForWork += 1;
+              }
+              return base.resolveProxy(url);
+            },
+          };
+          sessionsByPartition.set(partition, session);
+        }
+        return session;
+      },
+      onStatusChange: (status) => statuses.push(status),
+    });
+    managers.push(manager);
+
+    await manager.ensureHostProxy({ serverId: "remote-release", target });
+    await manager.ensureHostProxy({ serverId: "remote-release", target, profileSlug: "work" });
+
+    const defaultSession = sessionsByPartition.get(defaultPartition)!;
+    const workSession = sessionsByPartition.get(workPartition)!;
+    expect(manager.isAllowedHostPartition(workPartition)).toBe(true);
+    expect(manager.isProxiedSession(workSession)).toBe(true);
+    expect(manager.listKnownPartitions()).toContain(workPartition);
+    expect(setProxyCallsForWork).toBe(1);
+    expect(resolveProxyCallsForWork).toBe(2);
+
+    const statusCountBeforeRelease = statuses.length;
+    manager.releaseProfile("work");
+
+    expect(manager.isAllowedHostPartition(workPartition)).toBe(false);
+    expect(manager.isProxiedSession(workSession)).toBe(false);
+    expect(manager.listKnownPartitions()).not.toContain(workPartition);
+    expect(manager.getHostProxyStatus("remote-release")?.profilePartitions).toEqual({
+      default: defaultPartition,
+    });
+    expect(statuses.length).toBeGreaterThan(statusCountBeforeRelease);
+    expect(statuses.at(-1)?.profilePartitions).toEqual({ default: defaultPartition });
+    expect(manager.isAllowedHostPartition(defaultPartition)).toBe(true);
+    expect(manager.isProxiedSession(defaultSession)).toBe(true);
+
+    // An in-flight bind that finishes after releaseProfile must not re-insert the removed profile.
+    bindStartedGate = createGate();
+    releaseBindGate = createGate();
+    const inFlight = manager.ensureHostProxy({
+      serverId: "remote-release",
+      target,
+      profileSlug: "work",
+    });
+    await bindStartedGate.promise;
+    manager.releaseProfile("work");
+    releaseBindGate.resolve();
+    bindStartedGate = null;
+    releaseBindGate = null;
+    await inFlight;
+
+    expect(manager.isAllowedHostPartition(workPartition)).toBe(false);
+    expect(manager.isProxiedSession(workSession)).toBe(false);
+    expect(manager.listKnownPartitions()).not.toContain(workPartition);
+    expect(manager.getHostProxyStatus("remote-release")?.profilePartitions).toEqual({
+      default: defaultPartition,
+    });
+
+    // A request removed while waiting for route setup must not bind afterward.
+    const pendingRouteServerId = "remote-release-route-race";
+    const pendingRouteWorkPartition = getBrowserPartition(
+      { kind: "host", serverId: pendingRouteServerId },
+      "work",
+    );
+    routeStartedGate = createGate();
+    releaseRouteGate = createGate();
+    const inFlightRoute = manager.ensureHostProxy({
+      serverId: pendingRouteServerId,
+      target: "tcp://10.0.0.23:6767",
+      profileSlug: "work",
+    });
+    await routeStartedGate.promise;
+    manager.releaseProfile("work");
+    releaseRouteGate.resolve();
+    routeStartedGate = null;
+    releaseRouteGate = null;
+    await inFlightRoute;
+
+    expect(manager.isAllowedHostPartition(pendingRouteWorkPartition)).toBe(false);
+    expect(manager.listKnownPartitions()).not.toContain(pendingRouteWorkPartition);
+    expect(manager.getHostProxyStatus(pendingRouteServerId)?.profilePartitions).toEqual({});
+
+    // Recreating the same slug later re-runs setProxy + resolveProxy and re-binds cleanly.
+    const setProxyBeforeRebind = setProxyCallsForWork;
+    const resolveProxyBeforeRebind = resolveProxyCallsForWork;
+    const rebound = await manager.ensureHostProxy({
+      serverId: "remote-release",
+      target,
+      profileSlug: "work",
+    });
+
+    expect(rebound.status).toBe("ready");
+    expect(rebound.profilePartitions).toEqual({
+      default: defaultPartition,
+      work: workPartition,
+    });
+    expect(setProxyCallsForWork).toBe(setProxyBeforeRebind + 1);
+    expect(resolveProxyCallsForWork).toBe(resolveProxyBeforeRebind + 2);
+    expect(manager.isAllowedHostPartition(workPartition)).toBe(true);
+    expect(manager.isProxiedSession(workSession)).toBe(true);
+
+    // releaseHostProxy also removes disposed sessions from isProxiedSession.
+    await manager.releaseHostProxy("remote-release");
+    expect(manager.isProxiedSession(defaultSession)).toBe(false);
+    expect(manager.isProxiedSession(workSession)).toBe(false);
+  });
 });

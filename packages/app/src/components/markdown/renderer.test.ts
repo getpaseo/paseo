@@ -497,6 +497,30 @@ it("recognizes forge references in prose but not in code, links or paths", async
   });
 });
 
+it.each([
+  ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
+  ["改了 src/a/b/c，然后", ["src/a/b/c"]],
+  ["src/foo.ts、src/bar.ts", ["src/foo.ts", "src/bar.ts"]],
+  ["查看：docs/说明.md:12。", ["docs/说明.md:12"]],
+  ["see src/app/main.ts, ok", ["src/app/main.ts"]],
+])("recognizes bare file paths next to sentence punctuation: %s", async (source, expected) => {
+  const prepared = prepareMarkdownSource(source, "/repo");
+  const tree = recognizeTextLinks(
+    await parseMarkdown(prepared.render(), { latexMath: false }),
+    prepared.linkRecognition.text,
+    prepared.linkRecognition.inlineCode,
+  );
+  const parts = tree.children?.[0]?.children ?? [];
+  expect(parts.map((node) => node.content ?? node.children?.[0]?.content).join("")).toBe(source);
+  expect(parts.filter((node) => node.type === "Link").map((node) => node.attributes?.url)).toEqual(
+    expected,
+  );
+  expect(toNativeLinkRecognition(prepared.linkRecognition).text).toMatchObject({
+    isDisabled: false,
+    isDefault: false,
+  });
+});
+
 describe("bare URL sentence punctuation", () => {
   it.each([".", ",", ";", ":", "!", "?", ")", ").", "...", "?!"])(
     "leaves %s outside the link and preserves the rendered sentence",
@@ -1225,6 +1249,18 @@ it.each([
   expect(
     [...`Open ${token} then continue.`.matchAll(linkRecognition.text)].map(([text]) => text),
   ).toEqual([token]);
+});
+
+it.each([
+  ["更正此前的进度说明：A/B/C/D 主实验", ["A/B/C/D"]],
+  ["修改：src/index.ts，然后提交。", ["src/index.ts"]],
+  ["见（docs/说明.md）。", ["docs/说明.md"]],
+  ["参考「src/index.ts:12」、「README.md」", ["src/index.ts:12", "README.md"]],
+  ["“./scripts/run”…", ["./scripts/run"]],
+  ["文档在 docs/说明.md 里", ["docs/说明.md"]],
+])("ends prose paths at CJK and typographic punctuation: %s", (source, expected) => {
+  const { linkRecognition } = prepareMarkdownSource(source, "/repo");
+  expect([...source.matchAll(linkRecognition.text)].map(([text]) => text)).toEqual(expected);
 });
 
 it.each([
