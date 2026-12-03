@@ -4,7 +4,7 @@ import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { matchesLocalCredential } from "./local-credential.js";
 import type { SessionAdmission } from "./websocket-server.js";
 
-export type AdmissionFailure = "password_required" | "incorrect_password";
+export type AdmissionFailure = "password_required" | "incorrect_password" | "throttled";
 
 type AdmissionResolution = { admission: SessionAdmission } | { rejection: AdmissionFailure };
 
@@ -46,9 +46,22 @@ export async function resolveSessionAdmission(input: {
   if (credential.kind !== "password") {
     return { rejection: "incorrect_password" };
   }
-  const ok = verifyPassword
-    ? (await verifyPassword(credential.password)).ok
-    : await compare(credential.password, passwordHash);
+  if (verifyPassword) {
+    const verification = await verifyPassword(credential.password);
+    if (verification.throttled) {
+      return { rejection: "throttled" };
+    }
+    return verification.ok
+      ? {
+          admission: {
+            principalId: "owner",
+            permissions: OWNER_PERMISSIONS,
+            authMethod: "password",
+          },
+        }
+      : { rejection: "incorrect_password" };
+  }
+  const ok = await compare(credential.password, passwordHash);
   return ok
     ? {
         admission: {

@@ -2,14 +2,14 @@ import path from "node:path";
 import type { Command } from "commander";
 import { isCancel, password as passwordPrompt } from "@clack/prompts";
 import { DaemonRpcError } from "@getpaseo/client";
-import { hashDaemonPassword } from "@getpaseo/server/auth";
+import { DAEMON_PASSWORD_MAX_UTF8_BYTES, hashDaemonPassword } from "@getpaseo/server/auth";
 import {
   readPersistedConfig,
   savePersistedConfig,
   type PersistedConfig,
 } from "@getpaseo/server/configuration";
 import { readDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-control";
-import { connectToDaemon } from "../../utils/client.js";
+import { connectToDaemon, resolveDaemonPassword } from "../../utils/client.js";
 import type {
   CommandError,
   CommandOptions,
@@ -19,7 +19,6 @@ import type {
 } from "../../output/index.js";
 
 const CONFIG_FILENAME = "config.json";
-const MAX_PASSWORD_UTF8_BYTES = 72;
 
 export interface SetPasswordResult {
   action: "password_set" | "password_removed";
@@ -34,7 +33,10 @@ export interface SetPasswordResult {
 export type PromptPassword = (message: string) => Promise<string | symbol>;
 
 export interface LivePasswordClient {
-  getLastServerInfoMessage(): { features?: { daemonPasswordManagement?: boolean } } | null;
+  getLastServerInfoMessage(): {
+    localCredentialAuth?: boolean;
+    features?: { daemonPasswordManagement?: boolean };
+  } | null;
   setDaemonPassword(input: {
     password: string | null;
     currentPassword?: string;
@@ -86,10 +88,10 @@ function validatePasswordBytes(password: string): void {
   if (bytes < 1) {
     throw createCommandError("PASSWORD_REQUIRED", "Password cannot be empty");
   }
-  if (bytes > MAX_PASSWORD_UTF8_BYTES) {
+  if (bytes > DAEMON_PASSWORD_MAX_UTF8_BYTES) {
     throw createCommandError(
       "INVALID_PASSWORD",
-      `Password must be ${MAX_PASSWORD_UTF8_BYTES} bytes or fewer`,
+      `Password must be ${DAEMON_PASSWORD_MAX_UTF8_BYTES} bytes or fewer`,
     );
   }
 }
@@ -183,25 +185,43 @@ function formatLiveMessage(isRemove: boolean, disconnectedSessionCount: number):
   return "Daemon password updated.";
 }
 
-async function tryConnectLiveClient(options: CommandOptions): Promise<LivePasswordClient | null> {
+interface LivePasswordConnection {
+  client: LivePasswordClient;
+  connectedPassword?: string;
+}
+
+async function tryConnectLiveClient(
+  options: CommandOptions,
+): Promise<LivePasswordConnection | null> {
   if (typeof options.connectLiveClient === "function") {
-    return (options.connectLiveClient as () => Promise<LivePasswordClient | null>)();
+    const client = await (options.connectLiveClient as () => Promise<LivePasswordClient | null>)();
+    return client ? { client } : null;
   }
   const target = options.daemonTarget;
-  const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
-  if (target.kind === "instance" && !instance?.listen) {
-    return null;
-  }
-  try {
-    return await connectToDaemon({
+  if (target.kind === "instance") {
+    const instance = await readDaemonInstance(target.home);
+    if (!instance) {
+      return null;
+    }
+    const client = await connectToDaemon({
       target,
-      instance: instance ?? undefined,
+      instance,
       timeout: 2_000,
+      preferLocalCredential: true,
     });
-  } catch {
-    // Local daemon is stopped or unreachable; fall back to offline config edit.
-    return null;
+    return {
+      client,
+      connectedPassword: instance.listen ? resolveDaemonPassword(instance.listen) : undefined,
+    };
   }
+  const client = await connectToDaemon({
+    target,
+    timeout: 2_000,
+  });
+  return {
+    client,
+    connectedPassword: resolveDaemonPassword(target.host),
+  };
 }
 
 function toPasswordRpcCommandError(error: DaemonRpcError): CommandError {
@@ -235,11 +255,18 @@ export async function runSetPasswordCommand(
   const paseoHome = resolvePaseoHome({ PASEO_HOME: home });
   const configPath = path.join(paseoHome, CONFIG_FILENAME);
 
-  const liveClient = await tryConnectLiveClient(options);
-  if (liveClient) {
+  const liveConnection = await tryConnectLiveClient(options);
+  if (liveConnection) {
+    const { client: liveClient, connectedPassword } = liveConnection;
     try {
-      if (liveClient.getLastServerInfoMessage()?.features?.daemonPasswordManagement === true) {
-        const res = await liveClient.setDaemonPassword({ password: newPassword });
+      const serverInfo = liveClient.getLastServerInfoMessage();
+      if (serverInfo?.features?.daemonPasswordManagement === true) {
+        const res = await liveClient.setDaemonPassword({
+          password: newPassword,
+          ...(serverInfo.localCredentialAuth !== true && connectedPassword
+            ? { currentPassword: connectedPassword }
+            : {}),
+        });
         return {
           type: "single",
           data: {
@@ -252,6 +279,13 @@ export async function runSetPasswordCommand(
           },
           schema: setPasswordResultSchema,
         };
+      }
+      if (options.daemonTarget.kind === "endpoint") {
+        throw createCommandError(
+          "DAEMON_UPDATE_REQUIRED",
+          "Remote daemon does not support live password updates",
+          "Update the remote daemon or run paseo daemon set-password directly on that host.",
+        );
       }
       // Older running daemon does not support live password management; write config.json and advise restart.
       const fallback = await setDaemonPasswordInConfig(newPassword, {

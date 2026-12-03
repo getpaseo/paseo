@@ -5,6 +5,8 @@ import { WebSocket } from "ws";
 import { DaemonRpcError } from "@getpaseo/client";
 import { createTestPaseoDaemon, DaemonClient, type TestPaseoDaemon } from "./test-utils/index.js";
 import { hashDaemonPassword } from "./auth.js";
+import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import { PasswordAttemptLimiter } from "./auth/password-attempt-limiter.js";
 import { readPersistedConfig, savePersistedConfig } from "./persisted-config.js";
 
 async function readLocalCredential(paseoHome: string): Promise<string> {
@@ -415,5 +417,173 @@ describe("live daemon password management and session eviction", () => {
     ).rejects.toMatchObject({ code: "managed_by_env" });
 
     await localClient.close();
+  }, 20_000);
+
+  test("never merges remote and local_credential sockets sharing a clientId", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: hashDaemonPassword("initial-secret-123"),
+      },
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const localToken = await readLocalCredential(testDaemon.paseoHome);
+    const sharedClientId = "shared-client-id";
+
+    // Remote password-authenticated client connects first with sharedClientId.
+    const remoteClient = new DaemonClient({
+      url: wsUrl,
+      clientId: sharedClientId,
+      password: "initial-secret-123",
+      reconnect: { enabled: false },
+    });
+    await remoteClient.connect();
+    expect(remoteClient.getLastServerInfoMessage()?.localCredentialAuth).toBe(false);
+
+    // Local client connects with the exact same clientId using local_credential.
+    const localClient = new DaemonClient({
+      url: wsUrl,
+      clientId: sharedClientId,
+      localCredential: () => localToken,
+      reconnect: { enabled: false },
+    });
+    await localClient.connect();
+    expect(localClient.getLastServerInfoMessage()?.localCredentialAuth).toBe(true);
+
+    // Remote client MUST NOT inherit local trust: omitting currentPassword still fails.
+    await expect(
+      remoteClient.setDaemonPassword({ password: "hijacked-password" }),
+    ).rejects.toMatchObject({ code: "current_password_required" });
+
+    // Local client rotates the password: remote client with same clientId MUST still be evicted.
+    const rotated = await localClient.setDaemonPassword({ password: "rotated-secret-456" });
+    expect(rotated.disconnectedSessionCount).toBe(1);
+    await waitForCondition(() => !remoteClient.isConnected);
+
+    await localClient.close();
+    await remoteClient.close();
+  }, 20_000);
+
+  test("rejects an in-flight header-auth socket when the password rotates during verification", async () => {
+    let releaseCompare!: () => void;
+    let compareStarted!: () => void;
+    const compareStartedPromise = new Promise<void>((resolve) => {
+      compareStarted = resolve;
+    });
+    const compareGate = new Promise<void>((resolve) => {
+      releaseCompare = resolve;
+    });
+
+    const initialHash = hashDaemonPassword("old-pass-123");
+    const passwordStore = new DaemonPasswordStore({
+      initialHash,
+      comparePassword: async (candidate, hash) => {
+        if (candidate === "old-pass-123" && hash === initialHash) {
+          compareStarted();
+          await compareGate;
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: initialHash,
+        passwordStore,
+        getPasswordHash: () => passwordStore.getPasswordHash(),
+        verifyPassword: (candidate) => passwordStore.verify(candidate),
+      },
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+    // Start header-auth WebSocket using old password; pauses inside async compare.
+    const headerWs = new WebSocket(wsUrl, {
+      headers: { Authorization: "Bearer old-pass-123" },
+    });
+    const headerClose = waitForClose(headerWs);
+    await compareStartedPromise;
+
+    // Rotate the password while header-auth compare is still awaiting.
+    await passwordStore.setPassword({
+      password: "new-pass-456",
+      isLocalCredential: true,
+    });
+
+    // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
+    releaseCompare();
+    expect(await headerClose).toEqual({ code: 4401, reason: "Incorrect password" });
+  }, 20_000);
+
+  test("closes a throttled WebSocket hello with 1013 instead of Incorrect password", async () => {
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const limiter = new PasswordAttemptLimiter({ maxConcurrent: 1, maxQueued: 0 });
+    const passwordStore = new DaemonPasswordStore({
+      initialHash: hashDaemonPassword("correct-secret"),
+      limiter,
+      comparePassword: async () => {
+        firstStarted();
+        await firstGate;
+        return false;
+      },
+    });
+
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: passwordStore.getPasswordHash(),
+        passwordStore,
+        getPasswordHash: () => passwordStore.getPasswordHash(),
+        verifyPassword: (candidate) => passwordStore.verify(candidate),
+      },
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+    // Occupy the single verification slot.
+    const ws1 = await openRawWs(wsUrl);
+    const ws1Close = waitForClose(ws1);
+    ws1.send(
+      JSON.stringify({
+        type: "hello",
+        clientId: "flood-1",
+        clientType: "browser",
+        protocolVersion: 1,
+        auth: { kind: "password", password: "wrong" },
+      }),
+    );
+    await firstStartedPromise;
+
+    // Second hello hits the limiter queue overflow -> must close 1013, not 4401.
+    const ws2 = await openRawWs(wsUrl);
+    const ws2Close = waitForClose(ws2);
+    ws2.send(
+      JSON.stringify({
+        type: "hello",
+        clientId: "legit-client",
+        clientType: "browser",
+        protocolVersion: 1,
+        auth: { kind: "password", password: "correct-secret" },
+      }),
+    );
+
+    expect(await ws2Close).toEqual({ code: 1013, reason: "Too many password attempts" });
+
+    releaseFirst();
+    await ws1Close;
   }, 20_000);
 });

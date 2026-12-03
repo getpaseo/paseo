@@ -61,6 +61,7 @@ function normalizeHash(hash: string | undefined): string | undefined {
 
 export class DaemonPasswordStore {
   private passwordHash: string | undefined;
+  private version = 0;
   private readonly managedByEnv: boolean;
   private readonly limiter: PasswordAttemptLimiter;
   private readonly persistHash: ((hash: string | null) => Promise<void>) | undefined;
@@ -81,6 +82,10 @@ export class DaemonPasswordStore {
 
   getPasswordHash(): string | undefined {
     return this.passwordHash;
+  }
+
+  getVersion(): number {
+    return this.version;
   }
 
   getStatus(): DaemonPasswordStatus {
@@ -128,6 +133,7 @@ export class DaemonPasswordStore {
     }
 
     this.passwordHash = normalized;
+    this.version += 1;
     this.limiter.reset();
     const configured = Boolean(normalized);
     let action: DaemonPasswordChangeEvent["action"];
@@ -187,6 +193,7 @@ export class DaemonPasswordStore {
       }
       await this.persistHash?.(null);
       this.passwordHash = undefined;
+      this.version += 1;
       this.limiter.reset();
       this.notify({
         action: "removed",
@@ -200,6 +207,7 @@ export class DaemonPasswordStore {
     const nextHash = await this.hashPassword(input.password);
     await this.persistHash?.(nextHash);
     this.passwordHash = nextHash;
+    this.version += 1;
     this.limiter.reset();
     this.notify({
       action: previousConfigured ? "changed" : "set",

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Command } from "commander";
@@ -142,5 +142,34 @@ describe("daemon set-password command", () => {
 
     persistDaemonPasswordHash(home, null);
     expect(readPersistedConfig(home).daemon?.auth).toBeUndefined();
+  });
+
+  test("does not silently write offline config when a daemon process is running but unreachable", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-running-fail-"));
+    homes.push(home);
+
+    // Write a live PID lock (current process PID) with an unreachable listen port.
+    await writeFile(
+      path.join(home, "paseo.pid"),
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        listen: "127.0.0.1:1",
+      }),
+    );
+
+    await expect(
+      runSetPasswordCommand(
+        {
+          home,
+          daemonTarget: { kind: "instance", home },
+          promptPassword: promptSequence(["never-written", "never-written"]),
+        },
+        {} as Command,
+      ),
+    ).rejects.toMatchObject({ code: expect.any(String) });
+
+    // Persisted config must NOT have been silently mutated on connection failure.
+    expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
   });
 });
