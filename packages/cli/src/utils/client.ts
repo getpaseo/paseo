@@ -33,21 +33,7 @@ export function resolveClientPaseoHome(
 ): string {
   return target.kind === "instance" ? target.home : resolvePaseoHome(env);
 }
-export function defaultConnectTimeout(
-  target: DaemonTarget,
-  directTimeout = 15_000,
-  env: NodeJS.ProcessEnv = process.env,
-): number {
-  const override = env.PASEO_CONNECT_TIMEOUT_MS;
-  if (override !== undefined) {
-    const timeout = Number(override);
-    if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2_147_483_647) {
-      throw new Error(
-        "PASEO_CONNECT_TIMEOUT_MS must be a positive 32-bit integer in milliseconds.",
-      );
-    }
-    return timeout;
-  }
+export function defaultConnectTimeout(target: DaemonTarget, directTimeout = 15_000): number {
   if (target.kind === "endpoint") {
     const host = parseHostTarget(target.host);
     if (host.kind === "socket" && host.offer) return 90_000;

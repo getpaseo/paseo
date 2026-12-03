@@ -25,12 +25,10 @@ test("explicit selectors win over both environment selectors", () => {
 test("slow relay connections get the full handshake budget, including status probes", () => {
   const relay = { kind: "endpoint", host: "relay://relay.example:443/srv?key=key" } as const;
   const direct = { kind: "endpoint", host: "127.0.0.1:6767" } as const;
-  expect(defaultConnectTimeout(relay, 1_500, {})).toBe(90_000);
-  expect(defaultConnectTimeout(direct, 1_500, {})).toBe(1_500);
-  expect(defaultConnectTimeout(relay, 1_500, { PASEO_CONNECT_TIMEOUT_MS: "120000" })).toBe(120_000);
-  expect(() => defaultConnectTimeout(direct, 1_500, { PASEO_CONNECT_TIMEOUT_MS: "-1" })).toThrow(
-    "PASEO_CONNECT_TIMEOUT_MS",
-  );
+  expect(defaultConnectTimeout(relay)).toBe(90_000);
+  expect(defaultConnectTimeout(relay, 1_500)).toBe(90_000);
+  expect(defaultConnectTimeout(direct)).toBe(15_000);
+  expect(defaultConnectTimeout(direct, 1_500)).toBe(1_500);
 });
 
 test("endpoint connections resolve local credentials from PASEO_HOME", () => {
