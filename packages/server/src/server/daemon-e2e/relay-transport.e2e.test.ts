@@ -1575,6 +1575,107 @@ async function waitForCapturedLog(
       }
     }
   }, 90000);
+
+  // Needs to stop and restart the relay, which only the spawned wrangler relay allows.
+  test.skipIf(usesExternalRelay)(
+    "daemon status reports live relay control state across connect, disconnect, and reconnect",
+    async () => {
+      let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+      let directClient: ReturnType<typeof createHostClient> | undefined;
+      let relayClient: ReturnType<typeof createHostClient> | undefined;
+      try {
+        await startRelay({ useLocalRelay: true });
+        const port = relayPort;
+        daemon = await createTestPaseoDaemon({
+          listen: "127.0.0.1",
+          relayEnabled: true,
+          relayEndpoint: `127.0.0.1:${port}`,
+          relayUseTls: false,
+          relayPublicUseTls: false,
+        });
+        directClient = createHostClient(`127.0.0.1:${daemon.port}`, {
+          clientId: crypto.randomUUID(),
+          reconnect: { enabled: false },
+        });
+        await directClient.connect();
+
+        await expect
+          .poll(
+            async () => (await directClient!.getDaemonStatus({ includeProviders: false })).relay,
+            { timeout: 15_000 },
+          )
+          .toMatchObject({
+            enabled: true,
+            controlConnected: true,
+            controlState: "connected",
+            lastControlMessageAt: expect.any(String),
+            lastErrorCode: null,
+          });
+
+        const offerUrl = await getPairingOfferUrl({
+          paseoHome: daemon.paseoHome,
+          relayEnabled: true,
+          relayEndpoint: `127.0.0.1:${port}`,
+        });
+        const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
+        const relayUrl = new URL(`relay://127.0.0.1:${port}/${serverId}`);
+        relayUrl.searchParams.set("key", daemonPublicKeyB64);
+        relayClient = createHostClient(relayUrl.toString(), {
+          clientId: crypto.randomUUID(),
+          reconnect: { enabled: false },
+        });
+        await relayClient.connect();
+        const relayObserved = await relayClient.getDaemonStatus({ includeProviders: false });
+        expect(relayObserved.relay).toMatchObject({
+          enabled: true,
+          controlConnected: true,
+          controlState: "connected",
+          lastControlMessageAt: expect.any(String),
+          lastErrorCode: null,
+        });
+        await relayClient.close();
+        relayClient = undefined;
+
+        await stopRelay();
+
+        await expect
+          .poll(
+            async () => (await directClient!.getDaemonStatus({ includeProviders: false })).relay,
+            { timeout: 15_000 },
+          )
+          .toMatchObject({
+            enabled: true,
+            controlConnected: false,
+            controlState: "disconnected",
+          });
+        const disconnectedStatus = await directClient.getDaemonStatus({ includeProviders: false });
+        expect(["socket_closed", "socket_error"]).toContain(
+          disconnectedStatus.relay?.lastErrorCode,
+        );
+
+        await startRelay({ useLocalRelay: true, port });
+
+        await expect
+          .poll(
+            async () => (await directClient!.getDaemonStatus({ includeProviders: false })).relay,
+            { timeout: 20_000 },
+          )
+          .toMatchObject({
+            enabled: true,
+            controlConnected: true,
+            controlState: "connected",
+            lastControlMessageAt: expect.any(String),
+            lastErrorCode: null,
+          });
+      } finally {
+        await relayClient?.close().catch(() => undefined);
+        await directClient?.close().catch(() => undefined);
+        await daemon?.close();
+        await stopRelay();
+      }
+    },
+    120000,
+  );
 });
 
 async function openConnectedHostTerminal(origin: HostClient, serverId: string, terminalId: string) {
