@@ -91,11 +91,14 @@ async function steerOrReplaceActiveRun(
     return null;
   }
   const submissionOptions = toSubmissionOptions(options.runOptions, options.uploadedImages);
-  const steerOptions = {
-    ...submissionOptions,
-    ...(options.clearPendingPermissions ? { clearPendingPermissions: true } : {}),
-    ...(options.replaceRunning !== undefined ? { allowReplace: options.replaceRunning } : {}),
-  };
+  const steerOptions =
+    submissionOptions || options.clearPendingPermissions || options.replaceRunning === false
+      ? {
+          ...submissionOptions,
+          ...(options.clearPendingPermissions ? { clearPendingPermissions: true } : {}),
+          ...(options.replaceRunning === false ? { allowReplace: false } : {}),
+        }
+      : undefined;
   const result = await agentManager.steerOrReplaceActiveTurn(
     agentId,
     prompt,
