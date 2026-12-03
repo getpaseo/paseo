@@ -75,6 +75,7 @@ import {
   RewindAppliedError,
   RewindNotAppliedError,
 } from "./agent-sdk-types.js";
+import { raceProviderRefreshAbort as raceAbort } from "./provider-refresh-deadline.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
 import { toStoredAgentRecord } from "./agent-projections.js";
@@ -168,6 +169,7 @@ import { withTimeout } from "../../utils/promise-timeout.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
+const STARTUP_NATIVE_RECOVERY_CONCURRENCY = 4;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
@@ -386,6 +388,7 @@ interface TimeoutOptions {
   operation: Promise<void>;
   timeoutMs: number;
   onLateError?: (error: unknown) => void;
+  signal?: AbortSignal;
 }
 
 function formatProviderList(providers: readonly string[]): string {
@@ -1310,6 +1313,7 @@ export class AgentManager {
     | undefined;
   private readonly canRestoreAgentWorkspace?: AgentManagerOptions["canRestoreAgentWorkspace"];
   private acceptingAgentRegistrations = true;
+  private readonly startupNativeRecoveryShutdown = new AbortController();
 
   constructor(options: AgentManagerOptions) {
     this.pluginLifecycle = options.pluginLifecycle;
@@ -1417,6 +1421,7 @@ export class AgentManager {
 
   prepareForShutdown(): void {
     this.acceptingAgentRegistrations = false;
+    this.startupNativeRecoveryShutdown.abort(new Error("Agent manager is shutting down"));
   }
 
   setPaseoToolsEnabled(enabled: boolean): void {
@@ -3304,6 +3309,7 @@ export class AgentManager {
   }
 
   private async waitWithTimeout(options: TimeoutOptions): Promise<TimeoutResult> {
+    options.signal?.throwIfAborted();
     let didTimeOut = false;
     let timer: NodeJS.Timeout | null = null;
     const operation = options.operation
@@ -3317,15 +3323,18 @@ export class AgentManager {
       });
 
     try {
-      return await Promise.race([
-        operation,
-        new Promise<TimeoutResult>((resolvePromise) => {
-          timer = setTimeout(() => {
-            didTimeOut = true;
-            resolvePromise("timed_out");
-          }, options.timeoutMs);
-        }),
-      ]);
+      return await raceAbort(
+        options.signal,
+        Promise.race([
+          operation,
+          new Promise<TimeoutResult>((resolvePromise) => {
+            timer = setTimeout(() => {
+              didTimeOut = true;
+              resolvePromise("timed_out");
+            }, options.timeoutMs);
+          }),
+        ]),
+      );
     } finally {
       if (timer) {
         clearTimeout(timer);
@@ -4586,28 +4595,67 @@ export class AgentManager {
   }
 
   async reconcilePendingSendRestores(): Promise<void> {
-    const registry = this.registry;
-    if (!registry) return;
-    for (const record of await registry.listAll()) {
-      if (!record.archivedAt || !record.pendingNativeRestore) continue;
-      await this.runLifecycleMutation(record.id, async () => {
-        const current = await registry.get(record.id);
-        if (
-          current?.archivedAt &&
-          current.pendingNativeRestore &&
-          !this.hasPendingSendRestore(record.id)
-        ) {
-          await this.reconcilePendingNativeRestoreUnlocked(current);
-        }
+    for (const record of await this.listPendingSendRestores()) {
+      await this.runLifecycleMutation(record.id, () => this.reconcilePendingSendRestore(record.id));
+    }
+  }
+
+  async startPendingSendRestoreReconciliation(): Promise<void> {
+    const records = await this.listPendingSendRestores();
+    if (records.length === 0 || !this.acceptingAgentRegistrations) return;
+
+    // Use one background budget so timed-out writes cannot free slots for an
+    // unlimited number of additional native writes that may still be in flight.
+    const signal = AbortSignal.any([
+      this.startupNativeRecoveryShutdown.signal,
+      AbortSignal.timeout(this.rescueTimeouts.nativeArchiveSessionMs),
+    ]);
+    const slots = Array.from({ length: STARTUP_NATIVE_RECOVERY_CONCURRENCY }, () =>
+      Promise.resolve(),
+    );
+    const tasks = records.map((record, index) => {
+      const slot = index % slots.length;
+      const previous = slots[slot];
+      // Reserve every agent's lane before bootstrap starts accepting sends.
+      const task = this.runLifecycleMutation(record.id, async () => {
+        await previous;
+        if (!signal.aborted) await this.reconcilePendingSendRestore(record.id, signal);
+      }).catch((error) => {
+        this.logger.warn(
+          { err: error, agentId: record.id },
+          "Failed startup native archive recovery",
+        );
       });
+      slots[slot] = task;
+      return task;
+    });
+    this.trackBackgroundTask(Promise.all(tasks).then(() => undefined));
+  }
+
+  private async listPendingSendRestores(): Promise<StoredAgentRecord[]> {
+    const records = (await this.registry?.listAll()) ?? [];
+    return records.filter((record) => record.archivedAt && record.pendingNativeRestore);
+  }
+
+  private async reconcilePendingSendRestore(agentId: string, signal?: AbortSignal): Promise<void> {
+    const current = await this.registry?.get(agentId);
+    if (
+      !signal?.aborted &&
+      current?.archivedAt &&
+      current.pendingNativeRestore &&
+      !this.hasPendingSendRestore(agentId)
+    ) {
+      await this.reconcilePendingNativeRestoreUnlocked(current, signal);
     }
   }
 
   private async reconcilePendingNativeRestoreUnlocked(
     record: StoredAgentRecord,
+    signal?: AbortSignal,
   ): Promise<StoredAgentRecord> {
     const archived = await this.tryArchiveNativeSession(record.provider, record.persistence, {
       requireProvider: Boolean(record.pendingNativeRestore),
+      signal,
     });
     if (!archived) return record;
     if (!record.pendingNativeRestore) return record;
@@ -8707,14 +8755,17 @@ export class AgentManager {
   private async waitForPendingNativeOperation(
     operation: PendingNativeOperation | undefined,
     message: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (!operation) return;
+    signal?.throwIfAborted();
     const result = await this.waitWithTimeout({
       operation: operation.result.then(
         () => undefined,
         () => undefined,
       ),
       timeoutMs: this.rescueTimeouts.nativeArchiveSessionMs,
+      signal,
     });
     if (result === "timed_out") throw new Error(message);
   }
@@ -8745,20 +8796,32 @@ export class AgentManager {
       this.nativeOperationKey(provider, persistence),
       (signal) => restore(persistence, { signal }),
     );
-    const result = await this.waitWithTimeout({
-      operation: operation.result.then(() => undefined),
-      timeoutMs: this.rescueTimeouts.nativeArchiveSessionMs,
-    });
-    if (result === "completed") return await operation.result;
-    const error = new Error("Timed out restoring native session");
-    operation.controller.abort(error);
-    throw error;
+    return this.awaitNativeOperation(operation, "Timed out restoring native session");
+  }
+
+  private async awaitNativeOperation(
+    operation: PendingNativeOperation,
+    timeoutError: string,
+    signal?: AbortSignal,
+  ): Promise<boolean | void> {
+    try {
+      const result = await this.waitWithTimeout({
+        operation: operation.result.then(() => undefined),
+        timeoutMs: this.rescueTimeouts.nativeArchiveSessionMs,
+        signal,
+      });
+      if (result === "timed_out") throw new Error(timeoutError);
+      return await operation.result;
+    } catch (error) {
+      operation.controller.abort(error);
+      throw error;
+    }
   }
 
   private async tryArchiveNativeSession(
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
-    options?: { requireProvider?: boolean },
+    options?: { requireProvider?: boolean; signal?: AbortSignal },
   ): Promise<boolean> {
     if (!persistence) return true;
     const client = this.clients.get(provider);
@@ -8769,20 +8832,18 @@ export class AgentManager {
       await this.waitForPendingNativeOperation(
         this.pendingNativeRestores.get(key),
         "Timed out waiting for pending native restore",
+        options?.signal,
       );
+      options?.signal?.throwIfAborted();
       const operation = this.startNativeOperation(this.pendingNativeArchives, key, (signal) =>
         archive(persistence, { signal }),
       );
-      const result = await this.waitWithTimeout({
-        operation: operation.result.then(() => undefined),
-        timeoutMs: this.rescueTimeouts.nativeArchiveSessionMs,
-      });
-      if (result === "timed_out") {
-        const error = new Error("Timed out archiving native session");
-        operation.controller.abort(error);
-        throw error;
-      }
-      return (await operation.result) !== false || !options?.requireProvider;
+      const archived = await this.awaitNativeOperation(
+        operation,
+        "Timed out archiving native session",
+        options?.signal,
+      );
+      return archived !== false || !options?.requireProvider;
     } catch (error) {
       this.logger.warn(
         { error, provider, sessionId: persistence.sessionId },

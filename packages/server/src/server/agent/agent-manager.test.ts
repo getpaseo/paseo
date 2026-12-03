@@ -7897,6 +7897,45 @@ test("a native archive that ignores abort stays ordered with archive retry and r
   }
 });
 
+test("shutdown stops startup native recovery without waiting for stalled provider writes", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "startup-native-archive-shutdown-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const archive = vi.fn<NonNullable<AgentClient["archiveNativeSession"]>>().mockResolvedValue(true);
+  const client = Object.assign(new TestAgentClient(), { archiveNativeSession: archive });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    rescueTimeouts: { nativeArchiveSessionMs: 10_000 },
+    logger,
+  });
+  const release = Promise.withResolvers<boolean>();
+  try {
+    for (let index = 0; index < 6; index++) {
+      const { id } = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
+      await manager.archiveAgent(id);
+      const record = (await storage.get(id))!;
+      await storage.upsert({ ...record, pendingNativeRestore: true });
+    }
+    archive.mockClear().mockImplementation(() => release.promise);
+    await manager.startPendingSendRestoreReconciliation();
+    await vi.waitFor(() => expect(archive).toHaveBeenCalledTimes(4));
+
+    manager.prepareForShutdown();
+    await manager.flushForShutdown();
+    expect(archive).toHaveBeenCalledTimes(4);
+    expect(archive.mock.calls.every(([, options]) => options?.signal?.aborted)).toBe(true);
+    expect((await storage.listAll()).filter((record) => record.pendingNativeRestore)).toHaveLength(
+      6,
+    );
+  } finally {
+    manager.prepareForShutdown();
+    release.resolve(true);
+    await manager.flushForShutdown();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("archiving an unloaded agent retries pending native archive cleanup", async () => {
   const fixture = await setupFailedInteractiveRestore();
   try {

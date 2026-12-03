@@ -79,7 +79,6 @@ import {
   RewindNotAppliedError,
 } from "./agent-sdk-types.js";
 import { raceProviderRefreshAbort as raceAbort } from "./provider-refresh-deadline.js";
-import { withTimeout } from "../../utils/promise-timeout.js";
 import {
   resolveProviderLaunch,
   checkProviderLaunchAvailable,
@@ -219,8 +218,8 @@ class ProviderRuntime {
     ) => void
   >();
   private readonly requests = new Map<string, PendingRequest>();
-  private readonly pendingUncanceledArchives = new Map<string, Promise<void>>();
-  private readonly pendingUncanceledRestores = new Map<string, Promise<void>>();
+  private readonly pendingNativeArchives = new Map<string, Promise<void>>();
+  private readonly pendingNativeRestores = new Map<string, Promise<void>>();
   private readonly sessionRequests = new Map<string, string>();
   private readonly pendingOpenDescendants = new Map<string, PendingOpenDescendantState>();
   private readonly pendingOpenDescendantsByRoot = new Map<
@@ -511,14 +510,17 @@ class ProviderRuntime {
 
   private async waitForNativeOperationsBeforeOpen(persistence: ProviderPersistence): Promise<void> {
     const key = nativePersistenceKey(persistence);
-    const archive = this.pendingUncanceledArchives.get(key);
-    const restore = this.pendingUncanceledRestores.get(key);
-    if (!archive && !restore) return;
-    await withTimeout(
-      Promise.allSettled([archive, restore]),
-      NATIVE_ARCHIVE_SESSION_TIMEOUT_MS,
-      "Timed out waiting for pending native session operation before opening",
-    );
+    const pending = () =>
+      [this.pendingNativeArchives.get(key), this.pendingNativeRestores.get(key)].filter(
+        (operation) => operation !== undefined,
+      );
+    let operations = pending();
+    if (operations.length === 0) return;
+    const signal = AbortSignal.timeout(NATIVE_ARCHIVE_SESSION_TIMEOUT_MS);
+    while (operations.length > 0) {
+      await raceAbort(signal, Promise.allSettled(operations));
+      operations = pending();
+    }
   }
 
   private async updateNativeArchiveState(
@@ -530,34 +532,42 @@ class ProviderRuntime {
     const connection = await raceAbort(signal, this.getConnection());
     const key = nativePersistenceKey(persistence);
     const archiving = type === "session.archive";
-    const pending = archiving ? this.pendingUncanceledArchives : this.pendingUncanceledRestores;
-    const opposite = archiving ? this.pendingUncanceledRestores : this.pendingUncanceledArchives;
+    const pending = archiving ? this.pendingNativeArchives : this.pendingNativeRestores;
+    const opposite = archiving ? this.pendingNativeRestores : this.pendingNativeArchives;
     const previous = opposite.get(key);
-    if (previous)
-      await raceAbort(
-        signal,
-        previous.catch(() => undefined),
-      );
-    signal?.throwIfAborted();
-    if (!connection.capabilities.includes(type)) return false;
-    const input = { type, requestId: randomUUID(), persistence };
-    if (connection.capabilities.includes("request.cancel")) {
-      await this.complete(input, signal);
-    } else {
-      await raceAbort(signal, this.joinUncancelableNativeRequest(pending, key, input));
+    if (!connection.capabilities.includes(type)) {
+      if (previous)
+        await raceAbort(
+          signal,
+          previous.catch(() => undefined),
+        );
+      return false;
     }
+    const input = { type, requestId: randomUUID(), persistence };
+    await raceAbort(signal, this.joinPendingNativeRequest(pending, key, input, previous, signal));
     return true;
   }
 
-  private joinUncancelableNativeRequest(
+  private joinPendingNativeRequest(
     pending: Map<string, Promise<void>>,
     key: string,
     input: ProviderInput & { requestId: string },
+    previous: Promise<void> | undefined,
+    signal: AbortSignal | undefined,
   ): Promise<void> {
     const existing = pending.get(key);
     if (existing) return existing;
-    // A caller can stop waiting, but the native write still owns this handle until it settles.
-    const operation = this.complete(input).then(() => undefined);
+    const operation = (async () => {
+      if (previous)
+        await raceAbort(
+          signal,
+          previous.catch(() => undefined),
+        );
+      signal?.throwIfAborted();
+      // request.cancel does not acknowledge that a native write stopped. Keep
+      // the original request alive until its terminal reply or provider close.
+      await this.complete(input);
+    })();
     pending.set(key, operation);
     const clear = () => {
       if (pending.get(key) === operation) pending.delete(key);
@@ -583,8 +593,8 @@ class ProviderRuntime {
     this.sessionListeners.clear();
     for (const request of this.requests.values()) request.reject(new Error("Provider closed"));
     this.requests.clear();
-    this.pendingUncanceledArchives.clear();
-    this.pendingUncanceledRestores.clear();
+    this.pendingNativeArchives.clear();
+    this.pendingNativeRestores.clear();
     this.closePromise = Promise.all([
       connection?.close(),
       connecting?.then(

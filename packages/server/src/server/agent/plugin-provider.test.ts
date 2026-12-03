@@ -355,99 +355,92 @@ test("native archive and restore report completion for a capable plugin", async 
   }
 });
 
-test("aborting native archive cancels its negotiated provider request", async () => {
-  const started = Promise.withResolvers<string>();
-  const releaseSend = Promise.withResolvers<void>();
-  const harness = createProviderHarness({
-    capabilities: [...CAPABILITIES, "session.archive", "request.cancel"],
-    async handleInput(input) {
-      if (input.type !== "session.archive") return false;
-      started.resolve(input.requestId);
-      await releaseSend.promise;
-      return true;
-    },
-  });
-  const registry = new PluginAgentClientRegistry(createTestLogger());
-  registry.replace([harness.registration]);
-  const client = registry.clients()[harness.registration.id]!;
-  const handle = {
-    provider: harness.registration.id,
-    sessionId: 'plugin:{"version":1,"data":{"token":"saved"}}',
-  };
-  const controller = new AbortController();
-  const archive = client.archiveNativeSession!(handle, { signal: controller.signal });
-  try {
-    const requestId = await started.promise;
-    const error = new Error("Archive deadline elapsed");
-    controller.abort(error);
-    await expect(archive).rejects.toBe(error);
-    expect(harness.inputs).toContainEqual({ type: "request.cancel", requestId });
-  } finally {
-    releaseSend.resolve();
-    await registry.shutdown();
-  }
-});
-
-test("an uncancelable archive blocks native unarchive and persisted opens after caller abort", async () => {
-  const started = Promise.withResolvers<string>();
-  const harness = createProviderHarness({
-    capabilities: [...CAPABILITIES, "session.archive", "session.unarchive"],
-    async handleInput(input, emit) {
-      if (input.type === "session.archive") {
-        started.resolve(input.requestId);
-        return true;
-      }
-      if (input.type !== "session.unarchive") return false;
-      emit({ type: "request.completed", requestId: input.requestId });
-      return true;
-    },
-  });
-  const registry = new PluginAgentClientRegistry(createTestLogger());
-  registry.replace([harness.registration]);
-  const client = registry.clients()[harness.registration.id]!;
-  const handle = {
-    provider: harness.registration.id,
-    sessionId: 'plugin:{"version":1,"data":{"token":"saved","other":1}}',
-  };
-  const reorderedHandle = {
-    ...handle,
-    sessionId: 'plugin:{"data":{"other":1,"token":"saved"},"version":1}',
-  };
-  const controller = new AbortController();
-  const archive = client.archiveNativeSession!(handle, { signal: controller.signal });
-  try {
-    const requestId = await started.promise;
-    controller.abort(new Error("Archive deadline elapsed"));
-    await expect(archive).rejects.toThrow("Archive deadline elapsed");
-
-    const retryArchive = client.archiveNativeSession!(reorderedHandle);
-    const restoreAbort = new AbortController();
-    const blockedRestore = client.unarchiveNativeSession!(reorderedHandle, {
-      signal: restoreAbort.signal,
-    });
-    const opening = client.resumeSession(reorderedHandle, { cwd: tmpdir() });
-    void opening.catch(() => undefined);
-    const restoreRejection = expect(blockedRestore).rejects.toThrow("Restore deadline elapsed");
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    restoreAbort.abort(new Error("Restore deadline elapsed"));
-    await restoreRejection;
-    expect(harness.inputs).toEqual([
-      {
-        type: "session.archive",
-        requestId,
-        persistence: { version: 1, data: { token: "saved", other: 1 } },
+test.each([false, true])(
+  "native archive abort keeps restore and open fenced (request.cancel capability %s)",
+  async (supportsCancel) => {
+    const archiveStarted = Promise.withResolvers<string>();
+    const restoreStarted = Promise.withResolvers<string>();
+    const harness = createProviderHarness({
+      capabilities: [
+        ...CAPABILITIES,
+        "session.archive",
+        "session.unarchive",
+        ...(supportsCancel ? ["request.cancel" as const] : []),
+      ],
+      async handleInput(input) {
+        if (input.type === "session.archive") {
+          archiveStarted.resolve(input.requestId);
+          return true;
+        }
+        if (input.type === "session.unarchive") {
+          restoreStarted.resolve(input.requestId);
+          return true;
+        }
+        return false;
       },
-    ]);
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const client = registry.clients()[harness.registration.id]!;
+    const handle = {
+      provider: harness.registration.id,
+      sessionId: 'plugin:{"version":1,"data":{"token":"saved","other":1}}',
+    };
+    const reorderedHandle = {
+      ...handle,
+      sessionId: 'plugin:{"data":{"other":1,"token":"saved"},"version":1}',
+    };
+    const controller = new AbortController();
+    const archive = client.archiveNativeSession!(handle, { signal: controller.signal });
+    let retryArchive: Promise<boolean | void> | undefined;
+    let restore: Promise<boolean | void> | undefined;
+    let opening: ReturnType<typeof client.resumeSession> | undefined;
+    try {
+      const requestId = await archiveStarted.promise;
+      const error = new Error("Archive deadline elapsed");
+      controller.abort(error);
+      await expect(archive).rejects.toBe(error);
 
-    harness.emit({ type: "request.completed", requestId });
-    await expect(retryArchive).resolves.toBe(true);
-    await expect(client.unarchiveNativeSession!(handle)).resolves.toBe(true);
-    await (await opening).close();
-    expect(harness.inputs.filter((input) => input.type === "session.archive")).toHaveLength(1);
-  } finally {
-    await registry.shutdown();
-  }
-});
+      retryArchive = client.archiveNativeSession!(reorderedHandle);
+      void retryArchive.catch(() => undefined);
+      const restoreAbort = new AbortController();
+      const blocked = client.unarchiveNativeSession!(reorderedHandle, {
+        signal: restoreAbort.signal,
+      });
+      const blockedRejection = expect(blocked).rejects.toThrow("Restore deadline elapsed");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      restoreAbort.abort(new Error("Restore deadline elapsed"));
+      await blockedRejection;
+
+      restore = client.unarchiveNativeSession!(reorderedHandle);
+      void restore.catch(() => undefined);
+      opening = client.resumeSession(reorderedHandle, { cwd: tmpdir() });
+      void opening.catch(() => undefined);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(harness.inputs.map((input) => input.type)).toEqual(["session.archive"]);
+
+      harness.emit({ type: "request.completed", requestId });
+      await expect(retryArchive).resolves.toBe(true);
+      const restoreRequestId = await restoreStarted.promise;
+      expect(harness.inputs.map((input) => input.type)).toEqual([
+        "session.archive",
+        "session.unarchive",
+      ]);
+      harness.emit({ type: "request.completed", requestId: restoreRequestId });
+      await expect(restore).resolves.toBe(true);
+      const session = await opening;
+      expect(harness.inputs.map((input) => input.type)).toEqual([
+        "session.archive",
+        "session.unarchive",
+        "session.open",
+      ]);
+      await session.close();
+    } finally {
+      await registry.shutdown();
+      await Promise.allSettled([archive, retryArchive, restore, opening]);
+    }
+  },
+);
 
 function createRewindProviderHarness(
   options: {

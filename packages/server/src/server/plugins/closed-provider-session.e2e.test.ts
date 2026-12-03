@@ -50,7 +50,7 @@ import type {
 const MODE = ${JSON.stringify(mode)};
 const CONTROL_DIR = ${JSON.stringify(root)};
 const CAPABILITIES = ["prompt.message", "session.persistence"];
-if (MODE === "native-recovery") CAPABILITIES.push("session.archive", "session.unarchive");
+if (MODE === "native-recovery") CAPABILITIES.push("session.archive", "session.unarchive", "request.cancel");
 
 function hasFlag(name: string) {
   return existsSync(join(CONTROL_DIR, name));
@@ -86,6 +86,7 @@ const provider: ProviderRegistration = {
           return;
         }
         if (input.type === "session.archive" || input.type === "session.unarchive") {
+          const token = input.persistence.data.token;
           if (input.type === "session.archive" && hasFlag("fail-archive")) {
             emit({
               type: "request.failed",
@@ -95,14 +96,17 @@ const provider: ProviderRegistration = {
             return;
           }
           if (input.type === "session.archive" && hasFlag("hold-archive")) {
-            await writeFile(join(CONTROL_DIR, "archive-blocked"), "");
+            await appendFile(join(CONTROL_DIR, "archive-starts"), Date.now() + ":" + token + String.fromCharCode(10));
             await waitForRelease("release-archive");
           }
-          await appendFile(join(CONTROL_DIR, "native-events"), input.type + String.fromCharCode(10));
+          await appendFile(join(CONTROL_DIR, "native-events"), input.type + ":" + token + String.fromCharCode(10));
           emit({ type: "request.completed", requestId: input.requestId });
           return;
         }
         if (input.type === "session.open") {
+          if (MODE === "native-recovery" && input.persistence) {
+            await appendFile(join(CONTROL_DIR, "native-events"), "session.open:" + input.persistence.data.token + String.fromCharCode(10));
+          }
           if (input.persistence && hasFlag("hold-open")) {
             await writeFile(join(CONTROL_DIR, "open-blocked"), "");
             await waitForRelease("release-open");
@@ -113,7 +117,7 @@ const provider: ProviderRegistration = {
             sessionId: input.sessionId,
             capabilities: CAPABILITIES,
             restoration: "core",
-            persistence: { version: 1, data: { token: "root" } },
+            persistence: input.persistence ?? { version: 1, data: { token: input.sessionId } },
             cwd: input.config.cwd,
           });
           emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
@@ -234,7 +238,7 @@ test.each<CloseMode>(["after-turn", "after-failed-turn", "on-next-prompt"])(
   60_000,
 );
 
-test("startup bounds native archive recovery and orders a later restore", async () => {
+test("startup serves workspaces with eight pending native archives and fences later restore", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "plugin-provider-native-recovery-"));
   const flag = (name: string) => path.join(root, name);
   const logger = createTestLogger();
@@ -249,7 +253,7 @@ test("startup bounds native archive recovery and orders a later restore", async 
     plugins: {
       [PLUGIN_ID]: { source: "directory" as const, path: pluginDirectory, enabled: true },
     },
-    agentRescueTimeouts: { nativeArchiveSessionMs: 50 },
+    agentRescueTimeouts: { nativeArchiveSessionMs: 500 },
   };
   const connect = async (daemon: TestPaseoDaemon) => {
     const client = new DaemonClient({
@@ -267,13 +271,24 @@ test("startup bounds native archive recovery and orders a later restore", async 
   try {
     first = await createTestPaseoDaemon(options);
     const client = await connect(first);
-    const { id } = await client.createAgent({
-      provider: PROVIDER_ID,
-      model: "closing-model",
-      cwd: workspace,
-    });
     const { agentManager, agentStorage } = first.daemon;
-    const { archivedAt } = await agentManager.archiveAgent(id);
+    const archived = [];
+    for (let index = 0; index < 8; index++) {
+      const { id } = await client.createAgent({
+        provider: PROVIDER_ID,
+        model: "closing-model",
+        cwd: workspace,
+      });
+      const { archivedAt } = await agentManager.archiveAgent(id);
+      const record = (await agentStorage.get(id))!;
+      const { data } = JSON.parse(record.persistence!.sessionId.slice("plugin:".length));
+      archived.push({ id, archivedAt, token: data.token as string });
+    }
+    const { id, archivedAt } = archived[0]!;
+    for (const agent of archived.slice(1)) {
+      const record = (await agentStorage.get(agent.id))!;
+      await agentStorage.upsert({ ...record, pendingNativeRestore: true });
+    }
     await writeFile(flag("hold-open"), "");
     await writeFile(flag("fail-archive"), "");
 
@@ -288,41 +303,76 @@ test("startup bounds native archive recovery and orders a later restore", async 
     void rejectedSend.catch(() => undefined);
     await expect.poll(() => existsSync(flag("open-blocked"))).toBe(true);
     const storagePath = first.config.agentStoragePath;
-    const readStored = async () => new AgentStorage(storagePath, logger).get(id);
-    expect(await readStored()).toMatchObject({ archivedAt, pendingNativeRestore: true });
+    const readStored = async (agentId: string) =>
+      new AgentStorage(storagePath, logger).get(agentId);
+    expect(await readStored(id)).toMatchObject({ archivedAt, pendingNativeRestore: true });
     agentManager.prepareForShutdown();
     await writeFile(flag("release-open"), "");
     await rejectedSend;
     await client.close();
     await first.close();
     first = undefined;
-    expect(await readStored()).toMatchObject({ archivedAt, pendingNativeRestore: true });
+    for (const agent of archived) {
+      expect(await readStored(agent.id)).toMatchObject({
+        archivedAt: agent.archivedAt,
+        pendingNativeRestore: true,
+      });
+    }
 
     await rm(flag("hold-open"));
     await rm(flag("fail-archive"));
     await writeFile(flag("native-events"), "");
+    await writeFile(flag("archive-starts"), "");
     await writeFile(flag("hold-archive"), "");
     restarting = createTestPaseoDaemon(options);
     const next = await withTimeout(restarting, 10_000, "Daemon startup waited for native archive");
     const nextClient = await connect(next);
-    expect(existsSync(flag("archive-blocked"))).toBe(true);
-    expect(await readStored()).toMatchObject({ archivedAt, pendingNativeRestore: true });
-    await expect(next.daemon.agentManager.unarchiveSnapshot(id)).rejects.toThrow(
+    expect((await nextClient.fetchWorkspaces()).entries).toBeInstanceOf(Array);
+    const workspaceReadyAt = Date.now();
+
+    await next.daemon.agentManager.flush();
+    const started = (await readFile(flag("archive-starts"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const [startedAt, token] = line.split(":");
+        return { startedAt: Number(startedAt), token };
+      });
+    expect(started).toHaveLength(4);
+    // Measure the readiness cost of recovery separately from daemon and plugin initialization.
+    expect(workspaceReadyAt - Math.min(...started.map((entry) => entry.startedAt))).toBeLessThan(
+      1_000,
+    );
+    for (const agent of archived) {
+      expect(await readStored(agent.id)).toMatchObject({
+        archivedAt: agent.archivedAt,
+        pendingNativeRestore: true,
+      });
+    }
+    const target = archived.find((agent) => agent.token === started[0]?.token)!;
+    expect(target).toBeDefined();
+    await expect(next.daemon.agentManager.unarchiveSnapshot(target.id)).rejects.toThrow(
       /Timed out (restoring native session|waiting for pending native archive)/,
     );
     expect(await readFile(flag("native-events"), "utf8")).toBe("");
-    expect(await readStored()).toMatchObject({ archivedAt, pendingNativeRestore: true });
+    expect(await readStored(target.id)).toMatchObject({
+      archivedAt: target.archivedAt,
+      pendingNativeRestore: true,
+    });
 
+    const targetEvents = async () =>
+      (await readFile(flag("native-events"), "utf8"))
+        .split("\n")
+        .filter((event) => event.endsWith(":" + target.token))
+        .map((event) => event.split(":")[0]);
     await writeFile(flag("release-archive"), "");
-    await expect.poll(() => readFile(flag("native-events"), "utf8")).toBe("session.archive\n");
-    await expect(next.daemon.agentManager.unarchiveSnapshot(id)).resolves.toBe(true);
-    await nextClient.sendMessage(id, "Restore after native archive");
-    expect((await nextClient.waitForFinish(id, 10_000)).status).toBe("idle");
-    expect(await readStored()).toMatchObject({ archivedAt: null });
-    expect((await readStored())?.pendingNativeRestore).toBeUndefined();
-    expect(await readFile(flag("native-events"), "utf8")).toBe(
-      "session.archive\nsession.unarchive\n",
-    );
+    await expect.poll(targetEvents).toEqual(["session.archive"]);
+    await expect(next.daemon.agentManager.unarchiveSnapshot(target.id)).resolves.toBe(true);
+    await nextClient.sendMessage(target.id, "Restore after native archive");
+    expect((await nextClient.waitForFinish(target.id, 10_000)).status).toBe("idle");
+    expect(await readStored(target.id)).toMatchObject({ archivedAt: null });
+    expect((await readStored(target.id))?.pendingNativeRestore).toBeUndefined();
+    expect(await targetEvents()).toEqual(["session.archive", "session.unarchive", "session.open"]);
     await nextClient.close();
   } finally {
     await writeFile(flag("release-open"), "");
