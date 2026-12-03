@@ -107,6 +107,22 @@ describe("wire schemas never reject unknown keys", () => {
 
     expect(SessionInboundMessageSchema.safeParse(request).success).toBe(true);
   });
+
+  it("accepts future workspace filter fields and unknown mode on register_push_token", () => {
+    const request = {
+      type: "register_push_token",
+      token: "ExponentPushToken[future]",
+      preferences: {
+        workspaces: {
+          mode: "future_mode",
+          allowed: [{ serverId: "srv-1", workspaceId: "ws-1", label: "extra" }],
+          futureBucket: [],
+        },
+      },
+    };
+
+    expect(SessionInboundMessageSchema.safeParse(request).success).toBe(true);
+  });
 });
 
 describe("unknown list variants degrade to one skipped element", () => {

@@ -3,12 +3,14 @@ import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   NotificationPreferencesSchema,
   type NotificationPreferences,
+  isWorkspaceNotificationAllowed,
+  matchesNotificationWorkspaceTarget,
   normalizeNotificationPreferences,
   shouldDeliverNotification,
 } from "./notification-preferences.js";
 
 describe("notification-preferences", () => {
-  it("defines default preferences with master, permission, error, terminalNeedsInput, and plugins on, and finished events off", () => {
+  it("defines default preferences with master, permission, error, terminalNeedsInput, and plugins on, finished events off, and workspaces all", () => {
     expect(DEFAULT_NOTIFICATION_PREFERENCES).toEqual({
       enabled: true,
       events: {
@@ -20,6 +22,11 @@ describe("notification-preferences", () => {
       },
       plugins: {
         enabled: true,
+        muted: [],
+      },
+      workspaces: {
+        mode: "all",
+        allowed: [],
         muted: [],
       },
     });
@@ -42,6 +49,22 @@ describe("notification-preferences", () => {
       plugins: {
         muted: ["  review-bot ", "review-bot", "", 42, "ci-watcher"],
       },
+      workspaces: {
+        mode: "future_mode",
+        allowed: [
+          { serverId: " srv-b ", workspaceId: " ws-2 " },
+          { serverId: "srv-a", workspaceId: "ws-2" },
+          { serverId: "srv-a", workspaceId: "ws-1" },
+          { serverId: "srv-a", workspaceId: "ws-1" },
+          { serverId: "", workspaceId: "ws-1" },
+          { serverId: "srv-a", workspaceId: "   " },
+          "bad-entry",
+        ],
+        muted: [
+          { serverId: "srv-c", workspaceId: "ws-9" },
+          { serverId: "srv-c", workspaceId: "ws-9" },
+        ],
+      },
     });
 
     expect(normalized).toEqual({
@@ -57,17 +80,47 @@ describe("notification-preferences", () => {
         enabled: true,
         muted: ["ci-watcher", "review-bot"],
       },
+      workspaces: {
+        mode: "all",
+        allowed: [
+          { serverId: "srv-a", workspaceId: "ws-1" },
+          { serverId: "srv-a", workspaceId: "ws-2" },
+          { serverId: "srv-b", workspaceId: "ws-2" },
+        ],
+        muted: [{ serverId: "srv-c", workspaceId: "ws-9" }],
+      },
     });
   });
 
-  it("canonicalizes plugins.muted order so reordered arrays normalize to identical structures", () => {
+  it("canonicalizes plugins.muted and workspaces target order so reordered arrays normalize identically", () => {
     const a = normalizeNotificationPreferences({
       plugins: { muted: ["zeta", "alpha", "beta"] },
+      workspaces: {
+        mode: "only",
+        allowed: [
+          { serverId: "srv-b", workspaceId: "ws-1" },
+          { serverId: "srv-a", workspaceId: "ws-2" },
+          { serverId: "srv-a", workspaceId: "ws-1" },
+        ],
+      },
     });
     const b = normalizeNotificationPreferences({
       plugins: { muted: ["beta", "zeta", "alpha"] },
+      workspaces: {
+        mode: "only",
+        allowed: [
+          { serverId: "srv-a", workspaceId: "ws-1" },
+          { serverId: "srv-b", workspaceId: "ws-1" },
+          { serverId: "srv-a", workspaceId: "ws-2" },
+        ],
+      },
     });
     expect(a.plugins.muted).toEqual(["alpha", "beta", "zeta"]);
+    expect(a.workspaces.allowed).toEqual([
+      { serverId: "srv-a", workspaceId: "ws-1" },
+      { serverId: "srv-a", workspaceId: "ws-2" },
+      { serverId: "srv-b", workspaceId: "ws-1" },
+    ]);
     expect(a).toEqual(b);
   });
 
@@ -75,9 +128,13 @@ describe("notification-preferences", () => {
     const first = normalizeNotificationPreferences();
     first.events.agentFinished = true;
     first.plugins.muted.push("mutated-plugin");
+    first.workspaces.allowed.push({ serverId: "srv-1", workspaceId: "ws-1" });
+    first.workspaces.muted.push({ serverId: "srv-1", workspaceId: "ws-2" });
 
     expect(DEFAULT_NOTIFICATION_PREFERENCES.events.agentFinished).toBe(false);
     expect(DEFAULT_NOTIFICATION_PREFERENCES.plugins.muted).toEqual([]);
+    expect(DEFAULT_NOTIFICATION_PREFERENCES.workspaces.allowed).toEqual([]);
+    expect(DEFAULT_NOTIFICATION_PREFERENCES.workspaces.muted).toEqual([]);
     expect(normalizeNotificationPreferences()).toEqual(DEFAULT_NOTIFICATION_PREFERENCES);
   });
 
@@ -108,6 +165,11 @@ describe("notification-preferences", () => {
         enabled: true,
         muted: [],
       },
+      workspaces: {
+        mode: "all",
+        allowed: [],
+        muted: [],
+      },
     };
 
     expect(shouldDeliverNotification(prefs, { kind: "agent", reason: "permission" })).toBe(false);
@@ -135,6 +197,11 @@ describe("notification-preferences", () => {
       plugins: {
         enabled: true,
         muted: ["noisy-plugin"],
+      },
+      workspaces: {
+        mode: "all",
+        allowed: [],
+        muted: [],
       },
     };
 
@@ -165,6 +232,11 @@ describe("notification-preferences", () => {
         enabled: false,
         muted: [],
       },
+      workspaces: {
+        mode: "all",
+        allowed: [],
+        muted: [],
+      },
     };
 
     expect(shouldDeliverNotification(prefs, { kind: "agent", reason: "permission" })).toBe(true);
@@ -177,5 +249,134 @@ describe("notification-preferences", () => {
     expect(shouldDeliverNotification(prefs, { kind: "plugin", pluginId: "review-bot" })).toBe(
       false,
     );
+  });
+
+  it("matches workspace targets by exact serverId and workspaceId", () => {
+    const list = [
+      { serverId: "srv-1", workspaceId: "ws-orch" },
+      { serverId: "srv-2", workspaceId: "ws-other" },
+    ];
+
+    expect(matchesNotificationWorkspaceTarget(list, { serverId: "srv-1", workspaceId: "ws-orch" })).toBe(
+      true,
+    );
+    expect(matchesNotificationWorkspaceTarget(list, { serverId: "srv-2", workspaceId: "ws-orch" })).toBe(
+      false,
+    );
+    expect(matchesNotificationWorkspaceTarget(list, { serverId: "srv-1" })).toBe(false);
+    expect(matchesNotificationWorkspaceTarget(list, { workspaceId: "ws-orch" })).toBe(false);
+  });
+
+  it("filters agent, terminal, and plugin notifications in only mode across hosts and missing targets", () => {
+    const prefs: NotificationPreferences = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      events: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES.events,
+        agentFinished: true,
+        terminalFinished: true,
+      },
+      workspaces: {
+        mode: "only",
+        allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+        muted: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+      },
+    };
+
+    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-orch" })).toBe(
+      true,
+    );
+    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-worker" })).toBe(
+      false,
+    );
+    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-2", workspaceId: "ws-orch" })).toBe(
+      false,
+    );
+    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1" })).toBe(false);
+
+    expect(
+      shouldDeliverNotification(prefs, {
+        kind: "agent",
+        reason: "permission",
+        serverId: "srv-1",
+        workspaceId: "ws-orch",
+      }),
+    ).toBe(true);
+    expect(
+      shouldDeliverNotification(prefs, {
+        kind: "agent",
+        reason: "permission",
+        serverId: "srv-1",
+        workspaceId: "ws-worker",
+      }),
+    ).toBe(false);
+    expect(
+      shouldDeliverNotification(prefs, {
+        kind: "terminal",
+        reason: "needs_input",
+        serverId: "srv-2",
+        workspaceId: "ws-orch",
+      }),
+    ).toBe(false);
+    expect(
+      shouldDeliverNotification(prefs, {
+        kind: "plugin",
+        pluginId: "review-bot",
+        serverId: "srv-1",
+        workspaceId: "ws-orch",
+      }),
+    ).toBe(true);
+    expect(
+      shouldDeliverNotification(prefs, {
+        kind: "plugin",
+        pluginId: "review-bot",
+        serverId: "srv-1",
+      }),
+    ).toBe(false);
+  });
+
+  it("suppresses muted workspaces in except mode while allowing other workspaces and untargeted notifications", () => {
+    const prefs: NotificationPreferences = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      workspaces: {
+        mode: "except",
+        allowed: [],
+        muted: [{ serverId: "srv-1", workspaceId: "ws-worker" }],
+      },
+    };
+
+    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-worker" })).toBe(
+      false,
+    );
+    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-orch" })).toBe(
+      true,
+    );
+    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-2", workspaceId: "ws-worker" })).toBe(
+      true,
+    );
+    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1" })).toBe(true);
+
+    expect(
+      shouldDeliverNotification(prefs, {
+        kind: "agent",
+        reason: "permission",
+        serverId: "srv-1",
+        workspaceId: "ws-worker",
+      }),
+    ).toBe(false);
+    expect(
+      shouldDeliverNotification(prefs, {
+        kind: "agent",
+        reason: "permission",
+        serverId: "srv-1",
+        workspaceId: "ws-orch",
+      }),
+    ).toBe(true);
+    expect(
+      shouldDeliverNotification(prefs, {
+        kind: "plugin",
+        pluginId: "review-bot",
+        serverId: "srv-1",
+      }),
+    ).toBe(true);
   });
 });

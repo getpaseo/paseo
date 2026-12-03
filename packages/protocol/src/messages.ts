@@ -4346,6 +4346,8 @@ export const ServerInfoStatusPayloadSchema = z
         pushTokenRevocation: z.boolean().optional(),
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
         pushNotificationPreferences: z.boolean().optional(),
+        // COMPAT(pushNotificationWorkspaceFilters): added in v0.20.0, remove after 2027-06-03.
+        pushNotificationWorkspaceFilters: z.boolean().optional(),
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
         plugins: z.boolean().optional(),
         // COMPAT(pluginManagement): added in v0.4.0, remove gate after 2027-08-14.
@@ -7844,6 +7846,7 @@ export const PluginNotificationMessageSchema = z.object({
   payload: z.object({
     subscriptionId: z.string().optional(),
     serverId: z.string().optional(),
+    workspaceId: z.string().optional(),
     pluginId: z.string(),
     notificationId: z.string(),
     title: z.string(),

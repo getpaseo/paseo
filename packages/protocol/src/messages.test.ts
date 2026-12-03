@@ -703,16 +703,103 @@ describe("push notification preferences protocol compatibility", () => {
         muted: ["alpha-plugin", "zeta-plugin"],
       },
     });
+
+    const withWorkspaceFilter = SessionInboundMessageSchema.parse({
+      type: "register_push_token",
+      token: "ExponentPushToken[workspace-filter]",
+      preferences: {
+        workspaces: {
+          mode: "only",
+          allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+          muted: [{ serverId: "srv-1", workspaceId: "ws-worker" }],
+        },
+      },
+    });
+    expect(withWorkspaceFilter).toEqual({
+      type: "register_push_token",
+      token: "ExponentPushToken[workspace-filter]",
+      preferences: {
+        workspaces: {
+          mode: "only",
+          allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+          muted: [{ serverId: "srv-1", workspaceId: "ws-worker" }],
+        },
+      },
+    });
+
+    const withFutureWorkspaceMode = SessionInboundMessageSchema.parse({
+      type: "register_push_token",
+      token: "ExponentPushToken[future-mode]",
+      preferences: {
+        workspaces: {
+          mode: "future_mode",
+          allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+        },
+      },
+    });
+    if (withFutureWorkspaceMode.type !== "register_push_token") {
+      throw new Error("Expected register_push_token message");
+    }
+    expect(normalizeNotificationPreferences(withFutureWorkspaceMode.preferences).workspaces).toEqual({
+      mode: "all",
+      allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+      muted: [],
+    });
   });
 
-  test("parses pushNotificationPreferences feature flag on server_info", () => {
+  test("parses plugin.notification with and without optional workspaceId", () => {
+    const withWorkspaceId = SessionOutboundMessageSchema.parse({
+      type: "plugin.notification",
+      payload: {
+        serverId: "srv-1",
+        workspaceId: "ws-1",
+        pluginId: "review-bot",
+        notificationId: "notif-1",
+        title: "Review ready",
+        body: "Summary ready",
+        open: { type: "agent", agentId: "agent-1" },
+        shouldNotify: true,
+      },
+    });
+    expect(withWorkspaceId).toMatchObject({
+      type: "plugin.notification",
+      payload: {
+        serverId: "srv-1",
+        workspaceId: "ws-1",
+        pluginId: "review-bot",
+      },
+    });
+
+    const withoutWorkspaceId = SessionOutboundMessageSchema.parse({
+      type: "plugin.notification",
+      payload: {
+        pluginId: "review-bot",
+        notificationId: "notif-2",
+        title: "Notice",
+        body: "Global screen alert",
+        open: { type: "screen", screenId: "overview" },
+        shouldNotify: true,
+      },
+    });
+    expect(withoutWorkspaceId).toMatchObject({
+      type: "plugin.notification",
+      payload: {
+        pluginId: "review-bot",
+        notificationId: "notif-2",
+      },
+    });
+  });
+
+  test("parses pushNotificationPreferences and pushNotificationWorkspaceFilters feature flags on server_info", () => {
     const parsed = parseServerInfoStatusPayload({
       status: "server_info",
       serverId: "srv-1",
       features: {
         pushNotificationPreferences: true,
+        pushNotificationWorkspaceFilters: true,
       },
     });
     expect(parsed.features?.pushNotificationPreferences).toBe(true);
+    expect(parsed.features?.pushNotificationWorkspaceFilters).toBe(true);
   });
 });
