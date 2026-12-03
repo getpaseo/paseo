@@ -1,8 +1,4 @@
-import {
-  DEFAULT_BROWSER_PROFILE_SLUG,
-  getBrowserProfilePartition,
-  useBrowserProfileCatalog,
-} from "../profiles";
+import { DEFAULT_BROWSER_PROFILE_SLUG, useBrowserProfileCatalog } from "../profiles";
 import { ProfileSelector } from "./profile-selector.electron";
 import {
   useCallback,
@@ -831,16 +827,12 @@ export function BrowserPane({
   const updateBrowser = useBrowserStore((state) => state.updateBrowser);
   const setBrowserViewport = useBrowserStore((state) => state.setBrowserViewport);
   const setBrowserRoutingMode = useBrowserStore((state) => state.setBrowserRoutingMode);
-  const proxyState = useHostBrowserProxy({ serverId, routingMode: browser?.routingMode });
-  const isLocalProfileMode =
-    proxyState.kind === "ready" && proxyState.effectiveRoutingMode === "local";
-  let activePartition: string | null = null;
-  if (proxyState.kind === "ready") {
-    activePartition =
-      proxyState.effectiveRoutingMode === "host"
-        ? proxyState.partition
-        : getBrowserProfilePartition(profileSlug);
-  }
+  const proxyState = useHostBrowserProxy({
+    serverId,
+    routingMode: browser?.routingMode,
+    profileSlug,
+  });
+  const activePartition = proxyState.kind === "ready" ? proxyState.partition : null;
   const browserViewport = browser?.viewport ?? RESPONSIVE_BROWSER_VIEWPORT;
   const browserViewportRef = useRef(browserViewport);
   browserViewportRef.current = browserViewport;
@@ -1813,15 +1805,13 @@ export function BrowserPane({
             initialValue={draftUrl}
           />
         </View>
-        {isLocalProfileMode ? (
-          <ProfileSelector
-            selectedSlug={profileSlug}
-            catalog={catalog.data ?? []}
-            triggerStyle={profileTriggerStyle}
-            onSelect={selectProfile}
-            refresh={refreshProfiles}
-          />
-        ) : null}
+        <ProfileSelector
+          selectedSlug={profileSlug}
+          catalog={catalog.data ?? []}
+          triggerStyle={profileTriggerStyle}
+          onSelect={selectProfile}
+          refresh={refreshProfiles}
+        />
         <View style={styles.chromeRight}>
           <DeviceSizeMenu
             selectedId={selectedDeviceSizeId}

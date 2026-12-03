@@ -1219,6 +1219,30 @@ test.describe("Agent message submission", () => {
     await retryRestoredSubmission(page, prompt);
   });
 
+  test("keeps a follow-up draft after the earlier send is rejected", async ({ page }, testInfo) => {
+    const gate = await gateNextAgentMessage(page);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: `pending-rejection-${testInfo.workerIndex}-`,
+      title: "Pending rejection",
+      model: "ten-second-stream",
+      featureValues: { mockPromptRejections: 1 },
+    });
+    try {
+      await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+      await expectAgentIdle(page);
+      await submitMessage(page, "Send this first.");
+      await gate.waitForRequest();
+      await fillComposerDraft(page, "Keep this follow-up.");
+      gate.accept();
+      await expect(
+        page.getByRole("alert").filter({ hasText: "Requested mock prompt rejection" }),
+      ).toBeVisible();
+      await expectComposerDraft(page, "Keep this follow-up.");
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("restores an ambiguous Steer failure without retrying or interrupting", async ({
     page,
   }, testInfo) => {

@@ -16,8 +16,10 @@ interface SendMessageInput {
   /**
    * Delivers the message. It awaits `beforeDispatch` immediately before the provider can receive
    * the message; a failure before that call proves nothing was submitted and leaves no receipt.
+   * Returning `"queued"` hands delivery ownership to the queue, so no completed receipt is written
+   * until `complete` is called on dispatch.
    */
-  send: (beforeDispatch: () => Promise<void>) => Promise<void>;
+  send: (beforeDispatch: () => Promise<void>) => Promise<"queued" | void>;
 }
 
 interface AcceptMessageInput {
@@ -95,11 +97,13 @@ export class MessageReceipts {
     if (await this.isDelivered(key, fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
     let pending: Promise<void> | null = null;
-    await input.send(() => {
+    const outcome = await input.send(() => {
       pending ??= writeJsonFileAtomic(file, { ...receipt, state: "pending" });
       return pending;
     });
-    await writeJsonFileAtomic(file, { ...receipt, state: "completed" });
+    if (outcome !== "queued") {
+      await writeJsonFileAtomic(file, { ...receipt, state: "completed" });
+    }
   }
 }
 

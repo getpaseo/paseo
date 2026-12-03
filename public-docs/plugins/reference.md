@@ -278,7 +278,7 @@ guarantee compatibility with another host's renderer.
 
 These exact module specifiers use the host's runtime instances. A client bundle that requests another host module fails with `Module "<name>" is not available in plugin client code`.
 
-Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Set contribution `icon` fields to a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
+Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Use the host-rendered `Icon` and `ProviderIcon` components in plugin UI. Contribution `icon` fields take a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
 
 ### Cross-platform rules
 
@@ -681,8 +681,8 @@ fetches share a five-minute cache only when their ordered login inputs match. Ea
 has a 20-second deadline.
 
 Set `refresh: "manual"` when each fetch costs the user something, for example a vendor quota check
-that the vendor asks you to run only on request. **Requires Paseo 0.18.3**; older versions ignore
-the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.18.3`. Paseo then
+that the vendor asks you to run only on request. **Requires Paseo 0.19.0**; older versions ignore
+the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.19.0`. Paseo then
 calls `fetch()` only when the user selects **Refresh** in Usage or runs `paseo usage ls --refresh`.
 Starting the daemon, opening Usage, the sidebar summary, and agent popovers do not call it. Until
 the first refresh after the daemon starts, the report has the status `not_fetched` and the card asks
@@ -692,12 +692,12 @@ values change only on request. Discovery still runs on every list, so keep `disc
 costly call.
 
 When the vendor says when to ask again, such as a rate limit's `Retry-After`, return
-`{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.18.3**;
+`{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.19.0**;
 older versions ignore the field. Paseo then does not call `fetch()` for that account before
 `retryAt`, except when the user selects **Refresh**. If the vendor must not be called early even on
 Refresh, keep the wait in your source and answer from it. Put the reason in `error` and leave the
 time out: the Usage card counts down to `retryAt`, and `paseo usage` prints it. Clients older than
-0.18.3 show only `error`.
+0.19.0 show only `error`.
 
 Built-in session routes:
 
@@ -1658,6 +1658,24 @@ not import `lucide-react-native` or `react-native-svg`.
 
 An unknown name or an SVG that breaks a rule renders nothing.
 
+`ProviderIcon` renders Paseo's icon for a built-in, catalog, or plugin-provided agent provider.
+When `hostId` is omitted, it uses the current plugin installation's host; pass `hostId` explicitly
+when rendering across hosts, such as in a sidebar view.
+
+```tsx
+<ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
+<ProviderIcon provider="codex" hostId={host.id} size={18} color={theme.colors.foreground} />
+```
+
+| Prop       | Type     | Required | Behavior                                                     |
+| ---------- | -------- | -------- | ------------------------------------------------------------ |
+| `provider` | `string` | Yes      | Provider ID, such as `codex`, `claude`, or `cursor`.         |
+| `hostId`   | `string` | No       | Target host ID. Defaults to the current plugin installation. |
+| `size`     | `number` | No       | Icon width and height. Defaults to 24.                       |
+| `color`    | `string` | No       | Icon color and SVG `currentColor`. Use a plugin theme token. |
+
+Unknown providers render Paseo's standard provider fallback.
+
 ## Timeline items
 
 A plugin can replace an agent timeline entry with its own data and React Native renderer. Both
@@ -2082,14 +2100,14 @@ Every panel receives `PluginPanelProps<Params>` with `theme`, `host`, `layout`, 
 `workspaceId`, read-only `params`, `revision`, and `tab`. Workspace panels have empty
 `PluginWorkspacePanelParams`; agent panels have `PluginAgentPanelParams` containing `agentId`.
 `revision` increments whenever params are re-sent to the same tab, including an identical request.
-`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.18.3 or
+`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.19.0 or
 later.
 
 `visible` is `true` while the user can see the tab: it is its pane's active tab, its pane is shown,
 and its workspace is on screen. It turns `false` when the user switches tabs, hides the Explorer, or
 goes to another workspace or screen. Inactive tabs stay mounted, so use it to pause polling or
 animation. Sheets, dialogs, and menus over the panel do not change it. It is `undefined` on apps
-older than Paseo 0.18.3:
+older than Paseo 0.19.0:
 
 ```tsx
 function ReviewPanel({ visible }: PluginWorkspacePanelProps) {
@@ -2199,7 +2217,7 @@ Paseo owns tab focus, splitting, closing, persistence, query state, the API/RPC 
 A plugin reads and arranges the panes and tabs of a workspace on this client through a
 `PluginWorkspaceLayout` handle. Arranging is not navigating: no method changes the screen the user
 is on. To show the workspace after you arrange it, call `navigation.openWorkspace({ workspaceId })`
-from a component. Requires Paseo 0.18.3 or later.
+from a component. Requires Paseo 0.19.0 or later.
 
 | Where you are                                               | How to get the handle                                  |
 | ----------------------------------------------------------- | ------------------------------------------------------ |
@@ -2616,7 +2634,7 @@ Every callback receives:
 | `openScreen(input)`    | All                 | Opens one of this plugin's registered screens: `{ screenId, params? }`.                 |
 | `workspace`            | Workspace and agent | Synchronous workspace snapshot.                                                         |
 | `agent`                | Agent               | Synchronous matching agent snapshot.                                                    |
-| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.18.3 or later. |
+| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.19.0 or later. |
 
 Unknown screen and panel IDs fail visibly. Use `paseo` for normal workspace, agent, provider, and daemon-config operations. Use `rpc` for plugin-specific filesystem, credential, vendor, or daemon-local work.
 

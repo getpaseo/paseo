@@ -24,6 +24,7 @@ import {
   FOCUS_FIXTURE_PATH,
   runBrowserFocusIsolationRegression,
 } from "./browser-focus.electron.mjs";
+import { runBrowserPermissionsRegression } from "./browser-permissions.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
@@ -669,9 +670,10 @@ async function clickGuestElement(page, client, browserId, selector) {
 }
 
 async function selectDeviceSize(page, label) {
-  await page.locator('[aria-label="Device size"]').click();
-  const item = page.getByText(label, { exact: true });
-  await item.waitFor({ state: "visible", timeout: timeoutMs });
+  const trigger = page.getByLabel("Device size", { exact: true });
+  const item = page.getByRole("menuitem", { name: label, exact: true });
+  await trigger.click();
+  await item.click({ trial: true, timeout: timeoutMs });
   const rect = await item.boundingBox();
   assert(rect, `Device size menu item ${label} had no bounds`);
   const clip = {
@@ -685,9 +687,9 @@ async function selectDeviceSize(page, label) {
   await item.waitFor({ state: "hidden", timeout: timeoutMs });
   const closedPixels = await page.screenshot({ clip });
 
-  await page.locator('[aria-label="Device size"]').click();
-  await item.waitFor({ state: "visible", timeout: timeoutMs });
-  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await trigger.click();
+  // The reopened menu renders off-screen while measuring. Click its current position after layout.
+  await item.click({ timeout: timeoutMs });
   await page.keyboard.press("Escape");
   return !openPixels.equals(closedPixels);
 }
@@ -1593,6 +1595,22 @@ async function main() {
         resizeWindow: (size) => resizeDesktopWindow(inspectorPort, size),
         evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
       });
+    const checkPermissions = (browserClient) =>
+      runBrowserPermissionsRegression({
+        page,
+        call: (name, args) => callBrowserTool(browserClient, name, args),
+        serverId: status.serverId,
+        targetUrl: target.url,
+        browserWorkspaceId: workspaceIds[0],
+      });
+    if (process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1") {
+      const callerAgentId = await createCallerAgent(daemonPort);
+      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+      const permissions = await checkPermissions(client);
+      writeJson(path.join(artifactDir, "result.json"), { permissions });
+      console.log("Desktop browser permissions regression passed.");
+      return;
+    }
     if (process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1") {
       const callerAgentId = await createCallerAgent(daemonPort);
       const typingAgent = {
@@ -1648,6 +1666,7 @@ async function main() {
       artifactDir,
     });
     const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
+    const permissions = await checkPermissions(client);
     const pluginLinks = await checkPluginLinks();
     const routingClient = await connectBrowserToolClient(daemonPort, typingAgent.agentId);
     try {
@@ -1665,6 +1684,7 @@ async function main() {
     writeJson(path.join(artifactDir, "result.json"), {
       ...report,
       focusIsolation,
+      permissions,
       settingsMemory,
       pluginLinks,
       adaptiveTheme,
