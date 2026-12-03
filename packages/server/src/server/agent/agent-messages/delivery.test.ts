@@ -3803,3 +3803,60 @@ test("sendDirect clears lingering held flags even when post-Stop queued activity
   expect(recipient.ids()).toEqual([preStop, postStop]);
   await recipient.delivery.close();
 });
+
+test("finish notices under a waiting human message still honor the 10-second collecting cap", async () => {
+  const clock = createClock();
+  const sent: Array<{ ids: readonly string[]; behavior: string; idleOnly: boolean }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => true,
+    canSteer: () => true,
+    dispatch: async (request) => {
+      sent.push({
+        ids: request.messageIds,
+        behavior: request.activeTurnBehavior,
+        idleOnly: request.idleOnly,
+      });
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "human-q1",
+    text: "Human waits",
+    activeTurnBehavior: "queue",
+  });
+
+  // Enqueue finish notices every 1.5s while the turn stays running: the 2s quiet timer keeps
+  // resetting, so only the 10s collecting cap releases them into the running turn.
+  const finishIds: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const id = `finish-${i + 1}`;
+    finishIds.push(id);
+    await delivery.enqueue({
+      recipientId: "parent",
+      messageId: id,
+      source: { kind: "agent-notification", agentId: `worker-${i + 1}`, event: "finished" },
+      text: `Worker ${i + 1} finished`,
+      activeTurnBehavior: "steer",
+    });
+    clock.advance(1500);
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(sent).toEqual([
+    {
+      ids: finishIds,
+      behavior: "steer",
+      idleOnly: false,
+    },
+  ]);
+  expect((await delivery.list("parent")).items.map((item) => item.id)).toEqual(["human-q1"]);
+
+  await delivery.close();
+});

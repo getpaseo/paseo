@@ -108,7 +108,7 @@ interface Inbox {
   restoring: boolean;
   /** The quiet window while collecting, the busy retry while waiting. */
   cancelTimer(): void;
-  cancelCap(): void;
+  cancelCap: (() => void) | null;
   /** A polling queue step is already in line behind the recipient's current operation. */
   advancing: boolean;
   /** Stops seen. A queue step reserved before a Stop is void, whatever is admitted afterwards. */
@@ -560,9 +560,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
   }
 
+  function clearCap(inbox: Inbox): void {
+    inbox.cancelCap?.();
+    inbox.cancelCap = null;
+  }
+
   function retire(recipientId: string, inbox: Inbox): void {
     inbox.cancelTimer();
-    inbox.cancelCap();
+    clearCap(inbox);
     if (inboxes.get(recipientId) === inbox) inboxes.delete(recipientId);
   }
 
@@ -946,7 +951,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const inbox = inboxes.get(recipientId);
     if (closed || !inbox || inbox.phase === "held" || inbox.restoring) return;
     inbox.cancelTimer();
-    inbox.cancelCap();
+    clearCap(inbox);
     inbox.phase = "waiting";
     const running = isRunning(recipientId);
     if (running) inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
@@ -965,7 +970,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       phase: "waiting",
       restoring: false,
       cancelTimer: () => {},
-      cancelCap: () => {},
+      cancelCap: null,
       advancing: false,
       stops: 0,
     };
@@ -985,7 +990,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (item.urgency && !batchesInQuietWindow) {
       // A steer or an interrupt closes the window and releases at once without waiting for the
       // quiet spell; reserving its place now stops a later prompt from overtaking it.
-      inbox.cancelCap();
+      clearCap(inbox);
       inbox.phase = "waiting";
       lineUp(item.recipientId, inbox);
       return;
@@ -993,7 +998,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (!item.source) {
       // A non-agent queued message skips the coalescing quiet window: it starts a turn now if the
       // recipient is idle, or waits for the running turn to end.
-      inbox.cancelCap();
+      clearCap(inbox);
       inbox.phase = "waiting";
       attempt(item.recipientId);
       return;
@@ -1002,9 +1007,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const hasWaitingHuman =
       inbox.phase === "waiting" &&
       inbox.messages.some((entry) => isQueued(entry) && entry.source === null);
-    if (inbox.phase === "collecting" || hasWaitingHuman) return;
-    // A new window. It closes after a quiet spell, and no later than the cap.
-    inbox.phase = "collecting";
+    if (inbox.phase === "collecting" || (hasWaitingHuman && inbox.cancelCap)) return;
+    // Keep `waiting` intact when a human prompt is waiting so turn end drains immediately, while
+    // still capping continuous finish reports at MAX_COLLECTING_MS.
+    if (!hasWaitingHuman) inbox.phase = "collecting";
     inbox.cancelCap = schedule(MAX_COLLECTING_MS, () => attempt(item.recipientId));
   }
 
@@ -1120,7 +1126,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
    */
   function hold(recipientId: string, inbox: Inbox): void {
     inbox.cancelTimer();
-    inbox.cancelCap();
+    clearCap(inbox);
     inbox.phase = "held";
     inbox.stops++;
     for (const message of inbox.messages) {
@@ -1454,7 +1460,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         message.promoted = true;
       }
       inbox.cancelTimer();
-      inbox.cancelCap();
+      clearCap(inbox);
       inbox.phase = "waiting";
       lineUp(recipientId, inbox);
       return "promoted";
@@ -1541,7 +1547,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       unsubscribeStop?.();
       for (const inbox of inboxes.values()) {
         inbox.cancelTimer();
-        inbox.cancelCap();
+        clearCap(inbox);
       }
       closing = drain();
       return closing;
