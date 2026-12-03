@@ -257,12 +257,12 @@ describe("notification-preferences", () => {
       { serverId: "srv-2", workspaceId: "ws-other" },
     ];
 
-    expect(matchesNotificationWorkspaceTarget(list, { serverId: "srv-1", workspaceId: "ws-orch" })).toBe(
-      true,
-    );
-    expect(matchesNotificationWorkspaceTarget(list, { serverId: "srv-2", workspaceId: "ws-orch" })).toBe(
-      false,
-    );
+    expect(
+      matchesNotificationWorkspaceTarget(list, { serverId: "srv-1", workspaceId: "ws-orch" }),
+    ).toBe(true);
+    expect(
+      matchesNotificationWorkspaceTarget(list, { serverId: "srv-2", workspaceId: "ws-orch" }),
+    ).toBe(false);
     expect(matchesNotificationWorkspaceTarget(list, { serverId: "srv-1" })).toBe(false);
     expect(matchesNotificationWorkspaceTarget(list, { workspaceId: "ws-orch" })).toBe(false);
   });
@@ -282,15 +282,15 @@ describe("notification-preferences", () => {
       },
     };
 
-    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-orch" })).toBe(
-      true,
-    );
-    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-worker" })).toBe(
-      false,
-    );
-    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-2", workspaceId: "ws-orch" })).toBe(
-      false,
-    );
+    expect(
+      isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-orch" }),
+    ).toBe(true);
+    expect(
+      isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-worker" }),
+    ).toBe(false);
+    expect(
+      isWorkspaceNotificationAllowed(prefs, { serverId: "srv-2", workspaceId: "ws-orch" }),
+    ).toBe(false);
     expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1" })).toBe(false);
 
     expect(
@@ -344,15 +344,15 @@ describe("notification-preferences", () => {
       },
     };
 
-    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-worker" })).toBe(
-      false,
-    );
-    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-orch" })).toBe(
-      true,
-    );
-    expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-2", workspaceId: "ws-worker" })).toBe(
-      true,
-    );
+    expect(
+      isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-worker" }),
+    ).toBe(false);
+    expect(
+      isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1", workspaceId: "ws-orch" }),
+    ).toBe(true);
+    expect(
+      isWorkspaceNotificationAllowed(prefs, { serverId: "srv-2", workspaceId: "ws-worker" }),
+    ).toBe(true);
     expect(isWorkspaceNotificationAllowed(prefs, { serverId: "srv-1" })).toBe(true);
 
     expect(

@@ -105,6 +105,40 @@ export function resolveAgentAttentionNotification(
   });
 }
 
+function resolveAgentWorkspaceId(
+  session: SessionState | undefined,
+  agentId: string,
+): string | undefined {
+  return (
+    session?.agents?.get(agentId)?.workspaceId ?? session?.agentDetails?.get(agentId)?.workspaceId
+  );
+}
+
+function buildAgentAttentionNotification(input: {
+  serverId: string;
+  agentId: string;
+  reason: "finished" | "error" | "permission";
+  notification?: AgentAttentionNotificationPayload;
+  workspaceId: string | undefined;
+  session: SessionState | undefined;
+}) {
+  const head = input.session?.agentStreamHead.get(input.agentId) ?? [];
+  const tail = input.session?.agentStreamTail.get(input.agentId) ?? [];
+  const assistantMessage =
+    findLatestAssistantMessageText(head) ?? findLatestAssistantMessageText(tail);
+  const permissionRequest = getLatestPermissionRequest(input.session, input.agentId);
+
+  return resolveAgentAttentionNotification({
+    notification: input.notification,
+    reason: input.reason,
+    serverId: input.serverId,
+    workspaceId: input.workspaceId,
+    agentId: input.agentId,
+    assistantMessage,
+    permissionRequest,
+  });
+}
+
 export function deliverAgentAttentionOsNotification(input: {
   serverId: string;
   params: {
@@ -128,18 +162,17 @@ export function deliverAgentAttentionOsNotification(input: {
     return false;
   }
 
-  const agentWorkspaceId =
-    input.session?.agents?.get(input.params.agentId)?.workspaceId ??
-    input.session?.agentDetails?.get(input.params.agentId)?.workspaceId;
+  const agentWorkspaceId = resolveAgentWorkspaceId(input.session, input.params.agentId);
   const resolvedServerId = input.params.notification?.data.serverId ?? input.serverId;
   const resolvedWorkspaceId = input.params.notification?.data.workspaceId ?? agentWorkspaceId;
+  const workspacePatch = resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {};
 
   if (
     !shouldDeliverNotification(input.preferences, {
       kind: "agent",
       reason: input.params.reason,
       serverId: resolvedServerId,
-      ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
+      ...workspacePatch,
     })
   ) {
     return false;
@@ -152,20 +185,13 @@ export function deliverAgentAttentionOsNotification(input: {
   }
   input.attentionNotified.set(input.params.agentId, timestampMs);
 
-  const head = input.session?.agentStreamHead.get(input.params.agentId) ?? [];
-  const tail = input.session?.agentStreamTail.get(input.params.agentId) ?? [];
-  const assistantMessage =
-    findLatestAssistantMessageText(head) ?? findLatestAssistantMessageText(tail);
-  const permissionRequest = getLatestPermissionRequest(input.session, input.params.agentId);
-
-  const notification = resolveAgentAttentionNotification({
-    notification: input.params.notification,
-    reason: input.params.reason,
+  const notification = buildAgentAttentionNotification({
     serverId: input.serverId,
-    workspaceId: agentWorkspaceId,
     agentId: input.params.agentId,
-    assistantMessage,
-    permissionRequest,
+    reason: input.params.reason,
+    notification: input.params.notification,
+    workspaceId: agentWorkspaceId,
+    session: input.session,
   });
   if (!notification) {
     return false;

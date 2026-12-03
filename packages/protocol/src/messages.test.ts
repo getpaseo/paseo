@@ -740,7 +740,9 @@ describe("push notification preferences protocol compatibility", () => {
     if (withFutureWorkspaceMode.type !== "register_push_token") {
       throw new Error("Expected register_push_token message");
     }
-    expect(normalizeNotificationPreferences(withFutureWorkspaceMode.preferences).workspaces).toEqual({
+    expect(
+      normalizeNotificationPreferences(withFutureWorkspaceMode.preferences).workspaces,
+    ).toEqual({
       mode: "all",
       allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
       muted: [],

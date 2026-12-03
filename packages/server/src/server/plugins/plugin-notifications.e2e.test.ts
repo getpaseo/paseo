@@ -325,10 +325,7 @@ describe("plugin notifications E2E", () => {
       await expect.poll(() => deliveries.length).toBe(2);
 
       expect(deliveries[0]).toEqual({
-        tokens: [
-          "ExponentPushToken[only-plugins]",
-          "ExponentPushToken[muted-wks-123]",
-        ],
+        tokens: ["ExponentPushToken[only-plugins]", "ExponentPushToken[muted-wks-123]"],
         payload: {
           title: "Alpha alert",
           body: "From alpha",

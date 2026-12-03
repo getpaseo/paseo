@@ -14,10 +14,7 @@ import {
   type AppSettings,
   type SettingsDeps,
 } from "@/hooks/use-settings/storage";
-import {
-  projectNotificationPreferencesForHost,
-  startSubscription,
-} from "./subscriptions";
+import { projectNotificationPreferencesForHost, startSubscription } from "./subscriptions";
 import type { PushNotificationClient } from "./types";
 
 function createFakePushClient(options?: {

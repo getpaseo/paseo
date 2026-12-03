@@ -3795,6 +3795,18 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  private resolvePluginNotificationWorkspaceId(
+    open?: import("@getpaseo/protocol/messages").PluginNotificationOpenTarget,
+  ): string | undefined {
+    if (open?.type === "workspace") {
+      return open.workspaceId;
+    }
+    if (open?.type === "agent") {
+      return this.agentManager.getAgent(open.agentId)?.workspaceId;
+    }
+    return undefined;
+  }
+
   public sendPluginNotification(params: {
     pluginId: string;
     notificationId: string;
@@ -3828,12 +3840,8 @@ export class VoiceAssistantWebSocketServer {
     const nowMs = Date.now();
     const focusTarget =
       params.open?.type === "agent" ? { kind: "agent" as const, id: params.open.agentId } : null;
-    const workspaceId =
-      params.open?.type === "workspace"
-        ? params.open.workspaceId
-        : params.open?.type === "agent"
-          ? this.agentManager.getAgent(params.open.agentId)?.workspaceId
-          : undefined;
+    const workspaceId = this.resolvePluginNotificationWorkspaceId(params.open);
+    const workspacePatch = workspaceId ? { workspaceId } : {};
 
     const plan = computeNotificationPlan({
       allStates,
@@ -3851,7 +3859,7 @@ export class VoiceAssistantWebSocketServer {
             data: {
               kind: "plugin",
               serverId: this.serverId,
-              ...(workspaceId ? { workspaceId } : {}),
+              ...workspacePatch,
               pluginId: params.pluginId,
               notificationId: params.notificationId,
               ...(params.open ? { open: params.open } : {}),
@@ -3862,7 +3870,7 @@ export class VoiceAssistantWebSocketServer {
             kind: "plugin",
             pluginId: params.pluginId,
             serverId: this.serverId,
-            ...(workspaceId ? { workspaceId } : {}),
+            ...workspacePatch,
           },
         )
         .catch((err) => {
@@ -3881,7 +3889,7 @@ export class VoiceAssistantWebSocketServer {
         type: "plugin.notification",
         payload: {
           serverId: this.serverId,
-          ...(workspaceId ? { workspaceId } : {}),
+          ...workspacePatch,
           pluginId: params.pluginId,
           notificationId: params.notificationId,
           title: params.title,

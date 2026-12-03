@@ -400,7 +400,12 @@ describe("session OS notification filtering", () => {
           notification: {
             title: "Orch permission",
             body: "Approve",
-            data: { serverId: "srv-1", workspaceId: "ws-orch", agentId: "agent-orch", reason: "permission" },
+            data: {
+              serverId: "srv-1",
+              workspaceId: "ws-orch",
+              agentId: "agent-orch",
+              reason: "permission",
+            },
           },
         },
         isActivelyVisible: false,
@@ -421,7 +426,12 @@ describe("session OS notification filtering", () => {
           notification: {
             title: "Worker permission",
             body: "Approve",
-            data: { serverId: "srv-1", workspaceId: "ws-worker", agentId: "agent-worker", reason: "permission" },
+            data: {
+              serverId: "srv-1",
+              workspaceId: "ws-worker",
+              agentId: "agent-worker",
+              reason: "permission",
+            },
           },
         },
         isActivelyVisible: false,
@@ -442,7 +452,12 @@ describe("session OS notification filtering", () => {
           notification: {
             title: "Foreign permission",
             body: "Approve",
-            data: { serverId: "srv-2", workspaceId: "ws-orch", agentId: "agent-foreign", reason: "permission" },
+            data: {
+              serverId: "srv-2",
+              workspaceId: "ws-orch",
+              agentId: "agent-foreign",
+              reason: "permission",
+            },
           },
         },
         isActivelyVisible: false,
