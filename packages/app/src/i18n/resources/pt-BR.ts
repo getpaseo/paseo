@@ -2156,10 +2156,8 @@ export const ptBR: TranslationResources = {
     auth: {
       localMachine: "Máquina local",
       password: "Senha",
-      pairedKey: "Chave pareada",
       openAccess: "Acesso aberto",
       hub: "Hub",
-      hostLink: "Host conectado",
     },
     details: {
       device: "Dispositivo",

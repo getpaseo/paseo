@@ -25,10 +25,8 @@ const translations: Record<string, string> = {
   "devices.kind.host": "Host",
   "devices.auth.localMachine": "Local machine",
   "devices.auth.password": "Password",
-  "devices.auth.pairedKey": "Paired key",
   "devices.auth.openAccess": "Open access",
   "devices.auth.hub": "Hub",
-  "devices.auth.hostLink": "Connected host",
 };
 
 const t = ((key: string, options?: { host?: string }) => {

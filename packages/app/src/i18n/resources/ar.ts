@@ -2117,10 +2117,8 @@ export const ar: TranslationResources = {
     auth: {
       localMachine: "الجهاز المحلي",
       password: "كلمة المرور",
-      pairedKey: "مفتاح مقترن",
       openAccess: "وصول مفتوح",
       hub: "Hub",
-      hostLink: "مضيف متصل",
     },
     details: {
       device: "الجهاز",

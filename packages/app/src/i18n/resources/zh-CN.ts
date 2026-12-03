@@ -2097,10 +2097,8 @@ export const zhCN: TranslationResources = {
     auth: {
       localMachine: "本机",
       password: "密码",
-      pairedKey: "配对密钥",
       openAccess: "开放访问",
       hub: "Hub",
-      hostLink: "已连接的主机",
     },
     details: {
       device: "设备",

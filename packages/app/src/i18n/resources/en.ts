@@ -2148,10 +2148,8 @@ export const en = {
     auth: {
       localMachine: "Local machine",
       password: "Password",
-      pairedKey: "Paired key",
       openAccess: "Open access",
       hub: "Hub",
-      hostLink: "Connected host",
     },
     details: {
       device: "Device",

@@ -2155,10 +2155,8 @@ export const ru: TranslationResources = {
     auth: {
       localMachine: "Локальная машина",
       password: "Пароль",
-      pairedKey: "Связанный ключ",
       openAccess: "Открытый доступ",
       hub: "Hub",
-      hostLink: "Подключённый хост",
     },
     details: {
       device: "Устройство",

@@ -2140,10 +2140,8 @@ export const ja: TranslationResources = {
     auth: {
       localMachine: "ローカルマシン",
       password: "パスワード",
-      pairedKey: "ペアリング鍵",
       openAccess: "オープンアクセス",
       hub: "Hub",
-      hostLink: "接続されたホスト",
     },
     details: {
       device: "デバイス",

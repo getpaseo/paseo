@@ -2133,10 +2133,8 @@ export const ko: TranslationResources = {
     auth: {
       localMachine: "로컬 기기",
       password: "비밀번호",
-      pairedKey: "페어링 키",
       openAccess: "열린 접근",
       hub: "Hub",
-      hostLink: "연결된 호스트",
     },
     details: {
       device: "기기",

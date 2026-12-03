@@ -2170,10 +2170,8 @@ export const fr: TranslationResources = {
     auth: {
       localMachine: "Machine locale",
       password: "Mot de passe",
-      pairedKey: "Clé appairée",
       openAccess: "Accès ouvert",
       hub: "Hub",
-      hostLink: "Hôte connecté",
     },
     details: {
       device: "Appareil",
