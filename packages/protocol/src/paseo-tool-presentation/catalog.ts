@@ -209,6 +209,12 @@ export const PASEO_TOOL_CATALOG = {
     detail: { inputOrder: ["agentId"] },
   },
   list_pending_permissions: { label: "List permissions", completedLabel: "Listed permissions" },
+  manage_child_permission: {
+    label: "Manage a child permission",
+    completedLabel: "Updated a child permission claim",
+    context: targetAgent(),
+    detail: { inputOrder: ["agentId", "requestId", "action"] },
+  },
   respond_to_permission: {
     label: "Respond to permission",
     completedLabel: "Responded to permission",

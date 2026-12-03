@@ -3575,6 +3575,31 @@ function createToolCatalog(
   );
 
   registerTool(
+    "manage_child_permission",
+    {
+      title: "Manage a child permission",
+      description:
+        "Claim a direct child's tool request for this turn only when your instructions already authorize handling it. Release it if the user needs to decide. Use respond_to_permission to submit the decision.",
+      inputSchema: {
+        agentId: z.string(),
+        requestId: z.string(),
+        action: z.enum(["claim", "release"]),
+      },
+      outputSchema: { success: z.boolean() },
+    },
+    async ({ agentId, requestId, action }) => {
+      if (!callerAgentId) throw new PaseoToolInputError("An agent caller is required");
+      agentManager.setParentPermissionClaim({
+        parentId: callerAgentId,
+        childId: agentId,
+        requestId,
+        action,
+      });
+      return { content: [], structuredContent: { success: true } };
+    },
+  );
+
+  registerTool(
     "respond_to_permission",
     {
       title: "Respond to permission",
