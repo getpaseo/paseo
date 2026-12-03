@@ -520,7 +520,10 @@ export async function sendPreparedPromptToAgent(
   const unarchive = params.unarchive ?? true;
 
   const record = await params.agentStorage.get(params.agentId);
-  if (record?.archivedAt && !unarchive) {
+  if (
+    !unarchive &&
+    (record?.archivedAt || params.agentManager.hasPendingSendRestore?.(params.agentId))
+  ) {
     if (params.rejectIfArchived) throw new ArchivedAgentMessageError(params.agentId);
     return { disposition: "turn_started", started: Promise.resolve() };
   }

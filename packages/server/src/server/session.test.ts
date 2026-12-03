@@ -38,9 +38,12 @@ import {
 import { Session } from "./session.js";
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import {
+  agentMessageQueueSchema,
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
+  createSqliteAgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
+import { openDaemonDatabase } from "./database/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import {
   terminalCleanupRecordPath,
@@ -50,6 +53,7 @@ import {
 import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
+import { ensureAgentLoaded } from "./agent/agent-loading.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
 import { AgentManager, type AgentManagerEvent } from "./agent/agent-manager.js";
 import type { AgentPromptInput } from "./agent/agent-sdk-types.js";
@@ -7042,6 +7046,130 @@ test("agent-originated messages reject an archived recipient that a human messag
     await agentMessages.close();
     await agentManager.flush();
     await agentStorage.flush();
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("peer sends wait for a manual restore to acquire an interactive session", async () => {
+  const paseoHome = mkdtempSync(join(tmpdir(), "paseo-provisional-restore-"));
+  const logger = pino({ level: "silent" });
+  const storage = new AgentStorage(join(paseoHome, "agents"), logger);
+  const database = openDaemonDatabase({
+    path: join(paseoHome, "paseo.db"),
+    modules: [agentMessageQueueSchema],
+    logger,
+  });
+  const store = createSqliteAgentMessageQueueStore(database);
+  const agentMessages = createAgentMessageDelivery({
+    store,
+    schedule: () => () => {},
+    dispatch: async () => {
+      throw new Error("Unexpected dispatch during inbox inspection");
+    },
+    onError(error) {
+      throw error;
+    },
+  });
+  const client = createTestAgentClient("codex");
+  const opening = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentRuntime: { agentManager: manager, agentStorage: storage },
+    agentMessages,
+    messageReceipts: new MessageReceipts(join(paseoHome, "receipts")),
+    paseoHome,
+  });
+
+  let manualSend: Promise<void> | undefined;
+  try {
+    const sender = await manager.createAgent({ provider: "codex", cwd: paseoHome }, undefined, {
+      workspaceId: undefined,
+    });
+    const recipient = await manager.createAgent(
+      { provider: "codex", cwd: paseoHome, title: "Recipient" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const { archivedAt } = await manager.archiveAgent(recipient.id);
+    await ensureAgentLoaded(recipient.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      purpose: "history",
+      logger,
+    });
+    vi.spyOn(client, "resumeSession").mockImplementationOnce(async () => {
+      opening.resolve();
+      await release.promise;
+      throw new Error("Interactive session refused");
+    });
+    const request = { type: "send_agent_message_request", agentId: recipient.id } as const;
+    const peer = {
+      ...request,
+      sourceAgentId: sender.id,
+      messageId: "peer-follow-up",
+      text: "Peer follow-up",
+      activeTurnBehavior: "queue",
+    } as const;
+
+    manualSend = session.handleMessage({ ...request, requestId: "manual-pending", text: "Resume" });
+    await Promise.race([
+      opening.promise,
+      manualSend.then(() => {
+        throw new Error("Manual send finished before opening the provider session");
+      }),
+    ]);
+    expect((await storage.get(recipient.id))?.archivedAt).toBeNull();
+    expect(manager.hasPendingSendRestore(recipient.id)).toBe(true);
+
+    await session.handleMessage({ ...peer, requestId: "peer-during-restore" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "peer-during-restore",
+      accepted: false,
+      error: `Agent ${recipient.id} is archived`,
+    });
+    expect(await store.listByRecipient(recipient.id)).toEqual([]);
+
+    messages.length = 0;
+    release.resolve();
+    await manualSend;
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "manual-pending",
+      accepted: false,
+      error: "Interactive session refused",
+    });
+    expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+    expect(await store.listByRecipient(recipient.id)).toEqual([]);
+
+    messages.length = 0;
+    await session.handleMessage({ ...request, requestId: "manual-success", text: "Resume" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "manual-success",
+      accepted: true,
+      error: null,
+    });
+    expect((await storage.get(recipient.id))?.archivedAt).toBeNull();
+    expect(manager.hasPendingSendRestore(recipient.id)).toBe(false);
+
+    messages.length = 0;
+    await session.handleMessage({ ...peer, requestId: "peer-after-restore" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "peer-after-restore",
+      accepted: true,
+      deliveryStatus: "queued",
+    });
+    expect(await store.listByRecipient(recipient.id)).toMatchObject([
+      { id: peer.messageId, text: peer.text },
+    ]);
+  } finally {
+    release.resolve();
+    await manualSend;
+    await agentMessages.close();
+    await manager.flush();
+    await storage.flush();
+    database.close();
     rmSync(paseoHome, { recursive: true, force: true });
   }
 });

@@ -7600,7 +7600,9 @@ test("archiveSnapshot restoring an earlier archive time on a loaded agent keeps 
   expect(events.at(-1)?.updatedAt.getTime()).toBeGreaterThanOrEqual(unarchivedAt);
 });
 
-async function setupFailedInteractiveRestore() {
+async function setupFailedInteractiveRestore(
+  options: { allowFirstOpen?: boolean; reloadSessionCloseMs?: number } = {},
+) {
   const workdir = mkdtempSync(join(tmpdir(), "agent-history-archive-rollback-"));
   const cwd = join(workdir, "checkout");
   mkdirSync(cwd);
@@ -7608,6 +7610,7 @@ async function setupFailedInteractiveRestore() {
   const pluginSessions = instructionPluginSessions(() => []);
   const interactiveOpenStarted = Promise.withResolvers<void>();
   const releaseInteractiveOpen = Promise.withResolvers<void>();
+  let firstInteractiveOpen = true;
   const manager = new (class extends AgentManager {
     override withAgentRestoreForSend(agentId: string, prepare: () => Promise<void>): Promise<void> {
       return super.withAgentRestoreForSend(agentId, async () => {
@@ -7625,14 +7628,20 @@ async function setupFailedInteractiveRestore() {
   })({
     clients: { codex: new TestAgentClient() },
     registry: storage,
+    rescueTimeouts: { reloadSessionCloseMs: options.reloadSessionCloseMs },
     logger,
     pluginSessions: {
       ...pluginSessions,
       async openSession(request) {
-        if (request.reason === "refresh" && request.purpose === "interactive") {
+        if (
+          request.reason === "refresh" &&
+          request.purpose === "interactive" &&
+          firstInteractiveOpen
+        ) {
+          firstInteractiveOpen = false;
           interactiveOpenStarted.resolve();
           await releaseInteractiveOpen.promise;
-          throw new Error("Interactive session refused");
+          if (!options.allowFirstOpen) throw new Error("Interactive session refused");
         }
         return pluginSessions.openSession(request);
       },
@@ -7698,6 +7707,57 @@ test("a send restores the archive timestamp when upgrading a history session fai
     await expect(send).rejects.toThrow("Interactive session refused");
     expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
     expect(fixture.manager.getAgent(fixture.agentId)).toBeNull();
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a failed send restores the archive after a bounded history close", async () => {
+  const fixture = await setupFailedInteractiveRestore({
+    allowFirstOpen: true,
+    reloadSessionCloseMs: 10,
+  });
+  const finishClose = Promise.withResolvers<void>();
+  try {
+    const { send } = await fixture.beginSend();
+    const history = fixture.manager.getAgent(fixture.agentId)!.session!;
+    const close = vi.spyOn(history, "close").mockImplementation(() => finishClose.promise);
+    const rejected = vi.fn();
+    void send.catch(rejected);
+    fixture.release();
+    await vi.waitFor(
+      () =>
+        expect(rejected).toHaveBeenCalledWith(
+          expect.objectContaining({ message: "Timed out closing previous session during refresh" }),
+        ),
+      { timeout: 2000 },
+    );
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(fixture.manager.getAgent(fixture.agentId)?.session).toBe(history);
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
+
+    await fixture.manager.updateAgentMetadata(fixture.agentId, { title: "Still responsive" });
+    expect((await fixture.storage.get(fixture.agentId))?.title).toBe("Still responsive");
+  } finally {
+    finishClose.resolve();
+    fixture.release();
+    await fixture.manager.closeAgent(fixture.agentId);
+    await fixture.cleanup();
+  }
+});
+
+test("a failed send preserves an interactive restore after its session closes", async () => {
+  const fixture = await setupFailedInteractiveRestore();
+  try {
+    const { send } = await fixture.beginSend();
+    const reload = fixture.manager.reloadAgentSession(fixture.agentId);
+    const close = fixture.manager.closeAgent(fixture.agentId);
+    fixture.release();
+    await expect(reload).resolves.toMatchObject({ id: fixture.agentId });
+    await close;
+    await expect(send).rejects.toThrow("Interactive session refused");
+    expect(fixture.manager.getAgent(fixture.agentId)).toBeNull();
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBeNull();
   } finally {
     await fixture.cleanup();
   }

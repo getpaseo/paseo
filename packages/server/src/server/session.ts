@@ -10210,8 +10210,12 @@ export class Session {
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
       const enqueue = async () => {
-        const storedRecipient = msg.sourceAgentId ? await this.agentStorage.get(agentId) : null;
-        if (storedRecipient?.archivedAt) throw new ArchivedAgentMessageError(agentId);
+        if (msg.sourceAgentId) {
+          const storedRecipient = await this.agentStorage.get(agentId);
+          if (storedRecipient?.archivedAt || this.agentManager.hasPendingSendRestore?.(agentId)) {
+            throw new ArchivedAgentMessageError(agentId);
+          }
+        }
         const resolvedRequest = await getRequest();
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         const receipt = await this.agentMessages.enqueue({

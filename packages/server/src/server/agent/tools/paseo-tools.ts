@@ -2111,6 +2111,16 @@ function createToolCatalog(
   const PROMPTED_AGENT_NOTIFICATION_GUIDANCE =
     "You will get notified when the prompted agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.";
 
+  async function requirePeerPromptRecipient(agentId: string): Promise<void> {
+    const storedRecipient = await agentStorage.get(agentId);
+    if (!agentManager.getAgent(agentId) && !storedRecipient) {
+      throw new PaseoToolInputError(`Agent ${agentId} not found`);
+    }
+    if (storedRecipient?.archivedAt || agentManager.hasPendingSendRestore?.(agentId)) {
+      throw new PaseoToolInputError(`Agent ${agentId} is archived`);
+    }
+  }
+
   registerTool(
     "send_agent_prompt",
     {
@@ -2137,15 +2147,7 @@ function createToolCatalog(
       notifyOnFinish = Boolean(callerAgentId),
       activeTurnBehavior,
     }) => {
-      if (callerAgentId) {
-        const storedRecipient = await agentStorage.get(agentId);
-        if (!agentManager.getAgent(agentId) && !storedRecipient) {
-          throw new PaseoToolInputError(`Agent ${agentId} not found`);
-        }
-        if (storedRecipient?.archivedAt) {
-          throw new PaseoToolInputError(`Agent ${agentId} is archived`);
-        }
-      }
+      if (callerAgentId) await requirePeerPromptRecipient(agentId);
       if (sessionMode !== undefined) {
         await callerPolicy.assertLineage({ agentId }, "self-or-descendant", "change the mode of");
         await callerPolicy.assertWithinCeiling({ agentId, modeId: sessionMode });
