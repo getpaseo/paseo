@@ -4752,11 +4752,8 @@ export class AgentManager {
 
   private async captureSettledTurn(
     agent: ActiveManagedAgent,
-    turnId: string,
+    { turnId, before, checkoutRoot }: NonNullable<ActiveManagedAgent["pendingTurnChanges"]>,
   ): Promise<"core" | undefined> {
-    const pending = agent.pendingTurnChanges;
-    if (pending?.turnId !== turnId) return;
-    const { before, checkoutRoot } = pending;
     agent.pendingTurnChanges = undefined;
     agent.latestTurnChanges = null;
     try {
@@ -7009,14 +7006,20 @@ export class AgentManager {
     });
 
     if (!options?.fromHistory) {
-      const captureOwner = isTurnTerminalEvent(event)
-        ? await this.settleLiveTerminalTurn(
-            agent,
-            eventTurnId,
-            isForegroundEvent,
-            terminalDisposition,
-          )
-        : undefined;
+      let captureOwner: "core" | undefined;
+      if (isTurnTerminalEvent(event)) {
+        const pending = agent.pendingTurnChanges;
+        if (
+          pending &&
+          pending.turnId === eventTurnId &&
+          isForegroundEvent &&
+          terminalDisposition !== "stale"
+        ) {
+          captureOwner = await this.captureSettledTurn(agent, pending);
+        }
+        // Dispatch the terminal event in the same tick as the settled state.
+        this.settleLiveTerminalTurn(agent, eventTurnId, isForegroundEvent, terminalDisposition);
+      }
 
       if (flags.shouldDispatchEvent) {
         this.dispatchStream(agent.id, event, { timestamp: new Date().toISOString() }, captureOwner);
@@ -7028,16 +7031,12 @@ export class AgentManager {
     return flags.shouldNotifyWaiters;
   }
 
-  private async settleLiveTerminalTurn(
+  private settleLiveTerminalTurn(
     agent: ActiveManagedAgent,
     turnId: string | undefined,
     isForegroundEvent: boolean,
     disposition: ActiveTurnTerminalDisposition,
-  ) {
-    const captureOwner =
-      turnId && isForegroundEvent && disposition !== "stale"
-        ? await this.captureSettledTurn(agent, turnId)
-        : undefined;
+  ): void {
     this.runs.settleTerminalRun(agent.id, turnId);
     if (isForegroundEvent) {
       this.finalizeForegroundTurn(agent, turnId);
@@ -7045,7 +7044,6 @@ export class AgentManager {
       // Publish autonomous readiness only after the tracked run has settled.
       this.emitState(agent);
     }
-    return captureOwner;
   }
 
   private traceHandleStreamEventStart(

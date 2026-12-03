@@ -17706,7 +17706,7 @@ test.each([false, true])(
   },
 );
 
-test("turn capture reads a materialized skip-worktree file in a non-sparse checkout", async () => {
+test("turn capture reads edits and deletions of a materialized skip-worktree file in a non-sparse checkout", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "paseo-turn-skip-worktree-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
   try {
@@ -17722,6 +17722,10 @@ test("turn capture reads a materialized skip-worktree file in a non-sparse check
 
     expect(git("diff", "--name-status", before!.commit, after!.commit)).toBe("M\tlocal.txt\n");
     expect(git("show", `${after!.commit}:local.txt`)).toBe("materialized edit\n");
+
+    rmSync(join(cwd, "local.txt"));
+    const deleted = await turnChanges.captureTurnTree(cwd);
+    expect(git("diff", "--name-status", before!.commit, deleted!.commit)).toBe("D\tlocal.txt\n");
     expect(readFileSync(join(cwd, ".git", "index"))).toEqual(index);
   } finally {
     rmSync(cwd, { recursive: true, force: true });

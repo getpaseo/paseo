@@ -56,12 +56,7 @@ export async function captureTurnTree(cwd: string): Promise<TurnTreeSnapshot | n
       const skippedPaths = entries
         .filter((entry) => entry.startsWith("S "))
         .map((entry) => entry.slice(entry.indexOf("\t") + 1));
-      const omittedPaths: string[] = [];
-      for (let offset = 0; offset < skippedPaths.length; offset += 128) {
-        const batch = skippedPaths.slice(offset, offset + 128);
-        const present = await Promise.all(batch.map((path) => isMaterialized(join(root, path))));
-        omittedPaths.push(...batch.filter((_, index) => !present[index]));
-      }
+      const omittedPaths = await findSparseOmissions(root, skippedPaths);
       if (omittedPaths.length > 0) {
         await git(["update-index", "--skip-worktree", "-z", "--stdin"], {
           ...snapshot,
@@ -84,6 +79,25 @@ export async function captureTurnTree(cwd: string): Promise<TurnTreeSnapshot | n
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+async function findSparseOmissions(root: string, skippedPaths: string[]): Promise<string[]> {
+  if (skippedPaths.length === 0) return [];
+  const sparse = await git(["config", "--type=bool", "--get", "core.sparseCheckout"], {
+    cwd: root,
+    acceptExitCodes: [0, 1],
+    timeout: 2_000,
+  });
+  // An absent skip-worktree path in a full checkout is a deletion.
+  if (sparse.stdout.trim() !== "true") return [];
+
+  const omittedPaths: string[] = [];
+  for (let offset = 0; offset < skippedPaths.length; offset += 128) {
+    const batch = skippedPaths.slice(offset, offset + 128);
+    const present = await Promise.all(batch.map((path) => isMaterialized(join(root, path))));
+    omittedPaths.push(...batch.filter((_, index) => !present[index]));
+  }
+  return omittedPaths;
 }
 
 async function isMaterialized(path: string): Promise<boolean> {
