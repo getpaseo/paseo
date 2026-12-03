@@ -1507,6 +1507,13 @@ export const fr: TranslationResources = {
         archive: "Archiver",
         archiveWorkspace: "Archiver l’espace de travail",
         hideFromSidebar: "Masquer de la barre latérale",
+        notifications: {
+          trigger: "Notifications",
+          allow: "Autoriser les notifications",
+          mute: "Mettre les notifications en sourdine",
+          onlyThis: "Notifier uniquement depuis cet espace de travail",
+          allWorkspaces: "Notifier depuis tous les espaces de travail",
+        },
         archiving: "Archivage…",
         hiding: "Masquage…",
       },
@@ -2761,6 +2768,25 @@ export const fr: TranslationResources = {
           label: "Le terminal a terminé",
           description: "Quand une commande de terminal se termine",
         },
+      },
+      workspaces: {
+        title: "Espaces de travail",
+        mode: {
+          label: "Filtre d’espaces de travail",
+          all: "Tous",
+          only: "Sélection uniquement",
+          except: "Sauf en sourdine",
+          descriptions: {
+            all: "Recevoir les notifications de chaque espace de travail",
+            only: "Recevoir les notifications uniquement des espaces de travail sélectionnés ; les nouveaux restent silencieux",
+            except: "Recevoir les notifications de chaque espace de travail sauf ceux en sourdine",
+          },
+        },
+        empty: "Les espaces de travail apparaissent ici une fois connecté à un hôte",
+        unavailableHint: "Hôte hors ligne ou espace de travail archivé",
+        legacyHostTitle: "Mettre à jour l’hôte pour filtrer les notifications push par espace",
+        legacyHostHint:
+          "Mettez à jour les hôtes connectés pour filtrer les notifications push mobiles par espace de travail",
       },
       plugins: {
         title: "Plugins",

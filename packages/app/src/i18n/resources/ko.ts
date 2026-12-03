@@ -1484,6 +1484,13 @@ export const ko: TranslationResources = {
         archive: "보관",
         archiveWorkspace: "워크스페이스 보관",
         hideFromSidebar: "사이드바에서 숨기기",
+        notifications: {
+          trigger: "알림",
+          allow: "알림 허용",
+          mute: "알림 음소거",
+          onlyThis: "이 워크스페이스에서만 알림",
+          allWorkspaces: "모든 워크스페이스에서 알림",
+        },
         archiving: "보관하는 중...",
         hiding: "숨기는 중...",
       },
@@ -2718,6 +2725,25 @@ export const ko: TranslationResources = {
           label: "터미널 완료",
           description: "터미널 명령이 완료될 때",
         },
+      },
+      workspaces: {
+        title: "워크스페이스",
+        mode: {
+          label: "워크스페이스 필터",
+          all: "전체",
+          only: "선택한 항목만",
+          except: "음소거 제외",
+          descriptions: {
+            all: "모든 워크스페이스에서 알림을 받습니다",
+            only: "선택한 워크스페이스에서만 알림을 받고 새 워크스페이스는 무음으로 유지됩니다",
+            except: "음소거된 워크스페이스를 제외한 모든 워크스페이스에서 알림을 받습니다",
+          },
+        },
+        empty: "호스트에 연결되면 워크스페이스가 여기에 표시됩니다",
+        unavailableHint: "호스트가 오프라인이거나 워크스페이스가 보관되었습니다",
+        legacyHostTitle: "워크스페이스 푸시 필터를 위해 호스트 업데이트",
+        legacyHostHint:
+          "워크스페이스별로 모바일 푸시 알림을 필터링하려면 연결된 호스트를 업데이트하세요",
       },
       plugins: {
         title: "플러그인",

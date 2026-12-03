@@ -1238,6 +1238,11 @@ describe("notification preferences storage", () => {
         enabled: true,
         muted: ["ci-bot", "deploy-bot"],
       },
+      workspaces: {
+        mode: "only" as const,
+        allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+        muted: [],
+      },
     };
 
     await saveAppSettings({ queryClient, deps, updates: { notifications } });
@@ -1259,6 +1264,13 @@ describe("notification preferences storage", () => {
               enabled: true,
               muted: ["  zeta ", "", 42, "alpha", "zeta"],
             },
+            workspaces: {
+              mode: "invalid-mode",
+              allowed: [
+                { serverId: " srv-1 ", workspaceId: " ws-1 " },
+                { serverId: "", workspaceId: "ws-2" },
+              ],
+            },
           },
         }),
       }),
@@ -1275,6 +1287,11 @@ describe("notification preferences storage", () => {
       plugins: {
         enabled: true,
         muted: ["alpha", "zeta"],
+      },
+      workspaces: {
+        mode: "all",
+        allowed: [{ serverId: "srv-1", workspaceId: "ws-1" }],
+        muted: [],
       },
     });
   });

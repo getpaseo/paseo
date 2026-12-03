@@ -2795,8 +2795,7 @@ export const en = {
         empty: "Workspaces appear here when connected to a host",
         unavailableHint: "Host offline or workspace archived",
         legacyHostTitle: "Update host for workspace push filters",
-        legacyHostHint:
-          "Update connected hosts to filter mobile push notifications by workspace",
+        legacyHostHint: "Update connected hosts to filter mobile push notifications by workspace",
       },
       plugins: {
         title: "Plugins",

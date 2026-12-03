@@ -1504,6 +1504,13 @@ export const ptBR: TranslationResources = {
         archive: "Arquivar",
         archiveWorkspace: "Arquivar workspace",
         hideFromSidebar: "Ocultar da barra lateral",
+        notifications: {
+          trigger: "Notificações",
+          allow: "Permitir notificações",
+          mute: "Silenciar notificações",
+          onlyThis: "Notificar apenas deste workspace",
+          allWorkspaces: "Notificar de todos os workspaces",
+        },
         archiving: "Arquivando...",
         hiding: "Ocultando...",
       },
@@ -2744,6 +2751,25 @@ export const ptBR: TranslationResources = {
           label: "Terminal concluiu",
           description: "Quando um comando do terminal termina",
         },
+      },
+      workspaces: {
+        title: "Workspaces",
+        mode: {
+          label: "Filtro de workspaces",
+          all: "Todos",
+          only: "Somente selecionados",
+          except: "Exceto silenciados",
+          descriptions: {
+            all: "Receber notificações de todos os workspaces",
+            only: "Receber notificações apenas dos workspaces selecionados; novos workspaces ficam silenciosos",
+            except: "Receber notificações de todos os workspaces, exceto os silenciados",
+          },
+        },
+        empty: "Os workspaces aparecem aqui quando conectados a um host",
+        unavailableHint: "Host offline ou workspace arquivado",
+        legacyHostTitle: "Atualize o host para filtros de push por workspace",
+        legacyHostHint:
+          "Atualize os hosts conectados para filtrar notificações push móveis por workspace",
       },
       plugins: {
         title: "Plugins",

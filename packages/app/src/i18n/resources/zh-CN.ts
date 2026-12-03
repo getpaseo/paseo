@@ -1467,6 +1467,13 @@ export const zhCN: TranslationResources = {
         archive: "归档",
         archiveWorkspace: "归档工作区",
         hideFromSidebar: "从侧边栏隐藏",
+        notifications: {
+          trigger: "通知",
+          allow: "允许通知",
+          mute: "静音通知",
+          onlyThis: "仅接收此工作区通知",
+          allWorkspaces: "接收所有工作区通知",
+        },
         archiving: "正在归档...",
         hiding: "正在隐藏...",
       },
@@ -2674,6 +2681,24 @@ export const zhCN: TranslationResources = {
           label: "终端命令完成",
           description: "当终端命令执行结束时",
         },
+      },
+      workspaces: {
+        title: "工作区",
+        mode: {
+          label: "工作区过滤",
+          all: "全部",
+          only: "仅所选",
+          except: "排除已静音",
+          descriptions: {
+            all: "接收来自所有工作区的通知",
+            only: "仅接收所选工作区的通知；新工作区保持静音",
+            except: "接收除已静音工作区之外的所有工作区通知",
+          },
+        },
+        empty: "连接到主机后，工作区将显示在此处",
+        unavailableHint: "主机离线或工作区已归档",
+        legacyHostTitle: "更新主机以支持按工作区过滤推送",
+        legacyHostHint: "更新已连接的主机以按工作区过滤移动推送通知",
       },
       plugins: {
         title: "插件",

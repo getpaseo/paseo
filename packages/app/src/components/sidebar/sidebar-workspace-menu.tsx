@@ -1,9 +1,17 @@
-import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  type ComponentProps,
+  type PropsWithChildren,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   Archive,
+  Bell,
+  BellOff,
   CheckSquare,
   Circle,
   CircleCheck,
@@ -14,6 +22,20 @@ import {
   PinOff,
   Tag,
 } from "lucide-react-native";
+import {
+  isWorkspaceNotificationAllowed,
+  matchesNotificationWorkspaceTarget,
+  type NotificationWorkspaceTarget,
+} from "@getpaseo/protocol/notification-preferences";
+import {
+  isNotificationSoleAllowedWorkspace,
+  setNotificationMutedWorkspaceFromAll,
+  setNotificationOnlyWorkspace,
+  setNotificationWorkspaceMode,
+  toggleNotificationWorkspaceAllowed,
+  toggleNotificationWorkspaceMuted,
+} from "@/components/settings/notifications-model";
+import { MenuItem, MenuSeparator, type MenuPageDefinition } from "@/components/ui/menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
@@ -64,6 +86,11 @@ const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedTag = withUnistyles(Tag);
+const ThemedBell = withUnistyles(Bell);
+const ThemedBellOff = withUnistyles(BellOff);
+
+const WORKSPACE_NOTIFICATIONS_PAGE_ID = "workspace-notifications";
+const NO_NOTIFICATION_PAGES: readonly MenuPageDefinition[] = [];
 
 const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const renameLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
@@ -75,6 +102,131 @@ const selectLeadingIcon = <ThemedCheckSquare size={14} uniProps={foregroundMuted
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={foregroundMutedColorMapping} />;
 const pinLeadingIcon = <ThemedPin size={14} uniProps={foregroundMutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={foregroundMutedColorMapping} />;
+const bellLeadingIcon = <ThemedBell size={14} uniProps={foregroundMutedColorMapping} />;
+const bellOffLeadingIcon = <ThemedBellOff size={14} uniProps={foregroundMutedColorMapping} />;
+
+function WorkspaceNotificationMenuPage({ serverId, workspaceId }: NotificationWorkspaceTarget) {
+  const { t } = useTranslation();
+  const { settings, updateSettings } = useAppSettings();
+  const preferences = settings.notifications;
+  const target = useMemo(() => ({ serverId, workspaceId }), [serverId, workspaceId]);
+  const mode = preferences.workspaces.mode;
+  const inAllowed = matchesNotificationWorkspaceTarget(preferences.workspaces.allowed, target);
+  const inMuted = matchesNotificationWorkspaceTarget(preferences.workspaces.muted, target);
+  const soleAllowed = isNotificationSoleAllowedWorkspace(preferences, target);
+
+  const handleToggleWorkspace = useCallback(() => {
+    void updateSettings((current) => {
+      const currentPrefs = current.notifications;
+      const currentMode = currentPrefs.workspaces.mode;
+      if (currentMode === "only") {
+        return {
+          notifications: toggleNotificationWorkspaceAllowed(currentPrefs, target),
+        };
+      }
+      if (currentMode === "except") {
+        return {
+          notifications: toggleNotificationWorkspaceMuted(currentPrefs, target),
+        };
+      }
+      return {
+        notifications: setNotificationMutedWorkspaceFromAll(currentPrefs, target),
+      };
+    });
+  }, [target, updateSettings]);
+
+  const handleOnlyThisWorkspace = useCallback(() => {
+    void updateSettings((current) => ({
+      notifications: setNotificationOnlyWorkspace(current.notifications, target),
+    }));
+  }, [target, updateSettings]);
+
+  const handleAllWorkspaces = useCallback(() => {
+    void updateSettings((current) => ({
+      notifications: setNotificationWorkspaceMode(current.notifications, "all"),
+    }));
+  }, [updateSettings]);
+
+  const toggleLabel =
+    mode === "only"
+      ? t("sidebar.workspace.actions.notifications.allow")
+      : t("sidebar.workspace.actions.notifications.mute");
+  let toggleSelected = false;
+  if (mode === "only") {
+    toggleSelected = inAllowed;
+  } else if (mode === "except") {
+    toggleSelected = inMuted;
+  }
+
+  return (
+    <>
+      <MenuItem
+        selected={toggleSelected}
+        closeOnSelect={false}
+        onSelect={handleToggleWorkspace}
+        testID={`sidebar-workspace-menu-notifications-toggle-${serverId}-${workspaceId}`}
+      >
+        {toggleLabel}
+      </MenuItem>
+      <MenuItem
+        selected={soleAllowed}
+        onSelect={handleOnlyThisWorkspace}
+        testID={`sidebar-workspace-menu-notifications-only-${serverId}-${workspaceId}`}
+      >
+        {t("sidebar.workspace.actions.notifications.onlyThis")}
+      </MenuItem>
+      {mode !== "all" ? (
+        <>
+          <MenuSeparator />
+          <MenuItem
+            onSelect={handleAllWorkspaces}
+            testID={`sidebar-workspace-menu-notifications-all-${serverId}-${workspaceId}`}
+          >
+            {t("sidebar.workspace.actions.notifications.allWorkspaces")}
+          </MenuItem>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function useWorkspaceNotificationMenuPages(
+  target: NotificationWorkspaceTarget | null,
+): readonly MenuPageDefinition[] {
+  const { t } = useTranslation();
+  return useMemo(() => {
+    if (!target) {
+      return NO_NOTIFICATION_PAGES;
+    }
+    return [
+      {
+        id: WORKSPACE_NOTIFICATIONS_PAGE_ID,
+        title: t("sidebar.workspace.actions.notifications.trigger"),
+        content: (
+          <WorkspaceNotificationMenuPage
+            serverId={target.serverId}
+            workspaceId={target.workspaceId}
+          />
+        ),
+      },
+    ];
+  }, [t, target]);
+}
+
+function useWorkspaceMenuPages(
+  workspaceTarget: WorkspaceLabelTarget | null,
+): readonly MenuPageDefinition[] {
+  const labelPages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const notificationTarget = useMemo<NotificationWorkspaceTarget | null>(
+    () =>
+      workspaceTarget
+        ? { serverId: workspaceTarget.serverId, workspaceId: workspaceTarget.workspaceId }
+        : null,
+    [workspaceTarget],
+  );
+  const notificationPages = useWorkspaceNotificationMenuPages(notificationTarget);
+  return useMemo(() => [...labelPages, ...notificationPages], [labelPages, notificationPages]);
+}
 
 /** Pointer-only, so it is always the kebab's pointer size. */
 const ARCHIVE_BUTTON_SIZE = 18;
@@ -187,6 +339,7 @@ function SidebarWorkspaceMenuItems({
   openInFileManagerPath,
 }: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface }): ReactNode {
   const { t } = useTranslation();
+  const { settings } = useAppSettings();
   const archiveTrailing = useMemo(
     () => (archiveShortcutKeys ? <Shortcut chord={archiveShortcutKeys} /> : null),
     [archiveShortcutKeys],
@@ -195,6 +348,10 @@ function SidebarWorkspaceMenuItems({
     () => <ThemedTag size={14} uniProps={foregroundMutedColorMapping} />,
     [],
   );
+  const notificationsAllowed =
+    serverId && workspaceId
+      ? isWorkspaceNotificationAllowed(settings.notifications, { serverId, workspaceId })
+      : true;
 
   return (
     <>
@@ -267,6 +424,15 @@ function SidebarWorkspaceMenuItems({
           {t("workspaceLabels.title")}
         </DropdownMenuSubTrigger>
       ) : null}
+      {serverId && workspaceId ? (
+        <DropdownMenuSubTrigger
+          id={WORKSPACE_NOTIFICATIONS_PAGE_ID}
+          leading={notificationsAllowed ? bellLeadingIcon : bellOffLeadingIcon}
+          testID={`sidebar-workspace-menu-notifications-${workspaceKey}`}
+        >
+          {t("sidebar.workspace.actions.notifications.trigger")}
+        </DropdownMenuSubTrigger>
+      ) : null}
       <OpenInFileManagerMenuItem
         serverId={serverId}
         surface={surface}
@@ -328,7 +494,7 @@ export function SidebarWorkspaceMenu({
       serverId && workspaceId ? { serverId, workspaceId, labels: workspaceLabels ?? [] } : null,
     [serverId, workspaceId, workspaceLabels],
   );
-  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const pages = useWorkspaceMenuPages(workspaceTarget);
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
@@ -444,7 +610,7 @@ export function SidebarWorkspaceContextMenu({
     }),
     [workspace],
   );
-  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const pages = useWorkspaceMenuPages(workspaceTarget);
   const checkboxSpaceKeyProps = useMemo(() => {
     if (!isWeb || triggerProps.accessibilityRole !== "checkbox" || !triggerProps.onPress) {
       return {};

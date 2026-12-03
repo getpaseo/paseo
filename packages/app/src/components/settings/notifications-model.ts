@@ -191,11 +191,7 @@ export function toggleNotificationWorkspaceMuted(
     ...normalized,
     workspaces: {
       ...normalized.workspaces,
-      muted: updateNotificationWorkspaceTargetList(
-        normalized.workspaces.muted,
-        target,
-        nextMuted,
-      ),
+      muted: updateNotificationWorkspaceTargetList(normalized.workspaces.muted, target, nextMuted),
     },
   });
 }
@@ -252,9 +248,18 @@ export interface NotificationWorkspaceRow {
 
 export type NotificationWorkspaceDescriptorInput = Pick<
   WorkspaceDescriptor,
-  "id" | "projectId" | "projectDisplayName" | "projectCustomName" | "name" | "archivingAt" | "background"
+  | "id"
+  | "projectId"
+  | "projectDisplayName"
+  | "projectCustomName"
+  | "name"
+  | "archivingAt"
+  | "background"
 > & {
-  gitRuntime?: Pick<NonNullable<WorkspaceDescriptor["gitRuntime"]>, "currentBranch"> | undefined;
+  gitRuntime?:
+    | Pick<NonNullable<WorkspaceDescriptor["gitRuntime"]>, "currentBranch">
+    | null
+    | undefined;
 };
 
 export interface NotificationWorkspaceSessionInput {
@@ -288,6 +293,36 @@ function resolveProjectName(workspace: NotificationWorkspaceDescriptorInput): st
   );
 }
 
+function formatWorkspaceRowDescription(
+  projectName: string,
+  hostLabel: string,
+  showHostLabel: boolean,
+): string | null {
+  if (!showHostLabel) {
+    return projectName || null;
+  }
+  return projectName ? `${projectName} · ${hostLabel}` : hostLabel;
+}
+
+function compareWorkspaceRows(
+  left: NotificationWorkspaceRow,
+  right: NotificationWorkspaceRow,
+): number {
+  const labelCompare = left.label.localeCompare(right.label);
+  if (labelCompare !== 0) {
+    return labelCompare;
+  }
+  const descriptionCompare = (left.description ?? "").localeCompare(right.description ?? "");
+  if (descriptionCompare !== 0) {
+    return descriptionCompare;
+  }
+  const serverCompare = left.serverId.localeCompare(right.serverId);
+  if (serverCompare !== 0) {
+    return serverCompare;
+  }
+  return left.workspaceId.localeCompare(right.workspaceId);
+}
+
 export function collectNotificationWorkspaces(input: {
   hosts: readonly { serverId: string; label?: string | null }[];
   sessions: Record<string, NotificationWorkspaceSessionInput | undefined>;
@@ -310,8 +345,9 @@ export function collectNotificationWorkspaces(input: {
     }
   }
   for (const target of input.savedTargets) {
-    if (target.serverId.trim().length > 0) {
-      distinctServerIds.add(target.serverId.trim());
+    const trimmedServerId = target.serverId.trim();
+    if (trimmedServerId.length > 0) {
+      distinctServerIds.add(trimmedServerId);
     }
   }
   const showHostLabel = distinctServerIds.size > 1;
@@ -341,39 +377,21 @@ export function collectNotificationWorkspaces(input: {
       }
       seenKeys.add(key);
 
-      const label = resolveWorkspaceRowTitle(workspace, workspaceTitleSource);
-      const projectName = resolveProjectName(workspace);
-      const description = showHostLabel
-        ? projectName
-          ? `${projectName} · ${hostLabel}`
-          : hostLabel
-        : projectName || null;
-
       availableRows.push({
         serverId,
         workspaceId: workspace.id,
-        label,
-        description,
+        label: resolveWorkspaceRowTitle(workspace, workspaceTitleSource),
+        description: formatWorkspaceRowDescription(
+          resolveProjectName(workspace),
+          hostLabel,
+          showHostLabel,
+        ),
         available: true,
       });
     }
   }
 
-  availableRows.sort((left, right) => {
-    const labelCompare = left.label.localeCompare(right.label);
-    if (labelCompare !== 0) {
-      return labelCompare;
-    }
-    const descriptionCompare = (left.description ?? "").localeCompare(right.description ?? "");
-    if (descriptionCompare !== 0) {
-      return descriptionCompare;
-    }
-    const serverCompare = left.serverId.localeCompare(right.serverId);
-    if (serverCompare !== 0) {
-      return serverCompare;
-    }
-    return left.workspaceId.localeCompare(right.workspaceId);
-  });
+  availableRows.sort(compareWorkspaceRows);
 
   const unavailableRows: NotificationWorkspaceRow[] = [];
   for (const target of input.savedTargets) {
@@ -398,17 +416,7 @@ export function collectNotificationWorkspaces(input: {
     });
   }
 
-  unavailableRows.sort((left, right) => {
-    const labelCompare = left.label.localeCompare(right.label);
-    if (labelCompare !== 0) {
-      return labelCompare;
-    }
-    const serverCompare = left.serverId.localeCompare(right.serverId);
-    if (serverCompare !== 0) {
-      return serverCompare;
-    }
-    return left.workspaceId.localeCompare(right.workspaceId);
-  });
+  unavailableRows.sort(compareWorkspaceRows);
 
   return [...availableRows, ...unavailableRows];
 }

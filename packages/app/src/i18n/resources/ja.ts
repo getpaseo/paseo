@@ -1492,6 +1492,13 @@ export const ja: TranslationResources = {
         archive: "アーカイブ",
         archiveWorkspace: "ワークスペースをアーカイブ",
         hideFromSidebar: "サイドバーから非表示",
+        notifications: {
+          trigger: "通知",
+          allow: "通知を許可",
+          mute: "通知をミュート",
+          onlyThis: "このワークスペースからのみ通知",
+          allWorkspaces: "すべてのワークスペースから通知",
+        },
         archiving: "アーカイブ中...",
         hiding: "非表示にしています...",
       },
@@ -2729,6 +2736,25 @@ export const ja: TranslationResources = {
           label: "ターミナルが完了",
           description: "ターミナルコマンドが完了したとき",
         },
+      },
+      workspaces: {
+        title: "ワークスペース",
+        mode: {
+          label: "ワークスペースフィルター",
+          all: "すべて",
+          only: "選択のみ",
+          except: "ミュート以外",
+          descriptions: {
+            all: "すべてのワークスペースから通知を受け取ります",
+            only: "選択したワークスペースからのみ通知を受け取り、新しいワークスペースは通知しません",
+            except: "ミュートしたものを除くすべてのワークスペースから通知を受け取ります",
+          },
+        },
+        empty: "ホストに接続するとワークスペースがここに表示されます",
+        unavailableHint: "ホストがオフラインまたはワークスペースがアーカイブ済み",
+        legacyHostTitle: "ワークスペース別プッシュ通知のためにホストを更新",
+        legacyHostHint:
+          "モバイルのプッシュ通知をワークスペースごとに絞り込むには接続済みホストを更新してください",
       },
       plugins: {
         title: "プラグイン",
