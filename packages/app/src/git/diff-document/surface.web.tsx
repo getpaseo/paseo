@@ -910,6 +910,8 @@ export function DiffSurface(props: DiffSurfaceProps) {
       <div
         ref={scrollRef}
         data-testid="git-diff-scroll"
+        // Headers scrolled out of view still sit under the titlebar; keep them from cutting it.
+        data-window-content
         data-overlay-scrollbar="true"
         tabIndex={0}
         onPointerDown={pointerDown}
