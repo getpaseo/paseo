@@ -8,6 +8,14 @@ import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginListQueryKey } from "./plugin-list";
 import { pluginRegistry } from "./registry";
 import { syncPluginCatalog } from "./catalog-sync-model";
+import { createPluginHostLifetimes } from "./host-lifetime";
+
+const hostLifetimes = createPluginHostLifetimes({
+  remove: (serverId) => {
+    pluginExecutionApprovals.clearHostPending(serverId);
+    pluginRegistry.removeHost(serverId);
+  },
+});
 
 export function PluginCatalogSync({
   serverId,
@@ -51,12 +59,7 @@ export function PluginCatalogSync({
     ],
   );
 
-  useEffect(
-    () => () => {
-      pluginExecutionApprovals.clearHostPending(serverId);
-      pluginRegistry.removeHost(serverId);
-    },
-    [serverId],
-  );
+  // The installations belong to the host, not to this mount: a remount of the root tree keeps them running.
+  useEffect(() => hostLifetimes.retain(serverId), [serverId]);
   return null;
 }
