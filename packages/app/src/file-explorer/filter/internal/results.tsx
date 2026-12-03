@@ -7,7 +7,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useOverlayFlatListScrollbar } from "@/components/ui/overlay-scrollbar/use-overlay-flat-list-scrollbar";
 import { useFetchQuery } from "@/data/query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { useSessionStore } from "@/stores/session-store";
+import { useHostRuntimeClient, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
 import { resolveFileFilterView, type FileFilterMatch, type FileFilterResponse } from "./model";
@@ -40,7 +40,10 @@ export function FileFilterResults({
   renderMatch: (match: FileFilterMatch, index: number) => ReactElement;
 }): ReactElement {
   const { t } = useTranslation();
-  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+  const client = useHostRuntimeClient(serverId);
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId);
+  const canFetch = Boolean(client && connectionStatus === "online");
+  const isHostUnavailable = connectionStatus === "offline" || connectionStatus === "error";
   const debouncedQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS);
   const search = useFetchQuery({
     queryKey: [FILE_FILTER_QUERY_KEY, serverId, workspaceRoot, debouncedQuery],
@@ -56,14 +59,18 @@ export function FileFilterResults({
       if (payload.error) throw new Error(payload.error);
       return { query: debouncedQuery, entries: payload.entries };
     },
+    enabled: canFetch,
     dataShape: "list",
     staleTimeMs: 0,
     retry: false,
   });
+  const queryError = search.error && debouncedQuery === query ? toErrorMessage(search.error) : null;
   const view = resolveFileFilterView({
     query,
     response: search.data,
-    error: search.error && debouncedQuery === query ? toErrorMessage(search.error) : null,
+    error:
+      queryError ??
+      (!canFetch && isHostUnavailable ? t("workspace.terminal.hostDisconnected") : null),
     isFetching: search.isFetching,
     showHiddenFiles,
   });
@@ -75,7 +82,9 @@ export function FileFilterResults({
     [renderMatch],
   );
   const { refetch } = search;
-  const handleRetry = useCallback(() => void refetch(), [refetch]);
+  const handleRetry = useCallback(() => {
+    if (canFetch) void refetch();
+  }, [canFetch, refetch]);
 
   if (view.status === "results") {
     return (

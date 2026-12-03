@@ -618,16 +618,18 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
       includeToolUseId = true,
       taskIds = [AGENT_ID],
       quoted = false,
+      summary = "Background task ended",
     }: {
       status: string;
       form?: string;
       includeToolUseId?: boolean;
       taskIds?: string[];
       quoted?: boolean;
+      summary?: string;
     }): string {
       const toolUseTag = includeToolUseId ? `<tool-use-id>${TOOL_USE_ID}</tool-use-id>\n` : "";
       const taskTags = taskIds.map((id) => `<task-id>${id}</task-id>`).join("\n");
-      const notification = `<task-notification>\n${taskTags}\n${toolUseTag}<status>${status}</status>\n<summary>Background task ended</summary>\n</task-notification>`;
+      const notification = `<task-notification>\n${taskTags}\n${toolUseTag}<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>`;
       const text = quoted ? `Explain this log.\n${notification}` : notification;
       const records = {
         user: {
@@ -792,6 +794,60 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
         status: "completed",
       });
     });
+
+    test.each(["queue-operation", "user"])(
+      "keeps a resumed child's queued completion after a restart stop in a %s record",
+      async (form) => {
+        function resume(id: string): string[] {
+          return [
+            parentEntry([
+              {
+                type: "tool_use",
+                id,
+                name: "SendMessage",
+                input: { to: "sleep-probe", message: "Continue the task." },
+              },
+            ]),
+            JSON.stringify({
+              type: "user",
+              message: {
+                content: [{ type: "tool_result", tool_use_id: id, content: "Message delivered." }],
+              },
+              toolUseResult: { success: true, resumedAgentId: AGENT_ID },
+            }),
+          ];
+        }
+
+        const stopped = taskNotification({
+          status: "stopped",
+          form,
+          includeToolUseId: false,
+          summary: `Background agent "Sleep probe" didn't finish before the previous session ended`,
+        });
+        const explicitStop = taskNotification({ status: "stopped", includeToolUseId: false });
+        const completion = taskNotification({
+          status: "completed",
+          form: "queue-operation",
+        }).replace(TOOL_USE_ID, "toolu_resume");
+        const history = [...backgroundLaunch(), stopped, ...resume("toolu_resume"), completion];
+
+        for (const [later, status] of [
+          [[], "completed"],
+          [[stopped], "completed"],
+          [[explicitStop], "canceled"],
+          [[...resume("toolu_resume_again"), stopped], "canceled"],
+        ] as const) {
+          writeSession({
+            parentLines: [...history, ...later],
+            sidechainLines: [sidechainEntry({ stopReason: "end_turn" })],
+          });
+          expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({
+            id: TOOL_USE_ID,
+            status,
+          });
+        }
+      },
+    );
 
     test("completes a child resumed by name through SendMessage after a recorded stop", async () => {
       const name = "probe-sleeper";

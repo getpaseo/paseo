@@ -12,8 +12,8 @@ afterEach(() => {
 describe("agent provider runtime", () => {
   test("owns bridge injection, catalog forwarding, and idempotent shutdown", async () => {
     vi.spyOn(OpenCodeBridge.prototype, "start").mockResolvedValue();
-    const setManifestCatalog = vi
-      .spyOn(OpenCodeBridge.prototype, "setManifestCatalog")
+    const setManifestCatalogFactory = vi
+      .spyOn(OpenCodeBridge.prototype, "setManifestCatalogFactory")
       .mockImplementation(() => undefined);
     const close = vi.spyOn(OpenCodeBridge.prototype, "close").mockResolvedValue();
     const runtime = await createAgentProviderRuntime({
@@ -21,17 +21,17 @@ describe("agent provider runtime", () => {
       logger: createTestLogger(),
       snapshotManager: {},
     });
-    const catalog = emptyCatalog();
+    const factory = () => emptyCatalog();
 
     expect(
       runtime.snapshotManager.getAgentManagerProviderState().clients.opencode?.capabilities
         .supportsNativePaseoTools,
     ).toBe(true);
-    runtime.setPaseoToolCatalog(catalog);
+    runtime.setPaseoToolCatalogFactory(factory);
     await Promise.all([runtime.shutdown(), runtime.shutdown()]);
 
-    expect(setManifestCatalog).toHaveBeenCalledOnce();
-    expect(setManifestCatalog).toHaveBeenCalledWith(catalog);
+    expect(setManifestCatalogFactory).toHaveBeenCalledOnce();
+    expect(setManifestCatalogFactory).toHaveBeenCalledWith(factory);
     expect(close).toHaveBeenCalledOnce();
   });
 

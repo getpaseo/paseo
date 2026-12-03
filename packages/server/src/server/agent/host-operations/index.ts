@@ -29,6 +29,7 @@ import {
   type PaseoToolExecutionContext,
   type PaseoToolResult,
 } from "../tools/types.js";
+import type { AgentCallerPolicy } from "../agent-caller-policy.js";
 
 export class HostOperationRejectedError extends Error {
   readonly code: unknown;
@@ -212,6 +213,10 @@ export function createHostResolver(input: {
   callerAgentId?: string;
   /** The destination can't see the caller, so its background and mode defaults resolve before routing. */
   caller: () => (BackgroundCaller & { provider: string; currentModeId: string | null }) | null;
+  callerPolicy: Pick<
+    AgentCallerPolicy,
+    "assertMutableLabels" | "assertLineage" | "assertWithinCeiling"
+  >;
   lockedCwd?: string;
 }) {
   return {
@@ -229,6 +234,13 @@ export function createHostResolver(input: {
           async createAgent(args) {
             const parsed = remoteCreate.parse(args);
             const { provider, model } = resolveRequiredProviderModel(parsed.provider);
+            input.callerPolicy.assertMutableLabels(parsed.labels);
+            await input.callerPolicy.assertWithinCeiling({
+              provider,
+              modeId: parsed.settings?.modeId,
+              providerOptions: parsed.settings?.features,
+              inheritFromSameProvider: true,
+            });
             const caller = input.caller();
             // Same-provider children inherit the caller's mode, as they would on the same host.
             const modeId =
@@ -284,6 +296,35 @@ export function createHostResolver(input: {
             )?.agent;
             if (!agent)
               throw new HostOperationRejectedError(new Error(`Agent ${agentId} not found`));
+            if (input.callerAgentId && args.sessionMode !== undefined) {
+              await input.callerPolicy.assertLineage(
+                {
+                  agentId: agent.id,
+                  serverId: destination,
+                  labels: agent.labels,
+                  lookupLabels: async ({ serverId: parentServerId, agentId: id }) => {
+                    if (parentServerId === destination) {
+                      return (await client.fetchAgent(id))?.agent.labels;
+                    }
+                    return input
+                      .hosts()
+                      .use(
+                        parentServerId,
+                        async (other) => (await other.fetchAgent(id))?.agent.labels,
+                      )
+                      .catch(() => undefined);
+                  },
+                },
+                "descendant",
+                "change the mode of",
+              );
+              await input.callerPolicy.assertWithinCeiling({
+                provider: agent.provider,
+                cwd: agent.cwd,
+                modeId: args.sessionMode as string,
+                availableModes: agent.availableModes,
+              });
+            }
             const receipt = await client
               .sendMessage(agentId, args.prompt as string, {
                 sessionMode: input.callerAgentId
@@ -482,9 +523,20 @@ function remoteObservation(client: DaemonClient): HostObservation {
           if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
           const event = message.payload.event;
           if (
+            event.type === "timeline" &&
+            event.item.type === "tool_call" &&
+            !event.item.agentMessage
+          ) {
+            handler(null, event);
+            return;
+          }
+          if (event.type === "turn_started") {
+            updates = updates.then(() => handler(null, event)).catch(onError);
+            return;
+          }
+          if (
             event.type === "permission_requested" ||
             event.type === "permission_resolved" ||
-            event.type === "turn_started" ||
             event.type === "turn_completed" ||
             event.type === "turn_canceled" ||
             event.type === "turn_failed"

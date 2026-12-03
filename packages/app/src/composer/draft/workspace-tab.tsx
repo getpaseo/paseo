@@ -587,6 +587,7 @@ export function WorkspaceDraftComposer({
         onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
         onChangeAttachments={draftInput.setAttachments}
         cwd={composerState.workingDir}
+        getDraftRevision={draftInput.getRevision}
         clearDraft={draftInput.clear}
         editingSession={editingSession}
         autoFocus={shouldAutoFocusWorkspaceDraftComposer({ isPaneFocused, isSubmitting })}

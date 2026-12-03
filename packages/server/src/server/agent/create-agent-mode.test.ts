@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { resolveAndValidateCreateAgentMode } from "./create-agent-mode.js";
 
 const CLAUDE_MODES = ["default", "acceptEdits", "plan", "bypassPermissions"];
@@ -209,47 +209,5 @@ describe("resolveAndValidateCreateAgentMode", () => {
       targetUnattendedMode: "full-access",
     });
     expect(resolved).toBe("auto");
-  });
-
-  describe("Claude root bypassPermissions normalization", () => {
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
-    it("preserves bypassPermissions for Claude on non-root hosts", () => {
-      if (typeof process.getuid !== "function") return;
-      vi.spyOn(process, "getuid").mockReturnValue(1000);
-      const resolved = resolveAndValidateCreateAgentMode({
-        requestedMode: "bypassPermissions",
-        targetProvider: "claude",
-        parent: null,
-        unattended: false,
-        availableModes: CLAUDE_MODES,
-      });
-      expect(resolved).toBe("bypassPermissions");
-    });
-
-    it("falls back from bypassPermissions to auto (or acceptEdits) for Claude under root", () => {
-      if (typeof process.getuid !== "function") return;
-      vi.spyOn(process, "getuid").mockReturnValue(0);
-      expect(
-        resolveAndValidateCreateAgentMode({
-          requestedMode: "bypassPermissions",
-          targetProvider: "claude",
-          parent: null,
-          unattended: false,
-          availableModes: ["default", "acceptEdits", "plan", "auto"],
-        }),
-      ).toBe("auto");
-      expect(
-        resolveAndValidateCreateAgentMode({
-          requestedMode: "bypassPermissions",
-          targetProvider: "claude",
-          parent: null,
-          unattended: false,
-          availableModes: ["default", "acceptEdits", "plan"],
-        }),
-      ).toBe("acceptEdits");
-    });
   });
 });
