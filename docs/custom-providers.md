@@ -31,6 +31,27 @@ agent catalog during startup, raise the limit in milliseconds:
 The limit applies independently to every provider refresh and covers availability plus the entire
 catalog probe. `PASEO_PROVIDER_REFRESH_TIMEOUT_MS` sets it when the config field is absent.
 
+Built-in providers refresh their catalogs in the background about every 30 minutes, for the global
+catalog and for every known workspace, even when none of their agents is running. On a host with
+many workspaces that can mean a provider runtime start per sweep; an OpenCode server is around
+1 GB. Set `catalogRefresh: "on_demand"` to take a provider out of the scheduled sweep:
+
+```json
+{
+  "agents": {
+    "providers": {
+      "opencode": { "catalogRefresh": "on_demand" }
+    }
+  }
+}
+```
+
+An `on_demand` provider reuses the catalog cached on disk and probes when nothing is cached or
+when you refresh it. Only ACP providers also detect a changed binary, so refresh other providers
+after an upgrade to pick up new models. A profile inherits its base provider's mode unless it sets
+its own. ACP providers default to `on_demand`; set `"background"` to schedule
+them.
+
 ## Provider options
 
 Set provider defaults in `agents.providers.<id>.options`. At agent creation, use
@@ -712,19 +733,20 @@ When an `additionalModels` entry has the same `id` as a discovered model, it upd
 
 Every entry under `agents.providers` accepts these fields:
 
-| Field              | Type                      | Required          | Description                                                        |
-| ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------ |
-| `extends`          | `string`                  | Yes (custom only) | Built-in provider ID to inherit from, or `"acp"`                   |
-| `label`            | `string`                  | Yes (custom only) | Display name in the UI                                             |
-| `description`      | `string`                  | No                | Short description shown in the UI                                  |
-| `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                 |
-| `env`              | `Record<string, string>`  | No                | Environment variables to set for the agent process                 |
-| `options`          | `Record<string, unknown>` | No                | Provider-specific options such as `supportsMcpServers: false`      |
-| `models`           | `ProviderProfileModel[]`  | No                | Static model list (overrides runtime discovery)                    |
-| `additionalModels` | `ProviderProfileModel[]`  | No                | Static model additions (merged with runtime discovery or `models`) |
-| `disallowedTools`  | `string[]`                | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)     |
-| `enabled`          | `boolean`                 | No                | Set to `false` to hide the provider (default: `true`)              |
-| `order`            | `number`                  | No                | Sort order in the provider list                                    |
+| Field              | Type                          | Required          | Description                                                        |
+| ------------------ | ----------------------------- | ----------------- | ------------------------------------------------------------------ |
+| `extends`          | `string`                      | Yes (custom only) | Built-in provider ID to inherit from, or `"acp"`                   |
+| `label`            | `string`                      | Yes (custom only) | Display name in the UI                                             |
+| `description`      | `string`                      | No                | Short description shown in the UI                                  |
+| `command`          | `string[]`                    | Yes (ACP only)    | Command to spawn the agent process                                 |
+| `env`              | `Record<string, string>`      | No                | Environment variables to set for the agent process                 |
+| `options`          | `Record<string, unknown>`     | No                | Provider-specific options such as `supportsMcpServers: false`      |
+| `models`           | `ProviderProfileModel[]`      | No                | Static model list (overrides runtime discovery)                    |
+| `additionalModels` | `ProviderProfileModel[]`      | No                | Static model additions (merged with runtime discovery or `models`) |
+| `disallowedTools`  | `string[]`                    | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)     |
+| `enabled`          | `boolean`                     | No                | Set to `false` to hide the provider (default: `true`)              |
+| `order`            | `number`                      | No                | Sort order in the provider list                                    |
+| `catalogRefresh`   | `"background" \| "on_demand"` | No                | Whether the scheduled sweep refreshes this provider's catalog      |
 
 ### Model definition
 

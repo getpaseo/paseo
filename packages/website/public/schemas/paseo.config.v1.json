@@ -558,6 +558,11 @@
               },
               "order": {
                 "type": "number"
+              },
+              "catalogRefresh": {
+                "description": "When the daemon discovers this provider's models and modes. \"background\" refreshes on a schedule for every known workspace. \"on_demand\" reuses the cached catalog and refreshes only when you ask for it, so an idle host does not start the provider.",
+                "type": "string",
+                "enum": ["background", "on_demand"]
               }
             }
           }

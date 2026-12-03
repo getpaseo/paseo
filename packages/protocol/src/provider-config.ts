@@ -48,6 +48,8 @@ export const ProviderProfileModelSchema = z.object({
   thinkingOptions: z.array(ProviderProfileThinkingOptionSchema).optional(),
 });
 
+export const ProviderCatalogRefreshModeSchema = z.enum(["background", "on_demand"]);
+
 export const ProviderOverrideSchema = z.object({
   extends: z.string().optional(),
   label: z.string().optional(),
@@ -64,6 +66,9 @@ export const ProviderOverrideSchema = z.object({
   paseoTools: ProviderPaseoToolsPolicySchema.optional(),
   enabled: z.boolean().optional(),
   order: z.number().optional(),
+  catalogRefresh: ProviderCatalogRefreshModeSchema.optional().describe(
+    'When the daemon discovers this provider\'s models and modes. "background" refreshes on a schedule for every known workspace. "on_demand" reuses the cached catalog and refreshes only when you ask for it, so an idle host does not start the provider.',
+  ),
 });
 
 const BUILTIN_PROVIDER_IDS = ["claude", "codex", "copilot", "opencode", "pi", "omp"] as const;
@@ -129,6 +134,7 @@ export const AgentProviderRuntimeSettingsMapSchema = z
     }
   });
 
+export type ProviderCatalogRefreshMode = z.infer<typeof ProviderCatalogRefreshModeSchema>;
 export type ProviderCommand = z.infer<typeof ProviderCommandSchema>;
 export type ProviderRuntimeSettings = z.infer<typeof ProviderRuntimeSettingsSchema>;
 export type ProviderPaseoToolsPolicy = z.infer<typeof ProviderPaseoToolsPolicySchema>;

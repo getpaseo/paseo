@@ -330,6 +330,7 @@ function applyOverrideToDefinition(
     ...definition,
     label: override.label ?? definition.label,
     description: override.description ?? definition.description,
+    catalogRefresh: override.catalogRefresh ?? definition.catalogRefresh,
   };
 }
 
@@ -347,6 +348,7 @@ function createDerivedDefinition(
     id: providerId,
     label: override.label,
     description: override.description ?? baseDefinition.description,
+    catalogRefresh: override.catalogRefresh ?? baseDefinition.catalogRefresh,
   };
 }
 

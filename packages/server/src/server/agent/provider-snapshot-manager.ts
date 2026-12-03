@@ -1039,7 +1039,11 @@ export class ProviderSnapshotManager {
       if (!definition) continue;
       registry[provider] = {
         ...definition,
-        catalogRefresh: client.catalogRefresh ?? definition.catalogRefresh,
+        // The user's per-provider config outranks what an injected client declares.
+        catalogRefresh:
+          providerOverrides?.[provider]?.catalogRefresh ??
+          client.catalogRefresh ??
+          definition.catalogRefresh,
         createClient: () => client,
         resolveCreateConfig:
           client.resolveCreateConfig?.bind(client) ?? definition.resolveCreateConfig,
