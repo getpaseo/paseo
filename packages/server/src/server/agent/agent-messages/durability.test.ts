@@ -305,16 +305,16 @@ test("Stop holds the queue across a restart until it is promoted", async () => {
   await second.delivery.close();
 });
 
-test("a prompt sent after a restart carries the held messages", async () => {
+test("a prompt sent after a restart runs alone, clears the hold, and delivers held messages after the turn ends", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });
   await queue(first.delivery, "held");
   await first.stop();
   await first.delivery.close();
 
-  const second = openDaemon(home);
-  await second.delivery.start();
   let prompt: AgentPromptInput = "";
+  const second = openDaemon(home, { running: true });
+  await second.delivery.start();
   await second.delivery.sendDirect(
     { recipientId: "parent", prompt: "continue", messageId: "next" },
     async (joined) => {
@@ -323,7 +323,12 @@ test("a prompt sent after a restart carries the held messages", async () => {
     },
   );
   await second.settle();
-  expect(String(prompt)).toContain('message-id="held"');
+  expect(prompt).toBe("continue");
+  expect(await second.saved("parent")).toEqual([{ id: "held", state: "queued", held: false }]);
+  expect(second.ids()).toEqual([]);
+
+  await second.endTurn();
+  expect(second.ids()).toEqual([["held"]]);
   expect(await second.saved("parent")).toEqual([]);
   await second.delivery.close();
 });

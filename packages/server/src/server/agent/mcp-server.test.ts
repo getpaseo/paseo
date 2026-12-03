@@ -4071,9 +4071,9 @@ describe("send_agent_prompt MCP tool", () => {
       agentScoped: true,
       behavior: undefined,
       steering: "accepted",
-      applied: "queue",
-      outcome: "queued",
-      guidance: 'or "interrupt" (it stops the turn and starts a new one). The follow-up carries',
+      applied: "steer",
+      outcome: "steered",
+      guidance: "Steering the running turn.",
     },
     {
       agentScoped: true,
@@ -4081,7 +4081,23 @@ describe("send_agent_prompt MCP tool", () => {
       steering: "none",
       applied: "queue",
       outcome: "queued",
-      guidance: 'provider cannot steer, so "steer" also stops the turn',
+      guidance: 'provider cannot steer, so "steer" also waits until the current turn ends',
+    },
+    {
+      agentScoped: true,
+      behavior: "queue",
+      steering: "accepted",
+      applied: "queue",
+      outcome: "queued",
+      guidance: 'or "interrupt" (it stops the turn and starts a new one). The follow-up carries',
+    },
+    {
+      agentScoped: true,
+      behavior: "queue",
+      steering: "none",
+      applied: "queue",
+      outcome: "queued",
+      guidance: 'provider cannot steer, so "steer" also waits until the current turn ends',
     },
     {
       agentScoped: true,
@@ -4095,17 +4111,18 @@ describe("send_agent_prompt MCP tool", () => {
       agentScoped: true,
       behavior: "steer",
       steering: "none",
-      applied: "steer",
-      outcome: "replaced",
-      guidance: "This agent's provider cannot steer, so your message interrupts the running turn.",
+      applied: "queue",
+      outcome: "queued",
+      guidance: 'provider cannot steer, so "steer" also waits until the current turn ends',
     },
-    // A provider that can steer may refuse one steer; the turn is replaced all the same.
+    // A provider that can steer may refuse one steer mid-turn; keep the message queued instead of
+    // replacing the running turn.
     {
       agentScoped: true,
       behavior: "steer",
       steering: "unavailable",
       applied: "steer",
-      outcome: "replaced",
+      outcome: "queued",
       guidance: "Steering the running turn.",
     },
     {
@@ -4306,10 +4323,10 @@ describe("send_agent_prompt MCP tool", () => {
       );
       expect(response.structuredContent).toMatchObject({
         deliveryStatus: "queued",
-        activeTurnBehavior: "queue",
+        activeTurnBehavior: "steer",
       });
       expect(response.structuredContent.guidance).toContain(
-        "Queued. The agent is idle, so your message starts a turn in about 2 seconds.",
+        "The agent is idle, so your message starts a turn now.",
       );
       expect(client.sessions[1]!.prompts).toHaveLength(1);
     } finally {
@@ -4361,7 +4378,12 @@ describe("send_agent_prompt MCP tool", () => {
         if (rejected) session.rejectNextTurnStart(new Error("Start rejected"));
         const response = await mcpClient.callTool({
           name: "send_agent_prompt",
-          arguments: { agentId: child.id, prompt: "New message", notifyOnFinish: true },
+          arguments: {
+            agentId: child.id,
+            prompt: "New message",
+            activeTurnBehavior: "queue",
+            notifyOnFinish: true,
+          },
         });
         expect(response.structuredContent).toMatchObject({
           success: true,
@@ -5229,7 +5251,7 @@ describe("message order for one recipient", () => {
     }
   });
 
-  it("a person's prompt takes the queued message into its own turn", async () => {
+  it("a person's prompt runs alone without sweeping the queued message, which dispatches after the turn settles", async () => {
     const recipient = await setupRecipient();
     try {
       await recipient.agentSends("Go ahead and cut the release");
@@ -5237,10 +5259,8 @@ describe("message order for one recipient", () => {
 
       await recipient.personSends("Pause the release");
 
-      expect(recipient.prompt(1)).toEqual([
-        { from: recipient.senderId, text: "Go ahead and cut the release" },
-        { from: "person", text: "Pause the release" },
-      ]);
+      expect(recipient.session.prompts).toHaveLength(2);
+      expect(recipient.session.prompts[1]).toBe("Pause the release");
       const rows = await recipient.agentManager.getTimeline(recipient.recipientId);
       expect(rows.flatMap((row) => (row.type === "user_message" ? [row.text] : []))).toEqual([
         "Pause the release",
@@ -5248,13 +5268,16 @@ describe("message order for one recipient", () => {
       recipient.session.finishTurn();
       recipient.advance(10 * 60_000);
       await recipient.settled();
-      expect(recipient.session.prompts).toHaveLength(2);
+      expect(recipient.session.prompts).toHaveLength(3);
+      expect(recipient.prompt(2)).toEqual([
+        { from: recipient.senderId, text: "Go ahead and cut the release" },
+      ]);
     } finally {
       await recipient.cleanup();
     }
   });
 
-  it("Stop holds the queued steer for the recipient's next prompt", async () => {
+  it("Stop holds the queued steer until a later prompt reopens the queue without sweeping it", async () => {
     const recipient = await setupRecipient();
     try {
       await recipient.agentSends("Go ahead and cut the release");
@@ -5268,9 +5291,14 @@ describe("message order for one recipient", () => {
       expect(recipient.agentManager.getAgent(recipient.recipientId)?.lifecycle).toBe("idle");
 
       await recipient.personSends("Carry on");
-      expect(recipient.prompt(1)).toEqual([
+      expect(recipient.session.prompts).toHaveLength(2);
+      expect(recipient.session.prompts[1]).toBe("Carry on");
+      recipient.session.finishTurn();
+      recipient.advance(2000);
+      await recipient.settled();
+      expect(recipient.session.prompts).toHaveLength(3);
+      expect(recipient.prompt(2)).toEqual([
         { from: recipient.senderId, text: "Go ahead and cut the release" },
-        { from: "person", text: "Carry on" },
       ]);
     } finally {
       await recipient.cleanup();
@@ -5300,7 +5328,7 @@ describe("message order for one recipient", () => {
     }
   });
 
-  it("prompts sent while the provider is still starting a turn reach it in the order sent", async () => {
+  it("a person's direct prompt does not sweep queued prompts while queued agent messages keep their order", async () => {
     const recipient = await setupRecipient();
     try {
       const acknowledgeStart = recipient.session.holdTurnStart();
@@ -5315,15 +5343,15 @@ describe("message order for one recipient", () => {
       acknowledgeStart();
       await Promise.all([interrupt, person]);
 
-      expect(recipient.prompt(2)).toEqual([
-        { from: recipient.senderId, text: "Go ahead and cut the release" },
-        { from: "person", text: "Pause the release" },
-      ]);
+      expect(recipient.session.prompts[2]).toBe("Pause the release");
       recipient.session.finishTurn();
       recipient.advance(2000);
       await recipient.settled();
       expect(recipient.session.prompts).toHaveLength(4);
-      expect(recipient.prompt(3)).toEqual([{ from: recipient.senderId, text: "Tests passed" }]);
+      expect(recipient.prompt(3)).toEqual([
+        { from: recipient.senderId, text: "Go ahead and cut the release" },
+        { from: recipient.senderId, text: "Tests passed" },
+      ]);
     } finally {
       await recipient.cleanup();
     }
@@ -5341,14 +5369,16 @@ describe("message order for one recipient", () => {
       await recipient.stop();
       await person;
 
-      // The next prompt is sent after the interrupt's dispatch has ended, so a turn the
-      // interrupt started on its own would show up as a prompt between the two.
+      // The next prompt is sent after the interrupt's dispatch has ended, so it runs alone and
+      // reopens the held interrupt to run after this turn finishes.
       await recipient.personSends("Carry on");
       expect(recipient.session.prompts).toHaveLength(3);
-      expect(recipient.prompt(2)).toEqual([
-        { from: recipient.senderId, text: "Skip the backup" },
-        { from: "person", text: "Carry on" },
-      ]);
+      expect(recipient.session.prompts[2]).toBe("Carry on");
+      recipient.session.finishTurn();
+      recipient.advance(2000);
+      await recipient.settled();
+      expect(recipient.session.prompts).toHaveLength(4);
+      expect(recipient.prompt(3)).toEqual([{ from: recipient.senderId, text: "Skip the backup" }]);
     } finally {
       await recipient.cleanup();
     }
@@ -5415,7 +5445,7 @@ describe("message order for one recipient", () => {
     }
   });
 
-  it("a queued message returns to the queue when the provider rejects the person's turn", async () => {
+  it("a queued message stays in the queue when the provider rejects the person's turn", async () => {
     const recipient = await setupRecipient();
     try {
       await recipient.agentSends("Go ahead and cut the release");
@@ -5425,12 +5455,9 @@ describe("message order for one recipient", () => {
       await expect(recipient.personSends("Pause the release")).rejects.toThrow(
         "Provider is overloaded",
       );
-      expect(recipient.prompt(1)).toEqual([
-        { from: recipient.senderId, text: "Go ahead and cut the release" },
-        { from: "person", text: "Pause the release" },
-      ]);
+      expect(recipient.session.prompts[1]).toBe("Pause the release");
 
-      // The provider never took that prompt, so the steer is delivered on its own.
+      // The provider rejected the person's prompt; the queued steer still dispatches on its own.
       recipient.advance(2000);
       await recipient.settled();
       expect(recipient.session.prompts).toHaveLength(3);
