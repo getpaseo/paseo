@@ -327,6 +327,34 @@ test("preserves skills in a plugin session's command list", async () => {
   }
 });
 
+test("native archive and restore report completion for a capable plugin", async () => {
+  const harness = createProviderHarness({
+    capabilities: [...CAPABILITIES, "session.archive", "session.unarchive"],
+    async handleInput(input, emit) {
+      if (input.type !== "session.archive" && input.type !== "session.unarchive") return false;
+      emit({ type: "request.completed", requestId: input.requestId });
+      return true;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const client = registry.clients()[harness.registration.id]!;
+  const handle = {
+    provider: harness.registration.id,
+    sessionId: 'plugin:{"version":1,"data":{"token":"saved"}}',
+  };
+  try {
+    await expect(client.archiveNativeSession!(handle)).resolves.toBe(true);
+    await expect(client.unarchiveNativeSession!(handle)).resolves.toBe(true);
+    expect(harness.inputs.map((input) => input.type)).toEqual([
+      "session.archive",
+      "session.unarchive",
+    ]);
+  } finally {
+    await registry.shutdown();
+  }
+});
+
 function createRewindProviderHarness(
   options: {
     reuseAnswerId?: boolean;
@@ -2047,8 +2075,8 @@ describe("PluginAgentClientRegistry", () => {
       sessionId: 'plugin:{"version":1,"data":{"token":"root"}}',
       metadata: { pluginProviderPersistence: { version: 1, data: { token: "root" } } },
     };
-    await expect(client.archiveNativeSession?.(persistence)).resolves.toBeUndefined();
-    await expect(client.unarchiveNativeSession?.(persistence)).resolves.toBeUndefined();
+    await expect(client.archiveNativeSession?.(persistence)).resolves.toBe(false);
+    await expect(client.unarchiveNativeSession?.(persistence)).resolves.toBe(false);
     expect(harness.inputs).toEqual([]);
     await registry.shutdown();
   });

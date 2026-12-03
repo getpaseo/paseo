@@ -481,16 +481,18 @@ class ProviderRuntime {
     }
   }
 
-  async archive(persistence: ProviderPersistence): Promise<void> {
+  async archive(persistence: ProviderPersistence): Promise<boolean> {
     const connection = await this.getConnection();
-    if (!connection.capabilities.includes("session.archive")) return;
+    if (!connection.capabilities.includes("session.archive")) return false;
     await this.complete({ type: "session.archive", requestId: randomUUID(), persistence });
+    return true;
   }
 
-  async unarchive(persistence: ProviderPersistence): Promise<void> {
+  async unarchive(persistence: ProviderPersistence): Promise<boolean> {
     const connection = await this.getConnection();
-    if (!connection.capabilities.includes("session.unarchive")) return;
+    if (!connection.capabilities.includes("session.unarchive")) return false;
     await this.complete({ type: "session.unarchive", requestId: randomUUID(), persistence });
+    return true;
   }
 
   close(): Promise<void> {
@@ -1352,12 +1354,12 @@ class PluginAgentClient implements AgentClient {
     };
   }
 
-  async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
-    await this.runtime.archive(decodePersistence(handle));
+  async archiveNativeSession(handle: AgentPersistenceHandle): Promise<boolean> {
+    return this.runtime.archive(decodePersistence(handle));
   }
 
-  async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
-    await this.runtime.unarchive(decodePersistence(handle));
+  async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<boolean> {
+    return this.runtime.unarchive(decodePersistence(handle));
   }
 
   async shutdown(): Promise<void> {

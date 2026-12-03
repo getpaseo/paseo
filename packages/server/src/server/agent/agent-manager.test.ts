@@ -7604,8 +7604,12 @@ test("archiveSnapshot restoring an earlier archive time on a loaded agent keeps 
 
 function createNativeArchiveTestClient() {
   return Object.assign(new TestAgentClient(), {
-    archiveNativeSession: vi.fn(async (_handle: AgentPersistenceHandle) => {}),
-    unarchiveNativeSession: vi.fn(async (_handle: AgentPersistenceHandle) => {}),
+    archiveNativeSession: vi.fn(
+      async (_handle: AgentPersistenceHandle): Promise<boolean | void> => {},
+    ),
+    unarchiveNativeSession: vi.fn(
+      async (_handle: AgentPersistenceHandle): Promise<boolean | void> => {},
+    ),
   });
 }
 
@@ -7770,6 +7774,21 @@ test("shutdown before interactive registration reconciles the native archive on 
         ?.pendingNativeRestore,
     ).toBe(true);
 
+    const skipped = createNativeArchiveTestClient();
+    skipped.archiveNativeSession.mockResolvedValue(false);
+    nextManager.registerClient("codex", skipped);
+    await nextManager.reconcilePendingSendRestores();
+    expect((await nextStorage.get(fixture.agentId))?.pendingNativeRestore).toBe(true);
+    await expect(nextManager.archiveAgent(fixture.agentId)).resolves.toEqual({
+      archivedAt: fixture.archivedAt,
+    });
+    expect(skipped.archiveNativeSession).toHaveBeenCalledTimes(2);
+    expect(
+      (await new AgentStorage(fixture.storagePath, logger).get(fixture.agentId))
+        ?.pendingNativeRestore,
+    ).toBe(true);
+
+    client.archiveNativeSession.mockResolvedValue(true);
     nextManager.registerClient("codex", client);
     await expect(nextManager.archiveAgent(fixture.agentId)).resolves.toEqual({
       archivedAt: fixture.archivedAt,
@@ -7804,6 +7823,31 @@ test("shutdown before interactive registration reconciles the native archive on 
     await fixture.cleanup();
   }
 });
+
+test.each([undefined, true] as const)(
+  "skipped native unarchive keeps recovery intent at its previous value (%s)",
+  async (pendingNativeRestore) => {
+    const fixture = await setupFailedInteractiveRestore();
+    try {
+      const before = (await fixture.storage.get(fixture.agentId))!;
+      await fixture.storage.upsert({ ...before, pendingNativeRestore });
+      fixture.client.unarchiveNativeSession.mockResolvedValue(false);
+      fixture.client.archiveNativeSession.mockResolvedValue(false);
+
+      const { send } = await fixture.beginSend();
+      const during = new AgentStorage(fixture.storagePath, logger);
+      expect(fixture.client.unarchiveNativeSession).toHaveBeenCalledTimes(1);
+      expect((await during.get(fixture.agentId))?.pendingNativeRestore).toBe(pendingNativeRestore);
+
+      fixture.release();
+      await expect(send).rejects.toThrow("Interactive session refused");
+      const after = new AgentStorage(fixture.storagePath, logger);
+      expect((await after.get(fixture.agentId))?.pendingNativeRestore).toBe(pendingNativeRestore);
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
 
 test("archiving an unloaded agent retries pending native archive cleanup", async () => {
   const fixture = await setupFailedInteractiveRestore();
@@ -8082,6 +8126,145 @@ test("workspace archive waits for a provisional restore and rejects its send", a
     fixture.release();
     await Promise.allSettled([archive]);
     await fixture.cleanup();
+  }
+});
+
+test.each(["persisting", "cascading", "archived"] as const)(
+  "a parent that is %s rejects an attached child send paused before restore",
+  async (phase) => {
+    const workdir = mkdtempSync(join(tmpdir(), "parent-archive-before-restore-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new TestAgentClient();
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    const config = { provider: "codex" as const, cwd: workdir };
+    const workspaceId = "wks_restore";
+    const parent = await manager.createAgent(config, undefined, { workspaceId });
+    const childOptions = { workspaceId, labels: { [PARENT_AGENT_ID_LABEL]: parent.id } };
+    const child = await manager.createAgent(config, undefined, childOptions);
+    const sibling = await manager.createAgent(config, undefined, childOptions);
+    const childArchiveTime = "2024-01-01T00:00:00.000Z";
+    const parentArchiveTime = "2024-02-01T00:00:00.000Z";
+    await manager.archiveAgent(child.id, childArchiveTime);
+
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const persistingParent = Promise.withResolvers<void>();
+    const cascadingToSibling = Promise.withResolvers<void>();
+    const releaseArchive = Promise.withResolvers<void>();
+    const get = storage.get.bind(storage);
+    vi.spyOn(storage, "get").mockImplementationOnce(async (id) => {
+      const record = await get(id);
+      readStarted.resolve();
+      await releaseRead.promise;
+      return record;
+    });
+    if (phase === "persisting") {
+      const upsert = storage.upsert.bind(storage);
+      vi.spyOn(storage, "upsert").mockImplementation(async (record) => {
+        if (record.id === parent.id && record.archivedAt === parentArchiveTime) {
+          persistingParent.resolve();
+          await releaseArchive.promise;
+        }
+        await upsert(record);
+      });
+    }
+    if (phase === "cascading") {
+      manager.setAgentArchivedCallback(async (id) => {
+        if (id === sibling.id) {
+          cascadingToSibling.resolve();
+          await releaseArchive.promise;
+        }
+      });
+    }
+
+    const resume = vi.spyOn(client, "resumeSession");
+    const startTurn = vi.spyOn(TestAgentSession.prototype, "startTurn");
+    const send = sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: child.id,
+      prompt: "Continue",
+      logger,
+    });
+    let archive: Promise<{ archivedAt: string }> | undefined;
+    try {
+      await Promise.race([
+        readStarted.promise,
+        send.then(() => {
+          throw new Error("Send completed before reading the archived child");
+        }),
+      ]);
+      expect(manager.hasPendingSendRestore(child.id)).toBe(false);
+      archive = manager.archiveAgent(parent.id, parentArchiveTime);
+      await Promise.race([
+        {
+          persisting: persistingParent.promise,
+          cascading: cascadingToSibling.promise,
+          archived: archive,
+        }[phase],
+        archive,
+      ]);
+      releaseRead.resolve();
+      await expect(send).rejects.toThrow(`Agent is archived: ${child.id}`);
+      expect((await storage.get(child.id))?.archivedAt).toBe(childArchiveTime);
+      expect(manager.getAgent(child.id)).toBeNull();
+      expect(resume).not.toHaveBeenCalled();
+      expect(startTurn).not.toHaveBeenCalled();
+
+      releaseArchive.resolve();
+      await expect(archive).resolves.toEqual({ archivedAt: parentArchiveTime });
+    } finally {
+      releaseRead.resolve();
+      releaseArchive.resolve();
+      await Promise.allSettled([send, archive]);
+      startTurn.mockRestore();
+      await manager.closeAgent(child.id);
+      await manager.closeAgent(sibling.id);
+      await manager.closeAgent(parent.id);
+      await manager.flush();
+      await storage.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("restoring a cross-workspace child detaches it from its archived parent", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "detach-on-agent-restore-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const config = { provider: "codex" as const, cwd: workdir };
+  const parent = await manager.createAgent(config, undefined, { workspaceId: "wks_parent" });
+  const child = await manager.createAgent(config, undefined, {
+    workspaceId: "wks_child",
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.id, keep: "value" },
+  });
+  try {
+    await manager.archiveAgent(child.id);
+    await manager.archiveAgent(parent.id);
+    expect((await storage.get(child.id))?.labels[PARENT_AGENT_ID_LABEL]).toBe(parent.id);
+    await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: child.id,
+      prompt: "Continue",
+      logger,
+    });
+    expect(await storage.get(child.id)).toMatchObject({
+      archivedAt: null,
+      labels: { keep: "value" },
+    });
+    expect((await storage.get(child.id))?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+    expect(manager.getAgent(child.id)?.labels).toEqual({ keep: "value" });
+  } finally {
+    await manager.closeAgent(child.id);
+    await manager.closeAgent(parent.id);
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
   }
 });
 

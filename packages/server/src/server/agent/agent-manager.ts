@@ -1256,6 +1256,7 @@ export class AgentManager {
   private readonly historySessions = new WeakSet<AgentSession>();
   private readonly committedInteractiveSessions = new WeakSet<AgentSession>();
   private readonly sendRestoreAttempts = new Map<string, symbol>();
+  private readonly archivingParents = new Map<string, number>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly pendingSessionCloses = new WeakSet<AgentSession>();
   private readonly runtimeCleanupIdentities = new WeakMap<
@@ -3551,7 +3552,35 @@ export class AgentManager {
     return result;
   }
 
-  private async archiveAgentUnlocked(
+  private markParentArchiving(agentId: string): void {
+    this.archivingParents.set(agentId, (this.archivingParents.get(agentId) ?? 0) + 1);
+  }
+
+  private clearParentArchiving(agentId: string): void {
+    const count = this.archivingParents.get(agentId) ?? 0;
+    if (count > 1) this.archivingParents.set(agentId, count - 1);
+    else this.archivingParents.delete(agentId);
+  }
+
+  private async withParentArchiving<T>(agentId: string, archive: () => Promise<T>): Promise<T> {
+    this.markParentArchiving(agentId);
+    try {
+      return await archive();
+    } finally {
+      this.clearParentArchiving(agentId);
+    }
+  }
+
+  private archiveAgentUnlocked(
+    agentId: string,
+    requestedArchivedAt?: string,
+  ): Promise<{ archivedAt: string }> {
+    return this.withParentArchiving(agentId, () =>
+      this.archiveAgentWithCascade(agentId, requestedArchivedAt),
+    );
+  }
+
+  private async archiveAgentWithCascade(
     agentId: string,
     requestedArchivedAt?: string,
   ): Promise<{ archivedAt: string }> {
@@ -4282,7 +4311,13 @@ export class AgentManager {
     );
   }
 
-  private async archiveSnapshotUnlocked(
+  private archiveSnapshotUnlocked(agentId: string, archivedAt: string): Promise<StoredAgentRecord> {
+    return this.withParentArchiving(agentId, () =>
+      this.archiveSnapshotWithCascade(agentId, archivedAt),
+    );
+  }
+
+  private async archiveSnapshotWithCascade(
     agentId: string,
     archivedAt: string,
   ): Promise<StoredAgentRecord> {
@@ -4348,7 +4383,7 @@ export class AgentManager {
 
     let nextRecord: StoredAgentRecord;
     try {
-      await this.syncNativeArchiveState(record.provider, record.persistence, "restore");
+      await this.restoreNativeArchiveState(record.provider, record.persistence);
 
       const { pendingNativeRestore: _pendingNativeRestore, ...restoredRecord } = record;
       nextRecord = {
@@ -4388,6 +4423,33 @@ export class AgentManager {
     }
   }
 
+  private async resolveParentForSendRestoreUnlocked(
+    child: StoredAgentRecord,
+  ): Promise<{ detachParent: boolean }> {
+    const parentAgentId = getParentAgentIdFromLabels(child.labels);
+    if (!parentAgentId) return { detachParent: false };
+
+    const storedParent = await this.registry?.get(parentAgentId);
+    const liveParent = this.agents.get(parentAgentId);
+    const retiredInternalParent = this.getRetiredInternalAgent(parentAgentId);
+    if (
+      !this.archivingParents.has(parentAgentId) &&
+      !retiredInternalParent &&
+      !storedParent?.archivedAt
+    ) {
+      return { detachParent: false };
+    }
+
+    const workspaceId =
+      liveParent?.workspaceId ??
+      retiredInternalParent?.record.workspaceId ??
+      storedParent?.workspaceId;
+    if (!shouldDetachFromArchivedParent({ workspaceId }, child)) {
+      throw new Error(`Agent is archived: ${child.id}`);
+    }
+    return { detachParent: true };
+  }
+
   private async beginSendRestoreUnlocked(agentId: string, attempt: symbol): Promise<boolean> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
@@ -4399,15 +4461,22 @@ export class AgentManager {
     let pendingRecord: StoredAgentRecord | undefined;
     try {
       await this.assertSendRestoreWorkspaceAvailable(record.workspaceId);
+      await this.resolveParentForSendRestoreUnlocked(record);
       if (this.agents.has(agentId)) {
         closedAgent = await this.closeAgentRuntime(agentId, undefined, { emitState: false });
       }
-      if (record.persistence && this.clients.get(record.provider)?.unarchiveNativeSession) {
+      const client = this.clients.get(record.provider);
+      if (record.persistence && client?.unarchiveNativeSession) {
         const current = (await registry.get(agentId)) ?? record;
         pendingRecord = { ...current, pendingNativeRestore: true };
         await registry.upsert(pendingRecord);
+        const unarchived = await client.unarchiveNativeSession(record.persistence);
+        // A skipped restore creates no new recovery intent. Preserve any older intent.
+        if (unarchived === false && !current.pendingNativeRestore) {
+          await registry.upsert(current);
+          pendingRecord = undefined;
+        }
       }
-      await this.syncNativeArchiveState(record.provider, record.persistence, "restore");
     } catch (error) {
       this.sendRestoreAttempts.delete(agentId);
       if (pendingRecord) {
@@ -4444,6 +4513,8 @@ export class AgentManager {
           throw new Error(`Agent is archived: ${agentId}`);
         }
         await this.assertSendRestoreWorkspaceAvailable(current.workspaceId);
+        const { detachParent } = await this.resolveParentForSendRestoreUnlocked(current);
+        if (detachParent) await this.detachAgentUnlocked(agentId);
       });
     } catch (error) {
       if (archivedAt === null) throw error;
@@ -6510,14 +6581,20 @@ export class AgentManager {
     this.assertAgentRegistrationActive(agent);
     if (!existing?.archivedAt) return false;
     await this.assertSendRestoreWorkspaceAvailable(existing.workspaceId);
+    const { detachParent } = await this.resolveParentForSendRestoreUnlocked(existing);
     this.assertAgentRegistrationActive(agent);
     const { pendingNativeRestore: _pendingNativeRestore, ...restoredRecord } = existing;
+    const labels = detachParent
+      ? applyRecordPatch(existing.labels, detachedAgentLabelPatch(existing.labels))
+      : existing.labels;
     const committedRecord = {
       ...restoredRecord,
+      labels,
       archivedAt: null,
       updatedAt: this.nextStoredUpdatedAt(existing),
     };
     await registry.upsert(committedRecord);
+    if (detachParent) agent.labels = labels;
     agent.updatedAt = new Date(committedRecord.updatedAt);
     return true;
   }
@@ -8593,16 +8670,11 @@ export class AgentManager {
     return client;
   }
 
-  private async syncNativeArchiveState(
+  private async restoreNativeArchiveState(
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
-    state: "archive" | "restore",
   ): Promise<void> {
-    if (state === "archive") {
-      await this.tryArchiveNativeSession(provider, persistence);
-    } else if (persistence) {
-      await this.clients.get(provider)?.unarchiveNativeSession?.(persistence);
-    }
+    if (persistence) await this.clients.get(provider)?.unarchiveNativeSession?.(persistence);
   }
 
   private async tryArchiveNativeSession(
@@ -8614,8 +8686,8 @@ export class AgentManager {
     const client = this.clients.get(provider);
     if (!client?.archiveNativeSession) return !options?.requireProvider;
     try {
-      await client.archiveNativeSession(persistence);
-      return true;
+      const archived = await client.archiveNativeSession(persistence);
+      return archived !== false || !options?.requireProvider;
     } catch (error) {
       this.logger.warn(
         { error, provider, sessionId: persistence.sessionId },
