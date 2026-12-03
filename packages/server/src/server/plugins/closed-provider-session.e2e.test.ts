@@ -64,6 +64,7 @@ const provider: ProviderRegistration = {
   id: ${JSON.stringify(PROVIDER_ID)},
   label: "Closing provider",
   async connect() {
+    if (MODE === "native-recovery") await appendFile(join(CONTROL_DIR, "native-connections"), "x");
     let listener: ((event: ProviderEvent) => void) | null = null;
     const emit = (event: ProviderEvent) => listener?.(event);
     let turn = 0;
@@ -331,6 +332,12 @@ test("startup serves workspaces with eight pending native archives and fences la
     const workspaceReadyAt = Date.now();
 
     await next.daemon.agentManager.flush();
+    const connectionsBeforeReplacement = (await readFile(flag("native-connections"), "utf8"))
+      .length;
+    const { config } = await nextClient.patchDaemonConfig({
+      providers: { [PROVIDER_ID]: { label: "Renamed Closing Provider" } },
+    });
+    expect(config.providers?.[PROVIDER_ID]?.label).toBe("Renamed Closing Provider");
     const started = (await readFile(flag("archive-starts"), "utf8"))
       .trim()
       .split("\n")
@@ -353,6 +360,9 @@ test("startup serves workspaces with eight pending native archives and fences la
     expect(target).toBeDefined();
     await expect(next.daemon.agentManager.unarchiveSnapshot(target.id)).rejects.toThrow(
       /Timed out (restoring native session|waiting for pending native archive)/,
+    );
+    expect((await readFile(flag("native-connections"), "utf8")).length).toBeGreaterThan(
+      connectionsBeforeReplacement,
     );
     expect(await readFile(flag("native-events"), "utf8")).toBe("");
     expect(await readStored(target.id)).toMatchObject({

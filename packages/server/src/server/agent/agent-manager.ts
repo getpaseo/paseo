@@ -2329,6 +2329,7 @@ export class AgentManager {
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+    await this.waitForPendingNativeOperations(handle.provider, handle);
     const session = await client.resumeSession(
       handle,
       providerLaunchConfig,
@@ -3150,6 +3151,7 @@ export class AgentManager {
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+      await this.waitForPendingNativeOperations(provider, handle);
       session = handle
         ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
         : await client.createSession(providerLaunchConfig, launchContext);
@@ -8768,6 +8770,23 @@ export class AgentManager {
       signal,
     });
     if (result === "timed_out") throw new Error(message);
+  }
+
+  private async waitForPendingNativeOperations(
+    provider: AgentProvider,
+    persistence: AgentPersistenceHandle | null | undefined,
+  ): Promise<void> {
+    if (!persistence) return;
+    const key = this.nativeOperationKey(provider, persistence);
+    while (true) {
+      const archive = this.pendingNativeArchives.get(key);
+      const restore = this.pendingNativeRestores.get(key);
+      if (!archive && !restore) return;
+      await Promise.all([
+        this.waitForPendingNativeOperation(archive, "Timed out waiting for pending native archive"),
+        this.waitForPendingNativeOperation(restore, "Timed out waiting for pending native restore"),
+      ]);
+    }
   }
 
   private async waitForPendingNativeArchive(

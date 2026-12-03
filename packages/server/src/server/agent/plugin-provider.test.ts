@@ -442,6 +442,114 @@ test.each([false, true])(
   },
 );
 
+test.each(["terminal reply", "connection retirement"] as const)(
+  "a replacement client keeps the native fence until %s",
+  async (settlement) => {
+    const archiveStarted = Promise.withResolvers<string>();
+    const restoreStarted = Promise.withResolvers<string>();
+    const closeStarted = Promise.withResolvers<void>();
+    const finishClose = Promise.withResolvers<void>();
+    const capabilities = [
+      ...CAPABILITIES,
+      "session.archive",
+      "session.unarchive",
+      "request.cancel",
+    ] as const;
+    const older = createProviderHarness({
+      capabilities,
+      async handleInput(input) {
+        if (input.type !== "session.archive") return false;
+        archiveStarted.resolve(input.requestId);
+        return true;
+      },
+    });
+    const newer = createProviderHarness({
+      capabilities,
+      async handleInput(input) {
+        if (input.type !== "session.unarchive") return false;
+        restoreStarted.resolve(input.requestId);
+        return true;
+      },
+    });
+    let connected = false;
+    const registration: ProviderRegistration = {
+      ...older.registration,
+      async connect(options) {
+        if (connected) return newer.registration.connect(options);
+        connected = true;
+        const connection = await older.registration.connect(options);
+        return {
+          ...connection,
+          async close() {
+            closeStarted.resolve();
+            await finishClose.promise;
+            await connection.close();
+          },
+        };
+      },
+    };
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+    registry.replace([registration]);
+    const { id } = registration;
+    const client1 = registry.definitions()[id]!.createClient(logger, {});
+    const handle = {
+      provider: id,
+      sessionId: 'plugin:{"version":1,"data":{"token":"saved"}}',
+    };
+    const controller = new AbortController();
+    const archive = client1.archiveNativeSession!(handle, { signal: controller.signal });
+    let restore: Promise<boolean | void> | undefined;
+    let opening: ReturnType<AgentClient["resumeSession"]> | undefined;
+    try {
+      const requestId = await archiveStarted.promise;
+      controller.abort(new Error("Archive deadline elapsed"));
+      await expect(archive).rejects.toThrow("Archive deadline elapsed");
+
+      if (settlement === "connection retirement") {
+        registry.replace([newer.registration]);
+        await closeStarted.promise;
+      }
+      const client2 = registry.definitions()[id]!.createClient(logger, {});
+      expect(await client2.isAvailable()).toBe(true);
+      const abortRestore = new AbortController();
+      const canceledRestore = client2.unarchiveNativeSession!(handle, {
+        signal: abortRestore.signal,
+      });
+      const rejectedRestore = expect(canceledRestore).rejects.toThrow("Restore deadline elapsed");
+      restore = client2.unarchiveNativeSession!(handle);
+      void restore.catch(() => undefined);
+      opening = client2.resumeSession(handle, { cwd: tmpdir() });
+      void opening.catch(() => undefined);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      abortRestore.abort(new Error("Restore deadline elapsed"));
+      await rejectedRestore;
+      expect(older.inputs.map((input) => input.type)).toEqual(["session.archive"]);
+      expect(newer.inputs).toEqual([]);
+
+      if (settlement === "terminal reply") {
+        older.emit({ type: "request.completed", requestId });
+      } else {
+        finishClose.resolve();
+      }
+      const restoreRequestId = await restoreStarted.promise;
+      expect(newer.inputs.map((input) => input.type)).toEqual(["session.unarchive"]);
+      newer.emit({ type: "request.completed", requestId: restoreRequestId });
+      await expect(restore).resolves.toBe(true);
+      const session = await opening;
+      expect(newer.inputs.map((input) => input.type)).toEqual([
+        "session.unarchive",
+        "session.open",
+      ]);
+      await session.close();
+    } finally {
+      finishClose.resolve();
+      await registry.shutdown();
+      await Promise.allSettled([archive, restore, opening]);
+    }
+  },
+);
+
 function createRewindProviderHarness(
   options: {
     reuseAnswerId?: boolean;

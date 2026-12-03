@@ -201,6 +201,12 @@ function nativePersistenceKey(persistence: ProviderPersistence): string {
   });
 }
 
+interface SharedNativeOperations {
+  dispatchedArchives: Map<string, Promise<void>>;
+  dispatchedRestores: Map<string, Promise<void>>;
+  queuedWaiters: Map<string, Set<Promise<void>>>;
+}
+
 class ProviderRuntime {
   private connection: ProviderConnection | null = null;
   connectedLaunch: ProviderLaunch | undefined;
@@ -218,8 +224,6 @@ class ProviderRuntime {
     ) => void
   >();
   private readonly requests = new Map<string, PendingRequest>();
-  private readonly pendingNativeArchives = new Map<string, Promise<void>>();
-  private readonly pendingNativeRestores = new Map<string, Promise<void>>();
   private readonly sessionRequests = new Map<string, string>();
   private readonly pendingOpenDescendants = new Map<string, PendingOpenDescendantState>();
   private readonly pendingOpenDescendantsByRoot = new Map<
@@ -229,7 +233,8 @@ class ProviderRuntime {
 
   constructor(
     private readonly registration: ProviderRegistration,
-    private readonly runtimeSettings?: ProviderRuntimeSettings,
+    private readonly runtimeSettings: ProviderRuntimeSettings | undefined,
+    private readonly nativeOperations: SharedNativeOperations,
   ) {}
 
   /** The launch after overrides, and where its executable resolves. */
@@ -510,10 +515,13 @@ class ProviderRuntime {
 
   private async waitForNativeOperationsBeforeOpen(persistence: ProviderPersistence): Promise<void> {
     const key = nativePersistenceKey(persistence);
+    const { dispatchedArchives, dispatchedRestores, queuedWaiters } = this.nativeOperations;
     const pending = () =>
-      [this.pendingNativeArchives.get(key), this.pendingNativeRestores.get(key)].filter(
-        (operation) => operation !== undefined,
-      );
+      [
+        dispatchedArchives.get(key),
+        dispatchedRestores.get(key),
+        ...(queuedWaiters.get(key) ?? []),
+      ].filter((operation) => operation !== undefined);
     let operations = pending();
     if (operations.length === 0) return;
     const signal = AbortSignal.timeout(NATIVE_ARCHIVE_SESSION_TIMEOUT_MS);
@@ -531,20 +539,41 @@ class ProviderRuntime {
     signal?.throwIfAborted();
     const connection = await raceAbort(signal, this.getConnection());
     const key = nativePersistenceKey(persistence);
+    const { dispatchedArchives, dispatchedRestores, queuedWaiters } = this.nativeOperations;
     const archiving = type === "session.archive";
-    const pending = archiving ? this.pendingNativeArchives : this.pendingNativeRestores;
-    const opposite = archiving ? this.pendingNativeRestores : this.pendingNativeArchives;
-    const previous = opposite.get(key);
-    if (!connection.capabilities.includes(type)) {
-      if (previous)
+    const same = archiving ? dispatchedArchives : dispatchedRestores;
+    const opposite = archiving ? dispatchedRestores : dispatchedArchives;
+    const waiters = queuedWaiters.get(key) ?? new Set<Promise<void>>();
+    const gate = deferred<void>();
+    queuedWaiters.set(key, waiters);
+    waiters.add(gate.promise);
+
+    let rpc: Promise<void>;
+    try {
+      let previous = opposite.get(key);
+      while (previous) {
         await raceAbort(
           signal,
           previous.catch(() => undefined),
         );
-      return false;
+        previous = opposite.get(key);
+      }
+      signal?.throwIfAborted();
+      if (this.closed) throw new Error("Provider closed");
+      if (!connection.capabilities.includes(type)) return false;
+      rpc = this.joinPendingNativeRequest(same, key, {
+        type,
+        requestId: randomUUID(),
+        persistence,
+      });
+    } finally {
+      // Publish the dispatched write before releasing the caller's pre-dispatch gate.
+      waiters.delete(gate.promise);
+      if (waiters.size === 0) queuedWaiters.delete(key);
+      gate.resolve(undefined);
     }
-    const input = { type, requestId: randomUUID(), persistence };
-    await raceAbort(signal, this.joinPendingNativeRequest(pending, key, input, previous, signal));
+
+    await raceAbort(signal, rpc);
     return true;
   }
 
@@ -552,21 +581,17 @@ class ProviderRuntime {
     pending: Map<string, Promise<void>>,
     key: string,
     input: ProviderInput & { requestId: string },
-    previous: Promise<void> | undefined,
-    signal: AbortSignal | undefined,
   ): Promise<void> {
     const existing = pending.get(key);
     if (existing) return existing;
     const operation = (async () => {
-      if (previous)
-        await raceAbort(
-          signal,
-          previous.catch(() => undefined),
-        );
-      signal?.throwIfAborted();
-      // request.cancel does not acknowledge that a native write stopped. Keep
-      // the original request alive until its terminal reply or provider close.
-      await this.complete(input);
+      try {
+        // Cancelling a caller's wait does not stop the native write.
+        await this.complete(input);
+      } finally {
+        // Closing rejects the request locally before the provider stops writing.
+        if (this.closePromise) await this.closePromise.catch(() => undefined);
+      }
     })();
     pending.set(key, operation);
     const clear = () => {
@@ -591,10 +616,6 @@ class ProviderRuntime {
     this.pendingOpenDescendants.clear();
     this.pendingOpenDescendantsByRoot.clear();
     this.sessionListeners.clear();
-    for (const request of this.requests.values()) request.reject(new Error("Provider closed"));
-    this.requests.clear();
-    this.pendingNativeArchives.clear();
-    this.pendingNativeRestores.clear();
     this.closePromise = Promise.all([
       connection?.close(),
       connecting?.then(
@@ -602,6 +623,8 @@ class ProviderRuntime {
         () => undefined,
       ),
     ]).then(() => undefined);
+    for (const request of this.requests.values()) request.reject(new Error("Provider closed"));
+    this.requests.clear();
     return this.closePromise;
   }
 
@@ -1176,6 +1199,8 @@ interface AdaptedPluginProvider {
 /** Owns the complete plugin-provider adaptation behind the existing core provider boundary. */
 export class PluginAgentClientRegistry {
   private readonly providers = new Map<string, AdaptedPluginProvider>();
+  private readonly nativeOperations = new Map<string, SharedNativeOperations>();
+  private readonly retiringProviders = new Set<Promise<void>>();
 
   constructor(private readonly logger: Logger) {}
 
@@ -1191,19 +1216,37 @@ export class PluginAgentClientRegistry {
     for (const [id, adapted] of this.providers) {
       if (incoming.get(id) === adapted.registration) continue;
       this.providers.delete(id);
-      void Promise.all([...adapted.clients].map((client) => client.shutdown())).catch((error) => {
-        this.logger.warn({ err: error, provider: id }, "Failed to stop plugin provider");
+      const retiring = Promise.allSettled(
+        [...adapted.clients].map((client) => client.shutdown()),
+      ).then((results) => {
+        for (const result of results) {
+          if (result.status === "rejected") {
+            this.logger.warn(
+              { err: result.reason, provider: id },
+              "Failed to stop plugin provider",
+            );
+          }
+        }
+        return undefined;
       });
+      this.retiringProviders.add(retiring);
+      void retiring.then(() => this.retiringProviders.delete(retiring));
     }
 
     for (const [id, registration] of incoming) {
       if (this.providers.has(id)) continue;
-      const client = new PluginAgentClient(registration);
+      const shared = this.nativeOperations.get(id) ?? {
+        dispatchedArchives: new Map(),
+        dispatchedRestores: new Map(),
+        queuedWaiters: new Map(),
+      };
+      this.nativeOperations.set(id, shared);
+      const client = new PluginAgentClient(registration, undefined, shared);
       const clients = new Set([client]);
       const definition = createPluginProviderDefinition(
         registration,
         (_logger, runtimeSettings) => {
-          const configuredClient = new PluginAgentClient(registration, runtimeSettings);
+          const configuredClient = new PluginAgentClient(registration, runtimeSettings, shared);
           clients.add(configuredClient);
           return configuredClient;
         },
@@ -1229,9 +1272,11 @@ export class PluginAgentClientRegistry {
   async shutdown(): Promise<void> {
     const providers = [...this.providers.values()];
     this.providers.clear();
-    await Promise.all(
-      providers.flatMap(({ clients }) => [...clients].map((client) => client.shutdown())),
-    );
+    await Promise.all([
+      ...this.retiringProviders,
+      ...providers.flatMap(({ clients }) => [...clients].map((client) => client.shutdown())),
+    ]);
+    this.nativeOperations.clear();
   }
 }
 
@@ -1274,12 +1319,16 @@ class PluginAgentClient implements AgentClient {
   readonly installation?: AgentClientInstallation;
   readonly supportsLaunchWrap: boolean;
 
-  constructor(registration: ProviderRegistration, runtimeSettings?: ProviderRuntimeSettings) {
+  constructor(
+    registration: ProviderRegistration,
+    runtimeSettings: ProviderRuntimeSettings | undefined,
+    nativeOperations: SharedNativeOperations,
+  ) {
     this.provider = registration.id;
     this.label = registration.label;
     this.catalogRefresh = registration.catalogRefresh;
     this.supportsLaunchWrap = registration.launchWrap === true;
-    this.runtime = new ProviderRuntime(registration, runtimeSettings);
+    this.runtime = new ProviderRuntime(registration, runtimeSettings, nativeOperations);
     if (registration.getCatalogCacheKey)
       this.getCatalogCacheKey = (options) => this.runtime.catalogCacheKey(options);
     const installation = registration.installation;

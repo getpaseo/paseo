@@ -7876,16 +7876,37 @@ test("a native archive that ignores abort stays ordered with archive retry and r
     await manager.reconcilePendingSendRestores();
     expect(archive.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     await expect(manager.archiveAgent(id)).resolves.toEqual({ archivedAt });
+    const replacementRestore = vi
+      .fn<NonNullable<AgentClient["unarchiveNativeSession"]>>()
+      .mockResolvedValue(true);
+    const replacement = Object.assign(new TestAgentClient(), {
+      unarchiveNativeSession: replacementRestore,
+    });
+    const resume = vi.spyOn(replacement, "resumeSession");
+    manager.registerClient("codex", replacement);
+    const loadHistory = () =>
+      ensureAgentLoaded(id, {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+        purpose: "history",
+      });
+
+    await expect(loadHistory()).rejects.toThrow("Timed out waiting for pending native archive");
     await expect(manager.unarchiveSnapshot(id)).rejects.toThrow(
       "Timed out waiting for pending native archive",
     );
     expect(archive).toHaveBeenCalledTimes(1);
     expect(restore).not.toHaveBeenCalled();
+    expect(replacementRestore).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
     expect(await storage.get(id)).toMatchObject({ archivedAt, pendingNativeRestore: true });
 
     releaseNativeArchive.resolve(true);
+    await loadHistory();
+    expect(resume).toHaveBeenCalledTimes(1);
     await expect(manager.unarchiveSnapshot(id)).resolves.toBe(true);
-    expect(restore).toHaveBeenCalledTimes(1);
+    expect(replacementRestore).toHaveBeenCalledTimes(1);
     expect((await storage.get(id))?.archivedAt).toBeNull();
     expect((await storage.get(id))?.pendingNativeRestore).toBeUndefined();
   } finally {
