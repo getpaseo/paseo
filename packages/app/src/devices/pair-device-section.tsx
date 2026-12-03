@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import * as QRCode from "qrcode";
 import { SvgXml } from "react-native-svg";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Network, RotateCw, ShieldCheck } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -15,6 +15,7 @@ import { useFetchQuery } from "@/data/query";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { daemonDeviceStatusQueryKey } from "./daemon-device-status";
 import type { Theme } from "@/styles/theme";
 import {
   EditingTextInput as TextInput,
@@ -46,6 +47,7 @@ export function PairDeviceSection({ serverId, onClose }: PairDeviceSectionProps)
   const isDisconnected =
     runtimeSnapshot?.connectionStatus === "offline" ||
     runtimeSnapshot?.connectionStatus === "error";
+  const queryClient = useQueryClient();
   const { patchConfig } = useDaemonConfig(serverId);
   const [copied, setCopied] = useState(false);
   const serverFeatures = client?.getLastServerInfoMessage()?.features;
@@ -71,6 +73,7 @@ export function PairDeviceSection({ serverId, onClose }: PairDeviceSectionProps)
       }
       const config = await patchConfig({ relay: { enabled: true } });
       if (!config) throw new Error(t("workspace.terminal.hostDisconnected"));
+      void queryClient.invalidateQueries({ queryKey: daemonDeviceStatusQueryKey(serverId) });
       return pairingQuery.refetch();
     },
   });

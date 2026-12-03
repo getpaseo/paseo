@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -14,11 +14,15 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/contexts/toast-context";
-import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
+import {
+  useDaemonDeviceStatus,
+  type DaemonDeviceStatusPayload,
+  type HostClient,
+} from "./daemon-device-status";
 import { describeTailscale } from "./tailscale-hint";
 import { resolveTailscaleControlState } from "./tailscale-state";
 
@@ -26,8 +30,6 @@ const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
 // A product name, the same in every language.
 const LABEL = "Tailscale";
-
-type HostClient = NonNullable<ReturnType<typeof useHostRuntimeClient>>;
 
 /**
  * Turns Tailscale on or off for a host and shows the address a phone on the tailnet adds. Renders
@@ -163,30 +165,21 @@ interface TailscaleChange {
  */
 function useTailscale(serverId: string, client: HostClient) {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const queryKey = useMemo(() => ["tailscale-status", serverId], [serverId]);
-  const fetchStatus = useCallback(async () => {
-    const { tailscale } = await client.getDaemonStatus({ includeProviders: false });
-    if (!tailscale) throw new Error("Host did not report Tailscale status");
-    return tailscale;
-  }, [client]);
-
-  const query = useFetchQuery({
-    queryKey,
-    queryFn: fetchStatus,
-    // Tailscale can come up after the host does; polling and returning to the window pick it up.
-    refetchInterval: 2_000,
-    refetchOnWindowFocus: true,
-    staleTimeMs: 0,
-    dataShape: "value",
-  });
+  const { query, queryKey, queryClient, fetchStatus } = useDaemonDeviceStatus(
+    serverId,
+    client,
+    true,
+  );
 
   const change = useMutation({
     mutationFn: async ({ enabled, confirmed }: TailscaleChange) => {
       await queryClient.cancelQueries({ queryKey });
       return client.setTailscaleEnabled(enabled, confirmed);
     },
-    onSuccess: (result) => queryClient.setQueryData(queryKey, result.tailscale),
+    onSuccess: (result) =>
+      queryClient.setQueryData<DaemonDeviceStatusPayload>(queryKey, (previous) =>
+        previous ? { ...previous, tailscale: result.tailscale } : previous,
+      ),
   });
 
   const refreshMutation = useMutation({
@@ -194,14 +187,14 @@ function useTailscale(serverId: string, client: HostClient) {
       await queryClient.cancelQueries({ queryKey });
       return fetchStatus();
     },
-    onSuccess: (tailscale) => queryClient.setQueryData(queryKey, tailscale),
+    onSuccess: (next) => queryClient.setQueryData(queryKey, next),
   });
 
-  const status = query.data;
+  const status = query.data?.tailscale;
   const control = resolveTailscaleControlState({
     status,
     statusUpdatedAt: query.dataUpdatedAt,
-    statusError: query.isError,
+    statusError: query.isError || (query.data !== undefined && !status),
     changePending: change.isPending,
     changePendingEnabled: change.variables?.enabled,
     changeError: change.isError,

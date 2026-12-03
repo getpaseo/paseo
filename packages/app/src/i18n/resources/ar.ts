@@ -1998,7 +1998,22 @@ export const ar: TranslationResources = {
     waysToConnect: "طرق الاتصال",
     docs: "الوثائق",
     docsAccessibility: "افتح وثائق الاتصال",
-    relay: { title: "التتابع", hint: "دون إعداد، مشفّر من طرف إلى طرف، امسح رمز QR" },
+    relay: {
+      title: "التتابع",
+      hint: "دون إعداد، مشفّر من طرف إلى طرف، امسح رمز QR",
+      connected: "متصل",
+      connecting: "جارٍ الاتصال…",
+      disconnected: "غير متصل",
+      disconnectedHint: "قناة التحكم في التتابع غير متصلة. جارٍ إعادة الاتصال…",
+      errors: {
+        readyTimeout: "انتهت مهلة انتظار جاهزية اتصال تحكم التتابع.",
+        staleTimeout: "انتهت مهلة اتصال تحكم التتابع.",
+        pingFailed: "فشل نبض التحقق لقناة تحكم التتابع.",
+        socketError: "فشل اتصال تحكم التتابع.",
+        socketClosed: "أُغلق اتصال تحكم التتابع.",
+      },
+      off: "متوقف",
+    },
     tailscale: {
       hint: "اتصال مباشر عبر شبكة tailnet الخاصة بك، أدخل عنوانًا",
       unavailable: "Tailscale لا يعمل على هذا المضيف",

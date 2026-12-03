@@ -4,6 +4,8 @@ import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
 import type {
   DaemonClientsSnapshot,
+  RelayControlErrorCode,
+  RelayControlState,
   SessionInboundMessage,
   SessionOutboundMessage,
 } from "../../messages.js";
@@ -40,6 +42,18 @@ export interface DaemonRuntimeConfig {
     useTls: boolean;
     publicUseTls: boolean;
     requireProtectedSecurity?: boolean;
+  } | null;
+  getRelayStatus?: () => {
+    enabled: boolean;
+    endpoint: string;
+    publicEndpoint: string;
+    useTls: boolean;
+    publicUseTls: boolean;
+    requireProtectedSecurity?: boolean;
+    controlConnected?: boolean;
+    controlState?: RelayControlState;
+    lastControlMessageAt?: string | null;
+    lastErrorCode?: RelayControlErrorCode | null;
   } | null;
 }
 
@@ -286,7 +300,10 @@ export class DaemonSession {
           nodePath: process.execPath,
           startedAt: pidInfo?.startedAt ?? null,
           listen: this.daemonRuntimeConfig?.listen ?? null,
-          relay: this.daemonRuntimeConfig?.getRelayConfig() ?? null,
+          relay:
+            this.daemonRuntimeConfig?.getRelayStatus?.() ??
+            this.daemonRuntimeConfig?.getRelayConfig() ??
+            null,
           providers,
           terminalCleanupUnconfirmed,
           ...listenStatus,

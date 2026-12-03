@@ -13,6 +13,7 @@ import {
   coalesceTimelineRetirements,
   foldTimelineRow,
   mergeAssistantEntries,
+  normalizeAgentTimelineItem,
   selectProjectedEntriesAfter,
   type ProjectedTimelinePageOptions,
   type ProjectedTimelinePageSelection,
@@ -880,7 +881,9 @@ function insertText(
 }
 
 function parseRow(record: Pick<RowRecord, "row">): ProjectedTimelineRow {
-  return JSON.parse(record.row) as ProjectedTimelineRow;
+  const row = JSON.parse(record.row) as ProjectedTimelineRow;
+  const item = normalizeAgentTimelineItem(row.item);
+  return item === row.item ? row : { ...row, item };
 }
 
 /** Fills a parsed text row's text from its chunks. */

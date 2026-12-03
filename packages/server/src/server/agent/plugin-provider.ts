@@ -82,6 +82,7 @@ import {
   type ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
 import { ImportedHistory } from "./provider-session-import.js";
+import { normalizeAgentTimelineItem } from "./timeline-projection.js";
 import { readPluginOptionState } from "./plugin-provider-options.js";
 import {
   buildCommandResolutionDiagnosticRows,
@@ -2376,7 +2377,7 @@ function mapTimelineItem(
       data: item.data,
     };
   }
-  return withoutIdentity as AgentTimelineItem;
+  return normalizeAgentTimelineItem(withoutIdentity as AgentTimelineItem);
 }
 
 function rememberRevertToken(

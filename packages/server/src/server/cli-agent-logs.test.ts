@@ -602,3 +602,74 @@ test("text tail retains older items when curation merges across turns", async ()
     await ctx.cleanup();
   }
 }, 120_000);
+
+test("failed tool_call with null error is normalized for strict clients and paseo logs --json", async () => {
+  const ctx = await createDaemonTestContext();
+  try {
+    const agent = await ctx.client.createAgent({ provider: "codex", cwd: ctx.daemon.paseoHome });
+    // Simulate a legacy or third-party row stored with status: "failed" and error: null.
+    await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
+      type: "tool_call",
+      callId: "null-err-call",
+      name: "shell",
+      status: "failed",
+      error: null,
+      detail: { type: "unknown", input: null, output: null },
+    } as unknown as Parameters<typeof ctx.daemon.daemon.agentManager.appendTimelineItem>[1]);
+
+    // Strict client validation (Desktop/Web App) succeeds with coerced error.
+    const timeline = await ctx.client.fetchAgentTimeline(agent.id, {
+      direction: "tail",
+      limit: 0,
+      projection: "projected",
+    });
+    assert.strictEqual(timeline.entries.length, 1);
+    assert.deepStrictEqual(timeline.entries[0]?.item, {
+      type: "tool_call",
+      callId: "null-err-call",
+      name: "shell",
+      status: "failed",
+      error: { message: "Tool call failed" },
+      detail: { type: "unknown", input: null, output: null },
+    });
+
+    const args = [
+      "--no-warnings",
+      "--conditions=source",
+      "--import",
+      import.meta.resolve("tsx"),
+      fileURLToPath(new URL("../../../cli/src/index.ts", import.meta.url)),
+      "--host",
+      `127.0.0.1:${ctx.daemon.port}`,
+      "logs",
+      agent.id,
+      "--json",
+    ];
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, args, {
+      cwd: ctx.daemon.paseoHome,
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
+        ),
+        HOME: ctx.daemon.paseoHome,
+        USERPROFILE: ctx.daemon.paseoHome,
+      },
+      timeout: 15_000,
+    });
+    assert.strictEqual(stderr, "");
+    const parsed = JSON.parse(stdout) as { agentId: string; items: Array<Record<string, unknown>> };
+    assert.strictEqual(parsed.agentId, agent.id);
+    assert.deepStrictEqual(parsed.items, [
+      {
+        type: "tool_call",
+        callId: "null-err-call",
+        name: "shell",
+        status: "failed",
+        error: { message: "Tool call failed" },
+        detail: { type: "unknown", input: null, output: null },
+      },
+    ]);
+  } finally {
+    await ctx.cleanup();
+  }
+}, 60_000);

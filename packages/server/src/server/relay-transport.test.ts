@@ -273,4 +273,73 @@ describe("relay-transport control lifecycle", () => {
     expect(relay.sockets[0]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
     expect(relay.sockets[1]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
   });
+
+  test("exposes fixed controlState, controlConnected, lastControlMessageAt, and lastErrorCode across lifecycle transitions", async () => {
+    vi.useFakeTimers();
+    const logger = createMockLogger();
+    const controller = startRelayTransport({
+      logger: logger as unknown as pino.Logger,
+      attachSocket: async () => {},
+      relayEndpoint: "relay.paseo.sh:443",
+      relayUseTls: true,
+      serverId: "srv_test",
+      createWebSocket: relay.createWebSocket,
+    });
+    controllers.push(controller);
+
+    expect(controller.getStatus()).toEqual({
+      controlConnected: false,
+      controlState: "connecting",
+      lastControlMessageAt: null,
+      lastErrorCode: null,
+    });
+
+    const firstControl = relay.sockets[0];
+    firstControl.open();
+    expect(controller.getStatus()).toEqual({
+      controlConnected: false,
+      controlState: "connecting",
+      lastControlMessageAt: null,
+      lastErrorCode: null,
+    });
+
+    firstControl.message(JSON.stringify({ type: "sync", connectionIds: [] }));
+    const readyStatus = controller.getStatus();
+    expect(readyStatus.controlConnected).toBe(true);
+    expect(readyStatus.controlState).toBe("connected");
+    expect(readyStatus.lastControlMessageAt).toEqual(expect.any(String));
+    expect(readyStatus.lastErrorCode).toBeNull();
+
+    vi.advanceTimersByTime(40_000);
+    expect(controller.getStatus()).toMatchObject({
+      controlConnected: false,
+      controlState: "disconnected",
+      lastErrorCode: "stale_timeout",
+    });
+
+    vi.advanceTimersByTime(1_000);
+    const reconnected = relay.sockets[1];
+    expect(reconnected).toBeDefined();
+    reconnected.open();
+    reconnected.message(JSON.stringify({ type: "pong" }));
+    expect(controller.getStatus()).toMatchObject({
+      controlConnected: true,
+      controlState: "connected",
+      lastErrorCode: null,
+    });
+
+    reconnected.emit("error", new Error("wss://internal-proxy.local:8443 ECONNREFUSED"));
+    expect(controller.getStatus()).toMatchObject({
+      controlConnected: false,
+      controlState: "disconnected",
+      lastErrorCode: "socket_error",
+    });
+
+    await controller.stop();
+    expect(controller.getStatus()).toMatchObject({
+      controlConnected: false,
+      controlState: "off",
+      lastErrorCode: null,
+    });
+  });
 });

@@ -2010,7 +2010,22 @@ export const ko: TranslationResources = {
     waysToConnect: "연결 방법",
     docs: "문서",
     docsAccessibility: "연결 문서 열기",
-    relay: { title: "릴레이", hint: "설정 불필요, 엔드투엔드 암호화, QR 코드를 스캔하세요" },
+    relay: {
+      title: "릴레이",
+      hint: "설정 불필요, 엔드투엔드 암호화, QR 코드를 스캔하세요",
+      connected: "연결됨",
+      connecting: "연결 중…",
+      disconnected: "연결 끊김",
+      disconnectedHint: "릴레이 제어 채널 연결이 끊어졌습니다. 다시 연결 중…",
+      errors: {
+        readyTimeout: "릴레이 제어 연결 준비 대기 시간이 초과되었습니다.",
+        staleTimeout: "릴레이 제어 연결 시간이 초과되었습니다.",
+        pingFailed: "릴레이 제어 연결 유지 신호 전송에 실패했습니다.",
+        socketError: "릴레이 제어 연결에 실패했습니다.",
+        socketClosed: "릴레이 제어 연결이 닫혔습니다.",
+      },
+      off: "꺼짐",
+    },
     tailscale: {
       hint: "tailnet으로 직접 연결, 주소 입력",
       unavailable: "이 호스트에서 Tailscale이 실행 중이 아닙니다",

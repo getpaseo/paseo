@@ -3,9 +3,10 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
 } from "../../agent-timeline-store-types.js";
-import type {
-  ProjectedTimelinePageOptions,
-  ProjectedTimelinePageSelection,
+import {
+  normalizeAgentTimelineItem,
+  type ProjectedTimelinePageOptions,
+  type ProjectedTimelinePageSelection,
 } from "../../timeline-projection.js";
 
 const DEFAULT_TIMELINE_FETCH_LIMIT = 200;
@@ -70,7 +71,7 @@ export function fetchTimelinePage(input: {
     // Stored rows are already within budget; this bounds assistant and reasoning merges.
     rows: page.entries.map((entry) =>
       Object.assign({ seq: entry.seqEnd }, entry, {
-        item: limitAgentTimelineItemContent(entry.item),
+        item: limitAgentTimelineItemContent(normalizeAgentTimelineItem(entry.item)),
       }),
     ),
     retirements: page.retirements,

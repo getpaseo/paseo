@@ -8,6 +8,7 @@ import type { ManagedAgent, ProviderAvailability } from "../../agent/agent-manag
 import type { WebSocketRuntimeDiagnosticSnapshot } from "../../websocket/runtime-metrics.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "../../workspace-registry.js";
 import { execCommand } from "../../../utils/spawn.js";
+import type { RelayControlErrorCode, RelayControlState } from "../../messages.js";
 import type { DaemonRuntimeConfig } from "./daemon-session.js";
 
 interface DiagnosticEntry {
@@ -143,15 +144,51 @@ function collectProcessEntries(options: DaemonDiagnosticsOptions): DiagnosticEnt
   ];
 }
 
+function collectRelayDiagnosticEntries(
+  relay:
+    | (NonNullable<ReturnType<DaemonRuntimeConfig["getRelayConfig"]>> & {
+        controlConnected?: boolean;
+        controlState?: RelayControlState;
+        lastErrorCode?: RelayControlErrorCode | null;
+      })
+    | null,
+): DiagnosticEntry[] {
+  if (!relay) {
+    return [
+      { label: "Relay enabled", value: "false" },
+      { label: "Relay control state", value: "n/a" },
+      { label: "Relay control connected", value: "n/a" },
+      { label: "Relay endpoint configured", value: "false" },
+      { label: "Relay public endpoint configured", value: "false" },
+      { label: "Relay TLS", value: "n/a" },
+      { label: "Relay public TLS", value: "n/a" },
+    ];
+  }
+  const controlConnected =
+    typeof relay.controlConnected === "boolean" ? String(relay.controlConnected) : "n/a";
+  const entries: DiagnosticEntry[] = [
+    { label: "Relay enabled", value: String(relay.enabled) },
+    { label: "Relay control state", value: relay.controlState ?? "n/a" },
+    { label: "Relay control connected", value: controlConnected },
+    { label: "Relay endpoint configured", value: relay.endpoint ? "true" : "false" },
+    { label: "Relay public endpoint configured", value: relay.publicEndpoint ? "true" : "false" },
+    { label: "Relay TLS", value: String(relay.useTls) },
+    { label: "Relay public TLS", value: String(relay.publicUseTls) },
+  ];
+  if (relay.lastErrorCode) {
+    entries.push({ label: "Relay last error code", value: relay.lastErrorCode });
+  }
+  return entries;
+}
+
 function collectRuntimeConfigEntries(options: DaemonDiagnosticsOptions): DiagnosticEntry[] {
-  const relay = options.daemonRuntimeConfig?.getRelayConfig() ?? null;
+  const relay =
+    options.daemonRuntimeConfig?.getRelayStatus?.() ??
+    options.daemonRuntimeConfig?.getRelayConfig() ??
+    null;
   return [
     { label: "Listen", value: formatListenKind(options.daemonRuntimeConfig?.listen ?? null) },
-    { label: "Relay enabled", value: relay ? String(relay.enabled) : "false" },
-    { label: "Relay endpoint configured", value: relay?.endpoint ? "true" : "false" },
-    { label: "Relay public endpoint configured", value: relay?.publicEndpoint ? "true" : "false" },
-    { label: "Relay TLS", value: relay ? String(relay.useTls) : "n/a" },
-    { label: "Relay public TLS", value: relay ? String(relay.publicUseTls) : "n/a" },
+    ...collectRelayDiagnosticEntries(relay),
   ];
 }
 

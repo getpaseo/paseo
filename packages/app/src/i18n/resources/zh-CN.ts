@@ -1980,7 +1980,22 @@ export const zhCN: TranslationResources = {
     waysToConnect: "连接方式",
     docs: "文档",
     docsAccessibility: "打开连接文档",
-    relay: { title: "中继", hint: "无需配置，端到端加密，扫描二维码" },
+    relay: {
+      title: "中继",
+      hint: "无需配置，端到端加密，扫描二维码",
+      connected: "已连接",
+      connecting: "正在连接…",
+      disconnected: "已断开",
+      disconnectedHint: "中继控制通道已断开，正在重连…",
+      errors: {
+        readyTimeout: "中继控制通道就绪超时。",
+        staleTimeout: "中继控制通道连接超时。",
+        pingFailed: "中继控制通道心跳发送失败。",
+        socketError: "中继控制通道连接失败。",
+        socketClosed: "中继控制通道连接已关闭。",
+      },
+      off: "关闭",
+    },
     tailscale: {
       hint: "通过你的 tailnet 直连，输入地址即可",
       unavailable: "此主机未运行 Tailscale",

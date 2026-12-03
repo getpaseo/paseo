@@ -2,6 +2,7 @@
 import { WebSocket } from "ws";
 import type pino from "pino";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
+import type { RelayControlErrorCode, RelayControlState } from "@getpaseo/protocol/messages";
 import { webSocketProxyAgent } from "./network/index.js";
 import type { ExternalSocketMetadata } from "./websocket-server.js";
 
@@ -14,7 +15,15 @@ export interface RelayTransportOptions {
   createWebSocket?: RelayWebSocketFactory;
 }
 
+export interface RelayTransportStatus {
+  controlConnected: boolean;
+  controlState: RelayControlState;
+  lastControlMessageAt: string | null;
+  lastErrorCode: RelayControlErrorCode | null;
+}
+
 export interface RelayTransportController {
+  getStatus: () => RelayTransportStatus;
   stop: () => Promise<void>;
 }
 
@@ -123,9 +132,23 @@ export function startRelayTransport({
   let controlReadyTimeout: ReturnType<typeof setTimeout> | null = null;
   let controlLastSeenAt = 0;
   let controlConnectionSeq = 0;
+  let controlConnected = false;
+  let controlState: RelayControlState = "connecting";
+  let lastControlMessageAt: string | null = null;
+  let lastErrorCode: RelayControlErrorCode | null = null;
+
+  const getStatus = (): RelayTransportStatus => ({
+    controlConnected: !stopped && controlConnected,
+    controlState: stopped ? "off" : controlState,
+    lastControlMessageAt,
+    lastErrorCode: stopped ? null : lastErrorCode,
+  });
 
   const stop = async (): Promise<void> => {
     stopped = true;
+    controlConnected = false;
+    controlState = "off";
+    lastErrorCode = null;
     if (reconnectTimeout) {
       clearTimeout(reconnectTimeout);
       reconnectTimeout = null;
@@ -168,12 +191,27 @@ export function startRelayTransport({
     });
     const socket = createWebSocket(url);
     controlWs = socket;
-    let controlConnected = false;
+    controlConnected = false;
+    if (controlState !== "disconnected") {
+      controlState = "connecting";
+    }
+    let socketConnected = false;
+    let attemptErrorCode: RelayControlErrorCode | null = null;
+
+    const recordAttemptError = (code: RelayControlErrorCode) => {
+      attemptErrorCode = code;
+      lastErrorCode = code;
+      controlState = "disconnected";
+    };
 
     const markControlReady = () => {
       if (controlWs !== socket) return;
-      if (controlConnected) return;
+      if (socketConnected) return;
+      socketConnected = true;
       controlConnected = true;
+      controlState = "connected";
+      attemptErrorCode = null;
+      lastErrorCode = null;
       reconnectAttempt = 0;
       if (controlReadyTimeout) {
         clearTimeout(controlReadyTimeout);
@@ -197,7 +235,9 @@ export function startRelayTransport({
       controlReadyTimeout = setTimeout(() => {
         if (stopped) return;
         if (controlWs !== socket) return;
-        if (controlConnected) return;
+        if (socketConnected) return;
+        controlConnected = false;
+        recordAttemptError("ready_timeout");
         relayLogger.warn(
           { url, connectionId, waitedMs: CONTROL_READY_TIMEOUT_MS },
           "relay_control_ready_timeout_terminating",
@@ -220,6 +260,8 @@ export function startRelayTransport({
         // Cloudflare's runtime auto-responds to protocol pings at the edge without waking the
         // hibernated relay Durable Object, so this keepalive does not incur DO CPU billing.
         if (staleForMs > CONTROL_STALE_TIMEOUT_MS) {
+          controlConnected = false;
+          recordAttemptError("stale_timeout");
           relayLogger.warn(
             { url, staleForMs, connectionId, staleTimeoutMs: CONTROL_STALE_TIMEOUT_MS },
             "relay_control_stale_terminating",
@@ -235,6 +277,8 @@ export function startRelayTransport({
         try {
           socket.ping();
         } catch (error) {
+          controlConnected = false;
+          recordAttemptError("ping_failed");
           relayLogger.warn({ err: error, connectionId }, "relay_control_ping_send_failed");
           try {
             socket.terminate();
@@ -246,6 +290,8 @@ export function startRelayTransport({
       try {
         socket.ping();
       } catch (error) {
+        controlConnected = false;
+        recordAttemptError("ping_failed");
         relayLogger.warn({ err: error, connectionId }, "relay_control_ping_send_failed");
         try {
           socket.terminate();
@@ -258,6 +304,13 @@ export function startRelayTransport({
 
     socket.on("close", (code, reason) => {
       if (controlWs !== socket) return;
+      controlConnected = false;
+      if (!stopped) {
+        controlState = "disconnected";
+        if (attemptErrorCode === null && code !== 1000) {
+          recordAttemptError("socket_closed");
+        }
+      }
       relayLogger.warn(
         { code, reason: reason?.toString?.(), url, connectionId },
         "relay_control_disconnected",
@@ -276,6 +329,8 @@ export function startRelayTransport({
 
     socket.on("error", (err) => {
       if (controlWs !== socket) return;
+      controlConnected = false;
+      recordAttemptError("socket_error");
       relayLogger.warn({ err, connectionId }, "relay_error");
       // close event will schedule reconnect
     });
@@ -291,6 +346,7 @@ export function startRelayTransport({
       controlLastSeenAt = Date.now();
       const msg = tryParseControlMessage(data);
       if (msg) {
+        lastControlMessageAt = new Date().toISOString();
         markControlReady();
       }
       if (!msg) return;
@@ -397,5 +453,5 @@ export function startRelayTransport({
 
   connectControl();
 
-  return { stop };
+  return { getStatus, stop };
 }

@@ -501,4 +501,44 @@ describe("SQLite timeline reads", () => {
     await timeline.close();
     database.close();
   });
+
+  it("normalizes legacy persisted failed tool_call rows with null error on read and fetch", async () => {
+    const database = openTestTimelineDatabase();
+    const backend = new SqliteTimelineBackend(database);
+    const timeline = new AgentTimeline(backend);
+    await timeline.create(scope, { epoch: "e" });
+    await timeline.append(scope, [
+      entry({
+        type: "tool_call",
+        callId: "legacy-null-err",
+        name: "shell",
+        status: "failed",
+        error: { message: "placeholder" },
+        detail: { type: "unknown", input: null, output: null },
+      }),
+    ]);
+
+    database.write((sql) => {
+      const record = sql.get<{ row: string }>("SELECT row FROM timeline_rows LIMIT 1")!;
+      const stored = JSON.parse(record.row) as { item: Record<string, unknown> };
+      stored.item.error = null;
+      sql.run("UPDATE timeline_rows SET row = ?", JSON.stringify(stored));
+    });
+
+    const rows = await timeline.readRows(scope);
+    expect(rows.map((row) => row.item)).toEqual([
+      {
+        type: "tool_call",
+        callId: "legacy-null-err",
+        name: "shell",
+        status: "failed",
+        error: { message: "Tool call failed" },
+        detail: { type: "unknown", input: null, output: null },
+      },
+    ]);
+    const fetched = await timeline.fetch(scope, { limit: 0 });
+    expect(fetched.rows.map((row) => row.item)).toEqual(rows.map((row) => row.item));
+    await timeline.close();
+    database.close();
+  });
 });

@@ -2027,7 +2027,22 @@ export const en = {
     waysToConnect: "Ways to connect",
     docs: "Docs",
     docsAccessibility: "Open connectivity documentation",
-    relay: { title: "Relay", hint: "No setup, end-to-end encrypted, scan a QR code" },
+    relay: {
+      title: "Relay",
+      hint: "No setup, end-to-end encrypted, scan a QR code",
+      connected: "Connected",
+      connecting: "Connecting…",
+      disconnected: "Disconnected",
+      disconnectedHint: "Relay control channel is disconnected. Reconnecting…",
+      errors: {
+        readyTimeout: "Relay control connection timed out waiting for ready.",
+        staleTimeout: "Relay control connection timed out.",
+        pingFailed: "Relay control keepalive failed.",
+        socketError: "Relay control connection failed.",
+        socketClosed: "Relay control connection closed.",
+      },
+      off: "Off",
+    },
     tailscale: {
       hint: "Direct over your tailnet, enter an address",
       unavailable: "Tailscale is not running on this host",

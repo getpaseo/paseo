@@ -1822,4 +1822,79 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
       { type: "assistant_message", text: "Second." },
     ]);
   });
+
+  it("normalizes failed tool_call null errors and clears stale errors on non-failed updates", async () => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, { epoch: "e" });
+    await timeline.append(scope, [
+      {
+        item: {
+          type: "tool_call",
+          callId: "null-err",
+          name: "shell",
+          status: "failed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        } as unknown as AgentTimelineItem,
+      },
+      {
+        item: {
+          type: "tool_call",
+          callId: "missing-err",
+          name: "shell",
+          status: "failed",
+          error: undefined,
+          detail: { type: "unknown", input: null, output: null },
+        } as unknown as AgentTimelineItem,
+      },
+      {
+        item: {
+          type: "tool_call",
+          callId: "reopened-running",
+          name: "shell",
+          status: "failed",
+          error: "transient failure",
+          detail: { type: "unknown", input: null, output: null },
+        },
+      },
+      {
+        item: {
+          type: "tool_call",
+          callId: "reopened-running",
+          name: "shell",
+          status: "running",
+          error: "stale failure",
+          detail: { type: "unknown", input: null, output: null },
+        } as unknown as AgentTimelineItem,
+      },
+    ]);
+
+    const fetched = await timeline.fetch(scope, { limit: 0 });
+    expect(fetched.rows.map((row) => row.item)).toEqual([
+      {
+        type: "tool_call",
+        callId: "null-err",
+        name: "shell",
+        status: "failed",
+        error: { message: "Tool call failed" },
+        detail: { type: "unknown", input: null, output: null },
+      },
+      {
+        type: "tool_call",
+        callId: "missing-err",
+        name: "shell",
+        status: "failed",
+        error: { message: "Tool call failed" },
+        detail: { type: "unknown", input: null, output: null },
+      },
+      {
+        type: "tool_call",
+        callId: "reopened-running",
+        name: "shell",
+        status: "running",
+        error: null,
+        detail: { type: "unknown", input: null, output: null },
+      },
+    ]);
+  });
 });
