@@ -17,6 +17,7 @@ import {
 } from "./compact-workspace-scripts";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { seedWorkspace } from "./seed-client";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 const PLUGIN_ID = "button-showcase";
@@ -378,6 +379,7 @@ export async function withButtonShowcase(
   try {
     await page.setViewportSize(WIDE);
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await page.goto(buildAgentRoute(workspace.workspaceId, agent.id));
     await expect(page.getByRole("button", { name: "Run review", exact: true })).toBeVisible();
 

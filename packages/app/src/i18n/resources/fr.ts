@@ -2070,6 +2070,58 @@ export const fr: TranslationResources = {
       confirmMessage: "Cet appareil est connecté via Tailscale et perdra sa connexion à l’hôte.",
       confirmAction: "Désactiver",
     },
+    access: {
+      title: "Accès",
+      passwordLabel: "Mot de passe",
+      passwordNotSetSummary: "Non défini",
+      passwordNotSetHint: "Toute personne disposant d’un lien d’association peut se connecter",
+      passwordSetSummary: "Défini",
+      passwordSetHint: "Requis pour les connexions distantes",
+      passwordEnvSummary: "Défini par l’environnement",
+      passwordEnvHint: "Contrôlé par PASEO_PASSWORD sur cet hôte",
+    },
+    password: {
+      setTitle: "Définir le mot de passe",
+      changeTitle: "Modifier le mot de passe",
+      removeTitle: "Supprimer le mot de passe",
+      setAction: "Définir le mot de passe",
+      setting: "Configuration...",
+      saveAction: "Enregistrer le mot de passe",
+      saving: "Enregistrement...",
+      removeAction: "Supprimer le mot de passe",
+      removing: "Suppression...",
+      show: "Afficher le mot de passe",
+      hide: "Masquer le mot de passe",
+      setInfo:
+        "Les autres appareils distants seront immédiatement déconnectés et devront saisir ce mot de passe. Cet appareil reste connecté.",
+      changeInfo:
+        "Les autres appareils distants seront immédiatement déconnectés et devront saisir le nouveau mot de passe. Cet appareil reste connecté.",
+      removeWarning:
+        "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
+      fields: {
+        current: "Mot de passe actuel",
+        new: "Nouveau mot de passe",
+        confirm: "Confirmer le mot de passe",
+        confirmNew: "Confirmer le nouveau mot de passe",
+      },
+      errors: {
+        currentRequired: "Saisissez le mot de passe actuel.",
+        currentIncorrect: "Le mot de passe actuel est incorrect.",
+        tooShort: "Utilisez au moins 8 caractères.",
+        tooLong: "Le mot de passe doit faire 72 octets ou moins.",
+        mismatch: "Les mots de passe ne correspondent pas.",
+      },
+      toast: {
+        set: "Mot de passe défini.",
+        setDisconnectedOne: "Mot de passe défini. 1 autre appareil déconnecté.",
+        setDisconnectedOther: "Mot de passe défini. {{count}} autres appareils déconnectés.",
+        updated: "Mot de passe mis à jour.",
+        updatedDisconnectedOne: "Mot de passe mis à jour. 1 autre appareil déconnecté.",
+        updatedDisconnectedOther:
+          "Mot de passe mis à jour. {{count}} autres appareils déconnectés.",
+        removed: "Mot de passe supprimé.",
+      },
+    },
     connected: {
       title: "Clients connectés",
       thisDevice: "Cet appareil",
@@ -2134,6 +2186,51 @@ export const fr: TranslationResources = {
       minutesAgo: "il y a {{count}} min",
       hoursAgo: "il y a {{count}} h",
       daysAgo: "il y a {{count}} j",
+    },
+  },
+  hostRefusal: {
+    passwordRequired: {
+      title: "Mot de passe requis",
+      description: "Saisissez le mot de passe de cet hôte pour vous connecter.",
+    },
+    incorrectPassword: {
+      title: "Mot de passe incorrect",
+      description: "Le mot de passe enregistré a été refusé par cet hôte.",
+    },
+    updateRequired: {
+      title: "Mettez à jour Paseo pour vous connecter",
+      incompatibleDescription: "Cet hôte nécessite une version plus récente de Paseo.",
+      unsupportedAuthDescription:
+        "Cet hôte nécessite une méthode de connexion non prise en charge par cette version de Paseo.",
+    },
+    pairingRequired: {
+      title: "Appairage requis",
+      description: "Associez de nouveau cet appareil à l'hôte pour vous connecter.",
+    },
+    refusedByHost: {
+      title: "Connexion refusée par {{hostName}}",
+      description: "Vérifiez les paramètres de cet hôte et réessayez.",
+    },
+    messageFromHost: "Message de {{hostName}} : « {{message}} »",
+    shortStatus: {
+      passwordRequired: "Mot de passe requis",
+      updateRequired: "Mise à jour requise",
+      pairingRequired: "Appairage requis",
+      refused: "Refusé",
+    },
+    actions: {
+      enterPassword: "Saisir le mot de passe",
+      pairLink: "Coller le lien d'appairage",
+      scanQr: "Scanner le code QR",
+      checkForUpdates: "Rechercher des mises à jour",
+    },
+    passwordSheet: {
+      title: "Mot de passe pour {{hostName}}",
+      label: "Mot de passe",
+      placeholder: "Saisissez le mot de passe de l'hôte",
+      connect: "Se connecter",
+      connecting: "Connexion…",
+      requiredError: "Saisissez un mot de passe pour continuer.",
     },
   },
   pairing: {
@@ -2302,6 +2399,8 @@ export const fr: TranslationResources = {
       hint: "Scannez ce code QR avec Paseo sur votre téléphone, ou copiez le lien ci-dessous.",
       securityWarning:
         "Traitez ce lien d’association comme un mot de passe. Toute personne qui le possède peut accéder à ce daemon.",
+      passwordProtected:
+        "Mot de passe requis. Les appareils qui scannent ce code devront saisir le mot de passe de cet hôte.",
       qrUnavailable: "Code QR indisponible.",
       qrAccessibility: "Code QR d’association",
       retry: "Réessayer",
@@ -2838,10 +2937,18 @@ export const fr: TranslationResources = {
       title: "Général",
       sending: "Envoi",
       setup: {
-        label: "Configuration initiale",
+        label: "Configuration",
+        description: "Rouvrir le guide de bienvenue",
+        action: "Afficher",
+      },
+      pluginExecutionBypass: {
+        label: "Exécuter les plugins sans demander",
         description:
-          "Reprendre l'apparence, les fournisseurs, les projets et l'appairage du téléphone",
-        action: "Afficher la configuration",
+          "Tout hôte connecté peut exécuter du code de plugin dans Paseo et accéder à vos autres hôtes",
+        confirmTitle: "Exécuter les plugins sans demander ?",
+        confirmMessage:
+          "Tout hôte connecté peut exécuter du code de plugin dans Paseo et accéder à vos autres hôtes connectés. Activez cette option uniquement si vous faites confiance à chaque hôte auquel vous vous connectez.",
+        confirmAction: "Activer",
       },
       browserData: {
         title: "Données du navigateur",

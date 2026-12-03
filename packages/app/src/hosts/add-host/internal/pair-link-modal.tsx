@@ -6,14 +6,20 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { Link } from "lucide-react-native";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations, type PasswordRequiredPairing } from "@/runtime/host-runtime";
-import { parseRelayConnectionUri } from "@/utils/daemon-endpoints";
-import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
+import { uriHostLabel } from "./direct-connection";
 import {
   AdaptiveModalSheet,
   AdaptiveTextInput,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
-import { getConnectionAuthFailureReason } from "@/utils/test-daemon-connection";
+import { getIsElectron, isWeb } from "@/constants/platform";
+import {
+  isPasswordRefusal,
+  resolveHostRefusal,
+  type HostRefusalPresentation,
+} from "@/hosts/host-refusal";
+import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
+import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import { PairingTargetTracker } from "@/components/pair-link-credentials";
 import { Button } from "@/components/ui/button";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
@@ -21,14 +27,7 @@ import type { EditingTextInputHandle } from "@/components/ui/text-input";
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 
 function parsedHostLabel(input: string): string {
-  try {
-    if (input.startsWith("relay://") || input.includes("#connect=")) {
-      return parseRelayConnectionUri(input).offer.serverId;
-    }
-    return parseConnectionOfferFromUrl(input)?.serverId ?? "host";
-  } catch {
-    return "host";
-  }
+  return uriHostLabel(input) ?? "host";
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -116,6 +115,9 @@ function PairLinkModalContent({
   const inputRef = useRef<EditingTextInputHandle>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [refusalPresentation, setRefusalPresentation] = useState<HostRefusalPresentation | null>(
+    null,
+  );
   const [password, setPassword] = useState("");
   const [needsPassword, setNeedsPassword] = useState(passwordRequired !== undefined);
   const [passwordResetKey, resetPasswordInput] = useReducer((key: number) => key + 1, 0);
@@ -126,6 +128,7 @@ function PairLinkModalContent({
     inputRef.current?.replaceText("");
     setPassword("");
     setNeedsPassword(false);
+    setRefusalPresentation(null);
     resetPasswordInput();
   }, []);
 
@@ -161,6 +164,7 @@ function PairLinkModalContent({
       try {
         setIsSaving(true);
         setErrorMessage("");
+        setRefusalPresentation(null);
         const result = await pairing.submit(raw, password || undefined);
         if (result.status === "cancelled") return;
         const { profile, serverId, hostname } = result;
@@ -168,13 +172,22 @@ function PairLinkModalContent({
         onSaved?.({ profile, serverId, hostname, isNewHost });
         handleClose();
       } catch (error) {
+        const rejection = getConnectionHelloRejection(error);
+        if (rejection) {
+          const presentation = resolveHostRefusal({
+            rejection,
+            hostName: parsedHostLabel(raw),
+            t,
+            canUpdateApp: getIsElectron(),
+            canScanQr: !isWeb,
+          });
+          setRefusalPresentation(presentation);
+          setNeedsPassword(isPasswordRefusal(rejection));
+          return;
+        }
         const message =
           error instanceof Error ? error.message : t("pairing.link.errors.unableToPair");
         setErrorMessage(message);
-        if (getConnectionAuthFailureReason(error)) {
-          setNeedsPassword(true);
-          return;
-        }
         if (!isMobile) {
           Alert.alert(t("pairing.link.alert.failedTitle"), message);
         }
@@ -191,6 +204,7 @@ function PairLinkModalContent({
       setNeedsPassword(false);
       resetPasswordInput();
       setErrorMessage("");
+      setRefusalPresentation(null);
     }
     offerUrlRef.current = next;
   }, []);
@@ -227,6 +241,9 @@ function PairLinkModalContent({
           keyboardType="url"
         />
         {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}
+        {refusalPresentation ? (
+          <HostRefusalInlineAlert presentation={refusalPresentation} testID="pair-link-refusal" />
+        ) : null}
       </View>
 
       {needsPassword ? (

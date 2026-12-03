@@ -79,25 +79,26 @@ import {
   setWorkspaceActivePaseoBrowserId,
   unregisterPaseoBrowserHost,
 } from "./features/browser-webviews/index.js";
+import { isNamedBrowserProfileSlug, parseBrowserPartition } from "./features/browser-partition.js";
 import {
   clearPaseoBrowserProfile,
-  deleteBrowserProfilePartitionDirectory,
-  getBrowserProfilePartition,
+  deleteBrowserProfilePartitionDirectories,
   getLegacyPaseoBrowserProfileSession,
   getPaseoBrowserProfileSessions,
-  isNamedBrowserProfileSlug,
-  isPaseoBrowserProfilePartition,
   listBrowserPartitionDirectories,
-  listDiskHostBrowserProxyPartitions,
   listPaseoBrowserProfileGuests,
   pruneOrphanedBrowserProfilePartitions,
   readHostBrowserProxyPartitions,
   readLegacyPaseoBrowserIds,
 } from "./features/browser-profile.js";
 import {
+  installAppSessionPermissions,
+  installBrowserWebviewSessionPermissions,
+  resolveAppTrustedOrigin,
+} from "./features/session-permissions.js";
+import {
   applyProxiedWebContentsPolicy,
   createElectronBrowserProxyController,
-  isHostBrowserProxyPartition,
 } from "./features/browser-proxy/index.js";
 import { parseOpenProjectPathFromArgv } from "./open-project-routing.js";
 import {
@@ -162,6 +163,7 @@ log.info("[desktop] app startup", {
 interface AttachedBrowserInput {
   partition: string;
   browserId: string;
+  serverId: string;
   workspaceId: string;
   webContentsId: number;
 }
@@ -172,13 +174,13 @@ function readAttachedBrowserInput(input: unknown): AttachedBrowserInput | null {
   }
   const record = input as Record<string, unknown>;
   const partition = record.partition;
-  if (
-    typeof partition !== "string" ||
-    (!isPaseoBrowserProfilePartition(partition) && !isHostBrowserProxyPartition(partition))
-  ) {
+  if (typeof partition !== "string" || parseBrowserPartition(partition) === null) {
     return null;
   }
   if (typeof record.browserId !== "string" || record.browserId.trim().length === 0) {
+    return null;
+  }
+  if (typeof record.serverId !== "string" || record.serverId.trim().length === 0) {
     return null;
   }
   if (typeof record.workspaceId !== "string" || record.workspaceId.trim().length === 0) {
@@ -194,6 +196,7 @@ function readAttachedBrowserInput(input: unknown): AttachedBrowserInput | null {
   return {
     partition,
     browserId: record.browserId.trim(),
+    serverId: record.serverId.trim(),
     workspaceId: record.workspaceId.trim(),
     webContentsId: record.webContentsId,
   };
@@ -201,16 +204,23 @@ function readAttachedBrowserInput(input: unknown): AttachedBrowserInput | null {
 
 function readActiveBrowserInput(
   input: unknown,
-): { workspaceId: string; browserId: string | null } | null {
+): { serverId: string; workspaceId: string; browserId: string | null } | null {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
     return null;
   }
   const record = input as Record<string, unknown>;
+  if (typeof record.serverId !== "string" || record.serverId.trim().length === 0) {
+    return null;
+  }
   if (typeof record.workspaceId !== "string" || record.workspaceId.trim().length === 0) {
     return null;
   }
   const browserId = typeof record.browserId === "string" ? record.browserId.trim() : null;
-  return { workspaceId: record.workspaceId.trim(), browserId: browserId || null };
+  return {
+    serverId: record.serverId.trim(),
+    workspaceId: record.workspaceId.trim(),
+    browserId: browserId || null,
+  };
 }
 
 const browserKeyboard = new BrowserKeyboard(getPaseoBrowserWebviewRegistry());
@@ -436,16 +446,18 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
   if (!removed.ok) {
     return removed;
   }
-  const partition = getBrowserProfilePartition(slug);
-  const profileSession = session.fromPartition(partition);
-  const openGuests = webContents
-    .getAllWebContents()
-    .filter(
-      (contents) =>
-        !contents.isDestroyed() &&
-        (contents.getType() === "webview" || contents.getType() === "window") &&
-        contents.session === profileSession,
-    );
+  const userData = app.getPath("userData");
+  // The profile's sessions on the local route and on every host route.
+  const profileSessions = getPaseoBrowserProfileSessions(
+    session,
+    await listBrowserPartitionDirectories(userData),
+    { slug, hostPartitions: browserProxy.manager.listKnownPartitions() },
+  );
+  browserProxy.manager.releaseProfile(slug);
+  const openGuests = listPaseoBrowserProfileGuests({
+    profileSessions,
+    webContents: webContents.getAllWebContents(),
+  });
   for (const guest of openGuests) {
     getPaseoBrowserWebviewRegistry().unregisterWebContents(guest.id);
     try {
@@ -460,11 +472,13 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
   }
   try {
     await clearPaseoBrowserProfile({
-      profileSessions: [profileSession],
+      profileSessions,
       listGuests: () => [],
       logReloadError: () => {},
     });
-    profileSession.flushStorageData();
+    for (const profileSession of profileSessions) {
+      profileSession.flushStorageData();
+    }
   } catch (error) {
     log.warn("[browser-profile] failed to clear session before deleting partition", {
       slug,
@@ -472,7 +486,7 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
     });
   }
   try {
-    await deleteBrowserProfilePartitionDirectory(app.getPath("userData"), slug);
+    await deleteBrowserProfilePartitionDirectories(userData, slug);
   } catch (error) {
     log.warn("[browser-profile] failed to delete profile partition directory", {
       slug,
@@ -619,10 +633,10 @@ ipcMain.handle("paseo:browser:clear-profile", async (_event, rawInput?: unknown)
     (browserId) => `paseo-browser-${browserId}`,
   );
   const allDirectories = [...new Set([...directories, ...legacyDirectories])];
+  // Host partitions on disk arrive through `directories`.
   const hostPartitions = [
     ...browserProxy.manager.listKnownPartitions(),
     ...readHostBrowserProxyPartitions(options?.hostServerIds),
-    ...listDiskHostBrowserProxyPartitions(app.getPath("userData")),
   ];
   const liveSessions = webContents
     .getAllWebContents()
@@ -882,6 +896,9 @@ async function createWindow(
       event.preventDefault();
       return;
     }
+    if (params.partition) {
+      installBrowserWebviewSessionPermissions(session.fromPartition(params.partition));
+    }
     webPreferences.nodeIntegration = false;
     // The sandboxed keyboard preload must run in every frame so focused iframes keep
     // the same page-first shortcut boundary. Node integration remains disabled.
@@ -1066,6 +1083,13 @@ async function bootstrap(): Promise<void> {
   }
 
   await app.whenReady();
+  installAppSessionPermissions(session.defaultSession, {
+    trustedOrigin: resolveAppTrustedOrigin({
+      isPackaged: app.isPackaged,
+      appScheme: APP_SCHEME,
+      devServerUrl: DEV_SERVER_URL,
+    }),
+  });
   try {
     const profiles = await profileCatalog.list();
     await pruneOrphanedBrowserProfilePartitions(

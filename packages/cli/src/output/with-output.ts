@@ -42,7 +42,7 @@ function normalizeFormat(raw: unknown): OutputOptions["format"] {
 }
 
 /** Extract output options from command options */
-function extractOutputOptions(options: Partial<CommandOptions>): OutputOptions {
+export function extractOutputOptions(options: Partial<CommandOptions>): OutputOptions {
   const hasStructuredOutputSchema =
     typeof options.outputSchema === "string" && options.outputSchema.trim().length > 0;
 

@@ -671,6 +671,7 @@ test("runtime info cannot reconnect after Stop fails to retire an in-flight reco
     await stopping;
     await starting;
 
+    await expect(session.canStopRuntime()).resolves.toBe(false);
     await expect(session.getRuntimeInfo()).rejects.toThrow("Try Stop again");
     expect(replacement.requests()).toEqual([]);
 
