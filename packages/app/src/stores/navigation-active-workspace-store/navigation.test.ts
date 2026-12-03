@@ -36,6 +36,7 @@ function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
     },
     getSessionWorkspaces: () => null,
     isWorkspaceLayoutHydrated: () => true,
+    shouldWaitForTabSync: () => false,
     openTab: ({ workspaceKey, target, pin = false }) => {
       openedTabs.push({ workspaceKey, target, pin });
       return target.kind === "agent" ? target.agentId : null;
@@ -213,6 +214,21 @@ describe("workspace navigation", () => {
     expect(openedTabs).toEqual([]);
     expect(navigations).toEqual(["/h/server-1/workspace/workspace-a"]);
     expect(deferredTabs).toHaveLength(1);
+  });
+
+  it("defers a requested file in a known workspace until tab sync is ready", () => {
+    const workspace = { id: "workspace-a", workspaceDirectory: "/repo" } as WorkspaceDescriptor;
+    const { deps, openedTabs, deferredTabs, navigations } = createFakeDeps({
+      getSessionWorkspaces: () => new Map([[workspace.id, workspace]]),
+      shouldWaitForTabSync: () => true,
+    });
+    const target = { kind: "file", path: "README.md", lineStart: 2 } as const;
+
+    navigateToWorkspace({ serverId: "server-1", workspaceId: workspace.id, target }, deps);
+
+    expect(openedTabs).toEqual([]);
+    expect(deferredTabs).toMatchObject([{ workspaceKey: "server-1:workspace-a", target }]);
+    expect(navigations).toEqual(["/h/server-1/workspace/workspace-a"]);
   });
 
   it("reads the active workspace from the current route", () => {

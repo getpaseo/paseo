@@ -16,6 +16,13 @@ vi.mock("@react-native-async-storage/async-storage", () => {
 });
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  applyWorkspaceTabLayoutOperations,
+  syncsWorkspaceSplits,
+  type WorkspaceTabLayoutState,
+} from "@getpaseo/protocol/workspace-tab-layout";
+import { createWorkspaceTabSync } from "@/stores/workspace-tab-sync";
+import { diffWorkspaceTabLayout } from "@/stores/workspace-tab-sync-layout";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { setPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
@@ -5774,5 +5781,451 @@ describe("tab departure focus policy", () => {
     expect(
       findPaneById(store.getState().layoutByWorkspace[workspaceKey]!.root, "main")?.focusedTabId,
     ).toBe(tabA);
+  });
+});
+
+describe("shared workspace tab layouts", () => {
+  const workspaceKey = "test-host:tab-sync";
+  const makeStore = () =>
+    createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds(), {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    });
+
+  const sharedAgent = { tabId: "draft_x", target: { kind: "agent" as const, agentId: "A" } };
+
+  const file = (path: string) => ({
+    tabId: `file_${path}`,
+    target: { kind: "file" as const, path },
+  });
+  const sharedLayout = (
+    tabs: WorkspaceTabLayoutState["tabs"],
+    revision = 1,
+  ): WorkspaceTabLayoutState => ({ tabs, revision, hiddenAgentIds: [], pinnedAgentIds: [] });
+  const onlineWriter = {
+    hasWorkspace: true,
+    connected: true,
+    canWrite: true,
+    syncSplits: false,
+    desktop: true,
+  };
+
+  function mockSync(store: ReturnType<typeof makeStore>, initial: WorkspaceTabLayoutState) {
+    let daemonLayout = initial;
+    let writable = true;
+    const client = {
+      getLastServerInfoMessage: (): ReturnType<DaemonClient["getLastServerInfoMessage"]> => ({
+        status: "server_info",
+        serverId: "test-host",
+        hostname: null,
+        version: null,
+        protocolVersion: 1,
+        permissions: writable ? ["workspace.read", "workspace.write"] : ["workspace.read"],
+      }),
+      applyWorkspaceTabLayout: vi.fn<DaemonClient["applyWorkspaceTabLayout"]>(async (request) => {
+        daemonLayout = {
+          ...applyWorkspaceTabLayoutOperations(daemonLayout, request.operations, true),
+          revision: daemonLayout.revision + 1,
+        };
+        return daemonLayout;
+      }),
+    };
+    const onReady = vi.fn();
+    const onError = vi.fn();
+    return {
+      client,
+      onReady,
+      onError,
+      setWritable: (next: boolean) => {
+        writable = next;
+      },
+      create: (key = workspaceKey, layoutStore = store) =>
+        createWorkspaceTabSync({
+          client,
+          workspaceId: "tab-sync",
+          workspaceKey: key,
+          store: layoutStore,
+          onReady,
+          onError,
+        }),
+    };
+  }
+
+  it("loads the viewer's initial layout and live updates with no write RPC", async () => {
+    const store = makeStore();
+    const initial = sharedLayout([sharedAgent]);
+    const sync = mockSync(store, initial);
+    sync.setWritable(false);
+    const viewer = sync.create();
+    const viewerStatus = { ...onlineWriter, canWrite: false };
+    viewer.update({ ...viewerStatus, state: initial });
+    expect(sync.onReady).toHaveBeenLastCalledWith(true);
+    expect(store.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual(initial.tabs);
+
+    const opened = file("local.ts");
+    store.getState().openTab({ workspaceKey, target: opened.target, intent: "reveal" });
+    const updated = sharedLayout([file("from-writer.ts")], 2);
+    viewer.update({ ...viewerStatus, state: updated });
+    expect(store.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual([
+      ...updated.tabs,
+      opened,
+    ]);
+    viewer.dispose();
+    expect(sync.client.applyWorkspaceTabLayout).not.toHaveBeenCalled();
+    expect(sync.onError).not.toHaveBeenCalled();
+    expect(store.getState().pendingSharedTabEditsByWorkspace).toEqual({});
+  });
+
+  it("replays an offline open after switching workspaces, reconnecting and returning", async () => {
+    let saved: string | null = null;
+    const storage = {
+      getItem: () => saved,
+      setItem: (_key: string, value: string) => {
+        saved = value;
+      },
+      removeItem: () => {
+        saved = null;
+      },
+    };
+    const store = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds(), storage);
+    await store.persist.rehydrate();
+    const initial = sharedLayout([sharedAgent]);
+    const sync = mockSync(store, initial);
+    const first = sync.create();
+    first.update({ ...onlineWriter, state: initial });
+    first.update({ ...onlineWriter, connected: false, state: initial });
+    const opened = file("offline.ts");
+    store.getState().openTab({
+      workspaceKey,
+      target: { ...opened.target, lineStart: 9 },
+      intent: "reveal",
+      state: "editor state",
+    });
+    first.dispose();
+
+    const elsewhere = sync.create("another-host:tab-sync");
+    elsewhere.update({ ...onlineWriter, state: initial });
+    expect(sync.client.applyWorkspaceTabLayout).not.toHaveBeenCalled();
+    elsewhere.dispose();
+
+    const reopenedStore = createWorkspaceLayoutStore(
+      createDeterministicWorkspaceLayoutIds(),
+      storage,
+    );
+    await reopenedStore.persist.rehydrate();
+    expect(reopenedStore.getState().pendingSharedTabEditsByWorkspace).toEqual({
+      [workspaceKey]: [{ kind: "open", tab: opened }],
+    });
+    const returned = sync.create(workspaceKey, reopenedStore);
+    returned.update({ ...onlineWriter, state: initial });
+    expect(reopenedStore.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual([
+      ...initial.tabs,
+      opened,
+    ]);
+    await vi.waitFor(() => expect(sync.client.applyWorkspaceTabLayout).toHaveBeenCalledOnce());
+    expect(sync.client.applyWorkspaceTabLayout).toHaveBeenCalledWith(
+      expect.objectContaining({ operations: [{ kind: "open", tab: opened }], seed: undefined }),
+    );
+    expect(reopenedStore.getState().pendingSharedTabEditsByWorkspace).toEqual({});
+    returned.dispose();
+  });
+
+  it("does not drain offline edits when the new handshake is read-only", () => {
+    const store = makeStore();
+    const initial = sharedLayout([sharedAgent]);
+    const sync = mockSync(store, initial);
+    const controller = sync.create();
+    controller.update({ ...onlineWriter, connected: false, state: initial });
+    store.getState().openTab({ workspaceKey, target: file("offline.ts").target, intent: "reveal" });
+
+    sync.setWritable(false);
+    controller.update({ ...onlineWriter, state: initial });
+    expect(store.getState().pendingSharedTabEditsByWorkspace[workspaceKey]).toHaveLength(1);
+    controller.update({ ...onlineWriter, canWrite: false, state: initial });
+    controller.dispose();
+    expect(sync.client.applyWorkspaceTabLayout).not.toHaveBeenCalled();
+    expect(store.getState().pendingSharedTabEditsByWorkspace).toEqual({});
+  });
+
+  it("keeps a requested file and its focus when an existing shared layout first arrives", async () => {
+    const store = makeStore();
+    const initial = sharedLayout([sharedAgent]);
+    const sync = mockSync(store, initial);
+    const controller = sync.create();
+    controller.update({ ...onlineWriter, hasWorkspace: false });
+    const opened = file("requested.ts");
+    store.getState().deferOpenTab({ workspaceKey, target: opened.target, intent: "reveal" });
+    // Model an open consumed before the first sync and another edit during initialization.
+    store.getState().consumePendingOpen(workspaceKey);
+    store
+      .getState()
+      .openTab({ workspaceKey, target: file("background.ts").target, intent: "background" });
+    controller.update({ ...onlineWriter, state: initial });
+
+    const layout = store.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe(opened.tabId);
+    expect(store.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual([
+      sharedAgent,
+      opened,
+      file("background.ts"),
+    ]);
+    await vi.waitFor(() => expect(sync.client.applyWorkspaceTabLayout).toHaveBeenCalledOnce());
+    controller.dispose();
+  });
+
+  it("keeps a dirty file local after a remote close and closes it when saved", () => {
+    const store = makeStore();
+    const dirty = file("modified.ts");
+    const clean = file("clean.ts");
+    const initial = sharedLayout([sharedAgent, clean, dirty]);
+    const sync = mockSync(store, initial);
+    const controller = sync.create();
+    const panel = { serverId: "test-host", workspaceId: "tab-sync", tabId: dirty.tabId };
+    try {
+      controller.update({ ...onlineWriter, state: initial });
+      store.getState().focusTab(workspaceKey, dirty.tabId);
+      store.getState().setTabState(workspaceKey, dirty.tabId, "local cursor");
+      setPanelInstanceAttributes(panel, { modified: true });
+      const updated = sharedLayout([sharedAgent], 2);
+      controller.update({ ...onlineWriter, state: updated });
+
+      const layout = store.getState().layoutByWorkspace[workspaceKey];
+      expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe(dirty.tabId);
+      expect(store.getState().getWorkspaceTabs(workspaceKey)).toContainEqual(
+        expect.objectContaining({
+          ...dirty,
+          state: "local cursor",
+          retainedAfterRemoteClose: true,
+        }),
+      );
+      expect(
+        store
+          .getState()
+          .getWorkspaceTabs(workspaceKey)
+          .some(({ tabId }) => tabId === clean.tabId),
+      ).toBe(false);
+      expect(store.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual(
+        updated.tabs,
+      );
+
+      setPanelInstanceAttributes(panel, { modified: false });
+      store.getState().closeSavedRetainedFile(workspaceKey, dirty.tabId);
+      expect(
+        store
+          .getState()
+          .getWorkspaceTabs(workspaceKey)
+          .some(({ tabId }) => tabId === dirty.tabId),
+      ).toBe(false);
+      expect(store.getState().pendingSharedTabEditsByWorkspace).toEqual({});
+      expect(sync.client.applyWorkspaceTabLayout).not.toHaveBeenCalled();
+    } finally {
+      setPanelInstanceAttributes(panel, { modified: false });
+      controller.dispose();
+    }
+  });
+
+  it("sends the dragged tab and drop anchors when another client reorders a neighbor", async () => {
+    const store = makeStore();
+    const [a, b, c, x] = ["A", "B", "C", "X"].map(file);
+    const initial = sharedLayout([a, b, c, x]);
+    const concurrent = sharedLayout([a, x, b, c], 2);
+    const sync = mockSync(store, concurrent);
+    const controller = sync.create();
+    controller.update({ ...onlineWriter, state: initial });
+    store.getState().reorderTabsInPane(
+      workspaceKey,
+      "main",
+      [b, a, c, x].map(({ tabId }) => tabId),
+      a.tabId,
+    );
+    controller.update({ ...onlineWriter, state: concurrent });
+
+    await vi.waitFor(() => expect(sync.client.applyWorkspaceTabLayout).toHaveBeenCalledOnce());
+    expect(sync.client.applyWorkspaceTabLayout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operations: [{ kind: "move", tabId: a.tabId, after: b.tabId, before: c.tabId }],
+      }),
+    );
+    expect(store.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual([x, b, a, c]);
+    controller.dispose();
+  });
+
+  it("focuses a shared agent when the main pane starts with a launcher alone", () => {
+    const store = makeStore();
+    expect(store.getState().layoutByWorkspace[workspaceKey]).toBeUndefined();
+
+    store
+      .getState()
+      .mergeSharedTabLayout(
+        workspaceKey,
+        { tabs: [sharedAgent], hiddenAgentIds: [], pinnedAgentIds: [] },
+        false,
+      );
+
+    const layout = store.getState().layoutByWorkspace[workspaceKey];
+    expect(layout.focusedPaneId).toBe("main");
+    expect(findPaneById(layout.root, "main")).toMatchObject({
+      tabIds: [sharedAgent.tabId],
+      focusedTabId: sharedAgent.tabId,
+    });
+  });
+
+  it("keeps a focused launcher opened beside an agent", () => {
+    const store = makeStore();
+    const firstAgent = { tabId: "draft_b", target: { kind: "agent" as const, agentId: "B" } };
+    store
+      .getState()
+      .mergeSharedTabLayout(
+        workspaceKey,
+        { tabs: [firstAgent], hiddenAgentIds: [], pinnedAgentIds: [] },
+        false,
+      );
+    const launcherId = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "new_tab" },
+      intent: "new",
+    })!;
+
+    store.getState().mergeSharedTabLayout(
+      workspaceKey,
+      {
+        tabs: [firstAgent, sharedAgent],
+        hiddenAgentIds: [],
+        pinnedAgentIds: [],
+      },
+      false,
+    );
+
+    const layout = store.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneById(layout.root, "main")).toMatchObject({
+      tabIds: [firstAgent.tabId, launcherId, sharedAgent.tabId],
+      focusedTabId: launcherId,
+    });
+  });
+
+  it("keeps local focus, state, and tab neighbours while applying the shared order", () => {
+    const store = makeStore();
+    const open = store.getState().openTab;
+    open({
+      workspaceKey,
+      intent: "reveal",
+      target: { kind: "file", path: "one.ts", lineStart: 12 },
+    });
+    store.getState().setTabState(workspaceKey, "file_one.ts", "local cursor");
+    open({ workspaceKey, intent: "reveal", target: { kind: "draft", draftId: "local-draft" } });
+    open({ workspaceKey, intent: "reveal", target: { kind: "file", path: "two.ts" } });
+    store.getState().focusTab(workspaceKey, "local-draft");
+    const current = store.getState().projectSharedTabLayout(workspaceKey, false);
+    expect(current.tabs).toEqual([
+      { tabId: "file_one.ts", target: { kind: "file", path: "one.ts" } },
+      { tabId: "file_two.ts", target: { kind: "file", path: "two.ts" } },
+    ]);
+    store.getState().mergeSharedTabLayout(
+      workspaceKey,
+      {
+        ...current,
+        tabs: current.tabs.toReversed(),
+        hiddenAgentIds: ["hidden"],
+        pinnedAgentIds: ["pinned"],
+      },
+      false,
+    );
+    const state = store.getState();
+    const layout = state.layoutByWorkspace[workspaceKey];
+    const pane = findPaneById(layout.root, layout.focusedPaneId);
+    expect(pane?.tabIds).toEqual(["file_two.ts", "file_one.ts", "local-draft"]);
+    expect(pane?.focusedTabId).toBe("local-draft");
+    expect(
+      state.getWorkspaceTabs(workspaceKey).find((tab) => tab.tabId === "file_one.ts"),
+    ).toMatchObject({
+      state: "local cursor",
+      target: { lineStart: 12 },
+    });
+    expect(state.hiddenAgentIdsByWorkspace[workspaceKey]).toEqual(new Set(["hidden"]));
+    expect(state.pinnedAgentIdsByWorkspace[workspaceKey]).toEqual(new Set(["pinned"]));
+    expect(findPaneById(layout.root, "explorer")?.hidden).toBe(true);
+  });
+
+  it("rebases a local move without replacing tabs opened on another device", () => {
+    const store = makeStore();
+    for (const path of ["a.ts", "b.ts", "c.ts"]) {
+      store.getState().openTab({ workspaceKey, intent: "reveal", target: { kind: "file", path } });
+    }
+    const before = store.getState().projectSharedTabLayout(workspaceKey, false);
+    const [a, b, c] = before.tabs;
+    const operations = diffWorkspaceTabLayout(before, { ...before, tabs: [b, c, a] });
+    expect(operations).toEqual([{ kind: "move", tabId: a.tabId }]);
+    const independent = { tabId: "file_d.ts", target: { kind: "file" as const, path: "d.ts" } };
+    const remote = { ...before, tabs: [a, independent, b, c] };
+    expect(applyWorkspaceTabLayoutOperations(remote, operations, false).tabs).toEqual([
+      independent,
+      b,
+      c,
+      a,
+    ]);
+  });
+
+  it("uses local panes when splits are off and installs the shared tree on an eligible desktop", () => {
+    const store = makeStore();
+    const one = { tabId: "file_one.ts", target: { kind: "file" as const, path: "one.ts" } };
+    const two = { tabId: "file_two.ts", target: { kind: "file" as const, path: "two.ts" } };
+    const tree = {
+      tabs: [one, two],
+      hiddenAgentIds: [],
+      pinnedAgentIds: [],
+      split: {
+        rootId: "two-columns",
+        nodes: [
+          { kind: "pane" as const, id: "first", tabIds: [one.tabId] },
+          { kind: "pane" as const, id: "second", tabIds: [two.tabId] },
+          {
+            kind: "group" as const,
+            id: "two-columns",
+            direction: "horizontal" as const,
+            childIds: ["first", "second"],
+            sizes: [0.6, 0.4],
+          },
+        ],
+      },
+    };
+    store
+      .getState()
+      .mergeSharedTabLayout(workspaceKey, tree, syncsWorkspaceSplits("desktop", false));
+    let state = store.getState();
+    expect(collectAllPanes(state.layoutByWorkspace[workspaceKey].root)).toHaveLength(1);
+    expect(state.getTabDestination(workspaceKey, one.tabId)).toMatchObject({ paneId: "main" });
+    state.mergeSharedTabLayout(workspaceKey, tree, syncsWorkspaceSplits("desktop", true));
+    state = store.getState();
+    expect(state.getTabDestination(workspaceKey, one.tabId)).toMatchObject({ paneId: "first" });
+    expect(state.getTabDestination(workspaceKey, two.tabId)).toMatchObject({ paneId: "second" });
+    expect(state.splitSizesByWorkspace[workspaceKey]["two-columns"]).toEqual([0.6, 0.4]);
+
+    const other = makeStore();
+    for (const [device, paneId] of [
+      [store, "first"],
+      [other, "second"],
+    ] as const) {
+      device.getState().mergeSharedTabLayout(workspaceKey, tree, true);
+      device.getState().focusPane(workspaceKey, paneId);
+      const unassigned = {
+        tabId: "file_mobile.ts",
+        target: { kind: "file" as const, path: "mobile.ts" },
+      };
+      device.getState().mergeSharedTabLayout(workspaceKey, { ...tree, tabs: [unassigned] }, true);
+      expect(device.getState().getTabDestination(workspaceKey, unassigned.tabId)).toMatchObject({
+        paneId: "first",
+      });
+    }
+    store.getState().mergeSharedTabLayout(workspaceKey, tree, true);
+    state = store.getState();
+
+    const opened = { tabId: "file_new.ts", target: { kind: "file" as const, path: "new.ts" } };
+    state.mergeSharedTabLayout(workspaceKey, { ...tree, tabs: [one, two, opened] }, false);
+    expect(store.getState().getTabDestination(workspaceKey, opened.tabId)).toMatchObject({
+      paneId: "second",
+    });
+    state.mergeSharedTabLayout(workspaceKey, { ...tree, tabs: [two, opened] }, false);
+    expect(store.getState().getTabDestination(workspaceKey, one.tabId)).toBeNull();
   });
 });

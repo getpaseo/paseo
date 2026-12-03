@@ -553,7 +553,7 @@ export interface WorkspaceDesktopTabsRowProps {
   onCloseTabsToRight: (tabId: string) => Promise<void> | void;
   onCloseOtherTabs: (tabId: string) => Promise<void> | void;
   onCreateNewTab: (input: { paneId?: string }) => void;
-  onReorderTabs: (nextTabs: WorkspaceTabDescriptor[]) => void;
+  onReorderTabs: (nextTabs: WorkspaceTabDescriptor[], movedTabId: string) => void;
   externalDndContext?: boolean;
   activeDragTabId?: string | null;
   tabDropPreviewIndex?: number | null;
@@ -1307,8 +1307,13 @@ function ResolvedWorkspaceDesktopTabsRow({
   }, [layout.requiresHorizontalScrollFallback]);
 
   const handleDragEnd = useCallback(
-    (nextTabs: ResolvedWorkspaceDesktopTabRowItem[]) => {
-      onReorderTabs(nextTabs.map((tab) => tab.tab));
+    (nextTabs: ResolvedWorkspaceDesktopTabRowItem[], movedKey: string) => {
+      const movedTab = nextTabs.find((tab) => tabKeyExtractor(tab) === movedKey);
+      if (movedTab)
+        onReorderTabs(
+          nextTabs.map((tab) => tab.tab),
+          movedTab.tab.tabId,
+        );
     },
     [onReorderTabs],
   );

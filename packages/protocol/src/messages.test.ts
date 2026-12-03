@@ -12,8 +12,11 @@ import {
   parseServerInfoStatusPayload,
   SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
+  WSOutboundMessageSchema,
   WorkspaceProjectDescriptorPayloadSchema,
 } from "./messages.js";
+import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
+import { MAX_WORKSPACE_SHARED_TABS } from "./workspace-tab-layout.js";
 
 function workspaceDescriptor(overrides: Record<string, unknown> = {}) {
   return {
@@ -80,6 +83,186 @@ describe("project icon revision compatibility", () => {
         projectIconRevision: "automatic:none:v1",
       }),
     ).toEqual({ ...project, projectIconRevision: "automatic:none:v1" });
+  });
+});
+
+describe("workspace tab layout messages", () => {
+  const state = {
+    revision: 2,
+    tabs: [{ tabId: "file_readme.md", target: { kind: "file", path: "readme.md" } }],
+    hiddenAgentIds: ["agent-1"],
+    pinnedAgentIds: [],
+  };
+  const request = {
+    type: "workspace.tabs.apply.request",
+    requestId: "apply-1",
+    workspaceId: "ws-1",
+    desktop: false,
+    operations: [{ kind: "move", tabId: "file_readme.md", after: "agent_a" }],
+  };
+
+  const applyResponse = (layout: unknown) => ({
+    type: "workspace.tabs.apply.response",
+    payload: { requestId: "apply-1", state: layout, error: null },
+  });
+
+  test("round-trips the request, acknowledgement, and optional workspace snapshot", () => {
+    expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+    const response = applyResponse(state);
+    expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+    for (const layout of [undefined, state]) {
+      const result = SessionOutboundMessageSchema.parse(
+        fetchWorkspacesResponse(workspaceDescriptor({ tabLayout: layout })),
+      );
+      if (result.type !== "fetch_workspaces_response")
+        throw new Error("Expected workspace snapshot");
+      expect(result.payload.entries[0]?.tabLayout).toEqual(layout);
+    }
+  });
+
+  test.each(
+    [{ context: "workspace" }, { context: "agent", agentId: "agent-1" }].flatMap((target) => [
+      { target, response: "fetch_workspaces_response" },
+      { target, response: "workspace.tabs.apply.response" },
+    ]),
+  )("generated validation matches Zod for $target.context plugin tabs in $response", (fixture) => {
+    const layout = {
+      ...state,
+      tabs: [
+        ...state.tabs,
+        {
+          tabId: "plugin-tab",
+          target: {
+            kind: "plugin",
+            pluginId: "test-plugin",
+            panelId: "details",
+            ...fixture.target,
+          },
+        },
+      ],
+    };
+    const message =
+      fixture.response === "fetch_workspaces_response"
+        ? fetchWorkspacesResponse(workspaceDescriptor({ tabLayout: layout }))
+        : applyResponse(layout);
+    const envelope = { type: "session", message };
+    const plain = WSOutboundMessageSchema.parse(envelope);
+    expect(validateWSOutboundMessage(envelope)).toEqual({
+      success: true,
+      data: plain,
+      skipped: [],
+    });
+  });
+
+  test("skips future tab kinds and plugin contexts in workspace replies and updates", () => {
+    const futureTabs = [
+      { tabId: "future", target: { kind: "future", spec: "whatever" } },
+      {
+        tabId: "new-plugin-context",
+        target: { kind: "plugin", pluginId: "test-plugin", panelId: "details", context: "file" },
+      },
+    ];
+    const layout = {
+      ...state,
+      tabs: [...futureTabs, ...state.tabs],
+      split: {
+        rootId: "pane",
+        nodes: [
+          {
+            kind: "pane",
+            id: "pane",
+            tabIds: [...futureTabs, ...state.tabs].map((tab) => tab.tabId),
+          },
+        ],
+      },
+    };
+    const filtered = {
+      ...state,
+      split: {
+        ...layout.split,
+        nodes: [{ ...layout.split.nodes[0], tabIds: state.tabs.map((tab) => tab.tabId) }],
+      },
+    };
+    const list = fetchWorkspacesResponse(workspaceDescriptor({ tabLayout: layout }));
+    list.payload.entries.push(workspaceDescriptor({ id: "ws-2" }));
+    const update = (tabLayout: unknown) => ({
+      type: "workspace_update",
+      payload: { kind: "upsert", workspace: workspaceDescriptor({ tabLayout }) },
+    });
+    const expectedList = fetchWorkspacesResponse(workspaceDescriptor({ tabLayout: filtered }));
+    expectedList.payload.entries.push(workspaceDescriptor({ id: "ws-2" }));
+
+    for (const [message, expected] of [
+      [list, expectedList],
+      [applyResponse(layout), applyResponse(filtered)],
+      [update(layout), update(filtered)],
+    ]) {
+      const warnings: string[] = [];
+      const envelope = { type: "session", message };
+      expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(false);
+      expect(validateWSOutboundMessage(envelope, (type) => warnings.push(type))).toMatchObject({
+        success: true,
+        data: WSOutboundMessageSchema.parse({ type: "session", message: expected }),
+      });
+      expect(warnings).toEqual([message.type]);
+    }
+  });
+
+  test("keeps known tab validation strict even when a future tab is present", () => {
+    const layout = {
+      ...state,
+      tabs: [
+        { tabId: "future", target: { kind: "future" } },
+        {
+          tabId: "plugin-without-agent",
+          target: { kind: "plugin", pluginId: "test-plugin", panelId: "details", context: "agent" },
+        },
+      ],
+    };
+    const envelope = { type: "session", message: applyResponse(layout) };
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(false);
+    expect(validateWSOutboundMessage(envelope).success).toBe(false);
+  });
+
+  test("keeps the wire size limit when skipping future tabs", () => {
+    const layout = {
+      ...state,
+      tabs: Array.from({ length: MAX_WORKSPACE_SHARED_TABS + 1 }, (_, index) => ({
+        tabId: `future-${index}`,
+        target: { kind: "future" },
+      })),
+    };
+    const envelope = { type: "session", message: applyResponse(layout) };
+    expect(validateWSOutboundMessage(envelope).success).toBe(false);
+  });
+
+  test("rejects local tab kinds, per-tab state, and split focus on the wire", () => {
+    for (const tab of [
+      { tabId: "draft-a", target: { kind: "draft", draftId: "a" } },
+      { tabId: "browser-a", target: { kind: "browser", browserId: "a" } },
+      { ...state.tabs[0], state: { scrollY: 10 } },
+    ]) {
+      expect(
+        SessionInboundMessageSchema.safeParse({
+          ...request,
+          operations: [{ kind: "open", tab }],
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      SessionInboundMessageSchema.safeParse({
+        ...request,
+        operations: [
+          {
+            kind: "split",
+            split: {
+              rootId: "pane",
+              nodes: [{ kind: "pane", id: "pane", tabIds: [], focusedTabId: "a" }],
+            },
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 });
 

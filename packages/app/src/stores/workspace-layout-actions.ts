@@ -356,7 +356,7 @@ function ensureRetainedPaneHasTab(pane: SplitPaneInternal): SplitPaneInternal {
   });
 }
 
-function isSoleNewTabPane(pane: SplitPaneInternal): boolean {
+export function isSoleNewTabPane(pane: SplitPaneInternal): boolean {
   return pane.tabs.length === 1 && pane.tabs[0]?.target.kind === "new_tab";
 }
 
@@ -403,6 +403,7 @@ function normalizeWorkspaceTab(value: unknown): WorkspaceTab | null {
     target,
     createdAt: typeof tab.createdAt === "number" ? tab.createdAt : Date.now(),
     ...(tab.state !== undefined ? { state: tab.state } : {}),
+    ...(tab.retainedAfterRemoteClose === true ? { retainedAfterRemoteClose: true } : {}),
   };
 }
 
@@ -1283,12 +1284,12 @@ export function collectAllTabs(root: SplitNode): WorkspaceTab[] {
   return internalRoot.group.children.flatMap((child) => collectAllTabs(child));
 }
 
-export function collectAllPanes(root: SplitNode): SplitPane[] {
+export function collectAllPanes(root: SplitNode, includeHidden = false): SplitPaneInternal[] {
   const internalRoot = asInternalNode(root);
   if (internalRoot.kind === "pane") {
-    return internalRoot.pane.hidden === true ? [] : [internalRoot.pane];
+    return internalRoot.pane.hidden === true && !includeHidden ? [] : [internalRoot.pane];
   }
-  return internalRoot.group.children.flatMap((child) => collectAllPanes(child));
+  return internalRoot.group.children.flatMap((child) => collectAllPanes(child, includeHidden));
 }
 
 export function collectAllPanesIncludingHidden(root: SplitNode): SplitPane[] {
@@ -1300,7 +1301,11 @@ export function collectAllPanesIncludingHidden(root: SplitNode): SplitPane[] {
 }
 
 function isEphemeralTab(tab: WorkspaceTab): boolean {
-  return tab.target.kind === "commit_diff" || tab.target.kind === "new_tab";
+  return (
+    tab.target.kind === "commit_diff" ||
+    tab.target.kind === "new_tab" ||
+    tab.retainedAfterRemoteClose === true
+  );
 }
 
 function stripEphemeralTabsFromNode(node: SplitNodeInternal): SplitNodeInternal {

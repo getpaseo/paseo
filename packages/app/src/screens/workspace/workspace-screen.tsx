@@ -3,6 +3,7 @@ import {
   type WorkspaceCompactHeaderTabs,
 } from "./adaptive-workspace-chrome";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
+import { useWorkspaceTabSync } from "@/hooks/use-workspace-tab-sync";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   AssistantFileLinkResolverProvider,
@@ -1137,7 +1138,19 @@ function WorkspaceScreenContent({
   const hasHydratedWorkspaces = useSessionStore(
     (state) => state.sessions[normalizedServerId]?.hasHydratedWorkspaces ?? false,
   );
+  const hasHydratedWorkspaceLayoutStore = useWorkspaceLayoutStoreHydrated();
+  const { ready: tabSyncReady, allowsAutoOpenTerminal } = useWorkspaceTabSync({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    workspaceKey: persistenceKey,
+    client,
+    connected: isConnected,
+    hydrated: hasHydratedWorkspaceLayoutStore,
+    compact: isMobile,
+    workspace: workspaceDescriptor,
+  });
   const pendingOpenTarget = usePendingWorkspaceOpen({
+    tabSyncReady,
     onOpened: revealWorkspaceTab,
     workspaceKey: persistenceKey,
     hasHydratedWorkspaces,
@@ -1309,7 +1322,6 @@ function WorkspaceScreenContent({
     explorerSidebarPaneId,
   });
   const lastMainPaneId = lastMainPaneRef.current.paneId;
-  const hasHydratedWorkspaceLayoutStore = useWorkspaceLayoutStoreHydrated();
   const workspaceSetupStatus = getWorkspaceSetupStatus(workspaceDescriptor);
   const claimFailedSetupSurface = useWorkspaceSetupStore((state) => state.claimFailedSetupSurface);
   const supportsSetupObservation = useHostFeature(normalizedServerId, "workspaceSetupObservation");
@@ -1514,7 +1526,7 @@ function WorkspaceScreenContent({
     if (!normalizedServerId || !normalizedWorkspaceId || !persistenceKey) {
       return;
     }
-    if (!hasHydratedWorkspaceLayoutStore) {
+    if (!tabSyncReady) {
       return;
     }
 
@@ -1533,7 +1545,7 @@ function WorkspaceScreenContent({
         agentsHydrated: hasHydratedAgents && !isArchiveUndoRunning,
         terminalsHydrated: terminalsQuery.isSuccess,
         knownTerminalIds,
-        standaloneTerminalIds,
+        standaloneTerminalIds: [...standaloneTerminalIds].filter(allowsAutoOpenTerminal),
         hasActivePendingTerminalCreate:
           createTerminalMutation.isPending || pendingTerminalCreateInput !== null,
         hasActivePendingDraftCreate: hasActivePendingDraftCreateInWorkspace,
@@ -1542,7 +1554,8 @@ function WorkspaceScreenContent({
   }, [
     hasHydratedAgents,
     isArchiveUndoRunning,
-    hasHydratedWorkspaceLayoutStore,
+    tabSyncReady,
+    allowsAutoOpenTerminal,
     pendingTerminalCreateInput,
     createTerminalMutation.isPending,
     isRouteFocused,
@@ -2840,11 +2853,11 @@ function WorkspaceScreenContent({
   );
 
   const handleMoveTabToPane = useCallback(
-    function handleMoveTabToPane(tabId: string, toPaneId: string) {
+    function handleMoveTabToPane(tabId: string, toPaneId: string, tabIds?: string[]) {
       if (!persistenceKey) {
         return;
       }
-      moveWorkspaceTabToPane(persistenceKey, tabId, toPaneId);
+      moveWorkspaceTabToPane(persistenceKey, tabId, toPaneId, tabIds);
     },
     [moveWorkspaceTabToPane, persistenceKey],
   );
@@ -2860,23 +2873,24 @@ function WorkspaceScreenContent({
   );
 
   const handleReorderTabsInPane = useCallback(
-    function handleReorderTabsInPane(paneId: string, tabIds: string[]) {
+    function handleReorderTabsInPane(paneId: string, tabIds: string[], movedTabId: string) {
       if (!persistenceKey) {
         return;
       }
-      reorderWorkspaceTabsInPane(persistenceKey, paneId, tabIds);
+      reorderWorkspaceTabsInPane(persistenceKey, paneId, tabIds, movedTabId);
     },
     [persistenceKey, reorderWorkspaceTabsInPane],
   );
 
   const handleReorderTabsInFocusedPane = useCallback(
-    (nextTabs: WorkspaceTabDescriptor[]) => {
+    (nextTabs: WorkspaceTabDescriptor[], movedTabId: string) => {
       if (!focusedPaneId) {
         return;
       }
       handleReorderTabsInPane(
         focusedPaneId,
         nextTabs.map((tab) => tab.tabId),
+        movedTabId,
       );
     },
     [focusedPaneId, handleReorderTabsInPane],

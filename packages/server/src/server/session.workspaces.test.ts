@@ -569,6 +569,7 @@ class CreateAgentTestClient implements AgentClient {
 function createSessionForWorkspaceTests(
   options: {
     appVersion?: string | null;
+    permissions?: SessionOptions["permissions"];
     onMessage?: (message: SessionOutboundMessage) => void;
     onMessageToSource?: SessionOptions["onMessageToSource"];
     onWorkspaceRecovered?: SessionOptions["onWorkspaceRecovered"];
@@ -661,7 +662,7 @@ function createSessionForWorkspaceTests(
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
       clientId: "test-client",
-      permissions: OWNER_PERMISSIONS,
+      permissions: options.permissions ?? OWNER_PERMISSIONS,
       appVersion: options.appVersion ?? null,
       onMessage: options.onMessage ?? vi.fn(),
       onMessageToSource: options.onMessageToSource,
@@ -11058,6 +11059,183 @@ test("newer workspace update supersedes an older pending update during multi-wor
     releaseBootstrapRead?.();
     releaseFirstBootstrapUpdate?.();
     await session.cleanup();
+  }
+});
+
+test("workspace tab operations from two clients share a revision and survive registry reopen", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-tab-layout-"));
+  const logger = createTestLogger();
+  const projectRegistry = new FileBackedProjectRegistry(
+    path.join(paseoHome, "projects.json"),
+    logger,
+  );
+  const file = path.join(paseoHome, "workspaces.json");
+  const workspaceRegistry = new FileBackedWorkspaceRegistry(file, logger);
+  const writerEvents: SessionOutboundMessage[] = [];
+  const observerEvents: SessionOutboundMessage[] = [];
+  const viewerEvents: SessionOutboundMessage[] = [];
+  const writer = createSessionForWorkspaceTests({
+    paseoHome,
+    projectRegistry,
+    workspaceRegistry,
+    onMessage: (message) => writerEvents.push(message),
+  });
+  const observer = createSessionForWorkspaceTests({
+    paseoHome,
+    projectRegistry,
+    workspaceRegistry,
+    onMessage: (message) => observerEvents.push(message),
+  });
+  const viewer = createSessionForWorkspaceTests({
+    paseoHome,
+    projectRegistry,
+    workspaceRegistry,
+    permissions: ["workspace.read"],
+    onMessage: (message) => viewerEvents.push(message),
+  });
+  const at = "2026-03-01T12:00:00.000Z";
+  const fileTab = { tabId: "file_test.md", target: { kind: "file" as const, path: "test.md" } };
+  const agentTab = { tabId: "agent_a", target: { kind: "agent" as const, agentId: "a" } };
+  const terminalTab = {
+    tabId: "terminal_t",
+    target: { kind: "terminal" as const, terminalId: "t" },
+  };
+  const request = {
+    type: "workspace.tabs.apply.request" as const,
+    workspaceId: "ws",
+    desktop: true,
+  };
+  try {
+    await projectRegistry.upsert(
+      createPersistedProjectRecord({
+        projectId: "p",
+        kind: "non_git",
+        rootPath: REPO_CWD,
+        displayName: "Repo",
+        createdAt: at,
+        updatedAt: at,
+      }),
+    );
+    const original = createPersistedWorkspaceRecord({
+      workspaceId: "ws",
+      projectId: "p",
+      kind: "directory",
+      cwd: REPO_CWD,
+      displayName: "Repo",
+      createdAt: at,
+      updatedAt: at,
+    });
+    await workspaceRegistry.upsert(original);
+    for (const [index, session] of [writer, observer].entries()) {
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: `old-client-${index}`,
+        subscribe: { subscriptionId: `old-client-${index}` },
+      });
+    }
+    const legacy = findByType(observerEvents, "fetch_workspaces_response");
+    expect(legacy?.payload.entries[0]?.tabLayout).toBeUndefined();
+
+    await writer.handleMessage({
+      ...request,
+      requestId: "seed",
+      seed: { tabs: [agentTab, fileTab], hiddenAgentIds: [], pinnedAgentIds: ["a"] },
+      operations: [],
+    });
+    await viewer.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "viewer-initial",
+      subscribe: { subscriptionId: "viewer-tabs" },
+    });
+    const initialViewerLayout = findByType(viewerEvents, "fetch_workspaces_response")?.payload
+      .entries[0]?.tabLayout;
+    expect(initialViewerLayout?.tabs).toEqual([agentTab, fileTab]);
+
+    await viewer.handleMessage({
+      ...request,
+      requestId: "viewer-edit",
+      operations: [{ kind: "close", tabId: fileTab.tabId }],
+    });
+    expect(findByType(viewerEvents, "rpc_error")?.payload).toMatchObject({
+      requestId: "viewer-edit",
+      requestType: request.type,
+      code: "access_denied",
+    });
+    expect((await workspaceRegistry.get("ws"))?.tabLayout).toEqual(initialViewerLayout);
+
+    await observer.handleMessage({
+      ...request,
+      requestId: "seed-later",
+      seed: { tabs: [], hiddenAgentIds: [], pinnedAgentIds: [] },
+      operations: [],
+    });
+    expect(findByType(observerEvents, "workspace.tabs.apply.response")?.payload.state).toEqual({
+      revision: 1,
+      tabs: [agentTab, fileTab],
+      hiddenAgentIds: [],
+      pinnedAgentIds: ["a"],
+    });
+
+    await Promise.all([
+      writer.handleMessage({
+        ...request,
+        requestId: "close",
+        operations: [
+          { kind: "close", tabId: agentTab.tabId },
+          { kind: "hide", agentId: "a", hidden: true },
+          { kind: "pin", agentId: "a", pinned: false },
+        ],
+      }),
+      observer.handleMessage({
+        ...request,
+        requestId: "open",
+        operations: [{ kind: "open", tab: terminalTab, before: fileTab.tabId }],
+      }),
+    ]);
+    const expected = {
+      revision: 3,
+      tabs: [terminalTab, fileTab],
+      hiddenAgentIds: ["a"],
+      pinnedAgentIds: [],
+    };
+    for (const events of [writerEvents, observerEvents, viewerEvents]) {
+      const updates = events.flatMap((event) =>
+        event.type === "workspace_update" && event.payload.kind === "upsert"
+          ? [event.payload.workspace.tabLayout]
+          : [],
+      );
+      expect(updates.at(-1)).toEqual(expected);
+    }
+
+    // An unrelated write that read the record before tab sync must preserve the current layout.
+    await workspaceRegistry.upsert({ ...original, title: "Renamed" });
+    const updated = (await workspaceRegistry.get("ws"))!;
+    const deferToken = Symbol("workspace-broadcast");
+    workspaceRegistry.deferBroadcast("ws", deferToken);
+    const updateCount = observerEvents.filter((event) => event.type === "workspace_update").length;
+    await writer.handleMessage({
+      ...request,
+      requestId: "deferred",
+      operations: [{ kind: "close", tabId: terminalTab.tabId }],
+    });
+    expect(observerEvents.filter((event) => event.type === "workspace_update")).toHaveLength(
+      updateCount,
+    );
+    const afterDeferredEdit = { ...expected, revision: expected.revision + 1, tabs: [fileTab] };
+    await workspaceRegistry.publishUpsert(updated, { deferToken });
+    const updates = observerEvents.filter((event) => event.type === "workspace_update");
+    expect(updates).toHaveLength(updateCount + 1);
+    expect(updates.at(-1)?.payload).toMatchObject({
+      kind: "upsert",
+      workspace: { title: "Renamed", tabLayout: afterDeferredEdit },
+    });
+    const reopened = new FileBackedWorkspaceRegistry(file, logger);
+    expect((await reopened.get("ws"))?.tabLayout).toEqual(afterDeferredEdit);
+  } finally {
+    await writer.cleanup();
+    await observer.cleanup();
+    await viewer.cleanup();
+    rmSync(paseoHome, { recursive: true, force: true });
   }
 });
 

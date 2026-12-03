@@ -51,6 +51,8 @@ export type WorkspaceTabTarget =
 
 export interface WorkspaceTab {
   tabId: string;
+  /** A shared file closed elsewhere while this panel was modified. */
+  retainedAfterRemoteClose?: true;
   target: WorkspaceTabTarget;
   createdAt: number;
   state?: JsonValue;

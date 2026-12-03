@@ -822,6 +822,9 @@ function createPaseoWorktreeForMcpTest(options: {
     upsert: async (record: PersistedWorkspaceRecord) => {
       workspaces.set(record.workspaceId, record);
     },
+    applyTabLayout: async () => {
+      throw new Error("Tab layout is outside this test fixture");
+    },
     archive: async (workspaceId, archivedAt) => {
       const workspace = workspaces.get(workspaceId);
       if (workspace) workspaces.set(workspaceId, { ...workspace, archivedAt });

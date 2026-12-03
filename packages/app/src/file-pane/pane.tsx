@@ -1,5 +1,5 @@
 import { usePaneContext } from "@/panels/pane-context";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PluginFile, PluginTab } from "@getpaseo/plugin/client";
 import { Text, View } from "react-native";
 import { Download } from "lucide-react-native";
@@ -15,6 +15,8 @@ import { useFileDownload } from "@/hooks/use-file-download";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
 import { usePublishPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { formatFileSize } from "@/utils/format-file-size";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
@@ -156,15 +158,29 @@ function MountedFilePanel({
   revision: number;
   onModifiedChange: (modified: boolean) => void;
 }) {
-  const { tabId, state, setCurrentTabState } = usePaneContext();
+  const { serverId, workspaceId, tabId, state, setCurrentTabState } = usePaneContext();
+  const wasModified = useRef(false);
+  const setModified = useCallback(
+    (modified: boolean) => {
+      const cleared = wasModified.current && !modified;
+      wasModified.current = modified;
+      onModifiedChange(modified);
+      if (cleared) {
+        const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
+        if (workspaceKey)
+          useWorkspaceLayoutStore.getState().closeSavedRetainedFile(workspaceKey, tabId);
+      }
+    },
+    [onModifiedChange, serverId, workspaceId, tabId],
+  );
   const tab = useMemo<PluginTab>(
     () => ({
       id: tabId,
-      setModified: onModifiedChange,
+      setModified,
       state,
       setState: setCurrentTabState,
     }),
-    [tabId, onModifiedChange, state, setCurrentTabState],
+    [tabId, setModified, state, setCurrentTabState],
   );
   useEffect(() => () => onModifiedChange(false), [onModifiedChange]);
   return <FilePanelView panel={panel} file={file} tab={tab} params={params} revision={revision} />;

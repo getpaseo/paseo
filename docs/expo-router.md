@@ -121,7 +121,8 @@ constraints.
 
 When a workspace target cannot open yet, `navigateToWorkspace()` records a
 pending open in the layout model under that host and workspace key. The owning
-workspace screen consumes it once after hydration. Archived-workspace recovery
+workspace screen consumes it once after hydration and the first shared tab layout loads,
+when tab sync is enabled. Archived-workspace recovery
 reads the same pending target, so startup redirects cannot discard it and a
 retained screen cannot consume another workspace's request.
 
