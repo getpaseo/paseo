@@ -635,6 +635,35 @@ describe("createLoggedNdJsonStream", () => {
     reader.releaseLock();
   });
 
+  test("ignores non-object JSON stdout lines instead of ending the chat", async () => {
+    const input = new TransformStream<Uint8Array, Uint8Array>();
+    const output = new TransformStream<Uint8Array, Uint8Array>();
+    const logger = {
+      warn: vi.fn(),
+    };
+
+    const stream = createLoggedNdJsonStream(output.writable, input.readable, {
+      logger: asInternals<ReturnType<typeof createTestLogger>>(logger),
+      provider: "antigravity",
+    });
+    const reader = stream.readable.getReader();
+    const writer = input.writable.getWriter();
+
+    await writer.write(
+      new TextEncoder().encode(
+        'null\n42\n"debug"\n{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n',
+      ),
+    );
+
+    const parsed = await reader.read();
+
+    expect(parsed.value).toEqual({ jsonrpc: "2.0", id: 1, result: { ok: true } });
+    expect(logger.warn).toHaveBeenCalledTimes(3);
+
+    await writer.close();
+    reader.releaseLock();
+  });
+
   test("rejects an oversized non-response line at 64 MiB without parsing it", async () => {
     const input = new TransformStream<Uint8Array, Uint8Array>();
     const output = new TransformStream<Uint8Array, Uint8Array>();

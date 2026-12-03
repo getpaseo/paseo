@@ -2624,4 +2624,87 @@ export default function contribute(server: any) {
       await runtime.stopAll();
     }
   }, 15_000);
+
+  it("rejects shared-object DAGs that expand past 64 MiB before JSON flattening", async () => {
+    const directory = await createPlugin(
+      "oversized-dag-provider",
+      `import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const provider: ProviderRegistration = {
+  id: "oversized-dag",
+  label: "Oversized DAG",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: ProviderEvent) => { for (const listener of listeners) listener(event); };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: ["prompt.message"],
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({ type: "session.opened", requestId: input.requestId, sessionId: input.sessionId, capabilities: ["prompt.message"], restoration: "core", cwd: input.config.cwd });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type === "session.close") {
+          emit({ type: "session.closed", sessionId: input.sessionId });
+          return;
+        }
+        if (input.type !== "session.prompt") return;
+        const turnId = "turn-" + input.prompt.clientMessageId;
+        emit({ type: "session.prompt_result", sessionId: input.sessionId, clientMessageId: input.prompt.clientMessageId, result: { type: "turn", turnId } });
+        emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
+        const sharedChunk = { text: "x".repeat(32 * 1024 * 1024) };
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "custom", kind: "dag", entries: Array(32).fill(sharedChunk) } as never,
+        });
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {},
+    };
+  },
+};
+export default function contribute(server: any) { server.registerProvider(provider); return () => undefined; }`,
+    );
+    const runtime = createTestRuntime();
+    try {
+      await runtime.startPlugin("oversized-dag-provider", directory);
+      const connection = await runtime.connectProvider("oversized-dag-provider", "oversized-dag", {
+        versions: [1],
+        capabilities: ["prompt.message"],
+      });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      const isReady = () => events.some((event) => event.type === "session.ready");
+      const findFailure = () => events.find((event) => event.type === "session.runtime_failed");
+
+      await connection.send({
+        type: "session.open",
+        requestId: "open-dag",
+        sessionId: "dag-session",
+        config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await expect.poll(isReady, { timeout: 5_000 }).toBe(true);
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "dag-session",
+        prompt: {
+          clientMessageId: "msg-dag",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "dag" }] },
+        },
+      });
+      await expect.poll(findFailure, { timeout: 5_000 }).toMatchObject({
+        type: "session.runtime_failed",
+        sessionId: "dag-session",
+        error: {
+          message: expect.stringMatching(/Start a new thread or reduce the provider response size/),
+        },
+      });
+    } finally {
+      await runtime.stopAll();
+    }
+  }, 15_000);
 });

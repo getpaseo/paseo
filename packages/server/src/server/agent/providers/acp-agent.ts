@@ -419,7 +419,19 @@ export function createLoggedNdJsonStream(
         "ACP agent emitted non-JSON stdout; ignoring line",
       );
     },
-    onParsedMessage: ({ message }) => normalizeACPIncomingMessage(message as AnyMessage),
+    onParsedMessage: ({ message }) => {
+      if (typeof message !== "object" || message === null || Array.isArray(message)) {
+        options.logger.warn(
+          {
+            err: summarizeMalformedACPStdoutError(new TypeError("Expected JSON object message")),
+            provider: options.provider,
+          },
+          "ACP agent emitted non-JSON stdout; ignoring line",
+        );
+        return undefined;
+      }
+      return normalizeACPIncomingMessage(message as AnyMessage);
+    },
   }) as ACPStream;
 }
 

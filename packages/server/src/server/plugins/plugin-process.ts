@@ -618,7 +618,11 @@ export function createPluginWorker(options: {
           connectionId: message.connectionId,
           event,
         };
-        if (exceedsIpcByteLimit(wireEnvelope, MAX_PLUGIN_IPC_MESSAGE_BYTES)) {
+        if (
+          exceedsIpcByteLimit(wireEnvelope, MAX_PLUGIN_IPC_MESSAGE_BYTES, {
+            countSharedObjects: true,
+          })
+        ) {
           const limitError = new PluginIpcLimitError();
           if (failOversizedProviderEvent(event, limitError)) return;
           throw limitError;
