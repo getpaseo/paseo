@@ -41,6 +41,9 @@ const LEGACY_MODE_ICONS = new Set<string>([
  * updateClientCapabilities. The two agent-control reads expose provider availability
  * and draft features the AgentManager owns.
  */
+const PROVIDER_LOGIN_FORBIDDEN =
+  "Logging in a provider needs owner access to this host (daemon and access management).";
+
 export interface ProviderCatalogSessionHost {
   emit(msg: SessionOutboundMessage): void;
   // COMPAT(providersSnapshot): visibility gating for older clients lives on the shell
@@ -55,6 +58,13 @@ export interface ProviderCatalogSessionHost {
   listDraftControls(
     config: AgentSessionConfig,
   ): Promise<{ controls: AgentOptionControl[]; options: ProviderOptions }>;
+  /** Owns the provider logins this client starts; they stop when the session ends. */
+  readonly sessionId: string;
+  /**
+   * A login changes the account every agent of the provider on this host uses, so it takes the
+   * owner's authority: daemon management and access management together.
+   */
+  allowsProviderLogin(): boolean;
 }
 
 export interface ProviderCatalogSessionOptions {
@@ -107,6 +117,7 @@ export class ProviderCatalogSession {
       this.unsubscribeSnapshotEvents();
       this.unsubscribeSnapshotEvents = null;
     }
+    this.providerSnapshotManager.logins.cancelOwnedBy(this.host.sessionId);
   }
 
   // COMPAT(customModeIcons): rewrite icons unknown to v0.1.83 clients (whose MODE_ICONS
@@ -562,6 +573,72 @@ export class ProviderCatalogSession {
         },
       });
     }
+  }
+
+  async handleProviderLoginStartRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.login.start.request" }>,
+  ): Promise<void> {
+    const response = { provider: msg.provider, requestId: msg.requestId };
+    if (!this.host.allowsProviderLogin()) {
+      this.host.emit({
+        type: "provider.login.start.response",
+        payload: { ...response, login: null, error: PROVIDER_LOGIN_FORBIDDEN },
+      });
+      return;
+    }
+    try {
+      const login = await this.providerSnapshotManager.logins.start(
+        msg.provider,
+        this.host.sessionId,
+      );
+      this.host.emit({
+        type: "provider.login.start.response",
+        payload: { ...response, login, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.login.start.response",
+        payload: {
+          ...response,
+          login: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleProviderLoginCompleteRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.login.complete.request" }>,
+  ): Promise<void> {
+    const response = { loginId: msg.loginId, requestId: msg.requestId };
+    if (!this.host.allowsProviderLogin()) {
+      this.host.emit({
+        type: "provider.login.complete.response",
+        payload: { ...response, loggedIn: false, error: PROVIDER_LOGIN_FORBIDDEN },
+      });
+      return;
+    }
+    const result = await this.providerSnapshotManager.logins.complete(
+      msg.loginId,
+      this.host.sessionId,
+      msg.code,
+    );
+    this.host.emit({
+      type: "provider.login.complete.response",
+      payload: { ...response, ...result },
+    });
+  }
+
+  handleProviderLoginCancelRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.login.cancel.request" }>,
+  ): void {
+    const canceled =
+      this.host.allowsProviderLogin() &&
+      this.providerSnapshotManager.logins.cancel(msg.loginId, this.host.sessionId);
+    this.host.emit({
+      type: "provider.login.cancel.response",
+      payload: { loginId: msg.loginId, canceled, requestId: msg.requestId },
+    });
   }
 
   async handleCheckProviderUpdatesRequest(

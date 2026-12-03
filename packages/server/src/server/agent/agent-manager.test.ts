@@ -18408,3 +18408,57 @@ test.each([
     }
   },
 );
+
+test("a provider login clears the login errors of that provider's agents, live and stored", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-login-errors-"));
+  onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const sessions: TestAgentSession[] = [];
+  class LiveEventClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new TestAgentSession(config);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { claude: new LiveEventClient("claude"), codex: new LiveEventClient("codex") },
+    registry: storage,
+    logger,
+  });
+  const authError =
+    "Failed to authenticate: this login reached its time limit. Run `claude auth login`";
+  async function failedAgent(provider: "claude" | "codex", error: string) {
+    const agent = await manager.createAgent({ provider, cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    sessions.at(-1)!.pushEvent({ type: "turn_failed", provider, turnId: "t1", error });
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lastError).toBe(error));
+    await manager.flush();
+    return agent.id;
+  }
+  const expired = await failedAgent("claude", authError);
+  const otherFailure = await failedAgent("claude", "Selected model is at capacity.");
+  const otherProvider = await failedAgent("codex", authError);
+  // A Claude agent that is only in storage, not loaded.
+  const template = (await storage.get(expired))!;
+  const storedId = randomUUID();
+  await storage.upsert({ ...template, id: storedId, lastError: authError });
+
+  const announced: string[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") announced.push(event.agent.id);
+    },
+    { replayState: false },
+  );
+  await manager.clearProviderAuthErrors("claude");
+
+  expect(manager.getAgent(expired)?.lastError).toBeUndefined();
+  expect((await storage.get(expired))?.lastError ?? null).toBeNull();
+  expect((await storage.get(storedId))?.lastError ?? null).toBeNull();
+  expect(new Set(announced)).toEqual(new Set([expired, storedId]));
+  // Other errors, and other providers' agents, keep theirs.
+  expect(manager.getAgent(otherFailure)?.lastError).toBe("Selected model is at capacity.");
+  expect(manager.getAgent(otherProvider)?.lastError).toBe(authError);
+});

@@ -181,6 +181,10 @@ const INBOUND_PERMISSION = {
   // Runs the provider's updater on the host.
   "provider.installation.update.request": "daemon.manage",
   "provider.installation.update.subscribe.request": "daemon.read",
+  // Changes the account every agent of the provider uses; the session also requires access.manage.
+  "provider.login.start.request": "daemon.manage",
+  "provider.login.complete.request": "daemon.manage",
+  "provider.login.cancel.request": "daemon.manage",
   "provider.usage.list.request": "daemon.read",
   "usage.list_reports.request": "daemon.read",
   provider_diagnostic_request: "daemon.read",
@@ -457,6 +461,9 @@ const OUTBOUND_PERMISSION = {
   "provider.installation.inspect.response": "daemon.read",
   "provider.installation.check_updates.response": "daemon.read",
   "provider.installation.update.response": "daemon.manage",
+  "provider.login.start.response": "daemon.manage",
+  "provider.login.complete.response": "daemon.manage",
+  "provider.login.cancel.response": "daemon.manage",
   "provider.installation.update.subscribe.response": "daemon.read",
   "provider.installation.update.progress": "daemon.read",
   "provider.installation.update.cleared": "daemon.read",

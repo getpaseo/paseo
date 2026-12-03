@@ -98,6 +98,17 @@ paseo --host devbox:6767 provider diagnostic opencode
 
 诊断信息包括配置的命令、daemon 的 `PATH` 和 shell、匹配到的二进制文件、解析出的路径、版本、模型数量和 Provider 状态。对于远程 daemon，请使用全局的 `--host` 选项。这与 **设置 → 你的主机 → Providers → 对应 Provider → 诊断报告** 下显示的诊断相同。
 
+## Provider 登录 {#provider-login}
+
+当某台主机上 Provider 的登录过期时，它的 Agent 会因认证错误而失败。你可以在任何地方重新登录：daemon 会用启动该 Provider 的 Agent 时所用的命令和环境运行 Provider 自己的登录命令，因此某个配置档的登录会写入该配置档的配置目录：
+
+```bash
+paseo provider login claude
+paseo --host devbox:6767 provider login claude-work
+```
+
+Claude 会打印一个登录 URL。打开它，完成登录，然后粘贴页面上显示的代码。CLI 从终端读取代码；stdin 不是终端时，读取 stdin 的第一行；它从不接受以参数形式传入的代码。Codex 会显示一个一次性代码，你需要在登录页面上输入它，CLI 会等待你在那里完成登录。登录需要对主机的所有者权限，10 分钟后自动停止。正在运行的 Claude Agent 会在下一轮使用新的登录。
+
 ## 运行 Agent {#running-agents}
 
 使用 `paseo run` 启动一个带任务的新 Agent：

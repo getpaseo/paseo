@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { runLsCommand } from "./ls.js";
 import { runModelsCommand } from "./models.js";
 import { runDiagnosticCommand } from "./diagnostic.js";
+import { runLoginCommand } from "./login.js";
 import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 
@@ -26,6 +27,15 @@ export function createProviderCommand(): Command {
       .description("Show provider installation, environment, and availability diagnostics")
       .argument("<provider>", "Provider name"),
   ).action(withOutput(runDiagnosticCommand));
+
+  addJsonAndDaemonHostOptions(
+    provider
+      .command("login")
+      .description(
+        "Log a provider in on the host, with the command and environment its agents use. Reads the code from stdin.",
+      )
+      .argument("<provider>", "Provider name (claude, codex, or a profile of either)"),
+  ).action(withOutput(runLoginCommand));
 
   return provider;
 }

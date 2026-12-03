@@ -88,6 +88,20 @@ describe("normalizeAgentSnapshot", () => {
     expect(projectAgentSnapshot(agent).sessionMetrics).toEqual(sessionMetrics);
   });
 
+  it("round-trips a last error that asks for the provider's login", () => {
+    const lastError = "Failed to authenticate. Run `claude auth login`";
+
+    const agent = normalizeAgentSnapshot(
+      { ...createSnapshot(), lastError, lastErrorAuthRequired: true },
+      "server-1",
+    );
+
+    expect(agent.lastErrorAuthRequired).toBe(true);
+    expect(projectAgentSnapshot(agent)).toMatchObject({ lastError, lastErrorAuthRequired: true });
+    const other = normalizeAgentSnapshot({ ...createSnapshot(), lastError: "boom" }, "server-1");
+    expect(projectAgentSnapshot(other).lastErrorAuthRequired).toBeUndefined();
+  });
+
   it("normalizes identified and legacy active turns at the snapshot boundary", () => {
     const startedAt = "2026-07-31T12:00:00.000Z";
     expect(

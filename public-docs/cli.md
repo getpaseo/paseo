@@ -103,6 +103,17 @@ paseo --host devbox:6767 provider diagnostic opencode
 
 The diagnostic includes the configured command, daemon `PATH` and shell, matching binaries, resolved path, version, model count, and provider status. Use the global `--host` option for a remote daemon. This is the same diagnostic shown under **Settings → your host → Providers → provider → Diagnostic report**.
 
+## Provider login
+
+When a provider's login expires on a host, its agents fail with an authentication error. Log in again from anywhere, and the daemon runs the provider's own login with the command and environment it launches that provider's agents with, so a profile's login lands in the profile's config:
+
+```bash
+paseo provider login claude
+paseo --host devbox:6767 provider login claude-work
+```
+
+Claude prints a sign-in URL. Open it, sign in, and paste the code the page shows. The CLI reads the code from the terminal, or from the first line of stdin when stdin is not a terminal; it never takes the code as an argument. Codex shows a one-time code to enter on the sign-in page and waits until you finish there. A login needs owner access to the host and stops after 10 minutes. Running Claude agents pick up the new login on their next turn.
+
 ## Running agents
 
 Use `paseo run` to start a new agent with a task:

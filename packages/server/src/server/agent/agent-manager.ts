@@ -165,6 +165,7 @@ import {
 } from "./background-work/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import { isProviderAuthRequiredError } from "./provider-login/auth-error.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
@@ -4146,6 +4147,50 @@ export class AgentManager {
       throw new Error(`Agent not found in storage after detach: ${agentId}`);
     }
     return { record: result.record, live: false, previousParentAgentId };
+  }
+
+  /**
+   * Clears the last error of every agent of `provider`, live or stored, whose last turn failed
+   * because the provider's login on the host was missing or expired. Called once a login for the
+   * provider succeeds, so the login callout goes away without waiting for the next turn. The
+   * timeline keeps the failure; the next run would clear the error anyway.
+   */
+  async clearProviderAuthErrors(provider: AgentProvider): Promise<void> {
+    const needsClearing = (agent: {
+      provider: string;
+      internal?: boolean;
+      lastError?: string | null;
+    }) =>
+      !agent.internal &&
+      agent.provider === provider &&
+      isProviderAuthRequiredError(agent.lastError);
+    for (const agentId of Array.from(this.agents.keys())) {
+      const agent = this.agents.get(agentId);
+      if (!agent || !needsClearing(agent)) continue;
+      await this.runLifecycleMutation(agentId, async () => {
+        const live = this.agents.get(agentId);
+        if (!live || !needsClearing(live)) return;
+        live.lastError = undefined;
+        await this.persistSnapshot(live);
+        this.emitState(live, { persist: false });
+      });
+    }
+    if (!this.registry) return;
+    const registry = this.registry;
+    for (const stored of await registry.listActive()) {
+      if (this.agents.has(stored.id) || !needsClearing(stored)) continue;
+      await this.runLifecycleMutation(stored.id, async () => {
+        const record = await registry.get(stored.id);
+        if (!record || this.agents.has(record.id) || !needsClearing(record)) return;
+        const nextRecord: StoredAgentRecord = {
+          ...record,
+          lastError: null,
+          updatedAt: this.nextStoredUpdatedAt(record),
+        };
+        await registry.upsert(nextRecord);
+        this.dispatchStoredAgentState(nextRecord);
+      });
+    }
   }
 
   notifyAgentState(agentId: string): void {
