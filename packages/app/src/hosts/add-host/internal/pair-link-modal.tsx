@@ -6,8 +6,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { Link } from "lucide-react-native";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations, type PasswordRequiredPairing } from "@/runtime/host-runtime";
-import { parseRelayConnectionUri } from "@/utils/daemon-endpoints";
-import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
+import { uriHostLabel } from "./direct-connection";
 import {
   AdaptiveModalSheet,
   AdaptiveTextInput,
@@ -28,14 +27,7 @@ import type { EditingTextInputHandle } from "@/components/ui/text-input";
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 
 function parsedHostLabel(input: string): string {
-  try {
-    if (input.startsWith("relay://") || input.includes("#connect=")) {
-      return parseRelayConnectionUri(input).offer.serverId;
-    }
-    return parseConnectionOfferFromUrl(input)?.serverId ?? "host";
-  } catch {
-    return "host";
-  }
+  return uriHostLabel(input) ?? "host";
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -35,6 +35,7 @@ import {
   promptForPassword,
   resolveConnection,
   switchMode,
+  uriHostLabel,
   type DirectConnectionForm,
   type DirectConnectionInput,
   type DirectConnectionMode,
@@ -306,7 +307,10 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     } catch (error) {
       const rejection = getConnectionHelloRejection(error);
       if (rejection) {
-        const targetHostName = connection.kind === "relay" ? connection.link : connection.endpoint;
+        const targetHostName =
+          connection.kind === "relay"
+            ? (uriHostLabel(connection.link) ?? "host")
+            : connection.endpoint;
         setRefusalPresentation(
           resolveHostRefusal({
             rejection,
