@@ -5,26 +5,12 @@
  */
 
 import chalk, { type ChalkInstance } from "chalk";
+import stringWidth from "string-width";
 import type { AnyCommandResult, ColumnDef, OutputOptions, OutputSchema } from "./types.js";
-
-// ANSI escape code regex for stripping colors when measuring width
-const ANSI_REGEX =
-  // eslint-disable-next-line no-control-regex
-  /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g;
-
-/** Strip ANSI escape codes from a string */
-function stripAnsi(str: string): string {
-  return str.replace(ANSI_REGEX, "");
-}
-
-/** Get visible string length (excluding ANSI codes) */
-function visibleLength(str: string): number {
-  return stripAnsi(str).length;
-}
 
 /** Pad a cell to the specified width with alignment */
 function padCell(cell: string, width: number, align: "left" | "right" | "center"): string {
-  const visible = visibleLength(cell);
+  const visible = stringWidth(cell);
   const padding = Math.max(0, width - visible);
 
   switch (align) {
@@ -110,13 +96,13 @@ function renderHeader<T>(
 function calculateWidths<T>(data: T[], columns: ColumnDef<T>[], includeHeaders: boolean): number[] {
   return columns.map((col) => {
     // Start with header width if including headers
-    let maxWidth = includeHeaders ? col.header.length : 0;
+    let maxWidth = includeHeaders ? stringWidth(col.header) : 0;
 
     // Check all data values
     for (const item of data) {
       const value = getValue(item, col.field);
       const str = String(value ?? "");
-      maxWidth = Math.max(maxWidth, visibleLength(str));
+      maxWidth = Math.max(maxWidth, stringWidth(str));
     }
 
     // Apply width hint if specified (minimum width)
@@ -163,7 +149,7 @@ export function renderTableHeader<T>(
   widths?: number[],
 ): string {
   const columns = schema.columns;
-  const actualWidths = widths ?? columns.map((col) => col.width ?? col.header.length);
+  const actualWidths = widths ?? columns.map((col) => col.width ?? stringWidth(col.header));
   return renderHeader(columns, actualWidths, options);
 }
 
@@ -175,6 +161,6 @@ export function renderTableRow<T>(
   widths?: number[],
 ): string {
   const columns = schema.columns;
-  const actualWidths = widths ?? columns.map((col) => col.width ?? col.header.length);
+  const actualWidths = widths ?? columns.map((col) => col.width ?? stringWidth(col.header));
   return renderRow(item, columns, actualWidths, options);
 }
