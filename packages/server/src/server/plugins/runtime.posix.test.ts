@@ -829,9 +829,12 @@ export default function contribute(server: any) { server.registerProvider(provid
     await runtime.stopAll();
   });
 
-  it.each(["worker", "daemon"] as const)(
+  it.each([
+    ["worker", "provider.closing"],
+    ["daemon", "provider.event"],
+  ] as const)(
     "keeps an accepted native archive fenced until teardown after a %s-detected failure",
-    async (detection) => {
+    async (detection, faultMessage) => {
       const pluginId = "native-archive-connection-failure";
       const root = await mkdtemp(path.join(tmpdir(), "native-archive-transport-"));
       temporaryDirectories.push(root);
@@ -944,6 +947,13 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
         void restore.catch(() => undefined);
         await writeFile(flag("fail"), "");
         await expect.poll(() => readTextIfPresent(flag("closing"))).toBe("");
+        const connectionMessages = () =>
+          transport
+            .filter((event) => event.connectionId === oldConnection)
+            .map((event) => event.type);
+        await expect
+          .poll(connectionMessages)
+          .toEqual(["provider.connected", "provider.accepted", faultMessage]);
         const opened = vi.fn();
         opening = client.resumeSession(handle, { cwd: root });
         void opening.then(opened, opened);

@@ -145,6 +145,7 @@ export function createPluginWorker(options: {
   interface ActiveProviderConnection {
     connection: ProviderConnection;
     unsubscribe: () => void;
+    connected?: boolean;
     closing?: Promise<void>;
   }
   const providerConnections = new Map<string, ActiveProviderConnection>();
@@ -520,10 +521,11 @@ export function createPluginWorker(options: {
         if (!parsed) return;
         send({ type: "provider.event", connectionId: message.connectionId, event: parsed });
       } catch (error) {
-        void closeProviderConnection(message.connectionId, describeError(error));
+        void closeProviderConnection(message.connectionId, describeError(error), true);
       }
     });
     if (current.closing) return;
+    current.connected = true;
     send({
       type: "provider.connected",
       connectionId: message.connectionId,
@@ -549,7 +551,11 @@ export function createPluginWorker(options: {
 
   // The connection stays registered until its close has reported, so shutdown
   // waits for a close already in flight instead of disconnecting underneath it.
-  async function closeProviderConnection(connectionId: string, failure?: string): Promise<void> {
+  async function closeProviderConnection(
+    connectionId: string,
+    failure?: string,
+    notifyClosing = false,
+  ): Promise<void> {
     const current = providerConnections.get(connectionId);
     if (!current) return;
     if (current.closing) return current.closing;
@@ -572,6 +578,13 @@ export function createPluginWorker(options: {
       }
     })();
     current.closing = closing;
+    if (notifyClosing && current.connected) {
+      send({
+        type: "provider.closing",
+        connectionId,
+        ...(failure === undefined ? {} : { error: failure }),
+      });
+    }
     return closing;
   }
 

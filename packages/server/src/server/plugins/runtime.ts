@@ -1527,6 +1527,13 @@ export class PluginRuntime {
       return;
     }
     if (state.closed) return;
+    if (message.type === "provider.closing") {
+      this.beginProviderConnectionClose(
+        state,
+        new Error(message.error ?? "Provider connection is closing"),
+      );
+      return;
+    }
     if (message.type === "provider.connected") {
       this.finishProviderConnect(loaded, message.connectionId, state, message);
       return;

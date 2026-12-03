@@ -2152,7 +2152,11 @@ async function assemblePaseoDaemon({
       await tunnelManager.closeAll().catch(() => undefined);
       unsubscribeObservedUsage();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
-      await agentProviderRuntime.shutdown().catch(() => undefined);
+      await withTimeout({
+        promise: agentProviderRuntime.shutdown(),
+        timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
+        label: "shut down agent provider runtime after failed start",
+      }).catch(() => undefined);
       await listeners.stop();
       await loopbackAgentEndpoint?.stop().catch(() => undefined);
       if (mainStarted) {
@@ -2174,8 +2178,8 @@ async function assemblePaseoDaemon({
       await deleteLocalCredential(config.paseoHome);
       // Stop tracking plugin provider registrations before anything tears plugins
       // down, so plugin shutdown cannot withdraw a provider from under an agent
-      // that is still open. Plugins themselves are stopped once every session
-      // they serve has been closed, further down.
+      // that is still open. Give sessions and providers time to close before
+      // stopping the plugin workers.
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
       unsubscribeServiceTunnelStatus();
@@ -2215,26 +2219,52 @@ async function assemblePaseoDaemon({
       });
       detachAgentStoragePersistence();
       await agentStorage.flush().catch(() => undefined);
-      await agentProviderRuntime.shutdown();
-      if (shutdownFlushTimedOut) {
-        await withTimeout({
-          promise: agentManager.flushForShutdown(),
-          timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
-          label: "flush agent shutdown tasks after provider shutdown",
-        }).catch((error) =>
-          logger.warn(
-            { err: error },
-            "Agent shutdown tasks did not finish after provider shutdown",
-          ),
+      const providerShutdown = agentProviderRuntime
+        .shutdown()
+        .catch((error) =>
+          logger.warn({ err: error }, "Failed to shut down agent provider runtime"),
         );
-        await agentStorage.flush().catch(() => undefined);
-      }
+      let providerShutdownTimedOut = false;
+      await withTimeout({
+        promise: providerShutdown,
+        timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
+        label: "shut down agent provider runtime",
+      }).catch((error) => {
+        providerShutdownTimedOut = true;
+        logger.warn(
+          { err: error },
+          "Agent provider runtime did not finish shutting down before plugin stop",
+        );
+      });
       await withTimeout({
         promise: tunnelManager.closeAll(),
         timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
         label: "close active tunnels",
       }).catch((error) => logger.warn({ err: error }, "Failed to close active tunnels"));
+      // A stuck provider close can settle once plugin shutdown observes the worker exit.
       await pluginRuntime.stopAllPlugins();
+      if (providerShutdownTimedOut) {
+        await withTimeout({
+          promise: providerShutdown,
+          timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
+          label: "shut down agent provider runtime after plugin stop",
+        }).catch((error) =>
+          logger.warn(
+            { err: error },
+            "Agent provider runtime did not finish shutting down after plugin stop",
+          ),
+        );
+      }
+      if (shutdownFlushTimedOut) {
+        await withTimeout({
+          promise: agentManager.flushForShutdown(),
+          timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
+          label: "flush agent shutdown tasks after plugin stop",
+        }).catch((error) =>
+          logger.warn({ err: error }, "Agent shutdown tasks did not finish after plugin stop"),
+        );
+        await agentStorage.flush().catch(() => undefined);
+      }
       try {
         if (keepTerminals) {
           await terminalManager.detach();
@@ -2300,8 +2330,8 @@ async function assemblePaseoDaemon({
 /**
  * Closing an agent asks its provider to close the session and waits for the
  * answer. A provider that never answers must not hold the daemon open, so a
- * close that outlives this deadline is abandoned; `agentProviderRuntime`
- * shutdown runs next and rejects the request that was still pending.
+ * close that outlives this deadline can settle during provider shutdown or
+ * after the worker exits.
  */
 const AGENT_CLOSE_TIMEOUT_MS = 5_000;
 
