@@ -90,10 +90,19 @@ async function startSupervisor() {
   });
   let output = "";
   const startedWatchers = new Set<string>();
+  const builtWatchers = new Set<string>();
+  let watchersBuiltBeforeWorker: string[] | undefined;
   function captureOutput(chunk: Buffer) {
     output = (output + chunk.toString()).slice(-32000);
+    const tail = output.slice(-chunk.length - 200);
     for (const watcher of ["protocol", "client"]) {
       if (output.includes(`[${watcher}]`)) startedWatchers.add(watcher);
+      if (new RegExp(`\\[${watcher}\\].*Watching for file changes`).test(tail)) {
+        builtWatchers.add(watcher);
+      }
+    }
+    if (!watchersBuiltBeforeWorker && tail.includes("Starting daemon worker")) {
+      watchersBuiltBeforeWorker = [...builtWatchers].sort();
     }
   }
   child.stdout.on("data", captureOutput);
@@ -117,6 +126,12 @@ async function startSupervisor() {
       await waitFor(async () => {
         if (startedWatchers.size === 2) return true;
       }, "dev runner did not start both dependency watchers");
+      // A worker that starts during a watcher's first build imports half-written dist files.
+      assert.deepEqual(
+        watchersBuiltBeforeWorker,
+        ["client", "protocol"],
+        "daemon worker started before both watchers finished their first build",
+      );
     }
   } catch (error) {
     await client.close();
@@ -169,9 +184,18 @@ try {
   if (process.platform === "win32") {
     await interruptForeground(daemon);
   } else {
-    const idle = await daemon.client.createAgent({ provider: "antigravity", cwd });
-    const running = await daemon.client.createAgent({ provider: "antigravity", cwd });
-    const crashing = await daemon.client.createAgent({ provider: "antigravity", cwd });
+    const idle = await daemon.client.createAgent({
+      provider: "antigravity",
+      cwd,
+    });
+    const running = await daemon.client.createAgent({
+      provider: "antigravity",
+      cwd,
+    });
+    const crashing = await daemon.client.createAgent({
+      provider: "antigravity",
+      cwd,
+    });
     const opened = (await readEvents()).filter((event) => event.type === "session");
     const sessions = [idle, running, crashing].map((agent) => {
       const handle = agent.persistence?.sessionId;
@@ -186,7 +210,9 @@ try {
       const { agent } = (await daemon!.client.fetchAgent(crashing.id)) ?? {};
       if (agent?.status === "error" && agent.attentionReason === "error") return agent;
     }, "unexpected provider exit did not raise error attention");
-    const failure = await daemon.client.fetchAgentTimeline(crashing.id, { limit: 20 });
+    const failure = await daemon.client.fetchAgentTimeline(crashing.id, {
+      limit: 20,
+    });
     assert.match(JSON.stringify(failure.entries), /\[System Error\].*ACP process exited/);
     console.log("Unexpected ACP exit raised error attention and added a timeline entry.");
 
@@ -225,8 +251,16 @@ try {
     assert.deepEqual(
       (await readEvents()).filter((event) => event.type === "prompt"),
       [
-        { type: "prompt", sessionId: sessions[1].sessionId, text: "Hold the turn open." },
-        { type: "prompt", sessionId: sessions[1].sessionId, text: resumePrompt },
+        {
+          type: "prompt",
+          sessionId: sessions[1].sessionId,
+          text: "Hold the turn open.",
+        },
+        {
+          type: "prompt",
+          sessionId: sessions[1].sessionId,
+          text: resumePrompt,
+        },
       ],
     );
     console.log(
