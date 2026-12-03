@@ -31,6 +31,12 @@ import type {
 import { randomUUID } from "node:crypto";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import {
+  MAX_PLUGIN_IPC_MESSAGE_BYTES,
+  PluginIpcLimitError,
+  assertPluginIpcMessageSize,
+  exceedsIpcByteLimit,
+} from "@getpaseo/protocol/plugin-ipc-limit";
+import {
   PluginSubscriptionHandlers,
   type PluginSubscriptionHandler,
 } from "./subscription-handlers.js";
@@ -40,6 +46,7 @@ import {
   ProviderCatalogRefreshModeSchema,
   parseProviderEvent,
   type ProviderConnection,
+  type ProviderEvent,
   type ProviderRegistration,
   ProviderStatusSchema,
   ProviderInspectionSchema,
@@ -160,10 +167,19 @@ export function createPluginWorker(options: {
   let paseo: PaseoApi | null = null;
   let stopping = false;
   function send(message: PluginProcessMessage): void {
+    if (exceedsIpcByteLimit(message, MAX_PLUGIN_IPC_MESSAGE_BYTES)) {
+      const limitError = new PluginIpcLimitError();
+      if (message.type === "result") {
+        channel.send({ type: "error", requestId: message.requestId, error: limitError.message });
+        return;
+      }
+      throw limitError;
+    }
     channel.send(message);
   }
 
   function sendAndWait(message: PluginProcessMessage): Promise<void> {
+    assertPluginIpcMessageSize(message, MAX_PLUGIN_IPC_MESSAGE_BYTES);
     return new Promise((resolve) => {
       channel.send(message, () => resolve());
     });
@@ -384,11 +400,16 @@ export function createPluginWorker(options: {
       const requestId = randomUUID();
       return new Promise<PluginNotificationSendResult>((resolve, reject) => {
         notificationRequests.set(requestId, { resolve, reject });
-        send({
-          type: "notification.send",
-          requestId,
-          input: payload,
-        });
+        try {
+          send({
+            type: "notification.send",
+            requestId,
+            input: payload,
+          });
+        } catch (error) {
+          notificationRequests.delete(requestId);
+          reject(error);
+        }
       });
     },
   };
@@ -509,13 +530,113 @@ export function createPluginWorker(options: {
       await connection.close().catch(() => undefined);
       return;
     }
+    const failedSessions = new Set<string>();
+    const closeFailedSession = (sessionId: string): void => {
+      void connection
+        .send({
+          type: "session.close",
+          requestId: `ipc-limit-${randomUUID()}`,
+          sessionId,
+        })
+        .catch(() => undefined);
+    };
+    const failOversizedProviderEvent = (
+      rawEvent: ProviderEvent,
+      error: PluginIpcLimitError,
+    ): boolean => {
+      const failure = { message: error.message };
+      if ("requestId" in rawEvent && typeof rawEvent.requestId === "string") {
+        if ("sessionId" in rawEvent && typeof rawEvent.sessionId === "string") {
+          failedSessions.add(rawEvent.sessionId);
+          closeFailedSession(rawEvent.sessionId);
+        }
+        send({
+          type: "provider.event",
+          connectionId: message.connectionId,
+          event: { type: "request.failed", requestId: rawEvent.requestId, error: failure },
+        });
+        return true;
+      }
+      if (rawEvent.type === "session.prompt_result") {
+        send({
+          type: "provider.event",
+          connectionId: message.connectionId,
+          event: {
+            type: "session.prompt_result",
+            sessionId: rawEvent.sessionId,
+            clientMessageId: rawEvent.clientMessageId,
+            result: { type: "failed", error: failure },
+          },
+        });
+        return true;
+      }
+      if (rawEvent.type === "session.closed") {
+        send({
+          type: "provider.event",
+          connectionId: message.connectionId,
+          event: { type: "session.closed", sessionId: rawEvent.sessionId, error: failure },
+        });
+        return true;
+      }
+      if ("sessionId" in rawEvent && typeof rawEvent.sessionId === "string") {
+        failedSessions.add(rawEvent.sessionId);
+        send({
+          type: "provider.event",
+          connectionId: message.connectionId,
+          event: {
+            type: "session.runtime_failed",
+            sessionId: rawEvent.sessionId,
+            error: failure,
+          },
+        });
+        closeFailedSession(rawEvent.sessionId);
+        return true;
+      }
+      return false;
+    };
     let unsubscribe = () => {};
     unsubscribe = connection.onEvent((event) => {
       try {
+        const sessionId =
+          event &&
+          typeof event === "object" &&
+          "sessionId" in event &&
+          typeof event.sessionId === "string"
+            ? event.sessionId
+            : null;
+        if (sessionId && failedSessions.has(sessionId)) {
+          if (event.type === "session.ready") {
+            closeFailedSession(sessionId);
+            return;
+          }
+          // Let the provider's terminal session.closed through so the daemon retires the session.
+          if (event.type !== "session.closed") return;
+          failedSessions.delete(sessionId);
+        }
+        const wireEnvelope = {
+          type: "provider.event" as const,
+          connectionId: message.connectionId,
+          event,
+        };
+        if (exceedsIpcByteLimit(wireEnvelope, MAX_PLUGIN_IPC_MESSAGE_BYTES)) {
+          const limitError = new PluginIpcLimitError();
+          if (failOversizedProviderEvent(event, limitError)) return;
+          throw limitError;
+        }
         // An event kind this daemon does not know is dropped; a malformed event closes the connection.
         const parsed = parseProviderEvent(jsonTransportValue(event));
         if (!parsed) return;
-        send({ type: "provider.event", connectionId: message.connectionId, event: parsed });
+        const outbound: PluginProcessMessage = {
+          type: "provider.event",
+          connectionId: message.connectionId,
+          event: parsed,
+        };
+        if (exceedsIpcByteLimit(outbound, MAX_PLUGIN_IPC_MESSAGE_BYTES)) {
+          const limitError = new PluginIpcLimitError();
+          if (failOversizedProviderEvent(parsed, limitError)) return;
+          throw limitError;
+        }
+        send(outbound);
       } catch (error) {
         providerConnections.delete(message.connectionId);
         unsubscribe();

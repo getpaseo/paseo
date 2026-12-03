@@ -2,6 +2,10 @@ import type { PluginSubscriptionContract } from "@getpaseo/plugin";
 import type { PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
+import {
+  PluginIpcLimitError,
+  assertPluginIpcMessageSize,
+} from "@getpaseo/protocol/plugin-ipc-limit";
 import type { PluginProcessMessage, PluginProcessRequest } from "./plugin-process-protocol.js";
 
 export type PluginSubscriptionHandler = (
@@ -80,6 +84,14 @@ export class PluginSubscriptionHandlers {
       // The receiver parses into the schema's output; sending that output would parse it twice.
       registered.contract.event.parse(event);
       assertPluginWireValue(event, "event");
+      try {
+        assertPluginIpcMessageSize({ type: "subscription.event", subscriptionId, event });
+      } catch (error) {
+        if (error instanceof PluginIpcLimitError) {
+          this.close(subscriptionId, error.message);
+        }
+        throw error;
+      }
       // Events pushed while the handler runs follow the acknowledgement.
       await acknowledged;
       if (signal.aborted) return;
