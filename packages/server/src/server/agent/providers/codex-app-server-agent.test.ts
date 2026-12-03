@@ -3668,6 +3668,13 @@ describe("Codex app-server provider", () => {
           requires_openai_auth: false,
           wire_api: "responses",
         },
+        "codex-iisb": {
+          name: "Custom Codex",
+          base_url: "https://custom-relay.example.com/v1",
+          env_key: "OPENAI_API_KEY",
+          requires_openai_auth: false,
+          wire_api: "responses",
+        },
       },
     });
   });
@@ -3682,6 +3689,9 @@ describe("Codex app-server provider", () => {
       model_provider: "paseo:codex-custom",
       model_providers: {
         "paseo:codex-custom": expect.objectContaining({
+          base_url: "https://custom-relay.example.com/v1",
+        }),
+        "codex-custom": expect.objectContaining({
           base_url: "https://custom-relay.example.com/v1",
         }),
       },
