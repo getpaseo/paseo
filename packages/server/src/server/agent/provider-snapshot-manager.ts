@@ -25,7 +25,12 @@ import {
   type ProviderSnapshotEntry,
   type ProviderUsageEnvironment,
 } from "./agent-sdk-types.js";
-import { mergeAgentModeMetadata } from "./create-agent-mode.js";
+import {
+  classifyModePrivilege,
+  isDefaultAgentCreateConfigUnattended,
+  mergeAgentModeMetadata,
+  type AgentModePrivilege,
+} from "./create-agent-mode.js";
 import { ProviderCatalogCache } from "./provider-catalog-cache.js";
 import {
   raceProviderRefreshAbort,
@@ -819,26 +824,49 @@ export class ProviderSnapshotManager {
     return entry.modes ?? [];
   }
 
-  getProviderModes(provider: AgentProvider): AgentMode[] {
-    return this.generation.definitions[provider]?.modes ?? [];
-  }
-
-  isConfigUnattended(input: {
+  classifyMode(input: {
     provider: AgentProvider;
+    cwd: string;
     modeId: string | null;
-    config: AgentSessionConfig;
+    providerOptions?: ProviderOptions;
     controls?: AgentOptionControl[];
     availableModes?: readonly AgentMode[];
-  }): boolean {
+    useDefaultModeFallback?: boolean;
+  }): AgentModePrivilege {
     const definition = this.generation.definitions[input.provider];
-    if (!definition) {
-      return false;
-    }
-    return definition.isCreateConfigUnattended({
+    const snapshotTarget = resolveProviderSnapshotTarget(input.cwd);
+    const snapshotModes = this.targets
+      .get(snapshotTarget.snapshotCwd)
+      ?.snapshot.records.find(({ entry }) => entry.provider === input.provider)?.entry.modes;
+    const availableModes = mergeAgentModeMetadata(
+      input.availableModes,
+      mergeAgentModeMetadata(snapshotModes, definition?.modes),
+    );
+    const config: AgentSessionConfig = {
+      provider: input.provider,
+      cwd: input.cwd,
+      ...(input.modeId ? { modeId: input.modeId } : {}),
+      ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+    };
+    const isUnattended = definition
+      ? definition.isCreateConfigUnattended({
+          modeId: input.modeId,
+          config,
+          controls: input.controls,
+          availableModes,
+        })
+      : isDefaultAgentCreateConfigUnattended({
+          modeId: input.modeId,
+          config,
+          controls: input.controls,
+          availableModes,
+        });
+    return classifyModePrivilege({
+      provider: input.provider,
       modeId: input.modeId,
-      config: input.config,
-      controls: input.controls,
-      availableModes: mergeAgentModeMetadata(input.availableModes, definition.modes),
+      isUnattended,
+      availableModes,
+      defaultModeId: input.useDefaultModeFallback ? definition?.defaultModeId : undefined,
     });
   }
 

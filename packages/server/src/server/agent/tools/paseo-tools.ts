@@ -1747,7 +1747,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider within your mode ceiling; omitting modeId or targeting providers with no modes requires an unattended caller or user. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -1770,12 +1770,13 @@ function createToolCatalog(
         notifyOnFinish = resolvedArgs.parsedArgs.notifyOnFinish ?? false;
       }
       const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
-      await callerPolicy.assertCanCreateAgent({
-        targetProvider: selectedProvider,
-        targetCwd: resolvedArgs.cwd,
-        requestedModeId: parsedArgs.settings?.modeId,
-        requestedFeatures: parsedArgs.settings?.features,
-        labels: parsedArgs.labels,
+      callerPolicy.assertMutableLabels(parsedArgs.labels);
+      await callerPolicy.assertWithinCeiling({
+        provider: selectedProvider,
+        cwd: resolvedArgs.cwd,
+        modeId: parsedArgs.settings?.modeId,
+        providerOptions: parsedArgs.settings?.features,
+        inheritFromSameProvider: true,
       });
       const createConfig = resolveCreateAgentConfig(
         selectedProvider,
@@ -2143,11 +2144,8 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
       if (sessionMode !== undefined) {
-        await callerPolicy.assertCanModifyAgent({
-          targetAgentId: agentId,
-          requestedModeId: sessionMode,
-          action: "change the mode of",
-        });
+        await callerPolicy.assertLineage({ agentId }, "self-or-descendant", "change the mode of");
+        await callerPolicy.assertWithinCeiling({ agentId, modeId: sessionMode });
       }
       const notifying = Boolean(callerAgentId && notifyOnFinish);
       // Named before it is queued, so the subscription can follow this message across restarts.
@@ -2478,12 +2476,12 @@ function createToolCatalog(
       },
     },
     async ({ agentId, name, labels, settings }) => {
-      await callerPolicy.assertCanModifyAgent({
-        targetAgentId: agentId,
-        requestedModeId: settings?.modeId,
-        requestedFeatures: settings?.features,
-        labels,
-        action: "update",
+      callerPolicy.assertMutableLabels(labels);
+      await callerPolicy.assertLineage({ agentId }, "self-or-descendant", "update");
+      await callerPolicy.assertWithinCeiling({
+        agentId,
+        modeId: settings?.modeId,
+        featurePatch: settings?.features,
       });
       if (settings?.modeId !== undefined) {
         await agentManager.setAgentMode(agentId, settings.modeId);
@@ -2969,7 +2967,7 @@ function createToolCatalog(
 
       const expiresAt = buildScheduleExpiry(expiresIn);
       const target = resolveNewAgentScheduleTarget({ provider, cwd, isolation, archiveOnFinish });
-      await callerPolicy.assertCanScheduleAgent({
+      await callerPolicy.assertWithinCeiling({
         provider: target.config.provider,
         cwd: target.config.cwd,
         modeId: target.config.modeId,
@@ -2977,6 +2975,7 @@ function createToolCatalog(
           "providerOptions" in target.config
             ? (target.config.providerOptions as Record<string, unknown> | undefined)
             : undefined,
+        resolveUnattended: true,
       });
       const schedule = await scheduleService.createOrReplace({
         prompt: prompt.trim(),
@@ -3328,12 +3327,13 @@ function createToolCatalog(
         const effectiveTarget = updateInput.newAgentConfig
           ? applyNewAgentConfig(existing.target, updateInput.newAgentConfig)
           : existing.target;
-        await callerPolicy.assertCanScheduleAgent({
+        await callerPolicy.assertWithinCeiling({
           provider: effectiveTarget.config.provider,
           cwd: effectiveTarget.config.cwd,
           modeId: effectiveTarget.config.modeId,
           providerOptions:
             effectiveTarget.config.providerOptions ?? effectiveTarget.config.featureValues,
+          resolveUnattended: true,
         });
       }
       const schedule = await scheduleService.update(updateInput);
@@ -3586,11 +3586,8 @@ function createToolCatalog(
       },
     },
     async ({ agentId, modeId }) => {
-      await callerPolicy.assertCanModifyAgent({
-        targetAgentId: agentId,
-        requestedModeId: modeId,
-        action: "change the mode of",
-      });
+      await callerPolicy.assertLineage({ agentId }, "self-or-descendant", "change the mode of");
+      await callerPolicy.assertWithinCeiling({ agentId, modeId });
       const result = await setAgentModeCommand({ agentManager }, { agentId, modeId });
       return {
         content: [],
@@ -3617,9 +3614,12 @@ function createToolCatalog(
       },
     },
     async () => {
-      const visibleAgents = await callerPolicy.filterAgentsForPendingPermissions(
-        agentManager.listAgents(),
-      );
+      const visibleAgents: ManagedAgent[] = [];
+      for (const agent of agentManager.listAgents()) {
+        if (await callerPolicy.isDescendant({ agentId: agent.id, labels: agent.labels })) {
+          visibleAgents.push(agent);
+        }
+      }
       const permissions = visibleAgents.flatMap((agent) => {
         const payload = toAgentPayload(agent);
         return payload.pendingPermissions.map((request) => ({
@@ -3652,7 +3652,7 @@ function createToolCatalog(
       },
     },
     async ({ agentId, requestId, response }) => {
-      await callerPolicy.assertCanRespondToPermission(agentId);
+      await callerPolicy.assertLineage({ agentId }, "descendant", "respond to permissions for");
       await respondToAgentPermission({
         agentManager,
         agentId,

@@ -213,7 +213,10 @@ export function createHostResolver(input: {
   callerAgentId?: string;
   /** The destination can't see the caller, so its background and mode defaults resolve before routing. */
   caller: () => (BackgroundCaller & { provider: string; currentModeId: string | null }) | null;
-  callerPolicy?: Pick<AgentCallerPolicy, "assertCanCreateAgent" | "assertCanModifyRemoteAgent">;
+  callerPolicy?: Pick<
+    AgentCallerPolicy,
+    "assertMutableLabels" | "assertLineage" | "assertWithinCeiling"
+  >;
   lockedCwd?: string;
 }) {
   return {
@@ -231,11 +234,12 @@ export function createHostResolver(input: {
           async createAgent(args) {
             const parsed = remoteCreate.parse(args);
             const { provider, model } = resolveRequiredProviderModel(parsed.provider);
-            await input.callerPolicy?.assertCanCreateAgent({
-              targetProvider: provider,
-              requestedModeId: parsed.settings?.modeId,
-              requestedFeatures: parsed.settings?.features,
-              labels: parsed.labels,
+            input.callerPolicy?.assertMutableLabels(parsed.labels);
+            await input.callerPolicy?.assertWithinCeiling({
+              provider,
+              modeId: parsed.settings?.modeId,
+              providerOptions: parsed.settings?.features,
+              inheritFromSameProvider: true,
             });
             const caller = input.caller();
             // Same-provider children inherit the caller's mode, as they would on the same host.
@@ -293,18 +297,32 @@ export function createHostResolver(input: {
             if (!agent)
               throw new HostOperationRejectedError(new Error(`Agent ${agentId} not found`));
             if (input.callerAgentId && args.sessionMode !== undefined) {
-              await input.callerPolicy?.assertCanModifyRemoteAgent({
-                target: {
-                  id: agent.id,
-                  provider: agent.provider,
-                  cwd: agent.cwd,
+              await input.callerPolicy?.assertLineage(
+                {
+                  agentId: agent.id,
+                  serverId: destination,
                   labels: agent.labels,
-                  availableModes: agent.availableModes,
+                  lookupLabels: async ({ serverId: parentServerId, agentId: id }) => {
+                    if (parentServerId === destination) {
+                      return (await client.fetchAgent(id))?.agent.labels;
+                    }
+                    return input
+                      .hosts()
+                      .use(
+                        parentServerId,
+                        async (other) => (await other.fetchAgent(id))?.agent.labels,
+                      )
+                      .catch(() => undefined);
+                  },
                 },
-                remoteServerId: destination,
-                fetchRemoteAgent: async (id) => (await client.fetchAgent(id))?.agent ?? null,
-                requestedModeId: args.sessionMode as string,
-                action: "change the mode of",
+                "descendant",
+                "change the mode of",
+              );
+              await input.callerPolicy?.assertWithinCeiling({
+                provider: agent.provider,
+                cwd: agent.cwd,
+                modeId: args.sessionMode as string,
+                availableModes: agent.availableModes,
               });
             }
             const receipt = await client
