@@ -11,7 +11,7 @@ Fixes [#359](https://github.com/getpaseo/paseo/issues/359): the legacy construct
 | `legacy`    | X25519 + NaCl `box`, random nonces               | none                             |
 | `protected` | `Noise_NK_25519_ChaChaPoly_SHA256` (revision 34) | counters, fresh daemon ephemeral |
 
-Two updated peers always negotiate `protected`. An old peer on either side falls to `legacy` while the daemon permits it. Everything in `packages/relay/src/encrypted-channel.ts` is the legacy construction and is unchanged.
+Two updated peers always negotiate `protected`. An old peer on either side falls to `legacy` only when `daemon.relay.requireProtectedSecurity` is explicitly set to `false` (or when an updated client talks to a daemon predating Noise). Everything in `packages/relay/src/encrypted-channel.ts` is the legacy construction and is unchanged.
 
 The shared entry points are `openClientSecureChannel` and `openDaemonSecureChannel`. Callers get a `SecureChannel` and ask it `securityMode()`; nothing outside the module branches on the construction.
 
@@ -67,17 +67,17 @@ The client learns its own `4002` and `4003` from the relay E2EE transport, which
 
 ## Enforcement flag
 
-`daemon.relay.requireProtectedSecurity` in `config.json` (also `relay.requireProtectedSecurity` through the config RPC) makes the daemon refuse legacy relay clients. Default `false`. It is a local daemon setting with no relay-server counterpart.
+`daemon.relay.requireProtectedSecurity` in `config.json` (also `relay.requireProtectedSecurity` through the config RPC) makes the daemon refuse legacy relay clients. Default `true` (since `v0.19.0`; set `false` to opt out for legacy clients). It is a local daemon setting with no relay-server counterpart.
 
 - It is read when each hello arrives, so toggling it affects the next admission without a restart. Sessions already admitted in legacy mode stay up until they disconnect; turning the flag on does not close them. To finish enforcement, restart the daemon or disconnect its relay sessions after enabling the flag: every reconnect is then a new admission and legacy clients are refused.
-- While it is on, pairing offers carry `minimumSecurityMode: "protected"` and `relay://` URIs carry `security=protected`, so new clients pin before their first handshake.
+- While it is on (the default), pairing offers carry `minimumSecurityMode: "protected"` and `relay://` URIs carry `security=protected`, so new clients pin before their first handshake.
 - Direct and local connections are outside the flag.
 
-Flipping the default is a separate decision, tentatively reviewed about 30 days after the compatibility release. Nothing in the code expires on a date.
+Nothing in the code expires on a date; explicit `false` opt-out remains supported while legacy clients are still migrated.
 
 ## Known limitation
 
-While a daemon accepts legacy clients, a transcript recorded from any legacy session (hello, credentials, commands) can still be replayed to it. Pinning on the client does not change that, because the attacker replays the old client's transcript, not the pinned client's. The only remedy is enabling the flag on that daemon.
+While a daemon is configured with `daemon.relay.requireProtectedSecurity: false` and accepts legacy clients, a transcript recorded from any legacy session (hello, credentials, commands) can still be replayed to it. Pinning on the client does not change that, because the attacker replays the old client's transcript, not the pinned client's. The only remedy is keeping the flag enabled (`true`, the default).
 
 ## Testing
 
