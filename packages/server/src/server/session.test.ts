@@ -33,6 +33,7 @@ import {
   decodeFileTransferFrame,
   encodeFileTransferFrame,
   FileTransferOpcode,
+  TerminalStreamOpcode,
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { Session } from "./session.js";
@@ -69,6 +70,7 @@ import {
   asDownloadTokenStore,
   asPushNotifications,
   asScheduleService,
+  asTerminalManager,
   asCheckoutDiffManager,
   asGitHubService,
   asWorkspaceGitService,
@@ -4574,6 +4576,99 @@ describe("session workspace descriptors", () => {
       vi.setSystemTime(Date.now() + 1001);
       await session.handleMessage(voiceChunk, source);
       expect(rpcErrors()).toMatchObject([voiceNotice, terminalNotice, voiceNotice]);
+    } finally {
+      vi.useRealTimers();
+      pending.resolve(undefined);
+      await Promise.allSettled(requests);
+      await session.cleanup();
+    }
+  });
+
+  test("drops binary terminal input at the session cap and shares the JSON notice window", async () => {
+    const pending = deferred<void>();
+    const source = {};
+    const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+    const send = vi.fn();
+    const getTerminal = vi.fn(() => ({
+      id: "terminal",
+      send,
+      subscribe: () => () => {},
+      onExit: () => () => {},
+    }));
+    const session = createSessionForTest({
+      maxInflightRequests: 1,
+      targetedMessages,
+      binaryMessages: [],
+      terminalManager: asTerminalManager({ getTerminal }),
+      agentManager: {
+        getAgent: vi.fn(() => ({ lifecycle: "running" })),
+        clearAgentAttention: vi.fn(() => pending.promise),
+      },
+    });
+    session.updateClientCapabilities({ owned_subscriptions: true }, source);
+    const requests: Promise<void>[] = [];
+
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      await session.handleMessage(
+        {
+          type: "subscribe_terminal_request",
+          terminalId: "terminal",
+          requestId: "terminal-subscribe",
+          restore: { mode: "live" },
+        },
+        source,
+      );
+      const subscription = targetedMessages.find(
+        ({ message }) => message.type === "subscribe_terminal_response",
+      )?.message;
+      if (
+        subscription?.type !== "subscribe_terminal_response" ||
+        subscription.payload.slot == null
+      ) {
+        throw new Error("Expected an active binary terminal stream");
+      }
+      const frame = {
+        kind: "terminal",
+        frame: {
+          opcode: TerminalStreamOpcode.Input,
+          slot: subscription.payload.slot,
+          payload: new TextEncoder().encode("x"),
+        },
+      } as const;
+      getTerminal.mockClear();
+      requests.push(session.handleMessage({ type: "clear_agent_attention", agentId: "agent" }));
+      expect(session.getRuntimeMetrics().inflightRequests).toBe(1);
+
+      await session.handleBinaryFrame(frame, source);
+      const notices = () => targetedMessages.filter(({ message }) => message.type === "rpc_error");
+      const notice = {
+        source,
+        message: {
+          type: "rpc_error",
+          payload: {
+            requestId: "resource_limit:terminal_input",
+            requestType: "terminal_input",
+            code: "resource_limit",
+          },
+        },
+      };
+      expect.soft(getTerminal).not.toHaveBeenCalled();
+      expect.soft(notices()).toMatchObject([notice]);
+      expect.soft(notices()[0]?.source).toBe(source);
+
+      await session.handleMessage(
+        { type: "terminal_input", terminalId: "terminal", message: { type: "input", data: "x" } },
+        source,
+      );
+      await session.handleBinaryFrame(frame, source);
+      expect(notices()).toMatchObject([notice]);
+
+      pending.resolve(undefined);
+      await Promise.all(requests);
+      send.mockClear();
+      await session.handleBinaryFrame(frame, source);
+      expect(send).toHaveBeenCalledExactlyOnceWith({ type: "input", data: "x" });
     } finally {
       vi.useRealTimers();
       pending.resolve(undefined);

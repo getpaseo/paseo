@@ -243,10 +243,12 @@ export class SessionDelivery {
     }
   }
 
-  notice(message: SessionOutboundMessage): boolean {
+  notice(message: SessionOutboundMessage, socket?: object): boolean {
     const request = this.currentRequest;
-    if (!request?.active || !request.source.active) return false;
-    const owner: DeliveryOwner = { source: request.source, active: true };
+    const requestSource = request?.active ? request.source : undefined;
+    const source = socket ? this.sources.get(socket) : requestSource;
+    if (!source?.active) return false;
+    const owner: DeliveryOwner = { source, active: true };
     try {
       this.sendOwned(owner, message);
       return true;

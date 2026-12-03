@@ -549,6 +549,12 @@ type AgentMcpTransportFactory = () => Promise<unknown>;
 
 type InflightLimit = "session" | "host_link" | "principal";
 
+interface InflightRequest {
+  message: SessionInboundMessage | { type: "terminal_input" | "hosts.route.frame.request" };
+  requestId: string | null;
+  noticeSource?: object;
+}
+
 // Cancellation and teardown can use reserved capacity while ordinary work is saturated.
 const INFLIGHT_CONTROL_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new Set([
   "abort_request",
@@ -2752,22 +2758,7 @@ export class Session {
 
   private async handleRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
     const requestId = sessionRequestId(msg);
-    const isControl = INFLIGHT_CONTROL_TYPES.has(msg.type);
-    const cap = this.maxInflightRequests * (isControl ? 2 : 1);
-    if (this.inflightRequests >= cap) {
-      this.rejectInflightRequest(msg, requestId, "session", cap);
-      return;
-    }
-    const sharedAtCapacity = this.sharedInflightBudget?.atCapacity ?? false;
-    const principalAtCapacity = this.principalInflightBudget?.atCapacity ?? false;
-    const acquiredBudgets = this.acquireSharedInflightBudgets(msg, requestId, isControl);
-    if (!acquiredBudgets) return;
-    const previousInflight = this.inflightRequests++;
-    if (this.inflightRequests > this.peakInflightRequests) {
-      this.peakInflightRequests = this.inflightRequests;
-    }
-    try {
-      this.rearmInflightWarning(previousInflight, sharedAtCapacity, principalAtCapacity);
+    await this.runWithInflightSlot({ message: msg, requestId }, async () => {
       // Stringifying a binary plugin input costs its size; test logger stubs lack isLevelEnabled.
       if (this.sessionLogger.isLevelEnabled?.("trace"))
         this.sessionLogger.trace(
@@ -2825,14 +2816,38 @@ export class Session {
           },
         });
       }
+    });
+  }
+
+  private async runWithInflightSlot(
+    request: InflightRequest,
+    run: () => void | Promise<void>,
+  ): Promise<void> {
+    const isControl = INFLIGHT_CONTROL_TYPES.has(request.message.type);
+    const cap = this.maxInflightRequests * (isControl ? 2 : 1);
+    if (this.inflightRequests >= cap) {
+      this.rejectInflightRequest(request, "session", cap);
+      return;
+    }
+    const sharedAtCapacity = this.sharedInflightBudget?.atCapacity ?? false;
+    const principalAtCapacity = this.principalInflightBudget?.atCapacity ?? false;
+    const acquiredBudgets = this.acquireSharedInflightBudgets(request, isControl);
+    if (!acquiredBudgets) return;
+    const previousInflight = this.inflightRequests++;
+    if (this.inflightRequests > this.peakInflightRequests) {
+      this.peakInflightRequests = this.inflightRequests;
+    }
+    try {
+      this.rearmInflightWarning(previousInflight, sharedAtCapacity, principalAtCapacity);
+      const completion = run();
+      if (completion) await completion;
     } finally {
       this.finishInflightRequest(acquiredBudgets);
     }
   }
 
   private acquireSharedInflightBudgets(
-    msg: SessionInboundMessage,
-    requestId: string | null,
+    request: InflightRequest,
     isControl: boolean,
   ): InflightBudget[] | null {
     const acquiredBudgets: InflightBudget[] = [];
@@ -2843,7 +2858,7 @@ export class Session {
       if (!budget) continue;
       if (!budget.tryAcquire(isControl)) {
         for (const acquired of acquiredBudgets) acquired.release();
-        this.rejectInflightRequest(msg, requestId, limit, budget.cap * (isControl ? 2 : 1));
+        this.rejectInflightRequest(request, limit, budget.cap * (isControl ? 2 : 1));
         return null;
       }
       acquiredBudgets.push(budget);
@@ -2852,8 +2867,7 @@ export class Session {
   }
 
   private rejectInflightRequest(
-    msg: SessionInboundMessage,
-    requestId: string | null,
+    { message: msg, requestId, noticeSource }: InflightRequest,
     limit: InflightLimit,
     cap: number,
   ): void {
@@ -2909,7 +2923,8 @@ export class Session {
               type: "dictation_stream_error",
               payload: { dictationId, error, retryable: true, reasonCode: "resource_limit" },
             };
-            if (this.authorization.allowsOutbound(notice)) this.delivery.notice(notice);
+            if (this.authorization.allowsOutbound(notice))
+              this.delivery.notice(notice, noticeSource);
             return;
           }
         }
@@ -2925,7 +2940,7 @@ export class Session {
             code: "resource_limit",
           },
         };
-        if (this.authorization.allowsOutbound(notice)) this.delivery.notice(notice);
+        if (this.authorization.allowsOutbound(notice)) this.delivery.notice(notice, noticeSource);
         return;
       }
 
@@ -4189,8 +4204,10 @@ export class Session {
 
   public async handleBinaryFrame(binaryFrame: BinaryFrame, source: object): Promise<void> {
     if (binaryFrame.kind === "host_route") {
-      this.connectedHostSession?.binary(binaryFrame.frame, source);
-      return;
+      return this.runWithInflightSlot(
+        { message: { type: "hosts.route.frame.request" }, requestId: null, noticeSource: source },
+        () => this.connectedHostSession?.binary(binaryFrame.frame, source),
+      );
     }
     if (binaryFrame.kind === "plugin") {
       const frame = binaryFrame.frame;
@@ -4216,7 +4233,10 @@ export class Session {
       return;
     }
     if (binaryFrame.kind === "terminal") {
-      this.terminalController.handleBinaryFrame(binaryFrame.frame, source);
+      return this.runWithInflightSlot(
+        { message: { type: "terminal_input" }, requestId: null, noticeSource: source },
+        () => this.terminalController.handleBinaryFrame(binaryFrame.frame, source),
+      );
     }
   }
 
