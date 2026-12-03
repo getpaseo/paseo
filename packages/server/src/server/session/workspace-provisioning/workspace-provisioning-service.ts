@@ -36,6 +36,8 @@ export interface ResolveOrCreateWorkspaceIdInput {
 export interface ImportWorkspaceInput {
   cwd: string;
   requestedWorkspaceId?: string;
+  /** Place the import in a fresh workspace instead of the one already open at `cwd`. */
+  newWorkspace?: boolean;
 }
 
 export interface ImportWorkspaceResult<T> {
@@ -164,7 +166,11 @@ export function createWorkspaceProvisioningService(deps: {
       // Import rollback must distinguish restored records from newly allocated workspaces.
       workspaceRegistry.listAll(),
     ]);
-    const workspace = await findOrCreateWorkspaceForDirectory(input.cwd);
+    const workspace = input.newWorkspace
+      ? await createWorkspaceForDirectory(input.cwd, null, undefined, {
+          inheritWorktreeProject: true,
+        })
+      : await findOrCreateWorkspaceForDirectory(input.cwd);
     const createdWorkspace = workspacesBeforeImport.some(
       (candidate) => candidate.workspaceId === workspace.workspaceId,
     )
