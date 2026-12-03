@@ -309,7 +309,6 @@ function installBrowserWindowOpenHandler(input: {
 
   contents.on("did-create-window", (popupWindow) => {
     const popupContents = popupWindow.webContents;
-    installBrowserWebviewSessionPermissions(popupContents.session);
     applyProxiedWebContentsPolicy(popupContents, browserProxy.manager);
     registerBrowserWebviewNavigationGuards(popupContents);
     popupContents.on("context-menu", (_event, params) => {
@@ -908,7 +907,6 @@ async function createWindow(
     webPreferences.preload = getBrowserKeyboardPreloadPath();
   });
   mainWindow.webContents.on("did-attach-webview", (_event, contents) => {
-    installBrowserWebviewSessionPermissions(contents.session);
     applyProxiedWebContentsPolicy(contents, browserProxy.manager);
     preparePaseoBrowserWebContents(contents);
     contents.once("destroyed", () => {

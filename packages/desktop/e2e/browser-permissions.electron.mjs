@@ -80,12 +80,18 @@ export async function runBrowserPermissionsRegression({
       clipboardWrite: "granted",
     });
     expect(guestResult.geoPosition).toBe("denied:1");
-    expect(guestResult.getUserMediaAudio).toMatch(/^rejected:/);
-    expect(guestResult.getUserMediaVideo).toMatch(/^rejected:/);
-    expect(guestResult.getDisplayMedia).toMatch(/^rejected:/);
+    // Headless runners without capture hardware reject getUserMedia with NotFoundError
+    // before prompting; microphone/camera queries above verify permission denial directly.
+    expect(["rejected:NotAllowedError", "rejected:NotFoundError"]).toContain(
+      guestResult.getUserMediaAudio,
+    );
+    expect(["rejected:NotAllowedError", "rejected:NotFoundError"]).toContain(
+      guestResult.getUserMediaVideo,
+    );
+    expect(guestResult.getDisplayMedia).toBe("rejected:NotAllowedError");
     expect(guestResult.notificationRequest).toBe("denied");
-    expect(guestResult.midi).toMatch(/^rejected:/);
-    expect(guestResult.clipboardRead).toMatch(/^rejected:/);
+    expect(guestResult.midi).toBe("rejected:NotAllowedError");
+    expect(guestResult.clipboardRead).toBe("rejected:NotAllowedError");
 
     const appResult = await page.evaluate(async () => {
       const query = async (name) => (await navigator.permissions.query({ name })).state;
