@@ -20,6 +20,7 @@ import type { TurnFooterHost } from "./layout";
 import { AssistantForkMenu } from "@/components/assistant-fork-menu";
 import { SyncedLoader } from "@/components/synced-loader";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { PluginTurnFooterItems, usePluginTurnFooterItemCount } from "@/plugins/turn-footer-items";
 
 const ThemedSyncedLoader = withUnistyles(SyncedLoader);
 const workingIndicatorColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
@@ -47,6 +48,8 @@ export type AssistantTurnForkHandler = (input: {
 export type InFlightTurnForkHandler = (target: AssistantForkTarget) => Promise<void> | void;
 
 export const TurnFooter = memo(function TurnFooter({
+  serverId,
+  agentId,
   isRunning,
   inFlightTurnStartedAt,
   host,
@@ -55,6 +58,8 @@ export const TurnFooter = memo(function TurnFooter({
   onForkAssistantTurn,
   onForkInFlightTurn,
 }: {
+  serverId?: string;
+  agentId?: string;
   isRunning: boolean;
   inFlightTurnStartedAt: Date | null;
   host: TurnFooterHost | null;
@@ -78,6 +83,8 @@ export const TurnFooter = memo(function TurnFooter({
   }
   return (
     <CompletedTurnFooterRow
+      serverId={serverId}
+      agentId={agentId}
       strategy={strategy}
       items={host.items}
       timing={host.timing}
@@ -90,6 +97,8 @@ export const TurnFooter = memo(function TurnFooter({
 });
 
 export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
+  serverId,
+  agentId,
   strategy,
   items,
   timing,
@@ -98,6 +107,8 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   supportsTimelineCursor,
   onForkAssistantTurn,
 }: {
+  serverId?: string;
+  agentId?: string;
   strategy: TurnContentStrategy;
   items: StreamItem[];
   timing?: TurnTiming;
@@ -109,6 +120,8 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   return (
     <TurnFooterRow>
       <CompletedTurnFooter
+        serverId={serverId}
+        agentId={agentId}
         strategy={strategy}
         items={items}
         timing={timing}
@@ -166,6 +179,8 @@ function RunningTurnFooter({
 }
 
 function CompletedTurnFooter({
+  serverId,
+  agentId,
   strategy,
   items,
   timing,
@@ -174,6 +189,8 @@ function CompletedTurnFooter({
   supportsTimelineCursor,
   onForkAssistantTurn,
 }: {
+  serverId?: string;
+  agentId?: string;
   strategy: TurnContentStrategy;
   items: StreamItem[];
   timing?: TurnTiming;
@@ -205,14 +222,30 @@ function CompletedTurnFooter({
     },
     [boundary, onForkAssistantTurn],
   );
+  const replyContent = getAssistantReply(items[startIndex]) ? getContent : undefined;
+  const pluginItemCount = usePluginTurnFooterItemCount(serverId ?? null);
+  const trailingActions = useMemo(
+    () =>
+      serverId && agentId && pluginItemCount > 0 ? (
+        <PluginTurnFooterItems
+          serverId={serverId}
+          agentId={agentId}
+          getContent={replyContent}
+          completedAt={timing?.completedAt}
+          durationMs={timing?.durationMs ?? undefined}
+        />
+      ) : undefined,
+    [agentId, pluginItemCount, replyContent, serverId, timing?.completedAt, timing?.durationMs],
+  );
   return (
     <View style={stylesheet.turnFooterSlot}>
       <AssistantTurnFooter
-        getContent={getAssistantReply(items[startIndex]) ? getContent : undefined}
+        getContent={replyContent}
         completedAt={timing?.completedAt}
         durationMs={timing?.durationMs}
         onFork={boundary && onForkAssistantTurn ? handleFork : undefined}
         metrics={turnMetrics}
+        trailingActions={trailingActions}
       />
     </View>
   );

@@ -2707,6 +2707,13 @@ header has no room for plugin buttons, so each one is a row of the workspace men
 icon and title; its menus and popovers open as pages of that sheet. Placement and overflow are host
 decisions.
 
+## Turn footer items
+
+`client.addTurnFooterItem({ id, Component })` renders an inline action beside Copy and Fork in each
+completed assistant turn's footer on the plugin's host. `Component` receives
+`PluginTurnFooterItemProps` (`theme`, `host`, `layout`, `agentId`, and optional `getContent`,
+`completedAt`, `durationMs`). Return `null` when a turn needs no action.
+
 ## Composer items
 
 `client.addComposerItem({ id, Component })` puts a component in the composer: the agent composer,

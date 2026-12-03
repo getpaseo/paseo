@@ -156,6 +156,7 @@ function createInstalledPlugin(serverId: string): InstalledPlugin {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    turnFooterItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],

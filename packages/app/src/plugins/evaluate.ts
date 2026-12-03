@@ -164,6 +164,7 @@ export function runPluginClientBundle(
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    turnFooterItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],
@@ -184,6 +185,7 @@ export function runPluginClientBundle(
   const workspaceRowItemIds = new Set<string>();
   const filePanelIds = new Set<string>();
   const composerItemIds = new Set<string>();
+  const turnFooterItemIds = new Set<string>();
   const newWorkspaceItemIds = new Set<string>();
   const workspacePanelIds = new Set<string>();
   const commandCenterItemIds = new Set<string>();
@@ -320,6 +322,20 @@ export function runPluginClientBundle(
         collector.composerItems,
         { id: normalizedId, Component: contribution.Component },
         () => composerItemIds.delete(normalizedId),
+      );
+    },
+    addTurnFooterItem(contribution) {
+      const normalizedId = requireId(contribution.id, "turn footer item id");
+      if (turnFooterItemIds.has(normalizedId))
+        throw new Error(`Duplicate turn footer item: ${normalizedId}`);
+      if (!isComponentType(contribution.Component)) {
+        throw new Error(`Turn footer item ${normalizedId} is not a component`);
+      }
+      turnFooterItemIds.add(normalizedId);
+      return register(
+        collector.turnFooterItems,
+        { id: normalizedId, Component: contribution.Component },
+        () => turnFooterItemIds.delete(normalizedId),
       );
     },
     addNewWorkspaceItem(contribution) {
@@ -690,6 +706,7 @@ export function runPluginClientBundle(
     workspaceRowBadgeItems: collector.workspaceRowBadgeItems,
     filePanels: collector.filePanels,
     composerItems: collector.composerItems,
+    turnFooterItems: collector.turnFooterItems,
     newWorkspaceItems: collector.newWorkspaceItems,
     workspacePanels: collector.workspacePanels as EvaluatedPlugin["workspacePanels"],
     commandCenterItems: collector.commandCenterItems,

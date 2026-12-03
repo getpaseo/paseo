@@ -172,6 +172,8 @@ function renderPendingPermissionsNode(input: {
 type TurnIndent = "none" | "openedHost" | "nested" | "lastNested";
 
 function renderStreamItemWithTurnFooter(input: {
+  serverId: string;
+  agentId: string;
   content: ReactNode;
   layoutItem: StreamLayoutItem;
   turnIndent: TurnIndent;
@@ -186,6 +188,8 @@ function renderStreamItemWithTurnFooter(input: {
   const footerHost = input.layoutItem.completedFooter;
   const footer = footerHost ? (
     <CompletedTurnFooterRow
+      serverId={input.serverId}
+      agentId={input.agentId}
       strategy={input.strategy}
       items={footerHost.items}
       timing={footerHost.timing}
@@ -1009,6 +1013,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       (item, layoutItem) => {
         const content = renderStreamItemContent(item, layoutItem);
         return renderStreamItemWithTurnFooter({
+          serverId: resolvedServerId,
+          agentId,
           content,
           layoutItem,
           turnIndent: getTurnIndent(layoutItem),
@@ -1018,10 +1024,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         });
       },
       [
+        agentId,
         getTurnIndent,
         handleForkAssistantTurn,
         readOnly,
         renderStreamItemContent,
+        resolvedServerId,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
       ],
@@ -1044,6 +1052,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () =>
         isTurnActive || bottomTurnFooterHost ? (
           <TurnFooter
+            serverId={resolvedServerId}
+            agentId={agentId}
             isRunning={isTurnActive}
             inFlightTurnStartedAt={baseRenderModel.turnTiming.runningStartedAt}
             host={bottomTurnFooterHost}
@@ -1054,9 +1064,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           />
         ) : null,
       [
+        agentId,
         handleForkAssistantTurn,
         handleForkInFlightTurn,
         readOnly,
+        resolvedServerId,
         isTurnActive,
         baseRenderModel.turnTiming.runningStartedAt,
         bottomTurnFooterHost,

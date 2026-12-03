@@ -618,6 +618,8 @@ interface AssistantTurnFooterProps {
   onFork?: (target: AssistantForkTarget) => Promise<void> | void;
   /** What the provider reported about the turn. Without any, the footer has no stats button. */
   metrics?: AgentMetric[];
+  /** Inline actions contributed by plugins for this completed turn. */
+  trailingActions?: React.ReactNode;
 }
 
 const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
@@ -667,6 +669,32 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
 
 const TIMESTAMP_REVEAL_MS = 3000;
 
+function AssistantTurnFooterActions({
+  getContent,
+  onFork,
+  metrics,
+  trailingActions,
+}: {
+  getContent?: () => string;
+  onFork?: (target: AssistantForkTarget) => Promise<void> | void;
+  metrics?: AgentMetric[];
+  trailingActions?: React.ReactNode;
+}) {
+  return (
+    <View style={assistantTurnFooterStylesheet.actions}>
+      {getContent ? (
+        <TurnCopyButton
+          getContent={getContent}
+          containerStyle={assistantTurnFooterStylesheet.copyButton}
+        />
+      ) : null}
+      {onFork ? <AssistantForkMenu onFork={onFork} /> : null}
+      {metrics && metrics.length > 0 ? <TurnMetricsButton metrics={metrics} /> : null}
+      {trailingActions}
+    </View>
+  );
+}
+
 /**
  * Footer rendered next to the copy button at the end of an assistant turn.
  * Shows the turn duration and swaps to the end timestamp when both are known.
@@ -678,6 +706,7 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   durationMs,
   onFork,
   metrics,
+  trailingActions,
 }: AssistantTurnFooterProps) {
   const { t } = useTranslation();
   const [hovered, setHovered] = useState(false);
@@ -726,22 +755,19 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
     },
     [onFork],
   );
-  const canFork = Boolean(onFork);
-  const hasMetrics = metrics !== undefined && metrics.length > 0;
+  const hasActions = Boolean(
+    getContent || onFork || (metrics && metrics.length > 0) || trailingActions,
+  );
 
   return (
     <View style={assistantTurnFooterStylesheet.container}>
-      {getContent || canFork || hasMetrics ? (
-        <View style={assistantTurnFooterStylesheet.actions}>
-          {getContent ? (
-            <TurnCopyButton
-              getContent={getContent}
-              containerStyle={assistantTurnFooterStylesheet.copyButton}
-            />
-          ) : null}
-          {canFork ? <AssistantForkMenu onFork={handleFork} /> : null}
-          {hasMetrics ? <TurnMetricsButton metrics={metrics} /> : null}
-        </View>
+      {hasActions ? (
+        <AssistantTurnFooterActions
+          getContent={getContent}
+          onFork={onFork ? handleFork : undefined}
+          metrics={metrics}
+          trailingActions={trailingActions}
+        />
       ) : null}
       {primaryLabel ? (
         <Pressable
