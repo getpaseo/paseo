@@ -36,7 +36,7 @@ import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
-import { PluginAgentClientRegistry } from "./plugin-provider.js";
+import { attachProviderConnectionLifecycle, PluginAgentClientRegistry } from "./plugin-provider.js";
 import { ToolPolicyUnsupportedError } from "./provider-options.js";
 import { runProviderRefreshWithDeadline } from "./provider-refresh-deadline.js";
 import {
@@ -549,6 +549,86 @@ test.each(["terminal reply", "connection retirement"] as const)(
     }
   },
 );
+
+test("connection closing rejects catalog and keeps an accepted native write fenced until retired", async () => {
+  const capabilities = [...CAPABILITIES, "session.archive", "session.unarchive"] as const;
+  const older = createProviderHarness({
+    capabilities,
+    async handleInput(input) {
+      return input.type === "session.archive" || input.type === "catalog";
+    },
+  });
+  const newer = createProviderHarness({
+    capabilities,
+    async handleInput(input, emit) {
+      if (input.type !== "session.unarchive") return false;
+      emit({ type: "request.completed", requestId: input.requestId });
+      return true;
+    },
+  });
+  const closing = new Set<(error?: Error) => void>();
+  const retired = new Set<(error?: Error) => void>();
+  let connections = 0;
+  const registration: ProviderRegistration = {
+    ...older.registration,
+    async connect(options) {
+      if (++connections > 1) return newer.registration.connect(options);
+      return attachProviderConnectionLifecycle(await older.registration.connect(options), {
+        onClosing(listener) {
+          closing.add(listener);
+          return () => closing.delete(listener);
+        },
+        onRetired(listener) {
+          retired.add(listener);
+          return () => retired.delete(listener);
+        },
+      });
+    },
+  };
+  const logger = createTestLogger();
+  const registry = new PluginAgentClientRegistry(logger);
+  registry.replace([registration]);
+  const client = registry.clients()[registration.id]!;
+  const handle = {
+    provider: registration.id,
+    sessionId: 'plugin:{"version":1,"data":{"token":"saved"}}',
+  };
+  const error = new Error("Provider protocol error");
+  const archiveSettled = vi.fn();
+  const archive = client.archiveNativeSession!(handle);
+  void archive.then(archiveSettled, archiveSettled);
+  const catalog = client.fetchCatalog({ scope: "global" });
+  void catalog.catch(() => undefined);
+  let restore: Promise<boolean | void> | undefined;
+  let opening: ReturnType<AgentClient["resumeSession"]> | undefined;
+  try {
+    await expect
+      .poll(() => older.inputs.map((input) => input.type))
+      .toEqual(expect.arrayContaining(["session.archive", "catalog"]));
+    for (const listener of closing) listener(error);
+    await expect(catalog).rejects.toThrow("Provider protocol error");
+
+    restore = client.unarchiveNativeSession!(handle);
+    void restore.catch(() => undefined);
+    opening = client.resumeSession(handle, { cwd: tmpdir() });
+    void opening.catch(() => undefined);
+    await expect.poll(() => connections).toBe(2);
+    expect(archiveSettled).not.toHaveBeenCalled();
+    expect(newer.inputs).toEqual([]);
+
+    for (const listener of retired) listener(error);
+    await expect(archive).rejects.toThrow("Provider protocol error");
+    await expect(restore).resolves.toBe(true);
+    const session = await opening;
+    expect(newer.inputs.map((input) => input.type)).toEqual(["session.unarchive", "session.open"]);
+    expect(closing.size).toBe(0);
+    expect(retired.size).toBe(0);
+    await session.close();
+  } finally {
+    await registry.shutdown();
+    await Promise.allSettled([archive, catalog, restore, opening]);
+  }
+});
 
 function createRewindProviderHarness(
   options: {

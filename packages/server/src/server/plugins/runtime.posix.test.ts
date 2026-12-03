@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import pino from "pino";
 import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
+import type { AgentSession, AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
 import { PluginRuntime } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -824,6 +824,170 @@ export default function contribute(server: any) { server.registerProvider(provid
     expect(runtime.catalog()).toHaveLength(1);
     await runtime.stopAll();
   });
+
+  it.each(["worker", "daemon"] as const)(
+    "keeps an accepted native archive fenced until teardown after a %s-detected failure",
+    async (detection) => {
+      const pluginId = "native-archive-connection-failure";
+      const root = await mkdtemp(path.join(tmpdir(), "native-archive-transport-"));
+      temporaryDirectories.push(root);
+      const flag = (name: string) => path.join(root, name);
+      const directory = await createPlugin(
+        pluginId,
+        `import { existsSync } from "node:fs";
+import { appendFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const root = ${JSON.stringify(root)};
+const detection = ${JSON.stringify(detection)};
+const capabilities = ["prompt.message", "session.persistence", "session.archive", "session.unarchive"];
+let generation = 0;
+async function waitForFlag(name: string) {
+  while (!existsSync(join(root, name))) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+async function record(value: string) {
+  await appendFile(join(root, "operations"), value + String.fromCharCode(10));
+}
+const provider: ProviderRegistration = {
+  id: "recovering-native-provider",
+  label: "Recovering native provider",
+  async connect() {
+    const current = ++generation;
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: ProviderEvent) => { for (const listener of listeners) listener(event); };
+    return {
+      version: 1,
+      capabilities,
+      async send(input) {
+        if (input.type === "session.archive") {
+          await record(current + ":archive");
+          void waitForFlag("fail").then(() => {
+            if (detection === "worker") {
+              emit({ type: "session.ready", sessionId: 7 } as unknown as ProviderEvent);
+            } else {
+              emit({
+                type: "timeline.item",
+                sessionId: "spoofed-session",
+                item: {
+                  type: "plugin", id: "spoof", pluginId: "another-plugin",
+                  kind: "review", version: 1, data: {},
+                },
+              });
+            }
+          });
+        } else if (input.type === "session.unarchive") {
+          await record(current + ":unarchive");
+          emit({ type: "request.completed", requestId: input.requestId });
+        } else if (input.type === "session.open") {
+          await record(current + ":open");
+          emit({
+            type: "session.opened", requestId: input.requestId, sessionId: input.sessionId,
+            capabilities, restoration: "core", persistence: input.persistence, cwd: input.config.cwd,
+          });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        } else if (input.type === "session.close") {
+          emit({ type: "session.closed", requestId: input.requestId, sessionId: input.sessionId });
+        }
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {
+        if (current !== 1) return;
+        await writeFile(join(root, "closing"), "");
+        await waitForFlag("release");
+        await record("1:retired");
+      },
+    };
+  },
+};
+export default function contribute(server: { registerProvider(p: ProviderRegistration): void }) {
+  server.registerProvider(provider);
+  return () => undefined;
+}`,
+      );
+      const transport: Array<{ type: string; connectionId?: string }> = [];
+      const runtime = createTestRuntime({
+        spawnChild: () =>
+          spawnObservedPluginProcess((message) => {
+            transport.push(message as { type: string; connectionId?: string });
+          }),
+      });
+      const logger = pino({ level: "silent" });
+      const adapters = new PluginAgentClientRegistry(logger);
+      let archive: Promise<boolean | void> | undefined;
+      let restore: Promise<boolean | void> | undefined;
+      let opening: Promise<AgentSession> | undefined;
+      try {
+        await runtime.startPlugin(pluginId, directory);
+        const [metadata] = runtime.getProviderRegistrations(pluginId);
+        adapters.replace([adaptRuntimeProvider(runtime, pluginId, metadata!)]);
+        const client = adapters.clients()[metadata!.id]!;
+        const replacement = adapters.definitions()[metadata!.id]!.createClient(logger, {});
+        const handle = {
+          provider: metadata!.id,
+          sessionId: 'plugin:{"version":1,"data":{"token":"saved"}}',
+        };
+        const archiveSettled = vi.fn();
+        archive = client.archiveNativeSession!(handle);
+        void archive.then(archiveSettled, archiveSettled);
+        await expect.poll(() => hasMessageType(transport, "provider.accepted")).toBe(true);
+        const oldConnection = transport.find(
+          (event) => event.type === "provider.accepted",
+        )?.connectionId;
+        expect(oldConnection).toBeDefined();
+
+        // This caller obtains the old connection before teardown starts.
+        restore = client.unarchiveNativeSession!(handle);
+        void restore.catch(() => undefined);
+        await writeFile(flag("fail"), "");
+        await expect.poll(() => readTextIfPresent(flag("closing"))).toBe("");
+        const opened = vi.fn();
+        opening = client.resumeSession(handle, { cwd: root });
+        void opening.then(opened, opened);
+
+        const controller = new AbortController();
+        const blocked = replacement.unarchiveNativeSession!(handle, { signal: controller.signal });
+        const rejected = expect(blocked).rejects.toThrow("Restore deadline elapsed");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        controller.abort(new Error("Restore deadline elapsed"));
+        await rejected;
+        expect(archiveSettled).not.toHaveBeenCalled();
+        expect(opened).not.toHaveBeenCalled();
+        expect(transport).not.toContainEqual(
+          expect.objectContaining({
+            type: "provider.closed",
+            connectionId: oldConnection,
+          }),
+        );
+        expect(await readFile(flag("operations"), "utf8")).toBe("1:archive\n");
+        expect(runtime.catalog()).toHaveLength(1);
+
+        await writeFile(flag("release"), "");
+        await expect(archive).rejects.toThrow(/invalid|cannot emit/i);
+        await expect(restore).resolves.toBe(true);
+        await (await opening).close();
+        await expect(replacement.unarchiveNativeSession!(handle)).resolves.toBe(true);
+        await (await replacement.resumeSession(handle, { cwd: root })).close();
+        const operations = (await readFile(flag("operations"), "utf8")).trim().split("\n");
+        const recovered = operations[2]?.split(":")[0];
+        const replaced = operations[4]?.split(":")[0];
+        expect(new Set(["1", recovered, replaced]).size).toBe(3);
+        expect(operations).toEqual([
+          "1:archive",
+          "1:retired",
+          recovered + ":unarchive",
+          recovered + ":open",
+          replaced + ":unarchive",
+          replaced + ":open",
+        ]);
+        expect(runtime.catalog()).toHaveLength(1);
+      } finally {
+        await Promise.all([writeFile(flag("fail"), ""), writeFile(flag("release"), "")]);
+        await adapters.shutdown().catch(() => undefined);
+        await Promise.allSettled([archive, restore, opening]);
+        await runtime.stopAll();
+      }
+    },
+  );
 
   it("drops events of a kind this daemon does not know and keeps the connection", async () => {
     const directory = await createPlugin(

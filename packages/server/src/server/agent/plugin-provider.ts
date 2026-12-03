@@ -128,6 +128,7 @@ interface Deferred<Value> {
 }
 
 interface PendingRequest {
+  connection: ProviderConnection;
   kind: ProviderInput["type"];
   sessionId?: string;
   resolve(event: ProviderEvent): void;
@@ -201,6 +202,25 @@ function nativePersistenceKey(persistence: ProviderPersistence): string {
   });
 }
 
+interface ProviderConnectionLifecycle {
+  onClosing(listener: (error?: Error) => void): () => void;
+  onRetired(listener: (error?: Error) => void): () => void;
+}
+
+const providerConnectionLifecycles = new WeakMap<ProviderConnection, ProviderConnectionLifecycle>();
+
+export function attachProviderConnectionLifecycle(
+  connection: ProviderConnection,
+  lifecycle: ProviderConnectionLifecycle,
+): ProviderConnection {
+  providerConnectionLifecycles.set(connection, lifecycle);
+  return connection;
+}
+
+function isNativeArchiveRequest(kind: ProviderInput["type"]): boolean {
+  return kind === "session.archive" || kind === "session.unarchive";
+}
+
 interface SharedNativeOperations {
   dispatchedArchives: Map<string, Promise<void>>;
   dispatchedRestores: Map<string, Promise<void>>;
@@ -215,6 +235,8 @@ class ProviderRuntime {
   private generation = 0;
   private closePromise: Promise<void> | null = null;
   private unsubscribe: (() => void) | null = null;
+  private readonly connectionSubscriptions = new Map<ProviderConnection, () => void>();
+  private readonly retiringConnections = new WeakSet<ProviderConnection>();
   private readonly sessions = new Map<string, ProviderRuntimeSession>();
   private readonly providerSessions = new Map<string, ProviderRuntimeSession>();
   private readonly sessionListeners = new Set<
@@ -499,8 +521,7 @@ class ProviderRuntime {
     } catch (error) {
       this.sessionRequests.delete(requestId);
       this.discardPendingOpenDescendants(session);
-      this.sessions.delete(input.sessionId);
-      this.providerSessions.delete(input.sessionId);
+      this.removeSession(input.sessionId, input.sessionId);
       throw error;
     }
   }
@@ -537,7 +558,7 @@ class ProviderRuntime {
     signal?: AbortSignal,
   ): Promise<boolean> {
     signal?.throwIfAborted();
-    const connection = await raceAbort(signal, this.getConnection());
+    let connection = await raceAbort(signal, this.getConnection());
     const key = nativePersistenceKey(persistence);
     const { dispatchedArchives, dispatchedRestores, queuedWaiters } = this.nativeOperations;
     const archiving = type === "session.archive";
@@ -551,11 +572,13 @@ class ProviderRuntime {
     let rpc: Promise<void>;
     try {
       let previous = opposite.get(key);
-      while (previous) {
-        await raceAbort(
-          signal,
-          previous.catch(() => undefined),
-        );
+      while (previous || this.connection !== connection) {
+        if (previous)
+          await raceAbort(
+            signal,
+            previous.catch(() => undefined),
+          );
+        else connection = await raceAbort(signal, this.getConnection());
         previous = opposite.get(key);
       }
       signal?.throwIfAborted();
@@ -607,6 +630,10 @@ class ProviderRuntime {
     this.generation += 1;
     const connection = this.connection;
     const connecting = connection ? null : this.connecting;
+    const connections = new Set(this.connectionSubscriptions.keys());
+    if (connection) connections.add(connection);
+    for (const unsubscribe of this.connectionSubscriptions.values()) unsubscribe();
+    this.connectionSubscriptions.clear();
     this.connection = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
@@ -616,13 +643,14 @@ class ProviderRuntime {
     this.pendingOpenDescendants.clear();
     this.pendingOpenDescendantsByRoot.clear();
     this.sessionListeners.clear();
-    this.closePromise = Promise.all([
-      connection?.close(),
-      connecting?.then(
-        () => undefined,
-        () => undefined,
-      ),
-    ]).then(() => undefined);
+    this.closePromise = Promise.allSettled([
+      ...Array.from(connections, async (current) => current.close()),
+      connecting?.catch(() => undefined),
+    ]).then((results) => {
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+      return undefined;
+    });
     for (const request of this.requests.values()) request.reject(new Error("Provider closed"));
     this.requests.clear();
     return this.closePromise;
@@ -635,8 +663,10 @@ class ProviderRuntime {
     signal?.throwIfAborted();
     const connection = await this.getConnection();
     signal?.throwIfAborted();
+    if (this.retiringConnections.has(connection)) throw new Error("Provider connection closed");
     const pending = deferred<ProviderEvent>();
     this.requests.set(input.requestId, {
+      connection,
       kind: input.type,
       sessionId:
         "sessionId" in input
@@ -659,7 +689,10 @@ class ProviderRuntime {
     };
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      const [, reply] = await Promise.all([connection.send(input), pending.promise]);
+      const [, reply] = await Promise.all([
+        this.sendTrackedRequest(connection, input, pending.promise),
+        pending.promise,
+      ]);
       return reply;
     } catch (error) {
       this.requests.delete(input.requestId);
@@ -669,9 +702,26 @@ class ProviderRuntime {
     }
   }
 
+  private async sendTrackedRequest(
+    connection: ProviderConnection,
+    input: ProviderInput,
+    reply: Promise<ProviderEvent>,
+  ): Promise<void> {
+    try {
+      await connection.send(input);
+    } catch (error) {
+      // A write can be delivered even when its transport acceptance was lost during closing.
+      if (!isNativeArchiveRequest(input.type) || !this.retiringConnections.has(connection))
+        throw error;
+      await reply;
+    }
+  }
+
   removeSession(sessionId: string, providerSessionId: string): void {
     this.sessions.delete(sessionId);
-    this.providerSessions.delete(providerSessionId);
+    if (this.providerSessions.get(providerSessionId)?.id === sessionId) {
+      this.providerSessions.delete(providerSessionId);
+    }
   }
 
   private getConnection(): Promise<ProviderConnection> {
@@ -722,7 +772,66 @@ class ProviderRuntime {
     }
     this.unsubscribe = unsubscribe;
     this.connection = connection;
+    this.subscribeConnectionLifecycle(connection);
+    if (this.connection !== connection) throw new Error("Provider connection closed");
     return connection;
+  }
+
+  private subscribeConnectionLifecycle(connection: ProviderConnection): void {
+    const lifecycle = providerConnectionLifecycles.get(connection);
+    if (!lifecycle) return;
+
+    let unsubscribeClosing = () => {};
+    let unsubscribeRetired = () => {};
+    const unsubscribe = () => {
+      unsubscribeClosing();
+      unsubscribeRetired();
+    };
+    this.connectionSubscriptions.set(connection, unsubscribe);
+    unsubscribeClosing = lifecycle.onClosing((error) =>
+      this.beginConnectionClose(connection, error),
+    );
+    unsubscribeRetired = lifecycle.onRetired((error) => {
+      this.beginConnectionClose(connection, error);
+      this.connectionSubscriptions.delete(connection);
+      unsubscribe();
+      this.rejectConnectionRequests(connection, error, true);
+    });
+    // A lifecycle subscription can synchronously replay an earlier retirement.
+    if (!this.connectionSubscriptions.has(connection)) unsubscribe();
+  }
+
+  private beginConnectionClose(connection: ProviderConnection, error?: Error): void {
+    if (this.retiringConnections.has(connection)) return;
+    this.retiringConnections.add(connection);
+    if (this.connection === connection) {
+      this.connection = null;
+      this.unsubscribe?.();
+      this.unsubscribe = null;
+    }
+    for (const session of this.sessions.values()) {
+      if (session.connection !== connection) continue;
+      session.connectionClosed(error);
+      this.removeSession(session.id, session.providerId);
+    }
+    for (const [requestId, sessionId] of this.sessionRequests) {
+      if (!this.sessions.has(sessionId)) this.sessionRequests.delete(requestId);
+    }
+    this.rejectConnectionRequests(connection, error, false);
+  }
+
+  private rejectConnectionRequests(
+    connection: ProviderConnection,
+    error: Error | undefined,
+    includeNative: boolean,
+  ): void {
+    const reason = error ?? new Error("Provider connection closed");
+    for (const [requestId, request] of this.requests) {
+      if (request.connection !== connection) continue;
+      if (!includeNative && isNativeArchiveRequest(request.kind)) continue;
+      this.requests.delete(requestId);
+      request.reject(reason);
+    }
   }
 
   private validateConnection(connection: ProviderConnection): void {
@@ -932,7 +1041,7 @@ class ProviderRuntimeSession {
 
   constructor(
     private readonly runtime: ProviderRuntime,
-    private readonly connection: ProviderConnection,
+    readonly connection: ProviderConnection,
     readonly id: string,
     private readonly providerSessionId: string,
     readonly restoration: "core" | "parent",
@@ -1175,7 +1284,7 @@ function normalizeConnection(connection: ProviderConnection): ProviderConnection
   const capabilities = PROVIDER_CAPABILITIES.filter((capability) =>
     connection.capabilities.includes(capability),
   );
-  return {
+  const normalized: ProviderConnection = {
     version: connection.version,
     capabilities,
     send: (input) => connection.send(ProviderInputSchema.parse(input)),
@@ -1187,6 +1296,8 @@ function normalizeConnection(connection: ProviderConnection): ProviderConnection
       }),
     close: () => connection.close(),
   };
+  const lifecycle = providerConnectionLifecycles.get(connection);
+  return lifecycle ? attachProviderConnectionLifecycle(normalized, lifecycle) : normalized;
 }
 
 interface AdaptedPluginProvider {

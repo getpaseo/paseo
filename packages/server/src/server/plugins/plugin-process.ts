@@ -142,10 +142,12 @@ export function createPluginWorker(options: {
   let worktreeManager: WorktreeManagerRegistration | null = null;
   const worktreeRequests = new Map<string, AbortController>();
   let readySent = false;
-  const providerConnections = new Map<
-    string,
-    { connection: ProviderConnection; unsubscribe: () => void; closing?: Promise<void> }
-  >();
+  interface ActiveProviderConnection {
+    connection: ProviderConnection;
+    unsubscribe: () => void;
+    closing?: Promise<void>;
+  }
+  const providerConnections = new Map<string, ActiveProviderConnection>();
   const pendingProviderConnections = new Map<string, { tombstoned: boolean }>();
   const installationRequests = new Map<string, AbortController>();
   const notificationRequests = new Map<
@@ -509,25 +511,19 @@ export function createPluginWorker(options: {
       await connection.close().catch(() => undefined);
       return;
     }
-    let unsubscribe = () => {};
-    unsubscribe = connection.onEvent((event) => {
+    const current: ActiveProviderConnection = { connection, unsubscribe: () => {} };
+    providerConnections.set(message.connectionId, current);
+    current.unsubscribe = connection.onEvent((event) => {
       try {
         // An event kind this daemon does not know is dropped; a malformed event closes the connection.
         const parsed = parseProviderEvent(jsonTransportValue(event));
         if (!parsed) return;
         send({ type: "provider.event", connectionId: message.connectionId, event: parsed });
       } catch (error) {
-        providerConnections.delete(message.connectionId);
-        unsubscribe();
-        void connection.close().catch(() => undefined);
-        send({
-          type: "provider.closed",
-          connectionId: message.connectionId,
-          error: describeError(error),
-        });
+        void closeProviderConnection(message.connectionId, describeError(error));
       }
     });
-    providerConnections.set(message.connectionId, { connection, unsubscribe });
+    if (current.closing) return;
     send({
       type: "provider.connected",
       connectionId: message.connectionId,
@@ -553,17 +549,23 @@ export function createPluginWorker(options: {
 
   // The connection stays registered until its close has reported, so shutdown
   // waits for a close already in flight instead of disconnecting underneath it.
-  async function closeProviderConnection(connectionId: string): Promise<void> {
+  async function closeProviderConnection(connectionId: string, failure?: string): Promise<void> {
     const current = providerConnections.get(connectionId);
     if (!current) return;
     if (current.closing) return current.closing;
     const closing = (async () => {
+      // Publish the close before invoking provider code that can call back synchronously.
+      await Promise.resolve();
       current.unsubscribe();
       try {
         await current.connection.close();
-        send({ type: "provider.closed", connectionId });
+        send({
+          type: "provider.closed",
+          connectionId,
+          ...(failure === undefined ? {} : { error: failure }),
+        });
       } catch (error) {
-        send({ type: "provider.closed", connectionId, error: describeError(error) });
+        send({ type: "provider.closed", connectionId, error: failure ?? describeError(error) });
       } finally {
         providerConnections.delete(connectionId);
       }
@@ -678,7 +680,9 @@ export function createPluginWorker(options: {
     } catch (error) {
       console.error("Plugin cleanup failed", error);
     }
-    await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
+    await Promise.all(
+      [...providerConnections.keys()].map((connectionId) => closeProviderConnection(connectionId)),
+    );
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
     await sendAndWait({ type: "paseo_close" });
@@ -743,7 +747,9 @@ export function createPluginWorker(options: {
         error: "Plugin is stopping",
       });
     } else if (message.type === "provider.close") {
-      send({ type: "provider.closed", connectionId: message.connectionId });
+      if (!providerConnections.has(message.connectionId)) {
+        send({ type: "provider.closed", connectionId: message.connectionId });
+      }
     }
   }
 
