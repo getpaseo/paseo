@@ -158,9 +158,11 @@ interface LoadedPlugin {
   usageSources: readonly PluginUsageSourceMetadata[];
   tunnelProviders: readonly PluginTunnelProviderMetadata[];
   child: PluginChild | null;
+  childExited: boolean;
   outputCapture: PluginOutputCapture | null;
   pending: Map<string, PendingInvocation>;
   providerConnections: Map<string, RemoteProviderConnection>;
+  unconfirmedProviderConnections: Set<RemoteProviderConnection>;
   providerConnectionTombstones: Set<string>;
   tunnelExposures: Map<string, RemoteTunnelExposure>;
   sessionSocket: PluginSessionSocket | null;
@@ -198,6 +200,7 @@ interface RemoteProviderConnection {
   connected: boolean;
   closed: boolean;
   closeRequested: boolean;
+  closeSettled: boolean;
   teardownDone: boolean;
   failure?: Error;
   closingListeners: Set<(error?: Error) => void>;
@@ -742,6 +745,7 @@ export class PluginRuntime {
       connected: false,
       closed: false,
       closeRequested: false,
+      closeSettled: false,
       teardownDone: false,
       closingListeners: new Set(),
       retiredListeners: new Set(),
@@ -1207,6 +1211,8 @@ export class PluginRuntime {
         outputCapture: null,
         pending: new Map(),
         providerConnections: new Map(),
+        unconfirmedProviderConnections: new Set(),
+        childExited: false,
         providerConnectionTombstones: new Set(),
         tunnelExposures: new Map(),
         sessionSocket: null,
@@ -1342,6 +1348,8 @@ export class PluginRuntime {
       outputCapture,
       pending,
       providerConnections: new Map(),
+      unconfirmedProviderConnections: new Set(),
+      childExited: false,
       providerConnectionTombstones: new Set(),
       tunnelExposures: new Map(),
       sessionSocket: session.socket,
@@ -1515,11 +1523,7 @@ export class PluginRuntime {
       return;
     }
     if (message.type === "provider.closed") {
-      const error =
-        message.error !== undefined || !state.closeRequested
-          ? new Error(message.error ?? "Provider connection closed")
-          : undefined;
-      this.confirmProviderConnectionRetired(loaded, message.connectionId, state, error);
+      this.handleProviderClosed(loaded, state, message);
       return;
     }
     if (state.closed) return;
@@ -1544,6 +1548,21 @@ export class PluginRuntime {
     if (message.type === "provider.event") {
       this.publishProviderEvent(loaded, message.connectionId, state, message.event);
     }
+  }
+
+  private handleProviderClosed(
+    loaded: LoadedPlugin,
+    state: RemoteProviderConnection,
+    message: Extract<PluginProcessMessage, { type: "provider.closed" }>,
+  ): void {
+    const triggerError =
+      message.error !== undefined || !state.closeRequested
+        ? new Error(message.error ?? "Provider connection closed")
+        : undefined;
+    this.beginProviderConnectionClose(state, triggerError);
+    const closeFailure =
+      message.closeError === undefined ? undefined : new Error(message.closeError);
+    this.finishProviderConnectionClose(loaded, message.connectionId, state, closeFailure);
   }
 
   private handleLateProviderMessage(
@@ -1709,11 +1728,15 @@ export class PluginRuntime {
     if (state.teardownDone || state.closeRequested) return;
     state.closeRequested = true;
     if (!loaded.child?.connected) {
-      this.confirmProviderConnectionRetired(loaded, connectionId, state);
+      const error =
+        loaded.child && !loaded.childExited
+          ? new Error("Plugin IPC disconnected before provider close was confirmed")
+          : undefined;
+      this.finishProviderConnectionClose(loaded, connectionId, state, error);
       return;
     }
     void send(loaded.child, { type: "provider.close", connectionId }).catch((error) => {
-      this.confirmProviderConnectionRetired(loaded, connectionId, state, error);
+      this.finishProviderConnectionClose(loaded, connectionId, state, error);
     });
   }
 
@@ -1838,37 +1861,65 @@ export class PluginRuntime {
     }
   }
 
-  private confirmProviderConnectionRetired(
+  private finishProviderConnectionClose(
     loaded: LoadedPlugin,
     connectionId: string,
+    state: RemoteProviderConnection,
+    closeFailure?: Error,
+  ): void {
+    if (state.teardownDone) return;
+    loaded.providerConnections.delete(connectionId);
+    this.settleProviderConnectionClose(state, closeFailure);
+    const isProcessRetired = !loaded.child || loaded.childExited;
+    if (!closeFailure || isProcessRetired) {
+      this.confirmProviderConnectionRetired(loaded, state);
+    } else {
+      loaded.unconfirmedProviderConnections.add(state);
+    }
+  }
+
+  private settleProviderConnectionClose(
+    state: RemoteProviderConnection,
+    closeFailure?: Error,
+  ): void {
+    if (state.closeSettled) return;
+    state.closeSettled = true;
+    if (closeFailure) state.rejectClosed(closeFailure);
+    else state.resolveClosed();
+  }
+
+  private confirmProviderConnectionRetired(
+    loaded: LoadedPlugin,
     state: RemoteProviderConnection,
     error?: Error,
   ): void {
     if (state.teardownDone) return;
     this.beginProviderConnectionClose(state, error);
     state.teardownDone = true;
-    loaded.providerConnections.delete(connectionId);
-    if (state.failure) state.rejectClosed(state.failure);
-    else state.resolveClosed();
+    loaded.unconfirmedProviderConnections.delete(state);
     for (const listener of state.retiredListeners) listener(state.failure);
     state.retiredListeners.clear();
   }
 
   private async handleChildClose(loaded: LoadedPlugin): Promise<void> {
+    loaded.childExited = true;
     loaded.sessionSocket?.peerClosed();
     const wasPublished = this.plugins.get(loaded.id) === loaded;
     if (wasPublished) {
       this.plugins.delete(loaded.id);
     }
     this.notifications.clearPlugin(loaded.id);
-    this.rejectPending(loaded, `Plugin process exited: ${loaded.id}`);
-    for (const [id, state] of loaded.providerConnections) {
-      this.confirmProviderConnectionRetired(
-        loaded,
-        id,
-        state,
-        new Error(`Plugin process exited: ${loaded.id}`),
-      );
+    const error = new Error(`Plugin process exited: ${loaded.id}`);
+    this.rejectPending(loaded, error.message);
+    const connections = [
+      ...loaded.providerConnections.values(),
+      ...loaded.unconfirmedProviderConnections,
+    ];
+    loaded.providerConnections.clear();
+    loaded.unconfirmedProviderConnections.clear();
+    for (const state of connections) {
+      this.settleProviderConnectionClose(state, error);
+      this.confirmProviderConnectionRetired(loaded, state, error);
     }
     const exposures = [...loaded.tunnelExposures.values()];
     loaded.tunnelExposures.clear();

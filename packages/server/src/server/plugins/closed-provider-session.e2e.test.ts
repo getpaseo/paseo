@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { AgentStorage } from "../agent/agent-storage.js";
@@ -25,7 +25,7 @@ type CloseMode =
 
 async function createClosingProviderPlugin(
   root: string,
-  mode: CloseMode | "native-recovery",
+  mode: CloseMode | "native-recovery" | "held-connection-close",
 ): Promise<string> {
   const directory = path.join(root, "plugin");
   await mkdir(directory, { recursive: true });
@@ -60,10 +60,18 @@ async function waitForRelease(name: string) {
   while (!hasFlag(name)) await new Promise((resolve) => setTimeout(resolve, 10));
 }
 
+let generation = 0;
+let heldCloseTurn = 0;
+async function recordHeldClose(value: string) {
+  if (MODE !== "held-connection-close") return;
+  await appendFile(join(CONTROL_DIR, "held-close-events"), value + String.fromCharCode(10));
+}
+
 const provider: ProviderRegistration = {
   id: ${JSON.stringify(PROVIDER_ID)},
   label: "Closing provider",
   async connect() {
+    const current = ++generation;
     if (MODE === "native-recovery") await appendFile(join(CONTROL_DIR, "native-connections"), "x");
     let listener: ((event: ProviderEvent) => void) | null = null;
     const emit = (event: ProviderEvent) => listener?.(event);
@@ -105,6 +113,7 @@ const provider: ProviderRegistration = {
           return;
         }
         if (input.type === "session.open") {
+          await recordHeldClose(current + ":open");
           if (MODE === "native-recovery" && input.persistence) {
             await appendFile(join(CONTROL_DIR, "native-events"), "session.open:" + input.persistence.data.token + String.fromCharCode(10));
           }
@@ -125,7 +134,8 @@ const provider: ProviderRegistration = {
           return;
         }
         if (input.type === "session.prompt") {
-          turn += 1;
+          turn = MODE === "held-connection-close" ? ++heldCloseTurn : turn + 1;
+          await recordHeldClose(current + ":prompt:" + turn);
           if (MODE === "on-next-prompt" && turn === 2) {
             closed.add(input.sessionId);
             emit({ type: "session.closed", sessionId: input.sessionId });
@@ -153,9 +163,19 @@ const provider: ProviderRegistration = {
           if (MODE === "after-turn" && turn === 1) {
             emit({ type: "session.closed", sessionId: input.sessionId });
           }
+          if (MODE === "held-connection-close" && turn === 1) {
+            void waitForRelease("fail-connection").then(() => {
+              emit({
+                type: "timeline.item", sessionId: input.sessionId,
+                item: { type: "plugin", id: "spoof", pluginId: "another-plugin", kind: "review", version: 1, data: {} },
+              });
+              return undefined;
+            });
+          }
           return;
         }
         if (input.type === "session.close") {
+          await recordHeldClose(current + ":session.close");
           if (!closed.has(input.sessionId)) emit({ type: "session.closed", sessionId: input.sessionId });
         }
         if ("requestId" in input) {
@@ -168,7 +188,12 @@ const provider: ProviderRegistration = {
           if (listener === next) listener = null;
         };
       },
-      async close() {},
+      async close() {
+        if (MODE !== "held-connection-close" || current !== 1) return;
+        await recordHeldClose(current + ":closing");
+        await waitForRelease("release-connection");
+        await recordHeldClose(current + ":retired");
+      },
     };
   },
 };
@@ -238,6 +263,76 @@ test.each<CloseMode>(["after-turn", "after-failed-turn", "on-next-prompt"])(
   },
   60_000,
 );
+
+test("the first managed prompt retry waits for the old provider connection to retire", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "plugin-provider-held-session-close-"));
+  const flag = (name: string) => path.join(root, name);
+  const events = async () => (await readFile(flag("held-close-events"), "utf8")).trim().split("\n");
+  const pluginDirectory = await createClosingProviderPlugin(root, "held-connection-close");
+  const workspace = path.join(root, "workspace");
+  await mkdir(workspace, { recursive: true });
+  const daemon = await createTestPaseoDaemon({
+    paseoHomeRoot: path.join(root, "daemon"),
+    staticDir: path.join(root, "static"),
+    pluginsEnabled: true,
+    plugins: {
+      [PLUGIN_ID]: { source: "directory", path: pluginDirectory, enabled: true },
+    },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.9.1",
+  });
+  let sending: ReturnType<typeof client.sendMessage> | undefined;
+  try {
+    await client.connect();
+    const agent = await client.createAgent({
+      provider: PROVIDER_ID,
+      model: "closing-model",
+      cwd: workspace,
+      title: "Connection retirement",
+    });
+    await client.sendMessage(agent.id, "first");
+    expect((await client.waitForFinish(agent.id, 10_000)).status).toBe("idle");
+    await writeFile(flag("fail-connection"), "");
+    await expect.poll(events).toEqual(["1:open", "1:prompt:1", "1:closing"]);
+
+    const reload = vi.spyOn(daemon.daemon.agentManager, "reloadAgentSession");
+    sending = client.sendMessage(agent.id, "second");
+    void sending.catch(() => undefined);
+    await expect.poll(() => reload.mock.calls).toEqual([[agent.id]]);
+    expect(await events()).toEqual(["1:open", "1:prompt:1", "1:closing"]);
+
+    await writeFile(flag("release-connection"), "");
+    await sending;
+    expect((await client.waitForFinish(agent.id, 10_000)).status).toBe("idle");
+    expect(await events()).toEqual([
+      "1:open",
+      "1:prompt:1",
+      "1:closing",
+      "1:retired",
+      "2:open",
+      "2:prompt:2",
+    ]);
+    const timeline = await client.fetchAgentTimeline(agent.id, {
+      direction: "tail",
+      limit: 0,
+      projection: "canonical",
+    });
+    const text = JSON.stringify(timeline.entries);
+    expect(text).toContain("Done 2");
+    expect(text).not.toContain("Unknown provider session");
+  } finally {
+    await Promise.all([
+      writeFile(flag("fail-connection"), ""),
+      writeFile(flag("release-connection"), ""),
+    ]);
+    await Promise.allSettled([sending]);
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 40_000);
 
 test("startup serves workspaces with eight pending native archives and fences later restore", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "plugin-provider-native-recovery-"));

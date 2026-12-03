@@ -565,7 +565,8 @@ export function createPluginWorker(options: {
           ...(failure === undefined ? {} : { error: failure }),
         });
       } catch (error) {
-        send({ type: "provider.closed", connectionId, error: failure ?? describeError(error) });
+        const closeError = describeError(error);
+        send({ type: "provider.closed", connectionId, error: failure ?? closeError, closeError });
       } finally {
         providerConnections.delete(connectionId);
       }

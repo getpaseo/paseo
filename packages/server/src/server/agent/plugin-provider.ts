@@ -237,6 +237,7 @@ class ProviderRuntime {
   private unsubscribe: (() => void) | null = null;
   private readonly connectionSubscriptions = new Map<ProviderConnection, () => void>();
   private readonly retiringConnections = new WeakSet<ProviderConnection>();
+  private readonly connectionRetirements = new Map<ProviderConnection, Deferred<void>>();
   private readonly sessions = new Map<string, ProviderRuntimeSession>();
   private readonly providerSessions = new Map<string, ProviderRuntimeSession>();
   private readonly sessionListeners = new Set<
@@ -584,7 +585,7 @@ class ProviderRuntime {
       signal?.throwIfAborted();
       if (this.closed) throw new Error("Provider closed");
       if (!connection.capabilities.includes(type)) return false;
-      rpc = this.joinPendingNativeRequest(same, key, {
+      rpc = this.joinPendingNativeRequest(connection, same, key, {
         type,
         requestId: randomUUID(),
         persistence,
@@ -601,6 +602,7 @@ class ProviderRuntime {
   }
 
   private joinPendingNativeRequest(
+    connection: ProviderConnection,
     pending: Map<string, Promise<void>>,
     key: string,
     input: ProviderInput & { requestId: string },
@@ -610,10 +612,11 @@ class ProviderRuntime {
     const operation = (async () => {
       try {
         // Cancelling a caller's wait does not stop the native write.
-        await this.complete(input);
+        await this.completeOnConnection(connection, input);
       } finally {
-        // Closing rejects the request locally before the provider stops writing.
-        if (this.closePromise) await this.closePromise.catch(() => undefined);
+        if (this.isConnectionClosing(connection) || this.closed) {
+          await this.waitForConnectionRetirement(connection);
+        }
       }
     })();
     pending.set(key, operation);
@@ -628,32 +631,36 @@ class ProviderRuntime {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.generation += 1;
-    const connection = this.connection;
-    const connecting = connection ? null : this.connecting;
-    const connections = new Set(this.connectionSubscriptions.keys());
-    if (connection) connections.add(connection);
-    for (const unsubscribe of this.connectionSubscriptions.values()) unsubscribe();
-    this.connectionSubscriptions.clear();
-    this.connection = null;
-    this.unsubscribe?.();
-    this.unsubscribe = null;
-    for (const session of this.sessions.values()) session.connectionClosed();
-    this.sessions.clear();
-    this.providerSessions.clear();
-    this.pendingOpenDescendants.clear();
-    this.pendingOpenDescendantsByRoot.clear();
-    this.sessionListeners.clear();
-    this.closePromise = Promise.allSettled([
-      ...Array.from(connections, async (current) => current.close()),
-      connecting?.catch(() => undefined),
-    ]).then((results) => {
-      const failed = results.find((result) => result.status === "rejected");
-      if (failed) throw failed.reason;
-      return undefined;
-    });
-    for (const request of this.requests.values()) request.reject(new Error("Provider closed"));
-    this.requests.clear();
+    this.closePromise = this.closeConnections();
     return this.closePromise;
+  }
+
+  private async closeConnections(): Promise<void> {
+    // Assign closePromise before notifying sessions that could call close again.
+    await Promise.resolve();
+    const connecting = this.connecting;
+    const connections = [...this.connectionRetirements.keys()];
+    this.sessionListeners.clear();
+    const results = await Promise.allSettled([
+      ...connections.map((connection) => this.closeConnection(connection)),
+      connecting?.catch(() => undefined),
+    ]);
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+
+  private async closeConnection(connection: ProviderConnection): Promise<void> {
+    this.beginConnectionClose(connection);
+    await connection.close();
+    if (!providerConnectionLifecycles.has(connection)) this.retireConnection(connection);
+  }
+
+  isConnectionClosing(connection: ProviderConnection): boolean {
+    return this.retiringConnections.has(connection);
+  }
+
+  async waitForConnectionRetirement(connection: ProviderConnection): Promise<void> {
+    await this.connectionRetirements.get(connection)?.promise;
   }
 
   async complete(
@@ -661,9 +668,17 @@ class ProviderRuntime {
     signal?: AbortSignal,
   ): Promise<ProviderEvent> {
     signal?.throwIfAborted();
-    const connection = await this.getConnection();
+    return this.completeOnConnection(await this.getConnection(), input, signal);
+  }
+
+  async completeOnConnection(
+    connection: ProviderConnection,
+    input: ProviderInput & { requestId: string },
+    signal?: AbortSignal,
+  ): Promise<ProviderEvent> {
     signal?.throwIfAborted();
-    if (this.retiringConnections.has(connection)) throw new Error("Provider connection closed");
+    if (this.isConnectionClosing(connection) || this.closed)
+      throw new Error("Provider connection closed");
     const pending = deferred<ProviderEvent>();
     this.requests.set(input.requestId, {
       connection,
@@ -772,6 +787,7 @@ class ProviderRuntime {
     }
     this.unsubscribe = unsubscribe;
     this.connection = connection;
+    this.connectionRetirements.set(connection, deferred<void>());
     this.subscribeConnectionLifecycle(connection);
     if (this.connection !== connection) throw new Error("Provider connection closed");
     return connection;
@@ -791,14 +807,20 @@ class ProviderRuntime {
     unsubscribeClosing = lifecycle.onClosing((error) =>
       this.beginConnectionClose(connection, error),
     );
-    unsubscribeRetired = lifecycle.onRetired((error) => {
-      this.beginConnectionClose(connection, error);
-      this.connectionSubscriptions.delete(connection);
-      unsubscribe();
-      this.rejectConnectionRequests(connection, error, true);
-    });
+    unsubscribeRetired = lifecycle.onRetired((error) => this.retireConnection(connection, error));
     // A lifecycle subscription can synchronously replay an earlier retirement.
     if (!this.connectionSubscriptions.has(connection)) unsubscribe();
+  }
+
+  private retireConnection(connection: ProviderConnection, error?: Error): void {
+    const retirement = this.connectionRetirements.get(connection);
+    if (!retirement) return;
+    this.beginConnectionClose(connection, error);
+    this.connectionSubscriptions.get(connection)?.();
+    this.connectionSubscriptions.delete(connection);
+    this.connectionRetirements.delete(connection);
+    this.rejectConnectionRequests(connection, error, true);
+    retirement.resolve(undefined);
   }
 
   private beginConnectionClose(connection: ProviderConnection, error?: Error): void {
@@ -817,7 +839,8 @@ class ProviderRuntime {
     for (const [requestId, sessionId] of this.sessionRequests) {
       if (!this.sessions.has(sessionId)) this.sessionRequests.delete(requestId);
     }
-    this.rejectConnectionRequests(connection, error, false);
+    const requestError = error ?? (this.closed ? new Error("Provider closed") : undefined);
+    this.rejectConnectionRequests(connection, requestError, false);
   }
 
   private rejectConnectionRequests(
@@ -1093,12 +1116,14 @@ class ProviderRuntimeSession {
   async canStopRuntime(): Promise<boolean> {
     if (
       this.terminal ||
+      this.runtime.isConnectionClosing(this.connection) ||
       this.prompts.size ||
       this.activeTurnIds.size ||
       !this.capabilities.includes("session.can_stop_runtime")
     )
       return false;
-    const event = await this.runtime.complete(
+    const event = await this.runtime.completeOnConnection(
+      this.connection,
       {
         type: "session.can_stop_runtime",
         requestId: randomUUID(),
@@ -1120,7 +1145,7 @@ class ProviderRuntimeSession {
       changes,
     };
     requireProviderCapabilities(this.capabilities, input);
-    await this.runtime.complete(input);
+    await this.runtime.completeOnConnection(this.connection, input);
   }
 
   async respondToPermission(
@@ -1140,11 +1165,11 @@ class ProviderRuntimeSession {
   async revert(token: ProviderInput & { type: "session.revert" }): Promise<void> {
     const input = { ...token, sessionId: this.providerSessionId };
     requireProviderCapabilities(this.capabilities, input);
-    await this.runtime.complete(input);
+    await this.runtime.completeOnConnection(this.connection, input);
   }
 
   async interrupt(): Promise<void> {
-    await this.runtime.complete({
+    await this.runtime.completeOnConnection(this.connection, {
       type: "session.interrupt",
       requestId: randomUUID(),
       sessionId: this.providerSessionId,
@@ -1166,15 +1191,19 @@ class ProviderRuntimeSession {
 
   private async closeNativeSession(): Promise<void> {
     try {
-      await this.runtime.complete({
-        type: "session.close",
-        requestId: randomUUID(),
-        sessionId: this.providerSessionId,
-      });
+      if (!this.runtime.isConnectionClosing(this.connection) && !this.runtime.isClosed) {
+        await this.runtime.completeOnConnection(this.connection, {
+          type: "session.close",
+          requestId: randomUUID(),
+          sessionId: this.providerSessionId,
+        });
+      }
     } catch (error) {
-      if (!this.runtime.isClosed) throw error;
+      if (!this.runtime.isConnectionClosing(this.connection) && !this.runtime.isClosed) throw error;
     }
-    // A failed close still needs its routing for a subsequent session.closed ack.
+    if (this.runtime.isConnectionClosing(this.connection) || this.runtime.isClosed) {
+      await this.runtime.waitForConnectionRetirement(this.connection);
+    }
     this.runtime.removeSession(this.id, this.providerSessionId);
   }
 
@@ -1746,7 +1775,7 @@ class PluginAgentSession implements AgentSession {
   /** While `applyOptions` waits on the plugin, its `session.config` answers that call. */
   private applyingOptions = false;
   private currentTurnId: string | null = null;
-  private closed = false;
+  private closePromise: Promise<void> | null = null;
   private replay: {
     persistence: ProviderPersistence;
     config: ProviderConfigState;
@@ -1784,7 +1813,7 @@ class PluginAgentSession implements AgentSession {
   }
 
   usageSession() {
-    if (this.closed || !this.usageLaunch) return null;
+    if (this.closePromise || !this.usageLaunch) return null;
     return {
       provider: this.provider,
       model: this.bridge.config.model,
@@ -1941,15 +1970,19 @@ class PluginAgentSession implements AgentSession {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.listeners.clear();
-    await this.replaying?.catch(() => undefined);
-    await this.clearBinding();
-    this.replay = null;
-    this.listeners.clear();
-    this.onClose();
-    await this.bridge.close();
+    this.closePromise ??= (async () => {
+      this.listeners.clear();
+      await this.replaying?.catch(() => undefined);
+      await this.clearBinding();
+      this.replay = null;
+      this.listeners.clear();
+      await this.bridge.close();
+      this.onClose();
+    })().catch((error) => {
+      this.closePromise = null;
+      throw error;
+    });
+    await this.closePromise;
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
@@ -2394,7 +2427,7 @@ class PluginAgentSession implements AgentSession {
   // nor a new prompt may use the retired binding. Keep its latest handle for retry.
   private async ensureReplay(): Promise<void> {
     if (!this.replay) return;
-    if (this.closed) throw new StaleProviderSessionError(this.id);
+    if (this.closePromise) throw new StaleProviderSessionError(this.id);
     if (!this.replaying) {
       this.replaying = this.replayBinding().finally(() => {
         this.replaying = null;

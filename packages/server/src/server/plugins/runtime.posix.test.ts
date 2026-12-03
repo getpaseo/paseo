@@ -6,7 +6,11 @@ import { PassThrough } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
-import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderConnection,
+  ProviderEvent,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentSession, AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
@@ -985,6 +989,157 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
         await adapters.shutdown().catch(() => undefined);
         await Promise.allSettled([archive, restore, opening]);
         await runtime.stopAll();
+      }
+    },
+  );
+
+  it.each(["close rejected", "close IPC failed"] as const)(
+    "keeps a native archive fenced until process exit when %s",
+    async (failure) => {
+      const pluginId = "unconfirmed-native-provider-close";
+      const root = await mkdtemp(path.join(tmpdir(), "native-archive-close-failure-"));
+      temporaryDirectories.push(root);
+      const failFlag = path.join(root, "fail");
+      const operationLog = path.join(root, "operations");
+      const directory = await createPlugin(
+        pluginId,
+        `import { existsSync, appendFileSync } from "node:fs";
+import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const failure = ${JSON.stringify(failure)};
+const failFlag = ${JSON.stringify(failFlag)};
+const operationLog = ${JSON.stringify(operationLog)};
+let generations = 0;
+const provider: ProviderRegistration = {
+  id: "unconfirmed-close",
+  label: "Unconfirmed close",
+  async connect() {
+    const generation = ++generations;
+    let listener: ((event: ProviderEvent) => void) | null = null;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    return {
+      version: 1,
+      capabilities: ["prompt.message", "session.persistence", "session.archive", "session.unarchive"],
+      async send(input) {
+        appendFileSync(operationLog, input.type + String.fromCharCode(10));
+        if (input.type !== "session.archive") return;
+        timer = setInterval(() => {
+          if (!existsSync(failFlag)) return;
+          clearInterval(timer);
+          if (failure === "close rejected") {
+            listener?.({ type: "session.ready", sessionId: 7 } as unknown as ProviderEvent);
+          } else {
+            listener?.({
+              type: "timeline.item", sessionId: "spoof",
+              item: { type: "plugin", id: "spoof", pluginId: "another-plugin", kind: "review", version: 1, data: {} },
+            });
+          }
+        }, 10);
+      },
+      onEvent(next) { listener = next; return () => { listener = null; }; },
+      async close() {
+        clearInterval(timer);
+        if (generation === 1 && failure === "close rejected") throw new Error("Provider close failed");
+      },
+    };
+  },
+};
+export default function contribute(server: { registerProvider(p: ProviderRegistration): void }) {
+  server.registerProvider(provider);
+  return () => undefined;
+}`,
+      );
+      const transport: Array<{
+        type: string;
+        connectionId?: string;
+        error?: string;
+        closeError?: string;
+      }> = [];
+      const closeIpcError = new Error("Close IPC send failed");
+      const closeIpcAttempt = vi.fn();
+      const runtime = createTestRuntime({
+        spawnChild() {
+          type RuntimeChild = ReturnType<
+            NonNullable<NonNullable<ConstructorParameters<typeof PluginRuntime>[2]>["spawnChild"]>
+          >;
+          const child: RuntimeChild = spawnObservedPluginProcess((message) => {
+            transport.push(message as (typeof transport)[number]);
+          });
+          if (failure === "close IPC failed") {
+            const send = child.send.bind(child);
+            child.send = (message, callback) => {
+              if (message.type !== "provider.close") return send(message, callback);
+              closeIpcAttempt();
+              callback?.(closeIpcError);
+              return false;
+            };
+          }
+          return child;
+        },
+      });
+      const logger = pino({ level: "silent" });
+      const adapters = new PluginAgentClientRegistry(logger);
+      let archive: Promise<boolean | void> | undefined;
+      let opening: Promise<AgentSession> | undefined;
+      let firstConnection: ProviderConnection | undefined;
+      try {
+        await runtime.startPlugin(pluginId, directory);
+        const [metadata] = runtime.getProviderRegistrations(pluginId);
+        const registration = adaptRuntimeProvider(runtime, pluginId, metadata!);
+        const connect = registration.connect;
+        registration.connect = async (request) => {
+          const connection = await connect(request);
+          firstConnection ??= connection;
+          return connection;
+        };
+        adapters.replace([registration]);
+        const client = adapters.clients()[metadata!.id]!;
+        const replacement = adapters.definitions()[metadata!.id]!.createClient(logger, {});
+        const handle = {
+          provider: metadata!.id,
+          sessionId: 'plugin:{"version":1,"data":{"token":"saved"}}',
+        };
+        const archiveSettled = vi.fn();
+        archive = client.archiveNativeSession!(handle);
+        void archive.then(archiveSettled, archiveSettled);
+        await expect.poll(() => hasMessageType(transport, "provider.accepted")).toBe(true);
+        await writeFile(failFlag, "");
+        if (failure === "close rejected") {
+          await expect.poll(() => hasMessageType(transport, "provider.closed")).toBe(true);
+          expect(transport).toContainEqual(
+            expect.objectContaining({
+              type: "provider.closed",
+              error: expect.stringMatching(/invalid/i),
+              closeError: expect.stringContaining("Provider close failed"),
+            }),
+          );
+          await expect(firstConnection!.close()).rejects.toThrow("Provider close failed");
+        } else {
+          await expect.poll(() => closeIpcAttempt.mock.calls.length).toBe(1);
+          await expect(firstConnection!.close()).rejects.toThrow(closeIpcError.message);
+        }
+
+        expect(runtime.catalog()).toHaveLength(1);
+        expect(await replacement.isAvailable()).toBe(true);
+        const opened = vi.fn();
+        opening = replacement.resumeSession(handle, { cwd: root });
+        void opening.then(opened, opened);
+        const controller = new AbortController();
+        const blocked = replacement.unarchiveNativeSession!(handle, { signal: controller.signal });
+        const rejected = expect(blocked).rejects.toThrow("Restore deadline elapsed");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        controller.abort(new Error("Restore deadline elapsed"));
+        await rejected;
+        expect(archiveSettled).not.toHaveBeenCalled();
+        expect(opened).not.toHaveBeenCalled();
+        expect(await readFile(operationLog, "utf8")).toBe("session.archive\n");
+
+        await runtime.stopPluginById(pluginId);
+        await expect(archive).rejects.toThrow(/invalid|cannot emit|process exited/i);
+        await expect(opening).rejects.toThrow(/not available|connection closed/i);
+      } finally {
+        await runtime.stopAll();
+        await adapters.shutdown().catch(() => undefined);
+        await Promise.allSettled([archive, opening]);
       }
     },
   );

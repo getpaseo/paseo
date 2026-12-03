@@ -258,7 +258,7 @@ export type PluginProcessMessage =
       error: string;
     }
   | { type: "provider.event"; connectionId: string; event: ProviderEvent }
-  | { type: "provider.closed"; connectionId: string; error?: string }
+  | { type: "provider.closed"; connectionId: string; error?: string; closeError?: string }
   | { type: "notification.send"; requestId: string; input: unknown }
   | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean }
   | { type: "paseo_close" };
@@ -648,6 +648,7 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         type: z.literal("provider.closed"),
         connectionId: z.string().min(1),
         error: z.string().optional(),
+        closeError: z.string().optional(),
       })
       .strict(),
     z

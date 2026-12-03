@@ -630,6 +630,161 @@ test("connection closing rejects catalog and keeps an accepted native write fenc
   }
 });
 
+function manualProviderLifecycle() {
+  const closing = new Set<(error?: Error) => void>();
+  const retired = new Set<(error?: Error) => void>();
+  return {
+    attach(connection: ProviderConnection) {
+      return attachProviderConnectionLifecycle(connection, {
+        onClosing(listener) {
+          closing.add(listener);
+          return () => closing.delete(listener);
+        },
+        onRetired(listener) {
+          retired.add(listener);
+          return () => retired.delete(listener);
+        },
+      });
+    },
+    begin(error: Error) {
+      for (const listener of closing) listener(error);
+    },
+    retire(error: Error) {
+      for (const listener of retired) listener(error);
+    },
+  };
+}
+
+test.each(["bare", "lifecycle"] as const)(
+  "a rejected %s connection close still leaves the shared native write fenced",
+  async (kind) => {
+    const capabilities = [...CAPABILITIES, "session.archive", "session.unarchive"] as const;
+    const older = createProviderHarness({
+      capabilities,
+      async handleInput(input) {
+        return input.type === "session.archive";
+      },
+    });
+    const newer = createProviderHarness({
+      capabilities,
+      async handleInput(input, emit) {
+        if (input.type !== "session.unarchive") return false;
+        emit({ type: "request.completed", requestId: input.requestId });
+        return true;
+      },
+    });
+    const lifecycle = manualProviderLifecycle();
+    const error = new Error("Provider close failed");
+    let connected = false;
+    const registration: ProviderRegistration = {
+      ...older.registration,
+      async connect(options) {
+        if (connected) return newer.registration.connect(options);
+        connected = true;
+        const original = await older.registration.connect(options);
+        const connection = {
+          ...original,
+          async close() {
+            await original.close();
+            throw error;
+          },
+        };
+        return kind === "lifecycle" ? lifecycle.attach(connection) : connection;
+      },
+    };
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+    registry.replace([registration]);
+    const definition = registry.definitions()[registration.id]!;
+    const first = definition.createClient(logger, {});
+    const replacement = definition.createClient(logger, {});
+    const handle = {
+      provider: registration.id,
+      sessionId: 'plugin:{"version":1,"data":{"token":"saved"}}',
+    };
+    const archiveAbort = new AbortController();
+    const archive = first.archiveNativeSession!(handle, { signal: archiveAbort.signal });
+    void archive.catch(() => undefined);
+    try {
+      await expect.poll(() => older.inputs.map((input) => input.type)).toEqual(["session.archive"]);
+      await expect(first.shutdown!()).rejects.toBe(error);
+      archiveAbort.abort(new Error("Caller stopped waiting"));
+      await expect(archive).rejects.toThrow("Caller stopped waiting");
+
+      expect(await replacement.isAvailable()).toBe(true);
+      const restoreAbort = new AbortController();
+      const restore = replacement.unarchiveNativeSession!(handle, { signal: restoreAbort.signal });
+      const rejected = expect(restore).rejects.toThrow("Still fenced");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      restoreAbort.abort(new Error("Still fenced"));
+      await rejected;
+      expect(newer.inputs).toEqual([]);
+
+      if (kind === "lifecycle") {
+        lifecycle.retire(error);
+        await expect(replacement.unarchiveNativeSession!(handle)).resolves.toBe(true);
+        expect(newer.inputs.map((input) => input.type)).toEqual(["session.unarchive"]);
+      }
+    } finally {
+      archiveAbort.abort();
+      await registry.shutdown().catch(() => undefined);
+    }
+  },
+);
+
+test("retried session close waits for its original connection even after replacement", async () => {
+  const older = createProviderHarness({
+    async handleInput(input, emit) {
+      if (input.type !== "session.close") return false;
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: { message: "Session close refused" },
+      });
+      return true;
+    },
+  });
+  const newer = createProviderHarness();
+  const lifecycle = manualProviderLifecycle();
+  let connected = false;
+  const registration: ProviderRegistration = {
+    ...older.registration,
+    async connect(options) {
+      if (connected) return newer.registration.connect(options);
+      connected = true;
+      return lifecycle.attach(await older.registration.connect(options));
+    },
+  };
+  const logger = createTestLogger();
+  const registry = new PluginAgentClientRegistry(logger);
+  registry.replace([registration]);
+  const client = registry.clients()[registration.id]!;
+  const error = new Error("Original connection failed");
+  try {
+    const session = await client.createSession({ provider: registration.id, cwd: tmpdir() });
+    await expect(session.close()).rejects.toThrow("Session close refused");
+    lifecycle.begin(error);
+    expect(await client.isAvailable()).toBe(true);
+
+    const settled = vi.fn();
+    const first = session.close();
+    const second = session.close();
+    void first.then(settled, settled);
+    void second.then(settled, settled);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+    expect(newer.inputs).toEqual([]);
+
+    lifecycle.retire(error);
+    await Promise.all([first, second]);
+    expect(older.inputs.filter((input) => input.type === "session.close")).toHaveLength(1);
+    expect(newer.inputs).toEqual([]);
+  } finally {
+    lifecycle.retire(error);
+    await registry.shutdown();
+  }
+});
+
 function createRewindProviderHarness(
   options: {
     reuseAnswerId?: boolean;
