@@ -33,7 +33,13 @@ export function resolveClientPaseoHome(
 ): string {
   return target.kind === "instance" ? target.home : resolvePaseoHome(env);
 }
-const DEFAULT_TIMEOUT = 15000;
+export function defaultConnectTimeout(target: DaemonTarget, directTimeout = 15_000): number {
+  if (target.kind === "endpoint") {
+    const host = parseHostTarget(target.host);
+    if (host.kind === "socket" && host.offer) return 90_000;
+  }
+  return directTimeout;
+}
 type TransportTarget =
   | { type: "tcp"; url: string }
   | { type: "ipc"; url: string; socketPath: string };
@@ -211,7 +217,7 @@ export function resolveDaemonCredential(
 }
 
 async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonClient> {
-  const timeout = options.timeout ?? DEFAULT_TIMEOUT;
+  const timeout = options.timeout ?? defaultConnectTimeout(options.target);
   const host =
     options.target.kind === "endpoint"
       ? options.target.host
