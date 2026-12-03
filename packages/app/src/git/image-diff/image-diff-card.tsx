@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useState } from "react";
+import React, { memo, useCallback, useMemo, useState } from "react";
 import { View, Text, ActivityIndicator, Modal, StyleSheet as RNStyleSheet } from "react-native";
 import { Image } from "expo-image";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -10,7 +10,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { X, ZoomIn } from "lucide-react-native";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
-import { measureImage } from "@/components/zoomable-viewport/image-size";
+import { useImageDiffQuery, type ImageDetails } from "./use-image-diff-query";
 
 export interface ImageDiffCardProps {
   file: ParsedDiffFile;
@@ -22,13 +22,6 @@ export interface ImageDiffCardProps {
   client: DaemonClient | null;
 }
 
-interface ImageDetails {
-  uri: string;
-  width: number;
-  height: number;
-  size: number;
-}
-
 const CHECKERBOARD_SVG =
   'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"%3E%3Cdefs%3E%3Cpattern id="c" width="16" height="16" patternUnits="userSpaceOnUse"%3E%3Crect width="8" height="8" fill="%2322272e"/%3E%3Crect x="8" width="8" height="8" fill="%231c2128"/%3E%3Crect y="8" width="8" height="8" fill="%231c2128"/%3E%3Crect x="8" y="8" width="8" height="8" fill="%2322272e"/%3E%3C/pattern%3E%3C/defs%3E%3Crect width="100%25" height="100%25" fill="url(%23c)"/%3E%3C/svg%3E';
 const CHECKERBOARD_SVG_SOURCE = { uri: CHECKERBOARD_SVG };
@@ -38,63 +31,6 @@ function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes).toString("base64");
-  }
-  let binary = "";
-  const len = bytes.byteLength;
-  const chunkSize = 8192;
-  for (let i = 0; i < len; i += chunkSize) {
-    const chunk = bytes.subarray(i, Math.min(i + chunkSize, len));
-    binary += String.fromCharCode.apply(null, chunk as unknown as number[]);
-  }
-  return btoa(binary);
-}
-
-async function resolveImageDimensions(uri: string): Promise<{ width: number; height: number }> {
-  try {
-    return await measureImage(uri);
-  } catch {
-    return { width: 0, height: 0 };
-  }
-}
-
-async function fetchBeforeImage(
-  client: DaemonClient,
-  cwd: string,
-  baseRef: string,
-  path: string,
-): Promise<ImageDetails | null> {
-  const blobRes = await client.readGitBlob(cwd, baseRef, path);
-  if (blobRes.status !== "ok") return null;
-  const uri = `data:${blobRes.mimeType};base64,${blobRes.base64Data}`;
-  const dimensions = await resolveImageDimensions(uri);
-  return { uri, width: dimensions.width, height: dimensions.height, size: blobRes.size };
-}
-
-async function fetchAfterImage(
-  client: DaemonClient,
-  cwd: string,
-  path: string,
-  targetRef: string | undefined,
-): Promise<ImageDetails | null> {
-  if (targetRef) {
-    const blobRes = await client.readGitBlob(cwd, targetRef, path);
-    if (blobRes.status !== "ok") return null;
-    const uri = `data:${blobRes.mimeType};base64,${blobRes.base64Data}`;
-    const dimensions = await resolveImageDimensions(uri);
-    return { uri, width: dimensions.width, height: dimensions.height, size: blobRes.size };
-  }
-
-  const fileRes = await client.readFile(cwd, path);
-  if (!fileRes?.bytes) return null;
-  const base64 = uint8ArrayToBase64(fileRes.bytes);
-  const uri = `data:${fileRes.mime};base64,${base64}`;
-  const dimensions = await resolveImageDimensions(uri);
-  return { uri, width: dimensions.width, height: dimensions.height, size: fileRes.size };
 }
 
 interface DiffSideCardProps {
@@ -182,6 +118,7 @@ const DiffSideCard = memo(function DiffSideCard({
 
 export function ImageDiffCard({
   file,
+  serverId,
   cwd,
   baseRef = "HEAD",
   targetRef,
@@ -189,75 +126,33 @@ export function ImageDiffCard({
   client,
 }: ImageDiffCardProps) {
   const isCompact = useIsCompactFormFactor();
-  const [before, setBefore] = useState<ImageDetails | null>(null);
-  const [after, setAfter] = useState<ImageDetails | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [fullscreenUri, setFullscreenUri] = useState<string | null>(null);
 
   const handleCloseModal = useCallback(() => setFullscreenUri(null), []);
   const handleZoom = useCallback((uri: string) => setFullscreenUri(uri), []);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
-      if (!client || !cwd) {
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setError(null);
-
-      try {
-        let beforeData: ImageDetails | null = null;
-        let afterData: ImageDetails | null = null;
-
-        if (!file.isNew) {
-          const oldPath = file.oldPath || file.path;
-          try {
-            beforeData = await fetchBeforeImage(client, cwd, baseRef, oldPath);
-          } catch (e) {
-            console.warn("Failed to load before git blob:", e);
-          }
-        }
-
-        if (!file.isDeleted) {
-          try {
-            afterData = await fetchAfterImage(client, cwd, file.path, targetRef);
-          } catch (e) {
-            console.warn("Failed to load after image:", e);
-          }
-        }
-
-        if (!cancelled) {
-          setBefore(beforeData);
-          setAfter(afterData);
-          setLoading(false);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load diff images");
-          setLoading(false);
-        }
-      }
-    }
-
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [
+  const {
+    data,
+    isLoading: loading,
+    error: queryError,
+  } = useImageDiffQuery({
     client,
+    serverId: serverId ?? "",
     cwd,
     baseRef,
     targetRef,
     refreshKey,
-    file.path,
-    file.oldPath,
-    file.isNew,
-    file.isDeleted,
-  ]);
+    path: file.path,
+    oldPath: file.oldPath ?? "",
+    isNew: file.isNew,
+    isDeleted: file.isDeleted,
+  });
+  const before = data?.before ?? null;
+  const after = data?.after ?? null;
+  let error: string | null = null;
+  if (queryError) {
+    error = queryError instanceof Error ? queryError.message : "Failed to load diff images";
+  }
 
   const sizeDelta = useMemo(() => {
     if (!before || !after || before.size <= 0) return null;
