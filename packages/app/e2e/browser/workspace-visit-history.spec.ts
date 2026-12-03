@@ -1,7 +1,10 @@
 import { expect, test } from "../support/fixtures";
 import {
+  archiveAgentFromSessions,
   createMockIdleAgent,
+  fetchAgentArchivedAt,
   openWorkspaceWithAgents,
+  openSessions,
   type ArchiveTabAgent,
 } from "../support/helpers/archive-tab";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -41,7 +44,12 @@ test("replays tabs, workspaces and plugin screens in both directions", async ({ 
       workspaceId: second.workspaceId,
       title: "Gamma",
     });
-    await openWorkspaceWithAgents(page, [gamma, alpha, beta]);
+    const survivor = await createMockIdleAgent(second.client, {
+      cwd: second.repoPath,
+      workspaceId: second.workspaceId,
+      title: "Survivor",
+    });
+    await openWorkspaceWithAgents(page, [survivor, gamma, alpha, beta]);
     await approveSidebarPluginsInUi(page);
     await expectSelected(beta);
     await selectTab(alpha);
@@ -110,6 +118,24 @@ test("replays tabs, workspaces and plugin screens in both directions", async ({ 
       await openSettings();
       await page.keyboard.press("Alt+[");
       await expectBot("bot-2");
+      await page.keyboard.press("Alt+]");
+      await expectSelected(alpha);
+    });
+
+    await test.step("skip an agent archived while its workspace was hidden", async () => {
+      const workspace = (workspaceId: string) => ({ page, serverId: getServerId(), workspaceId });
+      await switchWorkspaceViaSidebar(workspace(second.workspaceId));
+      await expectSelected(gamma);
+      await switchWorkspaceViaSidebar(workspace(first.workspaceId));
+      await expectSelected(alpha);
+
+      await openSessions(page);
+      await archiveAgentFromSessions(page, { agentId: gamma.id, title: gamma.title });
+      await expect.poll(() => fetchAgentArchivedAt(second.client, gamma.id)).not.toBeNull();
+      await page.keyboard.press("Alt+[");
+      await expectSelected(alpha);
+      await page.keyboard.press("Alt+[");
+      await expect(page.getByText("Bot screen: bot-2", { exact: true })).toBeVisible();
       await page.keyboard.press("Alt+]");
       await expectSelected(alpha);
     });

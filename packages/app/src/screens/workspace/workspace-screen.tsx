@@ -83,7 +83,7 @@ import {
   openWorkspaceTargetBeside,
 } from "@/workspace-tabs/open-beside";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
-import { useRecordWorkspaceVisit } from "@/stores/navigation-active-workspace-store";
+import { useRecordWorkspaceVisit } from "@/navigation/app-visit-history-navigation";
 import { traceInstant } from "@/performance/native-trace";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import {

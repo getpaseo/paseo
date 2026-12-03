@@ -54,52 +54,62 @@ export function createAppVisitHistory() {
   const visits: AppVisit[] = [];
   let cursor = -1;
   let observed: AppVisit | undefined;
-  // A shortcut can move the cursor before the route and tab selection commit.
-  const pendingVisits: AppVisit[] = [];
+  let replaying: { visit: AppVisit; index: number } | undefined;
+  const queuedDirections: AppVisitDirection[] = [];
 
   return {
     record(visit: AppVisit) {
       const previous = observed;
       observed = visit;
-      if (sameVisit(visits[cursor], visit)) {
-        pendingVisits.length = 0;
-        return;
+      if (replaying && sameVisit(replaying.visit, visit)) {
+        cursor = replaying.index;
+        replaying = undefined;
+        return queuedDirections.length > 0;
       }
-      if (pendingVisits.some((pending) => sameVisit(pending, visit))) return;
-      if (sameVisit(previous, visit)) return;
+      if (sameVisit(previous, visit)) return false;
 
-      pendingVisits.length = 0;
+      replaying = undefined;
+      queuedDirections.length = 0;
       visits.splice(cursor + 1, visits.length, visit);
       if (visits.length > MAX_VISITS) visits.shift();
       cursor = visits.length - 1;
+      return false;
     },
 
-    move(
-      direction: AppVisitDirection,
+    enqueue(direction: AppVisitDirection) {
+      queuedDirections.push(direction);
+    },
+
+    takeNext(
       activeRoute: ActiveVisitRoute,
       canRestore: (visit: AppVisit) => boolean,
     ): { visit: AppVisit; navigateRoute: boolean } | null {
       const current = visits[cursor];
-      if (!current) return null;
+      if (replaying && canRestore(replaying.visit)) return null;
+      replaying = undefined;
+      if (!current) {
+        queuedDirections.length = 0;
+        return null;
+      }
 
       const onObservedRoute = visitMatchesActiveRoute(observed, activeRoute);
-      const returningFromDetour = direction === -1 && !onObservedRoute && !pendingVisits.length;
-      const start = returningFromDetour ? cursor : cursor + direction;
-      for (let index = start; index >= 0 && index < visits.length; index += direction) {
-        const visit = visits[index];
-        if ((!returningFromDetour && sameVisit(current, visit)) || !canRestore(visit)) continue;
+      // Dispatch one replay at a time so a reversal cannot share a route commit with its source.
+      for (
+        let direction = queuedDirections.shift();
+        direction;
+        direction = queuedDirections.shift()
+      ) {
+        const returningFromDetour = direction === -1 && !onObservedRoute;
+        const start = returningFromDetour ? cursor : cursor + direction;
+        for (let index = start; index >= 0 && index < visits.length; index += direction) {
+          const visit = visits[index];
+          if ((!returningFromDetour && sameVisit(current, visit)) || !canRestore(visit)) continue;
 
-        const routeInFlight = pendingVisits.length > 0 && !sameVisitRoute(current, visit);
-        if (onObservedRoute && sameVisit(observed, visit)) {
-          // A coalesced round trip can end on the already-observed visit without a new commit.
-          pendingVisits.length = 0;
-        } else if (!pendingVisits.some((pending) => sameVisit(pending, current))) {
-          pendingVisits.push(current);
+          replaying = { visit, index };
+          const sameActiveWorkspace =
+            visit.kind === "workspace" && visitMatchesActiveRoute(visit, activeRoute);
+          return { visit, navigateRoute: !sameActiveWorkspace };
         }
-        cursor = index;
-        const sameActiveWorkspace =
-          visit.kind === "workspace" && visitMatchesActiveRoute(visit, activeRoute);
-        return { visit, navigateRoute: routeInFlight || !sameActiveWorkspace };
       }
       return null;
     },

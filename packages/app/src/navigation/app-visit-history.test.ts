@@ -27,7 +27,16 @@ const available = () => true;
 function historyFromVisits(...visits: AppVisit[]) {
   const history = createAppVisitHistory();
   for (const visit of visits) history.record(visit);
-  return history;
+  return {
+    ...history,
+    move(
+      direction: Parameters<typeof history.enqueue>[0],
+      ...args: Parameters<typeof history.takeNext>
+    ) {
+      history.enqueue(direction);
+      return history.takeNext(...args);
+    },
+  };
 }
 
 describe("app visit history", () => {
@@ -35,8 +44,9 @@ describe("app visit history", () => {
     const history = historyFromVisits(first, second, third);
 
     expect(history.move(-1, third, available)).toEqual({ visit: second, navigateRoute: true });
-    expect(history.move(-1, third, available)).toEqual({ visit: first, navigateRoute: true });
-    history.record(second);
+    expect(history.move(-1, third, available)).toBeNull();
+    expect(history.record(second)).toBe(true);
+    expect(history.takeNext(second, available)).toEqual({ visit: first, navigateRoute: false });
     history.record(first);
     expect(history.move(-1, first, available)).toBeNull();
     expect(history.move(1, first, available)).toEqual({ visit: second, navigateRoute: false });
@@ -46,32 +56,32 @@ describe("app visit history", () => {
     expect(history.move(1, third, available)).toBeNull();
   });
 
-  it("supersedes a pending workspace change when reversing direction", () => {
-    const history = historyFromVisits(second, third);
-    expect(history.move(-1, third, available)).toEqual({
-      visit: second,
-      navigateRoute: true,
-    });
-    expect(history.move(1, third, available)).toEqual({
-      visit: third,
-      navigateRoute: true,
-    });
-    expect(history.move(1, third, available)).toBeNull();
-  });
-
   it.each([third, fourth])(
-    "records a new visit after a coalesced round trip from $tabId",
+    "preserves Forward history when reversing from $tabId before the first commit",
     (start) => {
-      const history = historyFromVisits(first, second, start);
+      const history = historyFromVisits(first, second, start, dashboard);
 
+      expect(history.move(-1, dashboard, available)?.visit).toEqual(start);
+      history.record(start);
       expect(history.move(-1, start, available)?.visit).toEqual(second);
-      expect(history.move(1, start, available)?.visit).toEqual(start);
-      // Neither replay commits a distinct selection before the user visits the editor again.
-      history.record(second);
-
-      expect(history.move(-1, second, available)?.visit).toEqual(start);
+      expect(history.move(1, start, available)).toBeNull();
+      expect(history.record(second)).toBe(true);
+      expect(history.takeNext(second, available)?.visit).toEqual(start);
+      history.record(start);
+      expect(history.move(1, start, available)?.visit).toEqual(dashboard);
     },
   );
+
+  it("records a deliberate visit to a destination after a rapid round trip", () => {
+    const history = historyFromVisits(first, second, third);
+    expect(history.move(-1, third, available)?.visit).toEqual(second);
+    expect(history.move(1, third, available)).toBeNull();
+    expect(history.record(second)).toBe(true);
+    expect(history.takeNext(second, available)?.visit).toEqual(third);
+    history.record(third);
+    history.record(second);
+    expect(history.move(-1, second, available)?.visit).toEqual(third);
+  });
 
   it("skips closed visits and drops forward history after a new visit", () => {
     const history = historyFromVisits(first, second, third);
@@ -124,7 +134,9 @@ describe("app visit history", () => {
       visit: dashboard,
       navigateRoute: true,
     });
-    expect(history.move(-1, unavailablePlugin, available)).toEqual({
+    expect(history.move(-1, unavailablePlugin, available)).toBeNull();
+    expect(history.record(dashboard)).toBe(true);
+    expect(history.takeNext(dashboard, available)).toEqual({
       visit: first,
       navigateRoute: true,
     });

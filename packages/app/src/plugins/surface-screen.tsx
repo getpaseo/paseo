@@ -18,7 +18,7 @@ import type { HostPickerHost } from "@/components/hosts/host-picker";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { appVisitHistory } from "@/navigation/app-visit-history";
+import { recordAppVisit } from "@/navigation/app-visit-history-navigation";
 import {
   useHostRuntimeClient,
   useHostRuntimeConnectionStatus,
@@ -211,7 +211,7 @@ export function PluginSurfaceScreen() {
   const available = Boolean(surface && client);
   useLayoutEffect(() => {
     if (focused && available && identity) {
-      appVisitHistory.record({
+      recordAppVisit({
         kind: "plugin",
         serverId,
         pluginId,
