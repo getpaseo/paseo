@@ -1379,9 +1379,9 @@ test.describe("Agent message submission", () => {
         expect(request.text).toBe(steeredPrompt);
         expect(request.activeTurnBehavior).toBe("steer");
         gate.accept(1);
-        await expect(
-          page.getByTestId("user-message").filter({ hasText: steeredPrompt }),
-        ).toHaveCount(1);
+        const steeredMessage = page.getByTestId("user-message").filter({ hasText: steeredPrompt });
+        await expect(steeredMessage).toHaveCount(1);
+        await expect(steeredMessage).toHaveAttribute("aria-busy", "false");
         await expect(page.getByRole("button", { name: "Send queued message now" })).toHaveCount(1);
         await expect(
           page.getByTestId("user-message").filter({ hasText: queuedPrompt }),
