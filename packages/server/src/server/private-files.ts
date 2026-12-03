@@ -24,6 +24,24 @@ export function ensurePrivateFile(filePath: string): void {
   applyPrivateMode(filePath, PRIVATE_FILE_MODE);
 }
 
+/**
+ * Creates an empty private file (`0o600`) when absent without opening an existing file. Uses
+ * `O_CREAT | O_EXCL` (`wx`) so an existing inode is never opened and closed (closing any fd to an
+ * already-open inode drops POSIX `fcntl` locks held by this process).
+ */
+export function createPrivateFileIfMissing(filePath: string): void {
+  if (process.platform === "win32") return;
+  try {
+    writeFileSync(filePath, "", { flag: "wx", mode: PRIVATE_FILE_MODE });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "ENOENT" || code === "EISDIR" || code === "ENOTDIR") {
+      return;
+    }
+    throw error;
+  }
+}
+
 export function writePrivateFileAtomicSync(
   filePath: string,
   data: string | NodeJS.ArrayBufferView,

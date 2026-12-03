@@ -2775,23 +2775,36 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     async createPullRequest(input) {
-      // Resolve the owner/name slug offline from the origin remote first so a
-      // transient `gh repo view` failure can't block PR creation on github.com.
-      // `gh repo view` is the fallback: it auto-routes to the cwd remote's host
-      // (covering GitHub Enterprise Server) and survives a renamed repo.
-      let slug = await resolveGitHubSlugFromOrigin(input.cwd);
-      if (!slug) {
-        const repoView = await getGitHubRepoView({ cwd: input.cwd, run });
-        slug =
-          repoView?.owner?.login && repoView.name
-            ? `${repoView.owner.login}/${repoView.name}`
-            : null;
+      const origin = await deps.resolveOriginRepository(input.cwd);
+      let slug = origin;
+      if (origin) {
+        // Only a configured default overrides origin. gh repo view also
+        // selects remotes by name, even when the user has set no default.
+        try {
+          const selected = await run(["repo", "set-default", "--view"], { cwd: input.cwd });
+          slug = parseGitHubRemoteIdentity(selected)?.repo ?? origin;
+        } catch (error) {
+          if (!(error instanceof GitHubCommandError)) throw error;
+        }
+      } else {
+        const repo = await getGitHubRepoView({ cwd: input.cwd, run });
+        slug = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
       }
       if (!slug) {
         throw new Error("Unable to resolve GitHub repository for pull request creation");
       }
       const args = ["api", "-X", "POST", `repos/${slug}/pulls`, "-f", `title=${input.title}`];
-      args.push("-f", `head=${input.head}`);
+      let head = input.head;
+      if (origin && origin.toLowerCase() !== slug.toLowerCase() && !head.includes(":")) {
+        // A remote URL can still use the old owner after a repository transfer.
+        const repo = await getGitHubRepoView({ cwd: input.cwd, run, repo: origin });
+        const currentOrigin =
+          repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : origin;
+        if (currentOrigin.toLowerCase() !== slug.toLowerCase()) {
+          head = `${currentOrigin.split("/")[0]}:${head}`;
+        }
+      }
+      args.push("-f", `head=${head}`);
       args.push("-f", `base=${input.base}`);
       if (input.body) {
         args.push("-f", `body=${input.body}`);

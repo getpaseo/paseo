@@ -21,7 +21,13 @@ import {
   resolveControlInteractionStyles,
 } from "@/components/ui/control-geometry";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
-import { DaemonConnectionTestError } from "@/utils/test-daemon-connection";
+import { getIsElectron, isWeb } from "@/constants/platform";
+import { resolveHostRefusal, type HostRefusalPresentation } from "@/hosts/host-refusal";
+import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
+import {
+  DaemonConnectionTestError,
+  getConnectionHelloRejection,
+} from "@/utils/test-daemon-connection";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
@@ -105,6 +111,9 @@ export function AddRemoteSshHostModal({
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [refusalPresentation, setRefusalPresentation] = useState<HostRefusalPresentation | null>(
+    null,
+  );
   const header = useMemo<SheetHeader>(() => ({ title: t("pairing.remoteSsh.title") }), [t]);
 
   const clear = useCallback(() => {
@@ -114,6 +123,7 @@ export function AddRemoteSshHostModal({
     passwordInputRef.current?.replaceText("");
     setIsPasswordVisible(false);
     setErrorMessage("");
+    setRefusalPresentation(null);
   }, []);
 
   const handleClose = useCallback(() => {
@@ -148,11 +158,25 @@ export function AddRemoteSshHostModal({
     try {
       setIsSaving(true);
       setErrorMessage("");
+      setRefusalPresentation(null);
       result = await probeAndUpsertRemoteSshConnection({
         ...target,
         password: passwordRef.current === "" ? undefined : passwordRef.current,
       });
     } catch (error) {
+      const rejection = getConnectionHelloRejection(error);
+      if (rejection) {
+        setRefusalPresentation(
+          resolveHostRefusal({
+            rejection,
+            hostName: target.host,
+            t,
+            canUpdateApp: getIsElectron(),
+            canScanQr: !isWeb,
+          }),
+        );
+        return;
+      }
       const message =
         error instanceof DaemonConnectionTestError
           ? t("pairing.remoteSsh.errors.failedToConnect", { detail: error.message })
@@ -264,6 +288,9 @@ export function AddRemoteSshHostModal({
           </PressHighlight>
         </View>
       </Field>
+      {refusalPresentation ? (
+        <HostRefusalInlineAlert presentation={refusalPresentation} testID="remote-ssh-refusal" />
+      ) : null}
       <View style={styles.actions}>
         <Button
           style={FLEX_ONE_STYLE}

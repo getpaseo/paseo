@@ -28,6 +28,12 @@ describe("draft-store lifecycle", () => {
     expect(editDraftRecordText(edited, "", 3).lifecycle).toBe("active");
     expect(editDraftRecordText(undefined, "", 3).lifecycle).toBe("abandoned");
   });
+  it("keeps the version when a cleared draft publishes empty text again", () => {
+    const cleared = editDraftRecordText(undefined, "", 1);
+    expect(editDraftRecordText(cleared, "", 2)).toBe(cleared);
+    expect(editDraftRecordText(cleared, "follow-up", 2).version).toBe(cleared.version + 1);
+  });
+
   it("prunes finalized tombstones after TTL", () => {
     const nowMs = 1_000_000;
     const drafts = {

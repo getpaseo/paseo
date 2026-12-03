@@ -9,7 +9,12 @@ import {
   createFinishObservation,
   createJsonFinishSubscriptionStore,
 } from "./agent/finish-subscriptions/index.js";
-import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import {
+  agentMessageQueueSchema,
+  createSqliteAgentMessageQueueStore,
+  type AgentMessageDelivery,
+  type AgentMessageQueueStore,
+} from "./agent/agent-messages/index.js";
 import type { AgentQueueBackend } from "./session/agent-queue-source.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
@@ -210,6 +215,7 @@ import {
   isAgentMcpRequestAuthorized,
   type DaemonAuthConfig,
 } from "./auth.js";
+import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { deleteLocalCredential, writeLocalCredential } from "./local-credential.js";
 import { createWebUiMiddleware } from "./web-ui.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
@@ -518,7 +524,7 @@ function resolveExpressTrustProxySetting(config: PaseoDaemonConfig): true | stri
 function createInitialRelayConfig(config: ResolvedDaemonSettings): MutableDaemonConfig["relay"] {
   return {
     enabled: config.relayEnabled ?? true,
-    requireProtectedSecurity: config.relayRequireProtectedSecurity ?? false,
+    requireProtectedSecurity: config.relayRequireProtectedSecurity ?? true,
   };
 }
 
@@ -618,10 +624,11 @@ export async function createPaseoDaemon(
   await mkdir(config.paseoHome, { recursive: true });
   const database = openDaemonDatabase({
     path: path.join(config.paseoHome, "paseo.db"),
-    modules: [timelineSchema],
+    modules: [timelineSchema, agentMessageQueueSchema],
     logger: rootLogger.child({ module: "database" }),
   });
   const timeline = createStoredAgentTimeline(database);
+  const agentMessageQueueStore = createSqliteAgentMessageQueueStore(database);
   try {
     return await assemblePaseoDaemon({
       config,
@@ -630,6 +637,7 @@ export async function createPaseoDaemon(
       hostMachineKindReady,
       database,
       timeline,
+      agentMessageQueueStore,
     });
   } catch (error) {
     await timeline.close();
@@ -646,6 +654,7 @@ interface PaseoDaemonAssembly {
   hostMachineKindReady: Promise<HostMachineKind | null>;
   database: DaemonDatabase;
   timeline: AgentTimeline;
+  agentMessageQueueStore: AgentMessageQueueStore;
 }
 
 async function assemblePaseoDaemon({
@@ -655,6 +664,7 @@ async function assemblePaseoDaemon({
   hostMachineKindReady,
   database,
   timeline,
+  agentMessageQueueStore,
 }: PaseoDaemonAssembly): Promise<PaseoDaemon> {
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
@@ -865,7 +875,21 @@ async function assemblePaseoDaemon({
   mountWebUi(app, config, logger);
 
   let localCredential: string | null = null;
-  const daemonAuth = { ...config.auth, localCredential: () => localCredential };
+  const passwordStore =
+    config.auth?.passwordStore ??
+    new DaemonPasswordStore({
+      initialHash: config.auth?.password,
+      managedByEnv: config.auth?.managedByEnv === true,
+      persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
+    });
+  daemonConfigStore.attachPasswordOwner(passwordStore);
+  const daemonAuth: DaemonAuthConfig = {
+    getPasswordHash: () => passwordStore.getPasswordHash(),
+    verifyPassword: (token) => passwordStore.verify(token),
+    localCredential: () => localCredential,
+    managedByEnv: passwordStore.getStatus().managedByEnv,
+    passwordStore,
+  };
   app.use(
     createRequireBearerMiddleware(daemonAuth, (context) => {
       logger.warn(context, "Rejected HTTP request with invalid daemon password");
@@ -884,6 +908,7 @@ async function assemblePaseoDaemon({
 
   app.get("/api/status", (_req, res) => {
     const machineKind = getCachedHostMachineKind();
+    const passwordStatus = passwordStore.getStatus();
     res.json({
       status: "server_info",
       serverId,
@@ -891,6 +916,8 @@ async function assemblePaseoDaemon({
       version: daemonVersion,
       ...(machineKind ? { machineKind } : {}),
       listen: formatListenTarget(boundListenTarget ?? listenTarget),
+      passwordConfigured: passwordStatus.configured,
+      passwordManagedByEnv: passwordStatus.managedByEnv,
     });
   });
 
@@ -1425,6 +1452,7 @@ async function assemblePaseoDaemon({
         {
           principalId: options.principalId,
           permissions: options.permissions,
+          authMethod: "hub",
           hubExecutionAgents: options.agents,
         },
         options.sessionProtocol === "legacy"
@@ -1797,7 +1825,8 @@ async function assemblePaseoDaemon({
       // wide open on its agent control plane.
       if (
         !(await isAgentMcpRequestAuthorized({
-          password: config.auth?.password,
+          password: passwordStore.getPasswordHash(),
+          verifyPassword: (token) => passwordStore.verify(token),
           capabilityToken: agentMcpAuthToken,
           authorizationHeader: req.header("authorization"),
         }))
@@ -2044,7 +2073,7 @@ async function assemblePaseoDaemon({
                     publicUseTls: relayPublicUseTls,
                   }),
                   requireProtectedSecurity:
-                    daemonConfigStore.get().relay?.requireProtectedSecurity === true,
+                    daemonConfigStore.get().relay?.requireProtectedSecurity !== false,
                 }),
               },
               browserToolsBroker,
@@ -2056,6 +2085,7 @@ async function assemblePaseoDaemon({
               workspaceArchiveOperations,
               config.pushNotifications,
               tunnelManager,
+              agentMessageQueueStore,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
@@ -2088,7 +2118,7 @@ async function assemblePaseoDaemon({
                     daemonKeyPair: daemonKeyPair.keyPair,
                     logger: relaySecurityLogger,
                     requireProtectedMode: () =>
-                      daemonConfigStore.get().relay?.requireProtectedSecurity === true,
+                      daemonConfigStore.get().relay?.requireProtectedSecurity !== false,
                   },
                   async (secured) => {
                     if (!wsServer) throw new Error("WebSocket server is not ready");
@@ -2141,6 +2171,7 @@ async function assemblePaseoDaemon({
         httpServer.closeAllConnections();
         await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       }
+      await wsServer?.agentMessages.close().catch(() => undefined);
       await timeline.close();
       database.close();
       throw error;

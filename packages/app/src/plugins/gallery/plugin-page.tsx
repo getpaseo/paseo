@@ -3,7 +3,7 @@ import { router } from "expo-router";
 import { Download } from "lucide-react-native";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Image, ScrollView, Text, View, type LayoutChangeEvent } from "react-native";
+import { Image, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { PluginListItem, PluginUpdatePreview } from "@getpaseo/protocol/messages";
 import {
@@ -14,7 +14,9 @@ import {
   type PluginListingDetail,
 } from "@getpaseo/protocol/plugin-registry";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import { useMarkdownParserReady } from "@/components/markdown/parser-ready";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { PAGE_LAYOUT_WIDE_MAX_WIDTH } from "@/components/page-layout";
 import { SettingsBackLink, SettingsCard, SettingsSection } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -23,8 +25,14 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import {
+  SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
+  SETTINGS_DESKTOP_SIDEBAR_WIDTH,
+  useIsCompactFormFactor,
+} from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
+import { useContainerWidthBelow } from "@/hooks/use-container-width";
+import { pluginExecutionApprovals, usePluginExecutionDecision } from "@/plugins/execution-approval";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import {
   useInstalledPlugin,
@@ -34,6 +42,7 @@ import {
 import { PluginSettingsContent } from "@/plugins/settings";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { SPACING } from "@/styles/theme";
 import { usePluginActions, type PluginAction } from "./actions";
 import { pluginErrorText } from "./error-text";
 import { ListingInstallControl } from "./install-control";
@@ -63,9 +72,24 @@ import {
 } from "./queries";
 import { RelatedPluginsSection } from "./related-plugins";
 import { buildPluginListingRoute } from "./routes";
-import { OverviewSkeleton, PluginPageSkeleton } from "./skeletons";
+import { OverviewSkeleton, OverviewSkeletonBody, PluginPageSkeleton } from "./skeletons";
 
 const ThemedDownload = withUnistyles(Download);
+const PLUGIN_PAGE_STACKED_WIDTH = 700;
+
+/** Matches PageLayout width="wide" inside SettingsScreen so the first frame picks the final layout. */
+function estimatePluginPageWidth({
+  windowWidth,
+  compact,
+}: {
+  windowWidth: number;
+  compact: boolean;
+}): number {
+  const paneWidth = compact
+    ? windowWidth
+    : Math.max(SETTINGS_DESKTOP_DETAIL_MIN_WIDTH, windowWidth - SETTINGS_DESKTOP_SIDEBAR_WIDTH);
+  return Math.min(PAGE_LAYOUT_WIDE_MAX_WIDTH, paneWidth) - SPACING[4] * 2;
+}
 
 /** Which plugin the page is for: one installed on the host, or one listed in the directory. */
 export type PluginPageSubject =
@@ -397,6 +421,7 @@ function PluginTabPanel({
   reviewPolicyUrl,
   scorecardsSupported,
   overviewLoading,
+  markdownReady,
   model,
   settings,
   categoryLabels,
@@ -410,6 +435,7 @@ function PluginTabPanel({
   reviewPolicyUrl?: string;
   scorecardsSupported: boolean;
   overviewLoading: boolean;
+  markdownReady: boolean;
   model: PluginPageModel;
   settings?: { pluginId: string; screenId: string };
   categoryLabels: readonly string[];
@@ -460,17 +486,62 @@ function PluginTabPanel({
       </View>
     );
   }
-  if (model.overview) {
-    return (
-      <SettingsCard>
+  // Keep one SettingsCard mounted and hold the skeleton until both the README and the web
+  // Markdown WASM parser are ready so the card never collapses to an empty box between frames.
+  const showOverview = Boolean(model.overview && markdownReady);
+  const showOverviewSkeleton = overviewLoading || Boolean(model.overview && !markdownReady);
+  if (!showOverview && !showOverviewSkeleton) return null;
+  return (
+    <SettingsCard>
+      {showOverview && model.overview ? (
         <View style={styles.overview}>
-          <MarkdownRenderer text={model.overview} external />
+          <MarkdownRenderer
+            text={model.overview}
+            destinations="https"
+            forgeShorthand={false}
+            softBreaks="join"
+          />
         </View>
-      </SettingsCard>
+      ) : (
+        <OverviewSkeletonBody />
+      )}
+    </SettingsCard>
+  );
+}
+
+function PluginClientBlockedAlert({
+  serverId,
+  plugin,
+}: {
+  serverId: string;
+  plugin: PluginListItem;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const decision = usePluginExecutionDecision(serverId, plugin.id);
+  const allow = useCallback(() => {
+    pluginExecutionApprovals.setDecision(serverId, plugin.id, "approved");
+    toast.show(
+      t("settings.plugins.clientExecution.allowedToast", { name: pluginDisplayName(plugin) }),
+      { variant: "success" },
     );
-  }
-  if (overviewLoading) return <OverviewSkeleton />;
-  return null;
+  }, [plugin, serverId, t, toast]);
+  if (!plugin.enabled || decision !== "declined") return null;
+  return (
+    <View style={styles.block}>
+      <Alert
+        size="sm"
+        variant="warning"
+        title={t("settings.plugins.clientExecution.blockedTitle")}
+        description={t("settings.plugins.clientExecution.blockedDescription")}
+        testID="plugin-client-blocked-alert"
+      >
+        <Button variant="outline" onPress={allow} testID="plugin-client-execution-allow">
+          {t("settings.plugins.clientExecution.allowAction")}
+        </Button>
+      </Alert>
+    </View>
+  );
 }
 
 function UnlistedPluginView({
@@ -520,6 +591,7 @@ function UnlistedPluginView({
         ) : null}
       </View>
       {plugin ? <PluginsOffAlert serverId={serverId} /> : null}
+      {plugin ? <PluginClientBlockedAlert serverId={serverId} plugin={plugin} /> : null}
       {model.description ? <Text style={styles.description}>{model.description}</Text> : null}
       {model.error ? (
         <View style={styles.block}>
@@ -542,11 +614,13 @@ function UnlistedPluginView({
 function usePluginPageTabs({
   listing,
   detail,
+  detailLoading,
   settings,
   stacked,
 }: {
   listing?: PluginListing;
   detail?: PluginListingDetail;
+  detailLoading: boolean;
   settings?: { pluginId: string; screenId: string };
   stacked: boolean;
 }) {
@@ -575,9 +649,10 @@ function usePluginPageTabs({
       },
       {
         value: "updates",
-        label: stacked
-          ? t("settings.plugins.gallery.page.tabs.updates")
-          : t("settings.plugins.gallery.page.tabs.updatesCount", { count: revisionCount }),
+        label:
+          stacked || detailLoading
+            ? t("settings.plugins.gallery.page.tabs.updates")
+            : t("settings.plugins.gallery.page.tabs.updatesCount", { count: revisionCount }),
         testID: "plugin-page-tab-updates",
       },
     );
@@ -589,7 +664,7 @@ function usePluginPageTabs({
       });
     }
     return options;
-  }, [listing, revisionCount, settings, stacked, t]);
+  }, [detailLoading, listing, revisionCount, settings, stacked, t]);
 }
 
 function ListedPluginLayout({
@@ -601,6 +676,7 @@ function ListedPluginLayout({
   reviewPolicyUrl,
   scorecardsSupported,
   overviewLoading,
+  markdownReady,
   model,
   settings,
   tabs,
@@ -621,6 +697,7 @@ function ListedPluginLayout({
   reviewPolicyUrl?: string;
   scorecardsSupported: boolean;
   overviewLoading: boolean;
+  markdownReady: boolean;
   model: PluginPageModel;
   settings?: { pluginId: string; screenId: string };
   tabs: SegmentedControlOption<PluginPageTab>[];
@@ -650,6 +727,7 @@ function ListedPluginLayout({
         />
       </View>
       {plugin ? <PluginsOffAlert serverId={serverId} /> : null}
+      {plugin ? <PluginClientBlockedAlert serverId={serverId} plugin={plugin} /> : null}
       {model.description ? <Text style={styles.description}>{model.description}</Text> : null}
       {model.error ? (
         <View style={styles.block}>
@@ -675,6 +753,7 @@ function ListedPluginLayout({
       reviewPolicyUrl={reviewPolicyUrl}
       scorecardsSupported={scorecardsSupported}
       overviewLoading={overviewLoading}
+      markdownReady={markdownReady}
       model={model}
       settings={settings}
       categoryLabels={categoryLabels}
@@ -807,10 +886,12 @@ export function PluginPage({
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
+  const { width: windowWidth } = useWindowDimensions();
   const { plugin, listingId, listing, detail, directory, loading } = useResolvedPlugin(
     serverId,
     subject,
   );
+  const markdownReady = useMarkdownParserReady({ enabled: Boolean(listing) });
   const settings = usePluginPageSettings(serverId, subject, plugin);
   // COMPAT(pluginRegistryScorecards): added in v0.18.2, remove gate after 2027-06-01.
   const scorecardsSupported = useHostFeature(serverId, "pluginRegistryScorecards");
@@ -827,12 +908,11 @@ export function PluginPage({
   });
   const [installTarget, setInstallTarget] = useState<InstallTarget | null>(null);
   const [chosenTab, setChosenTab] = useState<PluginPageTab | null>(null);
-  const [containerWidth, setContainerWidth] = useState<number | null>(null);
-  const onLayout = useCallback((event: LayoutChangeEvent) => {
-    const nextWidth = Math.round(event.nativeEvent.layout.width);
-    setContainerWidth((prev) => (prev === nextWidth ? prev : nextWidth));
-  }, []);
-  const stacked = compact || (containerWidth !== null && containerWidth < 700);
+  const narrow = useContainerWidthBelow(PLUGIN_PAGE_STACKED_WIDTH, {
+    initialIsBelow: estimatePluginPageWidth({ windowWidth, compact }) < PLUGIN_PAGE_STACKED_WIDTH,
+  });
+  const stacked = compact || narrow.isBelow;
+  const detailPending = detail.isLoading && !detail.data;
   const install = useCallback(
     (target: PluginListing) =>
       setInstallTarget({ kind: "listing", listing: target, detail: detail.data }),
@@ -850,7 +930,13 @@ export function PluginPage({
     listing,
     directory,
   );
-  const tabs = usePluginPageTabs({ listing, detail: detail.data, settings, stacked });
+  const tabs = usePluginPageTabs({
+    listing,
+    detail: detail.data,
+    detailLoading: detailPending,
+    settings,
+    stacked,
+  });
   const defaultTab: PluginPageTab =
     subject.kind === "installed" && settings ? "settings" : "overview";
   const activeTab: PluginPageTab =
@@ -896,7 +982,7 @@ export function PluginPage({
   }
 
   return (
-    <View onLayout={onLayout}>
+    <View onLayout={narrow.onLayout}>
       <PageBackLink compact={compact} onBack={onBack} />
       <ListedPluginLayout
         stacked={stacked}
@@ -907,6 +993,7 @@ export function PluginPage({
         reviewPolicyUrl={directory?.registry.reviewPolicyUrl}
         scorecardsSupported={scorecardsSupported}
         overviewLoading={detail.isLoading}
+        markdownReady={markdownReady}
         model={model}
         settings={settings}
         tabs={tabs}
@@ -920,7 +1007,9 @@ export function PluginPage({
         authorPluginCount={authorPluginCount}
       />
 
-      <RelatedPluginsSection serverId={serverId} plugins={relatedPlugins} />
+      {!detailPending && markdownReady ? (
+        <RelatedPluginsSection serverId={serverId} plugins={relatedPlugins} />
+      ) : null}
 
       {installTarget ? (
         <InstallPluginSheet serverId={serverId} target={installTarget} onClose={closeInstall} />

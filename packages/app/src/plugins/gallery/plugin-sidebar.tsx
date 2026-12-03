@@ -1,9 +1,8 @@
-import { Heart } from "lucide-react-native";
 import type { TFunction } from "i18next";
-import { useCallback, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import type { PluginListItem } from "@getpaseo/protocol/messages";
 import {
   pluginFundingLinks,
@@ -13,10 +12,8 @@ import {
 } from "@getpaseo/protocol/plugin-registry";
 import { formatPluginInstallation } from "@getpaseo/protocol/plugin-source-reference";
 import { SettingsCard } from "@/components/settings";
-import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ui/external-link";
-import { mutedIconColorMapping } from "@/components/ui/icon-color";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { FundingButton } from "./funding-button";
 import {
   formatPluginDate,
   listingAuthor,
@@ -25,9 +22,6 @@ import {
   listingVersion,
 } from "./listing";
 import { AuthorAvatar } from "./plugin-row";
-
-const ThemedHeart = withUnistyles(Heart);
-const sponsorHeartIcon = <ThemedHeart size={14} uniProps={mutedIconColorMapping} />;
 
 function DetailValue({ children, mono = false }: { children: ReactNode; mono?: boolean }) {
   return (
@@ -106,12 +100,6 @@ export function DetailsCard({
       value: `Paseo ${compatibility}`,
       mono: true,
     });
-  if (platforms)
-    rows.push({
-      key: "platforms",
-      label: t("settings.plugins.gallery.details.platforms"),
-      value: platforms,
-    });
   if (listing?.license)
     rows.push({
       key: "license",
@@ -130,6 +118,13 @@ export function DetailsCard({
       value: formatPluginDate(listing.updatedAt),
     });
   }
+  // Platforms arrives with the detail document; placing it last keeps the listing rows above put.
+  if (platforms)
+    rows.push({
+      key: "platforms",
+      label: t("settings.plugins.gallery.details.platforms"),
+      value: platforms,
+    });
   if (source)
     rows.push({
       key: "source",
@@ -157,17 +152,6 @@ export function DetailsCard({
         </View>
       ) : null}
     </SettingsCard>
-  );
-}
-
-function SponsorButton({ label, url }: { label: string; url: string }) {
-  const open = useCallback(() => {
-    void openExternalUrl(url);
-  }, [url]);
-  return (
-    <Button variant="outline" onPress={open} leftIcon={sponsorHeartIcon}>
-      {label}
-    </Button>
   );
 }
 
@@ -219,11 +203,7 @@ export function AuthorCard({
         {fundingLinks.length > 0 ? (
           <View style={styles.fundingStack}>
             {fundingLinks.map((entry) => (
-              <SponsorButton
-                key={entry.url}
-                url={entry.url}
-                label={entry.label ?? t("settings.plugins.gallery.actions.sponsor")}
-              />
+              <FundingButton key={entry.url} entry={entry} t={t} />
             ))}
           </View>
         ) : null}

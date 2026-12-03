@@ -6,9 +6,10 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import type { Theme } from "@/styles/theme";
 import { PairDeviceSection } from "./pair-device-section";
+import { DaemonPasswordFormContent } from "./daemon-password-sheet";
 import { WaysToConnect } from "./ways-to-connect";
 
-const SNAP_POINTS: string[] = ["72%", "92%"];
+const SNAP_POINTS: string[] = ["80%", "92%"];
 const ThemedPlus = withUnistyles(Plus);
 const iconProps = (theme: Theme) => ({
   size: theme.iconSize.sm,
@@ -16,7 +17,7 @@ const iconProps = (theme: Theme) => ({
 });
 const plusIcon = <ThemedPlus uniProps={iconProps} />;
 
-type PairStep = "ways" | "relay";
+type PairStep = "ways" | "relay" | "password";
 
 export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
@@ -35,22 +36,59 @@ export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
   }, []);
   const handleOpenRelay = useCallback(() => setStep("relay"), []);
   const handleBackToWays = useCallback(() => setStep("ways"), []);
+  const handleOpenPassword = useCallback(() => setStep("password"), []);
+  const handleBackToRelay = useCallback(() => setStep("relay"), []);
 
-  const header = useMemo<SheetHeader>(
-    () =>
-      step === "relay"
-        ? {
-            title: t("devices.relay.title"),
-            back: {
-              onPress: handleBackToWays,
-              label: t("common.actions.back"),
-            },
-          }
-        : {
-            title: t("settings.host.pairDevices.rowTitle"),
-          },
-    [handleBackToWays, step, t],
-  );
+  const header = useMemo<SheetHeader>(() => {
+    if (step === "password") {
+      return {
+        title: t("devices.password.setTitle"),
+        back: {
+          onPress: handleBackToRelay,
+          label: t("common.actions.back"),
+        },
+      };
+    }
+    if (step === "relay") {
+      return {
+        title: t("devices.relay.title"),
+        back: {
+          onPress: handleBackToWays,
+          label: t("common.actions.back"),
+        },
+      };
+    }
+    return {
+      title: t("settings.host.pairDevices.rowTitle"),
+    };
+  }, [handleBackToRelay, handleBackToWays, step, t]);
+
+  let sheetTestID = "devices-pair-sheet";
+  if (step === "relay") sheetTestID = "devices-relay-pairing";
+  else if (step === "password") sheetTestID = "devices-pair-password-step";
+
+  let sheetContent: React.ReactNode;
+  if (step === "password") {
+    sheetContent = (
+      <DaemonPasswordFormContent
+        key={`${serverId}:pair-password`}
+        serverId={serverId}
+        initialMode="set"
+        onCancel={handleBackToRelay}
+        onCompleted={handleBackToRelay}
+      />
+    );
+  } else if (step === "relay") {
+    sheetContent = (
+      <PairDeviceSection
+        serverId={serverId}
+        onClose={handleClose}
+        onOpenPassword={handleOpenPassword}
+      />
+    );
+  } else {
+    sheetContent = <WaysToConnect serverId={serverId} onOpenRelay={handleOpenRelay} />;
+  }
 
   return (
     <>
@@ -69,14 +107,10 @@ export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
         onDismiss={handleDismiss}
         snapPoints={SNAP_POINTS}
         desktopMaxWidth={480}
-        desktopHeight={520}
-        testID={step === "relay" ? "devices-relay-pairing" : "devices-pair-sheet"}
+        desktopHeight={560}
+        testID={sheetTestID}
       >
-        {step === "relay" ? (
-          <PairDeviceSection serverId={serverId} onClose={handleClose} />
-        ) : (
-          <WaysToConnect serverId={serverId} onOpenRelay={handleOpenRelay} />
-        )}
+        {sheetContent}
       </AdaptiveModalSheet>
     </>
   );
