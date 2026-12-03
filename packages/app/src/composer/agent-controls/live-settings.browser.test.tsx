@@ -1,7 +1,9 @@
 import React, { useCallback, useMemo } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cdp } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
   AgentOptionControl,
@@ -24,6 +26,7 @@ import { AgentSheetHome, type AgentSheetControls } from "./sheet-home";
 const SERVER_ID = "srv-live-settings";
 const AGENT_ID = "agent-1";
 const SHEET_FRAME_STYLE = { width: 390, height: 640, display: "flex" } as const;
+const GESTURE_ROOT_STYLE = { flex: 1 } as const;
 const PRESENTATION = resolveComposerControlPresentation("compact");
 const ignoreOpenSelect = () => undefined;
 
@@ -225,11 +228,13 @@ function renderSheet() {
   const toast = createToast();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
-    <QueryClientProvider client={queryClient}>
-      <ToastApiProvider api={toast}>
-        <LiveSheet toast={toast} />
-      </ToastApiProvider>
-    </QueryClientProvider>,
+    <GestureHandlerRootView style={GESTURE_ROOT_STYLE}>
+      <QueryClientProvider client={queryClient}>
+        <ToastApiProvider api={toast}>
+          <LiveSheet toast={toast} />
+        </ToastApiProvider>
+      </QueryClientProvider>
+    </GestureHandlerRootView>,
   );
   return toast;
 }
@@ -361,5 +366,126 @@ describe("live agent settings sheet (browser geometry & races)", () => {
     expect(calls.map((c) => [c.kind, c.value] as [string, ProviderOptions | string])).toEqual([
       ["options", { fast_mode: true }],
     ]);
+  });
+
+  it("completes a horizontal drag across stops during live usage ticks, accepts a tap after, and ignores vertical drags", async () => {
+    const calls = setupSession();
+    renderSheet();
+    await nextPaint();
+
+    const thumb = screen.getByTestId("agent-controls-thinking-thumb");
+    const lowStop = screen.getByTestId("agent-controls-thinking-low");
+    const highStop = screen.getByTestId("agent-controls-thinking-high");
+    const mediumStop = screen.getByTestId("agent-controls-thinking-medium");
+    const frameRect = window.frameElement?.getBoundingClientRect();
+    const scaleX = frameRect ? frameRect.width / window.innerWidth : 1;
+    const scaleY = frameRect ? frameRect.height / window.innerHeight : 1;
+    const toViewport = (x: number, y: number) => ({
+      x: Math.round((frameRect?.left ?? 0) + x * scaleX),
+      y: Math.round((frameRect?.top ?? 0) + y * scaleY),
+    });
+    const lowRect = lowStop.getBoundingClientRect();
+    const highRect = highStop.getBoundingClientRect();
+    const start = toViewport(lowRect.left + lowRect.width / 2, lowRect.top + lowRect.height / 2);
+    const end = toViewport(highRect.left + highRect.width / 2, highRect.top + highRect.height / 2);
+    const initialLeft = Math.round(thumb.getBoundingClientRect().left);
+    const browserCdp = cdp();
+
+    // Pointer-down alone (before horizontal intent wins) must not jump the thumb.
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: start.x,
+      y: start.y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    await nextPaint();
+    expect(Math.round(thumb.getBoundingClientRect().left)).toBe(initialLeft);
+
+    // Drag past activeOffsetX across stops while running-agent usage ticks arrive mid-drag.
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: start.x + 24,
+      y: start.y,
+      button: "left",
+      buttons: 1,
+    });
+    act(() => pushServerUpdate({ lastUsage: { inputTokens: 5000, outputTokens: 1200 } }));
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: end.x,
+      y: end.y,
+      button: "left",
+      buttons: 1,
+    });
+    await nextPaint();
+    const draggedLeft = Math.round(thumb.getBoundingClientRect().left);
+    expect(draggedLeft).toBeGreaterThan(initialLeft);
+
+    // Release commits exactly one write ("high") and holds the thumb position without snapping back.
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: end.x,
+      y: end.y,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+    await nextPaint();
+    expect(Math.round(thumb.getBoundingClientRect().left)).toBe(draggedLeft);
+    expect(calls.map((c) => [c.kind, c.value])).toEqual([["thinking", "high"]]);
+
+    // A vertical drag starting on the slider fails pan and sends no write.
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: end.x,
+      y: end.y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: end.x,
+      y: end.y + 24,
+      button: "left",
+      buttons: 1,
+    });
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: end.x,
+      y: end.y + 24,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+    await nextPaint();
+    expect(Math.round(thumb.getBoundingClientRect().left)).toBe(draggedLeft);
+    expect(calls).toHaveLength(1);
+
+    // A plain tap after the drag still selects immediately.
+    const medRect = mediumStop.getBoundingClientRect();
+    const med = toViewport(medRect.left + medRect.width / 2, medRect.top + medRect.height / 2);
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: med.x,
+      y: med.y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: med.x,
+      y: med.y,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+    await nextPaint();
+    const mediumLeft = Math.round(thumb.getBoundingClientRect().left);
+    expect(mediumLeft).toBeGreaterThan(initialLeft);
+    expect(mediumLeft).toBeLessThan(draggedLeft);
   });
 });

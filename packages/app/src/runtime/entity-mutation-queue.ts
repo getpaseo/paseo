@@ -33,8 +33,12 @@ export interface EntityOverlayAdapter<TEntity> {
   syncTimeoutMs?: number;
 }
 
+export type EntityWriteOutcome<TResult> =
+  | { status: "applied"; result: TResult }
+  | { status: "superseded" };
+
 export interface EntityMutationQueue<TEntity> {
-  write: <TResult>(input: EntityWrite<TEntity, TResult>) => Promise<TResult | undefined>;
+  write: <TResult>(input: EntityWrite<TEntity, TResult>) => Promise<EntityWriteOutcome<TResult>>;
   clearEntity: (entityKey: string) => void;
   clearPrefix: (prefix: string) => void;
 }
@@ -52,7 +56,7 @@ interface QueuedWrite<TEntity> {
   versions: readonly number[];
   barrier: boolean;
   send: () => Promise<unknown>;
-  resolve: (value: unknown) => void;
+  resolve: (outcome: EntityWriteOutcome<unknown>) => void;
   reject: (error: unknown) => void;
 }
 
@@ -114,7 +118,7 @@ export function createEntityMutationQueue<TEntity>(
     if (!entry) return;
     for (const slot of entry.slots.values()) clearTimer(slot);
     entry.slots.clear();
-    for (const queued of entry.queue) queued.resolve(undefined);
+    for (const queued of entry.queue) queued.resolve({ status: "superseded" });
     entry.queue.length = 0;
     entities.delete(entityKey);
     adapter.setOverlay(entityKey, null);
@@ -177,6 +181,7 @@ export function createEntityMutationQueue<TEntity>(
   }
 
   function hasCurrentSlot(entry: EntityQueueState<TEntity>, item: QueuedWrite<TEntity>): boolean {
+    if (item.patches.length === 0) return true;
     return item.patches.some(
       (patch, index) => entry.slots.get(patch.slot)?.version === item.versions[index],
     );
@@ -192,7 +197,7 @@ export function createEntityMutationQueue<TEntity>(
           existing.patches[0].slot === targetSlot &&
           !existing.barrier
         ) {
-          existing.resolve(undefined);
+          existing.resolve({ status: "superseded" });
           entry.queue[i] = item;
           return;
         }
@@ -210,7 +215,7 @@ export function createEntityMutationQueue<TEntity>(
     try {
       const result = await item.send();
       if (entities.get(entityKey) !== entry) {
-        item.resolve(undefined);
+        item.resolve({ status: "superseded" });
         return;
       }
       const current = hasCurrentSlot(entry, item);
@@ -219,10 +224,10 @@ export function createEntityMutationQueue<TEntity>(
         settleSuccess(entityKey, entry, patch.slot, item.versions[i], patch.isSynced);
       }
       publish(entityKey);
-      item.resolve(current ? result : undefined);
+      item.resolve(current ? { status: "applied", result } : { status: "superseded" });
     } catch (error) {
       if (entities.get(entityKey) !== entry) {
-        item.resolve(undefined);
+        item.resolve({ status: "superseded" });
         return;
       }
       const current = hasCurrentSlot(entry, item);
@@ -231,7 +236,7 @@ export function createEntityMutationQueue<TEntity>(
       }
       publish(entityKey);
       if (current) item.reject(error);
-      else item.resolve(undefined);
+      else item.resolve({ status: "superseded" });
     }
   }
 
@@ -254,7 +259,7 @@ export function createEntityMutationQueue<TEntity>(
   }
 
   return {
-    write<TResult>(input: EntityWrite<TEntity, TResult>): Promise<TResult | undefined> {
+    write<TResult>(input: EntityWrite<TEntity, TResult>): Promise<EntityWriteOutcome<TResult>> {
       const epoch = adapter.getEpoch?.(input.entityKey);
       let entry = entities.get(input.entityKey);
       if (entry && !Object.is(entry.epoch, epoch)) {
@@ -272,17 +277,17 @@ export function createEntityMutationQueue<TEntity>(
         entry.slots.set(patch.slot, { version, apply: patch.apply, phase: "pending" });
         return version;
       });
-      publish(input.entityKey);
 
-      return new Promise<TResult | undefined>((resolve, reject) => {
+      return new Promise<EntityWriteOutcome<TResult>>((resolve, reject) => {
         enqueue(entry, {
           patches: input.patches,
           versions,
           barrier: input.barrier === true,
           send: input.send,
-          resolve: resolve as (value: unknown) => void,
+          resolve: resolve as (outcome: EntityWriteOutcome<unknown>) => void,
           reject,
         });
+        publish(input.entityKey);
         startIfIdle(input.entityKey, entry);
       });
     },

@@ -141,17 +141,18 @@ function optionPatch(key: string, value: unknown): EntitySlotPatch<Agent> {
 
 export async function setLiveAgentModel(
   input: AgentTarget & { modelId: string | null },
-): Promise<void> {
+): Promise<boolean> {
   const client = requireClient(input.serverId);
   if (!client) return hostNotConnected();
   const baseBefore = getSessionAgentBase(input.serverId, input.agentId);
-  await queue.write({
+  const outcome = await queue.write({
     entityKey: entityKey(input.serverId, input.agentId),
     patches: [modelPatch(input.modelId, baseBefore)],
     barrier: true,
     send: () =>
       client.setAgentModel(input.agentId, input.modelId, providerGuard(input.expectedProvider)),
   });
+  return outcome.status === "applied";
 }
 
 export async function setLiveAgentMode(
@@ -159,13 +160,13 @@ export async function setLiveAgentMode(
 ): Promise<AgentProviderNotice | null> {
   const client = requireClient(input.serverId);
   if (!client) return hostNotConnected();
-  const notice = await queue.write({
+  const outcome = await queue.write({
     entityKey: entityKey(input.serverId, input.agentId),
     patches: [modePatch(input.modeId)],
     send: () =>
       client.setAgentMode(input.agentId, input.modeId, providerGuard(input.expectedProvider)),
   });
-  return notice ?? null;
+  return outcome.status === "applied" ? outcome.result : null;
 }
 
 export async function setLiveAgentThinkingOption(
@@ -173,7 +174,7 @@ export async function setLiveAgentThinkingOption(
 ): Promise<AgentProviderNotice | null> {
   const client = requireClient(input.serverId);
   if (!client) return hostNotConnected();
-  const notice = await queue.write({
+  const outcome = await queue.write({
     entityKey: entityKey(input.serverId, input.agentId),
     patches: [thinkingPatch(input.thinkingOptionId)],
     send: () =>
@@ -183,7 +184,7 @@ export async function setLiveAgentThinkingOption(
         providerGuard(input.expectedProvider),
       ),
   });
-  return notice ?? null;
+  return outcome.status === "applied" ? outcome.result : null;
 }
 
 export async function setLiveAgentOptions(
@@ -193,13 +194,13 @@ export async function setLiveAgentOptions(
   if (entries.length === 0) return null;
   const client = requireClient(input.serverId);
   if (!client) return hostNotConnected();
-  const notice = await queue.write({
+  const outcome = await queue.write({
     entityKey: entityKey(input.serverId, input.agentId),
     patches: entries.map(([key, value]) => optionPatch(key, value)),
     send: () =>
       client.setAgentOptions(input.agentId, input.patch, providerGuard(input.expectedProvider)),
   });
-  return notice ?? null;
+  return outcome.status === "applied" ? outcome.result : null;
 }
 
 export async function applyLiveAgentConfig(
@@ -219,14 +220,14 @@ export async function applyLiveAgentConfig(
   for (const [key, value] of Object.entries(mergedOptions)) {
     patches.push(optionPatch(key, value));
   }
-  const notice = await queue.write({
+  const outcome = await queue.write({
     entityKey: entityKey(input.serverId, input.agentId),
     patches,
     barrier: true,
     send: () =>
       client.applyAgentConfig(input.agentId, input.config, providerGuard(input.expectedProvider)),
   });
-  return notice ?? null;
+  return outcome.status === "applied" ? outcome.result : null;
 }
 
 export function clearLiveAgentMutationsForServer(serverId: string): void {

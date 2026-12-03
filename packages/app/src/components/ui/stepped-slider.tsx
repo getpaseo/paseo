@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
@@ -55,10 +55,21 @@ export function SteppedSlider<T extends string>({
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
   const scrubIndexRef = useRef<number | null>(null);
   const suppressNextTapRef = useRef(false);
+  const suppressTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Keep latest callbacks and options off `panGesture`'s deps so a re-render mid-drag never
   // recreates the Gesture.Pan instance and cancels the active scrub.
   const latestRef = useRef({ options, value, onValueChange, onPreviewChange });
   latestRef.current = { options, value, onValueChange, onPreviewChange };
+
+  const clearSuppressNextTap = useCallback(() => {
+    if (suppressTapTimerRef.current !== null) {
+      clearTimeout(suppressTapTimerRef.current);
+      suppressTapTimerRef.current = null;
+    }
+    suppressNextTapRef.current = false;
+  }, []);
+
+  useEffect(() => clearSuppressNextTap, [clearSuppressNextTap]);
 
   const selectedIndex = Math.max(
     0,
@@ -121,6 +132,9 @@ export function SteppedSlider<T extends string>({
         .activeOffsetX([-6, 6])
         .failOffsetY([-12, 12])
         .runOnJS(true)
+        .onBegin(() => {
+          clearSuppressNextTap();
+        })
         // Start scrubbing only after horizontal intent wins over vertical scroll and tap.
         .onStart((event) => {
           suppressNextTapRef.current = true;
@@ -135,25 +149,28 @@ export function SteppedSlider<T extends string>({
         .onFinalize((_, success) => {
           if (!success) cancelScrub();
           if (suppressNextTapRef.current) {
-            queueMicrotask(() => {
+            // Defer past the click/onPress synthesized from the same pointerup (a microtask drains
+            // between pointerup and click on web).
+            suppressTapTimerRef.current = setTimeout(() => {
+              suppressTapTimerRef.current = null;
               suppressNextTapRef.current = false;
-            });
+            }, 0);
           }
         }),
-    [canScrub, cancelScrub, commitScrub, updateScrubFromX],
+    [canScrub, cancelScrub, clearSuppressNextTap, commitScrub, updateScrubFromX],
   );
 
   const handleSelectOption = useCallback(
     (optionValue: T) => {
       if (suppressNextTapRef.current) {
-        suppressNextTapRef.current = false;
+        clearSuppressNextTap();
         return;
       }
       if (disabled || optionValue === value) return;
       triggerSelectionHaptic();
       onValueChange(optionValue);
     },
-    [disabled, onValueChange, value],
+    [clearSuppressNextTap, disabled, onValueChange, value],
   );
 
   const containerStyle = useMemo(() => [styles.container, disabled && styles.disabled], [disabled]);

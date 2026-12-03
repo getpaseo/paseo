@@ -305,6 +305,7 @@ function shouldDropOverlay(
 
 function projectAgentMapWithOverlays(input: {
   current: Map<string, Agent>;
+  otherMap: Map<string, Agent>;
   updater: Map<string, Agent> | ((prev: Map<string, Agent>) => Map<string, Agent>);
   overlays: Map<string, AgentOverlay>;
   bases: Map<string, Agent>;
@@ -334,6 +335,9 @@ function projectAgentMapWithOverlays(input: {
     const serverAgent = rawNext.get(id);
     const oldBase = input.bases.get(id);
     if (shouldDropOverlay(serverAgent, oldBase)) {
+      // Keep the session overlay when this map dropped the id because it lives in the other map
+      // (for example, `agentDetails` clearing after `agents` accepted the directory delta).
+      if (!serverAgent && input.otherMap.has(id)) continue;
       if (oldBase && !input.current.has(id)) continue;
       if (nextOverlays === input.overlays) nextOverlays = new Map(input.overlays);
       if (nextBases === input.bases) nextBases = new Map(input.bases);
@@ -1821,6 +1825,7 @@ export const useSessionStore = create<SessionStore>()(
           }
           const projected = projectAgentMapWithOverlays({
             current: session.agents,
+            otherMap: session.agentDetails,
             updater: agents,
             overlays: session.agentOverlays,
             bases: session.agentOverlayBases,
@@ -1855,6 +1860,7 @@ export const useSessionStore = create<SessionStore>()(
           }
           const projected = projectAgentMapWithOverlays({
             current: session.agentDetails,
+            otherMap: session.agents,
             updater: agents,
             overlays: session.agentOverlays,
             bases: session.agentOverlayBases,

@@ -81,7 +81,7 @@ describe("createEntityMutationQueue", () => {
 
     // RPC resolves before base catches up (old server) -> stays projected.
     rpc.resolve("next-turn");
-    await expect(write).resolves.toBe("next-turn");
+    await expect(write).resolves.toEqual({ status: "applied", result: "next-turn" });
     expect(h.read()?.thinking).toBe("high");
 
     // Confirming base update clears the overlay cleanly.
@@ -115,11 +115,11 @@ describe("createEntityMutationQueue", () => {
 
     expect(sent.map((s) => s.value)).toEqual(["medium"]);
     expect(h.read()?.thinking).toBe("max");
-    await expect(p2).resolves.toBeUndefined();
+    await expect(p2).resolves.toEqual({ status: "superseded" });
 
     // Even if first write fails, user already moved to "max" -> no rollback, no error.
     sent[0].gate.reject(new Error("stale"));
-    await expect(p1).resolves.toBeUndefined();
+    await expect(p1).resolves.toEqual({ status: "superseded" });
     await Promise.resolve();
     expect(h.read()?.thinking).toBe("max");
 
@@ -127,7 +127,7 @@ describe("createEntityMutationQueue", () => {
     expect(sent.map((s) => s.value)).toEqual(["medium", "max"]);
     h.pushBase({ thinking: "max" });
     sent[1].gate.resolve("ok");
-    await expect(p3).resolves.toBe("ok");
+    await expect(p3).resolves.toEqual({ status: "applied", result: "ok" });
     expect(h.read()?.thinking).toBe("max");
   });
 
@@ -159,7 +159,7 @@ describe("createEntityMutationQueue", () => {
 
     expect(h.read()).toMatchObject({ model: "opus", thinking: "max" });
     expect(sent.map((s) => s.op)).toEqual(["model:opus"]);
-    await expect(pLow).resolves.toBeUndefined();
+    await expect(pLow).resolves.toEqual({ status: "superseded" });
 
     h.pushBase({ model: "opus" });
     sent[0].gate.resolve();
@@ -205,6 +205,55 @@ describe("createEntityMutationQueue", () => {
     h.setEpoch("c1:codex");
     expect(h.read()?.thinking).toBe("low");
     rpc2.resolve();
-    await expect(p2).resolves.toBeUndefined();
+    await expect(p2).resolves.toEqual({ status: "superseded" });
+  });
+
+  it("completes empty-patch writes on an idle queue (e.g. system-prompt-only profile apply)", async () => {
+    const h = createHarness();
+    const ok = deferred<string>();
+    const pOk = h.queue.write({
+      entityKey: "e1",
+      patches: [],
+      barrier: true,
+      send: () => ok.promise,
+    });
+    ok.resolve("done");
+    await expect(pOk).resolves.toEqual({ status: "applied", result: "done" });
+
+    const bad = deferred<string>();
+    const pBad = h.queue.write({
+      entityKey: "e1",
+      patches: [],
+      barrier: true,
+      send: () => bad.promise,
+    });
+    bad.reject(new Error("boom"));
+    await expect(pBad).rejects.toThrow("boom");
+  });
+
+  it("marks a failed barrier write as superseded when a newer write replaced its slot", async () => {
+    const h = createHarness();
+    const first = deferred<void>();
+    const second = deferred<void>();
+
+    const pB = h.queue.write({
+      entityKey: "e1",
+      barrier: true,
+      patches: [{ slot: "model", apply: (i) => ({ ...i, model: "model-b" }) }],
+      send: () => first.promise,
+    });
+    const pC = h.queue.write({
+      entityKey: "e1",
+      barrier: true,
+      patches: [{ slot: "model", apply: (i) => ({ ...i, model: "model-c" }) }],
+      send: () => second.promise,
+    });
+
+    first.reject(new Error("b failed"));
+    await expect(pB).resolves.toEqual({ status: "superseded" });
+
+    second.reject(new Error("c failed"));
+    await expect(pC).rejects.toThrow("c failed");
+    expect(h.read()?.model).toBe("sonnet");
   });
 });

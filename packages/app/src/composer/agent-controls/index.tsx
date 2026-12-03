@@ -1323,7 +1323,7 @@ export const AgentControls = memo(function AgentControls({
         modelId,
         expectedProvider: agentProvider,
       })
-        .then(persistModel)
+        .then((applied) => (applied ? persistModel() : undefined))
         .catch((error) => {
           console.warn("[AgentControls] setAgentModel or persist preference failed", error);
           toast.error(toErrorMessage(error));
