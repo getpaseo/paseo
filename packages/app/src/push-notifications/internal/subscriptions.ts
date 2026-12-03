@@ -35,6 +35,21 @@ function readCachedPreferences(queryClient: QueryClient): NotificationPreference
   return normalizeNotificationPreferences(cached.notifications);
 }
 
+export function projectNotificationPreferencesForHost(
+  preferences: NotificationPreferences,
+  serverId: string,
+): NotificationPreferences {
+  const normalized = normalizeNotificationPreferences(preferences);
+  return {
+    ...normalized,
+    workspaces: {
+      mode: normalized.workspaces.mode,
+      allowed: normalized.workspaces.allowed.filter((entry) => entry.serverId === serverId),
+      muted: normalized.workspaces.muted.filter((entry) => entry.serverId === serverId),
+    },
+  };
+}
+
 export function startSubscription(input: StartPushNotificationsInput): () => void {
   let stopped = false;
   let token: string | null = null;
@@ -53,15 +68,16 @@ export function startSubscription(input: StartPushNotificationsInput): () => voi
     // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
     const supportsPreferences =
       input.client.getLastServerInfoMessage()?.features?.pushNotificationPreferences === true;
+    const hostPreferences = projectNotificationPreferencesForHost(preferences, input.serverId);
     const signature = supportsPreferences
-      ? `${token}:${JSON.stringify(preferences)}`
+      ? `${token}:${JSON.stringify(hostPreferences)}`
       : `${token}:legacy`;
     if (!force && signature === lastRegisteredSignature) {
       return;
     }
     lastRegisteredSignature = signature;
     if (supportsPreferences) {
-      input.client.registerPushToken(token, preferences);
+      input.client.registerPushToken(token, hostPreferences);
     } else {
       input.client.registerPushToken(token);
     }

@@ -630,6 +630,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         deliverPluginOsNotification({
           serverId,
           payload: message.payload,
+          session: useSessionStore.getState().sessions[serverId],
           preferences: getCurrentNotificationPreferences(queryClient),
           sendNotification: sendOsNotification,
         });

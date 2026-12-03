@@ -14,7 +14,10 @@ import {
   type AppSettings,
   type SettingsDeps,
 } from "@/hooks/use-settings/storage";
-import { startSubscription } from "./subscriptions";
+import {
+  projectNotificationPreferencesForHost,
+  startSubscription,
+} from "./subscriptions";
 import type { PushNotificationClient } from "./types";
 
 function createFakePushClient(options?: {
@@ -290,6 +293,98 @@ describe("startSubscription push notification preferences sync", () => {
       token: "ExponentPushToken[upgrade-device]",
       preferencesProvided: true,
       preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+    });
+
+    stop();
+  });
+
+  it("projects workspaces.allowed and workspaces.muted to the target serverId and avoids re-registering on other-host edits", async () => {
+    const fake = createFakePushClient({
+      isConnected: true,
+      pushNotificationPreferences: true,
+    });
+    const initialPrefs: NotificationPreferences = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      workspaces: {
+        mode: "only",
+        allowed: [
+          { serverId: "srv-test", workspaceId: "ws-a" },
+          { serverId: "srv-other", workspaceId: "ws-b" },
+        ],
+        muted: [
+          { serverId: "srv-test", workspaceId: "ws-m1" },
+          { serverId: "srv-other", workspaceId: "ws-m2" },
+        ],
+      },
+    };
+    expect(projectNotificationPreferencesForHost(initialPrefs, "srv-test").workspaces).toEqual({
+      mode: "only",
+      allowed: [{ serverId: "srv-test", workspaceId: "ws-a" }],
+      muted: [{ serverId: "srv-test", workspaceId: "ws-m1" }],
+    });
+    expect(projectNotificationPreferencesForHost(initialPrefs, "srv-third").workspaces).toEqual({
+      mode: "only",
+      allowed: [],
+      muted: [],
+    });
+
+    const { queryClient, settingsDeps } = makeSettingsEnv(initialPrefs);
+    const stop = startSubscription({
+      client: fake.client,
+      serverId: "srv-test",
+      queryClient,
+      settingsDeps,
+      resolveToken: async () => "ExponentPushToken[multi-host]",
+    });
+
+    await flushMicrotasks();
+    expect(fake.registrations).toHaveLength(1);
+    expect(fake.registrations[0]?.preferences?.workspaces).toEqual({
+      mode: "only",
+      allowed: [{ serverId: "srv-test", workspaceId: "ws-a" }],
+      muted: [{ serverId: "srv-test", workspaceId: "ws-m1" }],
+    });
+
+    // Updating a target on srv-other must not trigger a re-registration on srv-test.
+    await saveAppSettings({
+      queryClient,
+      deps: settingsDeps,
+      updates: {
+        notifications: {
+          ...initialPrefs,
+          workspaces: {
+            mode: "only",
+            allowed: [
+              { serverId: "srv-test", workspaceId: "ws-a" },
+              { serverId: "srv-other", workspaceId: "ws-b2" },
+            ],
+            muted: initialPrefs.workspaces.muted,
+          },
+        },
+      },
+    });
+    expect(fake.registrations).toHaveLength(1);
+
+    // Removing srv-test's allowed entry still sends mode: "only" with allowed: [] to silence srv-test.
+    await saveAppSettings({
+      queryClient,
+      deps: settingsDeps,
+      updates: {
+        notifications: {
+          ...initialPrefs,
+          workspaces: {
+            mode: "only",
+            allowed: [{ serverId: "srv-other", workspaceId: "ws-b2" }],
+            muted: [],
+          },
+        },
+      },
+    });
+    expect(fake.registrations).toHaveLength(2);
+    expect(fake.registrations[1]?.preferences?.workspaces).toEqual({
+      mode: "only",
+      allowed: [],
+      muted: [],
     });
 
     stop();

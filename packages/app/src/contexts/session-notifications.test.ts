@@ -212,6 +212,7 @@ describe("session OS notification filtering", () => {
         enabled: true,
         muted: [],
       },
+      workspaces: DEFAULT_NOTIFICATION_PREFERENCES.workspaces,
     };
 
     for (const reason of ["permission", "error", "finished"] as const) {
@@ -336,6 +337,7 @@ describe("session OS notification filtering", () => {
         enabled: true,
         muted: [],
       },
+      workspaces: DEFAULT_NOTIFICATION_PREFERENCES.workspaces,
     };
     expect(
       deliverPluginOsNotification({
@@ -371,6 +373,256 @@ describe("session OS notification filtering", () => {
           data: { buildId: 42 },
         },
       },
+    ]);
+  });
+
+  it("filters agent, terminal, and plugin OS notifications by workspace allowlist and mute preferences", () => {
+    const recorder = createNotificationRecorder();
+    const attentionNotified = new Map<string, number>();
+
+    const onlyOrchPrefs: NotificationPreferences = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      workspaces: {
+        mode: "only",
+        allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+        muted: [],
+      },
+    };
+
+    // Agent attention: ws-orch allowed, ws-worker blocked, foreign srv-2 ws-orch blocked
+    expect(
+      deliverAgentAttentionOsNotification({
+        serverId: "srv-1",
+        params: {
+          agentId: "agent-orch",
+          reason: "permission",
+          timestamp: new Date(1_700_000_001_000).toISOString(),
+          notification: {
+            title: "Orch permission",
+            body: "Approve",
+            data: { serverId: "srv-1", workspaceId: "ws-orch", agentId: "agent-orch", reason: "permission" },
+          },
+        },
+        isActivelyVisible: false,
+        session: undefined,
+        attentionNotified,
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(true);
+
+    expect(
+      deliverAgentAttentionOsNotification({
+        serverId: "srv-1",
+        params: {
+          agentId: "agent-worker",
+          reason: "permission",
+          timestamp: new Date(1_700_000_002_000).toISOString(),
+          notification: {
+            title: "Worker permission",
+            body: "Approve",
+            data: { serverId: "srv-1", workspaceId: "ws-worker", agentId: "agent-worker", reason: "permission" },
+          },
+        },
+        isActivelyVisible: false,
+        session: undefined,
+        attentionNotified,
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(false);
+
+    expect(
+      deliverAgentAttentionOsNotification({
+        serverId: "srv-2",
+        params: {
+          agentId: "agent-foreign",
+          reason: "permission",
+          timestamp: new Date(1_700_000_003_000).toISOString(),
+          notification: {
+            title: "Foreign permission",
+            body: "Approve",
+            data: { serverId: "srv-2", workspaceId: "ws-orch", agentId: "agent-foreign", reason: "permission" },
+          },
+        },
+        isActivelyVisible: false,
+        session: undefined,
+        attentionNotified,
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(false);
+
+    // Terminal attention: ws-orch allowed, ws-worker blocked
+    expect(
+      deliverTerminalAttentionOsNotification({
+        serverId: "srv-1",
+        payload: {
+          serverId: "srv-1",
+          terminalId: "term-orch",
+          cwd: "/repo",
+          workspaceId: "ws-orch",
+          reason: "needs_input",
+          title: "Orch terminal",
+          body: "zsh",
+          shouldNotify: true,
+        },
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(true);
+    expect(
+      deliverTerminalAttentionOsNotification({
+        serverId: "srv-1",
+        payload: {
+          serverId: "srv-1",
+          terminalId: "term-worker",
+          cwd: "/repo",
+          workspaceId: "ws-worker",
+          reason: "needs_input",
+          title: "Worker terminal",
+          body: "zsh",
+          shouldNotify: true,
+        },
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(false);
+
+    // Plugin notification:
+    // 1) payload.workspaceId directly (for background/unhydrated agents)
+    expect(
+      deliverPluginOsNotification({
+        serverId: "srv-1",
+        payload: {
+          serverId: "srv-1",
+          workspaceId: "ws-orch",
+          pluginId: "ci-alerts",
+          notificationId: "p-1",
+          title: "Plugin payload workspace",
+          body: "ok",
+          open: { type: "agent", agentId: "bg-agent" },
+          shouldNotify: true,
+        },
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(true);
+
+    // 2) open.type === "workspace" fallback against older daemons without payload.workspaceId
+    expect(
+      deliverPluginOsNotification({
+        serverId: "srv-1",
+        payload: {
+          serverId: "srv-1",
+          pluginId: "ci-alerts",
+          notificationId: "p-2",
+          title: "Plugin open workspace blocked",
+          body: "no",
+          open: { type: "workspace", workspaceId: "ws-worker" },
+          shouldNotify: true,
+        },
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(false);
+
+    // 3) open.type === "agent" fallback via session.agents / session.agentDetails
+    const fakeSession = {
+      agents: new Map([["agent-orch", { workspaceId: "ws-orch" }]]),
+      agentDetails: new Map([["agent-detail-worker", { workspaceId: "ws-worker" }]]),
+    } as Parameters<typeof deliverPluginOsNotification>[0]["session"];
+
+    expect(
+      deliverPluginOsNotification({
+        serverId: "srv-1",
+        payload: {
+          serverId: "srv-1",
+          pluginId: "ci-alerts",
+          notificationId: "p-3",
+          title: "Plugin agent in session.agents",
+          body: "ok",
+          open: { type: "agent", agentId: "agent-orch" },
+          shouldNotify: true,
+        },
+        session: fakeSession,
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(true);
+
+    expect(
+      deliverPluginOsNotification({
+        serverId: "srv-1",
+        payload: {
+          serverId: "srv-1",
+          pluginId: "ci-alerts",
+          notificationId: "p-4",
+          title: "Plugin agent in session.agentDetails",
+          body: "no",
+          open: { type: "agent", agentId: "agent-detail-worker" },
+          shouldNotify: true,
+        },
+        session: fakeSession,
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(false);
+
+    // 4) screen-level plugin notification: blocked in "only", allowed in "except"
+    const screenPayload = {
+      serverId: "srv-1",
+      pluginId: "ci-alerts",
+      notificationId: "p-5",
+      title: "Screen alert",
+      body: "global",
+      open: { type: "screen" as const, screenId: "overview" },
+      shouldNotify: true,
+    };
+    expect(
+      deliverPluginOsNotification({
+        serverId: "srv-1",
+        payload: screenPayload,
+        preferences: onlyOrchPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(false);
+
+    const exceptWorkerPrefs: NotificationPreferences = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      workspaces: {
+        mode: "except",
+        allowed: [],
+        muted: [{ serverId: "srv-1", workspaceId: "ws-worker" }],
+      },
+    };
+    expect(
+      deliverPluginOsNotification({
+        serverId: "srv-1",
+        payload: screenPayload,
+        preferences: exceptWorkerPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(true);
+    expect(
+      deliverPluginOsNotification({
+        serverId: "srv-1",
+        payload: {
+          ...screenPayload,
+          notificationId: "p-6",
+          workspaceId: "ws-worker",
+        },
+        preferences: exceptWorkerPrefs,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(false);
+
+    expect(recorder.sent.map((item) => item.title)).toEqual([
+      "Orch permission",
+      "Orch terminal",
+      "Plugin payload workspace",
+      "Plugin agent in session.agents",
+      "Screen alert",
     ]);
   });
 });

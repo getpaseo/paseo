@@ -128,10 +128,18 @@ export function deliverAgentAttentionOsNotification(input: {
     return false;
   }
 
+  const agentWorkspaceId =
+    input.session?.agents?.get(input.params.agentId)?.workspaceId ??
+    input.session?.agentDetails?.get(input.params.agentId)?.workspaceId;
+  const resolvedServerId = input.params.notification?.data.serverId ?? input.serverId;
+  const resolvedWorkspaceId = input.params.notification?.data.workspaceId ?? agentWorkspaceId;
+
   if (
     !shouldDeliverNotification(input.preferences, {
       kind: "agent",
       reason: input.params.reason,
+      serverId: resolvedServerId,
+      ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
     })
   ) {
     return false;
@@ -149,13 +157,12 @@ export function deliverAgentAttentionOsNotification(input: {
   const assistantMessage =
     findLatestAssistantMessageText(head) ?? findLatestAssistantMessageText(tail);
   const permissionRequest = getLatestPermissionRequest(input.session, input.params.agentId);
-  const workspaceId = input.session?.agents?.get(input.params.agentId)?.workspaceId;
 
   const notification = resolveAgentAttentionNotification({
     notification: input.params.notification,
     reason: input.params.reason,
     serverId: input.serverId,
-    workspaceId,
+    workspaceId: agentWorkspaceId,
     agentId: input.params.agentId,
     assistantMessage,
     permissionRequest,
@@ -181,10 +188,13 @@ export function deliverTerminalAttentionOsNotification(input: {
   if (!input.payload.shouldNotify) {
     return false;
   }
+  const resolvedServerId = input.payload.serverId ?? input.serverId;
   if (
     !shouldDeliverNotification(input.preferences, {
       kind: "terminal",
       reason: input.payload.reason,
+      serverId: resolvedServerId,
+      ...(input.payload.workspaceId ? { workspaceId: input.payload.workspaceId } : {}),
     })
   ) {
     return false;
@@ -193,7 +203,7 @@ export function deliverTerminalAttentionOsNotification(input: {
     title: input.payload.title,
     body: input.payload.body,
     data: {
-      serverId: input.payload.serverId ?? input.serverId,
+      serverId: resolvedServerId,
       terminalId: input.payload.terminalId,
       cwd: input.payload.cwd,
       ...(input.payload.workspaceId ? { workspaceId: input.payload.workspaceId } : {}),
@@ -202,19 +212,43 @@ export function deliverTerminalAttentionOsNotification(input: {
   return true;
 }
 
+function resolvePluginNotificationWorkspaceId(
+  payload: PluginNotificationPayload,
+  session?: Pick<SessionState, "agents" | "agentDetails">,
+): string | undefined {
+  if (payload.workspaceId) {
+    return payload.workspaceId;
+  }
+  if (payload.open?.type === "workspace") {
+    return payload.open.workspaceId;
+  }
+  if (payload.open?.type === "agent") {
+    return (
+      session?.agents?.get(payload.open.agentId)?.workspaceId ??
+      session?.agentDetails?.get(payload.open.agentId)?.workspaceId
+    );
+  }
+  return undefined;
+}
+
 export function deliverPluginOsNotification(input: {
   serverId: string;
   payload: PluginNotificationPayload;
+  session?: Pick<SessionState, "agents" | "agentDetails">;
   preferences: NotificationPreferences;
   sendNotification: OsNotificationSender;
 }): boolean {
   if (!input.payload.shouldNotify) {
     return false;
   }
+  const resolvedServerId = input.payload.serverId ?? input.serverId;
+  const resolvedWorkspaceId = resolvePluginNotificationWorkspaceId(input.payload, input.session);
   if (
     !shouldDeliverNotification(input.preferences, {
       kind: "plugin",
       pluginId: input.payload.pluginId,
+      serverId: resolvedServerId,
+      ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
     })
   ) {
     return false;
@@ -224,7 +258,8 @@ export function deliverPluginOsNotification(input: {
     body: input.payload.body,
     data: {
       kind: "plugin",
-      serverId: input.payload.serverId ?? input.serverId,
+      serverId: resolvedServerId,
+      ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
       pluginId: input.payload.pluginId,
       notificationId: input.payload.notificationId,
       ...(input.payload.open ? { open: input.payload.open } : {}),
