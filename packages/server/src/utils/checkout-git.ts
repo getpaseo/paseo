@@ -2210,20 +2210,6 @@ function buildPullRequestLookupTargetFromPushConfig(
   };
 }
 
-function buildPullRequestLookupTargetFromMetadata(
-  metadata: PaseoWorktreeMetadata | null,
-  currentBranch: string,
-): PullRequestStatusLookupTarget | null {
-  const target = getPaseoWorktreeChangeRequestHintForBranch(metadata, currentBranch);
-  if (!target) {
-    return null;
-  }
-  return {
-    headRef: target.headRef,
-    ...(target.headRepositoryOwner ? { headRepositoryOwner: target.headRepositoryOwner } : {}),
-  };
-}
-
 function buildInitialPullRequestLookupTarget(input: {
   currentBranch: string | null;
   branchRemoteName: string | null;
@@ -2303,12 +2289,9 @@ async function resolveFactsPullRequestLookupTarget(input: {
   context?: CheckoutContext;
 }): Promise<PullRequestStatusLookupTarget | null> {
   const { cwd, inspected, metadata, context } = input;
-  const metadataTarget = inspected.currentBranch
-    ? buildPullRequestLookupTargetFromMetadata(metadata, inspected.currentBranch)
+  const hint = inspected.currentBranch
+    ? getPaseoWorktreeChangeRequestHintForBranch(metadata, inspected.currentBranch)
     : null;
-  if (metadataTarget) {
-    return metadataTarget;
-  }
 
   let target = buildInitialPullRequestLookupTarget({
     currentBranch: inspected.currentBranch,
@@ -2318,6 +2301,16 @@ async function resolveFactsPullRequestLookupTarget(input: {
     originRemoteUrl: inspected.remoteUrl,
     resolvedBaseRef: input.resolvedBaseRef,
   });
+  if (hint) {
+    // A branch-only hint can predate the first push. Use the configured upstream owner
+    // only when it describes this head and the hint does not identify a particular PR.
+    const owner =
+      hint.headRepositoryOwner ??
+      (hint.changeRequestNumber === undefined && target?.headRef === hint.headRef
+        ? target.headRepositoryOwner
+        : undefined);
+    return { headRef: hint.headRef, ...(owner ? { headRepositoryOwner: owner } : {}) };
+  }
   if (
     inspected.currentBranch &&
     target?.headRef === inspected.currentBranch &&

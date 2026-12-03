@@ -407,4 +407,73 @@ describe("press modifiers", () => {
       mod: false,
     });
   });
+
+  it("trusts explicit boolean flags on non-touch pointer events over stale held keys", async () => {
+    const { createHeldModifierTracker, readPressModifiers } =
+      await import("./internal/press-modifiers");
+    const held = createHeldModifierTracker();
+    // Simulate a missed key-up (e.g. OS overlay or native menu swallowing release).
+    held.handleKeyDown(modifierKey("Shift", "ShiftLeft", { shiftKey: true }));
+    held.handleKeyDown(modifierKey("Meta", "MetaLeft", { shiftKey: true, metaKey: true }));
+
+    const mouseClick = {
+      nativeEvent: { shiftKey: false, metaKey: false, ctrlKey: false, pointerType: "mouse" },
+    };
+    expect(readPressModifiers(mouseClick, { isMac: true, held })).toEqual({
+      shift: false,
+      mod: false,
+    });
+
+    // Touch-synthesized clicks on web may report false modifier flags while a hardware key is held.
+    const touchPointerClick = {
+      nativeEvent: { shiftKey: false, metaKey: false, ctrlKey: false, pointerType: "touch" },
+    };
+    expect(readPressModifiers(touchPointerClick, { isMac: true, held })).toEqual({
+      shift: true,
+      mod: true,
+    });
+
+    const touchCapabilityClick = {
+      nativeEvent: {
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        sourceCapabilities: { firesTouchEvents: true },
+      },
+    };
+    expect(readPressModifiers(touchCapabilityClick, { isMac: true, held })).toEqual({
+      shift: true,
+      mod: true,
+    });
+  });
+});
+
+describe("non-TextInput native focus registration", () => {
+  it("reports focused native text editors and keeps terminal shortcuts blocked until released", async () => {
+    const { hasRegisteredFocusedTextInput, registerFocusedTextInput } =
+      await import("./internal/native-focused-input");
+    const { createKeyboardFocusScope } = await import("./internal/focus-surfaces");
+
+    expect(hasRegisteredFocusedTextInput()).toBe(false);
+    const scope = createKeyboardFocusScope(hasRegisteredFocusedTextInput);
+    expect(scope.resolve(false)).toBe("other");
+
+    const releaseFirst = registerFocusedTextInput();
+    expect(hasRegisteredFocusedTextInput()).toBe(true);
+    expect(scope.resolve(false)).toBe("editable");
+
+    // Overlapping focus from a second terminal must survive the first terminal blurring.
+    const releaseSecond = registerFocusedTextInput();
+    releaseFirst();
+    expect(hasRegisteredFocusedTextInput()).toBe(true);
+
+    // Declaring the terminal focus surface narrows the scope to "terminal".
+    const releaseSurface = scope.declare("terminal");
+    expect(scope.resolve(false)).toBe("terminal");
+
+    releaseSurface();
+    releaseSecond();
+    expect(hasRegisteredFocusedTextInput()).toBe(false);
+    expect(scope.resolve(false)).toBe("other");
+  });
 });

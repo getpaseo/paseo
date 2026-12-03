@@ -337,6 +337,20 @@ test("Add host draws its text fields as bordered inputs", async ({ page }) => {
   });
 });
 
+test("Space toggles the focused Use SSL checkbox in the direct host form", async ({ page }) => {
+  await gotoAppShell(page);
+  await openSidebarAddHost(page);
+  await selectHostConnectionType(page, "direct");
+  const checkbox = page.getByRole("checkbox", { name: "Use SSL", exact: true });
+  const initial = await checkbox.isChecked();
+  await checkbox.focus();
+  await checkbox.press("Space");
+  await expect(checkbox).toBeChecked({ checked: !initial });
+  await expect(checkbox).toBeFocused();
+  await checkbox.press("Space");
+  await expect(checkbox).toBeChecked({ checked: initial });
+});
+
 test("sidebar Add host completes without navigating", async ({ page }) => {
   await gotoAppShell(page);
   await expect(page).toHaveURL(/\/open-project$/);

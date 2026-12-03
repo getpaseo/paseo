@@ -103,6 +103,13 @@ The `worktree-include` built-in copies gitignored files selected by
 [`.worktreeinclude`](../public-docs/worktrees.md#copy-local-files-with-worktreeinclude)
 before setup and agents, through `worktree.create.after`.
 
+The `cloudflared-tunnel` and `tailscale-funnel` built-ins register tunnel providers through
+`server.registerTunnelProvider()`. Both start without installed binaries or credentials and report
+availability through `status()`. `cloudflared-tunnel` runs quick tunnels only, with `--url` set to
+the exposure target. Named Cloudflare tunnels are not supported: the Cloudflare dashboard sets
+their routing, so their URL does not serve the exposure target. `tailscale-funnel` runs `tailscale funnel` in the foreground: with
+`--bg`, tailscaled keeps the Funnel public after a crash with no owner.
+
 Desktop packaging ships the entire built-in plugin directory as an external resource,
 including declarations. The external esbuild compiler cannot read Electron's `app.asar`
 filesystem, and packaging dependencies excludes `.d.ts` files needed for import validation.
@@ -250,15 +257,23 @@ Do not put any other code modules in the plugin root.
 
 Shared files import contract helpers and types from `@getpaseo/plugin`. Server handler files import
 `PluginHandlerContext` from `@getpaseo/plugin/server`. Client files import Paseo UI from
-`@getpaseo/plugin/client/ui`. Its `Icon` draws a Lucide name from the client's installed
-icon set, or any `PluginIcon` through its `icon` prop; an unknown name or unsafe SVG renders nothing
-so it cannot break the plugin surface.
+`@getpaseo/plugin/client/ui`. The module provides host-rendered `Icon` and `ProviderIcon`
+components. `Icon` draws a Lucide name from the client's installed icon set, or any `PluginIcon`
+through its `icon` prop; an unknown name or unsafe SVG renders nothing so it cannot break the
+plugin surface. `ProviderIcon` resolves a built-in, catalog, or host-scoped plugin provider icon,
+defaulting to the installation's host when `hostId` is omitted; unknown providers render the
+standard provider fallback. `PluginCatalogSync` hydrates the host's provider snapshot before
+installing client contributions so `ProviderIcon` resolves plugin SVGs on initial render.
 Its controlled modal keeps presentation metadata on `<Modal title="…" icon={…}>` and body UI in
 `<Modal.Content>`. Body layout, sheet-aware scrolling, and clipboard actions follow the
 [host UI contract](../public-docs/plugins/reference.md#host-ui).
 Plugin UI runs on desktop and mobile across multiple themes: color every `Text` from
 `theme.colors.foreground` or `theme.colors.foregroundMuted`, and size layout from `layout.compact`.
 See `public-docs/plugins/reference.md`.
+
+A plugin reads and arranges panes and tabs through `PluginWorkspaceLayout`. Its host,
+`packages/app/src/plugins/workspace-layout/`, is a facade over the layout store and `workspace-tabs`,
+so add behavior to those owners and keep layout mechanics out of the SDK types.
 
 ### SDK import boundaries
 
@@ -632,6 +647,12 @@ effective configuration and execution environment, or
 `undefined` for target-specific caching. Ignore `force` when choosing identity. Existing providers
 need no change. See [catalogue ownership](providers.md#provider-snapshot-refresh-contract).
 
+Both sides of the provider protocol ignore fields they do not know. A list element of an unknown
+kind, such as a prompt content block, a command kind, or a timeline item, is dropped and the rest of
+the input or event is kept. The daemon drops an event of a kind it does not know and keeps the
+connection open. Paseo supplies the SDK at runtime, so both sides read with the daemon's parser. An
+input the provider must act on still needs a connection capability, as `session.launch_wrap` does.
+
 `send()` resolves after acceptance. Publish operation completion, prompt disposition, turn state,
 configuration, permissions, persistence, and complete timeline snapshots through `onEvent()`.
 Route messages, structured commands, steering, and command side effects through `session.prompt`.
@@ -972,6 +993,10 @@ reply text once, forks at its message, and shows its duration and stats. Read th
 `getAssistantReply` (`packages/app/src/types/stream.ts`) instead of checking `kind ===
 "assistant_message"`.
 
+A provider-only fact about a tool call goes in the item's `metadata`, which transformers already
+receive. Do not add a shared tool-call field for it. OMP's intent string is
+[`metadata.intent`](../public-docs/plugins/reference.md#timeline-items).
+
 Transformers run synchronously and must be deterministic. When several transformers match, the
 first one that returns a result owns that source item. Plugin and registration ordering is stable.
 See `plugin-examples/timeline-items` for the complete contract.
@@ -1001,8 +1026,8 @@ payload that cannot be rendered intact. The daemon advertises this RPC through
 
 `addSlashCommand` registers an agent- or workspace-context command in the composer. The
 callback runs in the app, receives the trimmed text after the command name as `args`, and receives
-the same `paseo`, `rpc`, `openScreen`, workspace, agent, and `openPanel` capabilities as the matching
-Command Center callback.
+the same `paseo`, `rpc`, `openScreen`, workspace, agent, and `workspaceLayout` capabilities as the
+matching Command Center callback.
 
 ```ts
 client.addSlashCommand({

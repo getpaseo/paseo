@@ -218,14 +218,24 @@ async function slowClick(element: HTMLElement) {
 const MOD_KEY = getShortcutOs() === "mac" ? "Meta" : "Control";
 
 describe("sidebar workspace row presses", () => {
-  it("enters select mode on the Cmd/Ctrl+clicked row alone and toggles rows without navigating", async () => {
+  it("navigates on Cmd/Ctrl+click and Cmd/Ctrl+Shift+click outside select mode, and toggles with Cmd/Ctrl+click once active", async () => {
     mountHost(["a", "b", "c", "d"].map(makeEntry));
 
     await userEvent.click(row("a"));
     expect(navigatedKeys).toEqual(["srv:a"]);
     expect(useSidebarSelectionStore.getState().active).toBe(false);
 
+    // Cmd/Ctrl+click (and Cmd/Ctrl+Shift+click) must not enter select mode from idle.
     await userEvent.click(row("c"), { modifiers: [MOD_KEY] });
+    expect(useSidebarSelectionStore.getState().active).toBe(false);
+    expect(navigatedKeys).toEqual(["srv:a", "srv:c"]);
+
+    await userEvent.click(row("d"), { modifiers: [MOD_KEY, "Shift"] });
+    expect(useSidebarSelectionStore.getState().active).toBe(false);
+    expect(navigatedKeys).toEqual(["srv:a", "srv:c", "srv:d"]);
+
+    // Once select mode is entered (e.g. via Shift+click), Cmd/Ctrl+click and plain clicks toggle.
+    await userEvent.click(row("c"), { modifiers: ["Shift"] });
     expect(selectedIds()).toEqual(["c"]);
 
     await userEvent.click(row("b"), { modifiers: [MOD_KEY] });
@@ -238,31 +248,38 @@ describe("sidebar workspace row presses", () => {
     // Plain clicks keep toggling while select mode is on.
     await userEvent.click(row("a"));
     expect(selectedIds()).toEqual(["a", "b", "d"]);
-    expect(navigatedKeys).toEqual(["srv:a"]);
+    expect(navigatedKeys).toEqual(["srv:a", "srv:c", "srv:d"]);
   });
 
-  it("selects on the first modifier or select-mode click after an earlier gesture ended as a long press", async () => {
-    mountHost(["a", "b"].map(makeEntry));
+  it("selects on the first Shift+click or select-mode click after an earlier gesture ended as a long press", async () => {
+    mountHost(["a", "b", "c"].map(makeEntry));
 
     // A scroll, swipe, drag, or long-press menu leaves the flag set without firing onPress.
     // Ctrl+click on Windows/Linux gets no press-in on web, so nothing clears it first.
     markGestureCanceled("a");
-    await userEvent.click(row("a"), { modifiers: [MOD_KEY] });
+    await userEvent.click(row("a"), { modifiers: ["Shift"] });
     expect(selectedIds()).toEqual(["a"]);
 
     markGestureCanceled("b");
-    await userEvent.click(row("b"));
+    await userEvent.click(row("b"), { modifiers: [MOD_KEY] });
     expect(selectedIds()).toEqual(["a", "b"]);
+
+    markGestureCanceled("c");
+    await userEvent.click(row("c"));
+    expect(selectedIds()).toEqual(["a", "b", "c"]);
   });
 
-  it("opens a row on a slow click and still selects it on the next Cmd/Ctrl+click", async () => {
+  it("opens a row on a slow click and still selects it on the next Shift+click and Cmd/Ctrl+click", async () => {
     mountHost(["a", "b"].map(makeEntry));
 
     await act(() => slowClick(row("a")));
     expect(navigatedKeys).toEqual(["srv:a"]);
 
-    await userEvent.click(row("a"), { modifiers: [MOD_KEY] });
+    await userEvent.click(row("a"), { modifiers: ["Shift"] });
     expect(selectedIds()).toEqual(["a"]);
+
+    await userEvent.click(row("b"), { modifiers: [MOD_KEY] });
+    expect(selectedIds()).toEqual(["a", "b"]);
   });
 
   it("enters select mode on the Shift+clicked row alone, then extends and shrinks the range", async () => {

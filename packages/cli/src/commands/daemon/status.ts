@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
 import {
   readDaemonInstance,
   daemonLogPath,
@@ -110,6 +110,7 @@ async function probeDaemonStatus(
         tailscale: status.tailscale,
         extraListeners: status.extraListeners,
         ...(status.terminalsUnavailable ? { terminals: status.terminalsUnavailable } : {}),
+        terminalCleanupUnconfirmed: status.terminalCleanupUnconfirmed,
       };
     }
   } finally {

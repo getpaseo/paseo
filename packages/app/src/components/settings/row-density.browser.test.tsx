@@ -151,5 +151,8 @@ describe("settings row density", () => {
     const summary = textNode("short-summary", "Local").getBoundingClientRect();
     // The summary's margin, the chevron and the row's padding: about 40px.
     expect(row.right - summary.right).toBeLessThan(48);
+    expect(titleFontSize("short-summary", "Local")).toBe(
+      titleFontSize("short-summary", "Speech to text"),
+    );
   });
 });

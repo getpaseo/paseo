@@ -2,7 +2,6 @@ import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { X } from "lucide-react-native";
@@ -12,7 +11,7 @@ import {
   type AttachmentPreviewUrl,
   useAttachmentPreviewUrl,
 } from "@/attachments/use-attachment-preview-url";
-import { isNative } from "@/constants/platform";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { SPACING } from "@/styles/theme";
 import { WindowChromeRootRegion } from "@/utils/desktop-window";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
@@ -29,7 +28,6 @@ interface AttachmentLightboxProps {
   onClose: () => void;
 }
 
-const ModalRoot = isNative ? GestureHandlerRootView : View;
 const LIGHTBOX_FIT = { padding: SPACING[4], maxWidth: 960, maxHeight: 640 };
 
 export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps) {
@@ -42,11 +40,20 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
   const contentSize = source?.type === "uri" ? source.contentSize : undefined;
   const [errored, setErrored] = useState(false);
   const failed = errored || image.status === "failed";
-  const modalLayer = useGlobalOverlayLayer("modal", source !== null);
+  const panelActive = useRetainedPanelActive();
+  const open = source !== null && panelActive;
+  const modalLayer = useGlobalOverlayLayer("modal", open);
 
   useEffect(() => {
     setErrored(false);
   }, [metadata?.id, url]);
+
+  // The image belongs to the panel that opened it and closes for good when that panel leaves the
+  // screen. On web the Modal portals out of the hidden panel, and the hidden chat is frozen on the
+  // next commit, so the lightbox must also unmount in this inactive commit (see MenuSurface).
+  useEffect(() => {
+    if (source !== null && !panelActive) onClose();
+  }, [onClose, panelActive, source]);
 
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
@@ -60,7 +67,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
   );
   const setOverlayScope = useOverlayRegistration({
     keys: ["Escape"],
-    active: source !== null,
+    active: open,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
   });
@@ -79,13 +86,13 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
 
   const handleImageError = useCallback(() => setErrored(true), []);
 
-  if (!source) {
+  if (!open) {
     return null;
   }
 
   return (
     <Modal transparent animationType="fade" statusBarTranslucent visible onRequestClose={onClose}>
-      <ModalRoot style={styles.root}>
+      <View style={styles.root}>
         {/* The modal draws over the whole window: its insets are the window's, not the ones left
             where the image was opened (inside a sheet tab, the bottom one is already spent). */}
         <WindowSafeArea>
@@ -119,7 +126,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
             </View>
           </WindowChromeRootRegion>
         </WindowSafeArea>
-      </ModalRoot>
+      </View>
     </Modal>
   );
 }
