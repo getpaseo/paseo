@@ -731,10 +731,8 @@ const CODEX_MCP_PERSIST_ACTIONS: ReadonlyArray<{
 // Keep only the choices Paseo can label; ignore unknown values.
 function readCodexMcpElicitationPersistOptions(meta: unknown): CodexMcpElicitationPersistOption[] {
   const persist = toObjectRecord(meta)?.persist;
-  if (!Array.isArray(persist)) {
-    return [];
-  }
-  return CODEX_MCP_PERSIST_ACTIONS.filter((action) => persist.includes(action.option)).map(
+  const offered = Array.isArray(persist) ? persist : [persist];
+  return CODEX_MCP_PERSIST_ACTIONS.filter((action) => offered.includes(action.option)).map(
     (action) => action.option,
   );
 }
@@ -756,10 +754,13 @@ function buildCodexMcpElicitationActions(
   ];
 }
 
-function resolveCodexMcpElicitationMeta(
-  response: AgentPermissionResponse,
-  options: CodexMcpElicitationPersistOption[] | undefined,
-): { persist: CodexMcpElicitationPersistOption } | null {
+function resolveCodexMcpElicitationMeta({
+  response,
+  options,
+}: {
+  response: AgentPermissionResponse;
+  options: CodexMcpElicitationPersistOption[] | undefined;
+}): { persist: CodexMcpElicitationPersistOption } | null {
   if (response.behavior !== "allow" || !options) {
     return null;
   }
@@ -5400,7 +5401,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       pending.resolve({
         action: resolvePermissionDecision(response),
         content: response.behavior === "allow" ? {} : null,
-        _meta: resolveCodexMcpElicitationMeta(response, pending.mcpPersistOptions),
+        _meta: resolveCodexMcpElicitationMeta({
+          response,
+          options: pending.mcpPersistOptions,
+        }),
       });
       return;
     }
