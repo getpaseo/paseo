@@ -89,8 +89,9 @@ relay:
   - "packages/relay/**"
 
 # cli-tests is also a daemon end-to-end suite: it drives a real daemon, built-in
-# plugins included, so daemon changes run it too.
+# plugins and the plugin runtime included, so their changes run it too.
 cli:
   - "packages/cli/**"
   - "packages/server/**"
+  - "packages/plugin/**"
   - "plugins/**"

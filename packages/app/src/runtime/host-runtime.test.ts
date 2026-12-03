@@ -10,7 +10,11 @@ import type {
   FetchAgentsEntry,
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
-import { DaemonAuthenticationError } from "@getpaseo/client/internal/daemon-client";
+import {
+  DaemonAuthenticationError,
+  DaemonHelloRejectedError,
+  type DaemonHelloRejection,
+} from "@getpaseo/client/internal/daemon-client";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -66,6 +70,7 @@ class FakeDaemonClient {
   private state: ConnectionState = { status: "idle" };
   private listeners = new Set<(status: ConnectionState) => void>();
   private error: string | null = null;
+  helloRejection: DaemonHelloRejection | null = null;
   authFailureReason: "password_required" | "incorrect_password" | null = null;
   private heartbeatRttMs: number | null = null;
   private latencyMeasurementFailure: Error | null = null;
@@ -5604,12 +5609,12 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       ]),
     });
     await waitForHostOnline(store, host.serverId);
-    client.authFailureReason = "incorrect_password";
+    client.helloRejection = { reason: "incorrect_password", accepts: ["password"] };
     client.setConnectionState({ status: "disconnected", reason: "Incorrect password" });
     await onceHostSnapshotMatches(
       store,
       host.serverId,
-      (snapshot) => snapshot?.authFailureReason === "incorrect_password",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
     );
     expect(store.getSnapshot(host.serverId)?.lastError).toBe("Incorrect password");
     expect(client.reconnectEnabledChanges.at(-1)).toBe(false);
@@ -5663,12 +5668,12 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       ]),
     });
     await waitForHostOnline(store, host.serverId);
-    relayClient.authFailureReason = "incorrect_password";
+    relayClient.helloRejection = { reason: "incorrect_password", accepts: ["password"] };
     relayClient.setConnectionState({ status: "disconnected", reason: "Incorrect password" });
     await onceHostSnapshotMatches(
       store,
       host.serverId,
-      (snapshot) => snapshot?.authFailureReason === "incorrect_password",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
     );
     await store.runProbeCycleNow(host.serverId);
     await onceHostSnapshotMatches(
@@ -5702,7 +5707,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       await onceHostSnapshotMatches(
         store,
         serverId,
-        (snapshot) => snapshot?.authFailureReason === "password_required",
+        (snapshot) => snapshot?.helloRejection?.reason === "password_required",
       );
     }
     for (let index = 1; index <= 5; index += 1) {
@@ -5736,7 +5741,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     await onceHostSnapshotMatches(
       store,
       "srv_deep",
-      (snapshot) => snapshot?.authFailureReason === "password_required",
+      (snapshot) => snapshot?.helloRejection?.reason === "password_required",
     );
     expect(store.getSnapshot("srv_deep")?.connectionStatus).toBe("error");
     store.syncHosts([]);
@@ -5794,15 +5799,416 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     await onceHostSnapshotMatches(
       store,
       "srv_test",
-      (snapshot) => snapshot?.authFailureReason === "password_required",
+      (snapshot) => snapshot?.helloRejection?.reason === "password_required",
     );
     expect(store.getSnapshot("srv_test")?.connectionStatus).toBe("error");
     await store.setHostPassword("srv_test", "correct-password");
     await waitForHostOnline(store, "srv_test");
     expect(store.getHosts()[0]?.password).toBe("correct-password");
-    expect(store.getSnapshot("srv_test")?.authFailureReason).toBeNull();
+    expect(store.getSnapshot("srv_test")?.helloRejection).toBeNull();
     await store.setHostPassword("srv_test", "");
     expect(store.getHosts()[0]?.password).toBeUndefined();
+    store.syncHosts([]);
+  });
+
+  it("halts automatic probes on non-password refusals and recovers on explicit clearRefusals retry", async () => {
+    const initialClient = makeConnectedProbeClient(5);
+    const recoveredClient = makeConnectedProbeClient(5);
+    const host = makeHost({
+      serverId: "srv_maintenance",
+      connections: [{ id: "direct:maint:6767", type: "directTcp", endpoint: "maint:6767" }],
+    });
+    let allowConnect = false;
+    let probeAttempts = 0;
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          probeAttempts += 1;
+          if (!allowConnect) {
+            throw new DaemonHelloRejectedError({
+              reason: "maintenance",
+              accepts: [],
+              message: "Back in 5m",
+            });
+          }
+          return {
+            client: recoveredClient as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: host.label,
+          };
+        },
+        getClientId: async () => "cid_maintenance",
+      },
+    });
+    store.syncHosts([host], {
+      initialConnectionByServerId: new Map([
+        [
+          host.serverId,
+          {
+            connectionId: "direct:maint:6767",
+            existingClient: initialClient as unknown as DaemonClient,
+          },
+        ],
+      ]),
+    });
+    await waitForHostOnline(store, host.serverId);
+
+    initialClient.helloRejection = {
+      reason: "maintenance",
+      accepts: [],
+      message: "Back in 5m",
+    };
+    initialClient.setConnectionState({ status: "disconnected", reason: "Connection refused" });
+    await onceHostSnapshotMatches(
+      store,
+      host.serverId,
+      (snapshot) => snapshot?.helloRejection?.reason === "maintenance",
+    );
+    expect(store.getSnapshot(host.serverId)?.helloRejectionEpisode).toBe(1);
+
+    // Background probe cycle skips refused connection without bumping episode.
+    await store.runProbeCycleNow(host.serverId);
+    expect(probeAttempts).toBe(0);
+    expect(store.getSnapshot(host.serverId)?.helloRejectionEpisode).toBe(1);
+
+    // Explicit user retry clears refusals and reconnects once the host accepts again.
+    allowConnect = true;
+    await store.runProbeCycleNow(host.serverId, { clearRefusals: true });
+    await waitForHostOnline(store, host.serverId);
+    expect(probeAttempts).toBe(1);
+    expect(store.getSnapshot(host.serverId)?.helloRejection).toBeNull();
+    expect(store.getSnapshot(host.serverId)?.helloRejectionEpisode).toBe(1);
+
+    // Re-refusing after a reconnect bumps helloRejectionEpisode monotonically.
+    const activeClient = store.getSnapshot(host.serverId)?.client as unknown as FakeDaemonClient;
+    activeClient.helloRejection = {
+      reason: "maintenance",
+      accepts: [],
+      message: "Back in 5m",
+    };
+    activeClient.setConnectionState({ status: "disconnected", reason: "Connection refused" });
+    await onceHostSnapshotMatches(
+      store,
+      host.serverId,
+      (snapshot) => snapshot?.helloRejection?.reason === "maintenance",
+    );
+    expect(store.getSnapshot(host.serverId)?.helloRejectionEpisode).toBe(2);
+    store.syncHosts([]);
+  });
+
+  it("submitHostPassword reports incorrect_password and closes cleanly once the right password succeeds", async () => {
+    let activePassword = "old-password";
+    const initialClient = makeConnectedProbeClient(5);
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: ({ host: currentHost }) => {
+          const client = makeConnectedProbeClient(5);
+          const originalConnect = client.connect.bind(client);
+          client.connect = async () => {
+            if (currentHost.password !== activePassword) {
+              throw new DaemonAuthenticationError("incorrect_password");
+            }
+            return originalConnect();
+          };
+          return client as unknown as DaemonClient;
+        },
+        connectToDaemon: async ({ host: currentHost }) => {
+          if (currentHost.password !== activePassword) {
+            throw new DaemonAuthenticationError("incorrect_password");
+          }
+          return {
+            client: initialClient as unknown as DaemonClient,
+            serverId: currentHost.serverId,
+            hostname: currentHost.label,
+          };
+        },
+        getClientId: async () => "cid_pw_sheet",
+      },
+    });
+    await store.upsertDirectConnection({
+      serverId: "srv_pw_sheet",
+      endpoint: "pw:6767",
+      password: "old-password",
+    });
+    await waitForHostOnline(store, "srv_pw_sheet");
+
+    // Daemon rotates password.
+    activePassword = "new-secret";
+    initialClient.helloRejection = { reason: "incorrect_password", accepts: ["password"] };
+    initialClient.setConnectionState({ status: "disconnected", reason: "Incorrect password" });
+    await onceHostSnapshotMatches(
+      store,
+      "srv_pw_sheet",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
+    );
+
+    const wrongResult = await store.submitHostPassword("srv_pw_sheet", "still-wrong");
+    expect(wrongResult).toEqual({
+      status: "rejected",
+      rejection: { reason: "incorrect_password", accepts: ["password"] },
+    });
+    expect(store.getSnapshot("srv_pw_sheet")?.helloRejection?.reason).toBe("incorrect_password");
+
+    const okResult = await store.submitHostPassword("srv_pw_sheet", "new-secret");
+    expect(okResult).toEqual({ status: "online" });
+    expect(store.getSnapshot("srv_pw_sheet")?.connectionStatus).toBe("online");
+    expect(store.getSnapshot("srv_pw_sheet")?.helloRejection).toBeNull();
+    store.syncHosts([]);
+  });
+
+  it("submitHostPassword bounds the wait and returns failed if the host hangs unreachable", async () => {
+    const initialClient = makeConnectedProbeClient(5);
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => {
+          const client = new FakeDaemonClient();
+          client.connect = () => new Promise<void>(() => {});
+          return client as unknown as DaemonClient;
+        },
+        connectToDaemon: async ({ host: currentHost }) => ({
+          client: initialClient as unknown as DaemonClient,
+          serverId: currentHost.serverId,
+          hostname: currentHost.label,
+        }),
+        getClientId: async () => "cid_pw_timeout",
+      },
+    });
+    await store.upsertDirectConnection({
+      serverId: "srv_pw_timeout",
+      endpoint: "pw-timeout:6767",
+      password: "old-password",
+    });
+    await waitForHostOnline(store, "srv_pw_timeout");
+    initialClient.helloRejection = { reason: "incorrect_password", accepts: ["password"] };
+    initialClient.setConnectionState({ status: "disconnected", reason: "Incorrect password" });
+    await onceHostSnapshotMatches(
+      store,
+      "srv_pw_timeout",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
+    );
+
+    const timedOut = await store.submitHostPassword("srv_pw_timeout", "new-password", {
+      timeoutMs: 25,
+    });
+    expect(timedOut.status).toBe("failed");
+    store.syncHosts([]);
+  });
+
+  it("superseding submitHostPassword closes a hanging password attempt and connects with the new password", async () => {
+    const initialClient = makeConnectedProbeClient(5);
+    const hangingClients: FakeDaemonClient[] = [];
+    const seenPasswords: Array<string | undefined> = [];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: ({ host: currentHost }) => {
+          seenPasswords.push(currentHost.password);
+          const client = new FakeDaemonClient();
+          if (currentHost.password === "stuck-password") {
+            hangingClients.push(client);
+            client.connect = () => new Promise<void>(() => {});
+          }
+          return client as unknown as DaemonClient;
+        },
+        connectToDaemon: async ({ host: currentHost }) => ({
+          client: initialClient as unknown as DaemonClient,
+          serverId: currentHost.serverId,
+          hostname: currentHost.label,
+        }),
+        getClientId: async () => "cid_pw_supersede",
+      },
+    });
+    await store.upsertDirectConnection({
+      serverId: "srv_pw_supersede",
+      endpoint: "pw-supersede:6767",
+      password: "old-password",
+    });
+    await waitForHostOnline(store, "srv_pw_supersede");
+    initialClient.helloRejection = { reason: "incorrect_password", accepts: ["password"] };
+    initialClient.setConnectionState({ status: "disconnected", reason: "Incorrect password" });
+    await onceHostSnapshotMatches(
+      store,
+      "srv_pw_supersede",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
+    );
+
+    const timedOut = await store.submitHostPassword("srv_pw_supersede", "stuck-password", {
+      timeoutMs: 25,
+    });
+    expect(timedOut.status).toBe("failed");
+    expect(hangingClients).toHaveLength(1);
+
+    const recovered = await store.submitHostPassword("srv_pw_supersede", "working-password", {
+      timeoutMs: 1_000,
+    });
+    expect(recovered).toEqual({ status: "online" });
+    expect(hangingClients[0]?.getConnectionState()).toEqual({
+      status: "disconnected",
+      reason: "client_closed",
+    });
+    expect(seenPasswords).toEqual(["stuck-password", "working-password"]);
+    store.syncHosts([]);
+  });
+
+  it("removing an active connection closes a hanging update attempt and switches to the remaining route", async () => {
+    const initialClient = makeConnectedProbeClient(5);
+    const hangingClients: FakeDaemonClient[] = [];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: ({ connection }) => {
+          const client = new FakeDaemonClient();
+          if (connection.type === "directTcp" && connection.endpoint === "route-remove:6767") {
+            hangingClients.push(client);
+            client.connect = () => new Promise<void>(() => {});
+          }
+          return client as unknown as DaemonClient;
+        },
+        connectToDaemon: async ({ host: currentHost, connection }) => {
+          if (connection.type === "directTcp" && connection.endpoint === "fallback:6767") {
+            if (currentHost.password === "old-password") {
+              throw new DaemonAuthenticationError("incorrect_password");
+            }
+            return {
+              client: makeConnectedProbeClient(8) as unknown as DaemonClient,
+              serverId: currentHost.serverId,
+              hostname: currentHost.label,
+            };
+          }
+          return {
+            client: initialClient as unknown as DaemonClient,
+            serverId: currentHost.serverId,
+            hostname: currentHost.label,
+          };
+        },
+        getClientId: async () => "cid_route_remove",
+      },
+    });
+    await store.upsertDirectConnection({
+      serverId: "srv_route_remove",
+      endpoint: "route-remove:6767",
+      password: "old-password",
+    });
+    await waitForHostOnline(store, "srv_route_remove");
+    await store.upsertDirectConnection({
+      serverId: "srv_route_remove",
+      endpoint: "fallback:6767",
+      password: "old-password",
+    });
+    initialClient.helloRejection = { reason: "incorrect_password", accepts: ["password"] };
+    initialClient.setConnectionState({ status: "disconnected", reason: "Incorrect password" });
+    await onceHostSnapshotMatches(
+      store,
+      "srv_route_remove",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
+    );
+    const activeConnectionId = store.getSnapshot("srv_route_remove")?.activeConnectionId;
+    expect(activeConnectionId).toBe("direct:route-remove:6767");
+
+    const timedOut = await store.submitHostPassword("srv_route_remove", "stuck-password", {
+      timeoutMs: 25,
+    });
+    expect(timedOut.status).toBe("failed");
+    expect(hangingClients).toHaveLength(1);
+
+    await store.removeConnection("srv_route_remove", activeConnectionId!);
+    await onceHostSnapshotMatches(
+      store,
+      "srv_route_remove",
+      (snapshot) =>
+        snapshot?.connectionStatus === "online" &&
+        snapshot.activeConnectionId === "direct:fallback:6767",
+    );
+    expect(hangingClients[0]?.getConnectionState()).toEqual({
+      status: "disconnected",
+      reason: "client_closed",
+    });
+    store.syncHosts([]);
+  });
+
+  it("removing an online active connection when remaining routes are unreachable marks the host offline", async () => {
+    const activeClient = makeConnectedProbeClient(5);
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host: currentHost, connection }) => {
+          if (connection.type === "directTcp" && connection.endpoint === "active:6767") {
+            return {
+              client: activeClient as unknown as DaemonClient,
+              serverId: currentHost.serverId,
+              hostname: currentHost.label,
+            };
+          }
+          throw new Error("Connection refused");
+        },
+        getClientId: async () => "cid_route_remove_down",
+      },
+    });
+    await store.upsertDirectConnection({
+      serverId: "srv_route_remove_down",
+      endpoint: "active:6767",
+    });
+    await waitForHostOnline(store, "srv_route_remove_down");
+    await store.upsertDirectConnection({
+      serverId: "srv_route_remove_down",
+      endpoint: "down:6767",
+    });
+    expect(store.getSnapshot("srv_route_remove_down")?.activeConnectionId).toBe(
+      "direct:active:6767",
+    );
+
+    await store.removeConnection("srv_route_remove_down", "direct:active:6767");
+    await onceHostSnapshotMatches(
+      store,
+      "srv_route_remove_down",
+      (snapshot) =>
+        snapshot?.connectionStatus === "offline" &&
+        snapshot.activeConnectionId === null &&
+        snapshot.client === null,
+    );
+    expect(activeClient.getConnectionState()).toEqual({
+      status: "disconnected",
+      reason: "client_closed",
+    });
+    store.syncHosts([]);
+  });
+
+  it("importConnectionLink prompts for password only when refusal accepts password", async () => {
+    let nextError: Error = new DaemonHelloRejectedError({
+      reason: "pairing_required",
+      accepts: ["invite"],
+      message: "Pair again",
+    });
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          throw nextError;
+        },
+        getClientId: async () => "cid_link_refusal",
+      },
+    });
+    answerHostConfirmations(store, true);
+    const link = "relay://relay.example:443/srv_refuse?key=AAAA&ssl=true";
+
+    await expect(store.importConnectionLink(link, "hostRoot")).rejects.toBeInstanceOf(
+      DaemonHelloRejectedError,
+    );
+
+    nextError = new DaemonHelloRejectedError({
+      reason: "password_expired",
+      accepts: ["password"],
+    });
+    await expect(store.importConnectionLink(link, "hostRoot")).resolves.toMatchObject({
+      status: "password_required",
+      link,
+    });
     store.syncHosts([]);
   });
 
@@ -5873,5 +6279,104 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     expect(seenProbes).not.toContainEqual(expect.objectContaining({ endpoint: "metro-host:8081" }));
     expect(store.getHosts()).toHaveLength(0);
+  });
+
+  it("resets host trust on host removal and relay identity key replacement", async () => {
+    const resetHosts: string[] = [];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      onHostTrustReset: (serverId) => resetHosts.push(serverId),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label ?? null,
+        }),
+        getClientId: async () => "cid_test_trust_reset",
+      },
+    });
+    const offerUrl = (key: string) => {
+      const encoded = Buffer.from(
+        JSON.stringify({
+          v: 2,
+          serverId: "srv_rotated",
+          daemonPublicKeyB64: key,
+          relay: { endpoint: "127.0.0.1:59998", useTls: false },
+        }),
+        "utf8",
+      ).toString("base64url");
+      return `paseo://pair#offer=${encoded}`;
+    };
+
+    const initialImport = store.importConnectionLink(offerUrl("old-daemon-key"), "openProject");
+    await vi.waitFor(() => expect(store.getPendingHostConfirmation()).not.toBeNull());
+    store.answerHostConfirmation(store.getPendingHostConfirmation()!.id, true);
+    await initialImport;
+    expect(resetHosts).toEqual([]);
+
+    const rotatedImport = store.importConnectionLink(offerUrl("new-daemon-key"), "openProject");
+    await vi.waitFor(() => expect(store.getPendingHostConfirmation()?.kind).toBe("keyChanged"));
+    store.answerHostConfirmation(store.getPendingHostConfirmation()!.id, true);
+    await rotatedImport;
+    expect(resetHosts).toEqual(["srv_rotated"]);
+
+    await store.removeHost("srv_rotated");
+    expect(resetHosts).toEqual(["srv_rotated", "srv_rotated"]);
+  });
+
+  it("uses make-before-break when setHostPassword updates an online host so status never flashes offline", async () => {
+    const serverId = "srv_mbb_password";
+    const firstClient = makeConnectedProbeClient(5);
+    const secondClient = new FakeDaemonClient();
+    const connectSecond = new Deferred<void>();
+    secondClient.connect = async () => {
+      await connectSecond.promise;
+      secondClient.setConnectionState({ status: "connected" });
+    };
+    let createCount = 0;
+
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => {
+          createCount += 1;
+          return secondClient as unknown as DaemonClient;
+        },
+        connectToDaemon: async () => ({
+          client: firstClient as unknown as DaemonClient,
+          serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_mbb_password",
+      },
+    });
+
+    await store.upsertDirectConnection({ serverId, endpoint: "127.0.0.1:6767" });
+    await waitForHostOnline(store, serverId);
+
+    const observedStatuses: string[] = [];
+    const unsubscribe = store.subscribe(serverId, () => {
+      const status = store.getSnapshot(serverId)?.connectionStatus;
+      if (status) observedStatuses.push(status);
+    });
+
+    const updatePromise = store.setHostPassword(serverId, "new-secret-123");
+    // While replacement client is still connecting, host must stay online with zero flash.
+    await vi.waitFor(() => expect(createCount).toBe(1));
+    expect(store.getSnapshot(serverId)?.connectionStatus).toBe("online");
+    expect(observedStatuses.every((status) => status === "online")).toBe(true);
+
+    connectSecond.resolve();
+    await updatePromise;
+    unsubscribe();
+
+    expect(store.getSnapshot(serverId)?.connectionStatus).toBe("online");
+    expect(observedStatuses.every((status) => status === "online")).toBe(true);
+    expect(store.getHosts().find((item) => item.serverId === serverId)?.password).toBe(
+      "new-secret-123",
+    );
+
+    store.syncHosts([]);
   });
 });

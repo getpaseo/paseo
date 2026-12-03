@@ -153,6 +153,45 @@ describe("daemon relay config", () => {
     expect(config.relayUseTls).toBe(false);
     expect(config.relayPublicUseTls).toBe(true);
   });
+
+  test("defaults requireProtectedSecurity to true when omitted and honors explicit false opt-out", async () => {
+    const omittedHome = await createPaseoHome({ version: 1 });
+    expect(loadConfig(omittedHome, { env: {} }).relayRequireProtectedSecurity).toBe(true);
+
+    const emptyRelayHome = await createPaseoHome({ version: 1, daemon: { relay: {} } });
+    expect(loadConfig(emptyRelayHome, { env: {} }).relayRequireProtectedSecurity).toBe(true);
+
+    const optOutHome = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { requireProtectedSecurity: false } },
+    });
+    expect(loadConfig(optOutHome, { env: {} }).relayRequireProtectedSecurity).toBe(false);
+
+    const explicitTrueHome = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { requireProtectedSecurity: true } },
+    });
+    expect(loadConfig(explicitTrueHome, { env: {} }).relayRequireProtectedSecurity).toBe(true);
+  });
+
+  test("reloading config returns requireProtectedSecurity to true when removed", async () => {
+    const home = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { requireProtectedSecurity: false } },
+    });
+    const startup = loadConfig(home, { env: {} });
+    expect(startup.relayRequireProtectedSecurity).toBe(false);
+
+    const reloaded = resolveConfigFromPersisted(
+      home,
+      { version: 1, daemon: { relay: {} } },
+      {
+        env: startup.configReload?.env,
+        relayEnabledFallback: startup.configReload?.relayEnabledFallback,
+      },
+    );
+    expect(reloaded.relayRequireProtectedSecurity).toBe(true);
+  });
 });
 
 describe("deprecated daemon serviceProxy config", () => {

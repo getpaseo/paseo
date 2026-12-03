@@ -4,7 +4,7 @@ import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { WebSocket } from "ws";
 import { SessionInboundMessageSchema, WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -12,6 +12,7 @@ import pino from "pino";
 import photon from "@silvia-odwyer/photon-node";
 import type { CreationSnapshot, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
+import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
 import { readImageDimensions } from "../agent/image-dimensions.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -481,6 +482,64 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
       await rm(directory, { recursive: true, force: true });
     }
   },
+);
+
+test.each(["workspace.create", "agent.create"] as const)(
+  "%s names a workspace from an inline screenshot",
+  async (route) => {
+    const root = await mkdtemp(join(tmpdir(), "creation-image-title-"));
+    const cwd = join(root, "project");
+    await mkdir(cwd);
+    try {
+      const daemon = await createCreationDaemon({
+        paseoHomeRoot: root,
+        staticDir: cwd,
+        cleanup: false,
+        isDev: true,
+        agentClients: { mock: new MockLoadTestAgentClient() },
+      });
+      const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+      try {
+        await client.connect();
+        await client.patchDaemonConfig({
+          metadataGeneration: { providers: [{ provider: "mock", model: "ten-second-stream" }] },
+        });
+        const agent = {
+          provider: "mock",
+          cwd,
+          model: "ten-second-stream",
+          initialPrompt: "",
+          images: [
+            {
+              mimeType: "image/png",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+            },
+          ],
+        };
+        const workspaceId =
+          route === "workspace.create"
+            ? (await client.createWorkspace({ source: { kind: "directory", path: cwd }, agent }))
+                .workspace?.id
+            : (await client.createAgent(agent)).workspaceId;
+        expect(workspaceId).toBeTruthy();
+        await expect
+          .poll(
+            async () => {
+              const { entries } = await client.fetchWorkspaces();
+              return entries.find((workspace) => workspace.id === workspaceId)?.title;
+            },
+            { timeout: 5000 },
+          )
+          .toBe("1 image attachment");
+      } finally {
+        await client.close();
+        await daemon.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  20_000,
 );
 
 test("creation clamps image attachments before provider dispatch and later turns stay usable", async () => {

@@ -129,7 +129,7 @@ for (const scenario of backgroundRecoveryScenarios) {
   }) => {
     const delay = await delayBrowserWorkspaceCreatedResponse(page);
     try {
-      await creation.openWorkspaceForm("local");
+      await creation.openWorkspaceForm("local", { approvePlugins: ["composer-metadata"] });
       await composerMetadata.set(scenario.metadata);
       await creation.submitPrompt("Original background task", "Create");
       await delay.waitForCreateRequest();
@@ -341,7 +341,7 @@ test("retrying failed agent initialization keeps the plugin metadata set on New 
   startup,
   composerMetadata,
 }) => {
-  await creation.openWorkspaceForm("local");
+  await creation.openWorkspaceForm("local", { approvePlugins: ["composer-metadata"] });
   await composerMetadata.set({ "composer-metadata.tag": "kept" });
   await creation.submitPrompt("Start the tagged task.", "Create");
   await creation.expectAgentStillStarting();
@@ -1201,7 +1201,7 @@ test("New workspace keeps submitted metadata and retires its handed-off identity
   composerMetadata,
   page,
 }) => {
-  await creation.openWorkspaceForm("local");
+  await creation.openWorkspaceForm("local", { approvePlugins: ["composer-metadata"] });
   await composerMetadata.set({ "composer-metadata.tag": "submitted" });
   await fillComposerDraft(page, "Task with captured metadata");
   await attachComposerTestImage(page);

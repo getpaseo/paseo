@@ -74,12 +74,14 @@ class Observation implements FinishObservation {
 }
 class Delivery implements FinishMessages {
   prompts: string[] = [];
+  behaviors: Array<string | undefined> = [];
   /** Prompts as the recipient's provider receives them, inside their envelope. */
   enqueued: string[] = [];
   acknowledgments: Array<ReturnType<typeof deferred<"steered">>> = [];
   enqueuedListeners = new Set<Parameters<FinishMessages["onEnqueued"]>[0]>();
   async enqueue(message: Parameters<FinishMessages["enqueue"]>[0]) {
     this.prompts.push(message.text);
+    this.behaviors.push(message.activeTurnBehavior);
     this.enqueued.push(
       formatAgentMessage({
         id: "notification",
@@ -1066,5 +1068,15 @@ describe("suppressing redundant finished notices after an explicit child report"
     state.observation.waits[0]!.result.resolve(outcome("idle", "remote-child", "Done after bash"));
     await until(() => state.delivery.prompts.length === 2);
     expect(state.delivery.prompts[1]).toContain("Done after bash");
+  });
+
+  test("finish notifications default to activeTurnBehavior steer", async () => {
+    const state = await scenario();
+    await state.service.register(intent);
+    await until(() => state.observation.waits.length === 1);
+
+    state.observation.waits[0]!.result.resolve(outcome("idle", "child", "All tests passed"));
+    await until(() => state.delivery.prompts.length === 1);
+    expect(state.delivery.behaviors).toEqual(["steer"]);
   });
 });

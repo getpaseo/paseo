@@ -136,6 +136,7 @@ export async function createAcpProviderConnection(
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, AcpBoundarySession>();
   const inFlight = new Set<Promise<void>>();
+  const retiring = new Set<Promise<void>>();
   // Catalogue and listing requests each run a probe runtime that cancellation stops.
   const cancellable = new Map<string, AbortController>();
   let closed = false;
@@ -189,6 +190,16 @@ export async function createAcpProviderConnection(
     sessions,
     emit,
     isClosed: () => closed,
+    retireSession(sessionId, error) {
+      const session = sessions.get(sessionId);
+      if (!session) return false;
+      sessions.delete(sessionId);
+      const cleanup = session.runtime.close().catch(() => undefined);
+      retiring.add(cleanup);
+      void cleanup.then(() => retiring.delete(cleanup));
+      emit({ type: "session.closed", sessionId, ...(error ? { error } : {}) });
+      return true;
+    },
     claimWarmProbe,
     discardWarmProbe,
   };
@@ -243,6 +254,7 @@ export async function createAcpProviderConnection(
         sessions.clear();
         await Promise.all([
           closingWarmProbe,
+          ...retiring,
           ...active.map(({ runtime }) => runtime.closeSession()),
         ]);
         listeners.clear();
@@ -260,6 +272,7 @@ interface AcpConnectionState {
   sessions: Map<string, AcpBoundarySession>;
   emit(event: ProviderEvent): void;
   isClosed(): boolean;
+  retireSession(sessionId: string, error?: ProviderError): boolean;
   claimWarmProbe(binding: {
     boundarySessionId: string;
     emit: (event: ProviderEvent) => void;
@@ -333,7 +346,7 @@ async function dispatch(
       const session = requireSession(state, input.sessionId);
       const result = await session.runtime.interrupt();
       state.emit({ type: "request.completed", requestId: input.requestId });
-      if (result.retired) retireSession(state, input.sessionId, result.error);
+      if (result.retired) state.retireSession(input.sessionId, result.error);
       return;
     }
     case "session.permission":
@@ -476,12 +489,6 @@ function sessionUpdatedAt(session: SessionInfo): number {
   return Date.parse(session.updatedAt ?? "") || 0;
 }
 
-function retireSession(state: AcpConnectionState, sessionId: string, error?: ProviderError): void {
-  if (state.sessions.delete(sessionId)) {
-    state.emit({ type: "session.closed", sessionId, ...(error ? { error } : {}) });
-  }
-}
-
 async function openSession(
   input: Extract<ProviderInput, { type: "session.open" }>,
   state: AcpConnectionState,
@@ -498,7 +505,7 @@ async function openSession(
     env: input.config.env,
     wrap: input.config.wrap,
     emit: state.emit,
-    onRetired: (error) => retireSession(state, input.sessionId, error),
+    onRetired: (error) => state.retireSession(input.sessionId, error),
   });
   try {
     const capabilities = await runtime.open(input, state.capabilities, state.isClosed);
@@ -544,7 +551,7 @@ interface StartRuntimeOptions {
   /** Aborting it during startup closes the runtime and rejects with the abort reason. */
   signal?: AbortSignal;
   emit(event: ProviderEvent): void;
-  onRetired?: (error?: ProviderError) => void;
+  onRetired?: (error?: ProviderError) => boolean;
 }
 
 type InterruptResult = { retired: false } | { retired: true; error?: ProviderError };
@@ -657,6 +664,8 @@ class AcpRuntime {
   private retirementFinalized = false;
   private processFailed = false;
   private processFailureMessage: string | null = null;
+  private canReopen = false;
+  private hadWorkAtTransportClose = false;
   private configTransaction = false;
   private stagedTransformerConfig: ProviderConfigState | null = null;
   private readonly closeConnector: (options?: {
@@ -771,7 +780,15 @@ class AcpRuntime {
         (message) => this.observeWireMessage(message),
       ),
     );
-    if (!child) void this.connection.closed.then(() => this.handleUnexpectedTransportClose());
+    void this.connection.closed.then(() => {
+      if (child) {
+        // The pipe can close and reject pending RPCs before the child emits "close".
+        this.hadWorkAtTransportClose = this.hasPendingWork();
+      } else {
+        this.handleUnexpectedExit("ACP transport closed unexpectedly");
+      }
+      return undefined;
+    });
     child?.on("error", (error) => {
       const message = describeError(error);
       this.processFailed = true;
@@ -785,16 +802,7 @@ class AcpRuntime {
       });
     });
     child?.once("close", (code, signal) => {
-      if (this.closing || this.processFailed || !this.nativeSessionId) return;
-      const message = `ACP process exited (${signal ?? code ?? "unknown"})`;
-      this.processFailed = true;
-      this.processFailureMessage = message;
-      this.settlePendingWork(message);
-      this.emit({
-        type: "session.runtime_failed",
-        sessionId: this.options.boundarySessionId,
-        error: { message },
-      });
+      this.handleUnexpectedExit(`ACP process exited (${signal ?? code ?? "unknown"})`);
     });
   }
 
@@ -882,6 +890,10 @@ class AcpRuntime {
     });
     this.emitConfig();
     await this.finishSessionOpen(isConnectionClosed);
+    this.canReopen =
+      input.config.persist &&
+      this.agentCapabilities.loadSession === true &&
+      sessionCapabilities.includes("session.persistence");
     return sessionCapabilities;
   }
 
@@ -2096,11 +2108,13 @@ class AcpRuntime {
     return result;
   }
 
-  private handleUnexpectedTransportClose(): void {
+  private handleUnexpectedExit(message: string): void {
     if (this.closing || this.processFailed) return;
-    const message = "ACP transport closed unexpectedly";
     this.processFailed = true;
     this.processFailureMessage = message;
+    const wasIdle = !this.hadWorkAtTransportClose && !this.hasPendingWork();
+    // A clean close lets the host reopen the session on the next prompt.
+    if (this.canReopen && wasIdle && this.options.onRetired?.()) return;
     this.settlePendingWork(message);
     if (!this.nativeSessionId) return;
     this.emit({
@@ -2108,6 +2122,10 @@ class AcpRuntime {
       sessionId: this.options.boundarySessionId,
       error: { message },
     });
+  }
+
+  private hasPendingWork(): boolean {
+    return this.activePrompt !== null || this.configTransaction || this.permissions.size > 0;
   }
 
   private cancelPendingPermissions(): boolean {
