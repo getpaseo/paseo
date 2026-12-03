@@ -30,6 +30,8 @@ export interface PaseoSubagentRow {
   description: null;
   subtitle: null;
   status: Agent["status"];
+  backgroundWork?: Agent["backgroundWork"];
+  hasDescendantsWithWaitingWork?: boolean;
   turn: Agent["turn"];
   hasActiveDescendants: boolean;
   requiresAttention: Agent["requiresAttention"];
@@ -73,19 +75,21 @@ const EMPTY_SUBAGENT_ROWS: SubagentRow[] = [];
 const EMPTY_PROVIDER_SUBAGENT_ROWS: ProviderSubagentRow[] = [];
 
 function toSubagentRow(agent: Agent, activity: SubagentActivity): SubagentRow {
+  const address = { serverId: agent.serverId, agentId: agent.id };
+  const key = managedActivityKey(address);
   return {
     kind: "paseo",
-    address: { serverId: agent.serverId, agentId: agent.id },
+    address,
     id: agent.id,
     provider: agent.provider,
     title: agent.title,
     description: null,
     subtitle: null,
     status: agent.status,
+    backgroundWork: agent.backgroundWork,
     turn: agent.turn,
-    hasActiveDescendants: activity.managed.has(
-      managedActivityKey({ serverId: agent.serverId, agentId: agent.id }),
-    ),
+    hasActiveDescendants: activity.managed.has(key),
+    hasDescendantsWithWaitingWork: activity.managedWithWaitingDescendants.has(key),
     requiresAttention: agent.requiresAttention,
     createdAt: agent.createdAt,
   };
@@ -108,6 +112,7 @@ export function selectSubagentsForParent(
       const parent = getParentAddressFromLabels(agent.labels, serverId);
       if (
         agent.archivedAt ||
+        agent.background ||
         pendingArchiveIds.has(`${serverId}:${agent.id}`) ||
         parent?.serverId !== params.serverId ||
         parent.agentId !== params.parentAgentId

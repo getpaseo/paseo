@@ -1,3 +1,4 @@
+import { isAgentRunning } from "@getpaseo/protocol/agent-state-bucket";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
@@ -77,6 +78,7 @@ export interface SubagentActivityInput {
 
 export interface SubagentActivity {
   managed: ReadonlySet<string>;
+  managedWithWaitingDescendants: ReadonlySet<string>;
   provider: ReadonlySet<string>;
   children: ReadonlyMap<string, readonly AgentAddress[]>;
 }
@@ -136,12 +138,14 @@ interface ActivityGraph {
   parents: Map<string, string | null>;
   children: Map<string, AgentAddress[]>;
   active: string[];
+  waiting: string[];
 }
 
 function managedActivityGraph(input: SubagentActivityInput): ActivityGraph {
   const parents = new Map<string, string | null>();
   const children = new Map<string, AgentAddress[]>();
   const active: string[] = [];
+  const waiting: string[] = [];
   for (const [serverId, session] of Object.entries(input.sessions)) {
     for (const agent of session.agents.values()) {
       if (agent.archivedAt || input.pendingArchiveKeys.has(`${serverId}:${agent.id}`)) continue;
@@ -149,7 +153,13 @@ function managedActivityGraph(input: SubagentActivityInput): ActivityGraph {
       const parent = getParentAddressFromLabels(agent.labels, serverId);
       const key = `managed\0${managedActivityKey(address)}`;
       parents.set(key, parent ? `managed\0${managedActivityKey(parent)}` : null);
-      if (agent.turn.phase === "open" || agent.status === "initializing") active.push(key);
+      if (
+        agent.turn.phase === "open" ||
+        agent.status === "initializing" ||
+        isAgentRunning({ status: null, backgroundWork: agent.backgroundWork })
+      )
+        active.push(key);
+      else if ((agent.backgroundWork?.count ?? 0) > 0) waiting.push(key);
       if (parent) {
         const parentKey = managedActivityKey(parent);
         const siblings = children.get(parentKey) ?? [];
@@ -158,11 +168,11 @@ function managedActivityGraph(input: SubagentActivityInput): ActivityGraph {
       }
     }
   }
-  return { parents, children, active };
+  return { parents, children, active, waiting };
 }
 
 function deriveSubagentActivity(input: SubagentActivityInput): SubagentActivity {
-  const { parents, children, active } = managedActivityGraph(input);
+  const { parents, children, active, waiting } = managedActivityGraph(input);
   for (const [key, descriptor] of input.descriptors) {
     const serverId = key.slice(0, key.indexOf("\0"));
     const features = input.sessions[serverId]?.serverInfo?.features;
@@ -183,7 +193,12 @@ function deriveSubagentActivity(input: SubagentActivityInput): SubagentActivity 
     if (key.startsWith("managed\0")) managed.add(key.slice("managed\0".length));
     else provider.add(key.slice("provider\0".length));
   }
-  return { managed, provider, children };
+  // A waiting heartbeat protects its ancestors from archive without lighting a running mark.
+  const managedWithWaitingDescendants = new Set<string>();
+  for (const key of activeAncestors(parents, waiting)) {
+    managedWithWaitingDescendants.add(key.slice("managed\0".length));
+  }
+  return { managed, provider, children, managedWithWaitingDescendants };
 }
 
 export function managedSubtreeAddresses(

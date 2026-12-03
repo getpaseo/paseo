@@ -69,10 +69,12 @@ export function useArchiveFinishedSubagents({
             hiddenFromTrack: useProviderSubagentStore.getState().hiddenFromTrack,
             pendingArchiveKeys: EMPTY_PENDING_ARCHIVE_KEYS,
           });
+          const key = managedActivityKey(address);
           return {
             ...agent,
             parentAgentId: parent.agentId,
-            hasActiveDescendants: activity.managed.has(managedActivityKey(address)),
+            hasActiveDescendants: activity.managed.has(key),
+            hasDescendantsWithWaitingWork: activity.managedWithWaitingDescendants.has(key),
           };
         },
         archiveManagedSubagent: archiveAgent,

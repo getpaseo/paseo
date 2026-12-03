@@ -3,7 +3,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { MenuRoot, MenuSurface, MenuTrigger, type Size } from "./index";
+import {
+  MenuItem,
+  MenuRoot,
+  MenuSubTrigger,
+  MenuSurface,
+  MenuTrigger,
+  type MenuPageDefinition,
+  type Size,
+} from "./index";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -112,6 +120,27 @@ describe("anchored menu surface on web", () => {
     },
   );
 
+  it("mounts its content once per open", async () => {
+    const lifecycle: string[] = [];
+    function RecordsMounts() {
+      useEffect(() => {
+        lifecycle.push("mount");
+        return () => {
+          lifecycle.push("unmount");
+        };
+      }, []);
+      return <View testID="body" style={SHORT} />;
+    }
+    mountMenuAbovePill(<RecordsMounts />);
+
+    await wait(SETTLE_MS);
+
+    expect(element("panel").getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      element("pill").getBoundingClientRect().top,
+    );
+    expect(lifecycle).toEqual(["mount"]);
+  });
+
   it("widens when its content widens after the entering animation", async () => {
     mountMenuAbovePill(<GrowsAfterOpen afterMs={GROWS_BEFORE_CLEANUP_MS} from={SHORT} to={WIDE} />);
 
@@ -120,5 +149,125 @@ describe("anchored menu surface on web", () => {
     const body = element("body").getBoundingClientRect();
     const panel = element("panel").getBoundingClientRect();
     expect(panel.width).toBeGreaterThanOrEqual(body.width);
+  });
+});
+
+const SUB_PAGES: MenuPageDefinition[] = [
+  {
+    id: "show",
+    title: "Show",
+    content: (
+      <MenuItem testID="show-option" closeOnSelect={false}>
+        Archived
+      </MenuItem>
+    ),
+  },
+];
+
+/** Past the grace a flyout is given after the pointer leaves, so a queued close has landed. */
+const HOVER_CLOSE_SETTLED_MS = 600;
+
+/**
+ * A tap as the browser reports it: the finger enters the row as it lands and leaves it as it
+ * lifts, and only then does the click arrive.
+ */
+function tap(target: HTMLElement): void {
+  const pointer = (type: string) =>
+    target.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, pointerType: "touch", isPrimary: true }),
+    );
+  act(() => {
+    pointer("pointerover");
+    pointer("pointerdown");
+    pointer("pointerup");
+    pointer("pointerout");
+    target.click();
+  });
+}
+
+describe("submenu flyout on a touch screen", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("stays open after a tap on its row, and after a tap inside it", async () => {
+    mount(
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+          <Text>Open menu</Text>
+        </MenuTrigger>
+        <MenuSurface pages={SUB_PAGES} testID="panel">
+          <MenuSubTrigger id="show" testID="show-row">
+            Show
+          </MenuSubTrigger>
+        </MenuSurface>
+      </MenuRoot>,
+    );
+    act(() => element("pill").click());
+
+    tap(element("show-row"));
+    await wait(HOVER_CLOSE_SETTLED_MS);
+    tap(element("show-option"));
+    await wait(HOVER_CLOSE_SETTLED_MS);
+
+    expect(document.querySelector('[data-testid="show-option"]')).not.toBeNull();
+  });
+});
+
+/**
+ * A flyout overlaps its parent by a few points (`SUBMENU_OVERLAP`, plus the surface border on the
+ * left side). It must stop short of the 13pt inset where the parent's labels start.
+ */
+const MAX_OVERLAP = 12;
+/** Past the hover-open delay and the surface's first placement. */
+const FLYOUT_PLACED_MS = 400;
+
+const AT_RIGHT_EDGE = { position: "absolute", top: 40, right: 8 } as const;
+const AWAY_FROM_EDGE = { position: "absolute", top: 40, left: 40 } as const;
+
+function mountSubmenuAt(position: typeof AT_RIGHT_EDGE | typeof AWAY_FROM_EDGE): void {
+  mount(
+    <View style={position}>
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+          <Text>Open menu</Text>
+        </MenuTrigger>
+        <MenuSurface pages={SUB_PAGES} align="end" minWidth={220} testID="panel">
+          <MenuSubTrigger id="show" testID="show-row">
+            Show
+          </MenuSubTrigger>
+        </MenuSurface>
+      </MenuRoot>
+    </View>,
+  );
+  act(() => element("pill").click());
+}
+
+describe("submenu flyout side", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("opens to the left of a menu at the right edge instead of covering it", async () => {
+    mountSubmenuAt(AT_RIGHT_EDGE);
+    await wait(FLYOUT_PLACED_MS);
+    act(() => element("show-row").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    const panel = element("panel").getBoundingClientRect();
+    const flyout = element("panel-show").getBoundingClientRect();
+    expect(flyout.right).toBeLessThanOrEqual(panel.left + MAX_OVERLAP);
+    expect(flyout.left).toBeGreaterThanOrEqual(0);
+  });
+
+  it("opens to the right when there is room", async () => {
+    mountSubmenuAt(AWAY_FROM_EDGE);
+    await wait(FLYOUT_PLACED_MS);
+    act(() => element("show-row").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    const panel = element("panel").getBoundingClientRect();
+    const flyout = element("panel-show").getBoundingClientRect();
+    expect(flyout.left).toBeGreaterThanOrEqual(panel.right - MAX_OVERLAP);
   });
 });

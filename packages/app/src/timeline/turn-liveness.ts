@@ -4,7 +4,7 @@ export interface ActiveTurnIdentity {
 }
 
 export type TurnLiveness =
-  | { phase: "idle"; cancellationRequestId: number | null }
+  | { phase: "idle"; cancellationRequestId: number | null; closedTurnId?: string }
   | {
       phase: "open";
       turnId: string | null;
@@ -42,8 +42,15 @@ export function applyTurnLivenessTransition(
   const next = transitions.reduce(reduceTurnLiveness, current);
   if (next === current) return turns as Map<string, TurnLiveness>;
   const updated = new Map(turns);
-  if (next.phase === "idle" && next.cancellationRequestId === null) updated.delete(agentId);
-  else updated.set(agentId, next);
+  if (
+    next.phase === "idle" &&
+    next.cancellationRequestId === null &&
+    next.closedTurnId === undefined
+  ) {
+    updated.delete(agentId);
+  } else {
+    updated.set(agentId, next);
+  }
   return updated;
 }
 
@@ -52,6 +59,16 @@ export interface TurnPresentation {
   isCancelling: boolean;
   startedAt: Date | null;
   turnId: string | null;
+}
+
+/**
+ * The turn a chat's messages were captured during, kept until the chat has caught up past it.
+ * While it is held and the agent reads idle, the messages on screen may be older than the turn's
+ * end, so the chat cannot claim the turn is finished yet.
+ */
+export interface UnsettledTurn {
+  turnId: string | null;
+  startedAt: Date | null;
 }
 
 export function resolveTurnPresentation(
@@ -74,6 +91,24 @@ export function resolveTurnPresentation(
   };
 }
 
+/**
+ * What a chat shows for its turn. It differs from the true status only while the agent has
+ * finished and the chat's messages have not caught up: the chat keeps showing the running turn, so
+ * the completed footer can land with the messages it belongs to.
+ */
+export function resolveTimelineTurnPresentation(
+  turn: TurnPresentation,
+  unsettledTurn: UnsettledTurn | undefined,
+): TurnPresentation {
+  if (turn.isActive || !unsettledTurn) return turn;
+  return {
+    isActive: true,
+    isCancelling: false,
+    startedAt: unsettledTurn.startedAt,
+    turnId: unsettledTurn.turnId,
+  };
+}
+
 function closeTurn(current: TurnLiveness, turnId: string | null): TurnLiveness {
   // COMPAT(agentTurnIdentity): added in v0.2.6, remove after 2027-01-31 once daemon floor >= v0.2.6.
   const targetsDifferentIdentifiedTurn =
@@ -81,7 +116,14 @@ function closeTurn(current: TurnLiveness, turnId: string | null): TurnLiveness {
     turnId !== null &&
     current.turnId !== null &&
     turnId !== current.turnId;
-  return targetsDifferentIdentifiedTurn ? current : TURN_LIVENESS_IDLE;
+  if (targetsDifferentIdentifiedTurn) return current;
+  // Remember the closed turn id until a newer turn opens or destructive_close resets liveness,
+  // so a lagging running snapshot (even after an empty directory catch-up) cannot re-open a turn
+  // the stream already ended.
+  const closedTurnId = turnId ?? (current.phase === "open" ? current.turnId : current.closedTurnId);
+  return closedTurnId
+    ? { phase: "idle", cancellationRequestId: null, closedTurnId }
+    : TURN_LIVENESS_IDLE;
 }
 
 function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLiveness {
@@ -119,7 +161,24 @@ export function reduceTurnLiveness(
     return closeTurn(current, transition.turnId);
   }
 
-  const activeTurn = transition.type === "snapshot" ? transition.activeTurn : transition.turn;
-  if (!activeTurn) return TURN_LIVENESS_IDLE;
-  return openTurn(current, activeTurn);
+  if (transition.type === "snapshot") {
+    if (!transition.activeTurn) {
+      if (current.phase === "idle") {
+        return current.cancellationRequestId === null
+          ? current
+          : { ...current, cancellationRequestId: null };
+      }
+      return TURN_LIVENESS_IDLE;
+    }
+    if (
+      current.phase === "idle" &&
+      current.closedTurnId !== undefined &&
+      transition.activeTurn.turnId === current.closedTurnId
+    ) {
+      return current;
+    }
+    return openTurn(current, transition.activeTurn);
+  }
+
+  return openTurn(current, transition.turn);
 }

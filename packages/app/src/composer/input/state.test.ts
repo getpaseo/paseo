@@ -196,9 +196,16 @@ describe("dictation transcript behavior", () => {
 
 describe("composer send behavior", () => {
   it("sends immediately when queue mode cannot advance past a permission", () => {
-    expect(resolveActiveSendBehavior("queue", true)).toBe("interrupt");
-    expect(resolveActiveSendBehavior("queue", false)).toBe("queue");
-    expect(resolveActiveSendBehavior("steer", true)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, true)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("queue", false, true)).toBe("queue");
+    expect(resolveActiveSendBehavior("steer", true, true)).toBe("steer");
+  });
+
+  it("steers instead of queueing on a host without a message queue, keeping the turn", () => {
+    expect(resolveActiveSendBehavior("queue", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, false)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("steer", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("interrupt", false, false)).toBe("interrupt");
   });
 
   function actions() {
@@ -603,12 +610,14 @@ describe("retained selection", () => {
 });
 
 describe("fullscreen glyph rail", () => {
-  it("nudges 16px fullscreen glyphs onto the Send arrow's ink edge", () => {
-    expect(
-      resolveGlyphRailOffset({ controlSize: 28, sendIconSize: 16, glyphIconSize: 16 }),
-    ).toBeCloseTo(4 / 3);
-    expect(
-      resolveGlyphRailOffset({ controlSize: 28, sendIconSize: 20, glyphIconSize: 16 }),
-    ).toBeCloseTo(1 / 6);
+  it.each([
+    { controlSize: 28, glyphIconSize: 16 },
+    { controlSize: 44, glyphIconSize: 20 },
+  ])("puts the visible fullscreen edge on the text rail ($controlSize)", (geometry) => {
+    const offset = resolveGlyphRailOffset(geometry);
+    // Maximize2 and Minimize2 reach x21 in a 24-unit viewBox, with a 2-unit stroke.
+    const inkInset =
+      (geometry.controlSize - geometry.glyphIconSize) / 2 + (geometry.glyphIconSize * 2) / 24;
+    expect(offset + inkInset).toBeCloseTo(0);
   });
 });

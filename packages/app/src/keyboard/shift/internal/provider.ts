@@ -1,4 +1,4 @@
-import { createElement, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createElement, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import type { ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -8,7 +8,6 @@ import {
 } from "react-native-keyboard-controller";
 import {
   useAnimatedStyle,
-  useAnimatedReaction,
   useDerivedValue,
   useSharedValue,
   type SharedValue,
@@ -20,7 +19,7 @@ import {
   reserveKeyboardLayoutShift,
   shouldReconcileHiddenKeyboardEnd,
 } from "./policy";
-import { KeyboardShiftContext, SettledKeyboardShiftContext, useKeyboardShift } from "./context";
+import { KeyboardShiftContext, KeyboardTargetShiftContext, useKeyboardShift } from "./context";
 
 type KeyboardShiftMode = "translate" | "padding";
 
@@ -31,11 +30,7 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
   const isIos = Platform.OS === "ios";
   const isMoving = useSharedValue(false);
   const layoutShift = useSharedValue(0);
-  const [settledShift, setSettledShift] = useState(0);
-  const publishSettledShift = useCallback((nextShift: number) => {
-    setSettledShift((currentShift) => (currentShift === nextShift ? currentShift : nextShift));
-  }, []);
-
+  const [targetShift, setTargetShift] = useState(0);
   useEffect(() => {
     bottomInset.value = insets.bottom;
   }, [bottomInset, insets.bottom]);
@@ -68,6 +63,7 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
           phase: "start",
         });
         isMoving.value = true;
+        scheduleOnRN(setTargetShift, target);
       },
       onEnd: (event) => {
         "worklet";
@@ -88,19 +84,10 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
           keyboardProgress.value = 0;
         }
         isMoving.value = false;
+        scheduleOnRN(setTargetShift, target);
       },
     },
     [bottomInset, isIos, isMoving, keyboardHeight, keyboardProgress, layoutShift],
-  );
-
-  useAnimatedReaction(
-    () => ({ moving: isMoving.value, shift: shift.value }),
-    (current, previous) => {
-      if (!current.moving && (previous === null || previous.moving)) {
-        scheduleOnRN(publishSettledShift, current.shift);
-      }
-    },
-    [isMoving, publishSettledShift, shift],
   );
 
   const value = useMemo(
@@ -116,7 +103,7 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
   return createElement(
     KeyboardShiftContext.Provider,
     { value },
-    createElement(SettledKeyboardShiftContext.Provider, { value: settledShift }, children),
+    createElement(KeyboardTargetShiftContext.Provider, { value: targetShift }, children),
   );
 }
 

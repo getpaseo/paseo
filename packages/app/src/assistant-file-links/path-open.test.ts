@@ -55,6 +55,47 @@ it("keeps unavailable probes and external paths on the existing file-open path",
   }
 });
 
+it("opens an existing absolute folder outside the workspace without a trailing slash", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "outside-folder-link-"));
+  roots.push(root);
+  const workspaceRoot = path.join(root, "workspace");
+  const folder = path.join(root, "reports").split(path.sep).join("/");
+  const file = path.join(root, "notes.txt").split(path.sep).join("/");
+  await mkdir(workspaceRoot);
+  await mkdir(folder);
+  await writeFile(file, "notes");
+
+  const { classifyForResolution } = await import("./resolver");
+  const { resolveInlinePathDestination } = await import("./path-open");
+  const client = {
+    listDirectory: (cwd: string, requestedPath: string) => {
+      const absolute = path.resolve(cwd, requestedPath);
+      if (path.relative(cwd, absolute).split(path.sep)[0] === "..") {
+        throw new Error("Access outside of workspace is not allowed");
+      }
+      return readdir(absolute);
+    },
+    getDirectorySuggestions: async () => ({ entries: [], error: null }),
+  };
+  const destination = async (href: string) => {
+    const resolution = classifyForResolution({ href, text: "Open path" }, { workspaceRoot });
+    if (resolution.kind !== "resolved" || resolution.value.kind !== "file") {
+      throw new Error("Expected an explicit path link");
+    }
+    return resolveInlinePathDestination({ target: resolution.value.target, workspaceRoot, client });
+  };
+
+  await expect(destination(file)).resolves.toMatchObject({
+    kind: "file",
+    location: { path: file },
+  });
+  await expect(destination(folder + "/")).resolves.toEqual({
+    kind: "outsideDirectory",
+    path: folder,
+  });
+  await expect(destination(folder)).resolves.toEqual({ kind: "outsideDirectory", path: folder });
+});
+
 it("ignores an older probe after a newer file link opens", async () => {
   const { createInlinePathOpener } = await import("./path-open");
   let rejectProbe!: (error: Error) => void;
@@ -64,7 +105,10 @@ it("ignores an older probe after a newer file link opens", async () => {
   const opened: string[] = [];
   const opener = createInlinePathOpener({
     workspaceRoot: "/repo",
-    client: { listDirectory: () => pendingProbe },
+    client: {
+      listDirectory: () => pendingProbe,
+      getDirectorySuggestions: async () => ({ entries: [], error: null }),
+    },
     openFile: (location) => {
       opened.push(location.path);
     },
@@ -91,7 +135,10 @@ it("ignores a pending probe when its view is left", async () => {
   const opened: string[] = [];
   const opener = createInlinePathOpener({
     workspaceRoot: "/repo",
-    client: { listDirectory: () => pendingProbe },
+    client: {
+      listDirectory: () => pendingProbe,
+      getDirectorySuggestions: async () => ({ entries: [], error: null }),
+    },
     openFile: (location) => {
       opened.push(location.path);
     },
@@ -129,4 +176,46 @@ it("sends folders outside the workspace away from the workspace Files panel", as
   }
   expect(outsideFolders).toEqual(["~/Downloads/contracts", "/tmp/reports"]);
   expect(workspaceFolders).toEqual(["docs"]);
+});
+
+it("keeps a later selection when an earlier nested-file lookup finishes last", async () => {
+  const { createInlinePathOpener } = await import("./path-open");
+  const lookup = Promise.withResolvers<{
+    entries: Array<{ path: string; kind: "file" }>;
+    error: null;
+  }>();
+  const queries: string[] = [];
+  const opened: string[] = [];
+  const opener = createInlinePathOpener({
+    workspaceRoot: "/repo",
+    resolveRelativeFiles: true,
+    client: {
+      listDirectory: async () => {
+        throw new Error("Not a directory");
+      },
+      getDirectorySuggestions: async ({ query }: { query: string }) => {
+        queries.push(query);
+        return lookup.promise;
+      },
+    },
+    openFile: (location) => {
+      opened.push(location.path);
+    },
+    openDirectory: (directory) => {
+      opened.push(directory);
+    },
+    openOutsideDirectory: (directory) => {
+      opened.push(directory);
+    },
+  });
+  const earlier = opener.open(
+    { raw: "schema/x.md:2", path: "/repo/schema/x.md", lineStart: 2 },
+    "side",
+  );
+  await Promise.resolve();
+  expect(queries).toEqual(["schema/x.md"]);
+  await opener.open({ raw: "./guide.md:2", path: "/repo/guide.md", lineStart: 2 }, "side");
+  lookup.resolve({ entries: [{ path: "repo-a/schema/x.md", kind: "file" }], error: null });
+  await earlier;
+  expect(opened).toEqual(["guide.md"]);
 });

@@ -107,10 +107,18 @@ describe("shared agent descriptor", () => {
   });
 
   it("preserves own active, error and permission priorities above inherited work", () => {
-    expect(describeAgent({ hasActiveDescendants: true }).statusBucket).toBe("running");
-    expect(describeAgent({ status: "error", hasActiveDescendants: true }).statusBucket).toBe(
-      "failed",
-    );
+    expect(describeAgent({ hasActiveDescendants: true })).toMatchObject({
+      statusBucket: "running",
+      subtitle: "Codex agent",
+    });
+    expect(
+      describeAgent({
+        status: "error",
+        hasActiveDescendants: true,
+        requiresAttention: true,
+        attentionReason: "error",
+      }).statusBucket,
+    ).toBe("failed");
     expect(
       describeAgent({ status: "error", isTurnActive: true, hasActiveDescendants: true })
         .statusBucket,
@@ -118,6 +126,29 @@ describe("shared agent descriptor", () => {
     expect(
       describeAgent({ pendingPermissionCount: 1, hasActiveDescendants: true }).statusBucket,
     ).toBe("needs_input");
+  });
+
+  it("shows background work as running without making the turn active", () => {
+    expect(describeAgent({ backgroundWork: { count: 1 } })).toMatchObject({
+      statusBucket: "running",
+      subtitle: "Background work running",
+    });
+    expect(
+      describeAgent({
+        backgroundWork: { count: 1 },
+        attentionReason: "error",
+        requiresAttention: true,
+      }).statusBucket,
+    ).toBe("failed");
+    expect(describeAgent({ backgroundWork: { count: 1 }, status: "error" }).statusBucket).toBe(
+      "running",
+    );
+  });
+
+  it("localizes the background work detail", async () => {
+    await i18n.changeLanguage("zh-CN");
+    expect(describeAgent({ backgroundWork: { count: 1 } }).subtitle).toBe("后台任务运行中");
+    await i18n.changeLanguage("en");
   });
 
   it("surfaces pending permissions even while the turn is running", () => {

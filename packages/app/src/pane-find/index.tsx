@@ -116,7 +116,6 @@ const FindField = forwardRef<
       <TextInput
         ref={ref}
         autoFocus={autoFocus}
-        selectTextOnFocus
         initialValue={initialValue}
         onChangeText={onChangeText}
         onKeyPress={onKeyPress}
@@ -145,8 +144,6 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
   const controlSize = smallIconButtonChromeFrameSize(isCompact);
   const glyphSize = paneContentToolbarIconSize(isCompact);
   const rowHeight = Math.max(COLLAPSED_FIELD_HEIGHT, controlSize);
-  // Keep the replace actions on the same row height as the icon controls beside them.
-  const actionSize = isCompact ? "sm" : "xs";
   const input = useRef<EditingTextInputHandle>(null);
   const replacementInput = useRef<EditingTextInputHandle>(null);
   useLayoutEffect(() => {
@@ -163,6 +160,9 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
     input.current?.replaceText(text, { start: 0, end: text.length });
   }, []);
   useImperativeHandle(ref, () => ({ focus }), [focus]);
+  // Select here rather than with selectTextOnFocus: React Native Web defers that
+  // selection to a timer, which then swallows keys typed right after the shortcut.
+  useLayoutEffect(focus, [focus]);
 
   const onKeyPress = useCallback(
     (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
@@ -293,7 +293,7 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
             />
             <Button
               variant="ghost"
-              size={actionSize}
+              size="sm"
               style={styles.replaceAction}
               disabled={!canNavigate}
               onPress={replace.onReplace}
@@ -302,7 +302,7 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
             </Button>
             <Button
               variant="ghost"
-              size={actionSize}
+              size="sm"
               style={styles.replaceAction}
               disabled={!canNavigate}
               onPress={replace.onReplaceAll}
