@@ -676,6 +676,26 @@ test.each(["create_agent_request", "agent.create.request", "directory", "worktre
       expect((await client.fetchAgents()).entries).toEqual([]);
       expect((await client.fetchWorkspaces()).entries).toEqual([]);
       expect((await client.getPaseoWorktreeList({ cwd: directory })).worktrees).toEqual([]);
+      if (kind === "directory" || kind === "worktree") {
+        expect(response).toMatchObject({
+          payload: {
+            creation: {
+              phase: "failed",
+              outcomeUnknown: false,
+              failedStage: "workspace",
+            },
+          },
+        });
+        const receipt = await client.waitForCreation("workspace", "rejected-image", () => {});
+        expect(response).toMatchObject({ payload: { creation: receipt } });
+        const corrected = await client.createWorkspace({
+          idempotencyKey: "corrected-image",
+          source: { kind: "directory", path: directory },
+          agent: { provider: "codex", cwd: directory, initialPrompt: "Without image" },
+        });
+        expect(corrected.creation).toMatchObject({ phase: "completed", error: null });
+        expect((await client.fetchAgents()).entries).toHaveLength(1);
+      }
     } finally {
       peer.close();
       await client.close();

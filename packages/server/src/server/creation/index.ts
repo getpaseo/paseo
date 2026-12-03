@@ -31,6 +31,8 @@ interface CreationRequest {
   hasAgent: boolean;
   hasPrompt: boolean;
   exists: (kind: "workspace" | "agent", id: string) => Promise<boolean>;
+  /** Side-effect-free preparation, journaled before any resource provisioning. */
+  prepare?: () => Promise<void>;
   provision?: (
     workspaceId: string,
   ) => Promise<{ workspace: WorkspaceDescriptorPayload; setupSkippedReason?: string }>;
@@ -186,7 +188,10 @@ export class CreationService {
     record: Record,
     input: CreationInput,
   ): Promise<CreationSnapshot> {
+    let preparing = true;
     try {
+      await input.prepare?.();
+      preparing = false;
       if (input.provision && !record.snapshot.workspace) {
         record.inFlight = "workspace";
         await this.write(identity, record);
@@ -224,14 +229,17 @@ export class CreationService {
       record.inFlight = null;
       await this.publish(identity, record, { phase: "completed" });
     } catch (error) {
-      const stage = record.inFlight ?? "agent";
+      const stage =
+        record.inFlight ??
+        (input.kind === "workspace" && !record.snapshot.workspace ? "workspace" : "agent");
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
       const { code, rejectedBeforeProvision } = classifyCreationFailure(error);
       const unknown =
-        stage === "prompt" ||
-        (stage === "workspace" && !rejectedBeforeProvision) ||
-        (resourceId !== null && (await input.exists(stage, resourceId)));
+        !preparing &&
+        (stage === "prompt" ||
+          (stage === "workspace" && !rejectedBeforeProvision) ||
+          (resourceId !== null && (await input.exists(stage, resourceId))));
       // A failed provider startup with no registered resource can retry under the same ID.
       // A partially provisioned resource or an attempted prompt needs reconciliation.
       if (!unknown) record.inFlight = null;

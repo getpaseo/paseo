@@ -28,7 +28,7 @@ import {
   DEFAULT_CLIENT_CAPABILITIES,
   type TimelineSubscription,
 } from "./connection/index.js";
-import { CreationClient } from "./creation/index.js";
+import { CreationClient, CreationNotSentError } from "./creation/index.js";
 import type { CreationSnapshot, QueuedAgentMessagePayload } from "@getpaseo/protocol/messages";
 import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 import {
@@ -1377,13 +1377,7 @@ export class DaemonConnectionError extends Error {
   }
 }
 
-/** Creation failed locally before handing any creation to the transport. */
-export class CreationNotSentError extends Error {
-  constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.name = "CreationNotSentError";
-  }
-}
+export { CreationNotSentError } from "./creation/index.js";
 
 export class DaemonRpcError extends Error {
   readonly requestId: string;

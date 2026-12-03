@@ -5082,15 +5082,7 @@ export class Session {
     };
     try {
       const agentInput = request.agent;
-      const preResolvedAgentPrompt = agentInput
-        ? await resolveAgentPrompt({
-            paseoHome: this.paseoHome,
-            text: agentInput.initialPrompt?.trim() ?? "",
-            images: agentInput.images,
-            attachments: agentInput.attachments,
-            logger: this.sessionLogger,
-          })
-        : undefined;
+      let preResolvedAgentPrompt: ResolvedAgentPrompt | undefined;
       const creation = await this.creationService.create(
         {
           kind: "workspace",
@@ -5101,6 +5093,17 @@ export class Session {
           hasAgent: Boolean(agentInput),
           hasPrompt: hasInitialCreationPrompt(agentInput),
           exists: this.creationResourceExists,
+          prepare: async () => {
+            preResolvedAgentPrompt = agentInput
+              ? await resolveAgentPrompt({
+                  paseoHome: this.paseoHome,
+                  text: agentInput.initialPrompt?.trim() ?? "",
+                  images: agentInput.images,
+                  attachments: agentInput.attachments,
+                  logger: this.sessionLogger,
+                })
+              : undefined;
+          },
           provision: async (id) => {
             requireAgentAuthorization();
             const descriptor = await this.createRequestedWorkspace(

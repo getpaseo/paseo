@@ -1,4 +1,4 @@
-import { CreationClient } from "../../../../client/src/creation/index";
+import { CreationClient, CreationNotSentError } from "../../../../client/src/creation/index";
 import { describe, expect, it } from "vitest";
 import { draftCreationKey } from "./creation-key";
 import { createDraftCreations, DraftCreationOutcomeUnknownError } from "./creation-attempt";
@@ -1904,4 +1904,71 @@ it("lets an unchanged retained creation replay before checking occupancy when it
     }),
   ).toEqual({ kind: "create" });
   expect(checks).toBe(0);
+});
+
+it("keeps modern admission across an unsent automatic replay and reload", async () => {
+  const disk = storage();
+  const makeController = () =>
+    createDraftCreations({
+      storage: disk,
+      outcomeUnknownMessage: () => "Previous start is uncertain",
+      isNotSent: (error) => error instanceof CreationNotSentError,
+      onPersistenceError: () => {},
+    });
+  let started!: () => void;
+  const firstRequest = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let transmissions = 0;
+  const sdk = new CreationClient({
+    supports: () => true,
+    requestId: () => "automatic-replay",
+    request: async () => {
+      if (++transmissions === 1) {
+        started();
+        throw Object.assign(new Error("Disconnected"), { code: "DAEMON_CONNECTION_LOST" });
+      }
+      throw new CreationNotSentError(new Error("Replay canceled"));
+    },
+    observe: (_kind, _key, next) => {
+      next(null);
+      return () => {};
+    },
+    legacyAgent: async () => {
+      throw new Error("Unexpected legacy call");
+    },
+    legacyWorkspace: async () => {
+      throw new Error("Unexpected legacy call");
+    },
+  });
+  const initialRequest = {
+    ...worktreeRequest,
+    source: { kind: "directory" as const, path: "/repo" },
+  };
+  const result = makeController().submit({
+    ...scope,
+    kind: "workspace",
+    request: initialRequest,
+    send: (options) => sdk.createWorkspace({ ...initialRequest, ...options }),
+  });
+  const rejected = expect(result).rejects.toThrow("Replay canceled");
+  await firstRequest;
+  await sdk.settleRequests();
+  sdk.reconnect();
+  await rejected;
+  await expect(
+    makeController().submit({
+      ...scope,
+      kind: "workspace",
+      request: {
+        ...initialRequest,
+        agent: { ...initialRequest.agent, initialPrompt: "Edited task" },
+      },
+      send: async () => {
+        throw new Error("Duplicate creation escaped admission");
+      },
+    }),
+  ).rejects.toThrow(DraftCreationOutcomeUnknownError);
+  expect(transmissions).toBe(2);
+  sdk.close();
 });

@@ -5,7 +5,7 @@ import type {
   WorkspaceDescriptorPayload,
   WorkspaceCreateResponse,
 } from "@getpaseo/protocol/messages";
-import { CreationClient, type CreationResult } from "./index.js";
+import { CreationClient, CreationNotSentError, type CreationResult } from "./index.js";
 
 const workspace: WorkspaceDescriptorPayload = {
   id: "wks_0123456789abcdef",
@@ -279,3 +279,37 @@ test("an ambiguous legacy result or transport error does not publish conclusive 
   ).rejects.toThrow("Disconnected");
   expect(events).toEqual([]);
 });
+
+test.each([false, true])(
+  "an unsent replay preserves uncertainty from the original transmission (still pending: %s)",
+  async (pending) => {
+    let requests = 0;
+    const client = new CreationClient({
+      supports: () => true,
+      requestId: () => "replayed",
+      request: async () => {
+        if (++requests === 1) {
+          if (pending) return new Promise<CreationResult>(() => {});
+          throw Object.assign(new Error("Disconnected"), { code: "DAEMON_CONNECTION_LOST" });
+        }
+        throw new CreationNotSentError(new Error("Replay canceled before write"));
+      },
+      observe: (_kind, _key, next) => {
+        next(null);
+        return () => {};
+      },
+      legacyAgent: async () => agent,
+      legacyWorkspace: async () => ({ requestId: "unused", error: null, workspace }),
+    });
+    const result = client.createWorkspace({ source: { kind: "directory", path: "/project" } });
+    const outcome = result.catch((error: unknown) => error);
+    await Promise.resolve();
+    client.reconnect();
+    const error = await outcome;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(CreationNotSentError);
+    expect(error).toMatchObject({ cause: expect.any(CreationNotSentError) });
+    expect(requests).toBe(2);
+    client.close();
+  },
+);

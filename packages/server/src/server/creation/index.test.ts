@@ -599,3 +599,51 @@ test.each([
     errorCode: code,
   });
 });
+
+test("preparation failures persist a conclusive receipt before any workspace is provisioned", async () => {
+  const f = await fixture();
+  f.input.prepare = async () => {
+    throw new Error("Rejected image");
+  };
+  const failed = await f.service.create(f.input);
+  expect(failed).toMatchObject({
+    phase: "failed",
+    failedStage: "workspace",
+    outcomeUnknown: false,
+    error: "Rejected image",
+  });
+  expect(f.calls).toEqual([]);
+  const restarted = new CreationService(f.directory, silentLogger);
+  const receipt = await restarted.subscribe("workspace", f.input.key, () => {});
+  expect(receipt.snapshot).toEqual(failed);
+  receipt.unsubscribe();
+  f.input.prepare = async () => {};
+  f.provider.resolve();
+  expect(await restarted.create(f.input)).toMatchObject({ phase: "completed", error: null });
+  expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
+});
+
+test("workspace preparation is journaled and coalesced before any resource side effects", async () => {
+  const f = await fixture();
+  const entered = deferred();
+  const release = deferred();
+  let preparations = 0;
+  f.input.prepare = async () => {
+    preparations++;
+    entered.resolve();
+    await release.promise;
+  };
+  const first = f.service.create(f.input);
+  await entered.promise;
+  const duplicate = f.service.create(f.input);
+  const receipt = await f.service.subscribe("workspace", f.input.key, () => {});
+  expect(receipt.snapshot).toMatchObject({ phase: "accepted", workspaceId: workspace.id });
+  expect(f.calls).toEqual([]);
+  release.resolve();
+  f.provider.resolve();
+  expect(await first).toMatchObject({ phase: "completed" });
+  expect(await duplicate).toEqual(await first);
+  expect(preparations).toBe(1);
+  expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
+  receipt.unsubscribe();
+});
