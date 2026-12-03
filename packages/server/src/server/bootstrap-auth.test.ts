@@ -316,26 +316,36 @@ describe("daemon bearer auth", () => {
     }
   });
 
-  test("rejects a learned direct connection with the wrong daemon key", async () => {
+  test("accepts the paired key and rejects a different key on the same direct daemon", async () => {
     const daemonHandle = await createTestPaseoDaemon();
-    const client = new DaemonClient({
-      url: `ws://127.0.0.1:${daemonHandle.port}/ws?secure=1`,
-      clientId: "wrong-learned-key",
-      clientType: "browser",
-      e2ee: {
-        enabled: true,
-        daemonPublicKeyB64: exportPublicKey(generateKeyPair().publicKey),
-        minimumMode: "protected",
-      },
-      webSocketFactory: (url, options) =>
-        new WebSocket(url, options?.protocols, { headers: options?.headers }),
-      reconnect: { enabled: false },
-    });
+    const storedKey = JSON.parse(
+      await readFile(join(daemonHandle.paseoHome, "daemon-keypair.json"), "utf8"),
+    ) as { publicKeyB64: string };
+    const createClient = (clientId: string, daemonPublicKeyB64: string) =>
+      new DaemonClient({
+        url: `ws://127.0.0.1:${daemonHandle.port}/ws?secure=1`,
+        clientId,
+        clientType: "browser",
+        e2ee: { enabled: true, daemonPublicKeyB64, minimumMode: "protected" },
+        webSocketFactory: (url, options) =>
+          new WebSocket(url, options?.protocols, { headers: options?.headers }),
+        reconnect: { enabled: false },
+      });
+    const validClient = createClient("right-learned-key", storedKey.publicKeyB64);
+    const wrongClient = createClient(
+      "wrong-learned-key",
+      exportPublicKey(generateKeyPair().publicKey),
+    );
     try {
-      await expect(client.connect()).rejects.toThrow();
-      expect(client.getLastServerInfoMessage()).toBeNull();
+      await validClient.connect();
+      expect(validClient.getLastServerInfoMessage()?.serverId).toBe(
+        daemonHandle.daemon.getServerId(),
+      );
+      await expect(wrongClient.connect()).rejects.toThrow("E2EE handshake failed");
+      expect(wrongClient.getLastServerInfoMessage()).toBeNull();
     } finally {
-      await client.close();
+      await validClient.close();
+      await wrongClient.close();
       await daemonHandle.close();
     }
   });
