@@ -7849,6 +7849,54 @@ test.each([undefined, true] as const)(
   },
 );
 
+test("a native archive that ignores abort stays ordered with archive retry and restore", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "uncancelable-native-archive-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const archive = vi.fn<NonNullable<AgentClient["archiveNativeSession"]>>().mockResolvedValue(true);
+  const restore = vi
+    .fn<NonNullable<AgentClient["unarchiveNativeSession"]>>()
+    .mockResolvedValue(true);
+  const client = Object.assign(new TestAgentClient(), {
+    archiveNativeSession: archive,
+    unarchiveNativeSession: restore,
+  });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    rescueTimeouts: { nativeArchiveSessionMs: 10 },
+    logger,
+  });
+  const { id } = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
+  const { archivedAt } = await manager.archiveAgent(id);
+  const releaseNativeArchive = Promise.withResolvers<boolean>();
+  try {
+    const record = (await storage.get(id))!;
+    await storage.upsert({ ...record, pendingNativeRestore: true });
+    archive.mockClear().mockImplementation(() => releaseNativeArchive.promise);
+    await manager.reconcilePendingSendRestores();
+    expect(archive.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    await expect(manager.archiveAgent(id)).resolves.toEqual({ archivedAt });
+    await expect(manager.unarchiveSnapshot(id)).rejects.toThrow(
+      "Timed out waiting for pending native archive",
+    );
+    expect(archive).toHaveBeenCalledTimes(1);
+    expect(restore).not.toHaveBeenCalled();
+    expect(await storage.get(id)).toMatchObject({ archivedAt, pendingNativeRestore: true });
+
+    releaseNativeArchive.resolve(true);
+    await expect(manager.unarchiveSnapshot(id)).resolves.toBe(true);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect((await storage.get(id))?.archivedAt).toBeNull();
+    expect((await storage.get(id))?.pendingNativeRestore).toBeUndefined();
+  } finally {
+    releaseNativeArchive.resolve(true);
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("archiving an unloaded agent retries pending native archive cleanup", async () => {
   const fixture = await setupFailedInteractiveRestore();
   try {

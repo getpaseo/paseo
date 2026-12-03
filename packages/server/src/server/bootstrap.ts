@@ -115,7 +115,7 @@ import type { LocalSpeechProviderConfig } from "./speech/providers/local/config.
 import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
 import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
-import { AgentManager } from "./agent/agent-manager.js";
+import { AgentManager, type AgentManagerRescueTimeouts } from "./agent/agent-manager.js";
 import {
   createStoredAgentTimeline,
   timelineSchema,
@@ -396,6 +396,7 @@ export interface PaseoDaemonConfig {
   isDev?: boolean;
   agentClients: Partial<Record<AgentProvider, AgentClient>>;
   agentStoragePath: string;
+  agentRescueTimeouts?: AgentManagerRescueTimeouts;
   relayEnabled?: boolean;
   relayEnabledMutable?: boolean;
   relayRequireProtectedSecurity?: boolean;
@@ -1060,6 +1061,7 @@ async function assemblePaseoDaemon({
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const agentManager = new AgentManager({
+    rescueTimeouts: config.agentRescueTimeouts,
     pluginLifecycle: pluginRuntime,
     pluginSessions: pluginRuntime,
     clients: initialAgentManagerState.clients,

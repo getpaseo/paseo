@@ -1,9 +1,14 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { DaemonClient } from "../test-utils/daemon-client.js";
-import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { AgentStorage } from "../agent/agent-storage.js";
+import { sendPreparedPromptToAgent } from "../agent/agent-prompt.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import { withTimeout } from "../../utils/promise-timeout.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 
 const PROVIDER_ID = "closing-provider";
@@ -18,7 +23,10 @@ type CloseMode =
   // The provider answers the second prompt by closing the session.
   | "on-next-prompt";
 
-async function createClosingProviderPlugin(root: string, mode: CloseMode): Promise<string> {
+async function createClosingProviderPlugin(
+  root: string,
+  mode: CloseMode | "native-recovery",
+): Promise<string> {
   const directory = path.join(root, "plugin");
   await mkdir(directory, { recursive: true });
   await writeFile(
@@ -30,14 +38,27 @@ async function createClosingProviderPlugin(root: string, mode: CloseMode): Promi
   );
   await writeFile(
     path.join(directory, "index.server.ts"),
-    `import type {
+    `import { existsSync } from "node:fs";
+import { appendFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type {
   ProviderEvent,
   ProviderInput,
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 
-const CAPABILITIES = ["prompt.message", "session.persistence"];
 const MODE = ${JSON.stringify(mode)};
+const CONTROL_DIR = ${JSON.stringify(root)};
+const CAPABILITIES = ["prompt.message", "session.persistence"];
+if (MODE === "native-recovery") CAPABILITIES.push("session.archive", "session.unarchive");
+
+function hasFlag(name: string) {
+  return existsSync(join(CONTROL_DIR, name));
+}
+
+async function waitForRelease(name: string) {
+  while (!hasFlag(name)) await new Promise((resolve) => setTimeout(resolve, 10));
+}
 
 const provider: ProviderRegistration = {
   id: ${JSON.stringify(PROVIDER_ID)},
@@ -64,7 +85,28 @@ const provider: ProviderRegistration = {
           });
           return;
         }
+        if (input.type === "session.archive" || input.type === "session.unarchive") {
+          if (input.type === "session.archive" && hasFlag("fail-archive")) {
+            emit({
+              type: "request.failed",
+              requestId: input.requestId,
+              error: { message: "Simulated provider disconnect" },
+            });
+            return;
+          }
+          if (input.type === "session.archive" && hasFlag("hold-archive")) {
+            await writeFile(join(CONTROL_DIR, "archive-blocked"), "");
+            await waitForRelease("release-archive");
+          }
+          await appendFile(join(CONTROL_DIR, "native-events"), input.type + String.fromCharCode(10));
+          emit({ type: "request.completed", requestId: input.requestId });
+          return;
+        }
         if (input.type === "session.open") {
+          if (input.persistence && hasFlag("hold-open")) {
+            await writeFile(join(CONTROL_DIR, "open-blocked"), "");
+            await waitForRelease("release-open");
+          }
           emit({
             type: "session.opened",
             requestId: input.requestId,
@@ -191,3 +233,104 @@ test.each<CloseMode>(["after-turn", "after-failed-turn", "on-next-prompt"])(
   },
   60_000,
 );
+
+test("startup bounds native archive recovery and orders a later restore", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "plugin-provider-native-recovery-"));
+  const flag = (name: string) => path.join(root, name);
+  const logger = createTestLogger();
+  const pluginDirectory = await createClosingProviderPlugin(root, "native-recovery");
+  const workspace = path.join(root, "workspace");
+  await mkdir(workspace, { recursive: true });
+  const options = {
+    paseoHomeRoot: path.join(root, "daemon"),
+    staticDir: path.join(root, "static"),
+    cleanup: false,
+    pluginsEnabled: true,
+    plugins: {
+      [PLUGIN_ID]: { source: "directory" as const, path: pluginDirectory, enabled: true },
+    },
+    agentRescueTimeouts: { nativeArchiveSessionMs: 50 },
+  };
+  const connect = async (daemon: TestPaseoDaemon) => {
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: "0.9.1",
+    });
+    onTestFinished(() => client.close());
+    await client.connect();
+    return client;
+  };
+
+  let first: TestPaseoDaemon | undefined;
+  let restarting: Promise<TestPaseoDaemon> | undefined;
+  let sending: Promise<unknown> | undefined;
+  try {
+    first = await createTestPaseoDaemon(options);
+    const client = await connect(first);
+    const { id } = await client.createAgent({
+      provider: PROVIDER_ID,
+      model: "closing-model",
+      cwd: workspace,
+    });
+    const { agentManager, agentStorage } = first.daemon;
+    const { archivedAt } = await agentManager.archiveAgent(id);
+    await writeFile(flag("hold-open"), "");
+    await writeFile(flag("fail-archive"), "");
+
+    sending = sendPreparedPromptToAgent({
+      agentManager,
+      agentStorage,
+      agentId: id,
+      prompt: "Interrupted restore",
+      logger,
+    });
+    const rejectedSend = expect(sending).rejects.toThrow("Agent manager is shutting down");
+    void rejectedSend.catch(() => undefined);
+    await expect.poll(() => existsSync(flag("open-blocked"))).toBe(true);
+    const storagePath = first.config.agentStoragePath;
+    const readStored = async () => new AgentStorage(storagePath, logger).get(id);
+    expect(await readStored()).toMatchObject({ archivedAt, pendingNativeRestore: true });
+    agentManager.prepareForShutdown();
+    await writeFile(flag("release-open"), "");
+    await rejectedSend;
+    await client.close();
+    await first.close();
+    first = undefined;
+    expect(await readStored()).toMatchObject({ archivedAt, pendingNativeRestore: true });
+
+    await rm(flag("hold-open"));
+    await rm(flag("fail-archive"));
+    await writeFile(flag("native-events"), "");
+    await writeFile(flag("hold-archive"), "");
+    restarting = createTestPaseoDaemon(options);
+    const next = await withTimeout(restarting, 10_000, "Daemon startup waited for native archive");
+    const nextClient = await connect(next);
+    expect(existsSync(flag("archive-blocked"))).toBe(true);
+    expect(await readStored()).toMatchObject({ archivedAt, pendingNativeRestore: true });
+    await expect(next.daemon.agentManager.unarchiveSnapshot(id)).rejects.toThrow(
+      /Timed out (restoring native session|waiting for pending native archive)/,
+    );
+    expect(await readFile(flag("native-events"), "utf8")).toBe("");
+    expect(await readStored()).toMatchObject({ archivedAt, pendingNativeRestore: true });
+
+    await writeFile(flag("release-archive"), "");
+    await expect.poll(() => readFile(flag("native-events"), "utf8")).toBe("session.archive\n");
+    await expect(next.daemon.agentManager.unarchiveSnapshot(id)).resolves.toBe(true);
+    await nextClient.sendMessage(id, "Restore after native archive");
+    expect((await nextClient.waitForFinish(id, 10_000)).status).toBe("idle");
+    expect(await readStored()).toMatchObject({ archivedAt: null });
+    expect((await readStored())?.pendingNativeRestore).toBeUndefined();
+    expect(await readFile(flag("native-events"), "utf8")).toBe(
+      "session.archive\nsession.unarchive\n",
+    );
+    await nextClient.close();
+  } finally {
+    await writeFile(flag("release-open"), "");
+    await writeFile(flag("release-archive"), "");
+    await Promise.allSettled([sending]);
+    await first?.close();
+    const next = await restarting?.catch(() => undefined);
+    await next?.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 40_000);

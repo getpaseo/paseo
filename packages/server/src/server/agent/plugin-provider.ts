@@ -73,7 +73,13 @@ import type {
   AgentClientDiagnosticContext,
   ConversationRewindCut,
 } from "./agent-sdk-types.js";
-import { RewindAppliedError, RewindNotAppliedError } from "./agent-sdk-types.js";
+import {
+  NATIVE_ARCHIVE_SESSION_TIMEOUT_MS,
+  RewindAppliedError,
+  RewindNotAppliedError,
+} from "./agent-sdk-types.js";
+import { raceProviderRefreshAbort as raceAbort } from "./provider-refresh-deadline.js";
+import { withTimeout } from "../../utils/promise-timeout.js";
 import {
   resolveProviderLaunch,
   checkProviderLaunchAvailable,
@@ -185,6 +191,17 @@ function toProviderLaunch(launch: ProviderInstallationLaunch): ProviderLaunch {
   return { command: launch.command, args: launch.args, env: launch.env };
 }
 
+function nativePersistenceKey(persistence: ProviderPersistence): string {
+  return JSON.stringify(persistence, (_key, value: unknown) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, (value as Record<string, unknown>)[key]]),
+    );
+  });
+}
+
 class ProviderRuntime {
   private connection: ProviderConnection | null = null;
   connectedLaunch: ProviderLaunch | undefined;
@@ -202,6 +219,8 @@ class ProviderRuntime {
     ) => void
   >();
   private readonly requests = new Map<string, PendingRequest>();
+  private readonly pendingUncanceledArchives = new Map<string, Promise<void>>();
+  private readonly pendingUncanceledRestores = new Map<string, Promise<void>>();
   private readonly sessionRequests = new Map<string, string>();
   private readonly pendingOpenDescendants = new Map<string, PendingOpenDescendantState>();
   private readonly pendingOpenDescendantsByRoot = new Map<
@@ -434,6 +453,7 @@ class ProviderRuntime {
   }
 
   async openSession(input: OpenProviderSessionInput): Promise<ProviderRuntimeSession> {
+    if (input.persistence) await this.waitForNativeOperationsBeforeOpen(input.persistence);
     if (this.sessions.has(input.sessionId)) {
       throw new Error(`Provider session already exists: ${input.sessionId}`);
     }
@@ -481,18 +501,69 @@ class ProviderRuntime {
     }
   }
 
-  async archive(persistence: ProviderPersistence): Promise<boolean> {
-    const connection = await this.getConnection();
-    if (!connection.capabilities.includes("session.archive")) return false;
-    await this.complete({ type: "session.archive", requestId: randomUUID(), persistence });
+  async archive(persistence: ProviderPersistence, signal?: AbortSignal): Promise<boolean> {
+    return this.updateNativeArchiveState("session.archive", persistence, signal);
+  }
+
+  async unarchive(persistence: ProviderPersistence, signal?: AbortSignal): Promise<boolean> {
+    return this.updateNativeArchiveState("session.unarchive", persistence, signal);
+  }
+
+  private async waitForNativeOperationsBeforeOpen(persistence: ProviderPersistence): Promise<void> {
+    const key = nativePersistenceKey(persistence);
+    const archive = this.pendingUncanceledArchives.get(key);
+    const restore = this.pendingUncanceledRestores.get(key);
+    if (!archive && !restore) return;
+    await withTimeout(
+      Promise.allSettled([archive, restore]),
+      NATIVE_ARCHIVE_SESSION_TIMEOUT_MS,
+      "Timed out waiting for pending native session operation before opening",
+    );
+  }
+
+  private async updateNativeArchiveState(
+    type: "session.archive" | "session.unarchive",
+    persistence: ProviderPersistence,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    signal?.throwIfAborted();
+    const connection = await raceAbort(signal, this.getConnection());
+    const key = nativePersistenceKey(persistence);
+    const archiving = type === "session.archive";
+    const pending = archiving ? this.pendingUncanceledArchives : this.pendingUncanceledRestores;
+    const opposite = archiving ? this.pendingUncanceledRestores : this.pendingUncanceledArchives;
+    const previous = opposite.get(key);
+    if (previous)
+      await raceAbort(
+        signal,
+        previous.catch(() => undefined),
+      );
+    signal?.throwIfAborted();
+    if (!connection.capabilities.includes(type)) return false;
+    const input = { type, requestId: randomUUID(), persistence };
+    if (connection.capabilities.includes("request.cancel")) {
+      await this.complete(input, signal);
+    } else {
+      await raceAbort(signal, this.joinUncancelableNativeRequest(pending, key, input));
+    }
     return true;
   }
 
-  async unarchive(persistence: ProviderPersistence): Promise<boolean> {
-    const connection = await this.getConnection();
-    if (!connection.capabilities.includes("session.unarchive")) return false;
-    await this.complete({ type: "session.unarchive", requestId: randomUUID(), persistence });
-    return true;
+  private joinUncancelableNativeRequest(
+    pending: Map<string, Promise<void>>,
+    key: string,
+    input: ProviderInput & { requestId: string },
+  ): Promise<void> {
+    const existing = pending.get(key);
+    if (existing) return existing;
+    // A caller can stop waiting, but the native write still owns this handle until it settles.
+    const operation = this.complete(input).then(() => undefined);
+    pending.set(key, operation);
+    const clear = () => {
+      if (pending.get(key) === operation) pending.delete(key);
+    };
+    void operation.then(clear, clear);
+    return operation;
   }
 
   close(): Promise<void> {
@@ -512,6 +583,8 @@ class ProviderRuntime {
     this.sessionListeners.clear();
     for (const request of this.requests.values()) request.reject(new Error("Provider closed"));
     this.requests.clear();
+    this.pendingUncanceledArchives.clear();
+    this.pendingUncanceledRestores.clear();
     this.closePromise = Promise.all([
       connection?.close(),
       connecting?.then(
@@ -553,8 +626,8 @@ class ProviderRuntime {
     };
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      await connection.send(input);
-      return await pending.promise;
+      const [, reply] = await Promise.all([connection.send(input), pending.promise]);
+      return reply;
     } catch (error) {
       this.requests.delete(input.requestId);
       throw error;
@@ -1354,12 +1427,18 @@ class PluginAgentClient implements AgentClient {
     };
   }
 
-  async archiveNativeSession(handle: AgentPersistenceHandle): Promise<boolean> {
-    return this.runtime.archive(decodePersistence(handle));
+  async archiveNativeSession(
+    handle: AgentPersistenceHandle,
+    options?: { signal?: AbortSignal },
+  ): Promise<boolean> {
+    return this.runtime.archive(decodePersistence(handle), options?.signal);
   }
 
-  async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<boolean> {
-    return this.runtime.unarchive(decodePersistence(handle));
+  async unarchiveNativeSession(
+    handle: AgentPersistenceHandle,
+    options?: { signal?: AbortSignal },
+  ): Promise<boolean> {
+    return this.runtime.unarchive(decodePersistence(handle), options?.signal);
   }
 
   async shutdown(): Promise<void> {

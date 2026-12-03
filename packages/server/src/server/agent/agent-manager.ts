@@ -36,6 +36,7 @@ import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
 import {
   AgentTurnStartCanceledError,
+  NATIVE_ARCHIVE_SESSION_TIMEOUT_MS,
   getAgentStreamEventTurnId,
   type AgentCapabilityFlags,
   type AgentClient,
@@ -376,6 +377,11 @@ interface NormalizeConfigOptions {
   purpose?: AgentResumePurpose;
 }
 
+interface PendingNativeOperation {
+  controller: AbortController;
+  result: Promise<boolean | void>;
+}
+
 interface TimeoutOptions {
   operation: Promise<void>;
   timeoutMs: number;
@@ -521,7 +527,8 @@ export interface ProviderAvailability {
   error: string | null;
 }
 
-interface AgentManagerRescueTimeouts {
+export interface AgentManagerRescueTimeouts {
+  nativeArchiveSessionMs?: number;
   reloadSessionCloseMs?: number;
   interruptSessionMs?: number;
 }
@@ -1256,6 +1263,8 @@ export class AgentManager {
   private readonly historySessions = new WeakSet<AgentSession>();
   private readonly committedInteractiveSessions = new WeakSet<AgentSession>();
   private readonly sendRestoreAttempts = new Map<string, symbol>();
+  private readonly pendingNativeArchives = new Map<string, PendingNativeOperation>();
+  private readonly pendingNativeRestores = new Map<string, PendingNativeOperation>();
   private readonly archivingParents = new Map<string, number>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly pendingSessionCloses = new WeakSet<AgentSession>();
@@ -1308,10 +1317,10 @@ export class AgentManager {
     this.timeline = options.timeline ?? new AgentTimeline();
     this.providerSubagents = new ProviderSubagentStore(this.timeline);
     this.idFactory = options.idFactory ?? (() => randomUUID());
-    this.registry = options?.registry;
-    this.onAgentAttention = options?.onAgentAttention;
+    this.registry = options.registry;
+    this.onAgentAttention = options.onAgentAttention;
     this.canRestoreAgentWorkspace = options.canRestoreAgentWorkspace;
-    this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
+    this.onWorkspaceStateMayHaveChanged = options.onWorkspaceStateMayHaveChanged;
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpAuthToken = options?.mcpAuthToken ?? null;
     this.configurePaseoTools(options);
@@ -1320,6 +1329,8 @@ export class AgentManager {
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
+      nativeArchiveSessionMs:
+        options.rescueTimeouts?.nativeArchiveSessionMs ?? NATIVE_ARCHIVE_SESSION_TIMEOUT_MS,
       reloadSessionCloseMs:
         options.rescueTimeouts?.reloadSessionCloseMs ?? RELOAD_SESSION_CLOSE_TIMEOUT_MS,
       interruptSessionMs:
@@ -4383,7 +4394,7 @@ export class AgentManager {
 
     let nextRecord: StoredAgentRecord;
     try {
-      await this.restoreNativeArchiveState(record.provider, record.persistence);
+      await this.restoreNativeSession(record.provider, record.persistence);
 
       const { pendingNativeRestore: _pendingNativeRestore, ...restoredRecord } = record;
       nextRecord = {
@@ -4466,11 +4477,12 @@ export class AgentManager {
         closedAgent = await this.closeAgentRuntime(agentId, undefined, { emitState: false });
       }
       const client = this.clients.get(record.provider);
+      await this.waitForPendingNativeArchive(record.provider, record.persistence);
       if (record.persistence && client?.unarchiveNativeSession) {
         const current = (await registry.get(agentId)) ?? record;
         pendingRecord = { ...current, pendingNativeRestore: true };
         await registry.upsert(pendingRecord);
-        const unarchived = await client.unarchiveNativeSession(record.persistence);
+        const unarchived = await this.restoreNativeSession(record.provider, record.persistence);
         // A skipped restore creates no new recovery intent. Preserve any older intent.
         if (unarchived === false && !current.pendingNativeRestore) {
           await registry.upsert(current);
@@ -8670,11 +8682,77 @@ export class AgentManager {
     return client;
   }
 
-  private async restoreNativeArchiveState(
+  private nativeOperationKey(provider: AgentProvider, persistence: AgentPersistenceHandle): string {
+    return JSON.stringify([provider, persistence.sessionId]);
+  }
+
+  private startNativeOperation(
+    pending: Map<string, PendingNativeOperation>,
+    key: string,
+    start: (signal: AbortSignal) => Promise<boolean | void>,
+  ): PendingNativeOperation {
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const controller = new AbortController();
+    const result = Promise.resolve().then(() => start(controller.signal));
+    const operation = { controller, result };
+    pending.set(key, operation);
+    const clear = () => {
+      if (pending.get(key) === operation) pending.delete(key);
+    };
+    void result.then(clear, clear);
+    return operation;
+  }
+
+  private async waitForPendingNativeOperation(
+    operation: PendingNativeOperation | undefined,
+    message: string,
+  ): Promise<void> {
+    if (!operation) return;
+    const result = await this.waitWithTimeout({
+      operation: operation.result.then(
+        () => undefined,
+        () => undefined,
+      ),
+      timeoutMs: this.rescueTimeouts.nativeArchiveSessionMs,
+    });
+    if (result === "timed_out") throw new Error(message);
+  }
+
+  private async waitForPendingNativeArchive(
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
   ): Promise<void> {
-    if (persistence) await this.clients.get(provider)?.unarchiveNativeSession?.(persistence);
+    if (!persistence) return;
+    await this.waitForPendingNativeOperation(
+      this.pendingNativeArchives.get(this.nativeOperationKey(provider, persistence)),
+      "Timed out waiting for pending native archive",
+    );
+  }
+
+  private async restoreNativeSession(
+    provider: AgentProvider,
+    persistence: AgentPersistenceHandle | null | undefined,
+  ): Promise<boolean | void> {
+    if (!persistence) return;
+    await this.waitForPendingNativeArchive(provider, persistence);
+    const client = this.clients.get(provider);
+    const restore = client?.unarchiveNativeSession?.bind(client);
+    if (!restore) return;
+
+    const operation = this.startNativeOperation(
+      this.pendingNativeRestores,
+      this.nativeOperationKey(provider, persistence),
+      (signal) => restore(persistence, { signal }),
+    );
+    const result = await this.waitWithTimeout({
+      operation: operation.result.then(() => undefined),
+      timeoutMs: this.rescueTimeouts.nativeArchiveSessionMs,
+    });
+    if (result === "completed") return await operation.result;
+    const error = new Error("Timed out restoring native session");
+    operation.controller.abort(error);
+    throw error;
   }
 
   private async tryArchiveNativeSession(
@@ -8684,10 +8762,27 @@ export class AgentManager {
   ): Promise<boolean> {
     if (!persistence) return true;
     const client = this.clients.get(provider);
-    if (!client?.archiveNativeSession) return !options?.requireProvider;
+    const archive = client?.archiveNativeSession?.bind(client);
+    if (!archive) return !options?.requireProvider;
     try {
-      const archived = await client.archiveNativeSession(persistence);
-      return archived !== false || !options?.requireProvider;
+      const key = this.nativeOperationKey(provider, persistence);
+      await this.waitForPendingNativeOperation(
+        this.pendingNativeRestores.get(key),
+        "Timed out waiting for pending native restore",
+      );
+      const operation = this.startNativeOperation(this.pendingNativeArchives, key, (signal) =>
+        archive(persistence, { signal }),
+      );
+      const result = await this.waitWithTimeout({
+        operation: operation.result.then(() => undefined),
+        timeoutMs: this.rescueTimeouts.nativeArchiveSessionMs,
+      });
+      if (result === "timed_out") {
+        const error = new Error("Timed out archiving native session");
+        operation.controller.abort(error);
+        throw error;
+      }
+      return (await operation.result) !== false || !options?.requireProvider;
     } catch (error) {
       this.logger.warn(
         { error, provider, sessionId: persistence.sessionId },
