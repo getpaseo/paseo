@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { z } from "zod";
-import Ajv from "ajv";
+import Ajv2020 from "ajv/dist/2020.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -82,7 +82,7 @@ describe("OpenCodeBridge", () => {
     temporaryDirectories.push(paseoHome);
     const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
     const catalog = createCatalog();
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     await bridge.start();
     const unbind = bridge.bindSession({ sessionId: "bound", env: {}, tools: catalog });
     bridge.bindSession({ sessionId: "disabled", env: {} });
@@ -105,11 +105,15 @@ describe("OpenCodeBridge", () => {
               inputSchema: serializePaseoToolInputParameters(catalog.getTool("echo_context")!),
             },
           ],
+          mcpTools: [],
         },
       };
       expect(await discover("")).toEqual(expected);
       expect(await discover("?sessionID=bound")).toEqual(expected);
-      expect(await discover("?sessionID=disabled")).toEqual({ status: 200, body: { tools: [] } });
+      expect(await discover("?sessionID=disabled")).toEqual({
+        status: 200,
+        body: { tools: [], mcpTools: [] },
+      });
       const missing = {
         status: 404,
         body: { error: "OpenCode session is not bound to a Paseo agent" },
@@ -144,7 +148,7 @@ describe("OpenCodeBridge", () => {
         return { content: [{ type: "text", text: "Plugin action complete" }] };
       },
     };
-    bridge.setManifestCatalog(builtin);
+    bridge.setManifestCatalogFactory(() => builtin);
     await bridge.start();
     bridge.bindSession({ sessionId: "author/one", env: {}, tools: author });
     bridge.bindSession({ sessionId: "other", env: {}, tools: builtin });
@@ -246,7 +250,7 @@ describe("OpenCodeBridge", () => {
     };
     const bridge = new OpenCodeBridge({ paseoHome, logger });
     await bridge.start();
-    bridge.setManifestCatalog(createPaseoAgentToolManifest(dependencies));
+    bridge.setManifestCatalogFactory(() => createPaseoAgentToolManifest(dependencies));
     try {
       const parent = await agentManager.createAgent(
         { provider: "codex", cwd: paseoHome },
@@ -280,7 +284,7 @@ describe("OpenCodeBridge", () => {
           properties: { notifyOnFinish: { default: false } },
         });
       }
-      const ajv = new Ajv({ useDefaults: true, strict: false });
+      const ajv = new Ajv2020({ useDefaults: true, strict: false });
       const createInput = {
         title: "Bridge child",
         provider: "codex/gpt-5.4",
@@ -410,6 +414,41 @@ describe("OpenCodeBridge", () => {
     );
   });
 
+  test("builds the unbound tool manifest when OpenCode first requests it", async () => {
+    const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-opencode-bridge-"));
+    temporaryDirectories.push(paseoHome);
+    const builds: string[] = [];
+    const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
+    await bridge.start();
+    try {
+      bridge.setManifestCatalogFactory(() => {
+        builds.push("first");
+        return createCatalog();
+      });
+      bridge.setManifestCatalogFactory(() => {
+        builds.push("second");
+        return createCatalog();
+      });
+      expect(builds).toEqual([]);
+
+      const plugin = readPluginOptions(bridge.decorateServerEnv({}));
+      const headers = { Authorization: `Bearer ${plugin.token}` };
+      const readToolNames = async () => {
+        const response = await fetch(`${plugin.baseUrl}/_internal/opencode/tools`, { headers });
+        const manifest = (await response.json()) as { tools: Array<{ name: string }> };
+        return manifest.tools.map((tool) => tool.name);
+      };
+      expect(await readToolNames()).toEqual(["echo_context"]);
+      expect(await readToolNames()).toEqual(["echo_context"]);
+      expect(builds).toEqual(["second"]);
+
+      bridge.setManifestCatalogFactory(null);
+      expect(await readToolNames()).toEqual([]);
+    } finally {
+      await bridge.close();
+    }
+  });
+
   test("serves authenticated session context and caller-scoped tools", async () => {
     const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-opencode-bridge-"));
     temporaryDirectories.push(paseoHome);
@@ -422,7 +461,7 @@ describe("OpenCodeBridge", () => {
     };
     const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
     await bridge.start();
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     const release = bridge.bindSession({
       sessionId: "ses_one",
       env: {
@@ -465,10 +504,11 @@ describe("OpenCodeBridge", () => {
               type: "object",
               properties: { value: { type: "string" } },
               required: ["value"],
-              $schema: "http://json-schema.org/draft-07/schema#",
+              $schema: "https://json-schema.org/draft/2020-12/schema",
             },
           },
         ],
+        mcpTools: [],
       });
 
       const execution = await fetch(
@@ -549,7 +589,7 @@ describe("OpenCodeBridge", () => {
     temporaryDirectories.push(paseoHome);
     const catalog = createCatalog();
     const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     await bridge.start();
     const release = bridge.bindSession({ sessionId: "parent", env: {}, tools: catalog });
     const releaseDisabled = bridge.bindSession({ sessionId: "disabled", env: {} });
@@ -630,7 +670,7 @@ describe("OpenCodeBridge", () => {
       logger,
     });
     const bridge = new OpenCodeBridge({ paseoHome, logger });
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     await bridge.start();
     const release = bridge.bindSession({ sessionId: "caller", env: {}, tools: catalog });
     try {
@@ -714,7 +754,7 @@ describe("OpenCodeBridge", () => {
         await tools.get(name)!.handler(input, context ?? {}),
     };
     const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     await bridge.start();
     const release = bridge.bindSession({ sessionId: "session", env: {}, tools: catalog });
     try {
@@ -857,6 +897,67 @@ describe("OpenCodeBridge", () => {
       const manifest = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
       expect(manifest).toMatchObject({ type: "module", exports: { "./server": "./server.js" } });
     } finally {
+      await bridge.close();
+    }
+  });
+
+  test("runs a session's MCP tools with their structured results and stops them on disconnect", async () => {
+    const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-opencode-bridge-mcp-"));
+    temporaryDirectories.push(paseoHome);
+    const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
+    await bridge.start();
+    const started = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<unknown>();
+    const release = bridge.bindSession({
+      sessionId: "ses_mcp",
+      env: {},
+      mcp: {
+        tools: [
+          { name: "hub_lookup", description: "Look up", inputSchema: { type: "object" } },
+          { name: "hub_wait", description: "Wait", inputSchema: { type: "object" } },
+        ],
+        instructions: "Use the lookup.",
+        async execute(name, _input, signal) {
+          if (name === "hub_lookup")
+            return { content: [], structuredContent: { answer: "the lookup value" } };
+          started.resolve();
+          signal?.addEventListener("abort", () => stopped.resolve(signal.reason));
+          return await new Promise(() => {});
+        },
+      },
+    });
+    try {
+      const { baseUrl, token } = bridge.sharedV2Connection();
+      const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+      const route = (tool: string) =>
+        `${baseUrl}/_internal/opencode/sessions/ses_mcp/mcp-tools/${tool}`;
+      const context = await fetch(`${baseUrl}/_internal/opencode/sessions/ses_mcp/context?tools`, {
+        headers,
+      });
+      expect(await context.json()).toMatchObject({ mcpInstructions: "Use the lookup." });
+
+      const lookup = await fetch(route("hub_lookup"), { method: "POST", headers, body: "{}" });
+      expect(await lookup.json()).toEqual({
+        content: [{ type: "text", text: expect.stringContaining("the lookup value") }],
+        structuredContent: { answer: "the lookup value" },
+      });
+
+      // OpenCode aborts the request when the user stops the turn.
+      const abort = new AbortController();
+      const waiting = fetch(route("hub_wait"), {
+        method: "POST",
+        headers,
+        body: "{}",
+        signal: abort.signal,
+      }).catch(() => undefined);
+      await started.promise;
+      abort.abort();
+      await waiting;
+      await expect(stopped.promise).resolves.toEqual(
+        new Error("OpenCode tool request was aborted"),
+      );
+    } finally {
+      release();
       await bridge.close();
     }
   });

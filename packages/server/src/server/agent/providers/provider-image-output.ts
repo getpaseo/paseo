@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
-import os from "node:os";
 import path from "node:path";
+import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 
+import { resolvePaseoHome } from "../../paseo-home.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 
 export interface ProviderImageOutput {
@@ -19,32 +20,29 @@ export interface MaterializedProviderImage {
 }
 
 const PROVIDER_IMAGE_ATTACHMENT_DIR = "paseo-attachments";
-const PROVIDER_IMAGE_ATTACHMENT_DIR_PREFIX = `${PROVIDER_IMAGE_ATTACHMENT_DIR}-`;
 const PRIVATE_ATTACHMENT_DIR_MODE = 0o700;
 const MATERIALIZED_IMAGE_FILE_MODE = 0o600;
 
-let materializedImageAttachmentDir: string | null = null;
-// Serialize materializations: one decoder and one file operation at a time, including
-// concurrent history replay and live turns. A rejected operation must not poison the queue.
-let pendingMaterialization: Promise<unknown> = Promise.resolve();
+let attachmentDirectory: Promise<string> | undefined;
+const pendingWrites = new Map<string, Promise<MaterializedProviderImage>>();
 
-async function getMaterializedImageAttachmentDir(): Promise<string> {
-  if (materializedImageAttachmentDir) {
-    try {
-      const stats = await fs.lstat(materializedImageAttachmentDir);
-      if (stats.isDirectory()) {
-        await fs.chmod(materializedImageAttachmentDir, PRIVATE_ATTACHMENT_DIR_MODE);
-        return materializedImageAttachmentDir;
-      }
-    } catch {
-      /* Temp storage may have been removed between turns. */
-    }
-  }
-  materializedImageAttachmentDir = await fs.mkdtemp(
-    path.join(os.tmpdir(), PROVIDER_IMAGE_ATTACHMENT_DIR_PREFIX),
-  );
-  await fs.chmod(materializedImageAttachmentDir, PRIVATE_ATTACHMENT_DIR_MODE);
-  return materializedImageAttachmentDir;
+function getMaterializedImageAttachmentDir(): Promise<string> {
+  attachmentDirectory ??= createAttachmentDirectory().catch((error) => {
+    attachmentDirectory = undefined;
+    throw error;
+  });
+  return attachmentDirectory;
+}
+
+async function createAttachmentDirectory(): Promise<string> {
+  const dir = path.join(resolvePaseoHome(), PROVIDER_IMAGE_ATTACHMENT_DIR);
+  await fs.mkdir(dir, { recursive: true, mode: PRIVATE_ATTACHMENT_DIR_MODE });
+  return dir;
+}
+
+function isMissingPath(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
 }
 
 function getImageExtension(mimeType: string): string {
@@ -69,18 +67,18 @@ function getImageExtension(mimeType: string): string {
 // 128 MiB admits the measured 64 MiB fixture with headroom while bounding disk
 // and decoding per image. This is materialization admission, not a wire schema limit.
 export const MAX_PROVIDER_IMAGE_BYTES = 128 * 1024 * 1024;
-const BASE64_CHUNK_CHARACTERS = 256 * 1024; // Multiple of four; decode units stay aligned.
+const BASE64_CHUNK_CHARACTERS = 1024 * 1024; // Multiple of four; decode units stay aligned.
+const DECODE_SLICE_MS = 10;
+let decodeBudgetMs = DECODE_SLICE_MS;
+let pendingDecodeYield: Promise<void> | undefined;
 
-export function materializeProviderImage(image: {
-  data: string;
-  mimeType: string | null;
-}): Promise<MaterializedProviderImage> {
-  const result = pendingMaterialization.then(() => materializeImage(image));
-  pendingMaterialization = result.catch(() => {});
-  return result;
+async function refillDecodeBudget(): Promise<void> {
+  await setImmediate();
+  decodeBudgetMs = DECODE_SLICE_MS;
+  pendingDecodeYield = undefined;
 }
 
-async function materializeImage(image: {
+export async function materializeProviderImage(image: {
   data: string;
   mimeType: string | null;
 }): Promise<MaterializedProviderImage> {
@@ -103,32 +101,74 @@ async function materializeImage(image: {
   }
   const hash = createHash("sha256");
   for await (const bytes of decodeImage(data)) hash.update(bytes);
-  const dir = await getMaterializedImageAttachmentDir();
-  const filePath = path.join(dir, `${hash.digest("hex")}.${getImageExtension(mimeType)}`);
+  const filename = `${hash.digest("hex")}.${getImageExtension(mimeType)}`;
+  const directory = getMaterializedImageAttachmentDir();
+  const dir = await directory;
   try {
-    await fs.stat(filePath);
-    return { path: filePath };
+    return await materializeInDirectory(dir, filename, data);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!isMissingPath(error)) throw error;
+    // Other requests may have already replaced the directory after the same deletion.
+    if (attachmentDirectory === directory) attachmentDirectory = undefined;
+    const replacement = await getMaterializedImageAttachmentDir();
+    return materializeInDirectory(replacement, filename, data);
   }
+}
 
-  const staging = await fs.mkdtemp(path.join(dir, ".pending-"));
-  const stagingPath = path.join(staging, "image");
+function materializeInDirectory(
+  dir: string,
+  filename: string,
+  data: string,
+): Promise<MaterializedProviderImage> {
+  const filePath = path.join(dir, filename);
+  const pending = pendingWrites.get(filePath);
+  if (pending) return pending;
+
+  const write = publishImage(dir, filePath, data).finally(() => {
+    pendingWrites.delete(filePath);
+  });
+  pendingWrites.set(filePath, write);
+  return write;
+}
+
+async function publishImage(
+  dir: string,
+  filePath: string,
+  data: string,
+): Promise<MaterializedProviderImage> {
+  const [directory, existing] = await Promise.allSettled([fs.lstat(dir), fs.stat(filePath)]);
+  if (directory.status === "rejected") throw directory.reason;
+  const stats = directory.value;
+  const uid = process.platform === "win32" ? undefined : process.getuid?.();
+  if (
+    !stats.isDirectory() ||
+    (uid !== undefined && (stats.uid !== uid || (stats.mode & 0o077) !== 0))
+  ) {
+    throw Object.assign(new Error("Private image attachment directory is unavailable"), {
+      code: "ENOENT",
+    });
+  }
+  if (existing.status === "fulfilled") return { path: filePath };
+  if (!isMissingPath(existing.reason)) throw existing.reason;
+
+  const stagingPath = path.join(dir, `.pending-${randomUUID()}`);
+  const file = await fs.open(stagingPath, "wx", MATERIALIZED_IMAGE_FILE_MODE);
   try {
-    await fs.chmod(staging, PRIVATE_ATTACHMENT_DIR_MODE);
-    const file = await fs.open(stagingPath, "wx", MATERIALIZED_IMAGE_FILE_MODE);
     try {
+      // Restore owner permissions if the umask masked them at open.
       await file.chmod(MATERIALIZED_IMAGE_FILE_MODE);
-      // Decode again only for a new hash. This bounds retained memory to one chunk
-      // and performs no writes at all for repeated content, including history replay.
+      // Decode again only for new content, retaining one chunk at a time.
       for await (const bytes of decodeImage(data)) await file.writeFile(bytes);
     } finally {
       await file.close();
     }
     await fs.rename(stagingPath, filePath);
     return { path: filePath };
-  } finally {
-    await fs.rm(staging, { recursive: true, force: true });
+  } catch (error) {
+    await fs.unlink(stagingPath).catch((cleanupError) => {
+      if (!isMissingPath(cleanupError)) throw cleanupError;
+    });
+    throw error;
   }
 }
 
@@ -136,6 +176,13 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
   let carry = "";
   let decodedBytes = 0;
   for (let offset = 0; offset < data.length; offset += BASE64_CHUNK_CHARACTERS) {
+    let pause = pendingDecodeYield;
+    while (pause) {
+      await pause;
+      pause = pendingDecodeYield;
+    }
+    // Charge synchronous work across decoders. File I/O and idle time leave the budget intact.
+    const startedAt = performance.now();
     // Buffer.from ignores non-base64 characters. Carry incomplete quartets so
     // line-wrapped payloads decode identically across chunk boundaries.
     const chunk =
@@ -144,12 +191,13 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
     const finalChunk = offset + BASE64_CHUNK_CHARACTERS >= data.length || chunk.includes("=");
     const end = finalChunk ? chunk.length : chunk.length - (chunk.length % 4);
     const bytes = Buffer.from(chunk.slice(0, end), "base64");
+    decodeBudgetMs -= performance.now() - startedAt;
+    if (decodeBudgetMs <= 0) pendingDecodeYield = refillDecodeBudget();
     carry = chunk.slice(end);
     decodedBytes += bytes.length;
     if (decodedBytes > MAX_PROVIDER_IMAGE_BYTES)
       throw new Error("Image attachment exceeds size limit");
     yield bytes;
-    await setImmediate();
     if (finalChunk) break;
   }
 }
@@ -193,38 +241,39 @@ function encodeFilePath(value: string): string {
     .join("/");
 }
 
-function windowsFileUri(value: string): string | null {
-  const isWindowsNetworkPath = value.startsWith("\\\\");
-  let normalizedPath = value.replace(/\\/g, "/");
-  if (/^\/\/\?\/UNC\//i.test(normalizedPath)) {
-    normalizedPath = `//${normalizedPath.slice(8)}`;
-  } else if (/^\/\/\?\/[A-Za-z]:\//.test(normalizedPath)) {
-    normalizedPath = normalizedPath.slice(4);
+const OMITTED_PROVIDER_IMAGE_MESSAGE =
+  "Image output was omitted because it was not available as a file path or URL.";
+
+function markdownImageSource(value: string): string | null {
+  if (/^(https?:|blob:)/i.test(value)) {
+    return value;
   }
 
-  if (/^[A-Za-z]:\//.test(normalizedPath)) {
-    const drive = normalizedPath.slice(0, 2);
-    return `file:///${drive}${encodeFilePath(normalizedPath.slice(2))}`;
+  const parsed = parseLocalImagePath(value);
+  if (!parsed) {
+    return null;
   }
-  if (isWindowsNetworkPath && normalizedPath.startsWith("//")) {
-    return `file:${encodeFilePath(normalizedPath)}`;
-  }
-  return null;
-}
 
-function markdownImageSource(value: string): string {
-  const windowsUri = windowsFileUri(value);
-  if (windowsUri) {
-    return windowsUri;
+  switch (parsed.kind) {
+    case "drive": {
+      const drive = parsed.path.slice(0, 2);
+      return `file:///${drive}${encodeFilePath(parsed.path.slice(2))}`;
+    }
+    case "unc": {
+      const suffix = parsed.segments.length
+        ? `/${parsed.segments.map((segment) => encodeURIComponent(segment)).join("/")}`
+        : "";
+      return `file://${encodeURIComponent(parsed.host)}/${encodeURIComponent(parsed.share)}${suffix}`;
+    }
+    case "posix":
+      return `file://${encodeFilePath(parsed.path)}`;
+    case "relative":
+      return parsed.path;
   }
-  if (value.startsWith("/")) {
-    return `file://${encodeFilePath(value)}`;
-  }
-  return value;
 }
 
 function escapeMarkdownImageSource(value: string): string {
-  return markdownImageSource(value).replace(/\\/g, "\\\\").replace(/\)/g, "\\)");
+  return value.replace(/\\/g, "\\\\").replace(/\)/g, "\\)");
 }
 
 export async function renderProviderImageOutputAsAssistantMarkdown(
@@ -233,17 +282,25 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
 ): Promise<AgentTimelineItem | null> {
   const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
   if (source && !isDataImageSource(source)) {
-    const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-    return {
-      type: "assistant_message",
-      // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
-      text: `\n\n![${altText}](${escapeMarkdownImageSource(source)})\n\n`,
-    };
+    const resolvedSource = markdownImageSource(source);
+    if (resolvedSource) {
+      const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
+      return {
+        type: "assistant_message",
+        // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
+        text: `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
+      };
+    }
   }
 
   const data = nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
   if (!data) {
-    return null;
+    return source
+      ? {
+          type: "assistant_message",
+          text: OMITTED_PROVIDER_IMAGE_MESSAGE,
+        }
+      : null;
   }
 
   let materialized: MaterializedProviderImage | null = null;
@@ -257,16 +314,17 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   } catch {
     materialized = null;
   }
-  if (!materialized?.path || isDataImageSource(materialized.path)) {
+  const materializedSource = materialized?.path ? markdownImageSource(materialized.path) : null;
+  if (!materializedSource || isDataImageSource(materialized!.path)) {
     return {
       type: "assistant_message",
-      text: "Image output was omitted because it was not available as a file path or URL.",
+      text: OMITTED_PROVIDER_IMAGE_MESSAGE,
     };
   }
 
   const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
   return {
     type: "assistant_message",
-    text: `\n\n![${altText}](${escapeMarkdownImageSource(materialized.path)})\n\n`,
+    text: `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
   };
 }

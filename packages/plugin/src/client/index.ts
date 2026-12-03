@@ -1,5 +1,6 @@
 export type {
   PluginHostProps,
+  PluginHostNavigationActions,
   PluginTab,
   PluginPanelProps,
   PluginWorkspacePanelParams,
@@ -21,6 +22,7 @@ export type {
   PluginWorkspaceRowBadgeItemProps,
   PluginWorkspaceRowBadgeItemContribution,
   PluginIcon,
+  PluginProviderIconProps,
   PluginPanelLocation,
   PluginOpenPanelOptions,
   PluginWorkspacePanelProps,
@@ -45,6 +47,11 @@ export type {
   PluginClientSlashCommandContribution,
   SettingsState,
 } from "./contracts.js";
+export type {
+  PluginNotificationOpenEvent,
+  PluginNotificationOpenContext,
+  PluginNotificationOpenHandler,
+} from "./notifications.js";
 export type {
   PluginButton,
   PluginButtonBehavior,
@@ -130,6 +137,20 @@ export type { PluginI18n } from "./translations.js";
 export type { PluginText, PluginMessage, PluginTranslations } from "../text.js";
 
 export { useTabState } from "./tab.js";
+
+export { PluginWorkspaceUnavailableError, useWorkspaceLayout } from "./workspace-layout.js";
+export type {
+  PluginWorkspaceLayout,
+  PluginWorkspaceLayoutEvent,
+  PluginWorkspaceLayoutState,
+  PluginPane,
+  PluginLayoutTab,
+  PluginTabLocation,
+  PluginPanelTarget,
+  PluginPanelTargetParams,
+  PluginTabPlacement,
+  PluginOpenTabOptions,
+} from "./workspace-layout.js";
 
 export type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js";
 export type { Query, Group, GroupKey } from "./query.js";

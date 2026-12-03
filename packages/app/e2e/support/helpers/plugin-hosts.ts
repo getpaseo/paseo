@@ -6,6 +6,7 @@ import { gotoAppShell } from "./app";
 import { addConnectedHostAndReload } from "./hosts";
 import { startIsolatedHostDaemon } from "./isolated-host-daemon";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 const id = "host-clients";
@@ -98,6 +99,7 @@ export async function installHostClientsScenario(page: Page) {
     await primary.patchDaemonConfig({ pluginsEnabled: true });
     await primary.installDirectoryPlugin(directory);
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [id]);
     await openHostClients(page);
     await addConnectedHostAndReload(page, {
       serverId: secondary.serverId,

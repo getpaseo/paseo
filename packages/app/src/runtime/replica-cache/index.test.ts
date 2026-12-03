@@ -7,9 +7,20 @@ import {
 } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import {
+  createPluginAgentSnapshot,
+  createPluginWorkspaceSnapshot,
+} from "@/plugins/client-state/snapshots";
 import { ReplicaCache } from ".";
 import type { DirectoryCheckpoint } from "@/runtime/replica-cache";
-import type { ReplicaHostRows, ReplicaRow, ReplicaRowChanges, ReplicaRowStore } from "./row-store";
+import { replicaPayloadBytes } from "./payload-bytes";
+import type {
+  ReplicaHostIndex,
+  ReplicaRow,
+  ReplicaRowChanges,
+  ReplicaRowSize,
+  ReplicaRowStore,
+} from "./row-store";
 
 const SERVER_ID = "cached-host";
 
@@ -37,6 +48,9 @@ class MemoryStorage implements ReplicaRowStore {
   onRead: (() => void) | null = null;
   /** Throws once a read goes past this count, so a non-terminating read loop fails the test. */
   readLimit: number | null = null;
+  /** Awaited before the store indexes every row or deletes a host, so a test can interleave there. */
+  beforeReadIndex: (() => Promise<void>) | null = null;
+  beforeDeleteHost: (() => Promise<void>) | null = null;
 
   private key(row: Pick<ReplicaRow, "serverId" | "kind" | "id">): string {
     return `${row.serverId}:${row.kind}:${row.id}`;
@@ -67,12 +81,13 @@ class MemoryStorage implements ReplicaRowStore {
     );
   }
 
-  async readAll(): Promise<ReplicaHostRows[]> {
-    const hosts = new Map<string, ReplicaRow[]>();
-    for (const row of this.rows.values()) {
-      const rows = hosts.get(row.serverId) ?? [];
-      rows.push(row);
-      hosts.set(row.serverId, rows);
+  async readIndex(): Promise<ReplicaHostIndex[]> {
+    await this.beforeReadIndex?.();
+    const hosts = new Map<string, ReplicaRowSize[]>();
+    for (const { serverId, kind, id, payload } of this.rows.values()) {
+      const rows = hosts.get(serverId) ?? [];
+      rows.push({ serverId, kind, id, bytes: replicaPayloadBytes(payload) });
+      hosts.set(serverId, rows);
     }
     return [...hosts].map(([serverId, rows]) => ({ serverId, rows }));
   }
@@ -91,6 +106,7 @@ class MemoryStorage implements ReplicaRowStore {
   }
 
   async deleteHost(serverId: string): Promise<void> {
+    await this.beforeDeleteHost?.();
     for (const [key, row] of this.rows) if (row.serverId === serverId) this.rows.delete(key);
   }
 
@@ -152,6 +168,7 @@ function agent(id = "agent-1"): Agent {
         persistence: null,
         title: "Cached agent",
         labels: {},
+        metadata: {},
       },
       SERVER_ID,
     ),
@@ -184,7 +201,7 @@ function timelineItem(text = "Cached"): StreamItem {
     id: "message-1",
     text,
     timestamp: new Date("2026-07-18T08:02:00.000Z"),
-    timelineCursor: { epoch: "epoch-1", seq: 12 },
+    timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
   };
 }
 
@@ -214,6 +231,18 @@ function timeline(text = "Cached") {
     range: { epoch: "epoch-1", startSeq: 1, endSeq: 12 },
     hasOlder: true,
   };
+}
+
+async function cacheMultiByteTimelineAfterOtherHost(
+  storage: MemoryStorage,
+  maxBytes?: number,
+): Promise<void> {
+  const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+  cache.setHosts([SERVER_ID, "other-host"]);
+  cache.commitTimeline("other-host", "agent-1", timeline("other host"));
+  await cache.flush();
+  cache.commitTimeline(SERVER_ID, "agent-1", timeline(`plain café 日本語 ${"🙂".repeat(50)}`));
+  await cache.flush();
 }
 
 it("keeps the unsettled turn with the cached messages", async () => {
@@ -436,40 +465,49 @@ describe("ReplicaCache", () => {
     await expectLegacyWorkspaceRefresh(cached);
   });
 
-  it("rejects pre-baseline-fix checkpoints without discarding cached rows or timelines", async () => {
-    const storage = new MemoryStorage();
-    const writer = createCache(storage);
-    const baseline = directory();
-    writer.replaceDirectoryBaseline(SERVER_ID, baseline);
-    writer.commitTimeline(SERVER_ID, "agent-1", timeline());
-    await writer.flush();
-    await storage.apply({
-      deletes: [],
-      upserts: [
-        {
-          serverId: SERVER_ID,
-          kind: "checkpoint",
-          id: "singleton",
-          payload: JSON.stringify(baseline.checkpoint),
-        },
-      ],
-    });
+  it.each([
+    ["before the baseline fix", (checkpoint: DirectoryCheckpoint): unknown => checkpoint],
+    [
+      "before the eviction fix",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 1, cursors: checkpoint }),
+    ],
+  ])(
+    "rejects checkpoints written %s without discarding cached rows or timelines",
+    async (_era, legacyPayload) => {
+      const storage = new MemoryStorage();
+      const writer = createCache(storage);
+      const baseline = directory();
+      writer.replaceDirectoryBaseline(SERVER_ID, baseline);
+      writer.commitTimeline(SERVER_ID, "agent-1", timeline());
+      await writer.flush();
+      await storage.apply({
+        deletes: [],
+        upserts: [
+          {
+            serverId: SERVER_ID,
+            kind: "checkpoint",
+            id: "singleton",
+            payload: JSON.stringify(legacyPayload(baseline.checkpoint)),
+          },
+        ],
+      });
 
-    const reader = createCache(storage);
-    const restored = await reader.readDirectory(SERVER_ID);
-    expect(restored.checkpoint).toBeUndefined();
-    expect([...restored.workspaces.keys()]).toEqual([...baseline.workspaces.keys()]);
-    expect([...restored.projects.keys()]).toEqual([...baseline.projects.keys()]);
-    expect([...restored.agents.keys()]).toEqual([...baseline.agents.keys()]);
-    expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
-    expect(await storage.read(SERVER_ID, ["checkpoint"])).toEqual([]);
+      const reader = createCache(storage);
+      const restored = await reader.readDirectory(SERVER_ID);
+      expect(restored.checkpoint).toBeUndefined();
+      expect([...restored.workspaces.keys()]).toEqual([...baseline.workspaces.keys()]);
+      expect([...restored.projects.keys()]).toEqual([...baseline.projects.keys()]);
+      expect([...restored.agents.keys()]).toEqual([...baseline.agents.keys()]);
+      expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
+      expect(await storage.read(SERVER_ID, ["checkpoint"])).toEqual([]);
 
-    reader.replaceDirectoryBaseline(SERVER_ID, baseline);
-    await reader.flush();
-    expect((await createCache(storage).readDirectory(SERVER_ID)).checkpoint).toEqual(
-      baseline.checkpoint,
-    );
-  });
+      reader.replaceDirectoryBaseline(SERVER_ID, baseline);
+      await reader.flush();
+      expect((await createCache(storage).readDirectory(SERVER_ID)).checkpoint).toEqual(
+        baseline.checkpoint,
+      );
+    },
+  );
 
   it("does nothing until an owner explicitly commits data", async () => {
     const storage = new MemoryStorage();
@@ -792,6 +830,28 @@ describe("ReplicaCache", () => {
     expect((await cache.readTimeline(SERVER_ID, "agent-1"))?.items).toEqual([timelineItem("New")]);
   });
 
+  it("keeps a turn's stats on its footer row across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const answer: StreamItem = {
+      ...(timelineItem("Done") as Extract<StreamItem, { kind: "assistant_message" }>),
+      turnMetrics: [
+        { label: "Model", value: "gemini-3.6-flash" },
+        { label: "Cache", value: "64%", tone: "ok" },
+      ],
+    };
+    writer.commitTimeline(SERVER_ID, "agent-1", {
+      agentId: "agent-1",
+      items: [answer],
+      range: { epoch: "epoch-1", startSeq: 12, endSeq: 12 },
+      hasOlder: false,
+    });
+    await writer.flush();
+
+    const reader = createCache(storage);
+    expect((await reader.readTimeline(SERVER_ID, "agent-1"))?.items).toEqual([answer]);
+  });
+
   it("round-trips plugin timeline items", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
@@ -804,7 +864,7 @@ describe("ReplicaCache", () => {
       version: 1,
       data: { passed: 4, failed: 0 },
       timestamp: new Date("2026-07-18T08:02:00.000Z"),
-      timelineCursor: { epoch: "epoch-1", seq: 12 },
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
     };
     writer.commitTimeline(SERVER_ID, "agent-1", {
       agentId: "agent-1",
@@ -841,6 +901,32 @@ describe("ReplicaCache", () => {
     const row = requireTimelineRow(storage);
     const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
     delete payload.items[0]?.pluginItemId;
+    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+      ...row,
+      payload: JSON.stringify(payload),
+    });
+
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+  });
+
+  it("keeps where each cached row started, and refetches a timeline cached without it", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const updatedAfterItStarted: StreamItem = {
+      ...timelineItem(),
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 9 },
+    };
+    writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items: [updatedAfterItStarted] });
+    await writer.flush();
+    expect((await createCache(storage).readTimeline(SERVER_ID, "agent-1"))?.items).toEqual([
+      updatedAfterItStarted,
+    ]);
+
+    const row = requireTimelineRow(storage);
+    const payload = JSON.parse(row.payload) as {
+      items: Array<{ timelineCursor?: Record<string, unknown> }>;
+    };
+    delete payload.items[0]?.timelineCursor?.anchorSeq;
     storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
       ...row,
       payload: JSON.stringify(payload),
@@ -928,6 +1014,26 @@ describe("ReplicaCache", () => {
     expect(storage.rows.has(`${SERVER_ID}:agent:agent-1`)).toBe(false);
     expect(storage.rows.has(`${SERVER_ID}:project:project-1`)).toBe(true);
   });
+
+  it.each([
+    { slack: 0, retained: [SERVER_ID, "other-host"] },
+    { slack: -1, retained: [SERVER_ID] },
+  ])(
+    "evicts on the exact stored size of text of every UTF-8 width (budget slack $slack)",
+    async ({ slack, retained }) => {
+      const unbounded = new MemoryStorage();
+      await cacheMultiByteTimelineAfterOtherHost(unbounded);
+      let storedBytes = 0;
+      for (const row of unbounded.rows.values()) storedBytes += Buffer.byteLength(row.payload);
+      const storage = new MemoryStorage();
+
+      await cacheMultiByteTimelineAfterOtherHost(storage, storedBytes + slack);
+
+      const cachedHosts = new Set<string>();
+      for (const row of storage.rows.values()) cachedHosts.add(row.serverId);
+      expect([...cachedHosts].sort()).toEqual(retained);
+    },
+  );
 
   it("removes a targeted corrupt row from eviction bookkeeping", async () => {
     const otherServerId = "other-host";
@@ -1102,6 +1208,113 @@ describe("ReplicaCache", () => {
     ).toEqual(["agent", "checkpoint", "project", "workspace"]);
   });
 
+  it.each(["beforeReadIndex", "beforeDeleteHost"] as const)(
+    "stores no checkpoint for a host evicted after its update was queued (%s)",
+    async (pausePoint) => {
+      const storage = new MemoryStorage();
+      const previousSession = new ReplicaCache(storage, noLegacyCleanup);
+      previousSession.setHosts([SERVER_ID, "other-host"]);
+      previousSession.replaceDirectoryBaseline(SERVER_ID, directory());
+      previousSession.replaceDirectoryBaseline("other-host", directory());
+      await previousSession.flush();
+
+      const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes: 8_192 });
+      cache.setHosts([SERVER_ID, "other-host"]);
+      const paused = deferred();
+      const resume = deferred();
+      storage[pausePoint] = async () => {
+        storage[pausePoint] = null;
+        paused.resolve();
+        await resume.promise;
+      };
+      // Larger than the whole budget, so this persist evicts both hosts.
+      cache.commitTimeline(SERVER_ID, "agent-1", timeline("x".repeat(16_384)));
+      const eviction = cache.flush();
+      await paused.promise;
+      cache.commitDirectoryMutations(SERVER_ID, [], { agents: { generation: "g", afterSeq: 13 } });
+      resume.resolve();
+      await eviction;
+      await cache.flush();
+
+      const restored = await createCache(storage).readDirectory(SERVER_ID);
+      expect(restored.agents.size).toBe(0);
+      expect(restored.checkpoint).toBeUndefined();
+    },
+  );
+
+  it("stores no checkpoint for a host evicted while a malformed row is repaired", async () => {
+    const { storage } = await cacheWithoutBackgroundVisibility();
+    const reader = createCache(storage, 8_192);
+    storage.onRead = () => {
+      if (!storage.reads.at(-1)?.kinds.includes("checkpoint")) return;
+      storage.onRead = null;
+      // Larger than the whole budget, so this persist evicts the host before the repair writes.
+      reader.commitTimeline(SERVER_ID, "agent-1", timeline("x".repeat(16_384)));
+      void reader.flush();
+    };
+
+    expect(await reader.readWorkspace(SERVER_ID, "workspace-1")).toBeUndefined();
+    await reader.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.projects.size).toBe(0);
+    expect(restored.checkpoint).toBeUndefined();
+  });
+
+  it("repairs a malformed row's cursor when the overlapping eviction fails", async () => {
+    const { storage } = await cacheWithoutBackgroundVisibility();
+    const reader = createCache(storage, 8_192);
+    storage.onRead = () => {
+      if (!storage.reads.at(-1)?.kinds.includes("checkpoint")) return;
+      storage.onRead = null;
+      storage.beforeDeleteHost = async () => {
+        storage.beforeDeleteHost = null;
+        throw new Error("Eviction aborted");
+      };
+      reader.commitTimeline(SERVER_ID, "agent-1", timeline("x".repeat(16_384)));
+      void reader.flush();
+    };
+
+    expect(await reader.readWorkspace(SERVER_ID, "workspace-1")).toBeUndefined();
+    // A newer timeline fits the budget, so no later eviction clears the checkpoint.
+    reader.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await reader.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.workspaces.size).toBe(0);
+    expect(restored.checkpoint).toEqual({
+      agents: { generation: "g", afterSeq: 12 },
+      projects: { generation: "g", afterSeq: 4 },
+    });
+  });
+
+  it("keeps an update queued behind the baseline that rebuilds an evicted host", async () => {
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes: 2_500 });
+    cache.setHosts([SERVER_ID, "other-host"]);
+    const baseline = directory();
+    cache.replaceDirectoryBaseline(SERVER_ID, baseline);
+    await cache.flush();
+    cache.replaceDirectoryBaseline("other-host", baseline);
+    await cache.flush();
+    expect((await cache.readDirectory(SERVER_ID)).agents.size).toBe(0);
+
+    const renamed = { ...agent(), title: "Renamed agent" };
+    cache.replaceDirectoryBaseline(SERVER_ID, baseline);
+    cache.commitDirectoryMutations(
+      SERVER_ID,
+      [{ kind: "agent", type: "upsert", id: renamed.id, value: renamed }],
+      { agents: { generation: "g", afterSeq: 13 } },
+    );
+    await cache.flush();
+    cache.commitDirectoryMutations(SERVER_ID, [], { agents: { generation: "g", afterSeq: 14 } });
+    await cache.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.checkpoint).toEqual({ agents: { generation: "g", afterSeq: 14 } });
+    expect(restored.agents.get(renamed.id)?.title).toBe("Renamed agent");
+  });
+
   it("runs legacy cleanup once when storage is first used", async () => {
     const storage = new MemoryStorage();
     const cache = new ReplicaCache(storage, {
@@ -1212,7 +1425,7 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
       kind: "tool_call",
       id: "delivery",
       timestamp: new Date(1),
-      timelineCursor: { epoch: "epoch-1", seq: 12 },
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
       payload: {
         source: "agent",
         data: {
@@ -1222,6 +1435,7 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
           status: "completed",
           error: null,
           detail: { type: "plain_text", text: "Done" },
+          metadata: { intent: "Deliver result" },
           agentMessage: {
             event: "finished",
             sender: { id: "remote::worker", title: "Reviewer" },
@@ -1234,4 +1448,140 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
   writer.commitTimeline(SERVER_ID, "agent-1", value);
   await writer.flush();
   expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+});
+
+it("heals cached user_message rows whose stored id collided on a shared provider messageId", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const sharedProviderMessageId = "9ffc3d6e-f0ff-4005-8675-e76e9c5eb5a8";
+  const value = timeline();
+  value.items = [
+    {
+      kind: "user_message",
+      id: sharedProviderMessageId,
+      messageId: sharedProviderMessageId,
+      clientMessageId: "client-queued-1",
+      text: "first queued prompt",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    },
+    {
+      kind: "user_message",
+      id: sharedProviderMessageId,
+      messageId: sharedProviderMessageId,
+      clientMessageId: "client-direct-2",
+      text: "second direct prompt",
+      timestamp: new Date(2),
+      timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+    },
+  ];
+  writer.commitTimeline(SERVER_ID, "agent-1", value);
+  await writer.flush();
+
+  const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+  expect(restored?.items.map((item) => item.id)).toEqual(["client-queued-1", "client-direct-2"]);
+  expect(restored?.items).toMatchObject([
+    {
+      kind: "user_message",
+      id: "client-queued-1",
+      clientMessageId: "client-queued-1",
+      messageId: sharedProviderMessageId,
+    },
+    {
+      kind: "user_message",
+      id: "client-direct-2",
+      clientMessageId: "client-direct-2",
+      messageId: sharedProviderMessageId,
+    },
+  ]);
+});
+
+it("retains workspace metadata across replica-cache reload and invalidates pre-metadata rows", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const withMetadata = normalizeWorkspaceDescriptor({
+    ...workspacePayload(),
+    metadata: {
+      issues: ["https://github.com/getpaseo/paseo/issues/42"],
+      body: "Persisted across app restart",
+    },
+  });
+  baseline.workspaces.set(withMetadata.id, withMetadata);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restoredDirectory = await createCache(storage).readDirectory(SERVER_ID);
+  const restoredWorkspace = restoredDirectory.workspaces.get(withMetadata.id);
+  expect(restoredWorkspace?.metadata).toEqual({
+    issues: ["https://github.com/getpaseo/paseo/issues/42"],
+    body: "Persisted across app restart",
+  });
+  expect(createPluginWorkspaceSnapshot(restoredWorkspace!, SERVER_ID).metadata).toEqual({
+    issues: ["https://github.com/getpaseo/paseo/issues/42"],
+    body: "Persisted across app restart",
+  });
+
+  const restoredSingle = await createCache(storage).readWorkspace(SERVER_ID, withMetadata.id);
+  expect(restoredSingle?.workspace.metadata).toEqual({
+    issues: ["https://github.com/getpaseo/paseo/issues/42"],
+    body: "Persisted across app restart",
+  });
+
+  // Simulate a cached workspace row written before metadata was stored: it must invalidate
+  // the workspace cursor so the daemon resends workspaces with their metadata on reconnect.
+  const key = `${SERVER_ID}:workspace:${withMetadata.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  delete legacyPayload.metadata;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.workspaces.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    agents: checkpoint.agents,
+    projects: checkpoint.projects,
+  });
+});
+
+it("restores agent metadata for plugins when the directory cache reopens", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const metadata = { "plugin.waiting": { kind: "plan", at: "2026-07-18T08:02:00.000Z" } };
+  baseline.agents.set("agent-1", { ...agent(), metadata });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(
+    createPluginAgentSnapshot(restored.agents.get("agent-1")!, "workspace-1").metadata,
+  ).toEqual(metadata);
+  expect(restored.checkpoint).toEqual(baseline.checkpoint);
+});
+
+it("discards the agent cursor when a pre-metadata agent row is restored", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory({
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+  });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const key = `${SERVER_ID}:agent:agent-1`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as { snapshot: Record<string, unknown> };
+  delete legacyPayload.snapshot.metadata;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
+  expect(restored.agents.size).toBe(0);
 });

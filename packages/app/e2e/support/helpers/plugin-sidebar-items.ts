@@ -4,11 +4,16 @@ import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { openCommandCenter } from "./command-center";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 export const SHOWCASE_PLUGIN_ID = "sidebar-showcase";
 export const LEGACY_PLUGIN_ID = "legacy-sidebar";
 export const BOTS_PLUGIN_ID = "sidebar-bots";
+
+export async function approveSidebarPluginsInUi(page: Page): Promise<void> {
+  await approveClientPluginsInUi(page, [SHOWCASE_PLUGIN_ID, LEGACY_PLUGIN_ID, BOTS_PLUGIN_ID]);
+}
 export const WIDE = { width: 1440, height: 900 };
 export const COMPACT = { width: 390, height: 844 };
 

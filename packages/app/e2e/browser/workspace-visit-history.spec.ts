@@ -9,6 +9,7 @@ import { getServerId } from "../support/helpers/server-id";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
 import {
   BOTS_PLUGIN_ID,
+  approveSidebarPluginsInUi,
   headerRow,
   installSidebarPlugins,
 } from "../support/helpers/plugin-sidebar-items";
@@ -41,6 +42,7 @@ test("replays tabs, workspaces and plugin screens in both directions", async ({ 
       title: "Gamma",
     });
     await openWorkspaceWithAgents(page, [gamma, alpha, beta]);
+    await approveSidebarPluginsInUi(page);
     await expectSelected(beta);
     await selectTab(alpha);
     await expectSelected(alpha);

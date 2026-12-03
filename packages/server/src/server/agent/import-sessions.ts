@@ -47,6 +47,7 @@ export interface NormalizedImportAgentRequest {
   providerHandleId: string;
   cwd?: string;
   workspaceId?: string;
+  newWorkspace?: boolean;
   labels?: Record<string, string>;
   requestId: string;
 }
@@ -106,11 +107,15 @@ export function normalizeImportAgentRequest(
   if (!provider || !providerHandleId) {
     return { error: "Import requires providerId and providerHandleId" };
   }
+  if (msg.workspaceId && msg.newWorkspace) {
+    return { error: "Import targets either workspaceId or a new workspace, not both" };
+  }
   return {
     provider: provider as AgentProvider,
     providerHandleId,
     cwd: msg.cwd,
     workspaceId: msg.workspaceId,
+    newWorkspace: msg.newWorkspace,
     labels: msg.labels,
     requestId: msg.requestId,
   };
@@ -192,7 +197,11 @@ export async function importProviderSession(
   const key = await resolveProviderSessionImportMutationKey(input);
   return serializeProviderSessionImport(input.agentManager, key, async () => {
     const placement = await input.workspaceProvisioning.runInImportWorkspace(
-      { cwd, requestedWorkspaceId: input.request.workspaceId },
+      {
+        cwd,
+        requestedWorkspaceId: input.request.workspaceId,
+        newWorkspace: input.request.newWorkspace,
+      },
       (workspace) => importProviderSessionNow(input, cwd, workspace.workspaceId),
     );
     return { ...placement.value, createdWorkspace: placement.createdWorkspace };
@@ -206,15 +215,17 @@ async function importProviderSessionNow(
 ): Promise<ImportedProviderSession> {
   const { provider, providerHandleId, labels } = input.request;
 
-  const matchingRecords = await input.agentStorage.listByProviderSession(
+  const currentRecords = await input.agentStorage.listByProviderSession(provider, providerHandleId);
+  const allMatchingRecords = await input.agentStorage.listByProviderSession(
     provider,
     providerHandleId,
+    { includePreviousSessions: true },
   );
-  const activeRecord = matchingRecords.find((record) => !record.archivedAt);
+  const activeRecord = allMatchingRecords.find((record) => !record.archivedAt);
   if (activeRecord) {
     throw new Error(`Provider session is already imported: ${providerHandleId}`);
   }
-  const archivedRecord = matchingRecords.find((record) => record.archivedAt);
+  const archivedRecord = currentRecords.find((record) => record.archivedAt);
   if (archivedRecord?.persistence && archivedRecord.archivedAt) {
     if (!createRealpathAwarePathMatcher(cwd)(archivedRecord.cwd)) {
       throw new Error(`Provider session cwd does not match import cwd: ${providerHandleId}`);
@@ -239,7 +250,7 @@ async function importProviderSessionNow(
       });
       return {
         snapshot,
-        timelineSize: input.agentManager.getTimeline(snapshot.id).length,
+        timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
       };
     } catch (error) {
       await rollbackArchivedImport(input, archivedRecord, archivedRecord.archivedAt);
@@ -258,7 +269,7 @@ async function importProviderSessionNow(
 
   return {
     snapshot,
-    timelineSize: input.agentManager.getTimeline(snapshot.id).length,
+    timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
   };
 }
 
@@ -292,6 +303,7 @@ async function resolveProviderSessionImportMutationKey(
     await input.agentStorage.listByProviderSession(
       input.request.provider,
       input.request.providerHandleId,
+      { includePreviousSessions: true },
     )
   ).at(0);
   return matchingRecord
@@ -372,6 +384,9 @@ async function collectImportedProviderSessions(
       continue;
     }
     collect(record.provider, record.persistence);
+    for (const previous of record.previousSessions ?? []) {
+      collect(previous.provider, previous);
+    }
   }
 
   return { handles, count: sessions.size };

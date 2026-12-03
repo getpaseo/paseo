@@ -159,6 +159,22 @@ export function stepContrast(hex: string, toward: string, ratio: number): string
   return `#${channels.join("")}`;
 }
 
+/**
+ * `ink` made translucent enough to sit at `ratio` WCAG contrast from `surface` once painted on it.
+ * Unlike `stepContrast`, the result follows whatever it is painted over, so it keeps its weight on
+ * neighbouring surfaces too.
+ */
+export function translucentStep(surface: string, ink: string, ratio: number): string {
+  let low = 0;
+  let high = 1;
+  for (let step = 0; step < 8; step += 1) {
+    const middle = (low + high) / 2;
+    if (contrastRatio(surface, mixHexColors(surface, ink, middle)) < ratio) low = middle;
+    else high = middle;
+  }
+  return hexColorWithAlpha(mixHexColors(ink, ink, 0), Number(high.toFixed(3)));
+}
+
 /** Blends `hex` toward `toward` by `amount` (0 keeps `hex`, 1 is `toward`) in sRGB. */
 export function mixHexColors(hex: string, toward: string, amount: number): string {
   const from = requireRgb(hex);

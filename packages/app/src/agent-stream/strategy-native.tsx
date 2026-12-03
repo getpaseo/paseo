@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import {
+  Dimensions,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -27,10 +28,12 @@ import { withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useNativeSplashHold } from "@/native-splash";
 import { useTranslation } from "react-i18next";
 import type { StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { shouldAnimateNativeScrollToBottom } from "./native-scroll-animation";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { useBottomAnchorController } from "./bottom-anchor-controller";
@@ -43,6 +46,7 @@ import {
 } from "./native-disclosure-hold";
 import { EndPinnedScrollView } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
+import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
 import type {
   DisclosureTriggerEdge,
   StreamRenderInput,
@@ -118,18 +122,17 @@ function distanceFromEnd(input: {
   return Math.max(0, input.contentHeight - input.viewportHeight - input.offsetY);
 }
 const viewportStyle: ViewStyle = { flex: 1 };
-const initialFillStyle: ViewStyle = {
-  position: "absolute",
-  top: 0,
-  right: 0,
-  bottom: 0,
-  left: 0,
-  alignItems: "center",
-  justifyContent: "center",
-};
 
 function keyExtractor(item: { id: string }): string {
   return item.id;
+}
+
+function InitialDrawDistanceExpansion({ schedule }: { schedule: () => () => void }) {
+  const isSidebarActive = useIsMobilePanelActive("agent-list");
+  useLayoutEffect(() => {
+    if (!isSidebarActive) return schedule();
+  }, [schedule, isSidebarActive]);
+  return null;
 }
 
 function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
@@ -146,6 +149,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     isAuthoritativeHistoryReady,
     isInitialHistoryLoading,
     revealInitialHistory,
+    onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onNearHistoryStart,
     isLoadingOlderHistory,
@@ -157,6 +161,16 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     strategy,
   } = props;
   const isActive = useRetainedPanelActive();
+  // Keep a screenful in reserve for a fling that starts before the full buffer mounts.
+  const [drawDistance, setDrawDistance] = useState(() =>
+    Math.min(Dimensions.get("window").height, NATIVE_STREAM_DRAW_DISTANCE),
+  );
+  const [drawDistanceExpansion] = useState(() =>
+    createInitialDrawDistanceExpansion(
+      { requestFrame: requestAnimationFrame, cancelFrame: cancelAnimationFrame },
+      () => setDrawDistance(NATIVE_STREAM_DRAW_DISTANCE),
+    ),
+  );
   const { t } = useTranslation();
   const { renderHistoryMountedRow, renderLiveHeadRow, renderLiveAuxiliary } = renderers;
   const listRef = useRef<LegendListRef>(null);
@@ -209,19 +223,22 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     const hasMeasuredViewport =
       metrics.viewportMeasuredForKey === metrics.containerKey &&
       metrics.contentMeasuredForKey === metrics.containerKey;
+    const geometry = nativeHistoryStartGeometry({
+      contentHeight: metrics.contentHeight,
+      viewportHeight: metrics.viewportHeight,
+      offsetY: metrics.offsetY,
+      topOverlayInset,
+    });
     return {
-      ...nativeHistoryStartGeometry({
-        contentHeight: metrics.contentHeight,
-        viewportHeight: metrics.viewportHeight,
-        offsetY: metrics.offsetY,
-        topOverlayInset,
-      }),
+      ...geometry,
       hasOlderHistory,
       isLoadingOlderHistory,
+      // Reveal an already-filled measured viewport immediately; keep waiting on
+      // rAF before auto-fetching older pages on underfilled views.
       isReady:
         isActive &&
         isAuthoritativeHistoryReady &&
-        historyStartReadyRef.current &&
+        (historyStartReadyRef.current || !geometry.isUnderfilled) &&
         hasMeasuredViewport,
       progressKey: olderHistoryProgressKey,
     };
@@ -239,6 +256,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     () => historyStartPagination.state.status === "settling",
   );
   const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
+  const reportInitialHistoryVisibility = useStableEvent((visible: boolean) => {
+    onInitialHistoryVisibilityChange?.(visible);
+  });
+  useLayoutEffect(() => {
+    reportInitialHistoryVisibility(historyStartPaginationState.visible);
+  }, [historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
@@ -569,6 +592,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     cancelDisclosureHold();
     bottomAnchorController.beginUserScroll();
     historyStartPagination.rearm();
+    // The reserve follows the gesture. Expanding the buffer here shifted the measured
+    // content and returned the viewport to the end during an Android fling.
+    drawDistanceExpansion.pauseForScroll();
   });
 
   useEffect(() => {
@@ -591,6 +617,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       bottomAnchorController.endUserScroll({
         isAtEnd: isReleasedAtEndRef.current || isAtEnd(),
       });
+      drawDistanceExpansion.resumeAfterScroll();
     });
   });
 
@@ -610,6 +637,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       bottomAnchorController.endUserScroll({
         isAtEnd: isReleasedAtEndRef.current || isScrollEventAtEnd(event),
       });
+      drawDistanceExpansion.resumeAfterScroll();
     },
   );
 
@@ -732,6 +760,14 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     );
   }, [historyStartPaginationState, hasOlderHistory, retryHistoryStart, t]);
 
+  // The launch splash stays up until the visible conversation has placed its rows. A hidden first
+  // fill means the cache had no history, so it waits on the host and shows its own loading state.
+  useNativeSplashHold(isActive && !isListPlaced);
+  const canExpandDrawDistance =
+    drawDistance < NATIVE_STREAM_DRAW_DISTANCE &&
+    isActive &&
+    isListPlaced &&
+    historyStartPaginationState.visible;
   return (
     <View style={viewportStyle}>
       <LegendList<StreamItem>
@@ -756,6 +792,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         onMomentumScrollBegin={handleMomentumScrollBegin}
         onMomentumScrollEnd={handleMomentumScrollEnd}
         scrollEventThrottle={16}
+        keyboardDismissMode={scrollKeyboardDismiss.keyboardDismissMode}
+        keyboardShouldPersistTaps={scrollKeyboardDismiss.keyboardShouldPersistTaps}
         onContentSizeChange={handleContentSizeChange}
         onItemSizeChanged={handleItemSizeChanged}
         onReady={handleListPlaced}
@@ -764,15 +802,13 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         recycleItems={false}
         alignItemsAtEnd
         initialScrollAtEnd
-        drawDistance={NATIVE_STREAM_DRAW_DISTANCE}
+        drawDistance={drawDistance}
         getEstimatedItemSize={getEstimatedItemSize}
         scrollEnabled={scrollEnabled}
         showsVerticalScrollIndicator
       />
-      {!historyStartPaginationState.visible ? (
-        <View pointerEvents="none" testID="agent-initial-fill" style={initialFillStyle}>
-          <ThemedLoadingSpinner size="large" uniProps={foregroundMutedColorMapping} />
-        </View>
+      {canExpandDrawDistance ? (
+        <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
       ) : null}
     </View>
   );

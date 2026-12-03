@@ -10,13 +10,10 @@ import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { OpenCodeBridge } from "./bridge.js";
 import { ScheduleService } from "../../../schedule/service.js";
 import { createWorkspaceScriptsService } from "../../../session/workspace-scripts/workspace-scripts-service.js";
-import {
-  FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
-} from "../../../workspace-registry.js";
-import { createServiceProxySubsystem } from "../../../service-proxy.js";
+import { FileBackedWorkspaceRegistry } from "../../../workspace-registry.js";
 import { WorkspaceScriptRuntimeStore } from "../../../workspace-script-runtime-store.js";
 import { createTerminalManager } from "../../../../terminal/terminal-manager.js";
+import { createTestAgentMessages } from "../../../test-utils/agent-messages.js";
 
 test("bridge preserves tool failure messages and classifies invalid requests as client errors", async () => {
   const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-7045-"));
@@ -39,22 +36,18 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
     runner: async () => ({ agentId: null, output: "done" }),
   });
   const workspaceScripts = createWorkspaceScriptsService({
-    serviceProxy: createServiceProxySubsystem({ logger }),
     scriptRuntimeStore: new WorkspaceScriptRuntimeStore(),
     terminalManager: createTerminalManager(),
     workspaceRegistry: new FileBackedWorkspaceRegistry(
       path.join(paseoHome, "workspaces.json"),
       logger,
     ),
-    projectRegistry: new FileBackedProjectRegistry(path.join(paseoHome, "projects.json"), logger),
     workspaceRuntimeStore: {
       get: () => {
         throw new Error("Unexpected git lookup");
       },
     },
-    getDaemonTcpPort: null,
     getDaemonTcpHost: null,
-    serviceProxyPublicBaseUrl: null,
     resolveScriptHealth: null,
     getGlobalServicePorts: async () => undefined,
     logger,
@@ -63,10 +56,12 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
     spawnWorkspaceScript: unused,
     assertAutomationAllowed: unused,
   });
+  const agentMessages = createTestAgentMessages({ agentManager, agentStorage, logger });
   const catalog = createPaseoToolCatalog({
     workspaceScripts,
     agentManager,
     agentStorage,
+    agentMessages: () => agentMessages,
     scheduleService,
     providerSnapshotManager,
     logger,
@@ -74,7 +69,7 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
   const bridge = new OpenCodeBridge({ paseoHome, logger });
   try {
     await bridge.start();
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     bridge.bindSession({ sessionId: "diagnosis", env: {}, tools: catalog });
     const config = JSON.parse(bridge.decorateServerEnv({}).OPENCODE_CONFIG_CONTENT);
     const { baseUrl, token } = config.plugin[0][1];
@@ -196,6 +191,7 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
       ]),
     });
   } finally {
+    await agentMessages.close();
     await bridge.close();
     await providerSnapshotManager.shutdown();
     await rm(paseoHome, { recursive: true, force: true });
