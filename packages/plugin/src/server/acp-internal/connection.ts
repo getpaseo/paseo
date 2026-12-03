@@ -2030,6 +2030,10 @@ class AcpRuntime {
       });
     }
     this.vendorToolCalls.clear();
+    this.completePendingCompactions();
+  }
+
+  private completePendingCompactions(): void {
     for (const id of this.pendingCompactions) {
       this.emit({
         type: "timeline.item",

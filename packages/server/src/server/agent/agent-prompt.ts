@@ -311,6 +311,8 @@ export async function unarchiveAgentState(
 
 export interface SendPromptToAgentParams {
   idleOnly?: boolean;
+  /** Queued provider switches must wait until idle even if a passive turn accepts steers. */
+  allowDeferredSteer?: boolean;
   admit?: StartAgentRunOptions["admit"];
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
   beforeDispatch?: () => Promise<void>;
@@ -568,7 +570,11 @@ export async function sendPreparedPromptToAgent(
 function canEnterDeferredTurn(
   params: Omit<SendPromptToAgentParams, "source" | "messageId">,
 ): boolean {
-  return !params.sessionMode && params.agentManager.canSteerDeferredTurn(params.agentId);
+  return (
+    params.allowDeferredSteer !== false &&
+    !params.sessionMode &&
+    params.agentManager.canSteerDeferredTurn(params.agentId)
+  );
 }
 
 async function steerDeferredTurn(

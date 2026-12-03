@@ -17346,6 +17346,7 @@ test("queued delivery steers a passive turn and stays queued when the model is a
   });
   let tick = () => {};
   const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     isRunning: (id) => manager.hasInFlightRun(id),
     canSteerDeferredTurn: (id) => manager.canSteerDeferredTurn(id),
     schedule: (_delay, callback) => {
@@ -17373,9 +17374,9 @@ test("queued delivery steers a passive turn and stays queued when the model is a
   try {
     await startAgentRun(manager, agent.id, "original", logger);
     await manager.waitForAgentRunStart(agent.id);
-    const peer = delivery.enqueue({
+    const peer = await delivery.enqueue({
       recipientId: agent.id,
-      prompt: "peer report",
+      text: "peer report",
       activeTurnBehavior: "queue",
       source: { kind: "agent-message", agentId: "child" },
     });
@@ -17388,7 +17389,7 @@ test("queued delivery steers a passive turn and stays queued when the model is a
     tick();
     await expect(peer.dispatched).resolves.toBe("steered");
 
-    const user = delivery.enqueue({ recipientId: agent.id, prompt: "user follow-up" });
+    const user = await delivery.enqueue({ recipientId: agent.id, text: "user follow-up" });
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(session.steerCount).toBe(1);
     expect(delivery.hasPending(agent.id)).toBe(true);
@@ -17447,6 +17448,7 @@ test("a queued mode change waits out a passive turn and applies at idle", async 
   await manager.setAgentMode(agent.id, "plan");
   let tick = () => {};
   const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     isRunning: (id) => manager.hasInFlightRun(id),
     canSteerDeferredTurn: (id) => manager.canSteerDeferredTurn(id),
     schedule: (_delay, callback) => {
@@ -17485,9 +17487,9 @@ test("a queued mode change waits out a passive turn and applies at idle", async 
     await manager.waitForAgentRunStart(agent.id);
     // The turn must have started at the provider before this test can complete it.
     await providerStarted;
-    const queued = delivery.enqueue({
+    const queued = await delivery.enqueue({
       recipientId: agent.id,
-      prompt: "approved",
+      text: "approved",
       sessionMode: "full-access",
     });
     for (let attempt = 0; attempt < 2; attempt += 1) {

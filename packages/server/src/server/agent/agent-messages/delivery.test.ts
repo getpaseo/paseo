@@ -447,6 +447,7 @@ test("a deferred turn that resumes before admission leaves its message queued", 
   let passive = true;
   let attempts = 0;
   const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     schedule: clock.schedule,
     isRunning: () => true,
     canSteerDeferredTurn: () => passive,
@@ -463,7 +464,7 @@ test("a deferred turn that resumes before admission leaves its message queued", 
       throw error;
     },
   });
-  const receipt = delivery.enqueue({ recipientId: "parent", prompt: "wake up" });
+  const receipt = await delivery.enqueue({ recipientId: "parent", text: "wake up" });
   await new Promise<void>((resolve) => setImmediate(resolve));
   clock.advance(2000);
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -482,6 +483,7 @@ test("a mode change waits behind a passive deferred turn without dispatch attemp
   let running = true;
   const sent: Array<{ ids: readonly string[]; sessionMode?: string }> = [];
   const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     schedule: clock.schedule,
     isRunning: () => running,
     canSteerDeferredTurn: () => running,
@@ -494,14 +496,18 @@ test("a mode change waits behind a passive deferred turn without dispatch attemp
     },
   });
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
-  const receipt = delivery.enqueue({
+  const receipt = await delivery.enqueue({
     recipientId: "parent",
     messageId: "review",
-    prompt: "review",
+    text: "review",
     sessionMode: "plan",
   });
   // A later message without a mode keeps its place behind the one that asks for a mode.
-  const later = delivery.enqueue({ recipientId: "parent", messageId: "later", prompt: "later" });
+  const later = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "later",
+    text: "later",
+  });
   for (let poll = 0; poll < 3; poll++) {
     await settle();
     clock.advance(2000);
@@ -524,6 +530,7 @@ test("Stop during a passive wait keeps a preparing message from either turn", as
   const preparing = Promise.withResolvers<void>();
   const admitted: boolean[] = [];
   const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     schedule: clock.schedule,
     isRunning: () => running,
     canSteerDeferredTurn: () => running,
@@ -543,7 +550,8 @@ test("Stop during a passive wait keeps a preparing message from either turn", as
   });
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
   let outcome = "pending";
-  void delivery.enqueue({ recipientId: "parent", prompt: "wake up" }).dispatched.then(
+  const receipt = await delivery.enqueue({ recipientId: "parent", text: "wake up" });
+  void receipt.dispatched.then(
     (disposition) => (outcome = disposition),
     () => (outcome = "rejected"),
   );
@@ -1198,6 +1206,7 @@ function createRecipient(
   options: {
     running?: boolean;
     canSteer?: boolean;
+    canSteerDeferred?: boolean;
     outOfBand?: (prompt: AgentPromptInput) => boolean;
     store?: AgentMessageQueueStore;
   } = {},
@@ -1218,6 +1227,7 @@ function createRecipient(
     schedule: clock.schedule,
     isRunning: () => running,
     canSteer: () => options.canSteer ?? true,
+    canSteerDeferredTurn: () => options.canSteerDeferred === true && running,
     subscribe: (listener) => {
       settleListeners.add(listener);
       return () => settleListeners.delete(listener);
@@ -2472,6 +2482,20 @@ test("a queued provider switch travels alone, in its place", async () => {
     { ids: ["before"], switchTo: undefined },
     { ids: ["switch"], switchTo: "codex" },
     { ids: ["after"], switchTo: undefined },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("a queued provider switch waits for idle even when the current turn is passive", async () => {
+  const recipient = createRecipient({ canSteerDeferred: true });
+  await recipient.queueSwitch("switch");
+  recipient.send("queue", "after");
+  await recipient.tick();
+  expect(recipient.sent).toEqual([]);
+
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids, switchTo }) => ({ ids, switchTo }))).toEqual([
+    { ids: ["switch"], switchTo: "codex" },
   ]);
   await recipient.delivery.close();
 });
