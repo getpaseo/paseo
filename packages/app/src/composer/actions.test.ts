@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import { DaemonConnectionError, DaemonRequestError } from "@getpaseo/client/internal/daemon-client";
 import { MessageReceipts } from "../../../server/src/server/message-receipts/index";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { useSessionStore } from "@/stores/session-store";
@@ -1416,7 +1416,7 @@ describe("dispatchComposerAgentMessage retry and ambiguous failure handling", ()
         "DAEMON_REQUEST_TIMEOUT",
         { outcome: "unknown", serverId: "srv-1" },
       ),
-      new Error("agent_request_outcome_unknown"),
+      new DaemonRequestError("agent_request_outcome_unknown", "agent_request_outcome_unknown"),
     ]) {
       const client = createFakeSendClient({ rejection: transportError });
       const submission: MessageSubmissionWriter = {
@@ -1439,7 +1439,10 @@ describe("dispatchComposerAgentMessage retry and ambiguous failure handling", ()
   });
 
   it("rethrows agent_request_outcome_unknown when canonical acceptance was not observed", async () => {
-    const serverUnknownError = new Error("agent_request_outcome_unknown");
+    const serverUnknownError = new DaemonRequestError(
+      "agent_request_outcome_unknown",
+      "agent_request_outcome_unknown",
+    );
     const client = createFakeSendClient({ rejection: serverUnknownError });
     const submission: MessageSubmissionWriter = {
       begin: () => {},

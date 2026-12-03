@@ -1,5 +1,9 @@
 import type { SelectedFile } from "@/attachments/selected-file";
-import { prepareImageAttachmentsForSend, type PreparedImagePayload } from "@/attachments/service";
+import {
+  AttachmentUploadError,
+  prepareImageAttachmentsForSend,
+  type PreparedImagePayload,
+} from "@/attachments/service";
 import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
@@ -12,7 +16,7 @@ import type {
   ForgeSearchItem,
   UploadedFileAttachment,
 } from "@getpaseo/protocol/messages";
-import { isAmbiguousDeliveryError } from "@/composer/retry-identity";
+import { isAmbiguousDeliveryError } from "@/composer/submission/identity";
 import { AgentProviderSwitchError } from "@getpaseo/client/internal/daemon-client";
 import type { StagedProviderSwitch } from "@/composer/provider-switch";
 import type {
@@ -166,7 +170,7 @@ export async function uploadFileAttachments(input: {
   for (const file of prepared) {
     const response = await input.client.uploadFile(file);
     if (response.error || !response.file) {
-      throw new Error(response.error ?? "Upload failed.");
+      throw new AttachmentUploadError(response.error ?? "Upload failed.");
     }
     result.push({ kind: "file", attachment: response.file });
   }

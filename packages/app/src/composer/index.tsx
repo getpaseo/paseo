@@ -148,17 +148,13 @@ import { resolveActiveSendBehavior } from "./input/state";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
-import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import {
-  buildComposerRetryFingerprint,
-  clearComposerRetryIdentity,
-  getComposerRetryIdentity,
-  reconcileComposerRetryIdentityAfterAttempt,
-} from "@/composer/retry-identity";
-import { generateMessageId } from "@/types/stream";
+  clearMessageSubmissionIdentity,
+  executeAgentMessageSubmission,
+} from "@/composer/submission/identity";
 import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { usePaneHost } from "@/panels/pane-context";
 import { OverlayDismissalScope, useDismissOverlays } from "@/components/ui/overlay-dismissal";
@@ -1678,7 +1674,6 @@ function ComposerContentImpl({
   const { pickImages } = useImageAttachmentPicker();
   const { pickFiles } = useFilePicker();
   const agentIdRef = useRef(agentId);
-  const isSubmittingRef = useRef(false);
   const sendAgentMessageRef = useRef<
     | ((
         agentId: string,
@@ -1956,27 +1951,6 @@ function ComposerContentImpl({
     [client, serverId, stagedSwitch, supportsForgeSearch, t],
   );
 
-  useEffect(() => {
-    const invalidateIfChanged = () => {
-      if (isSubmittingRef.current) return;
-      const existing = getComposerRetryIdentity(serverId, agentId);
-      if (!existing) return;
-      const currentFingerprint = buildComposerRetryFingerprint({
-        text: textSource.getSnapshot(),
-        attachments: selectedAttachments,
-        attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
-          supportsForgeAttachments: supportsForgeSearch,
-        }),
-        stagedProviderSwitch: stagedSwitch,
-      });
-      if (currentFingerprint !== existing.fingerprint) {
-        clearComposerRetryIdentity(serverId, agentId);
-      }
-    };
-    invalidateIfChanged();
-    return textSource.subscribe(invalidateIfChanged);
-  }, [agentId, selectedAttachments, serverId, stagedSwitch, supportsForgeSearch, textSource]);
-
   const sendMessageWithContent = useCallback(
     async (
       outgoingMessage: string,
@@ -1984,110 +1958,45 @@ function ComposerContentImpl({
       forceSend?: boolean,
     ) => {
       const targetAgentId = agentIdRef.current;
-      const shouldUseAgentRetry = !onSubmitMessageRef.current;
-      const retryFingerprint = shouldUseAgentRetry
-        ? buildComposerRetryFingerprint({
-            text: outgoingMessage,
-            attachments: outgoingAttachments,
-            attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
-              supportsForgeAttachments: supportsForgeSearch,
-            }),
-            stagedProviderSwitch: stagedSwitch,
-          })
-        : null;
-      const existingRetry =
-        shouldUseAgentRetry && retryFingerprint
-          ? getComposerRetryIdentity(serverId, targetAgentId)
-          : undefined;
-      const matchedRetry =
-        existingRetry && existingRetry.fingerprint === retryFingerprint ? existingRetry : undefined;
-      const attemptClientMessageId = matchedRetry?.clientMessageId ?? generateMessageId();
-      let attemptPreparedImages = matchedRetry?.preparedImages;
-      let submitError: unknown = null;
-      let clearedDraftRevision: number | null = null;
-      let draftSuperseded = false;
-      const retryOptions = shouldUseAgentRetry
-        ? {
-            clientMessageId: attemptClientMessageId,
-            preparedImages: attemptPreparedImages,
-            onPreparedImages: (payload: PreparedImagePayload) => {
-              attemptPreparedImages = payload;
-            },
-          }
-        : undefined;
-      isSubmittingRef.current = true;
-      try {
-        const result = await submitAgentInput({
-          message: outgoingMessage,
-          attachments: outgoingAttachments,
-          hasExternalContent,
-          allowEmptySubmit,
-          forceSend: stagedSwitch && isAgentRunning ? false : forceSend,
-          submitBehavior,
-          isAgentRunning: isAgentRunning && supportsQueue,
-          // Parent-managed submits are still valid submit paths even when the
-          // transport is disconnected, because the parent decides the failure mode.
-          canSubmit: Boolean(sendAgentMessageRef.current || onSubmitMessageRef.current),
-          queueMessage: async ({ message: queuedText, attachments: queuedAttachments }) => {
-            if (submitBehavior !== "preserve-and-lock") {
-              clearedDraftRevision = getDraftRevision();
-              beginSubmit(queuedAttachments);
-            }
-            if (shouldUseAgentRetry && !matchedRetry) {
-              clearComposerRetryIdentity(serverId, targetAgentId);
-            }
-            await enqueueMessage(queuedText, queuedAttachments, retryOptions);
-          },
-          submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
-            if (submitBehavior !== "preserve-and-lock") {
-              clearedDraftRevision = getDraftRevision();
-              beginSubmit(submitAttachments);
-            }
-            if (shouldUseAgentRetry && !matchedRetry) {
-              clearComposerRetryIdentity(serverId, targetAgentId);
-            }
-            await submitMessage(submitText, submitAttachments, retryOptions);
-          },
-          clearDraft,
-          getDraftRevision,
-          setUserInput: replaceUserInput,
-          setAttachments: (nextAttachments) => {
-            setSelectedAttachments(
-              composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments),
-            );
-          },
-          setSendError,
-          setIsProcessing,
-          onSubmitError: (error) => {
-            submitError = error;
-            draftSuperseded =
-              submitBehavior !== "preserve-and-lock" &&
-              clearedDraftRevision !== null &&
-              getDraftRevision() !== clearedDraftRevision;
-            console.error("[AgentInput] Failed to send message:", error);
-          },
-          failedToSendMessage: t("composer.errors.failedToSend"),
-        });
-        completeSubmit({
-          result,
-          outgoingAttachments,
-        });
-        reconcileComposerRetryIdentityAfterAttempt({
-          serverId,
-          agentId: targetAgentId,
-          shouldUseAgentRetry,
-          submitBehavior,
-          draftSuperseded,
-          result,
-          error: submitError,
-          clientMessageId: attemptClientMessageId,
-          fingerprint: retryFingerprint,
-          preparedImages: attemptPreparedImages,
-          matchedRetry: Boolean(matchedRetry),
-        });
-      } finally {
-        isSubmittingRef.current = false;
-      }
+      await executeAgentMessageSubmission({
+        serverId,
+        agentId: targetAgentId,
+        shouldUseAgentRetry: !onSubmitMessageRef.current,
+        message: outgoingMessage,
+        attachments: outgoingAttachments,
+        attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
+          supportsForgeAttachments: supportsForgeSearch,
+        }),
+        stagedProviderSwitch: stagedSwitch,
+        hasExternalContent,
+        allowEmptySubmit,
+        forceSend: stagedSwitch && isAgentRunning ? false : forceSend,
+        submitBehavior,
+        isAgentRunning: isAgentRunning && supportsQueue,
+        // Parent-managed submits are still valid submit paths even when the
+        // transport is disconnected, because the parent decides the failure mode.
+        canSubmit: Boolean(sendAgentMessageRef.current || onSubmitMessageRef.current),
+        getDraftRevision,
+        clearDraft,
+        setUserInput: replaceUserInput,
+        setAttachments: (nextAttachments) => {
+          setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
+        },
+        setSendError,
+        setIsProcessing,
+        failedToSendMessage: t("composer.errors.failedToSend"),
+        onBeginDeliver: beginSubmit,
+        onCompleteSubmit: completeSubmit,
+        onSubmitError: (error) => {
+          console.error("[AgentInput] Failed to send message:", error);
+        },
+        queueMessage: async ({ message: queuedText, attachments: queuedAttachments, retry }) => {
+          await enqueueMessage(queuedText, queuedAttachments, retry);
+        },
+        submitMessage: async ({ message: submitText, attachments: submitAttachments, retry }) => {
+          await submitMessage(submitText, submitAttachments, retry);
+        },
+      });
     },
     [
       allowEmptySubmit,
@@ -2359,7 +2268,7 @@ function ComposerContentImpl({
 
   const handleRestoreQueuedMessage = useCallback(
     (message: RestoredQueuedMessage) => {
-      clearComposerRetryIdentity(serverId, agentId);
+      clearMessageSubmissionIdentity(serverId, agentId);
       replaceUserInput(message.text);
       setSelectedAttachments(message.attachments);
       if (message.providerSwitch) {

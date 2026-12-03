@@ -1,6 +1,10 @@
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import {
+  findSubmitted,
+  type AgentMessageBehavior,
+  type AgentMessageDelivery,
+} from "./agent/agent-messages/index.js";
 import { AgentDirectory, type BackgroundVisibility } from "./agent/directory.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import {
@@ -573,7 +577,7 @@ export interface SessionOptions {
   worktreesRoot?: string;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
-  messageReceipts: Pick<MessageReceipts, "send" | "accept">;
+  messageReceipts: Pick<MessageReceipts, "send" | "accept" | "complete">;
   agentMessages: AgentMessageDelivery;
   agentQueue?: AgentQueueBackend;
   creationService: Pick<CreationService, "create" | "subscribe">;
@@ -992,7 +996,7 @@ export class Session {
   private readonly getSourceLocalEndpoint?: (source: object) => string | undefined;
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly workspaceScripts: WorkspaceScriptsService;
-  private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
+  private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept" | "complete">;
   private readonly agentMessages: AgentMessageDelivery;
   private readonly agentQueue: AgentQueueBackend;
   private readonly ownsAgentQueue: boolean;
@@ -10039,12 +10043,36 @@ export class Session {
             );
           } catch (startError) {
             const liveAgent = this.agentManager.getAgent(agentId) ?? switched.agent;
+            if (startError instanceof Error && startError.name === "AbortError") {
+              this.completeReceiptOnLateStart({
+                started: switched.started,
+                agentId,
+                messageId: msg.messageId,
+                fingerprint: fingerprintRequest(request),
+              });
+              throw new AgentProviderSwitchStartError(
+                liveAgent,
+                new Error("agent_request_outcome_unknown", { cause: startError }),
+              );
+            }
             throw new AgentProviderSwitchStartError(liveAgent, startError);
           }
         }
       };
 
-      await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
+      await this.messageReceipts.send({
+        agentId,
+        messageId: msg.messageId,
+        request,
+        reconcilePending: () =>
+          this.isMessageDeliveredInHistory({
+            agentId,
+            messageId: msg.messageId,
+            text: msg.text,
+            isAgentMessage: false,
+          }),
+        send,
+      });
 
       const agentPayload = await this.getAgentPayloadById(agentId);
       this.emitForSource(
@@ -10117,6 +10145,13 @@ export class Session {
       agentId,
       messageId: msg.messageId,
       request,
+      reconcilePending: () =>
+        this.isMessageDeliveredInHistory({
+          agentId,
+          messageId: msg.messageId,
+          text: msg.text,
+          isAgentMessage: false,
+        }),
       admit: async () => {
         await this.prepareAgentMessage(agentId, msg.text);
         const receipt = await this.agentMessages.enqueue({
@@ -10272,14 +10307,40 @@ export class Session {
           return "queued";
         }
         if (result.disposition === "turn_started") {
-          await waitForAgentRunStartWithTimeout(
-            this.agentManager,
-            agentId,
-            result.started,
-            this.delivery.requestSignal,
-          );
+          try {
+            await waitForAgentRunStartWithTimeout(
+              this.agentManager,
+              agentId,
+              result.started,
+              this.delivery.requestSignal,
+            );
+          } catch (startError) {
+            if (
+              startError instanceof Error &&
+              startError.name === "AbortError" &&
+              msg.messageId &&
+              fingerprint
+            ) {
+              this.completeReceiptOnLateStart({
+                started: result.started,
+                agentId,
+                messageId: msg.messageId,
+                fingerprint,
+              });
+            }
+            throw startError;
+          }
         }
       };
+      const reconcilePending = msg.messageId
+        ? () =>
+            this.isMessageDeliveredInHistory({
+              agentId,
+              messageId: msg.messageId!,
+              text: msg.text,
+              isAgentMessage: Boolean(msg.sourceAgentId),
+            })
+        : undefined;
       if (msg.sourceAgentId || requested === "queue") {
         // The queue owns the message until it is delivered, so a retry is answered at once.
         if (msg.messageId)
@@ -10288,6 +10349,7 @@ export class Session {
             messageId: msg.messageId,
             request,
             legacyRequests,
+            reconcilePending,
             admit: enqueue,
           });
         else await enqueue();
@@ -10298,6 +10360,7 @@ export class Session {
           messageId: msg.messageId,
           request,
           legacyRequests,
+          reconcilePending,
           send,
         });
       } else {
@@ -10333,6 +10396,55 @@ export class Session {
           error: errorToFriendlyMessage(error),
         },
       });
+    }
+  }
+
+  private completeReceiptOnLateStart(input: {
+    started: Promise<void>;
+    agentId: string;
+    messageId: string;
+    fingerprint: string;
+  }): void {
+    void input.started.then(
+      () =>
+        this.messageReceipts
+          .complete({
+            agentId: input.agentId,
+            messageId: input.messageId,
+            fingerprint: input.fingerprint,
+          })
+          .catch((error) => {
+            this.sessionLogger.warn(
+              { err: error, agentId: input.agentId, messageId: input.messageId },
+              "Failed to complete message receipt after late turn start",
+            );
+          }),
+      () => undefined,
+    );
+  }
+
+  private async isMessageDeliveredInHistory(input: {
+    agentId: string;
+    messageId: string;
+    text: string;
+    isAgentMessage: boolean;
+  }): Promise<boolean> {
+    try {
+      await loadAgentHistory(input.agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+        purpose: "history",
+      });
+      const history = await this.agentManager.getTimeline(input.agentId);
+      const source = input.isAgentMessage
+        ? ({ kind: "agent-message", agentId: input.agentId } as const)
+        : null;
+      return findSubmitted(history, [{ id: input.messageId, text: input.text, source }]).has(
+        input.messageId,
+      );
+    } catch {
+      return false;
     }
   }
 

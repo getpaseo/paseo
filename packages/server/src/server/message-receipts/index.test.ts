@@ -171,3 +171,36 @@ test("legacyRequests preserve deduplication and pending ambiguity across daemon 
     }),
   ).rejects.toThrow("agent_request_key_conflict");
 });
+
+test("reconcilePending promotes a pending receipt to completed when history confirms delivery", async () => {
+  const { requests, directory } = await fixture();
+  let deliveries = 0;
+  let deliveredInHistory = false;
+  const input = {
+    agentId: "agent",
+    messageId: "pending-reconcile",
+    request: { text: "recover me" },
+    reconcilePending: async () => deliveredInHistory,
+    send: async (beforeDispatch: () => Promise<void>) => {
+      await beforeDispatch();
+      deliveries++;
+      throw new Error("connection lost");
+    },
+  };
+
+  await expect(requests.send(input)).rejects.toThrow("connection lost");
+  await expect(new MessageReceipts(directory).send(input)).rejects.toThrow(
+    "agent_request_outcome_unknown",
+  );
+
+  deliveredInHistory = true;
+  await new MessageReceipts(directory).send(input);
+  expect(deliveries).toBe(1);
+
+  // Subsequent retries read the promoted completed receipt directly without needing reconcilePending.
+  await new MessageReceipts(directory).send({
+    ...input,
+    reconcilePending: async () => false,
+  });
+  expect(deliveries).toBe(1);
+});

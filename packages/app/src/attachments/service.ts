@@ -161,6 +161,15 @@ export interface PreparedImagePayload {
   attachments?: UploadedFileAttachment[];
 }
 
+export class AttachmentUploadError extends Error {
+  readonly code = "ATTACHMENT_UPLOAD_FAILED" as const;
+
+  constructor(message = "Upload failed.") {
+    super(message);
+    this.name = "AttachmentUploadError";
+  }
+}
+
 export async function readAttachmentBytes(attachment: AttachmentMetadata): Promise<Uint8Array> {
   const store = await getAttachmentStore();
   return await store.readBytes({ attachment });
@@ -193,7 +202,7 @@ export async function uploadImageAttachments(input: {
       bytes,
     });
     if (response.error || !response.file) {
-      throw new Error(response.error ?? "Upload failed.");
+      throw new AttachmentUploadError(response.error ?? "Upload failed.");
     }
     uploaded.push({
       ...response.file,

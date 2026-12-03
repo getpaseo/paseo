@@ -37,8 +37,10 @@ export function editDraftRecordText(
   record: DraftRecord | undefined,
   text: string,
   now: number,
+  forceBumpVersion = false,
 ): DraftRecord {
   if (
+    !forceBumpVersion &&
     record?.input.text === text &&
     (record.lifecycle === "active" || record.lifecycle === "abandoned")
   )

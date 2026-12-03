@@ -572,6 +572,7 @@ export class AgentProviderSwitchError extends Error {
   constructor(
     message: string,
     readonly agent?: AgentSnapshotPayload,
+    readonly code?: string,
   ) {
     super(message);
     this.name = "AgentProviderSwitchError";
@@ -1202,6 +1203,34 @@ export class DaemonConnectionError extends Error {
     this.serverId = context?.serverId;
     this.outcome = context?.outcome;
     this.name = "DaemonConnectionError";
+  }
+}
+
+export class DaemonClientClosedError extends Error {
+  readonly code = "DAEMON_CLIENT_CLOSED" as const;
+
+  constructor() {
+    super("Daemon client closed");
+    this.name = "DaemonClientClosedError";
+  }
+}
+
+export class DaemonUnsupportedCapabilityError extends Error {
+  readonly code = "unsupported_capability" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "DaemonUnsupportedCapabilityError";
+  }
+}
+
+export class DaemonRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = "DaemonRequestError";
   }
 }
 
@@ -1969,7 +1998,7 @@ export class DaemonClientCore {
       return;
     }
     this.shouldReconnect = false;
-    this.rejectConnect(new Error("Daemon client closed"));
+    this.rejectConnect(new DaemonClientClosedError());
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = null;
@@ -1977,14 +2006,14 @@ export class DaemonClientCore {
     this.clearConnectionAttempt();
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
-    this.clearWaiters(new Error("Daemon client closed"), true);
+    this.clearWaiters(new DaemonClientClosedError(), true);
     await this.diffStreams.close();
     this.syncStores.clear();
     await this.owned.close();
     this.creations.close();
-    this.rejectPendingSendQueue(new Error("Daemon client closed"));
-    this.rejectPingProbe(new Error("Daemon client closed"));
-    this.rejectPongWaiters(new Error("Daemon client closed"));
+    this.rejectPendingSendQueue(new DaemonClientClosedError());
+    this.rejectPingProbe(new DaemonClientClosedError());
+    this.rejectPongWaiters(new DaemonClientClosedError());
     this.terminalStreams.clearSlots();
     this.lastServerInfoMessage = null;
     if (this.runtimeMetricsInterval) {
@@ -2043,10 +2072,11 @@ export class DaemonClientCore {
         code: "host_offline",
         serverId: this.destinationServerId,
       });
-    if (this.lastServerInfoMessage?.features?.connectedHosts !== true)
-      throw Object.assign(new Error("Update the managing daemon to use connected hosts"), {
-        code: "unsupported_capability",
-      });
+    if (this.lastServerInfoMessage?.features?.connectedHosts !== true) {
+      throw new DaemonUnsupportedCapabilityError(
+        "Update the managing daemon to use connected hosts",
+      );
+    }
   }
   async listHosts(): Promise<HostDirectory> {
     this.requireConnectedHosts();
@@ -4487,7 +4517,9 @@ export class DaemonClientCore {
   private assertAgentMessageQueueSupported(): void {
     // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
     if (this.lastServerInfoMessage?.features?.agentMessageQueue !== true) {
-      throw new Error("Update the host to view or manage an agent's message queue.");
+      throw new DaemonUnsupportedCapabilityError(
+        "Update the host to view or manage an agent's message queue.",
+      );
     }
   }
 
@@ -4498,7 +4530,7 @@ export class DaemonClientCore {
   ): Promise<ProviderSubagentTimelinePayload> {
     // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove after 2027-03-14.
     if (this.lastServerInfoMessage?.features?.projectedSubagentTimeline !== true) {
-      throw new Error("Update the host to view subagent conversations.");
+      throw new DaemonUnsupportedCapabilityError("Update the host to view subagent conversations.");
     }
     const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
@@ -4608,13 +4640,17 @@ export class DaemonClientCore {
       options.sourceAgentId &&
       this.lastServerInfoMessage?.features?.agentMessageProvenance !== true
     ) {
-      throw new Error("Update the Paseo host to send messages with agent provenance.");
+      throw new DaemonUnsupportedCapabilityError(
+        "Update the Paseo host to send messages with agent provenance.",
+      );
     }
     if (
       options.sourceAgentServerId &&
       this.lastServerInfoMessage?.features?.agentMessageBatching !== true
     ) {
-      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
+      throw new DaemonUnsupportedCapabilityError(
+        "Update the Paseo host to send messages with a qualified agent address.",
+      );
     }
     const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
     const requestId = this.createRequestId();
@@ -4648,7 +4684,10 @@ export class DaemonClientCore {
       },
     });
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "sendAgentMessage rejected");
+      throw new DaemonRequestError(
+        payload.error ?? "sendAgentMessage rejected",
+        payload.error ?? undefined,
+      );
     }
     return {
       ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
@@ -4663,7 +4702,9 @@ export class DaemonClientCore {
     options: SwitchAgentProviderOptions,
   ): Promise<SwitchAgentProviderResult> {
     if (this.lastServerInfoMessage?.features?.providerSwitching !== true) {
-      throw new Error("Update the Paseo host to switch providers in an existing chat.");
+      throw new DaemonUnsupportedCapabilityError(
+        "Update the Paseo host to switch providers in an existing chat.",
+      );
     }
     // An older host drops the field and switches right away, so require the queue.
     if (options.activeTurnBehavior === "queue") this.assertAgentMessageQueueSupported();
@@ -4706,6 +4747,7 @@ export class DaemonClientCore {
       throw new AgentProviderSwitchError(
         payload.error ?? "switchAgentProvider rejected",
         payload.agent,
+        payload.error ?? undefined,
       );
     }
     return {
@@ -4726,7 +4768,7 @@ export class DaemonClientCore {
         requested === "queue" &&
         this.lastServerInfoMessage?.features?.nonAgentMessageQueue !== true
       ) {
-        throw new Error(
+        throw new DaemonUnsupportedCapabilityError(
           "Update the Paseo host to queue a message behind a running turn without an agent sender.",
         );
       }
@@ -4737,7 +4779,7 @@ export class DaemonClientCore {
     // floor >= v0.17.2. Older hosts reject queue and read an agent's steer as queue, so queue
     // goes out as the host's own agent default and a real steer needs an update.
     if (requested === "steer")
-      throw new Error(
+      throw new DaemonUnsupportedCapabilityError(
         "Update the Paseo host to steer a running turn from an agent. Leave the behavior out to queue the message, or use interrupt.",
       );
     return requested === "interrupt" ? "interrupt" : undefined;
