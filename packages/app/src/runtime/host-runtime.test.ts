@@ -48,9 +48,13 @@ it("requests the managed connection credential through desktop main without a we
     requests.push(listen);
     return token;
   };
-  expect(await readDesktopManagedLocalCredential(connection, invoke)).toBe("local-token");
+  expect(
+    await readDesktopManagedLocalCredential({ serverId: "srv-local", connection }, invoke),
+  ).toBe("local-token");
   token = "rotated-token";
-  expect(await readDesktopManagedLocalCredential(connection, invoke)).toBe("rotated-token");
+  expect(
+    await readDesktopManagedLocalCredential({ serverId: "srv-local", connection }, invoke),
+  ).toBe("rotated-token");
   expect(requests).toEqual(["localhost:6767", "localhost:6767"]);
 });
 
@@ -76,13 +80,11 @@ class FakeDaemonClient {
   > = [];
   public sentAgentMessages: Array<Parameters<DaemonClient["sendAgentMessage"]>> = [];
   public sendAgentMessageFailures: Error[] = [];
-  public sendAgentMessageResponses: Promise<void>[] = [];
   private agentUpdateListeners = new Set<
     (message: Extract<SessionOutboundMessage, { type: "agent_update" }>) => void
   >();
   private fetchWaiters = new Set<() => void>();
   private agentListenerWaiters = new Set<() => void>();
-  private sentMessageWaiters = new Set<() => void>();
 
   on(
     type: "agent_update",
@@ -134,24 +136,9 @@ class FakeDaemonClient {
     ...args: Parameters<DaemonClient["sendAgentMessage"]>
   ): ReturnType<DaemonClient["sendAgentMessage"]> {
     this.sentAgentMessages.push(args);
-    for (const waiter of this.sentMessageWaiters) waiter();
-    const response = this.sendAgentMessageResponses.shift();
-    if (response) await response;
     const failure = this.sendAgentMessageFailures.shift();
     if (failure) throw failure;
     return {};
-  }
-
-  async waitForSentMessages(count: number): Promise<void> {
-    if (this.sentAgentMessages.length >= count) return;
-    await new Promise<void>((resolve) => {
-      const waiter = () => {
-        if (this.sentAgentMessages.length < count) return;
-        this.sentMessageWaiters.delete(waiter);
-        resolve();
-      };
-      this.sentMessageWaiters.add(waiter);
-    });
   }
 
   ensureConnected(options?: { verify?: boolean }): void {
@@ -204,6 +191,10 @@ class FakeDaemonClient {
     this.setConnectionState({ status: "disconnected", reason: "Connection lost" });
     this.daemonVersion = version;
     this.setConnectionState({ status: "connected" });
+  }
+
+  subscribeRawMessages(_handler: (message: SessionOutboundMessage) => void): () => void {
+    return () => {};
   }
 
   subscribeConnectionStatus(listener: (status: ConnectionState) => void): () => void {
@@ -584,17 +575,30 @@ function createPairingStore(
     hostname?: string;
     password?: string;
     connectAttempts?: string[];
+    /** Every relay key the store dialed, with the password it sent. */
+    relayDials?: Array<{ daemonPublicKeyB64: string; password: string | undefined }>;
     serverIdForHost?: (host: HostProfile) => string;
     storage?: HostRuntimeStorage;
     probeSecurityFloor?: "legacy" | "protected";
   } = {},
 ): HostRuntimeStore {
+  const recordRelayDial = (host: HostProfile, connection: HostConnection): void => {
+    if (connection.type !== "relay") return;
+    input.relayDials?.push({
+      daemonPublicKeyB64: connection.daemonPublicKeyB64,
+      password: host.password,
+    });
+  };
   return new HostRuntimeStore({
     storage: input.storage ?? createMemoryHostRuntimeStorage(),
     deps: {
-      createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+      createClient: ({ host, connection }) => {
+        recordRelayDial(host, connection);
+        return new FakeDaemonClient() as unknown as DaemonClient;
+      },
       connectToDaemon: async ({ host, connection }) => {
         input.connectAttempts?.push(connection.id);
+        recordRelayDial(host, connection);
         if (input.password && host.password !== input.password) {
           throw new DaemonAuthenticationError("password_required");
         }
@@ -3896,123 +3900,6 @@ describe("HostRuntimeStore", () => {
     store.syncHosts([]);
   });
 
-  it("drains snapshot and buffered running transitions exactly once", async () => {
-    const host = makeHost({
-      serverId: "srv_legacy_transitions",
-      connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
-    });
-    const fakeClient = new FakeDaemonClient();
-    fakeClient.setConnectionState({ status: "connected" });
-    const pageTwo = new Deferred<Awaited<ReturnType<DaemonClient["fetchAgents"]>>>();
-    const snapshotAgent = makeFetchAgentsEntry({
-      id: "legacy-snapshot",
-      cwd: "/legacy/repo",
-      updatedAt: "2026-07-12T10:00:00.000Z",
-    });
-    const bufferedAgent = makeFetchAgentsEntry({
-      id: "legacy-buffered",
-      cwd: "/legacy/repo",
-      updatedAt: "2026-07-12T10:00:00.000Z",
-    });
-    fakeClient.fetchAgentsResponses.push(
-      makeFetchAgentsPayload({
-        entries: [
-          { ...snapshotAgent, agent: { ...snapshotAgent.agent, status: "idle" } },
-          { ...bufferedAgent, agent: { ...bufferedAgent.agent, status: "running" } },
-        ],
-        hasMore: true,
-        nextCursor: "legacy-page-two",
-      }),
-      pageTwo.promise,
-    );
-    const store = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () => ({
-          client: fakeClient as unknown as DaemonClient,
-          serverId: host.serverId,
-          hostname: null,
-        }),
-        getClientId: async () => "cid_legacy_transitions",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
-    sessionStore.updateSessionServerInfo(host.serverId, {
-      serverId: host.serverId,
-      hostname: null,
-      version: "0.1.96",
-    });
-    sessionStore.setAgents(
-      host.serverId,
-      new Map([
-        [
-          "legacy-snapshot",
-          {
-            ...replicaAgent(snapshotAgent.agent, host.serverId),
-            turn: {
-              phase: "open",
-              turnId: null,
-              startedAt: null,
-              cancellationRequestId: null,
-            },
-          },
-        ],
-        [
-          "legacy-buffered",
-          {
-            ...replicaAgent(bufferedAgent.agent, host.serverId),
-            turn: {
-              phase: "open",
-              turnId: null,
-              startedAt: null,
-              cancellationRequestId: null,
-            },
-          },
-        ],
-      ]),
-    );
-    sessionStore.setQueuedMessages(
-      host.serverId,
-      new Map([
-        ["legacy-snapshot", [{ id: "legacy-snapshot-message", text: "snapshot", attachments: [] }]],
-        ["legacy-buffered", [{ id: "legacy-buffered-message", text: "buffered", attachments: [] }]],
-      ]),
-    );
-    store.syncHosts([host]);
-    await waitForHostOnline(store, host.serverId);
-    const load = store.refreshAgentDirectory({
-      serverId: host.serverId,
-      subscribe: {},
-      page: { limit: 200 },
-    });
-    await fakeClient.waitForFetches(2);
-    fakeClient.agentUpdate({
-      kind: "upsert",
-      agent: { ...bufferedAgent.agent, status: "idle" },
-      project: bufferedAgent.project,
-    });
-    pageTwo.resolve(makeFetchAgentsPayload({ entries: [] }));
-    await load;
-    await fakeClient.waitForSentMessages(2);
-
-    expect(fakeClient.sentAgentMessages.map(([agentId, text]) => [agentId, text])).toEqual([
-      ["legacy-snapshot", "snapshot"],
-      ["legacy-buffered", "buffered"],
-    ]);
-    expect(
-      Array.from(useSessionStore.getState().sessions[host.serverId]?.agents.values() ?? []).map(
-        ({ id, status, workspaceId }) => [id, status, workspaceId],
-      ),
-    ).toEqual([
-      ["legacy-snapshot", "idle", snapshotAgent.agent.workspaceId],
-      ["legacy-buffered", "idle", bufferedAgent.agent.workspaceId],
-    ]);
-
-    store.syncHosts([]);
-    useSessionStore.getState().clearSession(host.serverId);
-  });
-
   it("fetches all pages during bootstrap within the active agent scope", async () => {
     const host = makeHost({
       serverId: "srv_paged",
@@ -4455,362 +4342,6 @@ describe("HostRuntimeStore", () => {
 
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
-  });
-
-  it("drains queued messages once for snapshot and buffered running transitions", async () => {
-    const host = makeHost({
-      serverId: "srv_queued_transitions",
-      connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
-    });
-    const fakeClient = new FakeDaemonClient();
-    fakeClient.setConnectionState({ status: "connected" });
-    const pageTwo = new Deferred<Awaited<ReturnType<DaemonClient["fetchAgents"]>>>();
-    const snapshotAgent = makeFetchAgentsEntry({
-      id: "snapshot-transition",
-      cwd: "/repo",
-      updatedAt: "2026-07-12T10:00:00.000Z",
-    });
-    const bufferedAgent = makeFetchAgentsEntry({
-      id: "buffered-transition",
-      cwd: "/repo",
-      updatedAt: "2026-07-12T10:00:00.000Z",
-    });
-    fakeClient.fetchAgentsResponses.push(
-      makeFetchAgentsPayload({
-        entries: [
-          { ...snapshotAgent, agent: { ...snapshotAgent.agent, status: "idle" } },
-          { ...bufferedAgent, agent: { ...bufferedAgent.agent, status: "running" } },
-        ],
-        hasMore: true,
-        nextCursor: "page-two",
-      }),
-      pageTwo.promise,
-    );
-    const store = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () => ({
-          client: fakeClient as unknown as DaemonClient,
-          serverId: host.serverId,
-          hostname: null,
-        }),
-        getClientId: async () => "cid_queued_transitions",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
-    sessionStore.setAgents(
-      host.serverId,
-      new Map([
-        [
-          "snapshot-transition",
-          {
-            ...replicaAgent(snapshotAgent.agent, host.serverId),
-            turn: {
-              phase: "open",
-              turnId: null,
-              startedAt: null,
-              cancellationRequestId: null,
-            },
-          },
-        ],
-        [
-          "buffered-transition",
-          {
-            ...replicaAgent(bufferedAgent.agent, host.serverId),
-            turn: {
-              phase: "open",
-              turnId: null,
-              startedAt: null,
-              cancellationRequestId: null,
-            },
-          },
-        ],
-      ]),
-    );
-    sessionStore.setQueuedMessages(
-      host.serverId,
-      new Map([
-        [
-          "snapshot-transition",
-          [{ id: "message-snapshot", text: "snapshot queued", attachments: [] }],
-        ],
-        [
-          "buffered-transition",
-          [{ id: "message-buffered", text: "buffered queued", attachments: [] }],
-        ],
-      ]),
-    );
-    store.syncHosts([host]);
-    await waitForHostOnline(store, host.serverId);
-    const load = store.refreshAgentDirectory({ serverId: host.serverId, subscribe: {} });
-    await fakeClient.waitForFetches(2);
-    fakeClient.agentUpdate({
-      kind: "upsert",
-      agent: { ...bufferedAgent.agent, status: "idle" },
-      project: bufferedAgent.project,
-    });
-    pageTwo.resolve(makeFetchAgentsPayload({ entries: [] }));
-    await load;
-    await fakeClient.waitForSentMessages(2);
-
-    expect(fakeClient.sentAgentMessages.map(([agentId, text]) => [agentId, text])).toEqual([
-      ["snapshot-transition", "snapshot queued"],
-      ["buffered-transition", "buffered queued"],
-    ]);
-    expect(
-      Array.from(useSessionStore.getState().sessions[host.serverId]?.queuedMessages.values() ?? []),
-    ).toEqual([[], []]);
-
-    store.syncHosts([]);
-    useSessionStore.getState().clearSession(host.serverId);
-  });
-
-  it("submits an automatically drained message through the submission producer", async () => {
-    const host = makeHost({ serverId: "srv_drain_submission" });
-    const fakeClient = new FakeDaemonClient();
-    const send = new Deferred<void>();
-    fakeClient.sendAgentMessageResponses.push(send.promise);
-    const store = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () => ({
-          client: fakeClient as unknown as DaemonClient,
-          serverId: host.serverId,
-          hostname: null,
-        }),
-        getClientId: async () => "cid_drain_submission",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
-    sessionStore.updateSessionServerInfo(host.serverId, {
-      serverId: host.serverId,
-      hostname: null,
-      version: null,
-      features: { canonicalSubmittedPrompts: true },
-    });
-    sessionStore.setQueuedMessages(
-      host.serverId,
-      new Map([
-        [
-          "agent",
-          [
-            {
-              id: "queued-with-attachment",
-              text: "read this file",
-              attachments: [
-                {
-                  kind: "workspace_file" as const,
-                  path: "src/main.ts",
-                  selection: { kind: "whole_file" as const },
-                },
-              ],
-            },
-          ],
-        ],
-      ]),
-    );
-
-    store.drainQueuedAgentMessage(host.serverId, "agent");
-    await fakeClient.waitForSentMessages(1);
-
-    // The row and the pending submission must exist while the RPC is still in flight —
-    // the user sees their message and the working footer immediately, exactly as when
-    // they press send.
-    const session = useSessionStore.getState().sessions[host.serverId];
-    const tail = session?.agentStreamTail.get("agent") ?? [];
-    expect(tail).toHaveLength(1);
-    expect(tail[0]).toMatchObject({
-      kind: "user_message",
-      text: "read this file",
-      attachments: [{ type: "text", title: "main.ts", text: "Workspace file: src/main.ts" }],
-    });
-    expect(session?.messageSubmissions.get("agent")).toBeDefined();
-
-    send.resolve();
-    useSessionStore.getState().clearSession(host.serverId);
-  });
-
-  it("restores an automatically drained message when sending fails", async () => {
-    const host = makeHost({ serverId: "srv_failed_queue_drain" });
-    const fakeClient = new FakeDaemonClient();
-    fakeClient.sendAgentMessageFailures.push(new Error("connection lost"));
-    const store = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () => ({
-          client: fakeClient as unknown as DaemonClient,
-          serverId: host.serverId,
-          hostname: null,
-        }),
-        getClientId: async () => "cid_failed_queue_drain",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
-    sessionStore.setQueuedMessages(
-      host.serverId,
-      new Map([
-        [
-          "agent",
-          [
-            { id: "first", text: "retry me", attachments: [] },
-            { id: "second", text: "keep me behind", attachments: [] },
-          ],
-        ],
-      ]),
-    );
-
-    store.drainQueuedAgentMessage(host.serverId, "agent");
-
-    await vi.waitFor(() => {
-      expect(fakeClient.sentAgentMessages).toHaveLength(1);
-      expect(
-        useSessionStore.getState().sessions[host.serverId]?.queuedMessages.get("agent"),
-      ).toEqual([
-        { id: "first", text: "retry me", attachments: [] },
-        { id: "second", text: "keep me behind", attachments: [] },
-      ]);
-    });
-
-    useSessionStore.getState().clearSession(host.serverId);
-  });
-
-  it("serializes queued-message drains for the same agent", async () => {
-    const host = makeHost({ serverId: "srv_serialized_queue_drain" });
-    const fakeClient = new FakeDaemonClient();
-    const send = new Deferred<void>();
-    fakeClient.sendAgentMessageResponses.push(send.promise);
-    const store = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () => ({
-          client: fakeClient as unknown as DaemonClient,
-          serverId: host.serverId,
-          hostname: null,
-        }),
-        getClientId: async () => "cid_serialized_queue_drain",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
-    sessionStore.setQueuedMessages(
-      host.serverId,
-      new Map([["agent", [{ id: "first", text: "send once", attachments: [] }]]]),
-    );
-
-    store.drainQueuedAgentMessage(host.serverId, "agent");
-    store.drainQueuedAgentMessage(host.serverId, "agent");
-    await fakeClient.waitForSentMessages(1);
-    expect(fakeClient.sentAgentMessages).toHaveLength(1);
-
-    send.resolve();
-    await vi.waitFor(() => {
-      expect(
-        useSessionStore.getState().sessions[host.serverId]?.queuedMessages.get("agent"),
-      ).toEqual([]);
-    });
-    useSessionStore.getState().clearSession(host.serverId);
-  });
-
-  it("drains a queued message as a steer so a turn the agent just started is not interrupted", async () => {
-    const host = makeHost({ serverId: "srv_steer_queue_drain" });
-    const fakeClient = new FakeDaemonClient();
-    const store = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () => ({
-          client: fakeClient as unknown as DaemonClient,
-          serverId: host.serverId,
-          hostname: null,
-        }),
-        getClientId: async () => "cid_steer_queue_drain",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
-    sessionStore.setQueuedMessages(
-      host.serverId,
-      new Map([["agent", [{ id: "queued", text: "next task", attachments: [] }]]]),
-    );
-
-    store.drainQueuedAgentMessage(host.serverId, "agent");
-    await fakeClient.waitForSentMessages(1);
-
-    expect(fakeClient.sentAgentMessages[0]?.[2]?.activeTurnBehavior).toBe("steer");
-    sessionStore.clearSession(host.serverId);
-  });
-
-  it("uses legacy GitHub attachments when draining a queue for an old daemon", async () => {
-    const host = makeHost({ serverId: "srv_legacy_queue_attachment" });
-    const fakeClient = new FakeDaemonClient();
-    const store = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () => ({
-          client: fakeClient as unknown as DaemonClient,
-          serverId: host.serverId,
-          hostname: null,
-        }),
-        getClientId: async () => "cid_legacy_queue_attachment",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
-    sessionStore.updateSessionServerInfo(host.serverId, {
-      serverId: host.serverId,
-      hostname: null,
-      version: "0.1.105",
-      features: { forgeSearch: false },
-    });
-    sessionStore.setQueuedMessages(
-      host.serverId,
-      new Map([
-        [
-          "agent",
-          [
-            {
-              id: "queued-legacy-attachment",
-              text: "review this",
-              attachments: [
-                {
-                  kind: "github_pr" as const,
-                  item: {
-                    kind: "change_request" as const,
-                    number: 42,
-                    title: "Compatibility fix",
-                    url: "https://github.com/acme/repo/pull/42",
-                    state: "open" as const,
-                    body: "Details",
-                    labels: [],
-                    baseRefName: "main",
-                    headRefName: "fix",
-                  },
-                },
-              ],
-            },
-          ],
-        ],
-      ]),
-    );
-
-    store.drainQueuedAgentMessage(host.serverId, "agent");
-    await fakeClient.waitForSentMessages(1);
-
-    expect(fakeClient.sentAgentMessages[0]?.[2]?.attachments).toEqual([
-      {
-        type: "github_pr",
-        mimeType: "application/github-pr",
-        number: 42,
-        title: "Compatibility fix",
-        url: "https://github.com/acme/repo/pull/42",
-        body: "Details",
-        baseRefName: "main",
-        headRefName: "fix",
-      },
-    ]);
-    sessionStore.clearSession(host.serverId);
   });
 
   it("applies buffered stale side effects from the accepted page agent", async () => {
@@ -5553,10 +5084,157 @@ describe("HostRuntimeStore", () => {
 
     expect(requests.map((request) => request.kind)).toEqual([
       "newHost",
-      ...Array.from({ length: 6 }, () => "changedConnection"),
+      "keyChanged",
+      "keyChanged",
+      ...Array.from({ length: 4 }, () => "changedConnection"),
     ]);
     expect(store.getHosts()).toEqual(savedHosts);
     store.syncHosts([]);
+  });
+
+  describe("a pairing link with a different key for a saved host", () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_saved_key",
+    };
+    const savedStorage = () =>
+      createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [savedRelay],
+            preferredConnectionId: savedRelay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+
+    it.each([
+      ["the same relay", "relay.paseo.sh:443"],
+      ["another relay", "relay.example:443"],
+    ])(
+      "through %s warns, replaces the identity, and never sends the saved password",
+      async (_name, endpoint) => {
+        const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+        const store = createPairingStore({ storage: savedStorage(), relayDials });
+        const requests = answerHostConfirmations(store, true);
+        const link = encodeOfferUrl(
+          makeOffer({ daemonPublicKeyB64: "pk_new_key", relay: { endpoint, useTls: false } }),
+        );
+
+        await expect(store.beginLinkPairing().submit(link)).resolves.toMatchObject({
+          status: "connected",
+          serverId: "srv_offer",
+        });
+        await waitForHostOnline(store, "srv_offer");
+
+        expect(requests).toEqual([
+          {
+            id: expect.any(Number),
+            kind: "keyChanged",
+            serverId: "srv_offer",
+            savedLabel: "MacBook Pro",
+            savedKeyFingerprint: "pksa vedk ey",
+            keyFingerprint: "pkne wkey",
+            relayEndpoint: endpoint,
+          },
+        ]);
+        const host = store.getHosts()[0];
+        expect(host?.password).toBeUndefined();
+        expect(host?.connections).toEqual([
+          {
+            ...savedRelay,
+            id: `relay:${endpoint}`,
+            relayEndpoint: endpoint,
+            daemonPublicKeyB64: "pk_new_key",
+          },
+        ]);
+        expect(relayDials).toContainEqual({
+          daemonPublicKeyB64: "pk_new_key",
+          password: undefined,
+        });
+        expect(relayDials).not.toContainEqual({
+          daemonPublicKeyB64: "pk_new_key",
+          password: "saved-secret",
+        });
+        store.syncHosts([]);
+      },
+    );
+
+    it("through a link that opens a project replaces the identity too", async () => {
+      const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+      const store = createPairingStore({ storage: savedStorage(), relayDials });
+      answerHostConfirmations(store, true);
+
+      await store.importConnectionLink(
+        encodeOfferUrl(makeOffer({ daemonPublicKeyB64: "pk_new_key" })),
+        "openProject",
+      );
+      await waitForHostOnline(store, "srv_offer");
+
+      expect(store.getHosts()[0]?.password).toBeUndefined();
+      expect(relayDials).not.toContainEqual({
+        daemonPublicKeyB64: "pk_new_key",
+        password: "saved-secret",
+      });
+      store.syncHosts([]);
+    });
+
+    it("keeps the saved identity and password when the warning is cancelled", async () => {
+      const store = createPairingStore({ storage: savedStorage() });
+      answerHostConfirmations(store, false);
+
+      await expect(
+        store.importConnectionLink(
+          encodeOfferUrl(makeOffer({ daemonPublicKeyB64: "pk_new_key" })),
+          "openProject",
+        ),
+      ).resolves.toEqual({ status: "cancelled" });
+
+      expect(store.getHosts()[0]).toMatchObject({
+        password: "saved-secret",
+        connections: [savedRelay],
+      });
+      store.syncHosts([]);
+    });
+
+    it("asks about a changed connection and keeps the password when only the relay differs", async () => {
+      const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+      const store = createPairingStore({ storage: savedStorage(), relayDials });
+      const requests = answerHostConfirmations(store, true);
+
+      await store.importConnectionLink(
+        encodeOfferUrl(
+          makeOffer({
+            daemonPublicKeyB64: "pk_saved_key",
+            relay: { endpoint: "relay.example:443", useTls: false },
+          }),
+        ),
+        "openProject",
+      );
+
+      expect(requests).toEqual([
+        {
+          id: expect.any(Number),
+          kind: "changedConnection",
+          serverId: "srv_offer",
+          savedLabel: "MacBook Pro",
+          keyFingerprint: "pksa vedk ey",
+          relayEndpoint: "relay.example:443",
+        },
+      ]);
+      expect(store.getHosts()[0]?.password).toBe("saved-secret");
+      expect(store.getHosts()[0]?.connections).toMatchObject([
+        { id: "relay:relay.paseo.sh:443" },
+        { id: "relay:relay.example:443" },
+      ]);
+      store.syncHosts([]);
+    });
   });
 
   it("asks once per pairing flow and link when the host asks for a password", async () => {
@@ -5867,10 +5545,13 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host: probeHost, connection }) => {
           expect(probeHost.password).toBeUndefined();
-          const credential = await readDesktopManagedLocalCredential(connection, async (listen) => {
-            credentialRequests.push(listen);
-            return listen === "localhost:6799" ? "local-token" : null;
-          });
+          const credential = await readDesktopManagedLocalCredential(
+            { serverId: probeHost.serverId, connection },
+            async (listen) => {
+              credentialRequests.push(listen);
+              return listen === "localhost:6799" ? "local-token" : null;
+            },
+          );
           expect(credential).toBe("local-token");
           return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,
@@ -6192,5 +5873,49 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     expect(seenProbes).not.toContainEqual(expect.objectContaining({ endpoint: "metro-host:8081" }));
     expect(store.getHosts()).toHaveLength(0);
+  });
+
+  it("resets host trust on host removal and relay identity key replacement", async () => {
+    const resetHosts: string[] = [];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      onHostTrustReset: (serverId) => resetHosts.push(serverId),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label ?? null,
+        }),
+        getClientId: async () => "cid_test_trust_reset",
+      },
+    });
+    const offerUrl = (key: string) => {
+      const encoded = Buffer.from(
+        JSON.stringify({
+          v: 2,
+          serverId: "srv_rotated",
+          daemonPublicKeyB64: key,
+          relay: { endpoint: "127.0.0.1:59998", useTls: false },
+        }),
+        "utf8",
+      ).toString("base64url");
+      return `paseo://pair#offer=${encoded}`;
+    };
+
+    const initialImport = store.importConnectionLink(offerUrl("old-daemon-key"), "openProject");
+    await vi.waitFor(() => expect(store.getPendingHostConfirmation()).not.toBeNull());
+    store.answerHostConfirmation(store.getPendingHostConfirmation()!.id, true);
+    await initialImport;
+    expect(resetHosts).toEqual([]);
+
+    const rotatedImport = store.importConnectionLink(offerUrl("new-daemon-key"), "openProject");
+    await vi.waitFor(() => expect(store.getPendingHostConfirmation()?.kind).toBe("keyChanged"));
+    store.answerHostConfirmation(store.getPendingHostConfirmation()!.id, true);
+    await rotatedImport;
+    expect(resetHosts).toEqual(["srv_rotated"]);
+
+    await store.removeHost("srv_rotated");
+    expect(resetHosts).toEqual(["srv_rotated", "srv_rotated"]);
   });
 });

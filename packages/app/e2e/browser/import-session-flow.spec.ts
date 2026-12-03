@@ -199,6 +199,39 @@ test("shows listing failure details beside healthy sessions and retries the fail
   }
 });
 
+test("keeps a request timeout visible while retrying the provider", async ({ page }) => {
+  const gate = await installDaemonWebSocketGate(page);
+  const flow = new ImportSessionFlow(page);
+  await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 844 });
+  await page.clock.install();
+
+  await test.step("the first listings time out before any response reaches the sheet", async () => {
+    gate.setServerMessageSuppressed("fetch_recent_provider_sessions_response", true);
+    await flow.openFromWorkspaceHeader();
+    await expect
+      .poll(() => gate.getClientRequestCount("fetch_recent_provider_sessions_request"))
+      .toBeGreaterThanOrEqual(2);
+    await page.clock.fastForward(101_000);
+    await flow.expectProviderError("Claude");
+    await flow.expectProviderRequestTimeout();
+    gate.setServerMessageSuppressed("fetch_recent_provider_sessions_response", false);
+  });
+
+  await test.step("Retry keeps the timeout visible until Claude replies", async () => {
+    gate.holdNextClientRequest("fetch_recent_provider_sessions_request");
+    await flow.startProviderRetry("claude");
+    await gate.waitForHeldClientRequest();
+    await flow.expectProviderRetryPending("claude");
+    await flow.expectProviderError("Claude");
+    await flow.expectProviderRequestTimeout();
+    gate.releaseHeldClientRequest();
+
+    await flow.expectProviderRecovered("Claude");
+    await flow.expectRows({ first: [scenario.importSessionId] });
+    await flow.expectProviderError("Broken ACP");
+  });
+});
+
 test("Import Session keeps listings tied to their host during a switch and a pending import", async ({
   page,
 }) => {
@@ -259,6 +292,22 @@ test("Import Session keeps listings tied to their host during a switch and a pen
   } finally {
     await secondaryHost.close();
   }
+});
+
+test("New workspace imports a session into a new workspace beside the one open at its directory", async ({
+  page,
+}, testInfo) => {
+  const flow = new ImportSessionFlow(page);
+  await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 844 });
+
+  await flow.openGlobally();
+  await flow.importSession("fixture-root-07");
+
+  await flow.expectImportedIntoNewWorkspace({
+    existingWorkspaceId: scenario.project.workspaceId,
+    userText: "Review fixture item 7",
+  });
+  await page.screenshot({ path: testInfo.outputPath("new-workspace-import.png") });
 });
 
 test("captures the compact import-session journey", async ({ page }, testInfo) => {

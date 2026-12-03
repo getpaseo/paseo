@@ -826,6 +826,10 @@ async function runCustomCodexProviderTurn(
 const fs = require("node:fs");
 
 const capturePath = process.env.PASEO_FAKE_CODEX_CAPTURE;
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.128.0");
+  process.exit(0);
+}
 let buffer = "";
 
 fs.appendFileSync(capturePath, JSON.stringify({
@@ -930,6 +934,10 @@ async function withCustomCodexProviderHome<T>(
 const fs = require("node:fs");
 
 const capturePath = process.env.PASEO_FAKE_CODEX_CAPTURE;
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.128.0");
+  process.exit(0);
+}
 let buffer = "";
 
 fs.appendFileSync(capturePath, JSON.stringify({ kind: "env", CODEX_HOME: process.env.CODEX_HOME }) + "\\n");
@@ -1049,6 +1057,10 @@ async function listCommandsFromFakeCodex(
   writeFileSync(
     fakeCodexPath,
     `
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.120.0");
+  process.exit(0);
+}
 let buffer = "";
 
 function resultFor(method, params) {
@@ -1107,6 +1119,25 @@ process.stdin.on("data", (chunk) => {
 }
 
 describe("Codex app-server provider", () => {
+  test.each([
+    ["0.114.0", "auto"],
+    ["0.128.0", "auto-review"],
+  ])("reads the wrapped Codex version %s to select the default mode", async (version, mode) => {
+    const client = new CodexAppServerAgentClient(createTestLogger(), {
+      command: {
+        mode: "replace",
+        argv: [
+          process.execPath,
+          "-e",
+          "if (process.argv[1] === '--version') console.log(process.env.WRAPPED_CODEX_VERSION)",
+          "--",
+        ],
+      },
+      env: { WRAPPED_CODEX_VERSION: "codex-cli " + version },
+    });
+    await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(mode);
+  });
+
   test("getAvailableModes includes auto-review when the Codex version supports it", async () => {
     const session = createSession({}, { autoReviewEnabled: true });
 
@@ -3637,6 +3668,13 @@ describe("Codex app-server provider", () => {
           requires_openai_auth: false,
           wire_api: "responses",
         },
+        "codex-iisb": {
+          name: "Custom Codex",
+          base_url: "https://custom-relay.example.com/v1",
+          env_key: "OPENAI_API_KEY",
+          requires_openai_auth: false,
+          wire_api: "responses",
+        },
       },
     });
   });
@@ -3651,6 +3689,9 @@ describe("Codex app-server provider", () => {
       model_provider: "paseo:codex-custom",
       model_providers: {
         "paseo:codex-custom": expect.objectContaining({
+          base_url: "https://custom-relay.example.com/v1",
+        }),
+        "codex-custom": expect.objectContaining({
           base_url: "https://custom-relay.example.com/v1",
         }),
       },
@@ -4081,6 +4122,8 @@ describe("Codex app-server provider", () => {
       },
     ]);
 
+    // This wrapped CLI predates support for goals.
+    expect(commands.map((command) => command.name)).not.toContain("goal");
     expect(commands).toContainEqual({
       name: "project-skill-discovery-regression",
       description: "A skill discovered from this project.",
@@ -9188,6 +9231,63 @@ test("Codex runtime safety queries live terminals and retains unsupported app se
     ).toMatchObject({ params: { threadId: "thread-1" } });
     appServer.assertNoErrors();
   } finally {
+    await session.close();
+  }
+});
+
+test("lets idle cleanup release a Codex session after the app-server exits", async () => {
+  const appServer = createFakeCodexAppServer();
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    null,
+    createTestLogger(),
+    async () => appServer.child,
+  );
+  try {
+    await session.startTurn("hello");
+    await appServer.waitForTurnStart();
+    appServer.completeTurn();
+    await expect.poll(() => session.canStopRuntime()).toBe(true);
+
+    appServer.disconnect();
+    await expect(session.canStopRuntime()).resolves.toBe(true);
+    appServer.assertNoErrors();
+  } finally {
+    await session.close();
+  }
+});
+
+test("retains a disconnected Codex session while it reconnects", async () => {
+  const initialize = deferred<{ userAgent: string }>();
+  const first = createFakeCodexAppServer();
+  const replacement = createFakeCodexAppServer({ initialize: () => initialize.promise });
+  let child = first.child;
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    null,
+    createTestLogger(),
+    async () => child,
+  );
+  let reconnect: Promise<void> | undefined;
+  try {
+    await session.startTurn("hello");
+    await first.waitForTurnStart();
+    first.completeTurn();
+    await expect.poll(() => session.canStopRuntime()).toBe(true);
+    first.disconnect();
+    child = replacement.child;
+
+    reconnect = session.connect();
+    await replacement.waitForRequest("initialize");
+    await expect(session.canStopRuntime()).resolves.toBe(false);
+    initialize.resolve({ userAgent: "codex/0.150.0" });
+    await reconnect;
+    await expect(session.canStopRuntime()).resolves.toBe(true);
+    first.assertNoErrors();
+    replacement.assertNoErrors();
+  } finally {
+    initialize.resolve({ userAgent: "codex/0.150.0" });
+    await reconnect?.catch(() => undefined);
     await session.close();
   }
 });

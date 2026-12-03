@@ -19,6 +19,7 @@ import {
 } from "../support/helpers/composer";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { userScrollsTimelineToHistoryStart } from "../support/helpers/timeline-pagination";
 
@@ -266,6 +267,7 @@ test.describe.serial("Provider switching in chat", () => {
 
     try {
       await openAgentRoute(page, workspace);
+      await approveClientPluginsInUi(page, [DIRECT_PROVIDER.pluginId]);
       await expectComposerVisible(page);
       await expectComposerMode(page, "Load test");
 
@@ -461,6 +463,7 @@ test.describe.serial("Provider switching in chat", () => {
 
     try {
       await openAgentRoute(page, workspace);
+      await approveClientPluginsInUi(page, [DIRECT_PROVIDER.pluginId]);
       await expectComposerVisible(page);
 
       await submitMessage(page, runningPrompt);
@@ -499,6 +502,57 @@ test.describe.serial("Provider switching in chat", () => {
     }
   });
 
+  test("edits a queued switch and sends it now, cutting the running turn", async ({ page }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    const queuedPrompt = "Take over now on the Direct provider.";
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "provider-switch-queued-edit-",
+      title: "Provider switch queued edit",
+      model: "one-minute-stream",
+      modeId: "load-test",
+    });
+
+    try {
+      await openAgentRoute(page, workspace);
+      await approveClientPluginsInUi(page, [DIRECT_PROVIDER.pluginId]);
+      await expectComposerVisible(page);
+      await submitMessage(page, "Run a one-minute mock turn first.");
+      await expectAgentReadyToInterrupt(page);
+      await stageDirectProviderDesktop(page);
+
+      const banner = page.getByTestId("staged-provider-switch-banner");
+      const queuedRow = page.getByRole("listitem").filter({ hasText: queuedPrompt });
+      await submitMessage(page, queuedPrompt);
+      await expect(queuedRow).toContainText(`Switches to ${DIRECT_PROVIDER.label}`);
+      await expect(banner).toHaveCount(0);
+      await captureQaScreenshot(page, "queued-provider-switch.png");
+
+      await queuedRow.getByRole("button", { name: "Edit queued message" }).click();
+      await expect(queuedRow).toHaveCount(0);
+      await expect(banner).toBeVisible();
+
+      await submitMessage(page, queuedPrompt);
+      await expect(queuedRow).toContainText(`Switches to ${DIRECT_PROVIDER.label}`);
+      await queuedRow.getByRole("button", { name: "Send queued message now" }).click();
+
+      await expect(page.getByTestId("provider-switch-marker")).toBeVisible({ timeout: 30_000 });
+      await expect(
+        page.getByTestId("assistant-message").filter({ hasText: queuedPrompt }).last(),
+      ).toBeVisible({ timeout: 30_000 });
+      await expectAgentIdle(page);
+      await expectWorkspaceAgentConfiguration(workspace, {
+        id: workspace.agentId,
+        provider: DIRECT_PROVIDER.id,
+        model: DIRECT_PROVIDER.modelId,
+        modeId: "build",
+      });
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+
   test("switches providers cleanly on a compact viewport with zero horizontal overflow", async ({
     page,
   }) => {
@@ -517,6 +571,7 @@ test.describe.serial("Provider switching in chat", () => {
 
     try {
       await openAgentRoute(page, workspace);
+      await approveClientPluginsInUi(page, [DIRECT_PROVIDER.pluginId]);
       await expectComposerVisible(page);
 
       await submitMessageWithButton(page, preSwitchPrompt);

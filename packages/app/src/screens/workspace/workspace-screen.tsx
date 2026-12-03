@@ -132,7 +132,7 @@ import { useWorkspace } from "@/stores/session-store-hooks";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { useWorkspaceArchiveUndoRunning } from "@/workspace/archive-undo";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { createWorkspaceBrowser } from "@/desktop/browser/store";
+import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import { getDesktopHost } from "@/desktop/host";
 import { buildProviderCommand } from "@/utils/provider-command-templates";
 import { generateDraftId } from "@/stores/draft-keys";
@@ -164,6 +164,10 @@ import {
   canSyncVisibleAgents,
   usePostRestoreWorkspaceRouteState,
 } from "@/screens/workspace/use-post-restore-handoff";
+import {
+  type PostRestoreRevealHolds,
+  PostRestoreRevealHoldsProvider,
+} from "@/screens/workspace/post-restore-reveal-holds";
 import {
   renderWorkspaceRouteGate,
   WorkspaceLoading,
@@ -517,7 +521,6 @@ function parsePaneDirection(actionId: string): PaneDirection | null {
 interface RenderWorkspaceContentInput {
   isMissingWorkspaceDirectory: boolean;
   activeTabDescriptor: WorkspaceTabDescriptor | null;
-  hostName: string;
   hasHydratedWorkspaceLayoutStore: boolean;
   hasHydratedAgents: boolean;
   hasLoadedTerminals: boolean;
@@ -537,7 +540,6 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
   const {
     isMissingWorkspaceDirectory,
     activeTabDescriptor,
-    hostName,
     hasHydratedWorkspaceLayoutStore,
     hasHydratedAgents,
     hasLoadedTerminals,
@@ -562,10 +564,10 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
   // The saved tabs come from local storage. Without them, the tabs wait on the host's agents
   // and terminals.
   if (!activeTabDescriptor && !hasHydratedWorkspaceLayoutStore) {
-    return <WorkspaceLoading waitingFor="cache" hostName={hostName} />;
+    return <WorkspaceLoading waitingFor="cache" />;
   }
   if (!activeTabDescriptor && (!hasHydratedAgents || !hasLoadedTerminals)) {
-    return <WorkspaceLoading waitingFor="workspace" hostName={hostName} />;
+    return <WorkspaceLoading waitingFor="workspace" />;
   }
   if (!activeTabDescriptor) {
     return (
@@ -1432,6 +1434,7 @@ function WorkspaceScreenContent({
 
   const {
     displayedRouteState: displayedWorkspaceRouteState,
+    revealHolds,
     isHoldingHandoff,
     isPaneRouteFocused,
     effectivePaneFocusSuspended,
@@ -1820,11 +1823,18 @@ function WorkspaceScreenContent({
   );
 
   const handleOpenUrlInBrowserTab = useCallback(
-    (url: string) => {
+    (url: string, request?: { sourceBrowserId?: string }) => {
       if (!persistenceKey || !getIsElectron()) {
         return;
       }
-      const { browserId } = createWorkspaceBrowser({ initialUrl: url });
+      const sourceRecord = request?.sourceBrowserId
+        ? getBrowserRecord(request.sourceBrowserId)
+        : null;
+      const { browserId } = createWorkspaceBrowser({
+        initialUrl: url,
+        profileSlug: sourceRecord?.profileSlug,
+        ...(sourceRecord?.routingMode ? { routingMode: sourceRecord.routingMode } : {}),
+      });
       openWorkspaceTabFocused(
         persistenceKey,
         { kind: "browser", browserId },
@@ -2781,7 +2791,6 @@ function WorkspaceScreenContent({
   const content = renderWorkspaceContent({
     isMissingWorkspaceDirectory,
     activeTabDescriptor,
-    hostName,
     hasHydratedWorkspaceLayoutStore,
     hasHydratedAgents,
     hasLoadedTerminals: terminalsQuery.isSuccess,
@@ -3506,6 +3515,7 @@ function WorkspaceScreenContent({
   return (
     <PostRestoreOverlayShell
       isHoldingHandoff={isHoldingHandoff}
+      revealHolds={revealHolds}
       overlay={gatedWorkspaceScreen}
       workspaceKey={persistenceKey}
       sheetPaneHost={sheetPaneHost}
@@ -3529,12 +3539,14 @@ function WorkspaceScreenContent({
 /** Keeps mounted workspace chrome hidden beneath the restoring gate during layout settle. */
 function PostRestoreOverlayShell({
   isHoldingHandoff,
+  revealHolds,
   overlay,
   workspaceKey,
   sheetPaneHost,
   children,
 }: {
   isHoldingHandoff: boolean;
+  revealHolds: PostRestoreRevealHolds;
   overlay: ReactNode;
   workspaceKey: string | null;
   sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
@@ -3552,13 +3564,15 @@ function PostRestoreOverlayShell({
           accessibilityElementsHidden={isHoldingHandoff}
           importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
         >
-          <WorkspaceContentProviders
-            key={workspaceKey}
-            workspaceKey={workspaceKey}
-            sheetPaneHost={sheetPaneHost}
-          >
-            {children}
-          </WorkspaceContentProviders>
+          <PostRestoreRevealHoldsProvider holds={isHoldingHandoff ? revealHolds : null}>
+            <WorkspaceContentProviders
+              key={workspaceKey}
+              workspaceKey={workspaceKey}
+              sheetPaneHost={sheetPaneHost}
+            >
+              {children}
+            </WorkspaceContentProviders>
+          </PostRestoreRevealHoldsProvider>
         </View>
       ) : null}
       {overlay ? <View style={styles.postRestoreOverlay}>{overlay}</View> : null}

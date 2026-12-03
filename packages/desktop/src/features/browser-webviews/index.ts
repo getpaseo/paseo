@@ -1,6 +1,5 @@
 import { webContents as allWebContents, type WebContents } from "electron";
-import { PASEO_BROWSER_PROFILE_PARTITION } from "../browser-profile.js";
-import { isHostBrowserProxyPartition } from "../browser-proxy/partition.js";
+import { parseBrowserPartition } from "../browser-partition.js";
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
   buildBrowserPopupWebPreferences,
@@ -38,8 +37,9 @@ interface AttachedBrowserRegistration {
 
 interface RegisterAttachedBrowserInput extends AttachedBrowserRegistration {
   sender: BrowserWebContentsIdentity;
-  profileSession: object;
-  isAllowedSession?: (session: object) => boolean;
+  partition: string;
+  sessionFromPartition(partition: string): object;
+  isAllowedHostSession?: (session: object) => boolean;
   findWebContents(webContentsId: number): RegisteredBrowserWebContents | null;
 }
 
@@ -51,13 +51,12 @@ export function isPaseoBrowserWebviewAttach(input: {
   if (!isAllowedBrowserWebviewUrl(input.src)) {
     return false;
   }
-  if (input.partition === PASEO_BROWSER_PROFILE_PARTITION) {
-    return true;
+  const parsed = parseBrowserPartition(input.partition);
+  if (!parsed || !input.partition) {
+    return false;
   }
-  return (
-    isHostBrowserProxyPartition(input.partition) &&
-    (input.isAllowedHostPartition?.(input.partition) ?? false)
-  );
+  // A host-routed partition attaches only once main bound its session to the host proxy.
+  return parsed.route === "local" || (input.isAllowedHostPartition?.(input.partition) ?? false);
 }
 
 export function listRegisteredPaseoBrowserIds(): string[] {
@@ -79,10 +78,14 @@ export function preparePaseoBrowserWebContents(contents: RegisteredBrowserWebCon
 
 export function registerAttachedPaseoBrowser(input: RegisterAttachedBrowserInput): boolean {
   const guest = input.findWebContents(input.webContentsId);
-  const sessionAllowed =
-    guest !== null &&
-    (guest.session === input.profileSession || (input.isAllowedSession?.(guest.session) ?? false));
-  if (!guest || guest.isDestroyed() || guest.hostWebContents !== input.sender || !sessionAllowed) {
+  if (!guest || guest.isDestroyed() || guest.hostWebContents !== input.sender) {
+    return false;
+  }
+  const parsed = parseBrowserPartition(input.partition);
+  if (!parsed || guest.session !== input.sessionFromPartition(input.partition)) {
+    return false;
+  }
+  if (parsed.route === "host" && !(input.isAllowedHostSession?.(guest.session) ?? false)) {
     return false;
   }
 

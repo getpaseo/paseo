@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { View } from "react-native";
+import { INDICATOR_STEP_MS } from "./steps";
 
 const TIMELINE_ORIGIN_MS = 0;
 
@@ -10,9 +11,16 @@ export interface IndicatorLoop {
   /**
    * `shared` puts every instance at the same point of the cycle, wherever and whenever it mounted:
    * the loop counts from the document timeline's origin instead of from its own start. `own` starts
-   * the cycle when the loop does.
+   * the cycle at the step of the indicator step grid the loop starts in, so a stepped loop turns
+   * over with every other; see `steps.ts`.
    */
   phase: "shared" | "own";
+}
+
+// The start of the step of the indicator step grid the document timeline is in now.
+function currentStepStartMs(): number {
+  const now = Number(document.timeline.currentTime ?? 0);
+  return Math.floor(now / INDICATOR_STEP_MS) * INDICATOR_STEP_MS;
 }
 
 /**
@@ -39,8 +47,7 @@ export function useIndicatorLoop(loop: IndicatorLoop | null): RefObject<View | n
       iterations: Number.POSITIVE_INFINITY,
     });
     // An explicit start also keeps loops that start in the same commit exactly together.
-    animation.startTime =
-      loop.phase === "shared" ? TIMELINE_ORIGIN_MS : document.timeline.currentTime;
+    animation.startTime = loop.phase === "shared" ? TIMELINE_ORIGIN_MS : currentStepStartMs();
     return () => {
       animation.cancel();
     };

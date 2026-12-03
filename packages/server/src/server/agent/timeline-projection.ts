@@ -8,6 +8,7 @@ import type {
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import { continuesAssistantMessage, lastAssistantMessageText } from "./assistant-message.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
 
@@ -269,23 +270,6 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
 }
 
 /**
- * Whether `next`, the row right after `previous`, is another chunk of the same assistant
- * message. A turn id or message id change starts a new message, which matters where rows
- * replayed from provider history carry no turn id.
- */
-export function continuesAssistantMessage(
-  previous: Pick<AgentTimelineRow, "item" | "turnId">,
-  next: Pick<AgentTimelineRow, "item" | "turnId">,
-): boolean {
-  return (
-    previous.item.type === "assistant_message" &&
-    next.item.type === "assistant_message" &&
-    previous.turnId === next.turnId &&
-    (next.item.messageId === undefined || next.item.messageId === previous.item.messageId)
-  );
-}
-
-/**
  * The index of the row in `rows` that `entry` continues, or null when `entry` starts a new
  * row. A chunk continues the assistant message right before it. A chunk that carries a
  * provider message id also continues its message across user rows recorded mid-stream, as
@@ -341,18 +325,6 @@ export function mergeAssistantEntries(previous: WorkingEntry, entry: WorkingEntr
     // The turn's stats ride on its last row, which is the later chunk of a merged message.
     ...(entry.turnMetrics ? { turnMetrics: entry.turnMetrics } : {}),
   };
-}
-
-export function lastAssistantMessageText(
-  rows: readonly Pick<AgentTimelineRow, "item" | "turnId">[],
-): string | null {
-  const chunks: string[] = [];
-  for (let i = rows.length - 1; i >= 0; i--) {
-    if (chunks.length > 0 && !continuesAssistantMessage(rows[i], rows[i + 1])) break;
-    const { item } = rows[i];
-    if (item.type === "assistant_message") chunks.push(item.text);
-  }
-  return chunks.length ? chunks.toReversed().join("") : null;
 }
 
 function mergeAssistantChunks(entries: readonly WorkingEntry[]): WorkingEntry[] {

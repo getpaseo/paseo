@@ -103,10 +103,33 @@ test("browses from the directory into a category, a plugin, and its author", asy
     "/plugins/category/git",
   );
   // The source is a folder in a monorepo; issues are filed on the repository.
+  await page.getByRole("button", { name: "More plugin actions" }).click();
   await expect(page.getByRole("link", { name: "Report a bug" })).toHaveAttribute(
     "href",
     "https://github.com/omercnet/paseo-plugins/issues/new",
   );
+  await expect(page.getByRole("link", { name: "Documentation" })).toHaveAttribute(
+    "href",
+    "https://github.com/omercnet/paseo-plugins#fresh-worktrees",
+  );
+  await page.keyboard.press("Escape");
+
+  // Scorecard shows Health, Review, and progressive disclosure for capabilities.
+  await page.getByRole("tab", { name: "Scorecard" }).click();
+  await expect(page.getByText("This plugin is actively maintained.")).toBeVisible();
+  const localCommandsRow = page.getByRole("button", { name: /Local commands/ });
+  await expect(localCommandsRow).toHaveAttribute("aria-expanded", "false");
+  await localCommandsRow.click();
+  await expect(localCommandsRow).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText(/src\/server\/fresh-worktrees\.ts:48/)).toBeVisible();
+
+  // Updates lists published revisions.
+  await page.getByRole("tab", { name: /Updates/ }).click();
+  await expect(page.getByText("Current pin")).toBeVisible();
+  await expect(page.getByText("2.1.0")).toBeVisible();
+
+  // Related plugins section offers up to 6 plugins to keep browsing.
+  await expect(page.getByRole("heading", { level: 2, name: "Related plugins" })).toBeVisible();
 
   await page.getByRole("link", { name: "Omer Cohen" }).click();
   await expect(page).toHaveURL(/\/plugins\/omercnet$/);
@@ -194,9 +217,10 @@ test("submits the visible search term when its input event was missed", async ({
   await page.keyboard.press("Enter");
 
   await expect(page).toHaveURL(/\/plugins\/all\?q=graphite&window=month$/);
+  // The URL changes before the results route finishes loading its data and code.
   await expect(
     page.getByRole("heading", { level: 1, name: /^Results for “graphite”/ }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole("link", { name: "This month" })).toHaveAttribute(
     "aria-current",
     "true",
@@ -835,3 +859,54 @@ async function expectPluginOverviewSafe(page: Page) {
     securityPlugin.description,
   );
 }
+
+test("renders branded sponsor buttons for single and stacked funding platforms", async ({
+  page,
+}) => {
+  const captureDir = process.env.PASEO_CAPTURE_DIR;
+  await page.setViewportSize({ width: 1280, height: 1000 });
+
+  await page.goto("/plugins/omercnet/fresh-worktrees");
+  const singleSidebar = page.getByRole("complementary");
+  const singleSponsor = singleSidebar.getByRole("link", { name: "Sponsor on GitHub", exact: true });
+  await expect(singleSponsor).toBeVisible();
+  await expect(singleSponsor).toHaveAttribute("href", "https://github.com/sponsors/omercnet");
+  await expect(singleSponsor.locator('[data-funding-platform="github"]')).toHaveCount(1);
+
+  if (captureDir) {
+    await page.waitForTimeout(250);
+    await page.screenshot({
+      path: `${captureDir}/website-single-github-sponsor.png`,
+      fullPage: true,
+    });
+    const authorCard = singleSponsor.locator("xpath=ancestor::div[contains(@class,'bg-card')][1]");
+    await authorCard.screenshot({ path: `${captureDir}/website-single-author-card.png` });
+  }
+
+  await page.goto("/plugins/dorasto/sayr");
+  const stackedSidebar = page.getByRole("complementary");
+  for (const [label, platform] of [
+    ["Sponsor on GitHub", "github"],
+    ["Support on Ko-fi", "kofi"],
+    ["Buy Me a Coffee", "buymeacoffee"],
+    ["Sponsor on Open Collective", "opencollective"],
+    ["Support on Patreon", "patreon"],
+    ["Sponsor on Polar", "polar"],
+    ["Donate on Liberapay", "liberapay"],
+    ["Donate via PayPal", "paypal"],
+    ["Sponsor", "custom"],
+  ] as const) {
+    const link = stackedSidebar.getByRole("link", { name: label, exact: true });
+    await expect(link).toBeVisible();
+    await expect(link.locator(`[data-funding-platform="${platform}"]`)).toHaveCount(1);
+  }
+
+  if (captureDir) {
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: `${captureDir}/website-stacked-sponsors.png`, fullPage: true });
+    const stackedCard = stackedSidebar
+      .getByRole("link", { name: "Sponsor on GitHub", exact: true })
+      .locator("xpath=ancestor::div[contains(@class,'bg-card')][1]");
+    await stackedCard.screenshot({ path: `${captureDir}/website-stacked-author-card.png` });
+  }
+});

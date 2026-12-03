@@ -6,6 +6,7 @@ import type {
   ProviderCatalogRefreshMode,
   ProviderCommand,
   ProviderConfigState,
+  ProviderError,
   ProviderMode,
   ProviderNotice,
   ProviderPersistence,
@@ -70,6 +71,13 @@ export interface AcpOptions {
    */
   loadReplayQuietPeriodMs?: number;
   /**
+   * Predicate deciding whether a tool call belongs in the session's timeline, asked once per call
+   * on its first update. An excluded call still backs permission requests, but adds no timeline
+   * row, does not end the streamed message, does not clear `lastAssistantMessage`, and does not
+   * keep the turn open. Defaults to all tool calls.
+   */
+  includeToolCall?: (toolCall: AcpToolCallSnapshot) => boolean;
+  /**
    * Keep a turn open after `end_turn` while qualifying tool calls are still running,
    * settling once those tools finish and the agent finishes its follow-up reply.
    */
@@ -91,6 +99,16 @@ export interface AcpOptions {
 
 export interface AcpContext {
   sessionId: string;
+}
+
+export interface AcpTurnEndContext extends AcpContext {
+  /** The ACP `stopReason` of the reply. */
+  stopReason: string;
+  /**
+   * Text of the assistant message that ended the reply. Absent when a tool call, tool call update,
+   * thought or plan came after the last message, or when the reply had no message.
+   */
+  lastAssistantMessage?: string;
 }
 
 export interface AcpConfigAccess {
@@ -172,6 +190,14 @@ export interface AcpTransformer {
       previous?: AcpToolCallSnapshot;
     },
   ): AcpToolCallSnapshot;
+  /**
+   * Inspects an agent reply that resolved without being canceled, before Paseo accepts it.
+   * Return `{ state: "failed", error }` to report it as a failure. It can run more than once
+   * in a turn, so keep it free of side effects.
+   */
+  turnEnd?(
+    context: AcpTurnEndContext,
+  ): { state: "failed"; error: ProviderError } | null | undefined;
 }
 
 function buildDefaultAcpCatalogCacheKey(options: ProviderCatalogOptions): string {

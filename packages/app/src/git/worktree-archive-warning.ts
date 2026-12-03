@@ -132,12 +132,14 @@ export function buildWorktreeArchiveConfirmationMessage(
 export async function confirmRiskyWorktreeArchive(
   input: WorktreeArchiveConfirmationInput,
   labels: WorktreeArchiveWarningLabels = DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS,
+  options?: { onPromptOpen?: () => void },
 ): Promise<boolean> {
   const message = buildWorktreeArchiveConfirmationMessage(input, labels);
   if (!message) {
     return true;
   }
 
+  options?.onPromptOpen?.();
   return await confirmDialog({
     title: labels.title(input.workspaceName),
     message,

@@ -32,7 +32,6 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { BottomSheetScrollView, type BottomSheetBackgroundProps } from "@gorhom/bottom-sheet";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { Check, File, Folder, Search } from "lucide-react-native";
 import {
   flip,
@@ -1410,8 +1409,7 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
       visible={props.isOpen}
       onRequestClose={props.handleClose}
     >
-      {/* Android Modal opens a separate window outside the app's gesture root. */}
-      <GestureHandlerRootView style={styles.desktopOverlay}>{overlay}</GestureHandlerRootView>
+      {overlay}
     </Modal>
   );
 }
