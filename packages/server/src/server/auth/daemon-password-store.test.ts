@@ -177,4 +177,76 @@ describe("DaemonPasswordStore", () => {
     });
     expect(envStore.getPasswordHash()).toBe(hashA);
   });
+
+  test("rejects stale verify results when the password rotates during comparison", async () => {
+    let releaseCompare!: () => void;
+    let compareStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      compareStarted = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseCompare = resolve;
+    });
+
+    const initialHash = hashDaemonPassword("old-secret");
+    const store = new DaemonPasswordStore({
+      initialHash,
+      comparePassword: async (candidate, hash) => {
+        if (candidate === "old-secret" && hash === initialHash) {
+          compareStarted();
+          await gate;
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const verifyPromise = store.verify("old-secret");
+    await started;
+    store.reloadFromPersisted(hashDaemonPassword("new-secret"));
+    releaseCompare();
+
+    expect(await verifyPromise).toEqual({ ok: false, throttled: false });
+  });
+
+  test("rejects an in-flight setPassword mutation if reloadFromPersisted rotates the password first", async () => {
+    let releaseHash!: () => void;
+    let hashStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      hashStarted = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseHash = resolve;
+    });
+
+    const persisted: Array<string | null> = [];
+    const initialHash = hashDaemonPassword("old-secret");
+    const recoveryHash = hashDaemonPassword("recovery-secret");
+    const store = new DaemonPasswordStore({
+      initialHash,
+      persistHash: async (hash) => {
+        persisted.push(hash);
+      },
+      hashPassword: async (password) => {
+        hashStarted();
+        await gate;
+        return hashDaemonPassword(password);
+      },
+    });
+
+    const mutationPromise = store.setPassword({
+      password: "stale-remote-password",
+      currentPassword: "old-secret",
+      isLocalCredential: false,
+    });
+    await started;
+
+    // Local recovery reloads a new password from disk before the remote mutation finishes hashing.
+    store.reloadFromPersisted(recoveryHash);
+    releaseHash();
+
+    await expect(mutationPromise).rejects.toMatchObject({ code: "incorrect_password" });
+    expect(persisted).toEqual([]);
+    expect(store.getPasswordHash()).toBe(recoveryHash);
+  });
 });

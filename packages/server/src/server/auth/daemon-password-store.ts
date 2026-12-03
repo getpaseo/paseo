@@ -100,7 +100,12 @@ export class DaemonPasswordStore {
     if (!currentHash) {
       return { ok: true, throttled: false };
     }
-    return this.limiter.run(() => this.comparePassword(candidate, currentHash));
+    const versionBefore = this.version;
+    const result = await this.limiter.run(() => this.comparePassword(candidate, currentHash));
+    if (result.ok && this.version !== versionBefore && this.passwordHash !== undefined) {
+      return { ok: false, throttled: false };
+    }
+    return result;
   }
 
   setPassword(input: SetDaemonPasswordInput): Promise<SetDaemonPasswordResult> {
@@ -176,6 +181,7 @@ export class DaemonPasswordStore {
       }
     }
 
+    const versionBefore = this.version;
     const previousConfigured = Boolean(this.passwordHash);
     if (previousConfigured && !input.isLocalCredential) {
       if (!input.currentPassword) {
@@ -191,6 +197,12 @@ export class DaemonPasswordStore {
       if (!previousConfigured) {
         return { passwordConfigured: false, previousConfigured: false, changed: false };
       }
+      if (this.version !== versionBefore) {
+        throw new DaemonPasswordError(
+          "incorrect_password",
+          "Daemon password changed while request was in progress",
+        );
+      }
       await this.persistHash?.(null);
       this.passwordHash = undefined;
       this.version += 1;
@@ -205,6 +217,12 @@ export class DaemonPasswordStore {
     }
 
     const nextHash = await this.hashPassword(input.password);
+    if (this.version !== versionBefore) {
+      throw new DaemonPasswordError(
+        "incorrect_password",
+        "Daemon password changed while request was in progress",
+      );
+    }
     await this.persistHash?.(nextHash);
     this.passwordHash = nextHash;
     this.version += 1;
