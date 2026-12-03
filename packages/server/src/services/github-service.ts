@@ -2875,8 +2875,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         readOptions: input,
         load: async () => {
           try {
-            const host = await resolveRepoHostCached(input.cwd);
-            await run(host ? githubHostAuthArgs(host) : ["auth", "status"], { cwd: input.cwd });
+            const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
+            await run(githubHostAuthArgs(host), { cwd: input.cwd });
             return true;
           } catch (error) {
             if (isGitHubAuthenticationError(error)) {

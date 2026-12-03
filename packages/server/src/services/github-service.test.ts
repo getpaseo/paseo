@@ -5187,6 +5187,22 @@ describe("ForgeService", () => {
     }
   });
 
+  it.skipIf(isPlatform("win32"))("checks only the active login for github.com", async () => {
+    vi.useRealTimers();
+    const fixture = createFakeGitHubCliFixture({
+      remoteUrl: "https://github.com/acme/repo.git",
+      authStatusSucceeds: true,
+    });
+    try {
+      await expect(createGitHubService().isAuthenticated({ cwd: fixture.cwd })).resolves.toBe(true);
+      expect(readFakeGitHubCliLog(fixture.logPath)).toContain(
+        "api --hostname github.com --silent user|",
+      );
+    } finally {
+      fixture.dispose();
+    }
+  });
+
   it("caches definitive null repo host resolutions", async () => {
     const runner = createRunner(["[]", "[]"]);
     let hostResolutions = 0;
