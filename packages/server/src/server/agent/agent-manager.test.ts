@@ -5970,20 +5970,22 @@ test.each(Object.keys(backgroundWorkEvents))(
     const { started, ended } = backgroundWorkEvents[kind];
     const h = await createPluginChangeHarness();
     const session = h.firstSession();
-    const workIsActive = () =>
+    const workIsActive = async () =>
       h.manager.listAgentBackgroundWork(h.agentId).length > 0 ||
-      h.manager.listProviderSubagents(h.agentId).some((subagent) => subagent.status === "running");
+      (await h.manager.listProviderSubagents(h.agentId)).some(
+        (subagent) => subagent.status === "running",
+      );
 
     session.pushEvent(started);
-    await vi.waitFor(() => expect(workIsActive()).toBe(true));
+    await vi.waitFor(async () => expect(await workIsActive()).toBe(true));
     h.markStale();
     await h.prompt("while the work runs");
 
     expect(h.closedSessions()).toEqual([false]);
-    expect(workIsActive()).toBe(true);
+    expect(await workIsActive()).toBe(true);
 
     session.pushEvent(ended);
-    await vi.waitFor(() => expect(workIsActive()).toBe(false));
+    await vi.waitFor(async () => expect(await workIsActive()).toBe(false));
     await h.prompt("after the work ended");
 
     expect(h.closedSessions()).toEqual([true, false]);

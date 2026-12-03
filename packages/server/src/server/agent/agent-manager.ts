@@ -1436,9 +1436,7 @@ export class AgentManager {
     const backgroundWorkItemCount = this.backgroundWork
       .list(agentId)
       .filter((item) => !isDaemonBackgroundWorkItem(item)).length;
-    const runningSubagentCount = this.providerSubagents
-      .list(agentId)
-      .filter((subagent) => subagent.status === "running").length;
+    const runningSubagentCount = this.runningProviderSubagents.get(agentId)?.size ?? 0;
     if (backgroundWorkItemCount === 0 && runningSubagentCount === 0) return true;
     // Reopening closes the provider process, and its shells, monitors and subagents with it. The session stays stale,
     // so the first idle prompt after that work ends reopens it. Daemon-owned items (heartbeats) outlive the session.
