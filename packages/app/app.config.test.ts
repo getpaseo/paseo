@@ -230,3 +230,52 @@ describe("Android Bold text opt-out", () => {
     expect(exp.plugins).toContain("withAndroidIgnoreBoldText");
   }, 30_000);
 });
+
+describe("app icons", () => {
+  it("configures an iOS Icon Composer bundle alongside the opaque fallback icon", async () => {
+    const { existsSync, readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["ios"] });
+    expect(exp.ios?.icon).toBe("./assets/images/Paseo.icon");
+    expect(exp.icon).toBe("./assets/images/icon.png");
+
+    const bundleDir = resolve(__dirname, exp.ios?.icon as string);
+    const iconJson = JSON.parse(readFileSync(resolve(bundleDir, "icon.json"), "utf8"));
+    const layer = iconJson.groups?.[0]?.layers?.[0]?.["image-name"];
+    expect(layer).toBe("butterfly.svg");
+    expect(existsSync(resolve(bundleDir, "Assets", layer))).toBe(true);
+    expect(existsSync(resolve(__dirname, exp.icon as string))).toBe(true);
+  }, 30_000);
+
+  it("configures Android adaptive foreground and monochrome layers", async () => {
+    const { existsSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const { getAdaptiveIcon, createAdaptiveIconXmlString } = requireFromExpoCli(
+      "@expo/prebuild-config/build/plugins/icons/withAndroidIcons.js",
+    );
+    const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["android"] });
+    const adaptive = getAdaptiveIcon(exp);
+    expect(adaptive.backgroundColor).toBe("#000000");
+    expect(adaptive.foregroundImage).toBe("./assets/images/android-icon-foreground.png");
+    expect(adaptive.monochromeImage).toBe("./assets/images/android-icon-monochrome.png");
+    expect(existsSync(resolve(__dirname, adaptive.foregroundImage))).toBe(true);
+    expect(existsSync(resolve(__dirname, adaptive.monochromeImage))).toBe(true);
+
+    const xml = createAdaptiveIconXmlString(adaptive.backgroundImage, adaptive.monochromeImage);
+    expect(xml).toContain('<foreground android:drawable="@mipmap/ic_launcher_foreground"/>');
+    expect(xml).toContain('<monochrome android:drawable="@mipmap/ic_launcher_monochrome"/>');
+  }, 30_000);
+
+  it("declares separate any and maskable PWA icons that exist on disk", async () => {
+    const { existsSync, readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const manifest = JSON.parse(readFileSync(resolve(__dirname, "public/manifest.json"), "utf8"));
+    const purposes = manifest.icons.map((icon: { purpose: string }) => icon.purpose);
+    expect(purposes).toContain("any");
+    expect(purposes).toContain("maskable");
+    expect(purposes).not.toContain("any maskable");
+    for (const icon of manifest.icons) {
+      expect(existsSync(resolve(__dirname, "public", icon.src.replace(/^\//, "")))).toBe(true);
+    }
+  });
+});
