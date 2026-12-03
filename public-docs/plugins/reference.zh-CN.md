@@ -234,12 +234,12 @@ Paseo 为客户端代码提供以下模块：
 
 客户端代码通过 React Native Web 在 iOS、Android 和浏览器中运行。在浏览器中正常、在手机上崩溃的组件是最常见的插件 bug。规则如下：
 
-| 应该                                                                            | 不应该                                                                     |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| 使用 `react-native` 中的 `View`、`Text`、`Pressable`、`ScrollView`、`TextInput` | 使用 `<div>`、`<span>`、`<button>` 或任何 HTML 元素                        |
-| 使用由 `theme.colors` 和 `layout.compact` 构建的 `style` 对象                   | 使用 `className`、CSS 字符串或写死的颜色                                   |
-| 使用 `onPress`                                                                  | 使用 `onClick`、`onMouseEnter` 或其他 DOM 处理函数                         |
-| 使用 `Linking`、`Clipboard` 之类的 React Native API                             | 在组件中使用 `window`、`document`、`localStorage`、`navigator`、`location` |
+| 应该                                                                                                                                 | 不应该                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| 使用 `react-native` 中的 `View`、`Text`、`Pressable`、`TextInput`，以及 `@getpaseo/plugin/client/ui` 中的 `ScrollView` 和 `FlatList` | 使用 `<div>`、`<span>`、`<button>` 或任何 HTML 元素                        |
+| 使用由 `theme.colors` 和 `layout.compact` 构建的 `style` 对象                                                                        | 使用 `className`、CSS 字符串或写死的颜色                                   |
+| 使用 `onPress`                                                                                                                       | 使用 `onClick`、`onMouseEnter` 或其他 DOM 处理函数                         |
+| 使用 `Linking`、`Clipboard` 之类的 React Native API                                                                                  | 在组件中使用 `window`、`document`、`localStorage`、`navigator`、`location` |
 
 脚手架的 `tsconfig.json` 省略了 DOM 库。请让跨平台组件远离 DOM 全局对象；不要添加 `/// <reference lib="dom" />`，也不要在 `lib` 中加入 `"DOM"`。`layout.platform` 携带与 React Native 的 `Platform.OS` 相同的值，用于渲染决策。
 
@@ -1175,7 +1175,12 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 
 ### 滚动 {#scrolling}
 
-当内容可能出现在 Paseo 弹窗中时，请从 `@getpaseo/plugin/client/ui` 导入 `ScrollView` 和 `FlatList`。它们接受 React Native 的属性和 ref，并与底部面板的手势集成。在底部面板之外，它们使用普通的 React Native 滚动。不要直接导入底部面板库。
+当 React Native 的滚动组件会与 Paseo 的手势冲突时，请从 `@getpaseo/plugin/client/ui` 导入 `ScrollView` 和 `FlatList`。它们接受 React Native 的属性和 ref。
+
+- **所有水平滚动区域**，无论位于哪个界面：标签页、标签条、宽表格、代码。设置 `horizontal` 后，从列表上开始的横向滑动会滚动列表。在手机上，它不会打开或关闭侧边面板；在底部面板中，它不会拖动底部面板。在 iOS 和 Android 上，`react-native` 的水平滚动组件可能会把这次滑动让给侧边面板。
+- **弹窗中的所有滚动区域。** 在紧凑布局的底部面板中，列表与底部面板共享拖动手势，详见下文。
+
+在弹窗之外，垂直滚动区域无论从哪里导入，行为都相同。不要直接导入底部面板库或手势库。
 
 只使用一个垂直滚动的所有者：要么是默认的弹窗主体，要么是你自己的、配合 `scrollable={false}` 使用的列表。在默认可滚动主体中嵌套一个固定高度的垂直列表，可能会在 Android 上与底部面板争夺手势。水平滚动可以与宿主的垂直主体共存。
 
