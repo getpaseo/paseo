@@ -1370,7 +1370,7 @@ test.describe("Agent message submission", () => {
         ).toHaveCount(0);
       });
 
-      await test.step("tapping Send still steers and takes the queued row along", async () => {
+      await test.step("tapping Send still steers without sweeping the queued row", async () => {
         const steeredPrompt = "Steer this turn with a tap.";
         await fillComposerDraft(page, steeredPrompt);
         await page.getByRole("button", { name: "Send and steer", exact: true }).click();
@@ -1382,10 +1382,10 @@ test.describe("Agent message submission", () => {
         await expect(
           page.getByTestId("user-message").filter({ hasText: steeredPrompt }),
         ).toHaveCount(1);
-        await expect(page.getByRole("button", { name: "Send queued message now" })).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Send queued message now" })).toHaveCount(1);
         await expect(
           page.getByTestId("user-message").filter({ hasText: queuedPrompt }),
-        ).toHaveCount(1);
+        ).toHaveCount(0);
       });
     } finally {
       await agent.cleanup();
