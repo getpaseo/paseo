@@ -31,6 +31,17 @@ function getSessionMessage(message: WebSocketMessage): Record<string, unknown> |
   return maybeEnvelope.message as Record<string, unknown>;
 }
 
+export function observeProjectConfigRpcErrors(page: Page): unknown[] {
+  const errors: unknown[] = [];
+  page.on("websocket", (socket) => {
+    socket.on("framereceived", ({ payload }) => {
+      const message = getSessionMessage(payload);
+      if (message?.type === "rpc_error") errors.push(message.payload);
+    });
+  });
+  return errors;
+}
+
 // --- Navigation ---
 
 export async function openProjects(page: Page): Promise<void> {
@@ -292,7 +303,6 @@ export async function unblockPaseoConfigWrites(repoPath: string): Promise<void> 
 // rpc_error shape the daemon emits for failed async session requests.
 export async function installReadTransportFailure(
   page: Page,
-  failure: { code: string; error: string },
 ): Promise<{ allowRecovery: () => void }> {
   let shouldFailReads = true;
 
@@ -312,7 +322,8 @@ export async function installReadTransportFailure(
                 payload: {
                   requestId,
                   requestType: "read_project_config_request",
-                  ...failure,
+                  error: "Test read transport failure.",
+                  code: "transport",
                 },
               },
             }),

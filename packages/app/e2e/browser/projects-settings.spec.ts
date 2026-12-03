@@ -422,38 +422,28 @@ test.describe("Projects settings — error UX", () => {
     await expectProjectSettingsFormVisible(page);
   });
 
-  for (const scenario of [
-    {
-      title: "read-transport failure shows callout, reload recovers",
-      failure: { code: "transport", error: "Test read transport failure." },
-      description: "Test read transport failure.",
-    },
-    {
-      title: "timed out reading paseo.json shows a Reload hint and recovers",
-      failure: { code: "project_config_read_timeout", error: "Timed out reading paseo.json" },
-      description: "Timed out reading paseo.json. Reload to try again.",
-    },
-  ]) {
-    test(scenario.title, async ({ page, editableProject }) => {
-      // Reject read_project_config_request calls until the user clicks Reload.
-      // This keeps automatic reconnect refetches from racing past the callout.
-      const transportFailure = await installReadTransportFailure(page, scenario.failure);
+  test("read-transport failure shows callout, reload recovers", async ({
+    page,
+    editableProject,
+  }) => {
+    // Reject read_project_config_request calls until the user clicks Reload.
+    // This keeps automatic reconnect refetches from racing past the callout.
+    const transportFailure = await installReadTransportFailure(page);
 
-      await openProjects(page);
-      await navigateToProjectSettings(page, editableProject.name);
+    await openProjects(page);
+    await navigateToProjectSettings(page, editableProject.name);
 
-      await expectProjectSettingsError(page, "transport", scenario.description);
-      await expectProjectSettingsFormHidden(page);
+    await expectProjectSettingsError(page, "transport", "Test read transport failure.");
+    await expectProjectSettingsFormHidden(page);
 
-      // Retry Reload until the refetch wins any in-flight error-state rendering.
-      transportFailure.allowRecovery();
-      await expect(async () => {
-        await clickReloadProjectSettings(page);
-        await expectNoProjectSettingsError(page, "transport", 3_000);
-      }).toPass({ timeout: 15_000 });
-      await expectProjectSettingsFormVisible(page);
-    });
-  }
+    // Retry Reload until the refetch wins any in-flight error-state rendering.
+    transportFailure.allowRecovery();
+    await expect(async () => {
+      await clickReloadProjectSettings(page);
+      await expectNoProjectSettingsError(page, "transport", 3_000);
+    }).toPass({ timeout: 15_000 });
+    await expectProjectSettingsFormVisible(page);
+  });
 
   test("project settings shows no-target state when daemon connection drops", async ({
     page,

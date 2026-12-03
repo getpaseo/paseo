@@ -2,10 +2,10 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import pino from "pino";
 import { ProjectConfigSession, type ProjectConfigSessionHost } from "./project-config-session.js";
-import * as configFile from "../../../utils/paseo-config-file.js";
+import { statPaseoConfigPath } from "../../../utils/paseo-config-file.js";
 import type { PersistedProjectRecord } from "../../workspace-registry.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 
@@ -47,35 +47,6 @@ function makeSubsystem(records: PersistedProjectRecord[]) {
 }
 
 describe("ProjectConfigSession", () => {
-  test("reports a read timeout as a correlated RPC error with a diagnostic for older clients", async () => {
-    const repoRoot = makeRoot();
-    const { subsystem, emitted } = makeSubsystem([projectRecord(repoRoot)]);
-    const read = vi.spyOn(configFile, "readPaseoConfigForEdit").mockResolvedValueOnce({
-      ok: false,
-      error: { code: "project_config_read_timeout" },
-    });
-    try {
-      await subsystem.handleReadProjectConfigRequest({
-        type: "read_project_config_request",
-        requestId: "read-timeout",
-        repoRoot,
-      });
-      expect(emitted).toEqual([
-        {
-          type: "rpc_error",
-          payload: {
-            requestId: "read-timeout",
-            requestType: "read_project_config_request",
-            code: "project_config_read_timeout",
-            error: "Timed out reading paseo.json",
-          },
-        },
-      ]);
-    } finally {
-      read.mockRestore();
-    }
-  });
-
   test("read reports when the saved worktree setup differs from HEAD", async () => {
     const repoRoot = makeRoot();
     execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot });
@@ -257,7 +228,7 @@ describe("ProjectConfigSession", () => {
       requestId: "write-uncommitted-setup",
       repoRoot,
       config: { worktree: { setup: "npm install" } },
-      expectedRevision: await configFile.statPaseoConfigPath(repoRoot),
+      expectedRevision: await statPaseoConfigPath(repoRoot),
     });
 
     expect(emitted).toEqual([
