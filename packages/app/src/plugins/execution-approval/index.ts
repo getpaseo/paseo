@@ -40,6 +40,18 @@ export function usePluginExecutionApprovalBypass(): boolean | null {
 }
 
 /**
+ * Returns true when turning bypass off is enforced in memory but clearing the persisted
+ * bypass flag failed, so Settings can keep surfacing a retryable error across remounts.
+ */
+export function usePluginExecutionBypassDisableUnsaved(): boolean {
+  return useSyncExternalStore(
+    pluginExecutionApprovals.subscribe,
+    pluginExecutionApprovals.isBypassDisableUnsaved,
+    pluginExecutionApprovals.isBypassDisableUnsaved,
+  );
+}
+
+/**
  * Returns the active per-plugin decision enforced on this device, or `null` when
  * unreviewed or when per-plugin approval prompts are bypassed on this device.
  */

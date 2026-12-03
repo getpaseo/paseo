@@ -93,6 +93,9 @@ export class PluginExecutionApprovals {
   getBypassState = (): boolean | null =>
     !this.hydrated && this.preHydrationBypass === null ? null : this.bypass;
 
+  /** True while turning bypass off is enforced in memory but removing the saved flag failed. */
+  isBypassDisableUnsaved = (): boolean => this.bypassPersistDirty;
+
   setBypassEnabled(enabled: boolean): Promise<void> {
     const previous = this.bypass;
     const recordedPreHydration = !this.hydrated && this.preHydrationBypass !== enabled;
@@ -114,8 +117,9 @@ export class PluginExecutionApprovals {
     const run = this.bypassPersistChain.then(async () => {
       if (generation !== this.bypassWriteGeneration) return undefined;
       await savePluginExecutionBypass(this.storage, enabled);
-      if (generation === this.bypassWriteGeneration) {
+      if (generation === this.bypassWriteGeneration && this.bypassPersistDirty) {
         this.bypassPersistDirty = false;
+        this.publish();
       }
       return undefined;
     });
@@ -134,6 +138,7 @@ export class PluginExecutionApprovals {
         } else {
           // Disabling bypass stays enforced in memory; mark dirty so a retry persists cleanly.
           this.bypassPersistDirty = true;
+          this.publish();
         }
       }
       throw error;

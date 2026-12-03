@@ -112,6 +112,7 @@ import { ClientHostDetailPage, ClientHostsSection } from "@/screens/settings/cli
 import {
   pluginExecutionApprovals,
   usePluginExecutionApprovalBypass,
+  usePluginExecutionBypassDisableUnsaved,
 } from "@/plugins/execution-approval";
 import {
   PluginGalleryMenu,
@@ -382,10 +383,10 @@ function ShowSetupAgainRow() {
 function PluginExecutionBypassRow() {
   const { t } = useTranslation();
   const bypass = usePluginExecutionApprovalBypass();
+  const disableUnsaved = usePluginExecutionBypassDisableUnsaved();
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [failedDisablePersist, setFailedDisablePersist] = useState(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -401,12 +402,9 @@ function PluginExecutionBypassRow() {
       setSaveError(null);
       try {
         await pluginExecutionApprovals.setBypassEnabled(enabled);
-        if (!mountedRef.current) return;
-        setFailedDisablePersist(false);
       } catch {
         if (!mountedRef.current) return;
         setSaveError(t("common.errors.unableToSave"));
-        setFailedDisablePersist(!enabled);
       } finally {
         if (mountedRef.current) {
           setSaving(false);
@@ -447,14 +445,15 @@ function PluginExecutionBypassRow() {
 
   const label = t("settings.general.pluginExecutionBypass.label");
   const hint = t("settings.general.pluginExecutionBypass.description");
+  const visibleError = saveError ?? (disableUnsaved ? t("common.errors.unableToSave") : undefined);
 
   return (
     <>
-      {failedDisablePersist ? (
+      {disableUnsaved ? (
         <SettingsRow
           label={label}
           hint={hint}
-          error={saveError ?? undefined}
+          error={visibleError}
           testID="settings-plugin-execution-bypass-row"
         >
           <View style={styles.bypassControls}>
@@ -476,7 +475,7 @@ function PluginExecutionBypassRow() {
           value={bypass}
           onValueChange={handleChange}
           disabled={saving}
-          error={saveError ?? undefined}
+          error={visibleError}
           testID="settings-plugin-execution-bypass-row"
         />
       )}

@@ -395,11 +395,13 @@ describe("PluginExecutionApprovals", () => {
     // Turning OFF enforces fail-closed in memory even when removeItem fails, and surfaces the error for retry.
     await expect(approvals.setBypassEnabled(false)).rejects.toThrow("io error");
     expect(approvals.isBypassEnabled()).toBe(false);
+    expect(approvals.isBypassDisableUnsaved()).toBe(true);
     expect(approvals.isApproved("host-a", "alpha")).toBe(false);
 
     // Retrying OFF succeeds and clears persisted bypass once storage recovers.
     failRemove = false;
     await expect(approvals.setBypassEnabled(false)).resolves.toBeUndefined();
+    expect(approvals.isBypassDisableUnsaved()).toBe(false);
     expect(values.has("@paseo:plugin-execution-approval-bypass")).toBe(false);
   });
 });
