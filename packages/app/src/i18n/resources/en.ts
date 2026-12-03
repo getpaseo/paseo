@@ -1488,6 +1488,13 @@ export const en = {
         archive: "Archive",
         archiveWorkspace: "Archive workspace",
         hideFromSidebar: "Hide from sidebar",
+        notifications: {
+          trigger: "Notifications",
+          allow: "Allow notifications",
+          mute: "Mute notifications",
+          onlyThis: "Notify only from this workspace",
+          allWorkspaces: "Notify from all workspaces",
+        },
         archiving: "Archiving...",
         hiding: "Hiding...",
       },
@@ -2771,6 +2778,25 @@ export const en = {
           label: "Terminal finished",
           description: "When a terminal command finishes",
         },
+      },
+      workspaces: {
+        title: "Workspaces",
+        mode: {
+          label: "Workspace filter",
+          all: "All",
+          only: "Only selected",
+          except: "Except muted",
+          descriptions: {
+            all: "Receive notifications from every workspace",
+            only: "Receive notifications only from selected workspaces; new workspaces stay silent",
+            except: "Receive notifications from every workspace except muted ones",
+          },
+        },
+        empty: "Workspaces appear here when connected to a host",
+        unavailableHint: "Host offline or workspace archived",
+        legacyHostTitle: "Update host for workspace push filters",
+        legacyHostHint:
+          "Update connected hosts to filter mobile push notifications by workspace",
       },
       plugins: {
         title: "Plugins",
