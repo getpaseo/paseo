@@ -87,7 +87,7 @@ describe("daemon.clients.list", () => {
       transport: "local",
       remoteIp: "127.0.0.1",
       ipSource: "direct",
-      authMethod: "open",
+      authMethod: "unprotected",
       socketCount: 1,
     });
 
@@ -127,7 +127,7 @@ describe("daemon.clients.list", () => {
       deviceModel: "iPhone",
       remoteIp: "127.0.0.1",
       ipSource: "direct",
-      authMethod: "open",
+      authMethod: "unprotected",
       permissions: ["daemon.read", "workspace.read"],
       socketCount: 1,
     });

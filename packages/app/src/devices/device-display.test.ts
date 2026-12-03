@@ -157,4 +157,14 @@ describe("device-display formatting", () => {
     expect(formatAppDetail(hub, t)).toBe("Hub");
     expect(formatAuthMethodLabel(hub.authMethod, t)).toBe("Hub");
   });
+
+  it("maps every daemon SessionAuthMethod value cleanly", () => {
+    expect(formatAuthMethodLabel("local_credential", t)).toBe("Local machine");
+    expect(formatAuthMethodLabel("password", t)).toBe("Password");
+    expect(formatAuthMethodLabel("header_bearer", t)).toBe("Password");
+    expect(formatAuthMethodLabel("unprotected", t)).toBe("Open access");
+    expect(formatAuthMethodLabel("hub", t)).toBe("Hub");
+    expect(formatAuthMethodLabel("plugin", t)).toBe("Plugin");
+    expect(formatAuthMethodLabel(null, t)).toBeNull();
+  });
 });

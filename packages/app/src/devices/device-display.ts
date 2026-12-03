@@ -195,14 +195,18 @@ export function formatAuthMethodLabel(
     case "local_credential":
       return t("devices.auth.localMachine");
     case "password":
+    case "header_bearer":
       return t("devices.auth.password");
     case "paired_key":
     case "credential":
       return t("devices.auth.pairedKey");
+    case "unprotected":
     case "open":
       return t("devices.auth.openAccess");
     case "hub":
       return t("devices.auth.hub");
+    case "plugin":
+      return t("devices.kind.plugin");
     case "host_link":
       return t("devices.auth.hostLink");
     default:
