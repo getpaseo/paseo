@@ -174,6 +174,7 @@ export function CommandCenterRootActions() {
         keywords: ["back", "previous", "history", "navigate", "session", "tab"],
         visibility: "always",
         run: () => {
+          clearCommandCenterFocusRestoreElement();
           navigateHistoryBack();
         },
         presentation: {
@@ -194,6 +195,7 @@ export function CommandCenterRootActions() {
         keywords: ["forward", "next", "history", "navigate", "session", "tab"],
         visibility: "always",
         run: () => {
+          clearCommandCenterFocusRestoreElement();
           navigateHistoryForward();
         },
         presentation: {

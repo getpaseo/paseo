@@ -650,13 +650,14 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
 
   // --- Visit history navigation ---
   // Obsidian's back/forward keys. Paseo already uses Cmd+[ / Cmd+] for workspace
-  // navigation, so the visit history keeps the arrow-based chord.
+  // navigation, so the visit history keeps the arrow-based chord. Desktop-only: on the
+  // web, Cmd+Opt+Left/Right is the browser's own tab switching.
   {
     id: "navigation-back-cmd-alt-left-mac",
     action: "navigation.back",
     combo: "Cmd+Alt+ArrowLeft",
     repeat: false,
-    when: { mac: true, commandCenter: false, editable: false },
+    when: { mac: true, desktopBindings: true, commandCenter: false },
     help: {
       id: "navigation-back",
       section: "tabs-panes",
@@ -668,7 +669,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     action: "navigation.forward",
     combo: "Cmd+Alt+ArrowRight",
     repeat: false,
-    when: { mac: true, commandCenter: false, editable: false },
+    when: { mac: true, desktopBindings: true, commandCenter: false },
     help: {
       id: "navigation-forward",
       section: "tabs-panes",
@@ -684,8 +685,6 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       mac: false,
       desktopBindings: true,
       commandCenter: false,
-      editable: false,
-      terminal: false,
     },
     help: {
       id: "navigation-back",
@@ -702,8 +701,6 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       mac: false,
       desktopBindings: true,
       commandCenter: false,
-      editable: false,
-      terminal: false,
     },
     help: {
       id: "navigation-forward",

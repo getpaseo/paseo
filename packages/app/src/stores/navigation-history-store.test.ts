@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import {
   MAX_NAVIGATION_HISTORY_ENTRIES,
+  isNavigationHistoryEntryAvailable,
   useNavigationHistoryStore,
   type NavigationHistoryEntry,
 } from "./navigation-history-store";
@@ -156,5 +158,102 @@ describe("navigation history store", () => {
 
     expect(readEntries().map((item) => item.tabId)).toEqual(["agent_agent-1", "agent_agent-3"]);
     expect(useNavigationHistoryStore.getState().pendingReplayKey).toBeNull();
+  });
+
+  it("merges entries that become adjacent when the tab between them closes", () => {
+    recordAll([entry(1), entry(2), entry(1)]);
+    const store = useNavigationHistoryStore.getState();
+
+    store.prune((item) => item.tabId !== "agent_agent-2");
+
+    expect(readEntries().map((item) => item.tabId)).toEqual(["agent_agent-1"]);
+    expect(useNavigationHistoryStore.getState().index).toBe(0);
+    expect(store.back()).toBeNull();
+  });
+
+  it("ignores a superseded replay destination after a quick second back", () => {
+    recordAll([entry(1), entry(2), entry(3), entry(4)]);
+    const store = useNavigationHistoryStore.getState();
+
+    store.back();
+    store.back();
+
+    store.record(entry(3));
+
+    expect(readEntries()).toHaveLength(4);
+    expect(useNavigationHistoryStore.getState().index).toBe(1);
+    expect(useNavigationHistoryStore.getState().pendingReplayKey).toBe(
+      "srv\u0000ws-1\u0000agent_agent-2",
+    );
+
+    store.record(entry(2));
+
+    expect(readEntries()).toHaveLength(4);
+    expect(useNavigationHistoryStore.getState().pendingReplayKey).toBeNull();
+  });
+
+  it("treats a tab whose target was replaced in place as unavailable", () => {
+    const workspaceKey = "srv:ws-availability";
+    const layout = useWorkspaceLayoutStore.getState();
+    const tabId = layout.openTab({
+      workspaceKey,
+      target: { kind: "file", path: "/repo/a.md" },
+      intent: "reveal",
+    });
+    expect(tabId).toBeTruthy();
+    const tab = layout
+      .getWorkspaceTabs(workspaceKey)
+      .find((candidate) => candidate.tabId === tabId);
+    expect(tab).toBeTruthy();
+
+    const historyEntry: NavigationHistoryEntry = {
+      serverId: "srv",
+      workspaceId: "ws-availability",
+      tabId: tabId!,
+      target: tab!.target,
+    };
+    expect(isNavigationHistoryEntryAvailable(historyEntry)).toBe(true);
+
+    layout.replaceTab(workspaceKey, tabId!, { kind: "file", path: "/repo/b.md" });
+
+    expect(isNavigationHistoryEntryAvailable(historyEntry)).toBe(false);
+  });
+
+  it("prunes immediately when the layout drops a tab", () => {
+    const workspaceKey = "srv:ws-prune";
+    const layout = useWorkspaceLayoutStore.getState();
+    const firstTabId = layout.openTab({
+      workspaceKey,
+      target: { kind: "file", path: "/repo/first.md" },
+      intent: "reveal",
+    });
+    const secondTabId = layout.openTab({
+      workspaceKey,
+      target: { kind: "file", path: "/repo/second.md" },
+      intent: "reveal",
+    });
+    expect(firstTabId).toBeTruthy();
+    expect(secondTabId).toBeTruthy();
+
+    const readEntry = (tabId: string): NavigationHistoryEntry => {
+      const tab = layout
+        .getWorkspaceTabs(workspaceKey)
+        .find((candidate) => candidate.tabId === tabId);
+      if (!tab) throw new Error(`missing tab ${tabId}`);
+      return {
+        serverId: "srv",
+        workspaceId: "ws-prune",
+        tabId,
+        target: tab.target,
+      };
+    };
+
+    recordAll([readEntry(firstTabId!), readEntry(secondTabId!)]);
+    expect(useNavigationHistoryStore.getState().index).toBe(1);
+
+    layout.closeTab(workspaceKey, firstTabId!);
+
+    expect(readEntries().map((item) => item.tabId)).toEqual([secondTabId]);
+    expect(useNavigationHistoryStore.getState().index).toBe(0);
   });
 });

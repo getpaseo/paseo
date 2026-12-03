@@ -3121,7 +3121,7 @@ function WorkspaceScreenContent({
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
           serverId={normalizedServerId}
         >
-          {actionsOnly || desktopFocusModeEnabled ? null : <NavigationHistoryButtons />}
+          {actionsOnly ? null : <NavigationHistoryButtons />}
           <WorkspaceHeaderMenuMobile
             pane={paneTabs?.actions.pane}
             onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
@@ -3148,7 +3148,6 @@ function WorkspaceScreenContent({
       renderWorkspaceTabSwitcher,
       explorerControls.inDesktopTitlebar,
       explorerControls.compactAction,
-      desktopFocusModeEnabled,
       isFocusModeEnabled,
       toggleFocusMode,
       canOpenImportSheet,

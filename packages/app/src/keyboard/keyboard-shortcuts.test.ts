@@ -427,6 +427,30 @@ describe("keyboard-shortcuts", () => {
       context: { isMac: true, usesDesktopBindings: false },
       action: "workspace.tab.close.current",
     },
+    {
+      name: "matches visit history back on macOS desktop via Cmd+Alt+ArrowLeft",
+      event: { key: "ArrowLeft", code: "ArrowLeft", metaKey: true, altKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
+      action: "navigation.back",
+    },
+    {
+      name: "matches visit history forward on macOS desktop via Cmd+Alt+ArrowRight",
+      event: { key: "ArrowRight", code: "ArrowRight", metaKey: true, altKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
+      action: "navigation.forward",
+    },
+    {
+      name: "matches visit history back while the composer is focused",
+      event: { key: "ArrowLeft", code: "ArrowLeft", metaKey: true, altKey: true },
+      context: { isMac: true, usesDesktopBindings: true, focusScope: "message-input" },
+      action: "navigation.back",
+    },
+    {
+      name: "matches visit history back on non-mac desktop via Ctrl+Alt+ArrowLeft",
+      event: { key: "ArrowLeft", code: "ArrowLeft", ctrlKey: true, altKey: true },
+      context: { isMac: false, usesDesktopBindings: true },
+      action: "navigation.back",
+    },
   ];
 
   it.each(matchingCases)(
@@ -606,6 +630,16 @@ describe("keyboard-shortcuts", () => {
       name: "does not cycle theme on macOS when Cmd is missing (Alt+T alone)",
       event: { key: "\u2020", code: "KeyT", altKey: true },
       context: { isMac: true },
+    },
+    {
+      name: "does not bind visit history in the macOS browser web app",
+      event: { key: "ArrowLeft", code: "ArrowLeft", metaKey: true, altKey: true },
+      context: { isMac: true, usesDesktopBindings: false },
+    },
+    {
+      name: "does not bind visit history while the command center is open",
+      event: { key: "ArrowLeft", code: "ArrowLeft", metaKey: true, altKey: true },
+      context: { isMac: true, usesDesktopBindings: true, commandCenterOpen: true },
     },
   ];
 

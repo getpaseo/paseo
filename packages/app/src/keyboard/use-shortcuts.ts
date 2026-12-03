@@ -136,6 +136,8 @@ export function useKeyboardShortcuts({
         router.replace(buildOpenProjectRoute());
         return true;
       case "history-back":
+        // Consume the chord even when history cannot move: on Electron the same keys would
+        // otherwise walk the window's native history and land on a stale route.
         navigateHistoryBack();
         return true;
       case "history-forward":
