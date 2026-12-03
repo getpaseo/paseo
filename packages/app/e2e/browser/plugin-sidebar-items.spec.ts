@@ -222,7 +222,7 @@ test.describe("Plugin sidebar items", () => {
     await expect(botRow(page, "status")).not.toBeInViewport();
 
     await test.step("navigation stays within half the sidebar", async () => {
-      const nav = await boxOf(visibleTestId(page, "sidebar-nav-scroll"));
+      const nav = await boxOf(visibleTestId(page, "sidebar-nav-group-rows"));
       expect(nav.height).toBeLessThanOrEqual(480 / 2 + 1);
     });
 

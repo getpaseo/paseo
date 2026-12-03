@@ -31,7 +31,7 @@ async function installDesktopHost(
 }
 
 async function sidebarDragGeometry(page: Page) {
-  const navScroll = page.locator('[data-testid="sidebar-nav-scroll"]:visible').first();
+  const navScroll = page.locator('[data-testid="sidebar-nav-group"]:visible').first();
   await expect(navScroll).toBeVisible();
   return navScroll.evaluate((node) => {
     const nav = node.getBoundingClientRect();
