@@ -92,21 +92,30 @@ async function startSupervisor() {
   const startedWatchers = new Set<string>();
   const builtWatchers = new Set<string>();
   let watchersBuiltBeforeWorker: string[] | undefined;
-  function captureOutput(chunk: Buffer) {
-    output = (output + chunk.toString()).slice(-32000);
-    const tail = output.slice(-chunk.length - 200);
+  // Read whole lines in arrival order, so the worker line is checked against
+  // only the build lines that came before it.
+  function readLine(line: string) {
     for (const watcher of ["protocol", "client"]) {
-      if (output.includes(`[${watcher}]`)) startedWatchers.add(watcher);
-      if (new RegExp(`\\[${watcher}\\].*Watching for file changes`).test(tail)) {
-        builtWatchers.add(watcher);
-      }
+      if (!line.includes(`[${watcher}]`)) continue;
+      startedWatchers.add(watcher);
+      if (line.includes("Watching for file changes")) builtWatchers.add(watcher);
     }
-    if (!watchersBuiltBeforeWorker && tail.includes("Starting daemon worker")) {
+    if (!watchersBuiltBeforeWorker && line.includes("Starting daemon worker")) {
       watchersBuiltBeforeWorker = [...builtWatchers].sort();
     }
   }
-  child.stdout.on("data", captureOutput);
-  child.stderr.on("data", captureOutput);
+  function captureOutput(stream: NodeJS.ReadableStream) {
+    let partial = "";
+    stream.on("data", (chunk: Buffer) => {
+      const text = chunk.toString();
+      output = (output + text).slice(-32000);
+      const lines = (partial + text).split("\n");
+      partial = lines.pop() ?? "";
+      lines.forEach(readLine);
+    });
+  }
+  captureOutput(child.stdout);
+  captureOutput(child.stderr);
   try {
     await Promise.race([
       waitFor(
