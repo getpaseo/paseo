@@ -71,6 +71,13 @@ export interface AcpOptions {
    */
   loadReplayQuietPeriodMs?: number;
   /**
+   * Clear stale `contextWindowUsedTokens` for `/compact` when the agent reports pre-compaction
+   * summarization tokens or omits post-compaction occupancy. Defaults to `false`, and takes effect
+   * only while `/compact` has produced no visible output (assistant reply, thought, tool call, or
+   * plan).
+   */
+  clearStaleContextUsageAfterCompact?: boolean;
+  /**
    * Predicate deciding whether a tool call belongs in the session's timeline, asked once per call
    * on its first update. An excluded call still backs permission requests, but adds no timeline
    * row, does not end the streamed message, does not clear `lastAssistantMessage`, and does not

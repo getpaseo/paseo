@@ -823,6 +823,12 @@ Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level`
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options
 the agent lists for it. A model without a `thought_level` option gets no thinking picker.
 
+Set `acpOptions.clearStaleContextUsageAfterCompact` for an agent whose `/compact` command reports
+pre-compaction summarization tokens in `usage_update` or omits post-compaction context usage. It
+defaults to `false` and takes effect only while `/compact` has produced no visible output (assistant
+reply, thought, tool call, or plan), clearing `contextWindowUsedTokens` until a later turn reports
+fresh usage while keeping normal reply usage intact.
+
 ## Test and publish
 
 Test the provider against the real agent, not only mocked frames:

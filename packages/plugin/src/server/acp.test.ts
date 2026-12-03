@@ -9420,3 +9420,691 @@ describe("includeToolCall", () => {
     }
   });
 });
+
+describe("compact context usage clearing", () => {
+  function usageEvents(events: readonly ProviderEvent[]) {
+    return events.flatMap((event) => (event.type === "session.usage" ? [event] : []));
+  }
+
+  function promptTextOf(request: AcpRequestMessage): string {
+    const params = request.params;
+    if (
+      !params ||
+      typeof params !== "object" ||
+      !("prompt" in params) ||
+      !Array.isArray(params.prompt)
+    ) {
+      return "";
+    }
+    for (const part of params.prompt) {
+      if (
+        part &&
+        typeof part === "object" &&
+        "type" in part &&
+        part.type === "text" &&
+        "text" in part &&
+        typeof part.text === "string"
+      ) {
+        return part.text;
+      }
+    }
+    return "";
+  }
+
+  it("clears contextWindowUsedTokens on completed compaction_update and accepts later usage_update", async () => {
+    let promptCount = 0;
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        promptCount += 1;
+        if (promptCount === 1) {
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: "usage_update",
+              used: 48_793,
+              size: 1_048_576,
+              cost: { amount: 0.25, currency: "USD" },
+            },
+          });
+          instance.respond(request, {
+            stopReason: "end_turn",
+            usage: { inputTokens: 100, outputTokens: 20, cachedReadTokens: 10 },
+          });
+          return true;
+        }
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "compaction_update",
+            compactionId: "cmp-1",
+            status: "in_progress",
+          },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "compaction_update",
+            compactionId: "cmp-1",
+            status: "completed",
+          },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "usage_update",
+            used: 12_000,
+            size: 1_048_576,
+            cost: { amount: 0.3, currency: "USD" },
+          },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "compact-standard",
+      label: "Compact Standard",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Compact now" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-2" &&
+          event.state === "completed",
+      );
+
+      const usages = usageEvents(events).map((event) => event.usage);
+      expect(usages).toEqual([
+        {
+          contextWindowUsedTokens: 48_793,
+          contextWindowMaxTokens: 1_048_576,
+          totalCostUsd: 0.25,
+        },
+        {
+          contextWindowUsedTokens: 48_793,
+          contextWindowMaxTokens: 1_048_576,
+          totalCostUsd: 0.25,
+          inputTokens: 100,
+          outputTokens: 20,
+          cachedInputTokens: 10,
+        },
+        {
+          contextWindowMaxTokens: 1_048_576,
+          totalCostUsd: 0.25,
+          inputTokens: 100,
+          outputTokens: 20,
+          cachedInputTokens: 10,
+        },
+        {
+          contextWindowUsedTokens: 12_000,
+          contextWindowMaxTokens: 1_048_576,
+          totalCostUsd: 0.3,
+          inputTokens: 100,
+          outputTokens: 20,
+          cachedInputTokens: 10,
+        },
+      ]);
+      expect(usages[2]?.contextWindowUsedTokens).toBeUndefined();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it.each([
+    {
+      label: "command prompt",
+      compactInput: { type: "command", name: "compact", arguments: "" } as const,
+    },
+    {
+      label: "text prompt",
+      compactInput: { type: "message", content: [{ type: "text", text: "/compact" }] } as const,
+    },
+  ])(
+    "clears contextWindowUsedTokens on silent /compact ($label) when clearStaleContextUsageAfterCompact is enabled",
+    async ({ compactInput }) => {
+      const harness = connectorHarness({
+        handleRequest(instance, request) {
+          if (request.method !== "session/prompt") return false;
+          const text = promptTextOf(request);
+          if (text === "Hello") {
+            instance.notify("session/update", {
+              sessionId: "connector-session",
+              update: { sessionUpdate: "usage_update", used: 48_793, size: 1_048_576 },
+            });
+            instance.respond(request, { stopReason: "end_turn" });
+            return true;
+          }
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: { sessionUpdate: "usage_update", used: 50_483, size: 1_048_576 },
+          });
+          instance.respond(request, {
+            stopReason: "end_turn",
+            usage: { inputTokens: 120, outputTokens: 15 },
+          });
+          return true;
+        },
+      });
+      const connection = await runAcpProvider({
+        id: "compact-silent",
+        label: "Compact Silent",
+        connector: harness.connector,
+        acpOptions: { clearStaleContextUsageAfterCompact: true },
+      }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.command"] });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        await connection.send(openInput());
+        await waitForEvent(events, (event) => event.type === "session.ready");
+
+        await connection.send({
+          type: "session.prompt",
+          sessionId: "session-1",
+          prompt: {
+            clientMessageId: "turn-1",
+            delivery: "auto",
+            input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+          },
+        });
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-1" &&
+            event.state === "completed",
+        );
+
+        await connection.send({
+          type: "session.prompt",
+          sessionId: "session-1",
+          prompt: {
+            clientMessageId: "turn-2",
+            delivery: "auto",
+            input: compactInput,
+          },
+        });
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-2" &&
+            event.state === "completed",
+        );
+
+        const usages = usageEvents(events).map((event) => event.usage);
+        expect(usages).toEqual([
+          { contextWindowUsedTokens: 48_793, contextWindowMaxTokens: 1_048_576 },
+          { contextWindowMaxTokens: 1_048_576 },
+          {
+            contextWindowMaxTokens: 1_048_576,
+            inputTokens: 120,
+            outputTokens: 15,
+          },
+        ]);
+        expect(usages.at(-1)?.contextWindowUsedTokens).toBeUndefined();
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
+  it("clears contextWindowUsedTokens on silent /compact even when agent sends no usage_update", async () => {
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const text = promptTextOf(request);
+        if (text === "Hello") {
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: { sessionUpdate: "usage_update", used: 48_793, size: 1_048_576 },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "compact-no-usage",
+      label: "Compact No Usage",
+      connector: harness.connector,
+      acpOptions: { clearStaleContextUsageAfterCompact: true },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.command"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-2",
+          delivery: "auto",
+          input: { type: "command", name: "compact", arguments: "" },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-2" &&
+          event.state === "completed",
+      );
+
+      const usages = usageEvents(events).map((event) => event.usage);
+      expect(usages).toEqual([
+        { contextWindowUsedTokens: 48_793, contextWindowMaxTokens: 1_048_576 },
+        { contextWindowMaxTokens: 1_048_576 },
+      ]);
+      expect(usages.at(-1)?.contextWindowUsedTokens).toBeUndefined();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it.each(["agent_message_chunk", "agent_thought_chunk"] as const)(
+    "preserves contextWindowUsedTokens when /compact produces %s before usage_update",
+    async (chunkKind) => {
+      const harness = connectorHarness({
+        handleRequest(instance, request) {
+          if (request.method !== "session/prompt") return false;
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: chunkKind,
+              content: { type: "text", text: "Nothing to compact." },
+            },
+          });
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: { sessionUpdate: "usage_update", used: 1_500, size: 1_048_576 },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        },
+      });
+      const connection = await runAcpProvider({
+        id: "compact-reply",
+        label: "Compact Reply",
+        connector: harness.connector,
+        acpOptions: { clearStaleContextUsageAfterCompact: true },
+      }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.command"] });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        await connection.send(openInput());
+        await waitForEvent(events, (event) => event.type === "session.ready");
+
+        await connection.send({
+          type: "session.prompt",
+          sessionId: "session-1",
+          prompt: {
+            clientMessageId: "turn-1",
+            delivery: "auto",
+            input: { type: "command", name: "compact", arguments: "keep errors" },
+          },
+        });
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-1" &&
+            event.state === "completed",
+        );
+
+        expect(usageEvents(events).map((event) => event.usage)).toEqual([
+          { contextWindowUsedTokens: 1_500, contextWindowMaxTokens: 1_048_576 },
+        ]);
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
+  it("preserves pre-compaction contextWindowUsedTokens when /compact is cancelled", async () => {
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const text = promptTextOf(request);
+        if (text === "Hello") {
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: { sessionUpdate: "usage_update", used: 48_793, size: 1_048_576 },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        instance.respond(request, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "compact-cancel",
+      label: "Compact Cancel",
+      connector: harness.connector,
+      acpOptions: { clearStaleContextUsageAfterCompact: true },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.command"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-2",
+          delivery: "auto",
+          input: { type: "command", name: "compact", arguments: "" },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-2" &&
+          event.state === "canceled",
+      );
+
+      expect(usageEvents(events).map((event) => event.usage)).toEqual([
+        { contextWindowUsedTokens: 48_793, contextWindowMaxTokens: 1_048_576 },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it.each(["skip", "replay"] as const)(
+    "clears trailing usage_update after silent /compact during session/load (%s)",
+    async (history) => {
+      const sessionId = "connector-session";
+      const harness = connectorHarness({
+        capabilities: { loadSession: true },
+        handleRequest(instance, request) {
+          if (request.method !== "session/load") return false;
+          instance.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "user_message_chunk",
+              content: { type: "text", text: "Hello" },
+            },
+          });
+          instance.notify("session/update", {
+            sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi" } },
+          });
+          instance.notify("session/update", {
+            sessionId,
+            update: { sessionUpdate: "usage_update", used: 48_793, size: 1_048_576 },
+          });
+          instance.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "user_message_chunk",
+              content: { type: "text", text: "/compact" },
+            },
+          });
+          instance.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "user_message_chunk",
+              content: { type: "text", text: " keep errors" },
+            },
+          });
+          instance.notify("session/update", {
+            sessionId,
+            update: { sessionUpdate: "usage_update", used: 50_483, size: 1_048_576 },
+          });
+          instance.respond(request, { configOptions: [] });
+          return true;
+        },
+      });
+      const connection = await runAcpProvider({
+        id: "compact-load",
+        label: "Compact Load",
+        connector: harness.connector,
+        acpOptions: { clearStaleContextUsageAfterCompact: true },
+      }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        await connection.send({
+          ...openInput(),
+          history,
+          persistence: { version: 1, data: { sessionId } },
+        });
+        await waitForEvent(events, (event) => event.type === "session.ready");
+
+        const usages = usageEvents(events).map((event) => event.usage);
+        expect(usages).toEqual([
+          { contextWindowUsedTokens: 48_793, contextWindowMaxTokens: 1_048_576 },
+          { contextWindowMaxTokens: 1_048_576 },
+        ]);
+        expect(usages.at(-1)?.contextWindowUsedTokens).toBeUndefined();
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
+  it("clears checkpoint usage_update then keeps follow-up reply usage_update in the same /compact <args> turn", async () => {
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const text = promptTextOf(request);
+        if (text === "Hello") {
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: { sessionUpdate: "usage_update", used: 48_793, size: 1_048_576 },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        // Checkpoint step reports pre-compaction summarization tokens before any reply.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: { sessionUpdate: "usage_update", used: 50_483, size: 1_048_576 },
+        });
+        // Same turn continues with follow-up assistant reply and post-compaction usage_update.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Compacted and addressed your follow-up." },
+          },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: { sessionUpdate: "usage_update", used: 6_200, size: 1_048_576 },
+        });
+        instance.respond(request, {
+          stopReason: "end_turn",
+          usage: { inputTokens: 6_200, outputTokens: 45 },
+        });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "compact-two-phase",
+      label: "Compact Two Phase",
+      connector: harness.connector,
+      acpOptions: { clearStaleContextUsageAfterCompact: true },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.command"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-2",
+          delivery: "auto",
+          input: { type: "command", name: "compact", arguments: "keep errors" },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-2" &&
+          event.state === "completed",
+      );
+
+      const usages = usageEvents(events).map((event) => event.usage);
+      expect(usages).toEqual([
+        { contextWindowUsedTokens: 48_793, contextWindowMaxTokens: 1_048_576 },
+        { contextWindowMaxTokens: 1_048_576 },
+        { contextWindowUsedTokens: 6_200, contextWindowMaxTokens: 1_048_576 },
+        {
+          contextWindowUsedTokens: 6_200,
+          contextWindowMaxTokens: 1_048_576,
+          inputTokens: 6_200,
+          outputTokens: 45,
+        },
+      ]);
+      expect(usages[1]?.contextWindowUsedTokens).toBeUndefined();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("keeps usage_update on silent /compact when clearStaleContextUsageAfterCompact is omitted", async () => {
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: { sessionUpdate: "usage_update", used: 50_483, size: 1_048_576 },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "compact-default-off",
+      label: "Compact Default Off",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.command"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "command", name: "compact", arguments: "" },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      expect(usageEvents(events).map((event) => event.usage)).toEqual([
+        { contextWindowUsedTokens: 50_483, contextWindowMaxTokens: 1_048_576 },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+});
