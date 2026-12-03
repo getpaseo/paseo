@@ -49,8 +49,8 @@ export function isAmbiguousDeliveryError(error: unknown): boolean {
  * a prior ambiguous attempt on the host.
  */
 export function isPreSendRetryError(error: unknown): boolean {
-  if (error instanceof DaemonConnectionError && error.outcome !== "unknown") {
-    return true;
+  if (error instanceof DaemonConnectionError) {
+    return error.outcome !== "unknown";
   }
   if (!(error instanceof Error)) return false;
   return (

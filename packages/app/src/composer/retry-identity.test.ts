@@ -32,6 +32,13 @@ describe("isAmbiguousDeliveryError", () => {
         }),
       ),
     ).toBe(true);
+    expect(
+      isAmbiguousDeliveryError(
+        new DaemonConnectionError("Daemon client closed", "DAEMON_CONNECTION_LOST", {
+          outcome: "unknown",
+        }),
+      ),
+    ).toBe(true);
     expect(isAmbiguousDeliveryError(new Error("agent_request_outcome_unknown"))).toBe(true);
   });
 
@@ -41,8 +48,20 @@ describe("isAmbiguousDeliveryError", () => {
         new DaemonConnectionError("Not connected", "DAEMON_CONNECTION_LOST"),
       ),
     ).toBe(false);
+    expect(isAmbiguousDeliveryError(new Error("Daemon client closed"))).toBe(false);
     expect(isAmbiguousDeliveryError(new Error("Requested mock prompt rejection"))).toBe(false);
     expect(isAmbiguousDeliveryError(new Error("Host disconnected"))).toBe(false);
+  });
+
+  it("never classifies an unknown-outcome Daemon client closed error as pre-send", () => {
+    expect(
+      isPreSendRetryError(
+        new DaemonConnectionError("Daemon client closed", "DAEMON_CONNECTION_LOST", {
+          outcome: "unknown",
+        }),
+      ),
+    ).toBe(false);
+    expect(isPreSendRetryError(new Error("Daemon client closed"))).toBe(true);
   });
 });
 
@@ -268,6 +287,38 @@ describe("composer retry identity store", () => {
       matchedRetry: false,
     });
     expect(getComposerRetryIdentity("srv-1", "agent-a")).toBeUndefined();
+
+    reconcileComposerRetryIdentityAfterAttempt({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      shouldUseAgentRetry: true,
+      submitBehavior: "clear",
+      result: "failed",
+      error: new Error("Daemon client closed"),
+      clientMessageId: "cmsg-fresh-unsubmitted-close",
+      fingerprint,
+      matchedRetry: false,
+    });
+    expect(getComposerRetryIdentity("srv-1", "agent-a")).toBeUndefined();
+
+    reconcileComposerRetryIdentityAfterAttempt({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      shouldUseAgentRetry: true,
+      submitBehavior: "clear",
+      result: "failed",
+      error: new DaemonConnectionError("Daemon client closed", "DAEMON_CONNECTION_LOST", {
+        serverId: "srv-1",
+        outcome: "unknown",
+      }),
+      clientMessageId: "cmsg-fresh-submitted-close",
+      fingerprint,
+      matchedRetry: false,
+    });
+    expect(getComposerRetryIdentity("srv-1", "agent-a")?.clientMessageId).toBe(
+      "cmsg-fresh-submitted-close",
+    );
+    clearComposerRetryIdentity("srv-1", "agent-a");
 
     saveComposerRetryIdentity({
       serverId: "srv-1",

@@ -9694,6 +9694,54 @@ test("sending a message times out after 150 seconds without a response", async (
   expect(client.isConnected).toBe(true);
 });
 
+test("closing the client marks submitted waiters as unknown outcome and keeps unsubmitted closes pre-send", async () => {
+  const unsubmittedTransport = createMockTransport();
+  const unsubmittedClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "close_unsubmitted_waiter",
+    transportFactory: () => unsubmittedTransport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(unsubmittedClient);
+  const unsubmittedConnect = unsubmittedClient.connect().catch(() => {});
+  const unsubmittedSend = unsubmittedClient
+    .sendAgentMessage("recipient", "before open", { messageId: "unsubmitted-msg" })
+    .catch((error: unknown) => error);
+  expect(unsubmittedTransport.sent).toEqual([]);
+  await unsubmittedClient.close();
+  await unsubmittedConnect;
+  const unsubmittedFailure = await unsubmittedSend;
+  expect(unsubmittedFailure).toBeInstanceOf(Error);
+  expect(unsubmittedFailure).not.toBeInstanceOf(DaemonConnectionError);
+  expect((unsubmittedFailure as Error).message).toBe("Daemon client closed");
+
+  const submittedTransport = createMockTransport();
+  const submittedClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "close_submitted_waiter",
+    transportFactory: () => submittedTransport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(submittedClient);
+  const connecting = submittedClient.connect();
+  submittedTransport.triggerOpen();
+  await connecting;
+  const submittedSend = submittedClient
+    .sendAgentMessage("recipient", "already submitted", { messageId: "submitted-msg" })
+    .catch((error: unknown) => error);
+  expect(submittedTransport.sent).toHaveLength(1);
+  await submittedClient.close();
+  const submittedFailure = await submittedSend;
+  expect(submittedFailure).toBeInstanceOf(DaemonConnectionError);
+  expect(submittedFailure).toMatchObject({
+    name: "DaemonConnectionError",
+    code: "DAEMON_CONNECTION_LOST",
+    message: "Daemon client closed",
+    outcome: "unknown",
+    serverId: "srv_test_1",
+  });
+});
+
 test.each([false, true])(
   "agent provenance requires host support=%s while human sends remain compatible",
   async (supported) => {

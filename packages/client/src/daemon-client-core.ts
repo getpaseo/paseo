@@ -1977,7 +1977,7 @@ export class DaemonClientCore {
     this.clearConnectionAttempt();
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
-    this.clearWaiters(new Error("Daemon client closed"));
+    this.clearWaiters(new Error("Daemon client closed"), true);
     await this.diffStreams.close();
     this.syncStores.clear();
     await this.owned.close();
@@ -8755,20 +8755,27 @@ export class DaemonClientCore {
     }
   }
 
-  private clearWaiters(error: Error, connectionLost = false): void {
+  private clearWaiters(error: Error, treatSubmittedAsUnknown = false): void {
     for (const waiter of Array.from(this.waiters)) {
       if (waiter.timeoutHandle) {
         clearTimeout(waiter.timeoutHandle);
       }
-      waiter.reject(
-        connectionLost && waiter.submitted && error instanceof DaemonConnectionError
+      if (!treatSubmittedAsUnknown || !waiter.submitted) {
+        waiter.reject(error);
+        continue;
+      }
+      const rejected =
+        error instanceof DaemonConnectionError
           ? new DaemonConnectionError(error.message, error.code, {
               serverId: error.serverId,
               outcome: "unknown",
               cause: error.cause instanceof Error ? error.cause : undefined,
             })
-          : error,
-      );
+          : new DaemonConnectionError(error.message, "DAEMON_CONNECTION_LOST", {
+              serverId: this.destinationServerId,
+              outcome: "unknown",
+            });
+      waiter.reject(rejected);
     }
     this.waiters.clear();
   }
