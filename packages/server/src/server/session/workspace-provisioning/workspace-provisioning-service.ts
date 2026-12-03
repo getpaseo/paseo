@@ -167,9 +167,7 @@ export function createWorkspaceProvisioningService(deps: {
       workspaceRegistry.listAll(),
     ]);
     const workspace = input.newWorkspace
-      ? await createWorkspaceForDirectory(input.cwd, null, undefined, {
-          inheritWorktreeProject: true,
-        })
+      ? await createWorkspaceBesideDirectory(input.cwd)
       : await findOrCreateWorkspaceForDirectory(input.cwd);
     const createdWorkspace = workspacesBeforeImport.some(
       (candidate) => candidate.workspaceId === workspace.workspaceId,
@@ -409,10 +407,14 @@ export function createWorkspaceProvisioningService(deps: {
     return refreshProjectKind(project);
   }
 
-  async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
-    const normalizedCwd = resolve(cwd);
+  /**
+   * The public workspace that represents a directory: its oldest active one, or else its oldest
+   * archived one while that workspace's project is active.
+   */
+  async function findWorkspaceForDirectory(
+    normalizedCwd: string,
+  ): Promise<PersistedWorkspaceRecord | null> {
     // Path-based discovery selects public work; explicit-ID recovery bypasses this selector.
-    // Opening a directory explicitly recovers an archived workspace at that path.
     const workspaces = (await workspaceRegistry.listAll())
       .filter(
         (workspace) => !workspace.background && areEquivalentPaths(workspace.cwd, normalizedCwd),
@@ -423,13 +425,30 @@ export function createWorkspaceProvisioningService(deps: {
           left.workspaceId.localeCompare(right.workspaceId),
       );
     const active = workspaces.find((workspace) => !workspace.archivedAt);
-    if (active) return refreshWorkspaceRecord(active);
+    if (active) return active;
     const archived = workspaces.find((workspace) => workspace.archivedAt);
-    if (archived) {
-      const project = await projectRegistry.get(archived.projectId);
-      if (project && !project.archivedAt) return ensureWorkspaceRecordUnarchived(archived);
-    }
-    return createWorkspaceForDirectory(normalizedCwd);
+    if (!archived) return null;
+    const project = await projectRegistry.get(archived.projectId);
+    return project && !project.archivedAt ? archived : null;
+  }
+
+  async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
+    const normalizedCwd = resolve(cwd);
+    const existing = await findWorkspaceForDirectory(normalizedCwd);
+    if (!existing) return createWorkspaceForDirectory(normalizedCwd);
+    // Opening a directory explicitly recovers an archived workspace at that path.
+    return existing.archivedAt
+      ? ensureWorkspaceRecordUnarchived(existing)
+      : refreshWorkspaceRecord(existing);
+  }
+
+  /** A fresh workspace at `cwd`, in the project of the workspace already there when one exists. */
+  async function createWorkspaceBesideDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
+    const normalizedCwd = resolve(cwd);
+    const existing = await findWorkspaceForDirectory(normalizedCwd);
+    return createWorkspaceForDirectory(normalizedCwd, null, existing?.projectId, {
+      inheritWorktreeProject: true,
+    });
   }
 
   async function resolveOrCreateWorkspaceIdForCreateAgent(
