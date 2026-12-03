@@ -452,13 +452,23 @@ describe("BrowserProxyManager", () => {
     ).rejects.toThrow(/profile/i);
   });
 
-  test("releaseProfile revokes host partitions, blocks in-flight binds, and allows clean re-binding", async () => {
+  function createGate() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  test("releaseProfile revokes host partitions, blocks in-flight route and bind calls, and allows clean re-binding", async () => {
     const sessionsByPartition = new Map<string, ReturnType<typeof createFakeSession>>();
     const statuses: BrowserProxyStatusSnapshot[] = [];
     let setProxyCallsForWork = 0;
     let resolveProxyCallsForWork = 0;
-    let releaseInFlightResolve: (() => void) | null = null;
-    let holdInFlightBind = false;
+    let bindStartedGate: ReturnType<typeof createGate> | null = null;
+    let releaseBindGate: ReturnType<typeof createGate> | null = null;
+    let routeStartedGate: ReturnType<typeof createGate> | null = null;
+    let releaseRouteGate: ReturnType<typeof createGate> | null = null;
 
     const route = { kind: "host", serverId: "remote-release" } as const;
     const defaultPartition = getBrowserPartition(route, "default");
@@ -468,7 +478,13 @@ describe("BrowserProxyManager", () => {
     const manager = createBrowserProxyManager({
       verifySocketOwner: async () => true,
       requestTicket: async () => "ticket",
-      openTunnelWire: async () => createEchoTunnelWire().wire,
+      openTunnelWire: async () => {
+        if (routeStartedGate && releaseRouteGate) {
+          routeStartedGate.resolve();
+          await releaseRouteGate.promise;
+        }
+        return createEchoTunnelWire().wire;
+      },
       getSessionForPartition: (partition) => {
         let session = sessionsByPartition.get(partition);
         if (!session) {
@@ -478,10 +494,9 @@ describe("BrowserProxyManager", () => {
             setProxy: async (config) => {
               if (partition === workPartition) {
                 setProxyCallsForWork += 1;
-                if (holdInFlightBind) {
-                  await new Promise<void>((resolve) => {
-                    releaseInFlightResolve = resolve;
-                  });
+                if (bindStartedGate && releaseBindGate) {
+                  bindStartedGate.resolve();
+                  await releaseBindGate.promise;
                 }
               }
               await base.setProxy(config);
@@ -528,17 +543,18 @@ describe("BrowserProxyManager", () => {
     expect(manager.isProxiedSession(defaultSession)).toBe(true);
 
     // An in-flight bind that finishes after releaseProfile must not re-insert the removed profile.
-    holdInFlightBind = true;
+    bindStartedGate = createGate();
+    releaseBindGate = createGate();
     const inFlight = manager.ensureHostProxy({
       serverId: "remote-release",
       target,
       profileSlug: "work",
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(releaseInFlightResolve).not.toBeNull();
+    await bindStartedGate.promise;
     manager.releaseProfile("work");
-    holdInFlightBind = false;
-    releaseInFlightResolve!();
+    releaseBindGate.resolve();
+    bindStartedGate = null;
+    releaseBindGate = null;
     await inFlight;
 
     expect(manager.isAllowedHostPartition(workPartition)).toBe(false);
@@ -547,6 +563,30 @@ describe("BrowserProxyManager", () => {
     expect(manager.getHostProxyStatus("remote-release")?.profilePartitions).toEqual({
       default: defaultPartition,
     });
+
+    // A request removed while waiting for route setup must not bind afterward.
+    const pendingRouteServerId = "remote-release-route-race";
+    const pendingRouteWorkPartition = getBrowserPartition(
+      { kind: "host", serverId: pendingRouteServerId },
+      "work",
+    );
+    routeStartedGate = createGate();
+    releaseRouteGate = createGate();
+    const inFlightRoute = manager.ensureHostProxy({
+      serverId: pendingRouteServerId,
+      target: "tcp://10.0.0.23:6767",
+      profileSlug: "work",
+    });
+    await routeStartedGate.promise;
+    manager.releaseProfile("work");
+    releaseRouteGate.resolve();
+    routeStartedGate = null;
+    releaseRouteGate = null;
+    await inFlightRoute;
+
+    expect(manager.isAllowedHostPartition(pendingRouteWorkPartition)).toBe(false);
+    expect(manager.listKnownPartitions()).not.toContain(pendingRouteWorkPartition);
+    expect(manager.getHostProxyStatus(pendingRouteServerId)?.profilePartitions).toEqual({});
 
     // Recreating the same slug later re-runs setProxy + resolveProxy and re-binds cleanly.
     const setProxyBeforeRebind = setProxyCallsForWork;

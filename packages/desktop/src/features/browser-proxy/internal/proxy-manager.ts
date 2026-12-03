@@ -191,13 +191,16 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     profileSlug: string,
     partition: string,
     socksPort: number,
+    releaseGeneration: number,
   ): Promise<boolean> {
+    if ((profileReleaseGeneration.get(profileSlug) ?? 0) !== releaseGeneration) {
+      return false;
+    }
     if (entry.boundPartitions.has(profileSlug)) {
       return true;
     }
     let bindTask = entry.bindPromises.get(profileSlug);
     if (!bindTask) {
-      const releaseGeneration = profileReleaseGeneration.get(profileSlug) ?? 0;
       bindTask = (async () => {
         const session = await configureSession(partition, socksPort);
         if (entry.disposed) {
@@ -457,6 +460,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       throw new Error("Host serverId is required");
     }
     const profileSlug = input.profileSlug ?? DEFAULT_BROWSER_PROFILE_SLUG;
+    const releaseGeneration = profileReleaseGeneration.get(profileSlug) ?? 0;
     const partition = getBrowserPartition({ kind: "host", serverId }, profileSlug);
 
     const entry = getOrCreateEntry(serverId, input.target);
@@ -470,7 +474,10 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
         setEntryStatus(entry, hasBoundSession(entry) ? "reconnecting" : "connecting", null);
       }
       const socksPort = await ensureRoute(entry);
-      const bound = await bindSession(entry, profileSlug, partition, socksPort);
+      if ((profileReleaseGeneration.get(profileSlug) ?? 0) !== releaseGeneration) {
+        return snapshotOf(entry);
+      }
+      const bound = await bindSession(entry, profileSlug, partition, socksPort, releaseGeneration);
       if (bound) {
         setEntryStatus(entry, "ready", null);
       }
