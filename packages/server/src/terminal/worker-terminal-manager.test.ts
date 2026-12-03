@@ -1781,10 +1781,11 @@ it("leaves a worker from a newer Paseo running, reports it incompatible, and clo
 
   await manager.closeTerminals();
 
-  expect(isProcessAlive(newer.programPid)).toBe(false);
-  // Cleanup counts the worker gone once its socket refuses connections, which happens before
-  // its process exits.
-  await waitForCondition(() => !isProcessAlive(newer.workerPid), 5000);
+  // The worker can close its socket before the OS reports both processes gone.
+  await waitForCondition(
+    () => !isProcessAlive(newer.programPid) && !isProcessAlive(newer.workerPid),
+    5000,
+  );
   expect(await workerRecords(paseoHome)).toEqual([]);
 });
 
@@ -2668,11 +2669,14 @@ it.each([false, true])(
       function nextRow() {
         return "\\x1b[31mrow-" + String(row++).padStart(5,"0") + " 界é🙂 " + "log ".repeat(20) + "\\x1b[0m\\r\\n";
       }
-      // Fill the initial history in batches to avoid a TTY write for every row.
-      for (let start = 0; start < 12050; start += 256) {
-        const count = Math.min(256, 12050 - start);
-        process.stdout.write(Array.from({ length: count }, nextRow).join(""));
+      // Write rows in batches: ConPTY on Windows pays for every TTY write.
+      function writeRows(total) {
+        for (let start = 0; start < total; start += 256) {
+          const count = Math.min(256, total - start);
+          process.stdout.write(Array.from({ length: count }, nextRow).join(""));
+        }
       }
+      writeRows(12050);
       process.stdout.write("READY\\r\\n");
       // A PTY can split one input write across reads (ConPTY does on Windows),
       // so match commands against everything read so far, not one chunk.
@@ -2681,7 +2685,7 @@ it.each([false, true])(
         input += data.toString();
         if (input.includes("BURST")) {
           input = "";
-          for (let i = 0; i < 4000; i++) process.stdout.write(nextRow());
+          writeRows(4000);
           process.stdout.write("BURST-DONE\\r\\n");
         } else if (input.includes("AFTER-CATCH-UP")) {
           input = "";

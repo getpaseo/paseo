@@ -10,13 +10,14 @@ import {
   type HostConnectionKind,
 } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
+import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { HostProfile } from "@/types/host-connection";
 import { formatLatency } from "@/utils/latency";
 
-export { HostIconGlyph };
+export { HostIconGlyph, HostStatusIcon };
 
 const CONNECTION_GLYPH_SIZE = 11;
 

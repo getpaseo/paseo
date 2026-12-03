@@ -3209,3 +3209,52 @@ describe("OpenCode v2 usageSession()", () => {
     }
   });
 });
+
+describe("OpenCode v2 rewind", () => {
+  async function rewindCalls(
+    rewind: (session: Awaited<ReturnType<OpenCodeV2AgentClient["createSession"]>>) => Promise<void>,
+  ) {
+    const harness = new V2Harness();
+    const calls: string[] = [];
+    const stages: unknown[] = [];
+    harness.api.session.revert.stage = async (input) => {
+      calls.push("stage");
+      stages.push(input);
+      return { data: true } as never;
+    };
+    harness.api.session.revert.commit = async () => {
+      calls.push("commit");
+      return { data: true } as never;
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await rewind(session);
+    } finally {
+      await session.close();
+    }
+    return { calls, stages };
+  }
+
+  test("rewind conversation stages without restoring files, then commits", async () => {
+    let supportsConversation: boolean | undefined;
+    const { calls, stages } = await rewindCalls(async (session) => {
+      supportsConversation = session.capabilities.supportsRewindConversation;
+      await session.revertConversation!({ messageId: "msg_1" });
+    });
+    expect(supportsConversation).toBe(true);
+    expect(calls).toEqual(["stage", "commit"]);
+    expect(stages).toEqual([expect.objectContaining({ messageID: "msg_1", files: false })]);
+  });
+
+  test("rewind conversation and files stages with file restore, then commits", async () => {
+    const { calls, stages } = await rewindCalls(async (session) => {
+      await session.revertBoth!({ messageId: "msg_1" });
+    });
+    expect(calls).toEqual(["stage", "commit"]);
+    expect(stages).toEqual([expect.objectContaining({ messageID: "msg_1", files: true })]);
+  });
+});
