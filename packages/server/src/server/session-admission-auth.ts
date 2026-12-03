@@ -12,21 +12,50 @@ export async function resolveSessionAdmission(input: {
   credential: WSHelloMessage["auth"];
   passwordHash: string | undefined;
   localCredential: string | null;
+  verifyPassword?: (candidate: string) => Promise<{ ok: boolean; throttled: boolean }>;
 }): Promise<AdmissionResolution> {
-  const { credential, passwordHash, localCredential } = input;
+  const { credential, passwordHash, localCredential, verifyPassword } = input;
+  // Check localCredential before returning early on !passwordHash so local desktop
+  // and CLI sessions connected before a password exists carry authMethod: "local_credential".
+  if (credential?.kind === "localCredential") {
+    if (localCredential && matchesLocalCredential(localCredential, credential.token)) {
+      return {
+        admission: {
+          principalId: "owner",
+          permissions: OWNER_PERMISSIONS,
+          authMethod: "local_credential",
+        },
+      };
+    }
+    if (passwordHash) {
+      return { rejection: "incorrect_password" };
+    }
+  }
   if (!passwordHash) {
-    return { admission: { principalId: "owner", permissions: OWNER_PERMISSIONS } };
+    return {
+      admission: {
+        principalId: "owner",
+        permissions: OWNER_PERMISSIONS,
+        authMethod: "unprotected",
+      },
+    };
   }
   if (!credential) {
     return { rejection: "password_required" };
   }
-  if (credential.kind === "localCredential") {
-    if (localCredential && matchesLocalCredential(localCredential, credential.token)) {
-      return { admission: { principalId: "owner", permissions: OWNER_PERMISSIONS } };
-    }
+  if (credential.kind !== "password") {
     return { rejection: "incorrect_password" };
   }
-  return (await compare(credential.password, passwordHash))
-    ? { admission: { principalId: "owner", permissions: OWNER_PERMISSIONS } }
+  const ok = verifyPassword
+    ? (await verifyPassword(credential.password)).ok
+    : await compare(credential.password, passwordHash);
+  return ok
+    ? {
+        admission: {
+          principalId: "owner",
+          permissions: OWNER_PERMISSIONS,
+          authMethod: "password",
+        },
+      }
     : { rejection: "incorrect_password" };
 }

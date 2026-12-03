@@ -2031,6 +2031,60 @@ export const ko: TranslationResources = {
       confirmMessage: "이 기기는 Tailscale로 연결되어 있어 호스트와의 연결이 끊깁니다.",
       confirmAction: "끄기",
     },
+    access: {
+      title: "접근",
+      passwordLabel: "비밀번호",
+      passwordNotSetSummary: "설정되지 않음",
+      passwordNotSetHint: "페어링 링크를 가진 누구나 연결할 수 있습니다",
+      passwordSetSummary: "설정됨",
+      passwordSetHint: "원격 연결에 필요",
+      passwordEnvSummary: "환경 변수로 설정됨",
+      passwordEnvHint: "이 호스트의 PASEO_PASSWORD로 제어됩니다",
+    },
+    password: {
+      setTitle: "비밀번호 설정",
+      changeTitle: "비밀번호 변경",
+      removeTitle: "비밀번호 제거",
+      setAction: "비밀번호 설정",
+      setting: "설정 중...",
+      saveAction: "비밀번호 저장",
+      saving: "저장 중...",
+      removeAction: "비밀번호 제거",
+      removing: "제거 중...",
+      show: "비밀번호 표시",
+      hide: "비밀번호 숨기기",
+      setInfo:
+        "다른 원격 기기는 즉시 연결이 해제되며 이 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      changeInfo:
+        "다른 원격 기기는 즉시 연결이 해제되며 새 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      removeWarning:
+        "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
+      fields: {
+        current: "현재 비밀번호",
+        new: "새 비밀번호",
+        confirm: "비밀번호 확인",
+        confirmNew: "새 비밀번호 확인",
+      },
+      errors: {
+        currentRequired: "현재 비밀번호를 입력하세요.",
+        currentIncorrect: "현재 비밀번호가 올바르지 않습니다.",
+        tooShort: "8자 이상 입력하세요.",
+        tooLong: "비밀번호는 72바이트 이하여야 합니다.",
+        mismatch: "비밀번호가 일치하지 않습니다.",
+      },
+      toast: {
+        set: "비밀번호가 설정되었습니다.",
+        setDisconnectedOne: "비밀번호가 설정되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
+        setDisconnectedOther:
+          "비밀번호가 설정되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
+        updated: "비밀번호가 업데이트되었습니다.",
+        updatedDisconnectedOne:
+          "비밀번호가 업데이트되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
+        updatedDisconnectedOther:
+          "비밀번호가 업데이트되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
+        removed: "비밀번호가 제거되었습니다.",
+      },
+    },
     connected: {
       title: "연결된 클라이언트",
       thisDevice: "이 기기",
@@ -2261,6 +2315,8 @@ export const ko: TranslationResources = {
       hint: "휴대폰의 Paseo로 이 QR 코드를 스캔하거나 아래 링크를 복사하세요.",
       securityWarning:
         "이 페어링 링크는 비밀번호처럼 취급하세요. 링크를 가진 사람은 누구나 이 데몬에 접근할 수 있습니다.",
+      passwordProtected:
+        "비밀번호가 필요합니다. 이 코드를 스캔하는 기기는 이 호스트의 비밀번호를 입력해야 합니다.",
       qrUnavailable: "QR 코드를 사용할 수 없습니다.",
       qrAccessibility: "페어링 QR 코드",
       retry: "다시 시도",

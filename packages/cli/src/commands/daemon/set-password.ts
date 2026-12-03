@@ -1,13 +1,15 @@
 import path from "node:path";
 import type { Command } from "commander";
 import { isCancel, password as passwordPrompt } from "@clack/prompts";
+import { DaemonRpcError } from "@getpaseo/client";
 import { hashDaemonPassword } from "@getpaseo/server/auth";
 import {
   readPersistedConfig,
   savePersistedConfig,
   type PersistedConfig,
 } from "@getpaseo/server/configuration";
-import { resolvePaseoHome } from "@getpaseo/server/daemon-control";
+import { readDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-control";
+import { connectToDaemon } from "../../utils/client.js";
 import type {
   CommandError,
   CommandOptions,
@@ -17,15 +19,28 @@ import type {
 } from "../../output/index.js";
 
 const CONFIG_FILENAME = "config.json";
+const MAX_PASSWORD_UTF8_BYTES = 72;
 
-interface SetPasswordResult {
-  action: "password_set";
+export interface SetPasswordResult {
+  action: "password_set" | "password_removed";
+  appliedLive: boolean;
+  passwordConfigured: boolean;
+  disconnectedSessionCount: number;
   configPath: string;
-  restartCommand: string;
+  restartCommand?: string;
   message: string;
 }
 
 export type PromptPassword = (message: string) => Promise<string | symbol>;
+
+export interface LivePasswordClient {
+  getLastServerInfoMessage(): { features?: { daemonPasswordManagement?: boolean } } | null;
+  setDaemonPassword(input: {
+    password: string | null;
+    currentPassword?: string;
+  }): Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  close(): Promise<void>;
+}
 
 export interface SetPasswordOptions {
   home?: string;
@@ -37,16 +52,14 @@ const setPasswordResultSchema: OutputSchema<SetPasswordResult> = {
   columns: [
     { header: "STATUS", field: "action", color: () => "green" },
     { header: "CONFIG", field: "configPath" },
-    { header: "RESTART", field: "restartCommand" },
   ],
   renderHuman: (result, options: OutputOptions) => {
     const data = result.data as SetPasswordResult;
-    const rows = [
-      `Password written to ${data.configPath}`,
-      "Restart the daemon for the change to take effect.",
-      `Run: ${data.restartCommand}`,
-    ];
     if (options.format === "table") {
+      const rows = [data.message];
+      if (data.restartCommand && !data.appliedLive) {
+        rows.push(`Run: ${data.restartCommand}`);
+      }
       return rows.join("\n");
     }
     return data.message;
@@ -68,6 +81,19 @@ function terminalPasswordPrompt(): PromptPassword {
   return (message) => passwordPrompt({ message });
 }
 
+function validatePasswordBytes(password: string): void {
+  const bytes = Buffer.byteLength(password, "utf8");
+  if (bytes < 1) {
+    throw createCommandError("PASSWORD_REQUIRED", "Password cannot be empty");
+  }
+  if (bytes > MAX_PASSWORD_UTF8_BYTES) {
+    throw createCommandError(
+      "INVALID_PASSWORD",
+      `Password must be ${MAX_PASSWORD_UTF8_BYTES} bytes or fewer`,
+    );
+  }
+}
+
 async function promptForPassword(promptPassword: PromptPassword): Promise<string> {
   const first = await promptPassword("New daemon password");
   if (isCancel(first)) {
@@ -76,6 +102,7 @@ async function promptForPassword(promptPassword: PromptPassword): Promise<string
   if (typeof first !== "string" || first.length === 0) {
     throw createCommandError("PASSWORD_REQUIRED", "Password cannot be empty");
   }
+  validatePasswordBytes(first);
 
   const second = await promptPassword("Confirm daemon password");
   if (isCancel(second)) {
@@ -88,47 +115,165 @@ async function promptForPassword(promptPassword: PromptPassword): Promise<string
   return first;
 }
 
-export async function setDaemonPasswordInConfig(
-  newPassword: string,
-  options: SetPasswordOptions = {},
-): Promise<SetPasswordResult> {
-  const paseoHome = resolvePaseoHome({ PASEO_HOME: options.home });
+export function persistDaemonPasswordHash(paseoHome: string, hash: string | null): string {
   const configPath = path.join(paseoHome, CONFIG_FILENAME);
   const persisted = readPersistedConfig(paseoHome);
-  const nextConfig: PersistedConfig = {
-    ...persisted,
-    daemon: {
-      ...persisted.daemon,
-      auth: {
-        ...persisted.daemon?.auth,
-        password: hashDaemonPassword(newPassword),
-      },
-    },
-  };
-
+  const nextDaemon: NonNullable<PersistedConfig["daemon"]> = { ...persisted.daemon };
+  if (hash !== null) {
+    nextDaemon.auth = { ...nextDaemon.auth, password: hash };
+  } else if (nextDaemon.auth) {
+    const { password: _removed, ...restAuth } = nextDaemon.auth;
+    if (Object.keys(restAuth).length > 0) {
+      nextDaemon.auth = restAuth;
+    } else {
+      delete nextDaemon.auth;
+    }
+  }
+  const { daemon: _prevDaemon, ...restPersisted } = persisted;
+  const nextConfig: PersistedConfig =
+    Object.keys(nextDaemon).length > 0
+      ? { ...restPersisted, daemon: nextDaemon }
+      : (restPersisted as PersistedConfig);
   savePersistedConfig(paseoHome, nextConfig);
+  return configPath;
+}
+
+export async function setDaemonPasswordInConfig(
+  newPassword: string | null,
+  options: SetPasswordOptions & { daemonRunning?: boolean } = {},
+): Promise<SetPasswordResult> {
+  if (newPassword !== null) {
+    validatePasswordBytes(newPassword);
+  }
+  const paseoHome = resolvePaseoHome({ PASEO_HOME: options.home });
+  const configPath = persistDaemonPasswordHash(
+    paseoHome,
+    newPassword === null ? null : hashDaemonPassword(newPassword),
+  );
+  const restartCommand = `paseo daemon restart --home ${JSON.stringify(paseoHome)}`;
+  const isRemove = newPassword === null;
+  const baseLine = isRemove
+    ? `Password removed from ${configPath}`
+    : `Password written to ${configPath}`;
+  const message = options.daemonRunning
+    ? `${baseLine}\nRestart the daemon for the change to take effect.\nRun: ${restartCommand}`
+    : baseLine;
 
   return {
-    action: "password_set",
+    action: isRemove ? "password_removed" : "password_set",
+    appliedLive: false,
+    passwordConfigured: !isRemove,
+    disconnectedSessionCount: 0,
     configPath,
-    restartCommand: `paseo daemon restart --home ${JSON.stringify(paseoHome)}`,
-    message: `Password written to ${configPath}\nRestart the daemon for the change to take effect.\nRun: paseo daemon restart --home ${JSON.stringify(paseoHome)}`,
+    restartCommand,
+    message,
   };
+}
+
+function formatLiveMessage(isRemove: boolean, disconnectedSessionCount: number): string {
+  if (isRemove) {
+    return "Daemon password removed.";
+  }
+  if (disconnectedSessionCount === 1) {
+    return "Daemon password updated.\nDisconnected 1 other remote session.";
+  }
+  if (disconnectedSessionCount > 1) {
+    return `Daemon password updated.\nDisconnected ${disconnectedSessionCount} other remote sessions.`;
+  }
+  return "Daemon password updated.";
+}
+
+async function tryConnectLiveClient(options: CommandOptions): Promise<LivePasswordClient | null> {
+  if (typeof options.connectLiveClient === "function") {
+    return (options.connectLiveClient as () => Promise<LivePasswordClient | null>)();
+  }
+  const target = options.daemonTarget;
+  const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
+  if (target.kind === "instance" && !instance?.listen) {
+    return null;
+  }
+  try {
+    return await connectToDaemon({
+      target,
+      instance: instance ?? undefined,
+      timeout: 2_000,
+    });
+  } catch {
+    // Local daemon is stopped or unreachable; fall back to offline config edit.
+    return null;
+  }
+}
+
+function toPasswordRpcCommandError(error: DaemonRpcError): CommandError {
+  if (error.code === "managed_by_env") {
+    return createCommandError(
+      "PASSWORD_MANAGED_BY_ENV",
+      "Daemon password is controlled by PASEO_PASSWORD",
+      "Update or unset PASEO_PASSWORD in the daemon's environment and restart.",
+    );
+  }
+  return createCommandError(
+    (error.code ?? "PASSWORD_UPDATE_FAILED").toUpperCase(),
+    error.userMessage || error.message,
+  );
 }
 
 export async function runSetPasswordCommand(
   options: CommandOptions,
   _command: Command,
 ): Promise<SingleResult<SetPasswordResult>> {
-  const promptPassword =
-    typeof options.promptPassword === "function"
-      ? (options.promptPassword as PromptPassword)
-      : terminalPasswordPrompt();
-  const newPassword = await promptForPassword(promptPassword);
-  const result = await setDaemonPasswordInConfig(newPassword, {
-    home: options.daemonTarget.kind === "instance" ? options.daemonTarget.home : undefined,
-  });
+  const isRemove = options.remove === true;
+  const newPassword = isRemove
+    ? null
+    : await promptForPassword(
+        typeof options.promptPassword === "function"
+          ? (options.promptPassword as PromptPassword)
+          : terminalPasswordPrompt(),
+      );
 
+  const home = options.daemonTarget.kind === "instance" ? options.daemonTarget.home : undefined;
+  const paseoHome = resolvePaseoHome({ PASEO_HOME: home });
+  const configPath = path.join(paseoHome, CONFIG_FILENAME);
+
+  const liveClient = await tryConnectLiveClient(options);
+  if (liveClient) {
+    try {
+      if (liveClient.getLastServerInfoMessage()?.features?.daemonPasswordManagement === true) {
+        const res = await liveClient.setDaemonPassword({ password: newPassword });
+        return {
+          type: "single",
+          data: {
+            action: isRemove ? "password_removed" : "password_set",
+            appliedLive: true,
+            passwordConfigured: res.passwordConfigured,
+            disconnectedSessionCount: res.disconnectedSessionCount,
+            configPath,
+            message: formatLiveMessage(isRemove, res.disconnectedSessionCount),
+          },
+          schema: setPasswordResultSchema,
+        };
+      }
+      // Older running daemon does not support live password management; write config.json and advise restart.
+      const fallback = await setDaemonPasswordInConfig(newPassword, {
+        home,
+        daemonRunning: true,
+      });
+      return {
+        type: "single",
+        data: fallback,
+        schema: setPasswordResultSchema,
+      };
+    } catch (error) {
+      if (error instanceof DaemonRpcError) {
+        throw toPasswordRpcCommandError(error);
+      }
+      throw error;
+    } finally {
+      await liveClient.close().catch(() => undefined);
+    }
+  }
+
+  const result = await setDaemonPasswordInConfig(newPassword, { home, daemonRunning: false });
   return {
     type: "single",
     data: result,
