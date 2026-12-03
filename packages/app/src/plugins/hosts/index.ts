@@ -74,6 +74,9 @@ export function createPluginHosts(source: PluginHostsSource, signal: AbortSignal
         listeners.delete(listener);
       };
     },
+    invoke(serverId: string, pluginId: string, method: string, input: unknown) {
+      return resolve(serverId).invokePluginRpc(pluginId, method, input);
+    },
     getPaseoClient(serverId: string): PaseoApi {
       const client = resolve(serverId);
       const existing = clients.get(serverId);
