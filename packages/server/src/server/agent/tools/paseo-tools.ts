@@ -99,6 +99,7 @@ import {
   toScheduleSummary,
 } from "../mcp-shared.js";
 import {
+  ArchivedAgentMessageError,
   type PromptDispatchDisposition,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -2168,8 +2169,8 @@ function createToolCatalog(
       function confirmDispatch(_disposition: PromptDispatchDisposition): void {
         notification?.accept();
       }
-      function rejectNotification(): void {
-        void notification
+      function rejectNotification(): Promise<void> | undefined {
+        return notification
           ?.reject()
           .catch((error) =>
             childLogger.error(
@@ -2180,7 +2181,7 @@ function createToolCatalog(
       }
       function formatQueuedResponse(receipt: AgentMessageReceipt) {
         void receipt.dispatched.catch(() => {
-          rejectNotification();
+          void rejectNotification();
         });
         return {
           content: [],
@@ -2213,8 +2214,11 @@ function createToolCatalog(
             onDispatch: confirmDispatch,
             unarchive: false,
           })
-          .catch((error) => {
-            rejectNotification();
+          .catch(async (error) => {
+            await rejectNotification();
+            if (error instanceof ArchivedAgentMessageError) {
+              throw new PaseoToolInputError(error.message);
+            }
             throw error;
           });
         return formatQueuedResponse(receipt);
@@ -2247,7 +2251,7 @@ function createToolCatalog(
       if (dispatch.disposition === "turn_started") {
         await waitForAgentRunStartWithTimeout(agentManager, agentId, dispatch.started).catch(
           (error) => {
-            rejectNotification();
+            void rejectNotification();
             throw error;
           },
         );

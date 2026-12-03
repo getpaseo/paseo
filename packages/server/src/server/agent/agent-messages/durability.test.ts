@@ -570,6 +570,68 @@ test("clearing a recipient drops its queue and rejects whoever is waiting on it"
   await daemon.delivery.close();
 });
 
+test.each([
+  { next: "archived", error: "Agent parent is archived" },
+  { next: "deleted", error: "Agent parent not found" },
+] as const)(
+  "a peer enqueue rolls back its durable row if the recipient becomes $next",
+  async ({ next, error }) => {
+    const home = await createHome();
+    const store = createSqliteAgentMessageQueueStore(openQueueDatabase(home));
+    const written = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const status: Record<string, "active" | "archived" | "deleted"> = { parent: "active" };
+    const accepted: string[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: {
+        ...store,
+        async enqueue(input) {
+          const result = await store.enqueue(input);
+          written.resolve();
+          await release.promise;
+          return result;
+        },
+      },
+      recipientStatus: async (id) => status[id]!,
+      schedule: () => () => {},
+      dispatch: async () => {
+        throw new Error("An unadmitted message must not dispatch");
+      },
+      onError(failure) {
+        throw failure;
+      },
+    });
+    delivery.onEnqueued(({ id }) => accepted.push(id));
+    const message = delivery.enqueue({
+      recipientId: "parent",
+      messageId: "peer-message",
+      text: "Peer follow-up",
+      source: peer,
+      unarchive: false,
+    });
+    try {
+      await Promise.race([
+        written.promise,
+        message.then(() => {
+          throw new Error("Message was admitted before the store released its write");
+        }),
+      ]);
+      expect(await store.listByRecipient("parent")).toHaveLength(1);
+      status.parent = next;
+      release.resolve();
+
+      await expect(message).rejects.toThrow(error);
+      expect(await store.listByRecipient("parent")).toEqual([]);
+      expect(accepted).toEqual([]);
+      expect(delivery.hasPending("parent")).toBe(false);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([message]);
+      await delivery.close();
+    }
+  },
+);
+
 test("startup drops what a deleted agent, or an archived one it may not reopen, had queued", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });

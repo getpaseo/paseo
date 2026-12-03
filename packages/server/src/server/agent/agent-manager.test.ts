@@ -7712,24 +7712,30 @@ test("a send restores the archive timestamp when upgrading a history session fai
   }
 });
 
-test("a failed send restores the archive after a bounded history close", async () => {
+test("a failed send and a competing runtime close both bound a pending history close", async () => {
   const fixture = await setupFailedInteractiveRestore({
     allowFirstOpen: true,
     reloadSessionCloseMs: 10,
   });
   const finishClose = Promise.withResolvers<void>();
+  const close = vi.fn(() => finishClose.promise);
   try {
     const { send } = await fixture.beginSend();
     const history = fixture.manager.getAgent(fixture.agentId)!.session!;
-    const close = vi.spyOn(history, "close").mockImplementation(() => finishClose.promise);
-    const rejected = vi.fn();
-    void send.catch(rejected);
+    vi.spyOn(history, "close").mockImplementation(close);
+    const rejectedSend = vi.fn();
+    const rejectedClose = vi.fn();
+    void send.catch(rejectedSend);
+    void fixture.manager.closeAgent(fixture.agentId).catch(rejectedClose);
     fixture.release();
+    const timeout = expect.objectContaining({
+      message: "Timed out closing previous session during refresh",
+    });
     await vi.waitFor(
-      () =>
-        expect(rejected).toHaveBeenCalledWith(
-          expect.objectContaining({ message: "Timed out closing previous session during refresh" }),
-        ),
+      () => {
+        expect(rejectedClose).toHaveBeenCalledWith(timeout);
+        expect(rejectedSend).toHaveBeenCalledWith(timeout);
+      },
       { timeout: 2000 },
     );
     expect(close).toHaveBeenCalledTimes(1);
@@ -7740,6 +7746,74 @@ test("a failed send restores the archive after a bounded history close", async (
     expect((await fixture.storage.get(fixture.agentId))?.title).toBe("Still responsive");
   } finally {
     finishClose.resolve();
+    fixture.release();
+    await fixture.manager.closeAgent(fixture.agentId);
+    await fixture.cleanup();
+  }
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+test("a failed send reuses a close that fulfilled after the timeout and before rollback", async () => {
+  const fixture = await setupFailedInteractiveRestore({
+    allowFirstOpen: true,
+    reloadSessionCloseMs: 10,
+  });
+  const finishClose = Promise.withResolvers<void>();
+  const laneOccupied = Promise.withResolvers<void>();
+  const releaseLane = Promise.withResolvers<void>();
+  const close = vi.fn(() => finishClose.promise);
+  try {
+    const { send } = await fixture.beginSend();
+    const history = fixture.manager.getAgent(fixture.agentId)!.session!;
+    vi.spyOn(history, "close").mockImplementation(close);
+    vi.spyOn(fixture.manager, "setTitle").mockImplementationOnce(async () => {
+      laneOccupied.resolve();
+      await releaseLane.promise;
+    });
+    const metadata = fixture.manager.updateAgentMetadata(fixture.agentId, { title: "Rename" });
+    fixture.release();
+    // The metadata mutation entered the lane after the timed-out open and before compensation.
+    await laneOccupied.promise;
+    finishClose.resolve();
+    await finishClose.promise;
+    releaseLane.resolve();
+    await metadata;
+    await expect(send).rejects.toThrow("Timed out closing previous session during refresh");
+    expect(fixture.manager.getAgent(fixture.agentId)).toBeNull();
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
+  } finally {
+    finishClose.resolve();
+    releaseLane.resolve();
+    fixture.release();
+    await fixture.manager.closeAgent(fixture.agentId);
+    await fixture.cleanup();
+  }
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+test("a failed initial interactive snapshot leaves the send restore uncommitted", async () => {
+  const fixture = await setupFailedInteractiveRestore({ allowFirstOpen: true });
+  try {
+    const { send } = await fixture.beginSend();
+    const history = fixture.manager.getAgent(fixture.agentId)!.session!;
+    const applySnapshot = fixture.storage.applySnapshot.bind(fixture.storage);
+    const closeTentative = vi.fn(async () => {});
+    const write = vi
+      .spyOn(fixture.storage, "applySnapshot")
+      .mockImplementation(async (agent, options) => {
+        if (agent.session && agent.session !== history) {
+          vi.spyOn(agent.session, "close").mockImplementation(closeTentative);
+          write.mockRestore();
+          throw new Error("Initial interactive snapshot refused");
+        }
+        await applySnapshot(agent, options);
+      });
+    fixture.release();
+    await expect(send).rejects.toThrow("Initial interactive snapshot refused");
+    expect(closeTentative).toHaveBeenCalledTimes(1);
+    expect(fixture.manager.getAgent(fixture.agentId)).toBeNull();
+    expect((await fixture.storage.get(fixture.agentId))?.archivedAt).toBe(fixture.archivedAt);
+  } finally {
     fixture.release();
     await fixture.manager.closeAgent(fixture.agentId);
     await fixture.cleanup();

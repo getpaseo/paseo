@@ -3096,6 +3096,57 @@ test("lazy direct-send attachments resolve only when queued and preserve order a
   await recipient.delivery.close();
 });
 
+test("clearing the inbox rejects a direct send waiting on lazy attachments", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const recipient = createRecipient({ store });
+  const resolving = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-first",
+    text: "Plan first",
+    sessionMode: "plan",
+  });
+  await recipient.tick();
+
+  const send = recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      messageId: "withdrawn-direct",
+      prompt: "Continue",
+      text: "Continue",
+      sessionMode: "bypassPermissions",
+      resolveAttachments: async () => {
+        resolving.resolve();
+        await release.promise;
+        return [];
+      },
+    },
+    async () => {
+      throw new Error("Withdrawn direct send must not dispatch");
+    },
+  );
+  try {
+    await Promise.race([
+      resolving.promise,
+      send.then(() => {
+        throw new Error("Direct send finished before resolving attachments");
+      }),
+    ]);
+    await recipient.delivery.clearRecipient("recipient");
+    release.resolve();
+    await expect(send).rejects.toMatchObject({
+      name: "AbortError",
+      message: "Agent message withdrawn",
+    });
+    expect(await store.listByRecipient("recipient")).toEqual([]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([send]);
+    await recipient.delivery.close();
+  }
+});
+
 test("a direct provider switch does not coalesce a queued or Stop-held plan-mode message onto the target provider", async () => {
   const recipient = createRecipient();
   const planned = await recipient.delivery.enqueue({

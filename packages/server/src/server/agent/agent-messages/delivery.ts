@@ -170,7 +170,7 @@ interface Dependencies {
   store: AgentMessageQueueStore;
   /** Where uploaded image attachments are read from at dispatch. */
   paseoHome?: string;
-  /** What startup recovery may do with a recipient's saved messages. Absent: active. */
+  /** Recipient state for startup recovery and admission of messages that do not unarchive. */
   recipientStatus?: (recipientId: string) => Promise<"active" | "archived" | "deleted">;
   /** The recipient's history, to tell which interrupted dispatches already reached it. */
   readHistory?: (recipientId: string) => Promise<readonly AgentTimelineItem[]>;
@@ -1024,7 +1024,23 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
   }
 
-  /** The store is called before this first yields (unless attachments are resolved lazily). */
+  async function requireActivePeerRecipient(recipientId: string): Promise<void> {
+    const status = await dependencies.recipientStatus?.(recipientId);
+    if (status === "archived") throw new ArchivedAgentMessageError(recipientId);
+    if (status === "deleted") throw new Error(`Agent ${recipientId} not found`);
+  }
+
+  async function verifySavedPeer(item: Admitted): Promise<void> {
+    try {
+      if (dependencies.recipientStatus) await requireActivePeerRecipient(item.recipientId);
+      if (isWithdrawn(item)) throw new ArchivedAgentMessageError(item.recipientId);
+    } catch (error) {
+      await store.remove(item.recipientId, [item.id]);
+      throw error;
+    }
+  }
+
+  /** Save in inbox order, after resolving attachments and checking peer eligibility. */
   async function save(
     item: Admitted,
     insertBeforeId?: string,
@@ -1034,17 +1050,22 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     try {
       if (resolveAttachments) {
         item.attachments = [...(await resolveAttachments())];
-        // A Stop, withdrawal, or archive during lazy attachment saving may have mutated or removed item.
-        if (isWithdrawn(item) || item.state === "rejected") return;
+      }
+      if (!item.unarchive && dependencies.recipientStatus) {
+        await requireActivePeerRecipient(recipientId);
+      }
+      // A Stop, withdrawal, or archive can remove the item while attachments or state are read.
+      if (isWithdrawn(item) || item.state === "rejected") {
+        throw new DOMException("Agent message withdrawn", "AbortError");
       }
       if (!item.text.trim() && !item.attachments.length) {
         throw new Error("Agent message is empty");
       }
-      const inboxMessages = inboxes.get(recipientId)?.messages;
-      const itemIndex = inboxMessages ? inboxMessages.indexOf(item) : -1;
+      const inboxMessages = inboxes.get(recipientId)?.messages ?? [];
+      const itemIndex = inboxMessages.indexOf(item);
       const nextPersistedId =
         itemIndex >= 0
-          ? inboxMessages?.slice(itemIndex + 1).find((entry) => entry.persisted)?.id
+          ? inboxMessages.slice(itemIndex + 1).find((entry) => entry.persisted)?.id
           : undefined;
       const storeInsertBeforeId = nextPersistedId ?? insertBeforeId;
       const result = await store.enqueue({
@@ -1066,6 +1087,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (result.status === "conflict") throw new Error("agent_request_key_conflict");
       if (result.status === "full")
         throw new Error(`Agent ${recipientId} already has ${result.limit} queued messages`);
+      if (!item.unarchive) await verifySavedPeer(item);
       item.persisted = true;
       // A dispatch the store never saw removed already reached the recipient.
       if (result.status === "duplicate" && result.record.state === "dispatching")
@@ -1288,6 +1310,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (closed) throw new Error("Agent message delivery is closed");
     const { recipientId, fingerprint } = message;
     const { insertBeforeId, resolveAttachments } = options;
+    if (message.unarchive === false && !resolveAttachments && dependencies.recipientStatus) {
+      await requireActivePeerRecipient(recipientId);
+    }
     const attachments = [...(message.attachments ?? [])];
     if (!message.text.trim() && !attachments.length && !resolveAttachments) {
       throw new Error("Agent message is empty");

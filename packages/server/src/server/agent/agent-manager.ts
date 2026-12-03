@@ -1252,8 +1252,10 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
+  private readonly committedInteractiveSessions = new WeakSet<AgentSession>();
   private readonly sendRestoreAttempts = new Map<string, symbol>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
+  private readonly pendingSessionCloses = new WeakSet<AgentSession>();
   private readonly runtimeCleanupIdentities = new WeakMap<
     AgentSession,
     { readonly openedAt: number }
@@ -3246,15 +3248,17 @@ export class AgentManager {
   }
 
   private closeManagedSession(session: AgentSession): Promise<void> {
-    const pending = this.reloadedSessionCloses.get(session);
-    if (pending) return pending;
+    const existing = this.reloadedSessionCloses.get(session);
+    if (existing) return existing;
     const close = session.close();
     this.reloadedSessionCloses.set(session, close);
-    const clear = () => {
-      this.reloadedSessionCloses.delete(session);
+    this.pendingSessionCloses.add(session);
+    const clearPending = () => {
+      this.pendingSessionCloses.delete(session);
     };
-    // A timeout does not settle the close. Retry only after the provider answers.
-    void close.then(clear, clear);
+    // A late successful close still released the writer, even if the runtime is tracked.
+    void close.then(clearPending, clearPending);
+    void close.catch(() => this.reloadedSessionCloses.delete(session));
     return close;
   }
 
@@ -3444,8 +3448,15 @@ export class AgentManager {
     if (canClose && !canClose()) return null;
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
-    if (options?.boundedSessionClose) await this.closeReloadedSession(agent.session, agentId);
-    else await this.closeManagedSession(agent.session);
+    if (
+      options?.boundedSessionClose ||
+      this.historySessions.has(agent.session) ||
+      this.pendingSessionCloses.has(agent.session)
+    ) {
+      await this.closeReloadedSession(agent.session, agentId);
+    } else {
+      await this.closeManagedSession(agent.session);
+    }
     await this.drainSessionEvents(agentId);
     await this.cancelRunningProviderSubagents(agentId);
     // close() drops the session's subscribers before the provider could report an empty list.
@@ -4383,7 +4394,7 @@ export class AgentManager {
 
     let agent = this.agents.get(agentId);
     // Another caller may have succeeded in opening an interactive session.
-    if (agent && !this.historySessions.has(agent.session)) return;
+    if (agent && this.committedInteractiveSessions.has(agent.session)) return;
     if (agent) {
       try {
         await this.closeAgentRuntime(agentId, undefined, {
@@ -4391,14 +4402,15 @@ export class AgentManager {
           boundedSessionClose: true,
         });
       } catch (error) {
-        this.logger.warn(
-          { err: error, agentId },
-          "Failed to close history session during send rollback",
-        );
+        this.logger.warn({ err: error, agentId }, "Failed to close session during send rollback");
       }
       record = await registry.get(agentId);
       agent = this.agents.get(agentId);
-      if (!record || record.archivedAt || (agent && !this.historySessions.has(agent.session)))
+      if (
+        !record ||
+        record.archivedAt ||
+        (agent && this.committedInteractiveSessions.has(agent.session))
+      )
         return;
     }
 
@@ -4408,8 +4420,13 @@ export class AgentManager {
     await registry.upsert(restoredArchive);
     if (!this.agents.has(agentId)) this.paseoToolPolicies.delete(agentId);
     await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
-    if (this.agents.has(agentId)) this.notifyAgentState(agentId);
-    else if (!restoredArchive.internal) this.dispatchStoredAgentState(restoredArchive);
+    const liveAgent = this.agents.get(agentId);
+    if (liveAgent) {
+      liveAgent.updatedAt = new Date(restoredArchive.updatedAt);
+      this.emitState(liveAgent, { persist: false });
+    } else if (!restoredArchive.internal) {
+      this.dispatchStoredAgentState(restoredArchive);
+    }
   }
 
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
@@ -6330,7 +6347,6 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
       this.agents.set(resolvedAgentId, managed);
-      if (!this.historySessions.has(session)) this.sendRestoreAttempts.delete(resolvedAgentId);
       registered = true;
       // The agent now runs this launch, so its plugin open describes the running session.
       this.pluginSessions?.sessionLaunched(resolvedAgentId);
@@ -6363,6 +6379,10 @@ export class AgentManager {
       this.subscribeToSession(managed);
       await this.drainSessionEvents(managed.id);
       this.assertAgentRegistrationActive(managed);
+      if (!this.historySessions.has(session)) {
+        this.committedInteractiveSessions.add(session);
+        this.sendRestoreAttempts.delete(resolvedAgentId);
+      }
       return { ...managed };
     } catch (error) {
       if (!registered) {
