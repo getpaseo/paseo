@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { fileURLToPath } from "url";
 import { concurrently, type Command } from "concurrently";
 import dotenv from "dotenv";
@@ -102,21 +103,20 @@ process.on("SIGTERM", () => forwardSignal("SIGTERM"));
 
 function startSupervisor(): void {
   if (stopping) return;
-  const child = spawn(process.execPath, supervisorArgs, {
+  supervisor = spawn(process.execPath, supervisorArgs, {
     stdio: "inherit",
     env: {
       ...process.env,
       PASEO_LOG_FORMAT: process.env.PASEO_LOG_FORMAT ?? "pretty",
     },
   });
-  supervisor = child;
 
-  child.on("error", (error) => {
+  supervisor.on("error", (error) => {
     process.stderr.write(`Failed to start daemon supervisor: ${error.message}\n`);
     void finish(1);
   });
 
-  child.on("exit", (code, signal) => {
+  supervisor.on("exit", (code, signal) => {
     void finish(code ?? (signal ? exitCodeForSignal(signal) : 1));
   });
 }
