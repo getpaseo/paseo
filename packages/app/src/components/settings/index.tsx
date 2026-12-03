@@ -5,10 +5,12 @@ import {
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
 } from "react";
 import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { ChevronDown } from "lucide-react-native";
 import type {
   SettingsRowProps,
   SettingsSwitchProps,
@@ -19,12 +21,15 @@ import type {
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
+import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
+import { controlIconSize } from "@/components/ui/control-geometry";
 import { FormTextInput } from "@/components/ui/form-field";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
-import { ControlSizeProvider } from "@/components/ui/control-size";
+import type { Theme } from "@/styles/theme";
+import { ControlSizeProvider, useContainedControlSize } from "@/components/ui/control-size";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { useSettingsRowLayout } from "./row-density";
 import { SettingsRowTitle } from "./row-label";
@@ -38,6 +43,12 @@ export { SettingsAddRow } from "./add-row";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";
+
+const ThemedChevronDown = withUnistyles(ChevronDown);
+
+const chevronColorMapping = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
 
 /**
  * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
@@ -149,6 +160,153 @@ function SettingsOption<Value extends string>({
   );
 }
 
+export interface SettingsComboboxProps extends SettingsSelectProps<string>, AppRowExtras {
+  title?: string;
+  searchPlaceholder?: string;
+  emptyText?: string;
+  allowCustomValue?: boolean;
+  customValuePrefix?: string;
+  customValueDescription?: string;
+  desktopMinWidth?: number;
+  triggerTestID?: string;
+}
+
+function SettingsComboboxControl({
+  label,
+  value,
+  options,
+  onValueChange,
+  disabled,
+  title,
+  searchPlaceholder,
+  emptyText,
+  allowCustomValue = false,
+  customValuePrefix,
+  customValueDescription,
+  desktopMinWidth = 240,
+  triggerTestID,
+}: Pick<
+  SettingsComboboxProps,
+  | "label"
+  | "value"
+  | "options"
+  | "onValueChange"
+  | "disabled"
+  | "title"
+  | "searchPlaceholder"
+  | "emptyText"
+  | "allowCustomValue"
+  | "customValuePrefix"
+  | "customValueDescription"
+  | "desktopMinWidth"
+  | "triggerTestID"
+>) {
+  const anchorRef = useRef<View>(null);
+  const [open, setOpen] = useState(false);
+  const size = useContainedControlSize() ?? "md";
+  const selectedLabel = options.find((option) => option.value === value)?.label ?? value;
+
+  const comboboxOptions = useMemo<ComboboxOption[]>(
+    () => options.map((option) => ({ id: option.value, label: option.label })),
+    [options],
+  );
+
+  const toggleOpen = useCallback(() => {
+    if (!disabled) {
+      setOpen((current) => !current);
+    }
+  }, [disabled]);
+
+  const handleSelect = useCallback(
+    (selectedValue: string) => {
+      onValueChange(selectedValue);
+      setOpen(false);
+    },
+    [onValueChange],
+  );
+
+  const chevron = useMemo(
+    () => (
+      <View style={styles.comboboxChevron}>
+        <ThemedChevronDown size={controlIconSize[size]} uniProps={chevronColorMapping} />
+      </View>
+    ),
+    [size],
+  );
+
+  return (
+    <>
+      <View ref={anchorRef} collapsable={false}>
+        <Button
+          variant="outline"
+          onPress={toggleOpen}
+          disabled={disabled}
+          trailing={chevron}
+          numberOfLines={1}
+          style={styles.comboboxTrigger}
+          textStyle={styles.comboboxTriggerText}
+          accessibilityLabel={selectedLabel ? `${label}: ${selectedLabel}` : label}
+          testID={triggerTestID}
+        >
+          {selectedLabel}
+        </Button>
+      </View>
+      <Combobox
+        options={comboboxOptions}
+        value={value}
+        onSelect={handleSelect}
+        searchable
+        allowCustomValue={allowCustomValue}
+        customValuePrefix={customValuePrefix}
+        customValueDescription={customValueDescription}
+        searchPlaceholder={searchPlaceholder}
+        emptyText={emptyText}
+        title={title ?? label}
+        open={open}
+        onOpenChange={setOpen}
+        desktopMinWidth={desktopMinWidth}
+        anchorRef={anchorRef}
+      />
+    </>
+  );
+}
+
+export function SettingsCombobox({
+  value,
+  options,
+  onValueChange,
+  disabled,
+  title,
+  searchPlaceholder,
+  emptyText,
+  allowCustomValue,
+  customValuePrefix,
+  customValueDescription,
+  desktopMinWidth,
+  triggerTestID,
+  ...row
+}: SettingsComboboxProps) {
+  return (
+    <SettingsRow {...row}>
+      <SettingsComboboxControl
+        label={row.label}
+        value={value}
+        options={options}
+        onValueChange={onValueChange}
+        disabled={disabled}
+        title={title}
+        searchPlaceholder={searchPlaceholder}
+        emptyText={emptyText}
+        allowCustomValue={allowCustomValue}
+        customValuePrefix={customValuePrefix}
+        customValueDescription={customValueDescription}
+        desktopMinWidth={desktopMinWidth}
+        triggerTestID={triggerTestID}
+      />
+    </SettingsRow>
+  );
+}
+
 export function SettingsSelect<Value extends string>({
   value,
   options,
@@ -244,5 +402,8 @@ const styles = StyleSheet.create((theme) => ({
   label: { flexGrow: 1, flexShrink: 1, flexBasis: 160, marginRight: theme.spacing[3] },
   link: { alignItems: "flex-start", marginTop: theme.spacing[1] },
   control: { flexShrink: 1, maxWidth: "100%" },
+  comboboxTrigger: { maxWidth: "100%" },
+  comboboxTriggerText: { flexShrink: 1, fontWeight: theme.fontWeight.normal },
+  comboboxChevron: { transform: [{ translateY: 1 }] },
   input: { minWidth: 180 },
 }));

@@ -2800,6 +2800,9 @@ export const ru: TranslationResources = {
         baseUrl: "Базовый URL",
         baseUrlHint:
           "Для серверов, совместимых с OpenAI. Оставьте пустым, чтобы использовать OpenAI.",
+        modelPlaceholder: "Найдите или введите ID модели...",
+        voicePlaceholder: "Найдите или введите ID голоса...",
+        useCustomPrefix: "Использовать",
       },
       models: {
         loading: "Загрузка моделей...",

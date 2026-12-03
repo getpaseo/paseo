@@ -10,6 +10,7 @@ import {
   readSpeechSite,
   resetSpeechSite,
   saveSpeechSite,
+  selectOpenAiCustomValue,
   withUnwritableDaemonConfig,
 } from "../support/helpers/voice-settings";
 
@@ -88,6 +89,64 @@ test("a failed save keeps the sheet open with the user's input", async ({ page }
       .poll(() => readSpeechSite("voiceMode.tts"))
       .toMatchObject({ provider: "openai", baseUrl: BASE_URL });
   } finally {
+    await resetSpeechSite("voiceMode.tts");
+  }
+});
+
+test("enters custom OpenAI-compatible model and voice ids from Voice settings", async ({
+  page,
+}) => {
+  try {
+    await openVoiceSettings(page);
+
+    const sttSheet = await openSpeechSite(page, "Speech-to-text");
+    await baseUrlInput(sttSheet).fill(BASE_URL);
+    await selectOpenAiCustomValue(page, sttSheet, {
+      triggerTestId: "voice-openai-model-trigger",
+      searchPlaceholder: "Search or enter model ID...",
+      value: "FunAudioLLM/SenseVoiceSmall",
+    });
+    await expect(sttSheet.getByTestId("voice-openai-model-trigger")).toHaveText(
+      "FunAudioLLM/SenseVoiceSmall",
+    );
+    await saveSpeechSite(sttSheet);
+    await expectSheetClosed(page);
+    await expect
+      .poll(() => readSpeechSite("dictation.stt"))
+      .toMatchObject({
+        provider: "openai",
+        baseUrl: BASE_URL,
+        model: "FunAudioLLM/SenseVoiceSmall",
+      });
+    await expectSpeechSiteSummary(page, "Speech-to-text", "OpenAI · FunAudioLLM/SenseVoiceSmall");
+
+    const ttsSheet = await openSpeechSite(page, "Speaking");
+    await baseUrlInput(ttsSheet).fill(BASE_URL);
+    await selectOpenAiCustomValue(page, ttsSheet, {
+      triggerTestId: "voice-openai-model-trigger",
+      searchPlaceholder: "Search or enter model ID...",
+      value: "qwen3-tts-flash",
+    });
+    await selectOpenAiCustomValue(page, ttsSheet, {
+      triggerTestId: "voice-openai-voice-trigger",
+      searchPlaceholder: "Search or enter voice ID...",
+      value: "ryan",
+    });
+    await expect(ttsSheet.getByTestId("voice-openai-model-trigger")).toHaveText("qwen3-tts-flash");
+    await expect(ttsSheet.getByTestId("voice-openai-voice-trigger")).toHaveText("ryan");
+    await saveSpeechSite(ttsSheet);
+    await expectSheetClosed(page);
+    await expect
+      .poll(() => readSpeechSite("voiceMode.tts"))
+      .toMatchObject({
+        provider: "openai",
+        baseUrl: BASE_URL,
+        model: "qwen3-tts-flash",
+        voice: "ryan",
+      });
+    await expectSpeechSiteSummary(page, "Speaking", "OpenAI · qwen3-tts-flash");
+  } finally {
+    await resetSpeechSite("dictation.stt");
     await resetSpeechSite("voiceMode.tts");
   }
 });

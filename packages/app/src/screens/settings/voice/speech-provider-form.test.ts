@@ -171,4 +171,38 @@ describe("speech provider form", () => {
       voiceMode: { tts: { provider: "openai", apiKey: "sk-test", voice: "nova" } },
     });
   });
+
+  it("saves custom OpenAI-compatible model and voice ids", async () => {
+    const sttForm = open({
+      siteId: "dictation.stt",
+      site: { provider: "openai", hasApiKey: true, baseUrl: "https://speech.example/v1" },
+    });
+    sttForm.setOpenAiModel("FunAudioLLM/SenseVoiceSmall");
+    expect(await savedPatch(sttForm)).toEqual({
+      dictation: { stt: { provider: "openai", model: "FunAudioLLM/SenseVoiceSmall" } },
+    });
+
+    const ttsForm = open({
+      siteId: "voiceMode.tts",
+      site: {
+        provider: "openai",
+        hasApiKey: true,
+        baseUrl: "https://speech.example/v1",
+        model: "qwen3-tts-flash",
+        voice: "ryan",
+      },
+    });
+    expect(ttsForm.getState()).toMatchObject({
+      openAiModel: "qwen3-tts-flash",
+      voice: "ryan",
+      canSave: false,
+    });
+    ttsForm.setOpenAiModel("cosyvoice-v2");
+    ttsForm.setVoice("longxiaochun");
+    expect(await savedPatch(ttsForm)).toEqual({
+      voiceMode: {
+        tts: { provider: "openai", model: "cosyvoice-v2", voice: "longxiaochun" },
+      },
+    });
+  });
 });

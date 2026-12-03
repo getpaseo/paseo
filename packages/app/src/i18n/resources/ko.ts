@@ -2766,6 +2766,9 @@ export const ko: TranslationResources = {
         missingKey: "API 키 없음",
         baseUrl: "기본 URL",
         baseUrlHint: "OpenAI 호환 서버용입니다. OpenAI를 사용하려면 비워 두세요.",
+        modelPlaceholder: "모델 ID 검색 또는 입력...",
+        voicePlaceholder: "음성 ID 검색 또는 입력...",
+        useCustomPrefix: "사용",
       },
       models: {
         loading: "모델을 불러오는 중...",
