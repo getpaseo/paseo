@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -131,6 +132,7 @@ test("directory plugins render PDF bytes and write Markdown through the file han
     await page.setViewportSize({ width: 1280, height: 900 });
     const gate = await installDaemonWebSocketGate(page);
     await gotoWorkspace(page, workspace.workspaceId);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await openFileExplorer(page);
     await openWorkspaceFile(page, "report.pdf");
     await expect(page.getByText("PDF plugin: report.pdf", { exact: true })).toBeVisible();

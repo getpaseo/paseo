@@ -1,3 +1,4 @@
+import { useCheckboxSpaceKey } from "@/components/ui/checkbox";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -15,8 +16,15 @@ import {
 } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import { getIsElectron, isWeb } from "@/constants/platform";
+import {
+  isPasswordRefusal,
+  resolveHostRefusal,
+  type HostRefusalPresentation,
+} from "@/hosts/host-refusal";
+import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
 import { useHardwareKeyboardPresent } from "@/keyboard/availability";
-import { getConnectionAuthFailureReason } from "@/utils/test-daemon-connection";
+import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import {
   canSwitchToForm,
   editForm,
@@ -27,6 +35,7 @@ import {
   promptForPassword,
   resolveConnection,
   switchMode,
+  uriHostLabel,
   type DirectConnectionForm,
   type DirectConnectionInput,
   type DirectConnectionMode,
@@ -168,6 +177,9 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
   const [input, setInput] = useState<DirectConnectionInput>(openDirectConnection);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [refusalPresentation, setRefusalPresentation] = useState<HostRefusalPresentation | null>(
+    null,
+  );
   // Switching modes mounts the other mode's fields. They take focus when the user was typing
   // or has a keyboard, so a phone's keyboard stays up instead of closing on the switch.
   const [focusModeBody, setFocusModeBody] = useState(false);
@@ -225,6 +237,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       if (next.mode !== input.mode) {
         setFocusModeBody(keyboardPresent || fieldFocused.current);
         setErrorMessage("");
+        setRefusalPresentation(null);
       }
       setInput(next);
     },
@@ -284,6 +297,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     try {
       setIsSaving(true);
       setErrorMessage("");
+      setRefusalPresentation(null);
       const result = await connect(connection);
       if (!result) return;
       const { profile, serverId, hostname } = result;
@@ -291,13 +305,29 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       onSaved?.({ profile, serverId, hostname, isNewHost });
       handleClose();
     } catch (error) {
-      const message = describeFailure(connection, error);
-      setErrorMessage(message);
-      // URI mode has no Password field, so a rejected password is asked for here.
-      if (input.mode === "uri" && getConnectionAuthFailureReason(error)) {
-        setInput((current) => promptForPassword(current));
+      const rejection = getConnectionHelloRejection(error);
+      if (rejection) {
+        const targetHostName =
+          connection.kind === "relay"
+            ? (uriHostLabel(connection.link) ?? "host")
+            : connection.endpoint;
+        setRefusalPresentation(
+          resolveHostRefusal({
+            rejection,
+            hostName: targetHostName,
+            t,
+            canUpdateApp: getIsElectron(),
+            canScanQr: !isWeb,
+          }),
+        );
+        // URI mode has no Password field, so a password refusal asks for it here.
+        if (input.mode === "uri" && isPasswordRefusal(rejection)) {
+          setInput((current) => promptForPassword(current));
+        }
         return;
       }
+      const message = describeFailure(connection, error);
+      setErrorMessage(message);
       if (connection.kind === "direct" && !isMobile) {
         Alert.alert(t("pairing.direct.errors.failedTitle"), message);
       }
@@ -417,6 +447,9 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       )}
 
       {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}
+      {refusalPresentation ? (
+        <HostRefusalInlineAlert presentation={refusalPresentation} testID="direct-host-refusal" />
+      ) : null}
     </AdaptiveModalSheet>
   );
 }
@@ -470,6 +503,7 @@ function DirectFormFields({
     if (isSaving) return;
     onChange(editForm(input, { useTls: !input.useTls }));
   }, [input, isSaving, onChange]);
+  const tlsCheckboxKeyProps = useCheckboxSpaceKey(handleToggleUseTls, isSaving);
   const handleTogglePasswordVisibility = useCallback(() => {
     setIsPasswordVisible((current) => !current);
   }, []);
@@ -530,6 +564,7 @@ function DirectFormFields({
         accessibilityState={useTlsAccessibilityState}
         aria-checked={input.useTls}
         testID="direct-ssl-toggle"
+        {...tlsCheckboxKeyProps}
       >
         <View style={checkboxStyle}>
           {input.useTls ? (

@@ -1254,31 +1254,177 @@ lines.on("line", (line) => {
     expect(harness.instances[1]).toMatchObject({ readsCanceled: true, writesClosed: true });
   });
 
-  it("publishes runtime failure on unexpected connector EOF", async () => {
-    const harness = connectorHarness();
-    const registration = runAcpProvider({
-      id: "eof-acp",
-      label: "EOF ACP",
-      connector: harness.connector,
+  it.each([
+    { loadSession: false, offersPersistence: true, persist: true },
+    { loadSession: true, offersPersistence: false, persist: true },
+    { loadSession: true, offersPersistence: true, persist: false },
+  ])(
+    "reports connector EOF with loadSession=$loadSession, offered persistence=$offersPersistence, persist=$persist",
+    async ({ loadSession, offersPersistence, persist }) => {
+      const probe = connectorHarness({ capabilities: { loadSession: true } });
+      const { connector, instances } = connectorHarness({ capabilities: { loadSession } });
+      const registration = runAcpProvider({
+        id: "eof-acp",
+        label: "EOF ACP",
+        connector: () => (probe.instances.length === 0 ? probe.connector() : connector()),
+      });
+      const connection = await registration.connect({
+        versions: [1],
+        capabilities: offersPersistence
+          ? ["prompt.message", "session.persistence"]
+          : ["prompt.message"],
+      });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        const input = openInput();
+        await connection.send({ ...input, config: { ...input.config, persist } });
+        await waitForEvent(events, (event) => event.type === "session.ready");
+        instances[0]!.closeFromAgent();
+        await expect(
+          waitForEvent(
+            events,
+            (event) => event.type === "session.closed" || event.type === "session.runtime_failed",
+          ),
+        ).resolves.toMatchObject({
+          type: "session.runtime_failed",
+          sessionId: "session-1",
+          error: { message: "ACP transport closed unexpectedly" },
+        });
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
+  it("retires an idle resumable session on unexpected connector EOF", async () => {
+    const { connector, instances } = connectorHarness({
+      capabilities: { loadSession: true },
     });
+    const registration = runAcpProvider({ id: "eof-acp", label: "EOF ACP", connector });
     const connection = await registration.connect({
       versions: [1],
-      capabilities: ["prompt.message"],
+      capabilities: ["prompt.message", "session.persistence"],
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
-    await connection.send(openInput());
-    await waitForEvent(events, (event) => event.type === "session.ready");
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      instances[1]!.closeFromAgent();
+      await expect(
+        waitForEvent(
+          events,
+          (event) => event.type === "session.closed" || event.type === "session.runtime_failed",
+        ),
+      ).resolves.toEqual({ type: "session.closed", sessionId: "session-1" });
+      expect(events.some((event) => event.type === "session.runtime_failed")).toBe(false);
+    } finally {
+      await connection.close();
+    }
+    expect(instances[1]!.writesClosed).toBe(true);
+  });
 
-    harness.instances[1]!.closeFromAgent();
+  it.each(["configuration", "permission"] as const)(
+    "reports connector EOF while a resumable session is waiting for %s",
+    async (work) => {
+      const { connector, instances } = connectorHarness({
+        capabilities: { loadSession: true },
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "a",
+            options: [
+              { name: "A", value: "a" },
+              { name: "B", value: "b" },
+            ],
+          },
+        ],
+        handleRequest: (_instance, request) => request.method === "session/set_config_option",
+      });
+      const registration = runAcpProvider({ id: "eof-acp", label: "EOF ACP", connector });
+      const connection = await registration.connect({
+        versions: [1],
+        capabilities: ["prompt.message", "session.persistence", "session.configure", "permission"],
+      });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        await connection.send(openInput());
+        await waitForEvent(events, (event) => event.type === "session.ready");
+        const agent = instances[1]!;
+        if (work === "configuration") {
+          await connection.send({
+            type: "session.configure",
+            requestId: "configure-1",
+            sessionId: "session-1",
+            changes: { model: "b" },
+          });
+          await expect.poll(() => countRequests(agent, "session/set_config_option")).toBe(1);
+        } else {
+          void agent.request("session/request_permission", {
+            sessionId: "connector-session",
+            toolCall: { toolCallId: "tool-1", title: "Run tool", status: "pending" },
+            options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+          });
+          await waitForEvent(events, (event) => event.type === "session.permission");
+        }
+        agent.closeFromAgent();
+        await expect(
+          waitForEvent(
+            events,
+            (event) => event.type === "session.closed" || event.type === "session.runtime_failed",
+          ),
+        ).resolves.toMatchObject({ type: "session.runtime_failed", sessionId: "session-1" });
+      } finally {
+        await connection.close();
+      }
+    },
+  );
 
-    await expect(
-      waitForEvent(events, (event) => event.type === "session.runtime_failed"),
-    ).resolves.toMatchObject({
-      sessionId: "session-1",
-      error: { message: expect.stringContaining("closed") },
-    });
-    await connection.close();
+  it("reports a resumable ACP subprocess exit during a prompt", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "session/prompt") process.exit(2);
+  if (id === undefined) return;
+  const result = method === "initialize"
+    ? { protocolVersion: params.protocolVersion, agentCapabilities: { loadSession: true } }
+    : { sessionId: "native-1" };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});`);
+    const { connection, events } = await connect(executable, [
+      "prompt.message",
+      "session.persistence",
+    ]);
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "prompt-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "exit" }] },
+        },
+      });
+      await expect(
+        waitForEvent(
+          events,
+          (event) => event.type === "session.closed" || event.type === "session.runtime_failed",
+        ),
+      ).resolves.toMatchObject({
+        type: "session.runtime_failed",
+        error: { message: "ACP process exited (2)" },
+      });
+    } finally {
+      await connection.close();
+    }
   });
 
   it("settles an active auto prompt before admitting its auto replacement", async () => {
@@ -3551,6 +3697,7 @@ describe("deferTurnOnRunningTools", () => {
 
   it("fails a deferred turn cleanly when the transport closes unexpectedly", async () => {
     const { connector, instances } = connectorHarness({
+      capabilities: { loadSession: true },
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
         instance.notify("session/update", {
@@ -3577,7 +3724,7 @@ describe("deferTurnOnRunningTools", () => {
     });
     const connection = await registration.connect({
       versions: [1],
-      capabilities: ["prompt.message"],
+      capabilities: ["prompt.message", "session.persistence"],
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -3610,6 +3757,8 @@ describe("deferTurnOnRunningTools", () => {
           event.turnId === "acp:crash-turn" &&
           event.state === "failed",
       );
+      await waitForEvent(events, (event) => event.type === "session.runtime_failed");
+      expect(events.some((event) => event.type === "session.closed")).toBe(false);
     } finally {
       await connection.close();
     }

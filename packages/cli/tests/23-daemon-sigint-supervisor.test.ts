@@ -213,7 +213,16 @@ try {
       return session;
     });
 
-    // Exit just this provider while the host is up to prove failure reporting remains active.
+    // Exit just this provider during a turn while the host is up to prove failure reporting
+    // remains active. An idle exit of a resumable session closes cleanly instead.
+    await daemon.client.sendMessage(crashing.id, "Hold the turn open.");
+    // Wait for the provider itself to log the prompt, not just for the agent to report running.
+    await waitFor(async () => {
+      const events = await readEvents();
+      return events.find(
+        (event) => event.type === "prompt" && event.sessionId === sessions[2].sessionId,
+      );
+    }, "crashing provider did not receive its prompt");
     process.kill(sessions[2].pid, "SIGTERM");
     await waitFor(async () => {
       const { agent } = (await daemon!.client.fetchAgent(crashing.id)) ?? {};
@@ -260,6 +269,11 @@ try {
     assert.deepEqual(
       (await readEvents()).filter((event) => event.type === "prompt"),
       [
+        {
+          type: "prompt",
+          sessionId: sessions[2].sessionId,
+          text: "Hold the turn open.",
+        },
         {
           type: "prompt",
           sessionId: sessions[1].sessionId,

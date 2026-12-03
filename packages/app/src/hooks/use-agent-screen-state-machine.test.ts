@@ -733,4 +733,23 @@ describe("deriveAgentScreenViewState", () => {
     expect(ready.source).toBe("authoritative");
     expect(ready.sync).toEqual({ status: "catching_up", ui: "overlay" });
   });
+
+  it("stays idle instead of reconnecting when the host connection was refused", () => {
+    const result = deriveAgentScreenViewState({
+      input: {
+        ...createBaseInput(),
+        agent: createAgent("agent-1"),
+        isConnected: false,
+        isConnectionRefused: true,
+        hasHydratedHistoryBefore: true,
+      },
+      memory: createBaseMemory({
+        hasRenderedReady: true,
+        lastReadyAgent: createAgent("agent-1"),
+      }),
+    });
+
+    const ready = expectReadyState(result.state);
+    expect(ready.sync).toEqual({ status: "idle" });
+  });
 });

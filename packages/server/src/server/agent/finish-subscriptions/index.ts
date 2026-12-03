@@ -337,8 +337,8 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           title,
           event: finishNotificationEvents[reason],
         },
-        // A finish report never enters a running turn.
-        activeTurnBehavior: "queue",
+        // A finish report steers when the provider supports it and queues until turn end otherwise.
+        activeTurnBehavior: "steer",
         unarchive: false,
       });
       const acknowledge = () => {

@@ -163,6 +163,7 @@ log.info("[desktop] app startup", {
 interface AttachedBrowserInput {
   partition: string;
   browserId: string;
+  serverId: string;
   workspaceId: string;
   webContentsId: number;
 }
@@ -179,6 +180,9 @@ function readAttachedBrowserInput(input: unknown): AttachedBrowserInput | null {
   if (typeof record.browserId !== "string" || record.browserId.trim().length === 0) {
     return null;
   }
+  if (typeof record.serverId !== "string" || record.serverId.trim().length === 0) {
+    return null;
+  }
   if (typeof record.workspaceId !== "string" || record.workspaceId.trim().length === 0) {
     return null;
   }
@@ -192,6 +196,7 @@ function readAttachedBrowserInput(input: unknown): AttachedBrowserInput | null {
   return {
     partition,
     browserId: record.browserId.trim(),
+    serverId: record.serverId.trim(),
     workspaceId: record.workspaceId.trim(),
     webContentsId: record.webContentsId,
   };
@@ -199,16 +204,23 @@ function readAttachedBrowserInput(input: unknown): AttachedBrowserInput | null {
 
 function readActiveBrowserInput(
   input: unknown,
-): { workspaceId: string; browserId: string | null } | null {
+): { serverId: string; workspaceId: string; browserId: string | null } | null {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
     return null;
   }
   const record = input as Record<string, unknown>;
+  if (typeof record.serverId !== "string" || record.serverId.trim().length === 0) {
+    return null;
+  }
   if (typeof record.workspaceId !== "string" || record.workspaceId.trim().length === 0) {
     return null;
   }
   const browserId = typeof record.browserId === "string" ? record.browserId.trim() : null;
-  return { workspaceId: record.workspaceId.trim(), browserId: browserId || null };
+  return {
+    serverId: record.serverId.trim(),
+    workspaceId: record.workspaceId.trim(),
+    browserId: browserId || null,
+  };
 }
 
 const browserKeyboard = new BrowserKeyboard(getPaseoBrowserWebviewRegistry());
@@ -441,6 +453,7 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
     await listBrowserPartitionDirectories(userData),
     { slug, hostPartitions: browserProxy.manager.listKnownPartitions() },
   );
+  browserProxy.manager.releaseProfile(slug);
   const openGuests = listPaseoBrowserProfileGuests({
     profileSessions,
     webContents: webContents.getAllWebContents(),
