@@ -23,6 +23,7 @@ import { isAgentArchiving, setAgentArchiving } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
 import {
+  buildRoutedProbeClientConfig,
   HostRuntimeController,
   HostRuntimeStore,
   readInitialDaemonConnectionHint,
@@ -5972,5 +5973,34 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     );
 
     store.syncHosts([]);
+  });
+
+  it("uses persisted clientId and resolved app client identity on routed probes", async () => {
+    const origin = new FakeDaemonClient() as unknown as DaemonClient;
+    const config = await buildRoutedProbeClientConfig({
+      origin,
+      serverId: "srv_routed_target",
+      getClientId: async () => "cid_persisted_device",
+      resolveClientIdentity: () => ({
+        clientType: "browser",
+        clientInfo: {
+          appKind: "desktop",
+          platform: "linux",
+          name: "workstation",
+          osName: "Linux",
+          osVersion: "Ubuntu 24.04",
+        },
+      }),
+    });
+
+    expect(config.clientId).toBe("cid_persisted_device");
+    expect(config.clientType).toBe("browser");
+    expect(config.clientInfo).toEqual({
+      appKind: "desktop",
+      platform: "linux",
+      name: "workstation",
+      osName: "Linux",
+      osVersion: "Ubuntu 24.04",
+    });
   });
 });

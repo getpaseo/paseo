@@ -2018,6 +2018,7 @@ export class VoiceAssistantWebSocketServer {
       transport: identity.transport,
       peer: identity.peer,
       ...(identity.userAgent ? { userAgent: identity.userAgent } : {}),
+      ...(identity.remoteAddress ? { remoteAddress: identity.remoteAddress } : {}),
       ...(localEndpoint ? { localEndpoint } : {}),
     };
   }
@@ -2047,7 +2048,9 @@ export class VoiceAssistantWebSocketServer {
       const viaSessionId = connection.sockets.size > 0 ? liveViaSessionId : connection.viaSessionId;
       records.push({
         sessionId: connection.session.getSessionId(),
+        clientId: connection.clientId,
         principalId: connection.principalId,
+        authMethod: connection.authMethod,
         clientType: connection.clientType,
         clientInfo: connection.clientInfo,
         appVersion: connection.appVersion,
@@ -2316,6 +2319,7 @@ export class VoiceAssistantWebSocketServer {
     if (message.hostLink) existing.servesHostLink = true;
     existing.viaSessionId = this.socketViaSessionIds.get(ws) ?? null;
     existing.lastIdentity = this.toConnectedClientIdentity(ws, pending.identity);
+    existing.authMethod = pending.admission?.authMethod ?? existing.authMethod;
     existing.session.setPermissions(pending.admission!.permissions);
     existing.session.setRouted(message.routed === true);
     this.assignHostSource(existing, message, pending.admission!.principalId);
@@ -3343,6 +3347,7 @@ export class VoiceAssistantWebSocketServer {
           return this.attachSocket(socket, undefined, undefined, false, {
             principalId: connection.principalId,
             permissions,
+            authMethod: connection.authMethod,
           });
         },
         onChannelsChanged: () => this.connectedClientsNotifier.notify(),
