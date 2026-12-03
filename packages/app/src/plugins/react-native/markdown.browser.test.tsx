@@ -21,7 +21,8 @@ import {
 import { seedSessionHosts } from "@/test/seed-session";
 import {
   PluginInstallationProvider,
-  usePluginInstallationServerIdBridge,
+  usePluginInstallation,
+  usePluginInstallationBridge,
 } from "../installation-provider";
 import type { InstalledPlugin } from "../types";
 import { Markdown } from "./markdown";
@@ -302,11 +303,11 @@ describe("plugin Markdown local images", () => {
 
     let capturedBridge: ((children: ReactNode) => ReactNode) | null = null;
     function CaptureBridge() {
-      const bridgeServerId = usePluginInstallationServerIdBridge();
+      const bridgeInstallation = usePluginInstallationBridge();
       const bridgeFileLinks = useAssistantFileLinkEnvironmentBridge();
       capturedBridge = (children) => (
         <QueryClientProvider client={plugin.queryClient}>
-          {bridgeFileLinks(bridgeServerId(children))}
+          {bridgeFileLinks(bridgeInstallation(children))}
         </QueryClientProvider>
       );
       return null;
@@ -322,11 +323,22 @@ describe("plugin Markdown local images", () => {
 
     const portalHost = document.createElement("div");
     document.body.append(portalHost);
+    function InstallationProbe() {
+      return <span data-testid="installation">{usePluginInstallation().id}</span>;
+    }
     const portal = render(
-      <>{bridge(<Markdown>{"![ModalShot](/tmp/screenshots/modal.png)"}</Markdown>)}</>,
+      <>
+        {bridge(
+          <>
+            <InstallationProbe />
+            <Markdown>{"![ModalShot](/tmp/screenshots/modal.png)"}</Markdown>
+          </>,
+        )}
+      </>,
       { container: portalHost },
     );
     try {
+      expect(portalHost.querySelector('[data-testid="installation"]')?.textContent).toBe(plugin.id);
       await expectLoadedImage(portalHost, "ModalShot", "blob:");
       expect(host.reads).toEqual([{ cwd: "/", path: "/tmp/screenshots/modal.png" }]);
     } finally {
