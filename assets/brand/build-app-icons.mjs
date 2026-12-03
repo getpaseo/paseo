@@ -452,8 +452,8 @@ async function buildMobileIcons() {
     rasterizer(
       tileIconSvg({ artwork: PRODUCTION, finish: "flat", tileOnCanvas: 1, corners, markScale }),
     );
-  // Full-bleed opaque square for platforms and stores that apply their own mask (iOS fallback,
-  // Apple touch icon, Google Play / F-Droid store listing).
+  // Full-bleed opaque square for targets that apply their own mask (root Expo icon / Android
+  // legacy fallback, Apple touch icon, Google Play / F-Droid store listing).
   const square = flat("square");
   // Shown unmasked (splash screen and PWA `purpose: "any"` icons), so continuous corners belong
   // in the artwork.
