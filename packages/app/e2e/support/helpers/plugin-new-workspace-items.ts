@@ -12,6 +12,7 @@ import {
   openProjectViaDaemon,
   submitNewWorkspacePrompt,
 } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 import { getServerId } from "./server-id";
 import { createTempGitRepo } from "./workspace";
@@ -147,6 +148,7 @@ export async function withNewWorkspaceIssuesExample(
     const other = otherRepo ? await openProjectViaDaemon(client, otherRepo.path) : null;
     let target = project;
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await waitForSidebarHydration(page);
     await openNewWorkspaceComposer(page, project);
     // The sidebar rows used to reach the screen exist only at desktop width.

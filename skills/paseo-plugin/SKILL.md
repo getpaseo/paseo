@@ -110,13 +110,13 @@ my-plugin/
 The manifest supplies the default installation ID and the supported Paseo versions:
 
 ```json
-{ "id": "my-plugin", "requirements": { "paseo": ">=0.8.0" } }
+{ "id": "my-plugin", "requirements": { "paseo": ">=<minimum Paseo version>" } }
 ```
 
 Keep `requirements.paseo` correct each time you create or edit a plugin:
 
-- `init` writes `>=` followed by the CLI version.
-- Raise the minimum when you use an API from a newer release. The reference names the release for each newer API.
+- `init` writes `>=` followed by the version of the installed CLI. Keep that value. Do not replace it with a version from memory, an example, or this skill.
+- Raise the minimum when you use an API from a newer release. The reference names the release for each newer API. Run `paseo --version` to check the installed version before you edit the range, and use the release that the reference names, not a guess.
 - Add an upper bound when a later release breaks the plugin.
 - A missing `requirements.paseo` means `<0.8.0`. Finish the [migration](https://paseo.sh/docs/plugins/migration.md) before you add `>=0.8.0`.
 
@@ -242,7 +242,7 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Register a panel that belongs to one agent with `addAgentPanel`, and read `params.agentId` in it. Command Center callbacks receive `paseo`, `rpc`, `openScreen`, and, in workspace and agent context, `workspaceLayout`, which opens and arranges panes and tabs (Reference > Workspace layout, Paseo 0.18.3 or later).
+Register a panel that belongs to one agent with `addAgentPanel`, and read `params.agentId` in it. Command Center callbacks receive `paseo`, `rpc`, `openScreen`, and, in workspace and agent context, `workspaceLayout`, which opens and arranges panes and tabs (Reference > Workspace layout; it names the release that added it).
 
 ### Add a screen and a sidebar item
 

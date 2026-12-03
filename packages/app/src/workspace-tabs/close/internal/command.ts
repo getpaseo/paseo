@@ -14,6 +14,8 @@ import {
   type ListTerminalsPayload,
 } from "@/screens/workspace/terminals/state";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { hasUnsavedDraft, useDraftStore } from "@/stores/draft-store";
 import { useSessionStore } from "@/stores/session-store";
 import {
   canDismissPaneInLayout,
@@ -104,8 +106,25 @@ function pickTabs(workspaceKey: string, tabIds: readonly string[]): WorkspaceTab
   });
 }
 
+function isDraftModified(serverId: string, target: WorkspaceTabTarget | undefined): boolean {
+  if (target?.kind !== "draft") return false;
+  const draftKey = buildDraftStoreKey({ serverId, agentId: "", draftId: target.draftId });
+  useDraftStore.getState().flushDraftText(draftKey);
+  return hasUnsavedDraft(useDraftStore.getState(), draftKey);
+}
+
 /** Removes the tab and everything this client holds for it. Daemon resources are the caller's. */
-function removeTab(workspaceKey: string, tabId: string, target: WorkspaceTabTarget): void {
+function removeTab(
+  workspaceKey: string,
+  serverId: string,
+  tabId: string,
+  target: WorkspaceTabTarget,
+): boolean {
+  if (target.kind === "draft") {
+    const current = getLayoutTabs(workspaceKey).find((tab) => tab.tabId === tabId)?.target;
+    // The draft can become an agent while the discard prompt is open.
+    if (current?.kind !== "draft" || current.draftId !== target.draftId) return false;
+  }
   const layout = useWorkspaceLayoutStore.getState();
   if (target.kind === "agent") {
     layout.unpinAgent(workspaceKey, target.agentId);
@@ -118,6 +137,13 @@ function removeTab(workspaceKey: string, tabId: string, target: WorkspaceTabTarg
     void getDesktopHost()?.browser?.unregisterWorkspaceBrowser?.(browserId);
   }
   layout.closeTab(workspaceKey, tabId);
+  if (target.kind === "draft") {
+    const draftKey = buildDraftStoreKey({ serverId, agentId: "", draftId: target.draftId });
+    const drafts = useDraftStore.getState();
+    drafts.clearDraftInput({ draftKey, lifecycle: "abandoned" });
+    drafts.clearDraftMetadata({ draftKey });
+  }
+  return true;
 }
 
 export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
@@ -149,9 +175,13 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     }
   }
 
-  async function confirmDiscardChanges(workspaceKey: string, tabId: string): Promise<boolean> {
+  async function confirmDiscardChanges(
+    workspaceKey: string,
+    tabId: string,
+    draftModified = false,
+  ): Promise<boolean> {
     const attributes = getWorkspacePanelAttributes(workspaceKey, tabId);
-    if (!attributes.modified) return true;
+    if (!attributes.modified && !draftModified) return true;
     const resumePendingSave = attributes.suspendPendingSave?.();
     const confirmed = await ports.confirm({
       title: i18n.t("workspace.tabs.confirmations.unsavedTitle"),
@@ -205,7 +235,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       },
       removeTerminalFromPayload(terminalId),
     );
-    removeTab(workspaceKey, tabId, { kind: "terminal", terminalId });
+    removeTab(workspaceKey, serverId, tabId, { kind: "terminal", terminalId });
 
     void killTerminal(serverId, terminalId).catch(
       () => void ports.queryClient.invalidateQueries({ queryKey }),
@@ -256,7 +286,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       }
     }
 
-    removeTab(workspaceKey, tabId, { kind: "agent", agentId });
+    removeTab(workspaceKey, serverId, tabId, { kind: "agent", agentId });
 
     if (closePolicy.kind === "archive-on-close") {
       // A failed archive restores the agent inside archiveAgent.
@@ -283,7 +313,10 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     }
 
     const tab = getLayoutTabs(workspaceKey).find((candidate) => candidate.tabId === tabId);
-    if (!tab || !(await confirmDiscardChanges(workspaceKey, tabId))) {
+    if (
+      !tab ||
+      !(await confirmDiscardChanges(workspaceKey, tabId, isDraftModified(serverId, tab.target)))
+    ) {
       return false;
     }
     const { target } = tab;
@@ -299,8 +332,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         closeAgentTab({ workspaceKey, serverId, tabId, agentId }),
       );
     }
-    removeTab(workspaceKey, tabId, target);
-    return true;
+    return removeTab(workspaceKey, serverId, tabId, target);
   }
 
   /** One prompt for the whole set. Resolves false when the user declines it. */
@@ -327,7 +359,9 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         : "archive",
     );
     const modifiedCount = tabsToClose.filter(
-      (tab) => getWorkspacePanelAttributes(workspaceKey, tab.tabId).modified,
+      (tab) =>
+        isDraftModified(serverId, tab.target) ||
+        getWorkspacePanelAttributes(workspaceKey, tab.tabId).modified,
     ).length;
     const message = buildBulkCloseConfirmationMessage(groups, BULK_CLOSE_LABELS);
     const confirmed = await ports.confirm({
@@ -367,7 +401,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         }
       },
       closeWorkspaceTabWithCleanup: ({ tabId, target }) => {
-        if (target) removeTab(workspaceKey, tabId, target);
+        if (target) removeTab(workspaceKey, serverId, tabId, target);
       },
       logLabel,
       warn: (warning, payload) => {

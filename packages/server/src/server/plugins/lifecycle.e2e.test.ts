@@ -1496,6 +1496,7 @@ test.each([false, true])(
         path: cwd,
         branch: "plugin-branch",
         sourceCheckout: await realpath(repository),
+        untrusted: false,
       });
       expect((await client.fetchWorkspaces()).entries.map((workspace) => workspace.id)).toContain(
         created.workspace!.id,

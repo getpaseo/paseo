@@ -33,7 +33,19 @@ Paseo connects to `agy acp` and shows the permission modes that the CLI provides
 
 Finish or stop the current turn before you switch to or from **Full access**.
 
-Use personal Google sign-in (`oauth-personal`) for interactive sessions. For unattended or scheduled runs, configure API-key authentication (`GEMINI_API_KEY` or `agent-platform`) instead of consumer OAuth.
+## Sign-in and terms
+
+The Antigravity [Terms](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) permit running the unmodified harness through its supported interfaces. This includes the `agy acp` connection that Paseo uses, and Antigravity agents that another agent starts as subagents.
+
+Personal Google sign-in (`oauth-personal`) uses the quota of your Antigravity plan. Configure API-key authentication (`GEMINI_API_KEY` or `agent-platform`) if you want pay-as-you-go billing, or if your agents reach the limits of your plan.
+
+## Usage
+
+Paseo shows the quota of your Antigravity plan in **Usage**. To read it, Paseo runs `agy -p "/usage" --output-format json`. This command starts no model turn and uses no model quota, but each run refreshes your quota on Google's backend.
+
+Paseo runs the command only when you select **Refresh** on the Antigravity card or **Refresh all**. It never runs the command when the daemon starts, when you open Usage, or on a schedule. Until your first refresh after the daemon starts, the card says that usage is not checked yet. After a refresh, the card keeps the result until you refresh again.
+
+API-key authentication has no subscription quota, so with an API key the Antigravity card shows a message instead of quota.
 
 ## Sessions and tools
 

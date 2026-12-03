@@ -8,6 +8,7 @@ import { submitMessageWithButton } from "../support/helpers/composer";
 import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { runCommand } from "../support/helpers/plugin-sidebar-items";
 import {
@@ -214,6 +215,7 @@ test("the workspace layout example arranges a wide workspace", async ({ page }) 
   await withLayoutExample(undefined, async ({ agentId, workspaceId }) => {
     await page.setViewportSize(WIDE);
     await openAgentRoute(page, { workspaceId, agentId });
+    await approveClientPluginsInUi(page, ["workspace-layout"]);
 
     await test.step("/aside opens the child agent's chat in the Explorer", async () => {
       await sendToMainChat(page, "/aside hey");
@@ -264,6 +266,7 @@ test("the workspace layout example opens over a phone's chat", async ({ page }) 
   await withLayoutExample(promptMentioning(FILE_LINK), async ({ agentId, workspaceId }) => {
     await page.setViewportSize(COMPACT);
     await openAgentRoute(page, { workspaceId, agentId });
+    await approveClientPluginsInUi(page, ["workspace-layout"]);
 
     await test.step("/aside opens the Explorer over the chat", async () => {
       await submitMessageWithButton(page, "/aside hey");
@@ -302,6 +305,7 @@ test("a file a plugin opens in another workspace waits there on a phone", async 
     await page.setViewportSize(COMPACT);
     // Visiting the first workspace leaves its screen mounted behind the second.
     await openAgentRoute(page, first);
+    await approveClientPluginsInUi(page, ["workspace-layout"]);
     await expect(composerIn(page.locator("body"))).toBeEditable({ timeout: 30_000 });
     await switchToWorkspace(page, second.workspaceId);
 

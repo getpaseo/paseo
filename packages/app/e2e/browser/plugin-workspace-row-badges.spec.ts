@@ -5,6 +5,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import {
@@ -95,6 +96,7 @@ test("a plugin badge shows on workspace rows, hides quietly, and follows its Sho
 
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
 
     await test.step("the badge draws on the row; a null item and a throwing item draw nothing", async () => {
       await expect(badge(page, "review")).toBeVisible();

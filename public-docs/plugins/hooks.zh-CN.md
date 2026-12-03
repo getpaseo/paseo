@@ -86,6 +86,7 @@ interface PluginHookWorkspace {
   cwd: string;
   name: string | null;
   archivedAt: string | null;
+  readonly untrusted: boolean;
   metadata: Record<string, JsonValue>;
 }
 
@@ -98,6 +99,7 @@ type PluginTurnOutcome =
 | 字段         | 结构 / 含义                                                                              |
 | ------------ | ---------------------------------------------------------------------------------------- |
 | `background` | [后台 Agent](#background-agents) 为 `true`                                               |
+| `untrusted`  | 工作区或 worktree 来自不受信任的来源（例如 fork 变更请求）时为 `true`                    |
 | `turnId`     | Provider 报告的 `string` 或 `null`；在会话恢复后仍保持唯一                               |
 | `timeline`   | 已弃用，始终为 `[]`；通过 SDK 获取历史。                                                 |
 | `request`    | SDK 的 `AgentPermissionRequest`；`kind` 为 `tool`、`plan`、`question`、`mode` 或 `other` |
@@ -228,7 +230,7 @@ Paseo 解析父目录中的符号链接并验证返回的路径。路径必须�
 
 ## worktree.create.after {#worktreecreateafter}
 
-新的 git worktree 在磁盘上创建后，Paseo 会等待此钩子，然后才注册工作区、运行 setup、打开终端或启动 Agent。收到 `{ worktree: { path, branch, sourceCheckout } }`，分别是 worktree 绝对路径、分支名、来源 checkout 目录。此时还没有工作区 id。无需返回数据，直接写入 worktree 即可。抛出错误或超过 30 秒会中止创建并删除新 worktree。
+新的 git worktree 在磁盘上创建后，Paseo 会等待此钩子，然后才注册工作区、运行 setup、打开终端或启动 Agent。收到 `{ worktree: { path, branch, sourceCheckout, untrusted } }`，分别是 worktree 绝对路径、分支名、来源 checkout 目录，以及该 worktree 是否来自不受信任的来源（例如 fork 变更请求）。此时还没有工作区 id。无需返回数据，直接写入 worktree 即可。当 `worktree.untrusted` 为 `true` 时，跳过复制密钥或运行仓库内定义的自动化逻辑。抛出错误或超过 30 秒会中止创建并删除新 worktree。
 
 此钩子覆盖新建分支、检出分支和检出 PR。恢复缺失的已归档 worktree 使用独立路径，不触发此钩子。
 
@@ -236,6 +238,7 @@ Paseo 解析父目录中的符号链接并验证返回的路径。路径必须�
 import { copyFile } from "node:fs/promises";
 
 server.addHook("worktree.create.after", async ({ worktree }) => {
+  if (worktree.untrusted) return;
   await copyFile(`${worktree.sourceCheckout}/.env`, `${worktree.path}/.env`);
 });
 ```

@@ -9,6 +9,7 @@ import {
   promptForPassword,
   resolveConnection,
   switchMode,
+  uriHostLabel,
   type DirectConnectionForm,
   type DirectConnectionInput,
 } from "./direct-connection";
@@ -266,5 +267,12 @@ describe("resolving the connection", () => {
       link: RELAY_LINK,
       password: "pw",
     });
+  });
+
+  it("extracts a short host label from pairing links without exposing query credentials", () => {
+    const relayWithPassword = `${RELAY_LINK}&password=top-secret`;
+    expect(uriHostLabel(relayWithPassword)).toBe("srv_abc");
+    expect(uriHostLabel(OFFER_LINK)).toBe("srv_offer");
+    expect(uriHostLabel("relay://invalid?password=top-secret")).toBeNull();
   });
 });

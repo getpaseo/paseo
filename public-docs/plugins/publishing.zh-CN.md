@@ -81,6 +81,48 @@ nav: 发布
 
 除了声明 `media`，你也可以在提交或审查 PR 中提供合适的公开图片 URL。审查者可以把它们添加到展示页，无需发布新的插件版本。
 
+## 赞助链接 {#funding-links}
+
+添加赞助链接后，`paseo.sh/plugins` 和应用内插件市场的作者卡片下方会显示赞助按钮。每个链接都必须使用 HTTPS。
+
+在 `paseo-plugin.json` 中为单个插件声明赞助链接：
+
+```json
+{
+  "id": "review-tools",
+  "funding": [
+    { "url": "https://github.com/sponsors/acme" },
+    { "url": "https://ko-fi.com/acme", "label": "Buy me a coffee" }
+  ]
+}
+```
+
+每一项包含必填的 `url`、可选的 `platform` 和可选的 `label`。省略 `platform` 时，注册表会根据受支持的 URL 自动识别平台。
+
+注册表按以下顺序收集赞助链接，并使用第一个提供链接的来源：
+
+1. 注册表记录中的 `listing.funding`（维护者覆盖）。
+2. `paseo-plugin.json` 中的 `funding`。
+3. npm 和 Git 插件 `package.json` 中的 `funding`（支持 npm 的字符串、对象或数组格式）。
+4. GitHub 上插件仓库或所有者 `.github` 仓库中的 `.github/FUNDING.yml`。
+
+除非 `.github/FUNDING.yml` 或更高优先级的来源明确包含，否则不会自动添加作者的 GitHub Sponsors 主页。如果要为某个插件隐藏仓库级赞助链接，请在 `paseo-plugin.json` 中设置 `"funding": []`。
+
+以下平台会显示对应的品牌图标和默认按钮文案：
+
+| 平台            | 标识符           | 示例 URL                           |
+| --------------- | ---------------- | ---------------------------------- |
+| GitHub Sponsors | `github`         | `https://github.com/sponsors/acme` |
+| Ko-fi           | `kofi`           | `https://ko-fi.com/acme`           |
+| Buy Me a Coffee | `buymeacoffee`   | `https://buymeacoffee.com/acme`    |
+| Open Collective | `opencollective` | `https://opencollective.com/acme`  |
+| Patreon         | `patreon`        | `https://patreon.com/acme`         |
+| Polar           | `polar`          | `https://polar.sh/acme`            |
+| Liberapay       | `liberapay`      | `https://liberapay.com/acme`       |
+| PayPal          | `paypal`         | `https://paypal.me/acme`           |
+
+其他 HTTPS 赞助 URL 会显示为通用的赞助按钮。如果需要自定义按钮文案，请在 `paseo-plugin.json` 中提供 `label`。重复的 URL 会自动去重。
+
 ## 发布到 npm {#publish-on-npm}
 
 ### 1. 设置包的标识 {#1-set-package-identity}

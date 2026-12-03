@@ -782,9 +782,7 @@ test.each([
   60_000,
 );
 
-// The provider answers both live switches below with `high`. Publishing that value on an open
-// chat belongs to #10336, so the picker keeps the level it had.
-test("keeps the thinking level of a reopened ACP chat through live mode and model switches", async () => {
+test("publishes the thinking level returned by a live ACP mode switch", async () => {
   await withRestartedThinkingChat(
     { loadModel: "second-model", savedMode: "plan" },
     async (client, agentId) => {
@@ -793,10 +791,11 @@ test("keeps the thinking level of a reopened ACP chat through live mode and mode
       await client.setAgentMode(agentId, "agent");
       await client.setAgentMode(agentId, "plan");
       expect((await client.fetchAgent(agentId))?.agent).toMatchObject({
-        thinkingOptionId: "low",
-        runtimeInfo: { modeId: "plan", thinkingOptionId: "low" },
+        thinkingOptionId: "high",
+        runtimeInfo: { modeId: "plan", thinkingOptionId: "high" },
       });
 
+      await client.setAgentThinkingOption(agentId, "low");
       await client.setAgentModel(agentId, "startup-model");
       await client.setAgentModel(agentId, "second-model");
       expect((await client.fetchAgent(agentId))?.agent).toMatchObject({

@@ -44,7 +44,7 @@ test("a shared plugin binds Paseo sessions without involving unrelated sessions"
   const tool = { name: "echo", description: "echo", inputSchema: { value: z.string() } };
   const tools = new Map([[tool.name, tool]]);
   // Session-only tools must survive plugin reload without a global definition.
-  bridge.setManifestCatalog({ tools: new Map() });
+  bridge.setManifestCatalogFactory(() => ({ tools: new Map() }));
   await bridge.start();
   const unbind = bridge.bindSession({
     sessionId: "paseo",
@@ -165,7 +165,7 @@ test("a shared plugin binds Paseo sessions without involving unrelated sessions"
       logger: createTestLogger(),
       port: Number(new URL(plugin.options.baseUrl).port),
     });
-    restarted.setManifestCatalog({ tools });
+    restarted.setManifestCatalogFactory(() => ({ tools }));
     await restarted.start();
     const releaseRestarted = restarted.bindSession({ sessionId: "paseo", env: {} });
     try {
@@ -193,7 +193,7 @@ test("a shared plugin rebinds a session after the previous bridge stops listenin
   await new Promise<void>((resolve) => previous.listen(0, "127.0.0.1", resolve));
   const previousPort = (previous.address() as AddressInfo).port;
   const current = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
-  current.setManifestCatalog({ tools: new Map() });
+  current.setManifestCatalogFactory(() => ({ tools: new Map() }));
   let rpc: Record<string, (input: Binding) => Promise<unknown>> = {};
   let dispose: (() => Promise<void>) | undefined;
   let releaseCurrent: (() => void) | undefined;
@@ -392,7 +392,7 @@ test("binding another session at the same location preserves the first session's
 test("a shared plugin gives each session its own MCP tools behind OpenCode's permission check", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "paseo-shared-bridge-mcp-"));
   const bridge = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
-  bridge.setManifestCatalog({ tools: new Map() });
+  bridge.setManifestCatalogFactory(() => ({ tools: new Map() }));
   await bridge.start();
   const adopted: string[] = [];
   const sessionMcp = (marker: string) => ({

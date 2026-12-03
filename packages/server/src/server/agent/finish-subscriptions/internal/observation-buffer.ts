@@ -4,6 +4,8 @@ export type FinishObservationResult = WaitForFinishResult & {
   reason?: "was canceled" | "host unreachable" | "host removed";
   /** The idle child's background work changed without a turn ending. */
   workChanged?: true;
+  /** The child already reported to its caller at the end of this turn with no further tool work. */
+  reportedToCaller?: boolean;
 };
 
 /** Coalesces duplicate checkpoints and retains one terminal result while delivery is pending. */

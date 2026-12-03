@@ -2,7 +2,10 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAgentMessageDelivery } from "../server/agent/agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "../server/agent/agent-messages/index.js";
 import { AgentBackgroundWorkStore } from "../server/agent/background-work/index.js";
 import { createChangeRequestWatches } from "../server/agent/change-request-watches/index.js";
 import { createChangeRequestRouter } from "./change-request-router.js";
@@ -1396,6 +1399,7 @@ describe("Gitea-family ChangeRequestSource polling", () => {
       const backgroundWork = new AgentBackgroundWorkStore();
       const turns: Array<{ recipientId: string; prompt: string }> = [];
       const messages = createAgentMessageDelivery({
+        store: createMemoryAgentMessageQueueStore(),
         isRunning: () => false,
         subscribe: () => () => {},
         async dispatch(request) {

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
-import { WSHelloRejectedMessageSchema } from "@getpaseo/protocol/messages";
-import { HELLO_REJECTED_REASONS } from "@getpaseo/protocol/validation/message-defaults";
+import { KNOWN_HELLO_REJECTED_REASONS } from "@getpaseo/protocol/messages";
 import {
   exportPublicKey,
   generateKeyPair,
@@ -162,18 +161,41 @@ describe("leanProtocolCodec", () => {
     }
   });
 
-  it("validates outbound WS envelopes and rejects malformed frames", () => {
-    expect([...HELLO_REJECTED_REASONS]).toEqual(WSHelloRejectedMessageSchema.shape.reason.options);
+  it("validates outbound WS envelopes and matches strictProtocolCodec on open hello.rejected frames", () => {
     expect(leanProtocolCodec.validateOutbound({ type: "pong" }).success).toBe(true);
-    for (const reason of WSHelloRejectedMessageSchema.shape.reason.options) {
-      expect(
-        leanProtocolCodec.validateOutbound({
-          type: "hello.rejected",
-          reason,
-          accepts: ["password"],
-        }).success,
-      ).toBe(true);
+    const validHelloRejectedFrames: unknown[] = [
+      ...KNOWN_HELLO_REJECTED_REASONS.map((reason) => ({
+        type: "hello.rejected",
+        reason,
+        accepts: reason === "incompatible_protocol" ? [] : ["password"],
+      })),
+      {
+        type: "hello.rejected",
+        reason: "pairing_required",
+        accepts: ["invite"],
+        message: "Pair again.",
+      },
+      { type: "hello.rejected", reason: "maintenance", accepts: [] },
+      { type: "hello.rejected", reason: "rate_limited" },
+    ];
+    for (const frame of validHelloRejectedFrames) {
+      expect(leanProtocolCodec.validateOutbound(frame).success).toBe(true);
+      expect(strictProtocolCodec.validateOutbound(frame).success).toBe(true);
     }
+
+    const invalidHelloRejectedFrames: unknown[] = [
+      { type: "hello.rejected" },
+      { type: "hello.rejected", reason: "" },
+      { type: "hello.rejected", reason: 42 },
+      { type: "hello.rejected", reason: "pairing_required", accepts: "invite" },
+      { type: "hello.rejected", reason: "pairing_required", accepts: [""] },
+      { type: "hello.rejected", reason: "pairing_required", message: 123 },
+    ];
+    for (const frame of invalidHelloRejectedFrames) {
+      expect(leanProtocolCodec.validateOutbound(frame).success).toBe(false);
+      expect(strictProtocolCodec.validateOutbound(frame).success).toBe(false);
+    }
+
     expect(
       leanProtocolCodec.validateOutbound({
         type: "session",
@@ -183,9 +205,6 @@ describe("leanProtocolCodec", () => {
     expect(leanProtocolCodec.validateOutbound({ type: "session", message: {} }).success).toBe(
       false,
     );
-    expect(
-      leanProtocolCodec.validateOutbound({ type: "hello.rejected", reason: "bogus" }).success,
-    ).toBe(false);
     expect(leanProtocolCodec.validateOutbound({ type: "unknown" }).success).toBe(false);
   });
 
