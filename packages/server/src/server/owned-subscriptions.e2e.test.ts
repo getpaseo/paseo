@@ -159,6 +159,52 @@ test("a pure list reply belongs only to its source socket in a shared logical se
   }
 });
 
+test("another client receives metadata updates after the agent runtime closes", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const actor = new DaemonClient({ url });
+  const observer = new DaemonClient({ url });
+  try {
+    await Promise.all([actor.connect(), observer.connect()]);
+    await Promise.all([
+      actor.fetchAgents({ subscribe: {} }),
+      observer.fetchAgents({ subscribe: {} }),
+    ]);
+    const updates: SessionOutboundMessage[] = [];
+    observer.subscribeRawMessages((message) => updates.push(message));
+    const agent = await actor.createAgent({ provider: "codex", cwd: daemon.staticDir });
+
+    const received = (title: string, sample: string) =>
+      updates.some(
+        (message) =>
+          message.type === "agent_update" &&
+          message.payload.kind === "upsert" &&
+          message.payload.agent.id === agent.id &&
+          message.payload.agent.title === title &&
+          message.payload.agent.labels.sample === sample,
+      );
+
+    await actor.updateAgent(agent.id, { name: "While live", labels: { sample: "live" } });
+    await expect.poll(() => received("While live", "live")).toBe(true);
+
+    const manager = daemon.daemon.agentManager;
+    await manager.closeAgent(agent.id);
+    expect(manager.getAgent(agent.id)).toBeNull();
+
+    await actor.updateAgent(agent.id, { name: "While closed", labels: { sample: "closed" } });
+    const fetched = await actor.fetchAgents();
+    expect(fetched.entries.find((entry) => entry.agent.id === agent.id)?.agent).toMatchObject({
+      title: "While closed",
+      labels: { sample: "closed" },
+    });
+    expect(manager.getAgent(agent.id)).toBeNull();
+    await expect.poll(() => received("While closed", "closed")).toBe(true);
+  } finally {
+    await Promise.all([actor.close(), observer.close()]);
+    await daemon.close();
+  }
+});
+
 test("combined filtered agent lists create independent server-owned observations", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
