@@ -2163,6 +2163,11 @@ async function assemblePaseoDaemon({
       const keepTerminals = options?.keepTerminals === true;
       let terminalShutdownError: unknown = null;
       localCredential = null;
+      // Start shutdown tracking synchronously before the first await so turns
+      // cancelled or failed by providers during shutdown remain captured unless
+      // completed normally or explicitly stopped.
+      agentManager.beginShutdownTracking();
+      agentStorage.prepareForShutdown((agentId) => agentManager.hasRunningAgentAtShutdown(agentId));
       await deleteLocalCredential(config.paseoHome);
       // Stop tracking plugin provider registrations before anything tears plugins
       // down, so plugin shutdown cannot withdraw a provider from under an agent
@@ -2174,6 +2179,7 @@ async function assemblePaseoDaemon({
       await hubRelationships.stop();
       workspaceReconciliation.dispose();
       scriptHealthMonitor.stop();
+      await scheduleService.stop().catch(() => undefined);
       unsubscribeIdleRuntimeCleanup();
       await idleRuntimeCleanup.close();
       // Freeze both ingress and registration before taking the agent closure snapshot.
@@ -2189,7 +2195,10 @@ async function assemblePaseoDaemon({
         logger.warn({ err: error }, "Agent message dispatches did not finish before shutdown"),
       );
       agentManager.prepareForShutdown();
-      await restartRecovery.captureRunningAgents();
+      await restartRecovery.captureRunningAgents(
+        agentManager.getRunningAgentsAtShutdown(),
+        agentManager.getShutdownClearedAgents(),
+      );
       await closeAllAgents(logger, agentManager);
       await withTimeout({
         promise: pluginRuntime.drainEvents(),
@@ -2221,6 +2230,11 @@ async function assemblePaseoDaemon({
         );
         await agentStorage.flush().catch(() => undefined);
       }
+      await restartRecovery.captureRunningAgents(
+        agentManager.getRunningAgentsAtShutdown(),
+        agentManager.getShutdownClearedAgents(),
+      );
+      await agentStorage.flush().catch(() => undefined);
       await withTimeout({
         promise: tunnelManager.closeAll(),
         timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
@@ -2241,7 +2255,6 @@ async function assemblePaseoDaemon({
         logger.error({ err: error }, "Terminal shutdown failed");
       }
       await speechService.stop();
-      await scheduleService.stop().catch(() => undefined);
       await relayRuntime?.stop().catch(() => undefined);
       await listeners.stop();
       if (wsServer) {

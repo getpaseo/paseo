@@ -233,3 +233,50 @@ test("seeding skips an existing home without reading invalid source config", asy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("captureRunningAgents captures runningAgentIds already at idle and clears clearedAgentIds", async () => {
+  const root = await mkdtemp(join(tmpdir(), "restart-recovery-shutdown-sets-"));
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    for (const [id, lastStatus, resumeOnStartup] of [
+      ["interrupted-during-shutdown", "idle", false],
+      ["still-running", "running", false],
+      ["already-idle", "idle", false],
+      ["archived-running", "idle", false],
+      ["explicitly-stopped", "running", true],
+      ["completed-during-shutdown", "idle", true],
+    ] as const) {
+      await storage.upsert(
+        parseStoredAgentRecord({
+          id,
+          lastStatus,
+          resumeOnStartup,
+          provider: "claude",
+          cwd: root,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          ...(id === "archived-running" ? { archivedAt: "today" } : {}),
+        }),
+      );
+    }
+    const recovery = createRestartRecovery({
+      storage,
+      settings: () => ({ enabled: true, prompt: "Resume working." }),
+      eligible: async () => true,
+      dispatch: async () => {},
+      report: () => {},
+    });
+    await recovery.captureRunningAgents(
+      ["interrupted-during-shutdown", "archived-running"],
+      ["explicitly-stopped", "completed-during-shutdown"],
+    );
+    expect((await storage.get("interrupted-during-shutdown"))?.resumeOnStartup).toBe(true);
+    expect((await storage.get("still-running"))?.resumeOnStartup).toBe(true);
+    expect((await storage.get("already-idle"))?.resumeOnStartup).toBeFalsy();
+    expect((await storage.get("archived-running"))?.resumeOnStartup).toBeFalsy();
+    expect((await storage.get("explicitly-stopped"))?.resumeOnStartup).toBe(false);
+    expect((await storage.get("completed-during-shutdown"))?.resumeOnStartup).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

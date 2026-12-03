@@ -18408,3 +18408,201 @@ test.each([
     }
   },
 );
+
+test("shutdown tracking preserves provider-canceled and failed active turns while keeping explicit Stop final", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shutdown-tracking-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const sessions = new Map<string, TestAgentSession>();
+  const interruptGate = deferred<void>();
+  let nextSessionTag = 0;
+
+  class ShutdownTestSession extends TestAgentSession {
+    readonly tag: string;
+    constructor(config: AgentSessionConfig) {
+      super(config);
+      this.tag = `session-${++nextSessionTag}`;
+      sessions.set(this.tag, this);
+    }
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = `${this.tag}-turn`;
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+      }, 0);
+      return { turnId };
+    }
+    override async interrupt(): Promise<void> {
+      if (this.tag === "session-3") {
+        await interruptGate.promise;
+      }
+      this.pushEvent({
+        type: "turn_canceled",
+        provider: this.provider,
+        reason: "Interrupted",
+        turnId: `${this.tag}-turn`,
+      });
+    }
+  }
+
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new ShutdownTestSession(config);
+    }
+  })();
+
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    rescueTimeouts: { interruptSessionMs: 5_000 },
+  });
+
+  const activeStreams: Array<Promise<void>> = [];
+  const startHeldTurn = async (title: string) => {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir, title }, undefined, {
+      workspaceId: undefined,
+    });
+    const stream = manager.streamAgent(agent.id, title);
+    activeStreams.push(
+      (async () => {
+        for await (const _event of stream) {
+          // drain
+        }
+      })(),
+    );
+    await manager.waitForAgentRunStart(agent.id);
+    return agent.id;
+  };
+
+  try {
+    // 1: provider cancels during shutdown
+    const providerCanceledId = await startHeldTurn("provider-canceled");
+    // 2: explicit Stop during shutdown
+    const stoppedDuringShutdownId = await startHeldTurn("stopped-during-shutdown");
+    // 3: explicit Stop started BEFORE shutdown begins and settling AFTER
+    const stoppedBeforeShutdownId = await startHeldTurn("stopped-before-shutdown");
+    // 4: completes normally during shutdown
+    const completedId = await startHeldTurn("completed-during-shutdown");
+    // 5: idle agent that receives turn_failed during shutdown (must not be captured)
+    const idleAgent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, title: "idle-agent" },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    const inflightStop = manager.cancelAgentRun(stoppedBeforeShutdownId);
+    await Promise.resolve();
+
+    manager.beginShutdownTracking();
+    expect(manager.getRunningAgentsAtShutdown()).toEqual(
+      new Set([providerCanceledId, stoppedDuringShutdownId, completedId]),
+    );
+    expect(manager.getExplicitlyStoppedAgentsAtShutdown()).toEqual(
+      new Set([stoppedBeforeShutdownId]),
+    );
+
+    // Release the in-flight pre-shutdown Stop
+    interruptGate.resolve();
+    await expect(inflightStop).resolves.toEqual({ status: "settled" });
+    expect(manager.hasRunningAgentAtShutdown(stoppedBeforeShutdownId)).toBe(false);
+
+    // Provider cancels agent 1 during shutdown (before prepareForShutdown/scan)
+    sessions.get("session-1")!.pushEvent({
+      type: "turn_canceled",
+      provider: "codex",
+      reason: "provider shutdown",
+      turnId: "session-1-turn",
+    });
+    // Explicit Stop on agent 2 during shutdown
+    await expect(manager.cancelAgentRun(stoppedDuringShutdownId)).resolves.toEqual({
+      status: "settled",
+    });
+    // Normal completion on agent 4 during shutdown
+    sessions.get("session-4")!.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: "session-4-turn",
+    });
+    // Idle agent 5 receives stray turn_failed during shutdown
+    sessions.get("session-5")!.pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      error: "runtime exited during shutdown",
+    });
+
+    await manager.flush();
+    manager.prepareForShutdown();
+    await manager.flush();
+
+    expect(manager.getRunningAgentsAtShutdown()).toEqual(new Set([providerCanceledId]));
+    expect(manager.getCompletedAgentsAtShutdown()).toEqual(new Set([completedId]));
+    expect(manager.getExplicitlyStoppedAgentsAtShutdown()).toEqual(
+      new Set([stoppedBeforeShutdownId, stoppedDuringShutdownId]),
+    );
+    expect(manager.getShutdownClearedAgents()).toEqual(
+      new Set([completedId, stoppedBeforeShutdownId, stoppedDuringShutdownId]),
+    );
+    expect(manager.hasRunningAgentAtShutdown(idleAgent.id)).toBe(false);
+
+    await Promise.all(activeStreams);
+  } finally {
+    interruptGate.resolve();
+    await Promise.allSettled(activeStreams);
+    for (const agent of manager.listAgents({ includeInternal: true })) {
+      await manager.closeAgent(agent.id).catch(() => undefined);
+    }
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("shutdown tracking preserves autonomous turn_canceled unless explicitly stopped", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shutdown-autonomous-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let capturedSession: TestAgentSession | null = null;
+
+  class AutonomousClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      capturedSession = new TestAgentSession(config);
+      return capturedSession;
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new AutonomousClient() },
+    registry: storage,
+    logger,
+  });
+
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    capturedSession!.pushEvent({
+      type: "turn_started",
+      provider: "codex",
+      turnId: "auto-turn-1",
+    });
+    await manager.flush();
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+
+    manager.beginShutdownTracking();
+    expect(manager.hasRunningAgentAtShutdown(agent.id)).toBe(true);
+
+    capturedSession!.pushEvent({
+      type: "turn_canceled",
+      provider: "codex",
+      reason: "provider shutdown",
+      turnId: "auto-turn-1",
+    });
+    await manager.flush();
+
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(manager.hasRunningAgentAtShutdown(agent.id)).toBe(true);
+  } finally {
+    for (const agent of manager.listAgents({ includeInternal: true })) {
+      await manager.closeAgent(agent.id).catch(() => undefined);
+    }
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
