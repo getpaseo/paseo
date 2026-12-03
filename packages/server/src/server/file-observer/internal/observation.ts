@@ -177,7 +177,8 @@ function samePaths(left: string[], right: string[]): boolean {
 
 function mergeChange(previous: FileChange | undefined, next: FileChange): FileChange {
   if (!previous) return next;
-  if (previous.type === "create" && next.type === "delete") return { ...next, type: "update" };
+  // A final deletion must survive batching so consumers can invalidate ref/directory topology.
+  if (previous.type === "create" && next.type === "delete") return next;
   if (previous.type === "delete" && next.type === "create") return { ...next, type: "update" };
   if (previous.type === "create") return previous;
   return next;

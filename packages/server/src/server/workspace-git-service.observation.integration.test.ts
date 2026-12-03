@@ -1,3 +1,7 @@
+import { FileObserverService } from "./file-observer/internal/service.js";
+import { createLinuxBackend } from "./file-observer/internal/linux.js";
+import { createObserverPaths } from "./file-observer/internal/paths.js";
+import { writePaseoWorktreeMetadata } from "../utils/worktree-metadata.js";
 import { flushGitCommandTrace } from "../utils/git-command-trace.js";
 import {
   runGitCommand as runRealGitCommand,
@@ -1843,6 +1847,116 @@ test("default branch ref cache invalidates when observed remote HEAD changes", a
     stopGitCommandMetrics();
   }
 }, 30_000);
+
+test.skipIf(process.platform !== "linux")(
+  "default branch ref refreshes after a coalesced local ref update then deletion",
+  async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-coalesced-default-")));
+    const repo = path.join(root, "repo");
+    const home = path.join(root, "home");
+    const checkout = path.join(home, "worktrees", "project", "topic");
+    mkdirSync(repo);
+    function git(args: string[]) {
+      return execFileSync(
+        "git",
+        [
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          ...args,
+        ],
+        { cwd: repo, encoding: "utf8", stdio: "pipe" },
+      ).trim();
+    }
+    git(["init", "-b", "main"]);
+    git(["commit", "--allow-empty", "-m", "base"]);
+    git(["branch", "trunk"]);
+    git(["switch", "-c", "feature"]);
+    mkdirSync(path.dirname(checkout), { recursive: true });
+    git(["worktree", "add", "-b", "topic", checkout, "trunk"]);
+    await writePaseoWorktreeMetadata(checkout, {
+      baseRefName: "trunk",
+      baseRef: "refs/heads/trunk",
+    });
+    const tip = git(["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "new main tip"]);
+    const mainPath = path.join(repo, ".git", "refs", "heads", "main");
+    const queueRefNotice = Promise.withResolvers<(type: FileChange["type"]) => void>();
+    const paths = createObserverPaths(process.platform);
+    // Keep native coverage and batching real, but inject the two ref notices in one JS turn.
+    // OS scheduling must not decide whether this regression exercises the coalescing path.
+    const observer = new FileObserverService((host) => {
+      if (host.root === path.join(repo, ".git")) {
+        queueRefNotice.resolve((type) => host.queueEvent(type, mainPath));
+      }
+      return createLinuxBackend(
+        {
+          root: host.root,
+          metrics: host.metrics,
+          isActive: () => host.isActive(),
+          isIgnored: (candidate) => host.isIgnored(candidate),
+          isIgnoredRoot: (candidate) => host.isIgnoredRoot(candidate),
+          isPathInside: (parent, candidate) => host.isPathInside(parent, candidate),
+          queueEvent: (type, candidate) => {
+            if (candidate !== mainPath) host.queueEvent(type, candidate);
+          },
+          fail: (error) => host.fail(error),
+        },
+        paths,
+      );
+    }, paths);
+    const refEvents: FileChange[] = [];
+    const service = new WorkspaceGitServiceImpl({
+      logger: pino({ enabled: false }),
+      paseoHome: home,
+      fileObserver: observer,
+      deps: {
+        now: () => new Date(0),
+        subscribe: (directory, callback, options) =>
+          observer.subscribe(
+            directory,
+            (error, events) => {
+              refEvents.push(...events.filter((event) => event.path === mainPath));
+              callback(error, events);
+            },
+            options,
+          ),
+      },
+    });
+    let publishedDefaultRef: string | null = null;
+    const subscription = service.registerWorkspace({ cwd: checkout }, (snapshot) => {
+      publishedDefaultRef = snapshot.git.defaultBranchRef;
+    });
+    cleanup.push(async () => {
+      subscription.unsubscribe();
+      await service.dispose();
+      await observer.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+    startGitCommandMetrics();
+    try {
+      expect(
+        (await service.getSnapshot(checkout, { includeForge: false })).git.defaultBranchRef,
+      ).toBe("refs/heads/main");
+      await expect.poll(() => service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+      await waitForGitCommandMetricsIdle({ quietMs: 2_200, timeoutMs: 10_000 });
+      const queue = await queueRefNotice.promise;
+      expect(publishedDefaultRef).toBe("refs/heads/main");
+      git(["update-ref", "refs/heads/main", tip]);
+      queue("create"); // Git's atomic rename reports an existing ref replacement as create.
+      git(["update-ref", "-d", "refs/heads/main"]);
+      queue("delete");
+      // Observe only published state: no forced read or cache expiry can hide a missed refresh.
+      await expect.poll(() => publishedDefaultRef, { timeout: 10_000 }).toBe("refs/heads/trunk");
+      expect(refEvents).toEqual([{ path: mainPath, type: "delete" }]);
+    } finally {
+      stopGitCommandMetrics();
+    }
+  },
+  30_000,
+);
 
 test("default branch ref follows recreation after deleting a packed default", async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-packed-default-")));
