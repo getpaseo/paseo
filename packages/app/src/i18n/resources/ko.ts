@@ -2351,6 +2351,7 @@ export const ko: TranslationResources = {
           markdown: "Markdown",
           html: "HTML",
           image: "이미지",
+          video: "비디오",
           source: "소스",
         },
       },

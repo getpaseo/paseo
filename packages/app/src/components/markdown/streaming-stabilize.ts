@@ -66,6 +66,7 @@ const KNOWN_HTML_TAGS = new Set([
   "th",
   "tr",
   "ul",
+  "video",
 ]);
 
 /** Return the last `\r` offset strictly between `minOffset` and `maxExclusive`, or -1. */

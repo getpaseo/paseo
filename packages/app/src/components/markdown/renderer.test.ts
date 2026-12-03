@@ -55,6 +55,29 @@ describe("shared Markdown source adaptation", () => {
     const source = "First paragraph.\n\nSecond paragraph.\n\n```ts\nconst n = 1;\n```\n\n> Quote";
     expect(prepareMarkdownSource(source).render()).toBe(source);
   });
+  it.each([
+    '<video controls src="https://example.com/demo.mp4"></video>',
+    '<video controls src="https://example.com/demo.mp4" />',
+  ])("preserves block video tags for the Markdown video renderer: %s", async (source) => {
+    expect(normalizeMarkdownHtml(source)).toBe(source);
+
+    const tree = await parseMarkdown(source, {
+      hardSoftBreaks: true,
+      latexMath: false,
+    });
+    const videos: ASTNode[] = [];
+    const collect = (node: ASTNode) => {
+      if (node.type === "Video") videos.push(node);
+      node.children?.forEach(collect);
+    };
+    collect(tree);
+    expect(videos).toEqual([
+      {
+        type: "Video",
+        attributes: { url: "https://example.com/demo.mp4" },
+      },
+    ]);
+  });
   it("resolves workspace images without rewriting code or remote image URLs", () => {
     const source =
       "![Local](assets/a.png)\n\n![Remote](https://example.com/a.png)\n\n```md\n![Code](assets/a.png)\n```";

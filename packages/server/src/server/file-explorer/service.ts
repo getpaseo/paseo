@@ -102,6 +102,10 @@ const BINARY_MIME_TYPES: Record<string, string> = {
   ".gz": "application/gzip",
   ".mp3": "audio/mpeg",
   ".mp4": "video/mp4",
+  ".m4v": "video/x-m4v",
+  ".mov": "video/quicktime",
+  ".ogv": "video/ogg",
+  ".webm": "video/webm",
   ".woff2": "font/woff2",
 };
 
