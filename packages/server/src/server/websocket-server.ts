@@ -893,7 +893,7 @@ export class VoiceAssistantWebSocketServer {
             })
           : await sendPreparedPromptToAgent({
               ...send,
-              replaceRunning: batch.activeTurnBehavior === "interrupt",
+              replaceRunning: batch.replaceRunning,
               sessionMode: batch.sessionMode,
               runOptions: { clientMessageId: batch.messageIds[0] },
             });

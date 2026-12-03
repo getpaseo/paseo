@@ -72,6 +72,8 @@ interface Admitted extends QueuedContent {
   urgency: QueuedMessageUrgency | null;
   /** A Stop found it in the queue. It waits for a prompt admitted after that Stop. */
   held: boolean;
+  /** True when explicitly released by Send now (`promote`) and allowed to replace a non-steering turn. */
+  promoted: boolean;
   outOfBandDeclined: boolean;
   /** Settles once the store holds it. Nothing dispatches it before that. */
   saved: Promise<void>;
@@ -119,6 +121,8 @@ interface DispatchRequest {
   uploadedImages: readonly UploadedImage[];
   activeTurnBehavior: "steer" | "interrupt";
   idleOnly: boolean;
+  /** True when this batch may interrupt/replace an active turn if steering is unavailable. */
+  replaceRunning: boolean;
   /**
    * Claim this exact prompt at provider admission. A withdrawn message or a Stop that reached
    * the recipient first invalidates it.
@@ -520,8 +524,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     idleOnly: boolean,
     stopped: () => boolean,
     activeTurnBehavior?: QueuedMessageUrgency,
+    allowReplace = false,
   ): DispatchRequest {
     const messages = messagesOf(batch);
+    const resolvedBehavior =
+      activeTurnBehavior ??
+      (messages.some((message) => message.urgency === "interrupt") ? "interrupt" : "steer");
     return {
       recipientId,
       idleOnly,
@@ -534,9 +542,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       prompt: formatBatch(batch),
       uploadedImages: uploadedImagesOf(batch),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
-      activeTurnBehavior:
-        activeTurnBehavior ??
-        (messages.some((message) => message.urgency === "interrupt") ? "interrupt" : "steer"),
+      activeTurnBehavior: resolvedBehavior,
+      replaceRunning: !idleOnly && (resolvedBehavior === "interrupt" || allowReplace),
       // Every message in a batch belongs to one compatible mode group.
       sessionMode: messages.findLast((message) => message.sessionMode)?.sessionMode,
       providerSwitch: messages[0]?.providerSwitch,
@@ -688,7 +695,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   async function clearUrgency(recipientId: string, messages: Admitted[]): Promise<void> {
     if (!messages.length) return;
-    for (const message of messages) message.urgency = null;
+    for (const message of messages) {
+      message.urgency = null;
+      message.promoted = false;
+    }
     const ids = idsOf(messages);
     await write(store.clearUrgency(recipientId, ids), recipientId, ids);
   }
@@ -716,7 +726,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       await handBack(recipientId, messages);
       // A non-replacing steer that found a busy/non-steering turn drops its urgency so it
       // waits for turn end rather than spinning immediately.
-      if (!request.idleOnly && request.activeTurnBehavior === "steer") {
+      if (!request.idleOnly && !request.replaceRunning && request.activeTurnBehavior === "steer") {
         await clearUrgency(recipientId, messages);
       }
       return "done";
@@ -742,6 +752,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     idleOnly: boolean,
     stopped: () => boolean,
     activeTurnBehavior?: QueuedMessageUrgency,
+    allowReplace = false,
   ): Promise<void> {
     for (;;) {
       const prepared = await prepare(recipientId, batch);
@@ -754,7 +765,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         await handBack(recipientId, messages);
         continue;
       }
-      const request = requestFor(recipientId, dispatching, idleOnly, stopped, activeTurnBehavior);
+      const request = requestFor(
+        recipientId,
+        dispatching,
+        idleOnly,
+        stopped,
+        activeTurnBehavior,
+        allowReplace,
+      );
       try {
         for (const message of messages) message.beforeDispatch?.();
         const disposition = await dependencies.dispatch(request);
@@ -837,20 +855,26 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const behavior: QueuedMessageUrgency = prefix.some((message) => message.urgency === "interrupt")
       ? "interrupt"
       : "steer";
-    // Agent and finish steers must not sweep human-queued items sitting ahead of them.
-    // Explicit interrupts and human-urgent triggers (promote or direct provider switch) release prefix in order.
-    const releasesHumanQueue =
+    // Agent and finish steers must not sweep human-queued items sitting ahead of them, and wait
+    // until turn end when the provider cannot steer. Explicit interrupts, Send now promotions,
+    // and direct provider switches release the prefix in order and may replace the active turn.
+    const replaceActiveTurn =
       behavior === "interrupt" ||
-      prefix.some((message) => isUrgent(message) && message.source === null);
-    const released = releasesHumanQueue
+      prefix.some((message) => isUrgent(message) && (message.promoted || message.source === null));
+    const released = replaceActiveTurn
       ? segment
       : segment.filter((message) => !isHumanQueued(message));
     const [head] = released;
     if (!head) return false;
     const now = head.providerSwitch ? [head] : (modeGroups(released)[0] ?? []);
-    // A non-steering provider keeps steer messages queued until the running turn ends rather
-    // than interrupting it. Explicit interrupts still replace the active turn.
-    if (isRunning(recipientId) && behavior === "steer" && !canSteer(recipientId)) {
+    // A non-steering provider keeps agent/finish steer messages queued until turn end rather
+    // than interrupting it. Human promotions ("Send now") and interrupts still replace it.
+    if (
+      isRunning(recipientId) &&
+      behavior === "steer" &&
+      !replaceActiveTurn &&
+      !canSteer(recipientId)
+    ) {
       await clearUrgency(recipientId, released);
       return false;
     }
@@ -859,7 +883,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const nowIds = new Set(idsOf(now));
     const deferred = prefix.filter((message) => isUrgent(message) && !nowIds.has(message.id));
     await clearUrgency(recipientId, deferred);
-    await deliver(recipientId, now, false, stopped, behavior);
+    await deliver(recipientId, now, false, stopped, behavior, replaceActiveTurn);
     return true;
   }
 
@@ -923,7 +947,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const running = isRunning(recipientId);
     if (running) inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
     const hasSteerableUrgent = inbox.messages.some(
-      (message) => isUrgent(message) && (message.urgency === "interrupt" || canSteer(recipientId)),
+      (message) =>
+        isUrgent(message) &&
+        (message.urgency === "interrupt" ||
+          message.promoted ||
+          message.source === null ||
+          canSteer(recipientId)),
     );
     const hasOfferable = Boolean(dependencies.tryRunOutOfBand) && inbox.messages.some(isOfferable);
     if (running && !hasOfferable && !hasSteerableUrgent) return;
@@ -995,6 +1024,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       resolve,
       reject,
       state: "queued",
+      promoted: false,
       outOfBandDeclined: false,
       saved: Promise.resolve(),
       persisted: false,
@@ -1092,6 +1122,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     inbox.stops++;
     for (const message of inbox.messages) {
       message.urgency = null;
+      message.promoted = false;
       message.held = true;
     }
     void write(store.markHeld(recipientId), recipientId);
@@ -1413,6 +1444,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         if (!promoted.has(message.id)) continue;
         message.urgency = urgency;
         message.held = false;
+        message.promoted = true;
       }
       inbox.cancelTimer();
       inbox.cancelCap();

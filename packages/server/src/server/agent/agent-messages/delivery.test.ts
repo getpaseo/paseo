@@ -3592,3 +3592,51 @@ test("deliver preserves queued batches across AgentTurnBusyError on steer and tr
   expect(sent).toEqual([{ ids: ["steer-1", "msg-2"], idleOnly: false }]);
   await delivery.close();
 });
+
+test("promote (Send now) with steer on a non-steering provider still replaces the running turn", async () => {
+  const sent: Array<{ ids: readonly string[]; behavior: string; replaceRunning: boolean }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    canSteer: () => false,
+    dispatch: async (request) => {
+      sent.push({
+        ids: request.messageIds,
+        behavior: request.activeTurnBehavior,
+        replaceRunning: request.replaceRunning,
+      });
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const userQueued = await delivery.enqueue({
+    recipientId: "acp-agent",
+    messageId: "human-q1",
+    text: "User queued prompt",
+    activeTurnBehavior: "queue",
+  });
+  const finishQueued = await delivery.enqueue({
+    recipientId: "acp-agent",
+    messageId: "finish-q1",
+    source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+    text: "Worker finished",
+    activeTurnBehavior: "steer",
+  });
+
+  // Auto finish steer fell back to queue on non-steering ACP; nothing sent yet.
+  expect(sent).toEqual([]);
+
+  // Human clicks "Send now" (promote with composer default "steer") on human-q1 and later finish-q1.
+  await expect(delivery.promote("acp-agent", "human-q1", "steer")).resolves.toBe("promoted");
+  await expect(userQueued.dispatched).resolves.toBe("turn_started");
+  expect(sent[0]).toEqual({ ids: ["human-q1"], behavior: "steer", replaceRunning: true });
+
+  await expect(delivery.promote("acp-agent", "finish-q1", "steer")).resolves.toBe("promoted");
+  await expect(finishQueued.dispatched).resolves.toBe("turn_started");
+  expect(sent[1]).toEqual({ ids: ["finish-q1"], behavior: "steer", replaceRunning: true });
+
+  await delivery.close();
+});
