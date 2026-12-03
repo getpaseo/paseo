@@ -450,7 +450,7 @@ the message is queued, so any device can open a row's attachments.
 
 Rows take these commands:
 
-- **Send now** promotes the row with your send behavior setting: `steer`, otherwise `interrupt`.
+- **Send now** promotes the row as `interrupt` when your send behavior setting is `interrupt`, and as `steer` otherwise (including `queue`, where the row is already waiting and Send now should not cancel the turn).
 - **Edit** is offered on your own messages only. It withdraws the row, then replaces the composer
   draft with its text and attachments, and stages the row's provider switch again. If the host
   already started sending the row, the draft stays as it is.
