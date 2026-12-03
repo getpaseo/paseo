@@ -2,6 +2,13 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
+  hostInputDropped: {
+    terminal: "L’hôte est occupé et a ignoré une partie de la saisie du terminal",
+    voice: "L’hôte est occupé et a ignoré une partie de l’audio vocal",
+    routed: "L’hôte est occupé et a ignoré une partie des données de session routées",
+    push: "L’hôte est occupé et a ignoré l’inscription aux notifications push",
+    generic: "L’hôte est occupé et a ignoré une partie des entrées",
+  },
   pluginCombobox: {
     searching: "Recherche…",
     empty: "Aucun résultat",

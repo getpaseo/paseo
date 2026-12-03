@@ -9932,6 +9932,46 @@ test("sends worktree target and autoArchive in create_agent_request", async () =
   await expect(createPromise).rejects.toThrow("worktree auto archive sentinel");
 });
 
+test("emits a resource limit notice only for an uncorrelated requestless error", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "resource-limit-notice",
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen();
+  await connecting;
+
+  const listener = vi.fn();
+  const unsubscribe = client.subscribe(listener);
+  const requestId = "resource_limit:terminal_input";
+  const requestType = "terminal_input";
+  const error = "Too many concurrent requests";
+  const sendError = (id: string, code: string) =>
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "rpc_error",
+        payload: { requestId: id, requestType, error, code },
+      }),
+    );
+
+  const request = client.getDaemonConfig(requestId);
+  sendError(requestId, "resource_limit");
+  await expect(request).rejects.toMatchObject({ requestId, code: "resource_limit" });
+  sendError(requestId, "handler_error");
+  sendError("ordinary-request", "resource_limit");
+  expect(listener).not.toHaveBeenCalled();
+
+  sendError(requestId, "resource_limit");
+  expect(listener.mock.calls).toEqual([[{ type: "resource_limit_notice", requestType }]]);
+  unsubscribe();
+  sendError(requestId, "resource_limit");
+  expect(listener).toHaveBeenCalledTimes(1);
+});
+
 test("ordinary lifecycle queues new calls, distinguishes submitted outcomes, and never resends lost requests", async () => {
   const transports = [createMockTransport(), createMockTransport(), createMockTransport()];
   let attempt = 0;

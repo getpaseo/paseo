@@ -2,6 +2,13 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
+  hostInputDropped: {
+    terminal: "Хост занят и отбросил часть ввода в терминале",
+    voice: "Хост занят и отбросил часть голосового ввода",
+    routed: "Хост занят и отбросил часть данных перенаправленной сессии",
+    push: "Хост занят и отбросил запрос на регистрацию push-уведомлений",
+    generic: "Хост занят и отбросил часть ввода",
+  },
   pluginCombobox: {
     searching: "Поиск…",
     empty: "Нет результатов",

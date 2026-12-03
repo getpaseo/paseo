@@ -2,6 +2,13 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
+  hostInputDropped: {
+    terminal: "호스트가 사용 중이어서 일부 터미널 입력이 누락되었습니다",
+    voice: "호스트가 사용 중이어서 일부 음성 입력이 누락되었습니다",
+    routed: "호스트가 사용 중이어서 일부 라우팅된 세션 데이터가 누락되었습니다",
+    push: "호스트가 사용 중이어서 푸시 알림 등록 요청이 누락되었습니다",
+    generic: "호스트가 사용 중이어서 일부 입력이 누락되었습니다",
+  },
   pluginCombobox: {
     searching: "검색 중…",
     empty: "결과 없음",
