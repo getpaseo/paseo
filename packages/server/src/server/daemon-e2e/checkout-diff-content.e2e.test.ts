@@ -4,11 +4,168 @@ import { rm, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { WebSocket } from "ws";
+import {
+  DaemonClient as SdkClient,
+  type WebSocketLike,
+} from "@getpaseo/client/internal/daemon-client";
+import type { DiffState, OwnedSubscription } from "@getpaseo/client";
 import { expect, test } from "vitest";
 import { createDaemonTestContext } from "../test-utils/index.js";
+import { withTimeout } from "../../utils/promise-timeout.js";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
+}
+
+// Opt in to compare two draining viewers with a peer that stops reading for 1.5 s.
+test.runIf(process.env.PASEO_SHARED_DIFF_BENCH === "1").each([0, 1500])(
+  "benchmarks shared diff delivery and terminal echo with a %i ms peer pause",
+  async (pauseMs) => {
+    const ctx = await createDaemonTestContext();
+    const cwd = mkdtempSync(join(tmpdir(), "shared-diff-bench-"));
+    let socket: WebSocket | undefined;
+    const peer = new SdkClient({
+      url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
+      clientId: "shared-diff-peer",
+      webSocketFactory(url, options) {
+        socket = new WebSocket(url, options?.protocols, { headers: options?.headers });
+        return socket as unknown as WebSocketLike;
+      },
+    });
+    let resume: ReturnType<typeof setTimeout> | undefined;
+    try {
+      git(cwd, "init", "-b", "main");
+      git(
+        cwd,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+      );
+      const fileCount = 128;
+      for (let file = 0; file < fileCount; file++) {
+        const lines = Array.from(
+          { length: 180 },
+          (_, n) => `export const fn${n} = (s: string) => ({ key: s, value: ${file} });\n`,
+        );
+        writeFileSync(join(cwd, file + ".ts"), lines.join(""));
+      }
+      git(cwd, "add", ".");
+      const tree = git(cwd, "write-tree").trim();
+      git(cwd, "read-tree", "HEAD");
+
+      const { workspace } = await ctx.client.openProject(cwd);
+      if (!workspace) throw new Error("Missing benchmark workspace");
+      const { terminal } = await ctx.client.createTerminal(cwd, "echo", undefined, {
+        workspaceId: workspace.id,
+      });
+      if (!terminal) throw new Error("Missing benchmark terminal");
+      await ctx.client.subscribeTerminal(terminal.id);
+      await peer.connect();
+      const compare = { cwd, base: { kind: "rev", rev: "HEAD" }, head: { kind: "index" } } as const;
+      const fast = ctx.client.observeDiff(compare);
+      const slow = peer.observeDiff(compare);
+      await Promise.all([waitForCompleteDiff(fast, 0), waitForCompleteDiff(slow, 0)]);
+      await terminalEchoMs(ctx.client, terminal.id, "z");
+
+      if (pauseMs) {
+        const connected = socket;
+        if (!connected) throw new Error("Missing peer socket");
+        connected.pause();
+        resume = setTimeout(() => connected.resume(), pauseMs);
+      }
+      const start = performance.now();
+      const initialRss = process.memoryUsage.rss();
+      let peakRss = initialRss;
+      const measurement = new AbortController();
+      const memorySample = setInterval(() => {
+        peakRss = Math.max(peakRss, process.memoryUsage.rss());
+      }, 10);
+      const echo: number[] = [];
+      try {
+        const [fastAt, slowAt] = await Promise.all([
+          waitForCompleteDiff(fast, fileCount).finally(() => {
+            measurement.abort();
+          }),
+          waitForCompleteDiff(slow, fileCount),
+          promisify(execFile)("git", ["read-tree", tree], { cwd }),
+          (async () => {
+            while (!measurement.signal.aborted) {
+              const char = String.fromCharCode(97 + (echo.length % 26));
+              echo.push(await terminalEchoMs(ctx.client, terminal.id, char));
+              await delay(8);
+            }
+          })(),
+        ]);
+        expect(echo.length).toBeGreaterThan(0);
+        echo.sort((a, b) => a - b);
+        const directory = join(import.meta.dirname, "../../../../../.artifacts/diff-subscription");
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(
+          join(directory, `shared-viewers-${pauseMs}ms.json`),
+          JSON.stringify(
+            {
+              pauseMs,
+              fileCount,
+              fastMs: fastAt - start,
+              peerMs: slowAt - start,
+              echoSamples: echo.length,
+              echoP95Ms: echo[Math.ceil(echo.length * 0.95) - 1],
+              initialMiB: initialRss / 2 ** 20,
+              sampledPeakMiB: peakRss / 2 ** 20,
+            },
+            null,
+            2,
+          ),
+        );
+      } finally {
+        measurement.abort();
+        clearInterval(memorySample);
+      }
+    } finally {
+      clearTimeout(resume);
+      socket?.resume();
+      await peer.close();
+      await ctx.cleanup();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
+
+async function waitForCompleteDiff(subscription: OwnedSubscription<DiffState>, fileCount: number) {
+  let unsubscribe: (() => void) | undefined;
+  const ready = new Promise<number>((resolve, reject) => {
+    unsubscribe = subscription.subscribe({
+      snapshot(state) {
+        if (state.phase === "error") reject(new Error(state.error.message));
+        if (state.phase !== "ready" || state.files.length !== fileCount) return;
+        if (state.diffTooLarge) reject(new Error("Benchmark diff was truncated"));
+        else resolve(performance.now());
+      },
+      update() {},
+    });
+  });
+  return withTimeout(ready, 30_000, "Incomplete benchmark diff").finally(() => unsubscribe?.());
+}
+
+async function terminalEchoMs(client: SdkClient, id: string, char: string) {
+  const start = performance.now();
+  const echo = client.waitForTerminalStreamEvent(
+    (event) =>
+      event.terminalId === id && event.type === "output" && event.data.includes(char.charCodeAt(0)),
+  );
+  client.sendTerminalInput(id, { type: "input", data: char });
+  await echo;
+  return performance.now() - start;
 }
 
 test.each(["uncommitted", "base", "commit"] as const)(
@@ -350,7 +507,6 @@ interface DiffWireResult {
   entryCount: number;
 }
 async function openDiffWireProbe(port: number, cwd: string) {
-  const { WebSocket } = await import("ws");
   const { decodeDiffFrame, DiffOpcode } = await import("@getpaseo/protocol/binary-frames/index");
   const activeSocket = new WebSocket(`ws://127.0.0.1:${port}/ws`);
   await new Promise<void>((resolve, reject) => {

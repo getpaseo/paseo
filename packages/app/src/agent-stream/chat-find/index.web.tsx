@@ -58,6 +58,7 @@ export function ChatFind({
   epoch,
   rewindSeq,
   items,
+  head,
   viewportRef,
   revealLoadedMessage,
   visibleMessageIds,
@@ -96,8 +97,9 @@ export function ChatFind({
   );
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
   useEffect(() => {
-    model.updateHistory(epoch, items, rewindSeq);
-  }, [model, epoch, items, rewindSeq]);
+    if (state.open)
+      model.updateHistory(epoch, head.length ? [...items, ...head] : items, rewindSeq);
+  }, [model, state.open, epoch, items, head, rewindSeq]);
   useEffect(() => () => model.close(), [model]);
   useEffect(() => {
     if (!active) model.close();

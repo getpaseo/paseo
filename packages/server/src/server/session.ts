@@ -5501,8 +5501,8 @@ export class Session {
       }
       await unarchiveAgentState(this.agentStorage, this.agentManager, snapshot.id);
       await this.agentUpdates.forwardLiveAgent(snapshot);
-      const timelineSize = (await this.agentManager.getTimeline(snapshot.id)).length;
       if (requestId) {
+        const timelineSize = await this.agentManager.getTimelineSize(snapshot.id);
         const agentPayload = await this.buildAgentPayload(snapshot);
         this.emit({
           type: "status",
@@ -5643,8 +5643,8 @@ export class Session {
       }
       const { snapshot, reconciled } = await refresh;
       await this.agentUpdates.forwardLiveAgent(this.agentManager.getAgent(agentId) ?? snapshot);
-      const timelineSize = (await this.agentManager.getTimeline(agentId)).length;
       if (requestId) {
+        const timelineSize = await this.agentManager.getTimelineSize(agentId);
         this.emit({
           type: "status",
           payload: {

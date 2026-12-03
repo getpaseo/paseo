@@ -40,6 +40,7 @@ Terminal frames share the daemon main event loop with all agent traffic. The `ev
 - **Browser perf specs (user-perceived path):** gated behind `PASEO_TERMINAL_PERF_E2E=1` —
   `packages/app/e2e/browser/terminal-performance.spec.ts` and `packages/app/e2e/browser/terminal-keystroke-stress.spec.ts` (per-stage keydown→xterm-commit breakdown under mock-agent load). Healthy: keydown→commit p50 ~18ms under 600-key burst.
 - **Production:** grep `daemon.log` for `ws_runtime_metrics` and read `eventLoopDelay` + `bufferedAmount`.
+- **Two viewers of one Git diff:** From `packages/server`, run `PASEO_SHARED_DIFF_BENCH=1 npx vitest run src/server/daemon-e2e/checkout-diff-content.e2e.test.ts -t "benchmarks shared diff" --bail=1`. Both clients subscribe before the index changes. The second client drains normally in the control and pauses reads for 1.5 s in the other run. `.artifacts/diff-subscription/shared-viewers-*ms.json` records each viewer's completion time, p95 terminal echo on the fast socket until its diff completes, and sampled RSS for the process hosting the test daemon and clients.
 - **Git pressure:** the same log line includes `git.commands` (limiter occupancy, queue age,
   queue wait, execution time, failures, timeouts, and top operations),
   `git.workspaceService` (daemon-global Git observer ownership), and per-session workspace Git

@@ -12,6 +12,7 @@ export interface ChatFindProps {
   /** The sequence number of the latest rewind applied to this history, if any. */
   rewindSeq: number | null;
   items: StreamItem[];
+  head: StreamItem[];
   viewportRef: RefObject<StreamViewportHandle | null>;
   revealLoadedMessage(messageId: string): boolean;
   visibleMessageIds: MountedMessageIds;

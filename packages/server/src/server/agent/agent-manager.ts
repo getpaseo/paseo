@@ -1932,6 +1932,13 @@ export class AgentManager {
     return rows.map((row) => row.item);
   }
 
+  async getTimelineSize(id: string): Promise<number> {
+    const agentId = validateAgentId(id, "getTimelineSize");
+    const head = await this.timeline.describe({ agentId });
+    if (!head) throw new Error(`Unknown agent '${agentId}'`);
+    return head.size;
+  }
+
   async getTimelineRows(id: string): Promise<AgentTimelineRow[]> {
     await this.requireHistory(id);
     return await this.timeline.readRows({ agentId: id });

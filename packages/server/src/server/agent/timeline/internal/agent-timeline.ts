@@ -271,8 +271,7 @@ export class AgentTimeline {
       if (head.rewind) return { kind: "rewind_open" };
       if (head.providerSwitch) return { kind: "provider_switch_open" };
       const plan = planProviderHistory({
-        rows: await this.backendFor(scope).readRows(scope),
-        prompts: await this.prompts(scope),
+        promptRows: await this.backendFor(scope).promptRows(scope),
         provider: entries.map(providerHistoryEntry),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });

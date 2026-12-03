@@ -111,6 +111,7 @@ export class ChatFindModel {
   };
   readonly close = () => {
     this.cancel();
+    this.items = [];
     this.publish({ open: false, phase: "idle", selectedItemId: null, count: 0, failure: null });
   };
   readonly setQuery = (query: string) => {

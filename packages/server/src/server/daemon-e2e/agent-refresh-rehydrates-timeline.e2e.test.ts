@@ -150,7 +150,7 @@ describe("daemon E2E - Reload agent brings in what the on-disk session added", (
       "utf8",
     );
 
-    await client.refreshAgent(imported.id);
+    const refreshed = await client.refreshAgent(imported.id);
 
     const after = await client.fetchAgentTimeline(imported.id, {
       direction: "tail",
@@ -161,6 +161,7 @@ describe("daemon E2E - Reload agent brings in what the on-disk session added", (
     expect(afterText).toContain("second hello");
     expect(afterText).toContain("second reply");
     expect(after.entries.length).toBeGreaterThan(countBefore);
+    expect(refreshed.timelineSize).toBe(after.entries.length);
     // The kept rows are the same rows, so cursors clients hold stay valid.
     expect(after.epoch).toBe(epochBefore);
     expect(after.entries.slice(0, countBefore)).toEqual(before.entries);

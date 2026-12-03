@@ -31,7 +31,7 @@ export type ImportSessionAgentManager = AgentLoaderManager &
     AgentManager,
     | "archiveSnapshot"
     | "closeAgent"
-    | "getTimeline"
+    | "getTimelineSize"
     | "importProviderSession"
     | "notifyAgentState"
     | "unarchiveSnapshot"
@@ -250,7 +250,7 @@ async function importProviderSessionNow(
       });
       return {
         snapshot,
-        timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
+        timelineSize: await input.agentManager.getTimelineSize(snapshot.id),
       };
     } catch (error) {
       await rollbackArchivedImport(input, archivedRecord, archivedRecord.archivedAt);
@@ -269,7 +269,7 @@ async function importProviderSessionNow(
 
   return {
     snapshot,
-    timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
+    timelineSize: await input.agentManager.getTimelineSize(snapshot.id),
   };
 }
 

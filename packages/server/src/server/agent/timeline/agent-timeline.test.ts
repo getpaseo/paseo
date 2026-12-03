@@ -1364,7 +1364,8 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
   });
 
   it("acknowledges provider prompts that replay with a client ID", async () => {
-    const timeline = new AgentTimeline(new DeferredTimelineBackend(create()));
+    const backend = new DeferredTimelineBackend(create());
+    const timeline = new AgentTimeline(backend);
     const steer = (id: string): TimelineEntry => ({
       item: { type: "user_message", messageId: id, clientMessageId: `client-${id}`, text: id },
     });
@@ -1379,6 +1380,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     expect(await timeline.reconcileProviderHistory(scope, continued)).toEqual({
       kind: "unchanged",
     });
+    expect(backend.readRowsCalls).toBe(0);
     expect((await timeline.readRows(scope))[4]).toMatchObject({
       item: { messageId: "c", clientMessageId: "client-c" },
       providerMessageId: "c",
