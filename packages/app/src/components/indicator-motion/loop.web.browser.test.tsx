@@ -60,14 +60,14 @@ function mountIndicators(): { ring: Animation; shimmer: Animation } {
 }
 
 /**
- * Every timeline time, on the microsecond marks a browser stamps frames at, around each of the
- * grid's next `boundaries` step boundaries, at which one of the two loops turned over and the other
- * did not.
+ * Steps through every timeline time, on the microsecond marks a browser stamps frames at, around
+ * each of the grid's next `boundaries` step boundaries. Reports how often each loop turned over and
+ * the times at which one of the two turned over and the other did not.
  */
-function framesTurningOneLoop(
+function sweepBoundaries(
   loops: { ring: Animation; shimmer: Animation },
   boundaries: number,
-): number[] {
+): { ringTurnovers: number; shimmerTurnovers: number; turningOneLoop: number[] } {
   const elements = {
     ring: loops.ring.effect as KeyframeEffect,
     shimmer: loops.shimmer.effect as KeyframeEffect,
@@ -88,7 +88,7 @@ function framesTurningOneLoop(
   };
 
   const firstStep = Math.ceil(startTimes.shimmer / INDICATOR_STEP_MS) + 1;
-  const mismatches: number[] = [];
+  const turnovers = { ringTurnovers: 0, shimmerTurnovers: 0, turningOneLoop: [] as number[] };
   for (let step = firstStep; step < firstStep + boundaries; step += 1) {
     const boundaryUs = Math.round(step * INDICATOR_STEP_MS * 1000);
     let previous = showAt((boundaryUs - 20) / 1000);
@@ -96,17 +96,24 @@ function framesTurningOneLoop(
       const current = showAt(frameUs / 1000);
       const ringTurned = current.ring !== previous.ring;
       const shimmerTurned = current.shimmer !== previous.shimmer;
+      if (ringTurned) turnovers.ringTurnovers += 1;
+      if (shimmerTurned) turnovers.shimmerTurnovers += 1;
       if (ringTurned !== shimmerTurned) {
-        mismatches.push(frameUs / 1000);
+        turnovers.turningOneLoop.push(frameUs / 1000);
       }
       previous = current;
     }
   }
-  return mismatches;
+  return turnovers;
 }
 
 it("turns loops of different lengths over on the same frame, whenever the frame is stamped", () => {
   const loops = mountIndicators();
 
-  expect(framesTurningOneLoop(loops, 300)).toEqual([]);
+  // Each loop turns over once at every boundary, and never on a frame without the other.
+  expect(sweepBoundaries(loops, 300)).toEqual({
+    ringTurnovers: 300,
+    shimmerTurnovers: 300,
+    turningOneLoop: [],
+  });
 });
