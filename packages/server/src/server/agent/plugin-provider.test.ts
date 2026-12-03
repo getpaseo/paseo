@@ -4436,7 +4436,7 @@ test("surfaces inline session.runtime_failed before session.prompt_result withou
         sessionId: input.sessionId,
         error: {
           message:
-            "Provider IPC message exceeds 67108864 bytes. Start a new thread or reduce the provider response size.",
+            "Provider stdout line exceeds 67108864 bytes. Start a new thread or reduce the provider response size.",
         },
       });
       emit({
