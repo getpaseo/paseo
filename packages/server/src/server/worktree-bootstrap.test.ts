@@ -679,6 +679,47 @@ describe("runWorktreeAutoTerminals", () => {
     expect(createTerminalCalls[0]?.env).not.toHaveProperty("PASEO_SERVICE_DEV_URL");
   });
 
+  it("releases an idle suppressed service lease before legacy per-service allocation", async () => {
+    const workspaceId = repoDir;
+    commitPaseoConfig({
+      worktree: { servicePorts: { range: "43000-43000" } },
+      scripts: {
+        dev: { type: "service", command: "./bin/legacy-dev" },
+        api: { type: "service", command: "./bin/api" },
+      },
+    });
+    await ensureWorkspaceServicePortPlan({
+      workspaceId,
+      services: [{ scriptName: "dev" }],
+      allocatePort: async () => 43_000,
+    });
+    onTestFinished(() => releaseWorkspaceServicePortPlan(workspaceId));
+    expect(getAllReservedWorkspaceServicePorts().has(43_000)).toBe(true);
+
+    const createTerminalCalls: CreateTerminalCall[] = [];
+    const result = await spawnWorkspaceScript({
+      repoRoot: repoDir,
+      workspaceId,
+      branchName: "feature-superseded-service",
+      scriptName: "api",
+      suppressedScriptNames: new Set(["dev"]),
+      runtimeStore: new WorkspaceScriptRuntimeStore(),
+      terminalManager: createStubTerminalManager(createTerminalCalls),
+    });
+
+    expect(result.port).toBe(43_000);
+    expect(createTerminalCalls[0]?.env).toMatchObject({ PASEO_PORT: "43000" });
+    expect(createTerminalCalls[0]?.env).not.toHaveProperty("PASEO_SERVICE_DEV_PORT");
+    const plan = await ensureWorkspaceServicePortPlan({
+      workspaceId,
+      services: [],
+      allocatePort: async () => {
+        throw new Error("Reading the existing plan must not allocate");
+      },
+    });
+    expect(plan).toEqual(new Map([["api", 43_000]]));
+  });
+
   it("releases an idle suppressed service lease before allocating a script block", async () => {
     const workspaceId = "workspace-script-superseded-idle-service";
     commitPaseoConfig({

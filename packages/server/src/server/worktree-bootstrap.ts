@@ -535,12 +535,6 @@ async function resolveWorkspaceScriptRuntimeEnvironment(params: {
   allocation: PaseoServicePortAllocation | undefined;
   excludedPorts: (idleServiceNames: ReadonlySet<string>) => ReadonlySet<number>;
 }): Promise<WorkspaceRuntimeEnvironment | null> {
-  // Existing servicePorts range/portScript settings allocate individual
-  // services. A block is an explicit opt-in for ordinary scripts and services;
-  // launches always request one through their own manager.
-  if (!params.workspaceRuntimeEnvironment || params.allocation?.blockSize === undefined) {
-    return null;
-  }
   const visible = params.suppressedScriptNames?.size
     ? (
         await Promise.all(
@@ -569,6 +563,12 @@ async function resolveWorkspaceScriptRuntimeEnvironment(params: {
   // A project launch supersedes idle service definitions, including leases
   // planned before the config changed. Running and closing owners keep theirs.
   await releaseWorkspaceServicePorts(params.workspaceId, idleServiceNames);
+  // Existing servicePorts range/portScript settings allocate individual
+  // services. A block is an explicit opt-in for ordinary scripts and services;
+  // launches always request one through their own manager.
+  if (!params.workspaceRuntimeEnvironment || params.allocation?.blockSize === undefined) {
+    return null;
+  }
   return await params.workspaceRuntimeEnvironment.ensure({
     workspaceId: params.workspaceId,
     cwd: params.cwd,
