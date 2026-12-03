@@ -96,6 +96,28 @@ describe("app visit history", () => {
     expect(history.move(-1, fourth, available)).toEqual({ visit: first, navigateRoute: false });
   });
 
+  it("retries the same direction when a terminal lookup rejects a replay and preserves Forward", () => {
+    const history = historyFromVisits(first, third, second);
+    const terminalReplay = history.move(-1, second, available)!;
+    expect(terminalReplay.visit).toEqual(third);
+    expect(history.retryReplay(terminalReplay)).toBe(true);
+    expect(history.isCurrentReplay(terminalReplay)).toBe(false);
+
+    expect(history.takeNext(second, (visit) => visit !== third)?.visit).toEqual(first);
+    history.record(first);
+    expect(history.move(1, first, (visit) => visit !== third)?.visit).toEqual(second);
+  });
+
+  it("ignores a terminal lookup that completes after a deliberate visit", () => {
+    const history = historyFromVisits(first, third, second);
+    const terminalReplay = history.move(-1, second, available)!;
+    history.record(fourth);
+
+    expect(history.isCurrentReplay(terminalReplay)).toBe(false);
+    expect(history.retryReplay(terminalReplay)).toBe(false);
+    expect(history.move(-1, fourth, available)?.visit).toEqual(second);
+  });
+
   it("returns to the last workspace visit from outside a workspace", () => {
     const history = historyFromVisits(first, second);
 

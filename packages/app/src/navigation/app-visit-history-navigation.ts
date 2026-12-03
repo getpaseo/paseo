@@ -14,8 +14,10 @@ import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import {
   appVisitHistory,
+  type ActiveVisitRoute,
   type AppVisit,
   type AppVisitDirection,
+  type AppVisitReplay,
   type WorkspaceVisit,
 } from "./app-visit-history";
 
@@ -56,10 +58,21 @@ export function useRecordWorkspaceVisit({
   }, [routeFocused, workspaceExists, layoutHydrated, hasPendingOpen, serverId, workspaceId, tabId]);
 }
 
-function replayNextVisit(activeRoute: Parameters<typeof appVisitHistory.takeNext>[0]): void {
+function isMainPaneTab(
+  layout: ReturnType<typeof useWorkspaceLayoutStore.getState>,
+  workspaceKey: string,
+  tabId: string,
+): boolean {
+  // The history observer follows the focused workspace pane. Explorer selection is independent.
+  const destination = layout.getTabDestination(workspaceKey, tabId);
+  return destination?.kind === "pane" && destination.host === "main";
+}
+
+function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<AppVisit>()): void {
   const sessions = useSessionStore.getState().sessions;
   const layout = useWorkspaceLayoutStore.getState();
   const replay = appVisitHistory.takeNext(activeRoute, (candidate) => {
+    if (skippedVisits.has(candidate)) return false;
     if (candidate.kind === "plugin") {
       const plugin = pluginRegistry
         .getSnapshot()
@@ -77,9 +90,7 @@ function replayNextVisit(activeRoute: Parameters<typeof appVisitHistory.takeNext
     if (!workspace || !key) return false;
     if (!candidate.tabId) return layout.getWorkspaceTabs(key).length === 0;
 
-    // The history observer follows the focused workspace pane. Explorer selection is independent.
-    const destination = layout.getTabDestination(key, candidate.tabId);
-    if (destination?.kind !== "pane" || destination.host !== "main") return false;
+    if (!isMainPaneTab(layout, key, candidate.tabId)) return false;
 
     const target = layout
       .getWorkspaceTabs(key)
@@ -94,6 +105,57 @@ function replayNextVisit(activeRoute: Parameters<typeof appVisitHistory.takeNext
   });
   if (!replay) return;
 
+  const confirmation = replay.visit.kind === "workspace" && confirmTerminalVisit(replay.visit);
+  if (!confirmation) {
+    applyReplay(replay);
+    return;
+  }
+  void finishTerminalReplay(replay, confirmation, activeRoute, skippedVisits);
+}
+
+async function finishTerminalReplay(
+  replay: AppVisitReplay,
+  confirmation: Promise<boolean>,
+  activeRoute: ActiveVisitRoute,
+  skippedVisits: Set<AppVisit>,
+): Promise<void> {
+  if (await confirmation) {
+    if (appVisitHistory.isCurrentReplay(replay)) applyReplay(replay);
+  } else if (appVisitHistory.retryReplay(replay)) {
+    skippedVisits.add(replay.visit);
+    replayNextVisit(activeRoute, skippedVisits);
+  }
+}
+
+function confirmTerminalVisit(visit: WorkspaceVisit): Promise<boolean> | null {
+  const key = buildWorkspaceTabPersistenceKey(visit);
+  const { tabId } = visit;
+  if (!key || !tabId) return null;
+  const target = useWorkspaceLayoutStore
+    .getState()
+    .getWorkspaceTabs(key)
+    .find((tab) => tab.tabId === tabId)?.target;
+  if (target?.kind !== "terminal") return null;
+
+  // Hidden workspaces stop observing the terminal list, so a retained tab can outlive its PTY.
+  const session = useSessionStore.getState().sessions[visit.serverId];
+  const workspaceKey = resolveWorkspaceMapKeyByIdentity({
+    workspaces: session?.workspaces,
+    workspaceId: visit.workspaceId,
+  });
+  const directory = workspaceKey ? session?.workspaces.get(workspaceKey)?.workspaceDirectory : null;
+  if (!session?.client || !directory) return Promise.resolve(false);
+  return session.client
+    .listTerminals(directory, undefined, { workspaceId: visit.workspaceId })
+    .then(
+      ({ terminals }) =>
+        terminals.some(({ id }) => id === target.terminalId) &&
+        isMainPaneTab(useWorkspaceLayoutStore.getState(), key, tabId),
+      () => false,
+    );
+}
+
+function applyReplay(replay: AppVisitReplay): void {
   const { visit, navigateRoute } = replay;
   if (visit.kind === "plugin") {
     router.dismissTo(visit.href);

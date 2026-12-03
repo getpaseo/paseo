@@ -8,6 +8,7 @@ import {
   openSessions,
   type ArchiveTabAgent,
 } from "../support/helpers/archive-tab";
+import { clickNewTerminal } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
@@ -170,6 +171,62 @@ test("replays tabs, workspaces and plugin screens in both directions", async ({ 
     });
   } finally {
     await plugins.cleanup();
+    await second.cleanup();
+    await first.cleanup();
+  }
+});
+
+test("skips a terminal closed from another client without losing Forward history", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const first = await seedWorkspace({ repoPrefix: "terminal-history-first-" });
+  const second = await seedWorkspace({ repoPrefix: "terminal-history-second-" });
+  const workspace = (workspaceId: string) => ({ page, serverId: getServerId(), workspaceId });
+  const agentTab = (id: string) =>
+    page.getByTestId(`workspace-tab-agent_${id}`).filter({ visible: true });
+  try {
+    const alpha = await createMockIdleAgent(first.client, {
+      cwd: first.repoPath,
+      workspaceId: first.workspaceId,
+      title: "Alpha",
+    });
+    const beta = await createMockIdleAgent(second.client, {
+      cwd: second.repoPath,
+      workspaceId: second.workspaceId,
+      title: "Beta",
+    });
+    await openWorkspaceWithAgents(page, [beta, alpha]);
+    await switchWorkspaceViaSidebar(workspace(second.workspaceId));
+    await expect(agentTab(beta.id)).toHaveAttribute("aria-selected", "true");
+    await clickNewTerminal(page);
+    const terminalTab = page.locator('[data-testid^="workspace-tab-terminal_"]:visible');
+    await expect(terminalTab).toHaveAttribute("aria-selected", "true");
+    const terminalId = (await terminalTab.getAttribute("data-testid"))!.slice(
+      "workspace-tab-terminal_".length,
+    );
+    await switchWorkspaceViaSidebar(workspace(first.workspaceId));
+    await expect(agentTab(alpha.id)).toHaveAttribute("aria-selected", "true");
+
+    await page.keyboard.press("Alt+[");
+    await expect(terminalTab).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Alt+]");
+    await expect(agentTab(alpha.id)).toHaveAttribute("aria-selected", "true");
+
+    await second.client.killTerminal(terminalId);
+    await expect
+      .poll(async () => {
+        const { terminals } = await second.client.listTerminals(second.repoPath, undefined, {
+          workspaceId: second.workspaceId,
+        });
+        return terminals.map(({ id }) => id);
+      })
+      .not.toContain(terminalId);
+    await page.keyboard.press("Alt+[");
+    await expect(agentTab(beta.id)).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Alt+]");
+    await expect(agentTab(alpha.id)).toHaveAttribute("aria-selected", "true");
+  } finally {
     await second.cleanup();
     await first.cleanup();
   }

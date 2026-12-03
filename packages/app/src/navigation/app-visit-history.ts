@@ -20,7 +20,11 @@ interface PluginScreenVisit extends PluginScreenRoute {
 
 export type AppVisit = WorkspaceVisit | PluginScreenVisit;
 export type AppVisitDirection = -1 | 1;
-type ActiveVisitRoute = ActiveWorkspaceSelection | PluginScreenRoute | null;
+export type ActiveVisitRoute = ActiveWorkspaceSelection | PluginScreenRoute | null;
+export interface AppVisitReplay {
+  visit: AppVisit;
+  navigateRoute: boolean;
+}
 
 const MAX_VISITS = 100;
 
@@ -54,14 +58,16 @@ export function createAppVisitHistory() {
   const visits: AppVisit[] = [];
   let cursor = -1;
   let observed: AppVisit | undefined;
-  let replaying: { visit: AppVisit; index: number } | undefined;
+  let replaying:
+    | { replay: AppVisitReplay; index: number; direction: AppVisitDirection }
+    | undefined;
   const queuedDirections: AppVisitDirection[] = [];
 
   return {
     record(visit: AppVisit) {
       const previous = observed;
       observed = visit;
-      if (replaying && sameVisit(replaying.visit, visit)) {
+      if (replaying && sameVisit(replaying.replay.visit, visit)) {
         cursor = replaying.index;
         replaying = undefined;
         return queuedDirections.length > 0;
@@ -80,12 +86,23 @@ export function createAppVisitHistory() {
       queuedDirections.push(direction);
     },
 
+    isCurrentReplay(replay: AppVisitReplay): boolean {
+      return replaying?.replay === replay;
+    },
+
+    retryReplay(replay: AppVisitReplay): boolean {
+      if (replaying?.replay !== replay) return false;
+      queuedDirections.unshift(replaying.direction);
+      replaying = undefined;
+      return true;
+    },
+
     takeNext(
       activeRoute: ActiveVisitRoute,
       canRestore: (visit: AppVisit) => boolean,
-    ): { visit: AppVisit; navigateRoute: boolean } | null {
+    ): AppVisitReplay | null {
       const current = visits[cursor];
-      if (replaying && canRestore(replaying.visit)) return null;
+      if (replaying && canRestore(replaying.replay.visit)) return null;
       replaying = undefined;
       if (!current) {
         queuedDirections.length = 0;
@@ -105,10 +122,11 @@ export function createAppVisitHistory() {
           const visit = visits[index];
           if ((!returningFromDetour && sameVisit(current, visit)) || !canRestore(visit)) continue;
 
-          replaying = { visit, index };
           const sameActiveWorkspace =
             visit.kind === "workspace" && visitMatchesActiveRoute(visit, activeRoute);
-          return { visit, navigateRoute: !sameActiveWorkspace };
+          const replay = { visit, navigateRoute: !sameActiveWorkspace };
+          replaying = { replay, index, direction };
+          return replay;
         }
       }
       return null;
