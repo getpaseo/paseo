@@ -267,7 +267,7 @@ export function HomepageSponsorsSection() {
     <section aria-labelledby="sponsors-heading">
       <SectionOpener headingId="sponsors-heading" title={t("sponsor.sponsors")} className="mb-10" />
 
-      <ul className="flex flex-wrap items-start gap-x-14 gap-y-8">
+      <ul className="flex flex-wrap items-start gap-x-10 gap-y-8">
         {SPONSORS.map((sponsor) => (
           <li key={sponsor.url}>
             <a
@@ -278,7 +278,7 @@ export function HomepageSponsorsSection() {
             >
               <img src={sponsor.logo.onDark} alt={sponsor.name} className="h-12 w-auto" />
             </a>
-            <p className="mt-2 max-w-72 text-sm text-balance text-white/55">
+            <p className="mt-2 max-w-60 text-sm text-balance text-white/55">
               {sponsor.description}
             </p>
           </li>
@@ -326,7 +326,7 @@ const SPONSORS_PLACEMENTS = {
     heading:
       "gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-extra-muted-foreground",
     heart: "size-3",
-    // Narrower than `page` so two captions and the invitation fit one row in the docs column.
+    // Narrower than `page` so the footer band fits one row on full-width rails and pairs cleanly in the docs column.
     list: "gap-x-10",
     link: "opacity-85 transition-opacity hover:opacity-100",
     logo: "h-9",
