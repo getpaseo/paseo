@@ -1,3 +1,4 @@
+import { useCheckboxSpaceKey } from "@/components/ui/checkbox";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -470,6 +471,7 @@ function DirectFormFields({
     if (isSaving) return;
     onChange(editForm(input, { useTls: !input.useTls }));
   }, [input, isSaving, onChange]);
+  const tlsCheckboxKeyProps = useCheckboxSpaceKey(handleToggleUseTls, isSaving);
   const handleTogglePasswordVisibility = useCallback(() => {
     setIsPasswordVisible((current) => !current);
   }, []);
@@ -530,6 +532,7 @@ function DirectFormFields({
         accessibilityState={useTlsAccessibilityState}
         aria-checked={input.useTls}
         testID="direct-ssl-toggle"
+        {...tlsCheckboxKeyProps}
       >
         <View style={checkboxStyle}>
           {input.useTls ? (
