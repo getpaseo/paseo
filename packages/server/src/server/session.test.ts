@@ -41,7 +41,8 @@ import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
-import { MessageReceipts } from "./message-receipts/index.js";
+import { fingerprintRequest, MessageReceipts } from "./message-receipts/index.js";
+import { AgentRunState, type ForegroundPromptStart } from "./agent/agent-run-state.js";
 import {
   terminalCleanupRecordPath,
   terminalWorkerDirectory,
@@ -6839,6 +6840,7 @@ test("deduplicates repeated command names in list_commands_response for live age
 describe("non-agent activeTurnBehavior queue in Session", () => {
   test("queues behind a running turn, preserves title/mode/attachments/dedup, and dispatches unwrapped", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-session-queue-"));
+    const messageReceipts = new MessageReceipts(receiptDir);
     let running = true;
     const listeners = new Set<(id: string) => void>();
     const dispatched: Array<{
@@ -6866,6 +6868,11 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
         });
         return "turn_started";
       },
+      onDelivered: async ({ recipientId, id, fingerprint }) => {
+        if (fingerprint) {
+          await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+        }
+      },
       onError: (error) => {
         throw error;
       },
@@ -6874,7 +6881,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
     const session = createSessionForTest({
       messages,
       agentMessages,
-      messageReceipts: new MessageReceipts(receiptDir),
+      messageReceipts,
       paseoHome: receiptDir,
       agentManager: {
         waitForAgentClose: async () => undefined,
@@ -6954,6 +6961,61 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
       expect(findByType(messages, "send_agent_message_response")).toMatchObject({
         payload: {
           requestId: "req-2",
+          agentId: "agent-1",
+          accepted: true,
+          error: null,
+        },
+      });
+      expect(dispatched).toHaveLength(1);
+
+      // Replaying the same messageId via direct send after queue completion also deduplicates cleanly.
+      messages.length = 0;
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-3",
+        agentId: "agent-1",
+        text: "Approve decision D4",
+        messageId: "msg-d4",
+        sessionMode: "plan",
+        activeTurnBehavior: "interrupt",
+        images: [{ data: "aW1n", mimeType: "image/png" }],
+      });
+      expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+        payload: {
+          requestId: "req-3",
+          agentId: "agent-1",
+          accepted: true,
+          error: null,
+        },
+      });
+      expect(dispatched).toHaveLength(1);
+
+      // A receipt persisted by an older daemon (fingerprinted with activeTurnBehavior)
+      // still deduplicates on retry after daemon upgrade without agent_request_key_conflict.
+      const legacyFingerprint = fingerprintRequest({
+        prompt: "Legacy upgrade retry",
+        sourceAgentId: undefined,
+        sourceAgentServerId: undefined,
+        sessionMode: undefined,
+        activeTurnBehavior: "steer",
+      });
+      await messageReceipts.complete({
+        agentId: "agent-1",
+        messageId: "msg-legacy-upgrade",
+        fingerprint: legacyFingerprint,
+      });
+      messages.length = 0;
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-legacy",
+        agentId: "agent-1",
+        text: "Legacy upgrade retry",
+        messageId: "msg-legacy-upgrade",
+        activeTurnBehavior: "interrupt",
+      });
+      expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+        payload: {
+          requestId: "req-legacy",
           agentId: "agent-1",
           accepted: true,
           error: null,
@@ -7745,4 +7807,230 @@ describe("session agent_update and agent_stream ordering", () => {
       await session.cleanup();
     }
   });
+});
+
+test("reports a direct send with a pending receipt as ambiguous when turn start times out", async () => {
+  mkdirSync(".artifacts", { recursive: true });
+  const receiptDir = mkdtempSync(resolvePath(".artifacts", "direct-timeout-"));
+  const messages: SessionOutboundMessage[] = [];
+  const providerReceivedPrompt = deferred<void>();
+  const releaseProvider = deferred<void>();
+  const session = createSessionForTest({
+    messages,
+    messageReceipts: new MessageReceipts(receiptDir),
+    paseoHome: receiptDir,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getAgent: (id: string) => ({
+        id,
+        provider: "claude",
+        status: "idle",
+        config: { title: "Test agent" },
+      }),
+      hasInFlightRun: () => false,
+      tryRunOutOfBand: async () => false,
+      reloadStalePluginSession: async () => undefined,
+      streamAgent: async function* () {
+        providerReceivedPrompt.resolve();
+        await releaseProvider.promise;
+        yield { type: "turn_completed", provider: "claude", turnId: "late-turn" };
+      },
+    },
+  });
+  const request = {
+    type: "send_agent_message_request" as const,
+    requestId: "direct-timeout",
+    agentId: "agent-1",
+    text: "Run once",
+    messageId: "direct-timeout-message",
+  };
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const send = session.handleMessage(request);
+    await Promise.race([
+      providerReceivedPrompt.promise,
+      send.then(() => {
+        throw new Error(JSON.stringify(findByType(messages, "send_agent_message_response")));
+      }),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await send;
+    const initialResponse = findByType(messages, "send_agent_message_response");
+    messages.length = 0;
+    await session.handleMessage({ ...request, requestId: "direct-timeout-retry" });
+    expect(findByType(messages, "send_agent_message_response")?.payload.error).toBe(
+      "agent_request_outcome_unknown",
+    );
+    expect(initialResponse?.payload.error).toBe("agent_request_outcome_unknown");
+  } finally {
+    releaseProvider.resolve();
+    vi.useRealTimers();
+    await session.cleanup();
+    rmSync(receiptDir, { recursive: true, force: true });
+  }
+});
+
+test("completes a timed-out direct send receipt when the late turn starts so an unchanged retry deduplicates", async () => {
+  mkdirSync(".artifacts", { recursive: true });
+  const receiptDir = mkdtempSync(resolvePath(".artifacts", "direct-late-start-"));
+  const messages: SessionOutboundMessage[] = [];
+  const providerReceivedPrompt = deferred<void>();
+  const releaseLateStart = deferred<void>();
+  const runState = new AgentRunState();
+  let streamCalls = 0;
+  const session = createSessionForTest({
+    messages,
+    messageReceipts: new MessageReceipts(receiptDir),
+    paseoHome: receiptDir,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getAgent: (id: string) => ({
+        id,
+        provider: "claude",
+        status: "idle",
+        config: { title: "Test agent" },
+      }),
+      hasInFlightRun: () => false,
+      tryRunOutOfBand: async () => false,
+      reloadStalePluginSession: async () => undefined,
+      streamAgent: async function* (
+        agentId: string,
+        _prompt: unknown,
+        _options: unknown,
+        promptStart?: ForegroundPromptStart,
+      ) {
+        streamCalls += 1;
+        const pendingRun = runState.createPendingRun(agentId);
+        promptStart?.bind(pendingRun);
+        providerReceivedPrompt.resolve();
+        await releaseLateStart.promise;
+        runState.settleForegroundStart(pendingRun, { status: "started", turnId: "late-turn" });
+        yield { type: "turn_started", provider: "claude", turnId: "late-turn" };
+        yield { type: "turn_completed", provider: "claude", turnId: "late-turn" };
+      },
+    },
+  });
+  const request = {
+    type: "send_agent_message_request" as const,
+    requestId: "direct-timeout-1",
+    agentId: "agent-1",
+    text: "Run once",
+    messageId: "direct-late-start-message",
+  };
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const send = session.handleMessage(request);
+    await providerReceivedPrompt.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await send;
+    expect(findByType(messages, "send_agent_message_response")?.payload.error).toBe(
+      "agent_request_outcome_unknown",
+    );
+
+    releaseLateStart.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    messages.length = 0;
+    await session.handleMessage({ ...request, requestId: "direct-timeout-retry-2" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "direct-timeout-retry-2",
+      accepted: true,
+      error: null,
+    });
+    expect(streamCalls).toBe(1);
+  } finally {
+    releaseLateStart.resolve();
+    vi.useRealTimers();
+    await session.cleanup();
+    rmSync(receiptDir, { recursive: true, force: true });
+  }
+});
+
+test("reconciles a persisted pending receipt from agent history after restart so an unchanged retry deduplicates", async () => {
+  mkdirSync(".artifacts", { recursive: true });
+  const receiptDir = mkdtempSync(resolvePath(".artifacts", "direct-restart-reconcile-"));
+  const request = {
+    type: "send_agent_message_request" as const,
+    requestId: "direct-restart-1",
+    agentId: "agent-1",
+    text: "Run once across restart",
+    messageId: "direct-restart-message",
+  };
+
+  const firstSession = createSessionForTest({
+    messages: [],
+    messageReceipts: new MessageReceipts(receiptDir),
+    paseoHome: receiptDir,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getAgent: (id: string) => ({
+        id,
+        provider: "claude",
+        status: "idle",
+        config: { title: "Test agent" },
+      }),
+      hasInFlightRun: () => false,
+      tryRunOutOfBand: async () => false,
+      reloadStalePluginSession: async () => undefined,
+      streamAgent: async function* () {
+        if (Date.now() < 0) {
+          yield { type: "turn_completed", provider: "claude", turnId: "unused" };
+        }
+        throw new Error("daemon terminated mid-dispatch");
+      },
+    },
+  });
+  await firstSession.handleMessage(request);
+  await firstSession.cleanup();
+
+  const retryMessages: SessionOutboundMessage[] = [];
+  let retryStreamCalls = 0;
+  const restartedSession = createSessionForTest({
+    messages: retryMessages,
+    messageReceipts: new MessageReceipts(receiptDir),
+    paseoHome: receiptDir,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getAgent: (id: string) => ({
+        id,
+        provider: "claude",
+        status: "idle",
+        config: { title: "Test agent" },
+      }),
+      hasInFlightRun: () => false,
+      tryRunOutOfBand: async () => false,
+      reloadStalePluginSession: async () => undefined,
+      getTimeline: () => [
+        {
+          type: "user_message",
+          text: request.text,
+          clientMessageId: request.messageId,
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      streamAgent: async function* () {
+        retryStreamCalls += 1;
+        yield { type: "turn_completed", provider: "claude", turnId: "unexpected-turn" };
+      },
+    },
+  });
+
+  try {
+    await restartedSession.handleMessage({ ...request, requestId: "direct-restart-retry" });
+    expect(findByType(retryMessages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "direct-restart-retry",
+      accepted: true,
+      error: null,
+    });
+    expect(retryStreamCalls).toBe(0);
+  } finally {
+    await restartedSession.cleanup();
+    rmSync(receiptDir, { recursive: true, force: true });
+  }
 });

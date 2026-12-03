@@ -631,7 +631,13 @@ export function createViewedTimelineOwner(input: {
       }
       streamQueue.enqueue(agentId, event);
       const turnLiveness = deriveAgentStreamTurnLiveness([event]);
-      if (turnLiveness.length === 0) return;
+      if (turnLiveness.length === 0) {
+        if (event.event.type === "timeline" && event.event.item.type === "user_message") {
+          streamQueue.flushAgent(agentId);
+          input.replica.timelineUpdated(agentId);
+        }
+        return;
+      }
       streamQueue.flushAgent(agentId);
       input.applyTurnLiveness(agentId, turnLiveness);
       input.replica.timelineUpdated(agentId);

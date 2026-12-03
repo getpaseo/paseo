@@ -103,6 +103,18 @@ export function createKeyedSerializer() {
   return { run, drainAll };
 }
 
+export function matchesQueuedFingerprint(
+  existingFingerprint: string | undefined,
+  fingerprint: string | undefined,
+  legacyFingerprints?: readonly string[],
+): boolean {
+  return (
+    existingFingerprint === fingerprint ||
+    (existingFingerprint !== undefined &&
+      (legacyFingerprints?.includes(existingFingerprint) ?? false))
+  );
+}
+
 export function enqueueIntoQueue(
   current: RecipientQueueState,
   input: EnqueueStoreInput,
@@ -116,7 +128,9 @@ export function enqueueIntoQueue(
 
   const existing = current.items.find((item) => item.id === input.id);
   if (existing) {
-    if (existing.fingerprint !== input.fingerprint) {
+    if (
+      !matchesQueuedFingerprint(existing.fingerprint, input.fingerprint, input.legacyFingerprints)
+    ) {
       return { nextState: current, changed: false, result: { status: "conflict" } };
     }
     return {

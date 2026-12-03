@@ -12,7 +12,12 @@ import {
   type QueuedMessageUrgency,
   type WithdrawStoreResult,
 } from "../store.js";
-import { assertValidRecipientId, cloneQueuedMessage, sortQueuedMessages } from "./queue-state.js";
+import {
+  assertValidRecipientId,
+  cloneQueuedMessage,
+  matchesQueuedFingerprint,
+  sortQueuedMessages,
+} from "./queue-state.js";
 
 /**
  * Tables of the agent message queue store.
@@ -243,7 +248,13 @@ function enqueueInTransaction(input: {
   );
   if (existingRow) {
     const existing = deserializeRow(existingRow);
-    if (existing.fingerprint !== message.fingerprint) {
+    if (
+      !matchesQueuedFingerprint(
+        existing.fingerprint,
+        message.fingerprint,
+        message.legacyFingerprints,
+      )
+    ) {
       return { status: "conflict" };
     }
     return { status: "duplicate", record: existing };

@@ -98,10 +98,15 @@ export function hasUnsavedDraft(state: DraftStoreState, draftKey: string): boole
   return record?.lifecycle === "active" && hasDraftContent(record.input);
 }
 
-const stagedDraftText = new Map<string, AfterPaintPublication<string>>();
+interface StagedDraftTextEntry {
+  publication: AfterPaintPublication<string>;
+  editedBeforeFlush: boolean;
+}
+
+const stagedDraftText = new Map<string, StagedDraftTextEntry>();
 
 function cancelStagedDraftText(draftKey: string): void {
-  stagedDraftText.get(draftKey)?.cancel();
+  stagedDraftText.get(draftKey)?.publication.cancel();
   stagedDraftText.delete(draftKey);
 }
 
@@ -358,18 +363,36 @@ export const useDraftStore = create<DraftStore>()(
       },
 
       stageDraftText: ({ draftKey, text }) => {
-        let publication = stagedDraftText.get(draftKey);
-        if (!publication) {
-          publication = new AfterPaintPublication((stagedText) => {
-            stagedDraftText.delete(draftKey);
-            get().editDraftText({ draftKey, text: stagedText });
-          });
-          stagedDraftText.set(draftKey, publication);
+        let entry = stagedDraftText.get(draftKey);
+        if (!entry) {
+          const created: StagedDraftTextEntry = {
+            editedBeforeFlush: false,
+            publication: new AfterPaintPublication((stagedText) => {
+              stagedDraftText.delete(draftKey);
+              set((state) => {
+                const previous = state.drafts[draftKey];
+                const next = editDraftRecordText(
+                  previous,
+                  stagedText,
+                  Date.now(),
+                  created.editedBeforeFlush,
+                );
+                return next === previous
+                  ? state
+                  : { drafts: { ...state.drafts, [draftKey]: next } };
+              });
+            }),
+          };
+          entry = created;
+          stagedDraftText.set(draftKey, entry);
         }
-        publication.stage(text);
+        if (get().drafts[draftKey]?.input.text !== text) {
+          entry.editedBeforeFlush = true;
+        }
+        entry.publication.stage(text);
       },
 
-      flushDraftText: (draftKey) => stagedDraftText.get(draftKey)?.flush(),
+      flushDraftText: (draftKey) => stagedDraftText.get(draftKey)?.publication.flush(),
 
       editDraftText: ({ draftKey, text }) => {
         cancelStagedDraftText(draftKey);

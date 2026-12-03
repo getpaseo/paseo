@@ -25,6 +25,7 @@ describe("draft-store lifecycle", () => {
     expect(edited.input.attachments).toBe(draft.input.attachments);
     expect(edited.version).toBe(2);
     expect(editDraftRecordText(edited, "hello\n", 3)).toBe(edited);
+    expect(editDraftRecordText(edited, "hello\n", 3, true).version).toBe(3);
     expect(editDraftRecordText(edited, "", 3).lifecycle).toBe("active");
     expect(editDraftRecordText(undefined, "", 3).lifecycle).toBe("abandoned");
   });

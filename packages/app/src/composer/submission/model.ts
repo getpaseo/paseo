@@ -42,12 +42,19 @@ export interface MessageSubmissionRejectionResult {
 
 export function beginMessageSubmission(
   submissions: readonly MessageSubmissionRecord[],
-  input: PendingMessageSubmission,
+  input: PendingMessageSubmission & { providerAcknowledged?: boolean },
 ): MessageSubmissionRecord[] {
   if (submissions.some((submission) => submission.clientMessageId === input.clientMessageId)) {
     throw new Error(`Message submission already exists: ${input.clientMessageId}`);
   }
-  return [...submissions, { ...input, providerAcknowledged: false, rpcSettled: false }];
+  return [
+    ...submissions,
+    {
+      clientMessageId: input.clientMessageId,
+      providerAcknowledged: input.providerAcknowledged ?? false,
+      rpcSettled: false,
+    },
+  ];
 }
 
 export function acceptMessageSubmission(

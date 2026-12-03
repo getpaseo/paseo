@@ -206,20 +206,38 @@ export function isUnreconciledLocalUserMessage(message: UserMessageItem): boolea
   );
 }
 
+export function hasCanonicalUserMessage(input: {
+  tail: readonly StreamItem[];
+  head: readonly StreamItem[];
+  clientMessageId: string;
+}): boolean {
+  return [...input.tail, ...input.head].some(
+    (item) =>
+      item.kind === "user_message" &&
+      item.clientMessageId === input.clientMessageId &&
+      !isUnreconciledLocalUserMessage(item),
+  );
+}
+
 export function appendSubmittedUserMessage(input: {
   tail: StreamItem[];
   head: StreamItem[];
   message: UserMessageItem;
   providerSwitch?: ProviderSwitchItem;
+  allowExistingCanonical?: boolean;
 }): { tail: StreamItem[]; head: StreamItem[] } {
   const clientMessageId = input.message.clientMessageId;
   if (!clientMessageId) {
     throw new Error("Submitted user message requires client identity");
   }
-  const alreadyExists = [...input.tail, ...input.head].some(
-    (item) => item.kind === "user_message" && item.clientMessageId === clientMessageId,
+  const existing = [...input.tail, ...input.head].find(
+    (item): item is UserMessageItem =>
+      item.kind === "user_message" && item.clientMessageId === clientMessageId,
   );
-  if (alreadyExists) {
+  if (existing) {
+    if (input.allowExistingCanonical && !isUnreconciledLocalUserMessage(existing)) {
+      return { tail: input.tail, head: input.head };
+    }
     throw new Error(`Submitted user message already exists: ${clientMessageId}`);
   }
   const appended: StreamItem[] = input.providerSwitch

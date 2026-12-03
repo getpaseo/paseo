@@ -22,6 +22,7 @@ import {
   useIsStagedProviderSwitchInFlight,
   useStagedProviderSwitch,
   useStagedProviderSwitchStore,
+  type StagedProviderSwitch,
 } from "@/composer/provider-switch";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -138,6 +139,7 @@ import {
   persistAttachmentFromBlob,
   persistAttachmentFromDataUrl,
   persistAttachmentFromFileUri,
+  type PreparedImagePayload,
 } from "@/attachments/service";
 import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
@@ -146,9 +148,13 @@ import { resolveActiveSendBehavior } from "./input/state";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
-import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import {
+  clearMessageSubmissionIdentity,
+  executeAgentMessageSubmission,
+} from "@/composer/submission/identity";
 import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { usePaneHost } from "@/panels/pane-context";
 import { OverlayDismissalScope, useDismissOverlays } from "@/components/ui/overlay-dismissal";
@@ -157,7 +163,7 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { RenderProfile } from "@/utils/render-profiler";
 import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { isWeb, isNative } from "@/constants/platform";
-import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, ForgeSearchItem } from "@getpaseo/protocol/messages";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import type {
   AttachmentMetadata,
@@ -1151,6 +1157,40 @@ function offersVoiceMode(input: {
   return input.showVoice && !input.isVoiceModeForAgent && input.hasAgent && !input.isAgentRunning;
 }
 
+interface AgentDispatchRetryOptions {
+  clientMessageId?: string;
+  preparedImages?: PreparedImagePayload;
+  onPreparedImages?: (payload: PreparedImagePayload) => void;
+}
+
+function resolveDispatchContext(input: {
+  serverId: string;
+  targetAgentId: string;
+  activeTurnBehavior: "interrupt" | "steer";
+  retry?: AgentDispatchRetryOptions;
+}) {
+  const sessionState = useSessionStore.getState().sessions[input.serverId];
+  const agent = sessionState?.agents.get(input.targetAgentId);
+  const liveProvider = agent?.provider ?? null;
+  const canSwitch = sessionState?.serverInfo?.features?.providerSwitching === true;
+  const pendingSwitch = canSwitch
+    ? getStagedProviderSwitch(input.serverId, input.targetAgentId)
+    : null;
+  const stagedProviderSwitch =
+    pendingSwitch && pendingSwitch.provider !== liveProvider ? pendingSwitch : null;
+  const activeTurnId =
+    input.activeTurnBehavior === "steer"
+      ? (selectAgentTurnPresentation(sessionState, input.targetAgentId).turnId ?? undefined)
+      : undefined;
+  return {
+    liveProvider,
+    currentModel: agent?.model ?? null,
+    stagedProviderSwitch,
+    activeTurnId,
+    retry: input.retry ?? {},
+  };
+}
+
 function ComposerVoiceModeButton({
   glyph,
   handleToggleRealtimeVoice,
@@ -1640,6 +1680,11 @@ function ComposerContentImpl({
         text: string,
         attachments: ComposerAttachment[],
         activeTurnBehavior: "interrupt" | "steer",
+        retry?: {
+          clientMessageId?: string;
+          preparedImages?: PreparedImagePayload;
+          onPreparedImages?: (payload: PreparedImagePayload) => void;
+        },
       ) => Promise<void>)
     | null
   >(null);
@@ -1702,46 +1747,92 @@ function ComposerContentImpl({
   }, [focusInput, onFocusInput]);
 
   const submitMessage = useCallback(
-    async (text: string, submitAttachments: ComposerAttachment[]) => {
+    async (
+      text: string,
+      submitAttachments: ComposerAttachment[],
+      retry?: {
+        clientMessageId?: string;
+        preparedImages?: PreparedImagePayload;
+        onPreparedImages?: (payload: PreparedImagePayload) => void;
+      },
+    ) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
         await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
         return;
       }
       if (!sendAgentMessageRef.current) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
+        throw new DaemonConnectionError(
+          t("workspace.terminal.hostDisconnected"),
+          "DAEMON_CONNECTION_LOST",
+          { serverId },
+        );
       }
       await sendAgentMessageRef.current(
         agentIdRef.current,
         text,
         submitAttachments,
         appSettings.sendBehavior === "steer" ? "steer" : "interrupt",
+        retry,
       );
     },
-    [appSettings.sendBehavior, cwd, onMessageSent, t],
+    [appSettings.sendBehavior, cwd, onMessageSent, serverId, t],
   );
 
   useEffect(() => {
     agentIdRef.current = agentId;
   }, [agentId]);
 
-  useEffect(() => {
-    sendAgentMessageRef.current = async (
+  const handleCommittedProviderSwitch = useCallback(
+    async (
+      targetAgentId: string,
+      stagedProviderSwitch: StagedProviderSwitch | null,
+      agent: AgentSnapshotPayload | undefined,
+    ) => {
+      if (agent) {
+        getHostRuntimeStore().tryAcceptAgentSnapshot(
+          serverId,
+          normalizeAgentSnapshot(agent, serverId),
+        );
+      }
+      if (stagedProviderSwitch && client) {
+        const settled = await settleCommittedProviderSwitch({
+          serverId,
+          agentId: targetAgentId,
+          sentDraft: stagedProviderSwitch,
+          committedProvider: agent?.provider ?? null,
+          client,
+        });
+        if (!settled.applied) {
+          setSendError(settled.errorMessage);
+        }
+      }
+    },
+    [client, serverId],
+  );
+
+  const dispatchToAgent = useCallback(
+    async (
       targetAgentId: string,
       text: string,
       sendAttachments: ComposerAttachment[],
       activeTurnBehavior: "interrupt" | "steer",
+      retry?: AgentDispatchRetryOptions,
     ) => {
       if (!client) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
+        throw new DaemonConnectionError(
+          t("workspace.terminal.hostDisconnected"),
+          "DAEMON_CONNECTION_LOST",
+          { serverId },
+        );
       }
-      const sessionState = useSessionStore.getState().sessions[serverId];
-      const liveProvider = sessionState?.agents.get(targetAgentId)?.provider;
-      const canSwitch = sessionState?.serverInfo?.features?.providerSwitching === true;
-      const pendingSwitch = canSwitch ? getStagedProviderSwitch(serverId, targetAgentId) : null;
-      const stagedProviderSwitch =
-        pendingSwitch && pendingSwitch.provider !== liveProvider ? pendingSwitch : null;
-      if (stagedProviderSwitch) {
+      const context = resolveDispatchContext({
+        serverId,
+        targetAgentId,
+        activeTurnBehavior,
+        retry,
+      });
+      if (context.stagedProviderSwitch) {
         beginStagedProviderSwitch(serverId, targetAgentId);
       }
       try {
@@ -1749,56 +1840,47 @@ function ComposerContentImpl({
           client,
           agentId: targetAgentId,
           text,
+          clientMessageId: context.retry.clientMessageId,
           attachments: sendAttachments,
           attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
             supportsForgeAttachments: supportsForgeSearch,
           }),
+          preparedImages: context.retry.preparedImages,
+          onPreparedImages: context.retry.onPreparedImages,
           submission: createMessageSubmissionWriter(serverId),
-          currentProvider: liveProvider ?? null,
-          currentModel: sessionState?.agents.get(targetAgentId)?.model ?? null,
-          stagedProviderSwitch,
-          onProviderSwitchCommitted: async (agent) => {
-            if (agent) {
-              getHostRuntimeStore().tryAcceptAgentSnapshot(
-                serverId,
-                normalizeAgentSnapshot(agent, serverId),
-              );
-            }
-            if (stagedProviderSwitch) {
-              const settled = await settleCommittedProviderSwitch({
-                serverId,
-                agentId: targetAgentId,
-                sentDraft: stagedProviderSwitch,
-                committedProvider: agent?.provider ?? null,
-                client,
-              });
-              if (!settled.applied) {
-                setSendError(settled.errorMessage);
-              }
-            }
-          },
+          currentProvider: context.liveProvider,
+          currentModel: context.currentModel,
+          stagedProviderSwitch: context.stagedProviderSwitch,
+          onProviderSwitchCommitted: (agent) =>
+            handleCommittedProviderSwitch(targetAgentId, context.stagedProviderSwitch, agent),
           onProviderSwitchQueued: () => {
-            if (stagedProviderSwitch) {
-              settleStagedProviderSwitch(serverId, targetAgentId, stagedProviderSwitch);
+            if (context.stagedProviderSwitch) {
+              settleStagedProviderSwitch(serverId, targetAgentId, context.stagedProviderSwitch);
             }
           },
           activeTurnBehavior,
-          activeTurnId:
-            activeTurnBehavior === "steer"
-              ? (selectAgentTurnPresentation(
-                  useSessionStore.getState().sessions[serverId],
-                  targetAgentId,
-                ).turnId ?? undefined)
-              : undefined,
+          activeTurnId: context.activeTurnId,
         });
       } finally {
-        if (stagedProviderSwitch) {
+        if (context.stagedProviderSwitch) {
           endStagedProviderSwitch(serverId, targetAgentId);
         }
       }
       onAttentionPromptSend?.();
-    };
-  }, [appSettings.sendBehavior, client, onAttentionPromptSend, serverId, supportsForgeSearch, t]);
+    },
+    [
+      client,
+      handleCommittedProviderSwitch,
+      onAttentionPromptSend,
+      serverId,
+      supportsForgeSearch,
+      t,
+    ],
+  );
+
+  useEffect(() => {
+    sendAgentMessageRef.current = dispatchToAgent;
+  }, [dispatchToAgent]);
 
   useEffect(() => {
     onSubmitMessageRef.current = onSubmitMessage;
@@ -1831,19 +1913,34 @@ function ComposerContentImpl({
   const hasAgent = agentState.status !== null;
 
   const enqueueMessage = useCallback(
-    async (text: string, queuedAttachments: ComposerAttachment[]) => {
+    async (
+      text: string,
+      queuedAttachments: ComposerAttachment[],
+      retry?: {
+        clientMessageId?: string;
+        preparedImages?: PreparedImagePayload;
+        onPreparedImages?: (payload: PreparedImagePayload) => void;
+      },
+    ) => {
       if (!client) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
+        throw new DaemonConnectionError(
+          t("workspace.terminal.hostDisconnected"),
+          "DAEMON_CONNECTION_LOST",
+          { serverId },
+        );
       }
       const targetAgentId = agentIdRef.current;
       await enqueueComposerAgentMessage({
         client,
         agentId: targetAgentId,
         text,
+        clientMessageId: retry?.clientMessageId,
         attachments: queuedAttachments,
         attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
           supportsForgeAttachments: supportsForgeSearch,
         }),
+        preparedImages: retry?.preparedImages,
+        onPreparedImages: retry?.onPreparedImages,
         stagedProviderSwitch: stagedSwitch,
         // The host owns the switch now. A choice made since then stays staged.
         onProviderSwitchQueued: () => {
@@ -1860,9 +1957,17 @@ function ComposerContentImpl({
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
     ) => {
-      const result = await submitAgentInput({
+      const targetAgentId = agentIdRef.current;
+      await executeAgentMessageSubmission({
+        serverId,
+        agentId: targetAgentId,
+        shouldUseAgentRetry: !onSubmitMessageRef.current,
         message: outgoingMessage,
         attachments: outgoingAttachments,
+        attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
+          supportsForgeAttachments: supportsForgeSearch,
+        }),
+        stagedProviderSwitch: stagedSwitch,
         hasExternalContent,
         allowEmptySubmit,
         forceSend: stagedSwitch && isAgentRunning ? false : forceSend,
@@ -1871,34 +1976,26 @@ function ComposerContentImpl({
         // Parent-managed submits are still valid submit paths even when the
         // transport is disconnected, because the parent decides the failure mode.
         canSubmit: Boolean(sendAgentMessageRef.current || onSubmitMessageRef.current),
-        queueMessage: async ({ message: queuedText, attachments: queuedAttachments }) => {
-          if (submitBehavior !== "preserve-and-lock") {
-            beginSubmit(queuedAttachments);
-          }
-          await enqueueMessage(queuedText, queuedAttachments);
-        },
-        submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
-          if (submitBehavior !== "preserve-and-lock") {
-            beginSubmit(submitAttachments);
-          }
-          await submitMessage(submitText, submitAttachments);
-        },
-        clearDraft,
         getDraftRevision,
+        clearDraft,
         setUserInput: replaceUserInput,
         setAttachments: (nextAttachments) => {
           setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
         },
         setSendError,
         setIsProcessing,
+        failedToSendMessage: t("composer.errors.failedToSend"),
+        onBeginDeliver: beginSubmit,
+        onCompleteSubmit: completeSubmit,
         onSubmitError: (error) => {
           console.error("[AgentInput] Failed to send message:", error);
         },
-        failedToSendMessage: t("composer.errors.failedToSend"),
-      });
-      completeSubmit({
-        result,
-        outgoingAttachments,
+        queueMessage: async ({ message: queuedText, attachments: queuedAttachments, retry }) => {
+          await enqueueMessage(queuedText, queuedAttachments, retry);
+        },
+        submitMessage: async ({ message: submitText, attachments: submitAttachments, retry }) => {
+          await submitMessage(submitText, submitAttachments, retry);
+        },
       });
     },
     [
@@ -1910,7 +2007,9 @@ function ComposerContentImpl({
       getDraftRevision,
       hasExternalContent,
       isAgentRunning,
+      serverId,
       supportsQueue,
+      supportsForgeSearch,
       setSelectedAttachments,
       replaceUserInput,
       stagedSwitch,
@@ -2169,6 +2268,7 @@ function ComposerContentImpl({
 
   const handleRestoreQueuedMessage = useCallback(
     (message: RestoredQueuedMessage) => {
+      clearMessageSubmissionIdentity(serverId, agentId);
       replaceUserInput(message.text);
       setSelectedAttachments(message.attachments);
       if (message.providerSwitch) {

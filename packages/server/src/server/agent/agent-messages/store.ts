@@ -33,6 +33,7 @@ export type EnqueueStoreInput = Omit<
 > & {
   /** Insert immediately before this queued item when present, preserving its position. */
   insertBeforeId?: string;
+  legacyFingerprints?: readonly string[];
 };
 
 export type EnqueueStoreResult =
