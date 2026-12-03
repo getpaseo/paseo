@@ -459,13 +459,19 @@ interface ScheduledWorkspaceGitRefreshOptions {
   movedRemoteRefs?: ReadonlySet<string>;
 }
 
+interface WorkspaceGitRefreshResult {
+  snapshot: WorkspaceGitRuntimeSnapshot;
+  /** Result of the most recent forced forge pass. Null means it succeeded. */
+  forcedForgeError?: string | null;
+}
+
 type WorkspaceGitRefreshState =
   | {
       status: "idle";
     }
   | {
       status: "in-flight";
-      promise: Promise<WorkspaceGitRuntimeSnapshot>;
+      promise: Promise<WorkspaceGitRefreshResult>;
       request: WorkspaceGitRefreshRequest;
       queued: WorkspaceGitRefreshRequest | null;
     };
@@ -783,7 +789,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly disposeController = new AbortController();
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
-  private readonly pendingRefreshes = new Set<Promise<WorkspaceGitRuntimeSnapshot>>();
+  private readonly pendingRefreshes = new Set<Promise<WorkspaceGitRefreshResult>>();
   private explicitPrRefreshCount = 0;
   private readonly pendingForgeWebLookups = new Set<Promise<void>>();
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
@@ -991,20 +997,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const target = this.ensureWorkspaceTarget(cwd);
     this.cancelWorkspaceRelease(target);
     this.explicitPrRefreshCount += 1;
-    const work = this.getSnapshot(cwd, {
+    const work = this.getSnapshotResult(cwd, {
       force: true,
       includeForge: true,
       reason: "workspace-pr-status",
       resumeRemoteFetch: false,
     })
       .then<WorkspacePrRefreshOutcome, WorkspacePrRefreshOutcome>(
-        () => {
+        ({ forcedForgeError }) => {
           target.explicitPrRefreshError = null;
           if (this.workspaceTargets.get(cwd) !== target) {
             return { outcome: "failed", error: "Workspace Git status became unavailable." };
           }
-          const error = this.readPrStatus(cwd).error;
-          return error ? { outcome: "failed", error } : { outcome: "completed", error: null };
+          const error =
+            forcedForgeError === undefined ? this.readPrStatus(cwd).error : forcedForgeError;
+          return error === null
+            ? { outcome: "completed", error: null }
+            : { outcome: "failed", error };
         },
         (error: unknown) => ({
           outcome: "failed",
@@ -1041,6 +1050,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     cwd: string,
     options?: WorkspaceGitSnapshotOptions,
   ): Promise<WorkspaceGitRuntimeSnapshot> {
+    return (await this.getSnapshotResult(cwd, options)).snapshot;
+  }
+
+  private async getSnapshotResult(
+    cwd: string,
+    options?: WorkspaceGitSnapshotOptions,
+  ): Promise<WorkspaceGitRefreshResult> {
     this.assertNotDisposed();
     cwd = resolve(cwd);
     const request = this.normalizeRefreshRequest(options, "getSnapshot");
@@ -1055,13 +1071,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.resumeRepoFetchIfPausedOrErrored(target);
     }
     if (!request.force && target.latestSnapshot) {
-      return target.latestSnapshot;
+      return { snapshot: target.latestSnapshot };
     }
     if (!request.force && !target.folderMissing) {
       const retained = this.retainedSnapshots.get(cwd);
       if (retained?.snapshot) {
         this.scheduleBackgroundRevalidation(target, request);
-        return retained.snapshot;
+        return { snapshot: retained.snapshot };
       }
     }
 
@@ -3729,9 +3745,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private requestWorkspaceSnapshot(
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
-  ): Promise<WorkspaceGitRuntimeSnapshot> {
+  ): Promise<WorkspaceGitRefreshResult> {
     if (target.folderMissing) {
-      return Promise.resolve(target.latestSnapshot ?? buildNotGitSnapshot(target.cwd));
+      return Promise.resolve({
+        snapshot: target.latestSnapshot ?? buildNotGitSnapshot(target.cwd),
+      });
     }
     if (target.refreshState.status === "in-flight") {
       const active = target.refreshState.request;
@@ -3749,7 +3767,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
 
     if (!request.force && !request.queueIfBusy && this.shouldThrottleNonForcedRefresh(target)) {
-      return Promise.resolve(target.latestSnapshot);
+      return Promise.resolve({ snapshot: target.latestSnapshot });
     }
 
     const promise = this.runWorkspaceRefreshLoop(target, request).finally(() => {
@@ -3862,12 +3880,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private async runWorkspaceRefreshLoop(
     target: WorkspaceGitTarget,
     initialRequest: WorkspaceGitRefreshRequest,
-  ): Promise<WorkspaceGitRuntimeSnapshot> {
+  ): Promise<WorkspaceGitRefreshResult> {
     let request = initialRequest;
     let snapshot = target.latestSnapshot ?? buildNotGitSnapshot(target.cwd);
     let failure: { error: unknown } | null = null;
+    let forcedForgeError: string | null | undefined;
 
     while (true) {
+      const forcesForge = request.force && request.includeForge;
       if (
         request.emitUnchanged === true &&
         request.movedRemoteRefs.size === 0 &&
@@ -3901,6 +3921,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           break;
         }
         snapshot = admittedSnapshot;
+        if (forcesForge) {
+          forcedForgeError = getWorkspaceForgeError(snapshot.forge);
+        }
         this.rememberSnapshot(target, snapshot, {
           forceEmit:
             request.force || (request.emitUnchanged === true && request.movedRemoteRefs.size > 0),
@@ -3908,30 +3931,39 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         failure = null;
       } catch (error) {
         failure = { error };
+        if (forcesForge) {
+          forcedForgeError = error instanceof Error ? error.message : String(error);
+        }
       }
 
       if (target.folderMissing) {
         failure = null;
         break;
       }
-      if (this.disposed || target.closed || this.workspaceTargets.get(target.cwd) !== target) {
-        break;
-      }
-
-      const state = target.refreshState;
-      if (state.status !== "in-flight" || !state.queued) {
-        break;
-      }
-
-      request = state.queued;
-      state.queued = null;
-      state.request = request;
+      const queued = this.takeQueuedWorkspaceRefresh(target);
+      if (!queued) break;
+      request = queued;
     }
 
     if (failure) {
       throw failure.error;
     }
-    return snapshot;
+    return { snapshot, forcedForgeError };
+  }
+
+  private takeQueuedWorkspaceRefresh(
+    target: WorkspaceGitTarget,
+  ): WorkspaceGitRefreshRequest | null {
+    if (this.disposed || target.closed || this.workspaceTargets.get(target.cwd) !== target) {
+      return null;
+    }
+    const state = target.refreshState;
+    if (state.status !== "in-flight" || !state.queued) return null;
+
+    const request = state.queued;
+    state.queued = null;
+    state.request = request;
+    return request;
   }
 
   private async refreshSnapshot(

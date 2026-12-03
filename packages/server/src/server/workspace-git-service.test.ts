@@ -1003,6 +1003,61 @@ describe("WorkspaceGitServiceImpl", () => {
     }
   });
 
+  test.each([
+    ["forge command failure", "Forge lookup failed"],
+    ["authentication failure", "Forge authentication is unavailable."],
+  ] as const)(
+    "reports %s after a queued Git-only refresh changes PR identity",
+    async (kind, error) => {
+      let branch = "main";
+      const forgeStarted = createDeferred<void>();
+      const forgeResult = createDeferred<PullRequestStatusResult>();
+      const getPullRequestStatus = vi.fn(() => {
+        forgeStarted.resolve();
+        return forgeResult.promise;
+      });
+      const service = createService({
+        getCheckoutStatus: vi.fn(async (cwd: string) =>
+          createCheckoutStatus(cwd, { currentBranch: branch }),
+        ),
+        getPullRequestStatus,
+      });
+      try {
+        const refresh = service.refreshPrStatus(REPO_CWD);
+        await forgeStarted.promise;
+
+        branch = "feature/next";
+        const queued = service.getSnapshot(REPO_CWD, {
+          force: true,
+          includeForge: false,
+          afterInFlight: true,
+          reason: "test-git-only-identity-change",
+        });
+        expect(service.getMetrics().workspaceRefreshQueuedCount).toBe(1);
+
+        if (kind === "authentication failure") {
+          forgeResult.resolve(
+            createPullRequestStatusResult({ status: null, authState: "unauthenticated" }),
+          );
+        } else {
+          forgeResult.reject(new Error(error));
+        }
+        await expect(queued).resolves.toMatchObject({ git: { currentBranch: branch } });
+        await expect(refresh).resolves.toEqual({ outcome: "failed", error });
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          state: "pending",
+          status: null,
+          error: null,
+          refreshing: false,
+        });
+        expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+      } finally {
+        forgeResult.resolve(createPullRequestStatusResult());
+        await service.dispose();
+      }
+    },
+  );
+
   test.each([false, true])(
     "retains explicit PR refresh errors after releasing the target (prior observation: %s)",
     async (hasObservation) => {
