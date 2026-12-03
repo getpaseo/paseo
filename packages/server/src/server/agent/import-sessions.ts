@@ -34,8 +34,11 @@ export type ImportSessionAgentManager = AgentLoaderManager &
     AgentManager,
     | "archiveSnapshot"
     | "closeAgent"
+    | "deleteAgentState"
+    | "flush"
     | "getTimeline"
     | "importProviderSession"
+    | "notifyAgentRemoved"
     | "notifyAgentState"
     | "unarchiveSnapshot"
   >;
@@ -253,13 +256,13 @@ async function importProviderSessionNow(
         agentStorage: input.agentStorage,
         logger: input.logger,
       });
-      if (
-        workspace.archivedAt &&
+      const importedWorkspaceAgent =
+        Boolean(workspace.archivedAt) &&
         archivedRecord.workspaceId === workspaceId &&
-        archivedRecord.archivedAt === workspace.archivedAt
-      ) {
-        context.disableLegacyArchiveRestoreFallback();
-      }
+        archivedRecord.archivedAt === workspace.archivedAt;
+      await context.commitWorkspaceRestore({
+        allowLegacyFallback: !importedWorkspaceAgent,
+      });
       return {
         snapshot,
         timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
@@ -277,12 +280,17 @@ async function importProviderSessionNow(
     workspaceId,
     labels,
   });
-  await unarchiveAgentState(input.agentStorage, input.agentManager, snapshot.id);
-
-  return {
-    snapshot,
-    timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
-  };
+  try {
+    await unarchiveAgentState(input.agentStorage, input.agentManager, snapshot.id);
+    await context.commitWorkspaceRestore();
+    return {
+      snapshot,
+      timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
+    };
+  } catch (error) {
+    await rollbackFreshImport(input, snapshot, workspaceId);
+    throw error;
+  }
 }
 
 async function serializeProviderSessionImport<T>(
@@ -335,6 +343,7 @@ async function rollbackArchivedImport(
     if (input.agentManager.getAgent(archivedRecord.id)) {
       await input.agentManager.closeAgent(archivedRecord.id);
     }
+    await input.agentManager.flush();
     await input.agentManager.archiveSnapshot(archivedRecord.id, archivedAt);
   } catch (error) {
     input.logger.error(
@@ -351,6 +360,46 @@ async function rollbackArchivedImport(
       "Failed to restore archived agent record after import failure",
     );
   }
+}
+
+async function rollbackFreshImport(
+  input: ImportProviderSessionInput,
+  snapshot: ManagedAgent,
+  workspaceId: string,
+): Promise<void> {
+  if ("beginDelete" in input.agentStorage && typeof input.agentStorage.beginDelete === "function") {
+    (input.agentStorage as AgentStorage & { beginDelete(agentId: string): void }).beginDelete(
+      snapshot.id,
+    );
+  }
+
+  try {
+    if (input.agentManager.getAgent(snapshot.id)) {
+      await input.agentManager.closeAgent(snapshot.id);
+    }
+    await input.agentManager.flush();
+    await input.agentManager.deleteAgentState(snapshot.id);
+  } catch (error) {
+    input.logger.error(
+      { err: error, agentId: snapshot.id },
+      "Failed to clean up imported agent runtime after import failure",
+    );
+  }
+
+  try {
+    await input.agentStorage.remove(snapshot.id);
+  } catch (error) {
+    input.logger.error(
+      { err: error, agentId: snapshot.id },
+      "Failed to remove imported agent record after import failure",
+    );
+  }
+
+  input.agentManager.notifyAgentRemoved({
+    id: snapshot.id,
+    workspaceId: snapshot.workspaceId ?? workspaceId,
+    internal: snapshot.internal,
+  });
 }
 
 function parseRecentProviderSessionsSince(since: string | undefined): number | null {

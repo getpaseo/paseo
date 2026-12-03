@@ -20,7 +20,11 @@ import {
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
-import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
+import {
+  areEquivalentPaths,
+  createRealpathAwarePathMatcher,
+  normalizePathForIdentity,
+} from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
 
@@ -40,8 +44,18 @@ export interface ImportWorkspaceInput {
   newWorkspace?: boolean;
 }
 
+export interface ImportWorkspaceRestoreOptions {
+  allowLegacyFallback?: boolean;
+}
+
 export interface ImportWorkspaceOperationContext {
-  disableLegacyArchiveRestoreFallback(): void;
+  commitWorkspaceRestore(options?: ImportWorkspaceRestoreOptions): Promise<void>;
+}
+
+export interface EnsureWorkspaceRecordUnarchivedInput {
+  workspace: PersistedWorkspaceRecord;
+  archivedAt?: string | null;
+  allowLegacyFallback?: boolean;
 }
 
 export interface ImportWorkspaceResult<T> {
@@ -97,8 +111,7 @@ export interface WorkspaceProvisioningService {
   ): Promise<PersistedWorkspaceRecord>;
   findOrCreateProjectForDirectory(cwd: string): Promise<PersistedProjectRecord>;
   ensureWorkspaceRecordUnarchived(
-    workspace: PersistedWorkspaceRecord,
-    archivedAt?: string | null,
+    input: EnsureWorkspaceRecordUnarchivedInput,
   ): Promise<PersistedWorkspaceRecord>;
 }
 
@@ -119,7 +132,7 @@ export class WorkspaceProvisioningError extends Error {
 }
 
 const NOOP_IMPORT_WORKSPACE_CONTEXT: ImportWorkspaceOperationContext = {
-  disableLegacyArchiveRestoreFallback() {},
+  async commitWorkspaceRestore() {},
 };
 
 export function createWorkspaceProvisioningService(deps: {
@@ -134,6 +147,20 @@ export function createWorkspaceProvisioningService(deps: {
   withCheckoutLock?: <T>(root: string, operation: () => Promise<T>) => Promise<T>;
 }): WorkspaceProvisioningService {
   const { serverId, workspaceRegistry, projectRegistry, workspaceGitService, logger } = deps;
+  const importWorkspaceMutations = new Map<string, Promise<unknown>>();
+
+  async function serializeImportWorkspace<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = importWorkspaceMutations.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(operation);
+    importWorkspaceMutations.set(key, next);
+    try {
+      return await next;
+    } finally {
+      if (importWorkspaceMutations.get(key) === next) {
+        importWorkspaceMutations.delete(key);
+      }
+    }
+  }
 
   /**
    * Placement facts at a workspace directory, or null when there is nothing
@@ -157,6 +184,21 @@ export function createWorkspaceProvisioningService(deps: {
       context: ImportWorkspaceOperationContext,
     ) => Promise<T>,
   ): Promise<ImportWorkspaceResult<T>> {
+    const normalizedCwd = resolve(input.cwd);
+    const lockKey = normalizePathForIdentity(normalizedCwd);
+    return serializeImportWorkspace(lockKey, () =>
+      runInImportWorkspaceSerialized(input, normalizedCwd, operation),
+    );
+  }
+
+  async function runInImportWorkspaceSerialized<T>(
+    input: ImportWorkspaceInput,
+    normalizedCwd: string,
+    operation: (
+      workspace: PersistedWorkspaceRecord,
+      context: ImportWorkspaceOperationContext,
+    ) => Promise<T>,
+  ): Promise<ImportWorkspaceResult<T>> {
     if (input.requestedWorkspaceId) {
       const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
       if (!workspace || workspace.archivedAt) {
@@ -175,7 +217,6 @@ export function createWorkspaceProvisioningService(deps: {
       };
     }
 
-    const normalizedCwd = resolve(input.cwd);
     if (!input.newWorkspace) {
       const existing = await findWorkspaceForDirectory(normalizedCwd);
       if (existing && !existing.archivedAt) {
@@ -188,20 +229,29 @@ export function createWorkspaceProvisioningService(deps: {
       if (existing?.archivedAt) {
         // Wait for the import to succeed before unarchiving the workspace (and its
         // agents), so a failed import does not resurrect an archived workspace.
-        let allowLegacyFallback = true;
-        const value = await operation(existing, {
-          disableLegacyArchiveRestoreFallback: () => {
-            allowLegacyFallback = false;
-          },
-        });
-        const latest = (await workspaceRegistry.get(existing.workspaceId)) ?? existing;
-        if (latest.archivedAt) {
-          // If the import already cleared the only exact archive stamp, falling back
-          // to the legacy 60s window would restore separately archived agents.
-          const useLegacyFallback =
-            latest.archivedAt === existing.archivedAt ? allowLegacyFallback : true;
-          await ensureWorkspaceRecordUnarchived(latest, latest.archivedAt, useLegacyFallback);
-        }
+        // Callers may commit inside their own rollback boundary so a failed
+        // workspace write also rolls back imported agent state.
+        let restored = false;
+        const commitWorkspaceRestore = async (options?: ImportWorkspaceRestoreOptions) => {
+          if (restored) return;
+          const latest = (await workspaceRegistry.get(existing.workspaceId)) ?? existing;
+          if (latest.archivedAt) {
+            // If the import already cleared the only exact archive stamp, falling back
+            // to the legacy 60s window would restore separately archived agents.
+            const allowLegacyFallback =
+              latest.archivedAt === existing.archivedAt
+                ? (options?.allowLegacyFallback ?? true)
+                : true;
+            await ensureWorkspaceRecordUnarchived({
+              workspace: latest,
+              archivedAt: latest.archivedAt,
+              allowLegacyFallback,
+            });
+          }
+          restored = true;
+        };
+        const value = await operation(existing, { commitWorkspaceRestore });
+        await commitWorkspaceRestore();
         return {
           value,
           createdWorkspace: null,
@@ -476,7 +526,7 @@ export function createWorkspaceProvisioningService(deps: {
     if (!existing) return createWorkspaceForDirectory(normalizedCwd);
     // Opening a directory explicitly recovers an archived workspace at that path.
     return existing.archivedAt
-      ? ensureWorkspaceRecordUnarchived(existing)
+      ? ensureWorkspaceRecordUnarchived({ workspace: existing })
       : refreshWorkspaceRecord(existing);
   }
 
@@ -562,13 +612,70 @@ export function createWorkspaceProvisioningService(deps: {
       : workspace.autoArchivedChangeRequestUrl;
   }
 
+  async function restoreArchivedProjectAfterUnarchiveFailure(input: {
+    project: PersistedProjectRecord;
+    workspaceId: string;
+  }): Promise<void> {
+    try {
+      const projectHasActiveWorkspace = (await workspaceRegistry.listActive()).some(
+        (candidate) => candidate.projectId === input.project.projectId && !candidate.archivedAt,
+      );
+      if (!projectHasActiveWorkspace) {
+        await projectRegistry.upsert(input.project);
+      }
+    } catch (rollbackError) {
+      logger.error(
+        {
+          err: rollbackError,
+          projectId: input.project.projectId,
+          workspaceId: input.workspaceId,
+        },
+        "Failed to restore archived project after workspace unarchive failure",
+      );
+    }
+  }
+
+  async function unarchiveOrRefreshProjectForWorkspace(input: {
+    project: PersistedProjectRecord;
+    workspace: PersistedWorkspaceRecord;
+    checkout: ProjectCheckoutLitePayload | null;
+    timestamp: string;
+  }): Promise<PersistedProjectRecord | null> {
+    const { project, workspace, checkout, timestamp } = input;
+    if (!project.archivedAt && !workspace.archivedAt) return null;
+    const projectCheckout =
+      checkout && areEquivalentPaths(project.rootPath, workspace.cwd)
+        ? checkout
+        : await workspaceGitService.getCheckout(project.rootPath);
+    const kind = projectCheckout.isGit ? "git" : "non_git";
+    const projectKey = deriveProjectKey({
+      rootPath: project.rootPath,
+      remoteUrl: projectCheckout.remoteUrl,
+      worktreeRoot: projectCheckout.worktreeRoot,
+      mainRepoRoot: projectCheckout.mainRepoRoot,
+      serverId,
+    });
+    if (!project.archivedAt && project.kind === kind && project.projectKey === projectKey) {
+      return null;
+    }
+    await projectRegistry.upsert({
+      ...project,
+      kind,
+      projectKey,
+      archivedAt: null,
+      updatedAt: timestamp,
+    });
+    return project.archivedAt ? project : null;
+  }
+
   async function commitUnarchivedWorkspaceAndAgents(input: {
     workspace: PersistedWorkspaceRecord;
     next: PersistedWorkspaceRecord | null;
     archivedAt: string | null;
     allowLegacyFallback: boolean;
+    previousArchivedProject: PersistedProjectRecord | null;
   }): Promise<PersistedWorkspaceRecord> {
-    const { workspace, next, archivedAt, allowLegacyFallback } = input;
+    const { workspace, next, archivedAt, allowLegacyFallback, previousArchivedProject } = input;
     const deferPublish = Boolean(
       archivedAt && workspaceRegistry.publishUpsert && (next || workspaceRegistry.deferBroadcast),
     );
@@ -576,10 +683,20 @@ export function createWorkspaceProvisioningService(deps: {
     if (next) {
       // Persist the recovered workspace before unarchiving agents so a failed write leaves
       // agents archived for retry, while deferring broadcast until agents finish unarchiving.
-      await workspaceRegistry.upsert(
-        next,
-        deferPublish ? { publish: false, deferToken } : undefined,
-      );
+      try {
+        await workspaceRegistry.upsert(
+          next,
+          deferPublish ? { publish: false, deferToken } : undefined,
+        );
+      } catch (error) {
+        if (previousArchivedProject) {
+          await restoreArchivedProjectAfterUnarchiveFailure({
+            project: previousArchivedProject,
+            workspaceId: workspace.workspaceId,
+          });
+        }
+        throw error;
+      }
     } else if (deferPublish && deferToken) {
       // Canceled mid-teardown undo: the workspace record is still active, so keep it visible
       // in WorkspaceDirectory reads for other clients while holding `workspace_update`
@@ -604,10 +721,13 @@ export function createWorkspaceProvisioningService(deps: {
   }
 
   async function ensureWorkspaceRecordUnarchived(
-    workspace: PersistedWorkspaceRecord,
-    archivedAt = workspace.archivedAt,
-    allowLegacyFallback = Boolean(workspace.archivedAt),
+    input: EnsureWorkspaceRecordUnarchivedInput,
   ): Promise<PersistedWorkspaceRecord> {
+    const {
+      workspace,
+      archivedAt = workspace.archivedAt,
+      allowLegacyFallback = Boolean(workspace.archivedAt),
+    } = input;
     const project = await projectRegistry.get(workspace.projectId);
     if (!project) throw new Error(`Unknown project: ${workspace.projectId}`);
     const timestamp = new Date().toISOString();
@@ -631,30 +751,19 @@ export function createWorkspaceProvisioningService(deps: {
         updatedAt: timestamp,
       };
     }
-    if (project.archivedAt || workspace.archivedAt) {
-      const projectCheckout =
-        checkout && areEquivalentPaths(project.rootPath, workspace.cwd)
-          ? checkout
-          : await workspaceGitService.getCheckout(project.rootPath);
-      const kind = projectCheckout.isGit ? "git" : "non_git";
-      const projectKey = deriveProjectKey({
-        rootPath: project.rootPath,
-        remoteUrl: projectCheckout.remoteUrl,
-        worktreeRoot: projectCheckout.worktreeRoot,
-        mainRepoRoot: projectCheckout.mainRepoRoot,
-        serverId,
-      });
-      if (project.archivedAt || project.kind !== kind || project.projectKey !== projectKey) {
-        await projectRegistry.upsert({
-          ...project,
-          kind,
-          projectKey,
-          archivedAt: null,
-          updatedAt: timestamp,
-        });
-      }
-    }
-    return commitUnarchivedWorkspaceAndAgents({ workspace, next, archivedAt, allowLegacyFallback });
+    const previousArchivedProject = await unarchiveOrRefreshProjectForWorkspace({
+      project,
+      workspace,
+      checkout,
+      timestamp,
+    });
+    return commitUnarchivedWorkspaceAndAgents({
+      workspace,
+      next,
+      archivedAt,
+      allowLegacyFallback,
+      previousArchivedProject,
+    });
   }
 
   async function refreshWorkspaceRecord(

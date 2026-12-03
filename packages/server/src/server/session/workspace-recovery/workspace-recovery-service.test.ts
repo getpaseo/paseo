@@ -814,7 +814,7 @@ describe("recovery approval ownership for shared archived history", () => {
       getProject: (id) => projectRegistry.get(id),
       isDirectory: async (target) => existsSync(target) && statSync(target).isDirectory(),
       unarchiveWorkspace: async (workspace) => {
-        await provisioning.ensureWorkspaceRecordUnarchived(workspace);
+        await provisioning.ensureWorkspaceRecordUnarchived({ workspace });
       },
     });
 

@@ -132,6 +132,67 @@ test("reimporting the sole workspace-archived agent leaves a separately archived
   expect((await storage.get(separate.id))?.archivedAt).toBe(separateArchive);
 });
 
+test("workspace write failure during archived reimport rolls back the agent and allows retry", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "workspace-archive-write-fail-"));
+  tempRoots.push(cwd);
+  const opened = await ctx.client.openProject(cwd);
+  if (!opened.workspace) throw new Error(opened.error ?? "Workspace was not opened");
+  const workspaceId = opened.workspace.id;
+  const selected = await ctx.client.createAgent({
+    ...getFullAccessConfig("codex"),
+    cwd,
+    workspaceId,
+    title: "Reimport agent",
+  });
+  const storage = ctx.daemon.daemon.agentStorage;
+  const sessionId = (await storage.get(selected.id))?.persistence?.sessionId;
+  if (!sessionId) throw new Error("Selected agent has no provider session");
+
+  const archive = await ctx.client.archiveWorkspace(workspaceId);
+  if (!archive.archivedAt || archive.error) {
+    throw new Error(archive.error ?? "Workspace was not archived");
+  }
+  expect((await storage.get(selected.id))?.archivedAt).toBe(archive.archivedAt);
+
+  const workspacesFile = path.join(
+    ctx.daemon.daemon.config.paseoHome,
+    "projects",
+    "workspaces.json",
+  );
+  const savedWorkspacesJson = readFileSync(workspacesFile, "utf8");
+  rmSync(workspacesFile, { force: true });
+  mkdirSync(workspacesFile);
+  writeFileSync(path.join(workspacesFile, "blocker"), "block-rename\n");
+
+  try {
+    await expect(
+      ctx.client.importAgent({
+        providerId: "codex",
+        providerHandleId: sessionId,
+        cwd,
+      }),
+    ).rejects.toThrow();
+
+    expect(await isWorkspaceActive(workspaceId)).toBe(false);
+    expect(await isAgentArchived(selected.id)).toBe(true);
+    expect((await storage.get(selected.id))?.archivedAt).toBe(archive.archivedAt);
+    expect(ctx.daemon.daemon.agentManager.getAgent(selected.id)).toBeNull();
+  } finally {
+    rmSync(workspacesFile, { recursive: true, force: true });
+    writeFileSync(workspacesFile, savedWorkspacesJson);
+  }
+
+  const retried = await ctx.client.importAgent({
+    providerId: "codex",
+    providerHandleId: sessionId,
+    cwd,
+  });
+  expect(retried.id).toBe(selected.id);
+  expect(retried.workspaceId).toBe(workspaceId);
+  expect(await isWorkspaceActive(workspaceId)).toBe(true);
+  expect(await isAgentArchived(selected.id)).toBe(false);
+});
+
 test.skipIf(process.platform === "win32")(
   "an undo while teardown runs cancels the archive before the worktree is deleted",
   async () => {

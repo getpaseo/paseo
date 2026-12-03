@@ -1166,7 +1166,7 @@ export class Session {
       getProject: (projectId) => this.projectRegistry.get(projectId),
       isDirectory: (path) => this.filesystem.isDirectory(path),
       unarchiveWorkspace: async (workspace) => {
-        await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace);
+        await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived({ workspace });
       },
       waitForDeferredPublication: (workspaceId) =>
         this.workspaceRegistry.waitForDeferredPublication?.(workspaceId) ?? Promise.resolve(false),
@@ -9034,7 +9034,10 @@ export class Session {
     if (workspace.archivedAt) {
       await this.workspaceRecovery.restore(workspaceId);
     } else if (input.archivedAt) {
-      await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace, input.archivedAt);
+      await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived({
+        workspace,
+        archivedAt: input.archivedAt,
+      });
     }
     await this.publishRecoveredWorkspace(workspaceId);
   }

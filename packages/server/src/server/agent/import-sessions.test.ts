@@ -117,7 +117,9 @@ function createImportWorkspace(
   workspaceId: string,
   options?: {
     archivedAt?: string | null;
-    onDisableLegacyArchiveRestoreFallback?: () => void;
+    onCommitWorkspaceRestore?: (restoreOptions?: {
+      allowLegacyFallback?: boolean;
+    }) => Promise<void> | void;
   },
 ): Pick<WorkspaceProvisioningService, "runInImportWorkspace"> {
   return {
@@ -134,8 +136,8 @@ function createImportWorkspace(
       });
       return {
         value: await operation(workspace, {
-          disableLegacyArchiveRestoreFallback: () => {
-            options?.onDisableLegacyArchiveRestoreFallback?.();
+          commitWorkspaceRestore: async (restoreOptions) => {
+            await options?.onCommitWorkspaceRestore?.(restoreOptions);
           },
         }),
         createdWorkspace: null,
@@ -697,6 +699,12 @@ class ProviderImportHarness {
   readonly snapshot: ManagedAgent;
   readonly freshImports: unknown[] = [];
   readonly closedAgentIds: string[] = [];
+  readonly deletedAgentStateIds: string[] = [];
+  readonly removedAgentNotifications: Array<{
+    id: string;
+    workspaceId?: string;
+    internal?: boolean;
+  }> = [];
   timeline: AgentTimelineItem[] = [];
   activeAgent: ManagedAgent | null = null;
   resumeError: Error | null = null;
@@ -710,8 +718,24 @@ class ProviderImportHarness {
     this.manager = {
       importProviderSession: async (request: unknown) => {
         this.freshImports.push(request);
-        this.activeAgent = this.snapshot;
-        return this.snapshot;
+        const importedSnapshot =
+          this.freshImports.length === 1
+            ? this.snapshot
+            : {
+                ...this.snapshot,
+                id: `00000000-0000-4000-8000-${String(631 + this.freshImports.length).padStart(12, "0")}`,
+              };
+        this.activeAgent = importedSnapshot;
+        await this.storage.upsert(
+          makeStoredProviderSession({
+            id: importedSnapshot.id,
+            cwd: importedSnapshot.cwd,
+            sessionId: importedSnapshot.persistence!.sessionId,
+            nativeHandle: importedSnapshot.persistence!.nativeHandle,
+            archivedAt: null,
+          }),
+        );
+        return importedSnapshot;
       },
       unarchiveSnapshot: async (
         agentId: string,
@@ -764,6 +788,13 @@ class ProviderImportHarness {
       closeAgent: async (agentId: string) => {
         this.closedAgentIds.push(agentId);
         this.activeAgent = null;
+      },
+      flush: async () => {},
+      deleteAgentState: async (agentId: string) => {
+        this.deletedAgentStateIds.push(agentId);
+      },
+      notifyAgentRemoved: (agent) => {
+        this.removedAgentNotifications.push(agent);
       },
       archiveSnapshot: async (agentId: string, archivedAt: string) => {
         const record = await this.storage.get(agentId);
@@ -1010,18 +1041,18 @@ test("importProviderSession disables legacy workspace restore fallback only when
       archivedAt: workspaceArchivedAt,
     }),
   );
-  let matchingDisabledCount = 0;
+  const matchingOptions: Array<{ allowLegacyFallback?: boolean } | undefined> = [];
   await matchingHarness.import({
     providerHandleId: "thread-matching",
     cwd: matchingHarness.snapshot.cwd,
     workspaceProvisioning: createImportWorkspace("ws-archived", {
       archivedAt: workspaceArchivedAt,
-      onDisableLegacyArchiveRestoreFallback: () => {
-        matchingDisabledCount += 1;
+      onCommitWorkspaceRestore: (restoreOptions) => {
+        matchingOptions.push(restoreOptions);
       },
     }),
   });
-  expect(matchingDisabledCount).toBe(1);
+  expect(matchingOptions).toEqual([{ allowLegacyFallback: false }]);
 
   const separateHarness = await ProviderImportHarness.create({ sessionId: "thread-separate" });
   await separateHarness.seed(
@@ -1033,16 +1064,104 @@ test("importProviderSession disables legacy workspace restore fallback only when
       archivedAt: "2026-04-30T11:59:59.000Z",
     }),
   );
-  let separateDisabledCount = 0;
+  const separateOptions: Array<{ allowLegacyFallback?: boolean } | undefined> = [];
   await separateHarness.import({
     providerHandleId: "thread-separate",
     cwd: separateHarness.snapshot.cwd,
     workspaceProvisioning: createImportWorkspace("ws-archived", {
       archivedAt: workspaceArchivedAt,
-      onDisableLegacyArchiveRestoreFallback: () => {
-        separateDisabledCount += 1;
+      onCommitWorkspaceRestore: (restoreOptions) => {
+        separateOptions.push(restoreOptions);
       },
     }),
   });
-  expect(separateDisabledCount).toBe(0);
+  expect(separateOptions).toEqual([{ allowLegacyFallback: true }]);
+});
+
+test("importProviderSession rolls back an archived agent when workspace restore fails so retry succeeds", async () => {
+  const workspaceArchivedAt = "2026-04-30T12:00:00.000Z";
+  const harness = await ProviderImportHarness.create({ sessionId: "thread-write-fail" });
+  const archived = makeStoredProviderSession({
+    id: harness.snapshot.id,
+    workspaceId: "ws-archived",
+    cwd: harness.snapshot.cwd,
+    sessionId: "thread-write-fail",
+    archivedAt: workspaceArchivedAt,
+  });
+  await harness.seed(archived);
+
+  let shouldFailRestore = true;
+  const workspaceProvisioning = createImportWorkspace("ws-archived", {
+    archivedAt: workspaceArchivedAt,
+    onCommitWorkspaceRestore: () => {
+      if (shouldFailRestore) {
+        throw new Error("Workspace write failed");
+      }
+    },
+  });
+
+  await expect(
+    harness.import({
+      providerHandleId: "thread-write-fail",
+      cwd: harness.snapshot.cwd,
+      workspaceProvisioning,
+    }),
+  ).rejects.toThrow("Workspace write failed");
+
+  expect(harness.closedAgentIds).toEqual([harness.snapshot.id]);
+  expect(harness.activeAgent).toBeNull();
+  expect(await harness.storage.get(harness.snapshot.id)).toEqual(archived);
+
+  shouldFailRestore = false;
+  const retried = await harness.import({
+    providerHandleId: "thread-write-fail",
+    cwd: harness.snapshot.cwd,
+    workspaceProvisioning,
+  });
+  expect(retried.snapshot.id).toBe(harness.snapshot.id);
+  expect((await harness.storage.get(harness.snapshot.id))?.archivedAt).toBeNull();
+});
+
+test("importProviderSession rolls back a freshly imported agent when workspace restore fails so retry succeeds", async () => {
+  const workspaceArchivedAt = "2026-04-30T12:00:00.000Z";
+  const harness = await ProviderImportHarness.create({ sessionId: "thread-fresh-write-fail" });
+
+  let shouldFailRestore = true;
+  const workspaceProvisioning = createImportWorkspace("ws-archived", {
+    archivedAt: workspaceArchivedAt,
+    onCommitWorkspaceRestore: () => {
+      if (shouldFailRestore) {
+        throw new Error("Workspace write failed");
+      }
+    },
+  });
+
+  await expect(
+    harness.import({
+      providerHandleId: "thread-fresh-write-fail",
+      cwd: harness.snapshot.cwd,
+      workspaceProvisioning,
+    }),
+  ).rejects.toThrow("Workspace write failed");
+
+  expect(harness.closedAgentIds).toEqual([harness.snapshot.id]);
+  expect(harness.deletedAgentStateIds).toEqual([harness.snapshot.id]);
+  expect(harness.removedAgentNotifications).toEqual([
+    {
+      id: harness.snapshot.id,
+      workspaceId: "ws-archived",
+      internal: false,
+    },
+  ]);
+  expect(harness.activeAgent).toBeNull();
+  expect(await harness.storage.get(harness.snapshot.id)).toBeNull();
+
+  shouldFailRestore = false;
+  const retried = await harness.import({
+    providerHandleId: "thread-fresh-write-fail",
+    cwd: harness.snapshot.cwd,
+    workspaceProvisioning,
+  });
+  expect(retried.snapshot.id).not.toBe(harness.snapshot.id);
+  expect(await harness.storage.get(retried.snapshot.id)).not.toBeNull();
 });
