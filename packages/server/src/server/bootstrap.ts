@@ -2070,6 +2070,7 @@ async function assemblePaseoDaemon({
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             providerSnapshotManager.settlePluginProviders();
+            await agentManager.reconcilePendingSendRestores();
             connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue);
             // Queues are restored before anything can prompt an agent or observe it as finished.
             await wsServer.agentMessages.start({
