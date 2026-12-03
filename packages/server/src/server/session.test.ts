@@ -320,6 +320,7 @@ vi.mock("./worktree-bootstrap.js", async (importOriginal) => {
 interface SessionForTestOptions {
   logger?: SessionOptions["logger"];
   maxInflightRequests?: number;
+  connectedHosts?: SessionOptions["connectedHosts"];
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   sendToSource?: SessionOptions["onMessageToSource"];
   clientId?: string;
@@ -407,6 +408,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
 
   const sessionOptions: SessionOptions = {
     maxInflightRequests: options.maxInflightRequests,
+    connectedHosts: options.connectedHosts,
     workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
     messageReceipts: options.messageReceipts ?? createMessageReceiptsStub(),
     agentMessages: options.agentMessages ?? createAgentMessageDeliveryStub(),
@@ -4414,6 +4416,86 @@ describe("session workspace descriptors", () => {
       firstWorkspaceList.resolve([]);
       pendingWorkspaces.resolve([]);
       await Promise.allSettled(requests);
+      await session.cleanup();
+    }
+  });
+
+  test("closes each owned route whose frame is dropped at the inflight limit", async () => {
+    const pendingWorkspaces = deferred<[]>();
+    const messages: SessionOutboundMessage[] = [];
+    const forwarded: Array<{ scopeId: string; data: string | Uint8Array }> = [];
+    const closedScopes: string[] = [];
+    const connectedHosts = {
+      async openRoute({ scopeId }) {
+        return {
+          send: (data) => forwarded.push({ scopeId, data }),
+          close: () => closedScopes.push(scopeId),
+        };
+      },
+    } satisfies Pick<NonNullable<SessionOptions["connectedHosts"]>, "openRoute">;
+    const session = createSessionForTest({
+      maxInflightRequests: 1,
+      messages,
+      connectedHosts: connectedHosts as SessionOptions["connectedHosts"],
+      workspaceRegistry: { get: vi.fn(), listActive: () => pendingWorkspaces.promise },
+    });
+    const source = {};
+    session.updateClientCapabilities({ [CLIENT_CAPS.ownedSubscriptions]: true }, source);
+    async function openRoute(scopeId: string): Promise<string> {
+      await session.handleMessage(
+        { type: "hosts.route.open.request", requestId: scopeId, serverId: "remote", scopeId },
+        source,
+      );
+      const response = messages.find(
+        (msg) => msg.type === "hosts.route.open.response" && msg.payload.requestId === scopeId,
+      );
+      if (response?.type !== "hosts.route.open.response") throw new Error("Route did not open");
+      return response.payload.routeId;
+    }
+    function sendText(routeId: string, sender = source) {
+      return session.handleMessage(
+        { type: "hosts.route.frame.request", routeId, data: "frame" },
+        sender,
+      );
+    }
+
+    try {
+      const textRoute = await openRoute("text");
+      const binaryRoute = await openRoute("binary");
+      const siblingRoute = await openRoute("sibling");
+      const pending = session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "hold",
+      });
+      try {
+        expect(session.getRuntimeMetrics().inflightRequests).toBe(1);
+        await sendText(textRoute);
+        await session.handleBinaryFrame(
+          { kind: "host_route", frame: { routeId: binaryRoute, payload: new Uint8Array([1]) } },
+          source,
+        );
+        await sendText(siblingRoute, {});
+        await sendText(textRoute);
+
+        expect(
+          messages
+            .filter((msg) => msg.type === "hosts.route.closed")
+            .map(({ payload }) => [payload.subscriptionId, payload.code]),
+        ).toEqual([
+          [textRoute, "resource_limit"],
+          [binaryRoute, "resource_limit"],
+        ]);
+        expect(closedScopes).toEqual(["text", "binary"]);
+        // One notice per sending socket per window.
+        expect(messages.filter((msg) => msg.type === "rpc_error")).toHaveLength(2);
+      } finally {
+        pendingWorkspaces.resolve([]);
+        await pending;
+      }
+
+      await sendText(siblingRoute);
+      expect(forwarded).toEqual([{ scopeId: "sibling", data: "frame" }]);
+    } finally {
       await session.cleanup();
     }
   });

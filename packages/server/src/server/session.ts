@@ -550,7 +550,10 @@ type AgentMcpTransportFactory = () => Promise<unknown>;
 type InflightLimit = "session" | "host_link" | "principal";
 
 interface InflightRequest {
-  message: SessionInboundMessage | { type: "terminal_input" | "hosts.route.frame.request" };
+  message:
+    | SessionInboundMessage
+    | { type: "terminal_input" }
+    | { type: "hosts.route.frame.request"; routeId: string };
   requestId: string | null;
   noticeSource?: object;
 }
@@ -2892,6 +2895,14 @@ export class Session {
       );
     }
     try {
+      if (msg.type === "hosts.route.frame.request") {
+        this.connectedHostSession?.failRoute({
+          routeId: msg.routeId,
+          source: noticeSource ?? this.delivery.currentSource,
+          code: "resource_limit",
+          message: error,
+        });
+      }
       if (requestId === null) {
         if (
           !isRequestlessInboundType(requestType) ||
@@ -4215,7 +4226,11 @@ export class Session {
   public async handleBinaryFrame(binaryFrame: BinaryFrame, source: object): Promise<void> {
     if (binaryFrame.kind === "host_route") {
       return this.runWithInflightSlot(
-        { message: { type: "hosts.route.frame.request" }, requestId: null, noticeSource: source },
+        {
+          message: { type: "hosts.route.frame.request", routeId: binaryFrame.frame.routeId },
+          requestId: null,
+          noticeSource: source,
+        },
         () => this.connectedHostSession?.binary(binaryFrame.frame, source),
       );
     }
