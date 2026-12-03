@@ -350,6 +350,8 @@ export interface SendDirectPromptParams extends SendPromptToAgentParams {
   resolveAttachments?: () => Promise<AgentAttachment[]>;
   /** The sender's identity for retries of `messageId` when queued behind a boundary. */
   fingerprint?: string;
+  /** Digests from prior daemon versions that should still deduplicate rather than conflict. */
+  legacyFingerprints?: readonly string[];
   /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
   resumesTurn?: boolean;
 }
@@ -469,6 +471,7 @@ export async function sendPromptToAgent(
     attachments,
     resolveAttachments,
     fingerprint,
+    legacyFingerprints,
     resumesTurn,
     ...send
   } = params;
@@ -486,6 +489,7 @@ export async function sendPromptToAgent(
       activeTurnBehavior: params.activeTurnBehavior === "steer" ? "steer" : "interrupt",
       clearPendingPermissions: params.clearPendingPermissions,
       fingerprint,
+      ...(legacyFingerprints ? { legacyFingerprints } : {}),
       unarchive: params.unarchive,
       onDispatch: params.onDispatch,
       resumesTurn,

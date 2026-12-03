@@ -288,4 +288,35 @@ describe("composer retry identity store", () => {
     });
     expect(getComposerRetryIdentity("srv-1", "agent-a")).toBeUndefined();
   });
+
+  it("clears retry identity when a follow-up draft supersedes restoring the failed attempt", () => {
+    const fingerprint = buildComposerRetryFingerprint({
+      text: "hello",
+      attachments: [],
+    });
+
+    saveComposerRetryIdentity({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      clientMessageId: "cmsg-prev",
+      fingerprint,
+    });
+
+    reconcileComposerRetryIdentityAfterAttempt({
+      serverId: "srv-1",
+      agentId: "agent-a",
+      shouldUseAgentRetry: true,
+      submitBehavior: "clear",
+      draftSuperseded: true,
+      result: "failed",
+      error: new DaemonConnectionError("Lost connection", "DAEMON_CONNECTION_LOST", {
+        serverId: "srv-1",
+        outcome: "unknown",
+      }),
+      clientMessageId: "cmsg-prev",
+      fingerprint,
+      matchedRetry: true,
+    });
+    expect(getComposerRetryIdentity("srv-1", "agent-a")).toBeUndefined();
+  });
 });

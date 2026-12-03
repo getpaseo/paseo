@@ -10255,6 +10255,7 @@ export class Session {
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           messageId: msg.messageId,
           fingerprint,
+          ...(legacyFingerprints ? { legacyFingerprints } : {}),
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
           sessionMode: msg.sessionMode,
           clearPendingPermissions: true,

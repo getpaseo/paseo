@@ -263,6 +263,48 @@ function shouldSettleAmbiguousRejection(
   return outcome === "accepted" && isAmbiguousDeliveryError(error);
 }
 
+async function sendDirectOrSwitchedMessage(input: {
+  dispatch: DispatchComposerAgentMessageInput;
+  clientMessageId: string;
+  wireAttachments: AgentAttachment[];
+  imagePayload: PreparedImagePayload;
+}): Promise<void> {
+  const { dispatch, clientMessageId, wireAttachments, imagePayload } = input;
+  const attachments = [...wireAttachments, ...(imagePayload.attachments ?? [])];
+  if (dispatch.stagedProviderSwitch && dispatch.client.switchAgentProvider) {
+    const result = await dispatch.client.switchAgentProvider(dispatch.agentId, {
+      provider: dispatch.stagedProviderSwitch.provider,
+      model: dispatch.stagedProviderSwitch.model,
+      modeId: dispatch.stagedProviderSwitch.modeId,
+      thinkingOptionId: dispatch.stagedProviderSwitch.thinkingOptionId,
+      providerOptions: dispatch.stagedProviderSwitch.providerOptions,
+      text: dispatch.text,
+      messageId: clientMessageId,
+      ...(imagePayload.images ? { images: imagePayload.images } : {}),
+      attachments,
+    });
+    if (isQueuedDeliveryResult(result)) {
+      dispatch.submission.reject(dispatch.agentId, clientMessageId);
+      dispatch.onProviderSwitchQueued?.();
+      return;
+    }
+    dispatch.submission.accept(dispatch.agentId, clientMessageId);
+    await dispatch.onProviderSwitchCommitted?.(result.agent);
+    return;
+  }
+  const result = await dispatch.client.sendAgentMessage(dispatch.agentId, dispatch.text, {
+    messageId: clientMessageId,
+    ...(dispatch.activeTurnBehavior ? { activeTurnBehavior: dispatch.activeTurnBehavior } : {}),
+    ...(imagePayload.images ? { images: imagePayload.images } : {}),
+    attachments,
+  });
+  if (isQueuedDeliveryResult(result)) {
+    dispatch.submission.reject(dispatch.agentId, clientMessageId);
+    return;
+  }
+  dispatch.submission.accept(dispatch.agentId, clientMessageId);
+}
+
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
 ): Promise<void> {
@@ -290,38 +332,12 @@ export async function dispatchComposerAgentMessage(
   );
   try {
     const imagePayload = await prepareImagePayload(input, wirePayload.images);
-    if (input.stagedProviderSwitch && input.client.switchAgentProvider) {
-      const result = await input.client.switchAgentProvider(input.agentId, {
-        provider: input.stagedProviderSwitch.provider,
-        model: input.stagedProviderSwitch.model,
-        modeId: input.stagedProviderSwitch.modeId,
-        thinkingOptionId: input.stagedProviderSwitch.thinkingOptionId,
-        providerOptions: input.stagedProviderSwitch.providerOptions,
-        text: input.text,
-        messageId: clientMessageId,
-        ...(imagePayload.images ? { images: imagePayload.images } : {}),
-        attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
-      });
-      if (isQueuedDeliveryResult(result)) {
-        input.submission.reject(input.agentId, clientMessageId);
-        input.onProviderSwitchQueued?.();
-        return;
-      }
-      input.submission.accept(input.agentId, clientMessageId);
-      await input.onProviderSwitchCommitted?.(result.agent);
-      return;
-    }
-    const result = await input.client.sendAgentMessage(input.agentId, input.text, {
-      messageId: clientMessageId,
-      ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
-      ...(imagePayload.images ? { images: imagePayload.images } : {}),
-      attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
+    await sendDirectOrSwitchedMessage({
+      dispatch: input,
+      clientMessageId,
+      wireAttachments: wirePayload.attachments,
+      imagePayload,
     });
-    if (isQueuedDeliveryResult(result)) {
-      input.submission.reject(input.agentId, clientMessageId);
-      return;
-    }
-    input.submission.accept(input.agentId, clientMessageId);
   } catch (error) {
     const outcome = input.submission.reject(input.agentId, clientMessageId);
     if (error instanceof AgentProviderSwitchError && error.agent) {

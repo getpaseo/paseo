@@ -65,6 +65,7 @@ export function reconcileComposerRetryIdentityAfterAttempt(input: {
   agentId: string;
   shouldUseAgentRetry: boolean;
   submitBehavior?: "clear" | "preserve-and-lock";
+  draftSuperseded?: boolean;
   result: "noop" | "queued" | "submitted" | "failed";
   error?: unknown;
   clientMessageId: string;
@@ -77,7 +78,7 @@ export function reconcileComposerRetryIdentityAfterAttempt(input: {
     clearComposerRetryIdentity(input.serverId, input.agentId);
     return;
   }
-  if (input.submitBehavior === "preserve-and-lock" || !input.fingerprint) {
+  if (input.submitBehavior === "preserve-and-lock" || input.draftSuperseded || !input.fingerprint) {
     clearComposerRetryIdentity(input.serverId, input.agentId);
     return;
   }

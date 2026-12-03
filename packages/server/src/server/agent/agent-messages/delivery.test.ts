@@ -2976,6 +2976,21 @@ test("retrying a direct send that is already queued returns its queued receipt w
     },
   );
   expect(expectQueuedReceipt(retry)).toBe(firstReceipt);
+  const legacyRetry = await recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      messageId: "direct-retry",
+      prompt: "Edit later",
+      sessionMode: "bypassPermissions",
+      fingerprint: "fp-v2",
+      legacyFingerprints: ["fp-1"],
+    },
+    async () => {
+      directCalls += 1;
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+  );
+  expect(expectQueuedReceipt(legacyRetry)).toBe(firstReceipt);
   expect(directCalls).toBe(0);
   expect(recipient.sent).toEqual([
     { ids: ["plan-1"], behavior: "interrupt", idleOnly: false, mode: "plan" },

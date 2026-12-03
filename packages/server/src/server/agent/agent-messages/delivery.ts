@@ -21,6 +21,7 @@ import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachme
 import { envelopeMessage, prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
+import { matchesQueuedFingerprint } from "./internal/queue-state.js";
 import type {
   AgentMessageQueueStore,
   EnqueueStoreInput,
@@ -1036,7 +1037,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         unarchive: item.unarchive,
         clearPendingPermissions: item.clearPendingPermissions,
         fingerprint: item.fingerprint,
-        fingerprint: item.fingerprint,
         ...(legacyFingerprints ? { legacyFingerprints } : {}),
         urgency: item.urgency,
         held: item.held,
@@ -1228,11 +1228,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const id = message.messageId ?? randomUUID();
     const queued = inboxes.get(recipientId)?.messages.find((entry) => entry.id === id);
     if (queued) {
-      const matchesFingerprint =
-        queued.fingerprint === fingerprint ||
-        (queued.fingerprint !== undefined &&
-          (legacyFingerprints?.includes(queued.fingerprint) ?? false));
-      if (!matchesFingerprint) throw new Error("agent_request_key_conflict");
+      if (!matchesQueuedFingerprint(queued.fingerprint, fingerprint, legacyFingerprints)) {
+        throw new Error("agent_request_key_conflict");
+      }
       await queued.saved;
       return queued.receipt;
     }
@@ -1334,11 +1332,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           .get(recipientId)
           ?.messages.find((entry) => entry.id === direct.messageId);
         if (existing) {
-          const matchesFingerprint =
-            existing.fingerprint === direct.fingerprint ||
-            (existing.fingerprint !== undefined &&
-              (direct.legacyFingerprints?.includes(existing.fingerprint) ?? false));
-          if (!matchesFingerprint) throw new Error("agent_request_key_conflict");
+          if (
+            !matchesQueuedFingerprint(
+              existing.fingerprint,
+              direct.fingerprint,
+              direct.legacyFingerprints,
+            )
+          ) {
+            throw new Error("agent_request_key_conflict");
+          }
           await existing.saved;
           return { disposition: "queued", receipt: existing.receipt };
         }

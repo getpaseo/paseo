@@ -2004,6 +2004,8 @@ function ComposerContentImpl({
       const attemptClientMessageId = matchedRetry?.clientMessageId ?? generateMessageId();
       let attemptPreparedImages = matchedRetry?.preparedImages;
       let submitError: unknown = null;
+      let clearedDraftRevision: number | null = null;
+      let draftSuperseded = false;
       const retryOptions = shouldUseAgentRetry
         ? {
             clientMessageId: attemptClientMessageId,
@@ -2027,20 +2029,22 @@ function ComposerContentImpl({
           // transport is disconnected, because the parent decides the failure mode.
           canSubmit: Boolean(sendAgentMessageRef.current || onSubmitMessageRef.current),
           queueMessage: async ({ message: queuedText, attachments: queuedAttachments }) => {
+            if (submitBehavior !== "preserve-and-lock") {
+              clearedDraftRevision = getDraftRevision();
+              beginSubmit(queuedAttachments);
+            }
             if (shouldUseAgentRetry && !matchedRetry) {
               clearComposerRetryIdentity(serverId, targetAgentId);
-            }
-            if (submitBehavior !== "preserve-and-lock") {
-              beginSubmit(queuedAttachments);
             }
             await enqueueMessage(queuedText, queuedAttachments, retryOptions);
           },
           submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
+            if (submitBehavior !== "preserve-and-lock") {
+              clearedDraftRevision = getDraftRevision();
+              beginSubmit(submitAttachments);
+            }
             if (shouldUseAgentRetry && !matchedRetry) {
               clearComposerRetryIdentity(serverId, targetAgentId);
-            }
-            if (submitBehavior !== "preserve-and-lock") {
-              beginSubmit(submitAttachments);
             }
             await submitMessage(submitText, submitAttachments, retryOptions);
           },
@@ -2056,6 +2060,10 @@ function ComposerContentImpl({
           setIsProcessing,
           onSubmitError: (error) => {
             submitError = error;
+            draftSuperseded =
+              submitBehavior !== "preserve-and-lock" &&
+              clearedDraftRevision !== null &&
+              getDraftRevision() !== clearedDraftRevision;
             console.error("[AgentInput] Failed to send message:", error);
           },
           failedToSendMessage: t("composer.errors.failedToSend"),
@@ -2069,6 +2077,7 @@ function ComposerContentImpl({
           agentId: targetAgentId,
           shouldUseAgentRetry,
           submitBehavior,
+          draftSuperseded,
           result,
           error: submitError,
           clientMessageId: attemptClientMessageId,
