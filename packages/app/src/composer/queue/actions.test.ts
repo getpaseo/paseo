@@ -133,7 +133,7 @@ describe("sendQueuedMessageNow", () => {
   it.each([
     ["steer", "a:steer"],
     ["interrupt", "a:interrupt"],
-    ["queue", "a:interrupt"],
+    ["queue", "a:steer"],
   ] as const)("with the %s send behavior promotes as %s", async (sendBehavior, expected) => {
     const queue = await queueHolding(queued);
 
