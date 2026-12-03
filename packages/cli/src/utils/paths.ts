@@ -1,6 +1,14 @@
-/**
- * Path utilities for cwd filtering in agent commands.
- */
+import { isAbsolute as isPosixAbsolute } from "node:path/posix";
+import { isAbsolute as isWindowsAbsolute } from "node:path/win32";
+import { resolve } from "node:path";
+import type { DaemonTarget } from "./daemon-target.js";
+
+// Explicit endpoints interpret paths on their host. The daemon also expands ~.
+export function resolveCallerPath(input: string, daemonTarget: DaemonTarget): string {
+  const isHomeRelative = input === "~" || input.startsWith("~/");
+  if (isHomeRelative || isPosixAbsolute(input) || isWindowsAbsolute(input)) return input;
+  return daemonTarget.kind === "instance" ? resolve(input) : input;
+}
 
 /**
  * Check if `candidatePath` is the same directory as `basePath` or a descendant of it.
