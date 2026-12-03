@@ -39,16 +39,27 @@ test("notifies the parent after a Claude steer runs in its own turn", async ({ s
   const logger = pino({ level: "silent" });
   const cwd = mkdtempSync(path.join(tmpdir(), "daemon-real-claude-steer-finish-"));
   // Send the steer after Claude has written its first reply and entered the Stop hook.
-  // The hook keeps the first turn open long enough to submit the steer over MCP.
+  // Keep the first turn open until MCP accepts the steer.
   mkdirSync(path.join(cwd, ".claude"));
   writeFileSync(
     path.join(cwd, ".claude/settings.json"),
     JSON.stringify({
       hooks: {
-        Stop: [{ hooks: [{ type: "command", command: "touch .stop-started && sleep 8" }] }],
+        Stop: [
+          {
+            hooks: [
+              {
+                type: "command",
+                command: "touch .stop-started && while [ ! -f .stop-release ]; do sleep 0.1; done",
+                timeout: 45,
+              },
+            ],
+          },
+        ],
       },
     }),
   );
+  const hookReleasePath = path.join(cwd, ".stop-release");
   const callerPrompts: string[] = [];
   const daemon = await createTestPaseoDaemon({
     agentClients: {
@@ -97,6 +108,7 @@ test("notifies the parent after a Claude steer runs in its own turn", async ({ s
     });
     expect(steer.isError).not.toBe(true);
     expect(steer.structuredContent).toMatchObject({ deliveryStatus: "queued" });
+    writeFileSync(hookReleasePath, "");
     await vi.waitFor(
       async () => {
         const timeline = await client.fetchAgentTimeline(childId, { limit: 30 });
@@ -131,6 +143,7 @@ test("notifies the parent after a Claude steer runs in its own turn", async ({ s
     expect(second.text).toContain(token);
     expect(second.text).not.toContain("You will be notified again");
   } finally {
+    writeFileSync(hookReleasePath, "");
     await client.close();
     await daemon.close();
     rmSync(cwd, { recursive: true, force: true });
