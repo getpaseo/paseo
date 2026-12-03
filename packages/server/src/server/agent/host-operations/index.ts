@@ -213,7 +213,7 @@ export function createHostResolver(input: {
   callerAgentId?: string;
   /** The destination can't see the caller, so its background and mode defaults resolve before routing. */
   caller: () => (BackgroundCaller & { provider: string; currentModeId: string | null }) | null;
-  callerPolicy?: Pick<
+  callerPolicy: Pick<
     AgentCallerPolicy,
     "assertMutableLabels" | "assertLineage" | "assertWithinCeiling"
   >;
@@ -234,8 +234,8 @@ export function createHostResolver(input: {
           async createAgent(args) {
             const parsed = remoteCreate.parse(args);
             const { provider, model } = resolveRequiredProviderModel(parsed.provider);
-            input.callerPolicy?.assertMutableLabels(parsed.labels);
-            await input.callerPolicy?.assertWithinCeiling({
+            input.callerPolicy.assertMutableLabels(parsed.labels);
+            await input.callerPolicy.assertWithinCeiling({
               provider,
               modeId: parsed.settings?.modeId,
               providerOptions: parsed.settings?.features,
@@ -297,7 +297,7 @@ export function createHostResolver(input: {
             if (!agent)
               throw new HostOperationRejectedError(new Error(`Agent ${agentId} not found`));
             if (input.callerAgentId && args.sessionMode !== undefined) {
-              await input.callerPolicy?.assertLineage(
+              await input.callerPolicy.assertLineage(
                 {
                   agentId: agent.id,
                   serverId: destination,
@@ -318,7 +318,7 @@ export function createHostResolver(input: {
                 "descendant",
                 "change the mode of",
               );
-              await input.callerPolicy?.assertWithinCeiling({
+              await input.callerPolicy.assertWithinCeiling({
                 provider: agent.provider,
                 cwd: agent.cwd,
                 modeId: args.sessionMode as string,

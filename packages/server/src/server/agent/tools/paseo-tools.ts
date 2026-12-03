@@ -1763,25 +1763,22 @@ function createToolCatalog(
     async (args: unknown) => {
       const resolvedArgs = await resolveCreateAgentToolArgs(args);
       const { parsedArgs } = resolvedArgs;
-      let notifyOnFinish: boolean;
-      if (resolvedArgs.kind === "agent-scoped") {
-        notifyOnFinish = parsedArgs.notifyOnFinish;
-      } else {
-        notifyOnFinish = resolvedArgs.parsedArgs.notifyOnFinish ?? false;
-      }
+      const settings = parsedArgs.settings ?? {};
+      const notifyOnFinish =
+        resolvedArgs.kind === "agent-scoped"
+          ? parsedArgs.notifyOnFinish
+          : (resolvedArgs.parsedArgs.notifyOnFinish ?? false);
       const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
+      const createConfig = resolveCreateAgentConfig(selectedProvider, settings.systemPrompt);
       callerPolicy.assertMutableLabels(parsedArgs.labels);
       await callerPolicy.assertWithinCeiling({
         provider: selectedProvider,
         cwd: resolvedArgs.cwd,
-        modeId: parsedArgs.settings?.modeId,
-        providerOptions: parsedArgs.settings?.features,
+        modeId: settings.modeId,
+        inheritedProviderOptions: createConfig?.providerOptions,
+        providerOptions: settings.features,
         inheritFromSameProvider: true,
       });
-      const createConfig = resolveCreateAgentConfig(
-        selectedProvider,
-        parsedArgs.settings?.systemPrompt,
-      );
       const { snapshot, initialPromptStarted } = await createAgentCommand(
         {
           agentManager,
@@ -1805,15 +1802,15 @@ function createToolCatalog(
           config: createConfig,
           cwd: resolvedArgs.cwd,
           workspaceId: resolvedArgs.workspaceId,
-          thinking: parsedArgs.settings?.thinkingOptionId,
-          providerOptions: parsedArgs.settings?.features,
+          thinking: settings.thinkingOptionId,
+          providerOptions: settings.features,
           labels: {
             ...parsedArgs.labels,
             ...(callerAgentId && !resolvedArgs.detached && options.serverId
               ? { "paseo.parent-server-id": options.serverId }
               : {}),
           },
-          mode: parsedArgs.settings?.modeId,
+          mode: settings.modeId,
           promptFailure: "throw",
           notifyOnFinish,
           background: parsedArgs.background,

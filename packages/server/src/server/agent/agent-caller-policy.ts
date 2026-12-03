@@ -47,9 +47,10 @@ export type CeilingTarget =
       provider: AgentProvider;
       cwd?: string;
       modeId?: string;
+      inheritedProviderOptions?: ProviderOptions;
       providerOptions?: ProviderOptions;
       availableModes?: readonly AgentMode[];
-      /** When true, omitting modeId & providerOptions on the same provider inherits caller's config. */
+      /** When true, omitting modeId on the same provider inherits caller's mode. */
       inheritFromSameProvider?: boolean;
       /** When true, resolves the target config under `unattended: true` before checking ceiling. */
       resolveUnattended?: boolean;
@@ -58,11 +59,9 @@ export type CeilingTarget =
 export interface CreateAgentCallerPolicyInput {
   callerAgentId?: string;
   serverId?: string;
-  agentManager: Pick<AgentManager, "getAgent"> & Partial<Pick<AgentManager, "effectiveOptionsFor">>;
+  agentManager: Pick<AgentManager, "getAgent" | "effectiveOptionsFor">;
   agentStorage: Pick<AgentStorage, "get">;
-  providerSnapshotManager: Pick<ProviderSnapshotManager, "classifyMode"> & {
-    resolveCreateConfig?: ProviderSnapshotManager["resolveCreateConfig"];
-  };
+  providerSnapshotManager: Pick<ProviderSnapshotManager, "classifyMode" | "resolveCreateConfig">;
 }
 
 export interface AgentCallerPolicy {
@@ -162,8 +161,7 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
     provider: AgentProvider,
     own: ProviderOptions | undefined,
   ): ProviderOptions | undefined {
-    const resolved = agentManager.effectiveOptionsFor?.(provider, own);
-    if (!resolved) return own;
+    const resolved = agentManager.effectiveOptionsFor(provider, own);
     return Object.keys(resolved).length > 0 ? resolved : undefined;
   }
 
@@ -174,7 +172,7 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
   ): ProviderOptions | undefined {
     if (!patch) return currentEffective;
     const nonNull = Object.fromEntries(Object.entries(patch).filter(([, value]) => value != null));
-    const resolved = agentManager.effectiveOptionsFor?.(provider, nonNull) ?? nonNull;
+    const resolved = agentManager.effectiveOptionsFor(provider, nonNull);
     const sent = Object.fromEntries(Object.keys(patch).map((key) => [key, resolved[key] ?? null]));
     const next = applyProviderOptionsPatch({ options: currentEffective, patch: sent });
     return Object.keys(next).length > 0 ? next : undefined;
@@ -318,21 +316,19 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
   ): Promise<{ modeId: string; providerOptions: ProviderOptions | undefined }> {
     let resolvedModeId = modeId;
     let resolvedOptions = providerOptions;
-    if (typeof providerSnapshotManager.resolveCreateConfig === "function") {
-      try {
-        const resolved = await providerSnapshotManager.resolveCreateConfig({
-          cwd,
-          provider,
-          requestedMode: modeId,
-          providerOptions,
-          parent: null,
-          unattended: true,
-        });
-        resolvedModeId = resolved.modeId;
-        resolvedOptions = resolved.providerOptions;
-      } catch (error) {
-        throw new PaseoToolInputError(error instanceof Error ? error.message : String(error));
-      }
+    try {
+      const resolved = await providerSnapshotManager.resolveCreateConfig({
+        cwd,
+        provider,
+        requestedMode: modeId,
+        providerOptions,
+        parent: null,
+        unattended: true,
+      });
+      resolvedModeId = resolved.modeId;
+      resolvedOptions = resolved.providerOptions;
+    } catch (error) {
+      throw new PaseoToolInputError(error instanceof Error ? error.message : String(error));
     }
     if (resolvedModeId === undefined) {
       throw new PaseoToolInputError(
@@ -354,9 +350,13 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
     const sameProvider = target.provider === caller.provider;
     const cwd = target.cwd ?? caller.cwd;
     let modeId = target.modeId;
-    const requestedOwn = target.providerOptions
-      ? applyProviderOptionsPatch({ options: undefined, patch: target.providerOptions })
-      : undefined;
+    const requestedOwn =
+      target.inheritedProviderOptions || target.providerOptions
+        ? applyProviderOptionsPatch({
+            options: target.inheritedProviderOptions,
+            patch: target.providerOptions ?? {},
+          })
+        : undefined;
     let providerOptions = requestedOwn;
 
     if (target.resolveUnattended) {

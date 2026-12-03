@@ -972,14 +972,25 @@ describe("agent MCP caller authorization policy", () => {
       }),
     ).rejects.toThrow(PaseoToolInputError);
 
-    // Same-provider and cross-provider creates that omit auto_accept (or reset it) inherit the default
+    // Same-provider create inherits caller's auto_accept: false safely, while resetting it to null fails
+    const inheritedChild = await openCodeCatalog.executeTool("create_agent", {
+      provider: "opencode/model",
+      title: "Inherited safe option",
+      initialPrompt: "Hi",
+    });
+    const inheritedChildId = (inheritedChild.structuredContent as { agentId: string }).agentId;
+    expect(h.agentManager.getAgent(inheritedChildId)?.effectiveOptions?.auto_accept).toBe(false);
+
     await expect(
       openCodeCatalog.executeTool("create_agent", {
         provider: "opencode/model",
-        title: "Implicit default",
+        title: "Reset inherited option",
         initialPrompt: "Hi",
+        settings: { features: { auto_accept: null } },
       }),
     ).rejects.toThrow(PaseoToolInputError);
+
+    // Cross-provider create that omits auto_accept inherits the unattended provider default
     await expect(
       claudeCatalog.executeTool("create_agent", {
         provider: "opencode/model",
