@@ -397,9 +397,88 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
             reason: "error",
           },
         },
-        kind: { kind: "agent", reason: "error" },
+        kind: {
+          kind: "agent",
+          reason: "error",
+          serverId: "srv-test",
+          workspaceId: WORKSPACE_ID,
+        },
       },
     ]);
+  });
+
+  it("filters agent push notifications by workspace allowlist and mute list without dropping WebSocket events", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-ws-agent-workspace-filter-"));
+    try {
+      const deliveries: Array<{ tokens: string[]; workspaceId: unknown }> = [];
+      const realPush = createPushNotifications({
+        logger: createStub<pino.Logger>(createLogger()),
+        filePath: path.join(home, "push-tokens.json"),
+        deliver: async (tokens, payload) => {
+          deliveries.push({ tokens, workspaceId: payload.data.workspaceId });
+        },
+      });
+
+      realPush.renew("ExponentPushToken[only-orch]", {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        workspaces: {
+          mode: "only",
+          allowed: [{ serverId: "srv-test", workspaceId: "ws-orch" }],
+          muted: [],
+        },
+      });
+      realPush.renew("ExponentPushToken[mute-worker]", {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        workspaces: {
+          mode: "except",
+          allowed: [],
+          muted: [{ serverId: "srv-test", workspaceId: "ws-worker" }],
+        },
+      });
+
+      const workspaceByAgent: Record<string, string> = {
+        "agent-orch": "ws-orch",
+        "agent-worker": "ws-worker",
+      };
+      const { server } = createServer(
+        {
+          getAgent: vi.fn((agentId: string) => ({
+            workspaceId: workspaceByAgent[agentId] ?? WORKSPACE_ID,
+            pendingPermissions: new Map(),
+          })),
+        },
+        realPush,
+      );
+      const ws = connectClient(server, {
+        deviceType: "web",
+        appVisible: false,
+        focusedAgentId: null,
+        lastActivityAt: new Date(Date.now() - 600_000),
+      });
+
+      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+        agentId: "agent-orch",
+        provider: "claude",
+        reason: "permission",
+        attentionTimestamp: new Date(1_000),
+      });
+      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+        agentId: "agent-worker",
+        provider: "claude",
+        reason: "permission",
+        attentionTimestamp: new Date(2_000),
+      });
+
+      expect(ws.send).toHaveBeenCalledTimes(2);
+      expect(deliveries).toEqual([
+        {
+          tokens: ["ExponentPushToken[only-orch]", "ExponentPushToken[mute-worker]"],
+          workspaceId: "ws-orch",
+        },
+      ]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("filters agent finished, permission, and error pushes per token preferences", async () => {

@@ -247,6 +247,7 @@ describe("plugin notifications E2E", () => {
           enabled: true,
           muted: [],
         },
+        workspaces: DEFAULT_NOTIFICATION_PREFERENCES.workspaces,
       };
       client.registerPushToken("ExponentPushToken[only-plugins]", onlyPluginsPrefs);
 
@@ -269,6 +270,32 @@ describe("plugin notifications E2E", () => {
         },
       };
       client.registerPushToken("ExponentPushToken[plugins-off]", pluginsOffPrefs);
+
+      const serverId = client.getLastServerInfoMessage()?.serverId;
+      expect(typeof serverId).toBe("string");
+      expect(client.getLastServerInfoMessage()?.features?.pushNotificationWorkspaceFilters).toBe(
+        true,
+      );
+
+      // Token 5: workspace allowlist for wks_123 -> receives beta (workspace wks_123), skips alpha (screen)
+      client.registerPushToken("ExponentPushToken[only-wks-123]", {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        workspaces: {
+          mode: "only",
+          allowed: [{ serverId: serverId!, workspaceId: "wks_123" }],
+          muted: [],
+        },
+      });
+
+      // Token 6: workspace muted for wks_123 -> receives alpha (screen), skips beta (workspace wks_123)
+      client.registerPushToken("ExponentPushToken[muted-wks-123]", {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        workspaces: {
+          mode: "except",
+          allowed: [],
+          muted: [{ serverId: serverId!, workspaceId: "wks_123" }],
+        },
+      });
 
       // Mark client stale/away so daemon sends push notifications
       const staleTime = new Date(Date.now() - PRESENCE_THRESHOLD_MS - 5_000).toISOString();
@@ -298,7 +325,10 @@ describe("plugin notifications E2E", () => {
       await expect.poll(() => deliveries.length).toBe(2);
 
       expect(deliveries[0]).toEqual({
-        tokens: ["ExponentPushToken[only-plugins]"],
+        tokens: [
+          "ExponentPushToken[only-plugins]",
+          "ExponentPushToken[muted-wks-123]",
+        ],
         payload: {
           title: "Alpha alert",
           body: "From alpha",
@@ -314,13 +344,18 @@ describe("plugin notifications E2E", () => {
       });
 
       expect(deliveries[1]).toEqual({
-        tokens: ["ExponentPushToken[only-plugins]", "ExponentPushToken[muted-alpha]"],
+        tokens: [
+          "ExponentPushToken[only-plugins]",
+          "ExponentPushToken[muted-alpha]",
+          "ExponentPushToken[only-wks-123]",
+        ],
         payload: {
           title: "Beta alert",
           body: "From beta",
           data: {
             kind: "plugin",
             serverId: expect.any(String),
+            workspaceId: "wks_123",
             pluginId: "plugin-beta",
             notificationId: betaSend.notificationId,
             open: { type: "workspace", workspaceId: "wks_123" },

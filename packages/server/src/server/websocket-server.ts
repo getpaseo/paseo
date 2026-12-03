@@ -2462,6 +2462,8 @@ export class VoiceAssistantWebSocketServer {
         pushTokenRevocation: true,
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
         pushNotificationPreferences: true,
+        // COMPAT(pushNotificationWorkspaceFilters): added in v0.20.0, remove after 2027-06-03.
+        pushNotificationWorkspaceFilters: true,
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
         plugins: true,
         pluginManagement: true,
@@ -3619,7 +3621,12 @@ export class VoiceAssistantWebSocketServer {
 
     if (plan.shouldPush) {
       void this.pushNotificationSender
-        .send(notification, { kind: "agent", reason: params.reason })
+        .send(notification, {
+          kind: "agent",
+          reason: params.reason,
+          serverId: this.serverId,
+          workspaceId: agent.workspaceId,
+        })
         .catch((err) => {
           this.logger.warn({ err, agentId: params.agentId }, "Failed to send push notification");
         });
@@ -3750,7 +3757,12 @@ export class VoiceAssistantWebSocketServer {
               ...(workspaceId ? { workspaceId } : {}),
             },
           },
-          { kind: "terminal", reason: params.reason },
+          {
+            kind: "terminal",
+            reason: params.reason,
+            serverId: this.serverId,
+            ...(workspaceId ? { workspaceId } : {}),
+          },
         )
         .catch((err) => {
           this.logger.warn(
@@ -3816,6 +3828,12 @@ export class VoiceAssistantWebSocketServer {
     const nowMs = Date.now();
     const focusTarget =
       params.open?.type === "agent" ? { kind: "agent" as const, id: params.open.agentId } : null;
+    const workspaceId =
+      params.open?.type === "workspace"
+        ? params.open.workspaceId
+        : params.open?.type === "agent"
+          ? this.agentManager.getAgent(params.open.agentId)?.workspaceId
+          : undefined;
 
     const plan = computeNotificationPlan({
       allStates,
@@ -3833,13 +3851,19 @@ export class VoiceAssistantWebSocketServer {
             data: {
               kind: "plugin",
               serverId: this.serverId,
+              ...(workspaceId ? { workspaceId } : {}),
               pluginId: params.pluginId,
               notificationId: params.notificationId,
               ...(params.open ? { open: params.open } : {}),
               ...(params.data ? { data: params.data } : {}),
             },
           },
-          { kind: "plugin", pluginId: params.pluginId },
+          {
+            kind: "plugin",
+            pluginId: params.pluginId,
+            serverId: this.serverId,
+            ...(workspaceId ? { workspaceId } : {}),
+          },
         )
         .catch((err) => {
           this.logger.warn(
@@ -3857,6 +3881,7 @@ export class VoiceAssistantWebSocketServer {
         type: "plugin.notification",
         payload: {
           serverId: this.serverId,
+          ...(workspaceId ? { workspaceId } : {}),
           pluginId: params.pluginId,
           notificationId: params.notificationId,
           title: params.title,

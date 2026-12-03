@@ -182,6 +182,60 @@ describe("PushTokenStore persistence", () => {
           preferences: updatedPrefs,
         },
       ]);
+
+      // Changing workspace filter mode/allowed/muted within half-lease persists immediately.
+      const workspaceFilteredPrefs: NotificationPreferences = {
+        ...updatedPrefs,
+        workspaces: {
+          mode: "only",
+          allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+          muted: [{ serverId: "srv-1", workspaceId: "ws-worker" }],
+        },
+      };
+      now += 1_000;
+      const afterWorkspaceFilterNow = now;
+      store.renewToken("ExponentPushToken[device-1]", workspaceFilteredPrefs);
+      expect(writeCount).toBe(3);
+
+      // Reordered workspace targets normalize identically and do not trigger an extra write.
+      now += 1_000;
+      store.renewToken("ExponentPushToken[device-1]", {
+        ...workspaceFilteredPrefs,
+        workspaces: {
+          mode: "only",
+          allowed: [
+            { serverId: "srv-1", workspaceId: "ws-orch" },
+            { serverId: "srv-1", workspaceId: "ws-orch" },
+          ],
+          muted: [{ serverId: "srv-1", workspaceId: "ws-worker" }],
+        },
+      });
+      expect(writeCount).toBe(3);
+
+      // Switching workspace mode without touching targets persists immediately.
+      now += 1_000;
+      const exceptModeNow = now;
+      store.renewToken("ExponentPushToken[device-1]", {
+        ...workspaceFilteredPrefs,
+        workspaces: {
+          ...workspaceFilteredPrefs.workspaces,
+          mode: "except",
+        },
+      });
+      expect(writeCount).toBe(4);
+      expect(exceptModeNow).toBeGreaterThan(afterWorkspaceFilterNow);
+
+      const reloadedAfterWorkspaces = new PushTokenStore(
+        createLogger(),
+        tokenPath,
+        () => now,
+        leaseMs,
+      );
+      expect(reloadedAfterWorkspaces.getActiveSubscriptions()[0]?.preferences?.workspaces).toEqual({
+        mode: "except",
+        allowed: [{ serverId: "srv-1", workspaceId: "ws-orch" }],
+        muted: [{ serverId: "srv-1", workspaceId: "ws-worker" }],
+      });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

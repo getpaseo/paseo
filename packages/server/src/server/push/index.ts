@@ -30,6 +30,11 @@ const LEGACY_PUSH_NOTIFICATION_PREFERENCES: NotificationPreferences = {
     enabled: true,
     muted: [],
   },
+  workspaces: {
+    mode: "all",
+    allowed: [],
+    muted: [],
+  },
 };
 
 export interface PushNotifications {

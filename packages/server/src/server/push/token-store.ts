@@ -4,6 +4,7 @@ import {
   normalizeNotificationPreferences,
   type NotificationPreferences,
   type NotificationPreferencesInput,
+  type NotificationWorkspaceTarget,
 } from "@getpaseo/protocol/notification-preferences";
 
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
@@ -17,6 +18,18 @@ export interface PushTokenSubscription {
 interface StoredSubscriptionEntry {
   expiresAt: number;
   preferences?: NotificationPreferences;
+}
+
+function areWorkspaceTargetsEqual(
+  left: readonly NotificationWorkspaceTarget[],
+  right: readonly NotificationWorkspaceTarget[],
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every(
+    (target, index) =>
+      target.serverId === right[index]?.serverId &&
+      target.workspaceId === right[index]?.workspaceId,
+  );
 }
 
 function areNotificationPreferencesEqual(
@@ -37,7 +50,14 @@ function areNotificationPreferencesEqual(
   }
   if (left.plugins.enabled !== right.plugins.enabled) return false;
   if (left.plugins.muted.length !== right.plugins.muted.length) return false;
-  return left.plugins.muted.every((pluginId, index) => pluginId === right.plugins.muted[index]);
+  if (!left.plugins.muted.every((pluginId, index) => pluginId === right.plugins.muted[index])) {
+    return false;
+  }
+  if (left.workspaces.mode !== right.workspaces.mode) return false;
+  return (
+    areWorkspaceTargetsEqual(left.workspaces.allowed, right.workspaces.allowed) &&
+    areWorkspaceTargetsEqual(left.workspaces.muted, right.workspaces.muted)
+  );
 }
 
 function parsePersistedSubscription(value: unknown): [string, StoredSubscriptionEntry] | null {

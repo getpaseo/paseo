@@ -522,6 +522,8 @@ describe("VoiceAssistantWebSocketServer terminal attention notifications", () =>
     expect(pushNotifications.sentWithKind[0]?.kind).toEqual({
       kind: "terminal",
       reason: "finished",
+      serverId: "srv-test",
+      workspaceId: "ws-1",
     });
   });
 
@@ -576,6 +578,70 @@ describe("VoiceAssistantWebSocketServer terminal attention notifications", () =>
         {
           tokens: ["ExponentPushToken[phone-terminal-finished]"],
           title: "Terminal finished",
+        },
+      ]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("filters terminal pushes by workspace allowlist and mute preferences", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-ws-terminal-workspace-filter-"));
+    try {
+      const deliveries: Array<{ tokens: string[]; workspaceId: unknown }> = [];
+      const realPush = createPushNotifications({
+        logger: createStub<pino.Logger>(createLogger()),
+        filePath: path.join(home, "push-tokens.json"),
+        deliver: async (tokens, payload) => {
+          deliveries.push({ tokens, workspaceId: payload.data.workspaceId });
+        },
+      });
+      realPush.renew("ExponentPushToken[only-orch]", {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        workspaces: {
+          mode: "only",
+          allowed: [{ serverId: "srv-test", workspaceId: "ws-orch" }],
+          muted: [],
+        },
+      });
+      realPush.renew("ExponentPushToken[mute-ws-1]", {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        workspaces: {
+          mode: "except",
+          allowed: [],
+          muted: [{ serverId: "srv-test", workspaceId: "ws-1" }],
+        },
+      });
+
+      const { manager, emit } = createTerminalManager();
+      createServer(manager, createWorkspaceRegistry([workspaceRecord()]), realPush);
+
+      emit(
+        transition({
+          previousState: "working",
+          previousChangedAt: 0,
+          state: "attention",
+          changedAt: 15_000,
+          workspaceId: "ws-orch",
+        }),
+      );
+      await flushAsync();
+
+      emit(
+        transition({
+          previousState: "working",
+          previousChangedAt: 15_000,
+          state: "attention",
+          changedAt: 30_000,
+          workspaceId: "ws-1",
+        }),
+      );
+      await flushAsync();
+
+      expect(deliveries).toEqual([
+        {
+          tokens: ["ExponentPushToken[only-orch]", "ExponentPushToken[mute-ws-1]"],
+          workspaceId: "ws-orch",
         },
       ]);
     } finally {
