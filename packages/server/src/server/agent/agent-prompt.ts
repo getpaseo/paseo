@@ -99,9 +99,13 @@ async function steerOrReplaceActiveRun(
     prompt,
     steerOptions,
     promptStart,
+    options.replaceRunning,
   );
   if (result.status === "steered") {
     return { disposition: "steered" };
+  }
+  if (result.status === "busy") {
+    throw new AgentTurnBusyError(`Agent ${agentId} is running`);
   }
   if (result.status === "replaced") {
     return { disposition: "turn_started", iterator: result.iterator };
@@ -325,6 +329,8 @@ export interface SendPromptToAgentParams {
   source?: AgentPromptSource;
   messageId?: string;
   activeTurnBehavior?: ActiveTurnBehavior;
+  /** Override whether an active turn that cannot steer may be interrupted/replaced. */
+  replaceRunning?: boolean;
   runOptions?: AgentRunOptions;
   /** Optional mode to set on the agent before the run starts. */
   sessionMode?: string;
@@ -452,8 +458,8 @@ async function resolvePromptSource(
  * chat mentions, notify-on-finish) MUST go through this so behavior can never
  * drift between them.
  *
- * The prompt does not wait in the agent's message queue, and it does not jump it either:
- * messages already queued for the agent are delivered ahead of it in the same provider prompt.
+ * The prompt does not wait in the agent's message queue and does not sweep queued messages:
+ * existing queued items stay in the queue until the turn settles or are explicitly promoted.
  *
  * When `unarchive` is false and the agent is archived, the call is a silent
  * no-op (returns the normal turn-start disposition) — the agent is not run.
@@ -548,7 +554,7 @@ export async function sendPreparedPromptToAgent(
     throw new Error("Queued agent message was withdrawn");
   }
   return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
-    replaceRunning: !params.idleOnly,
+    replaceRunning: params.replaceRunning ?? !params.idleOnly,
     idleOnly: params.idleOnly,
     admit: params.admit,
     onDispatch: params.onDispatch,

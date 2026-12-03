@@ -79,6 +79,28 @@ describe("trailing marker", () => {
     }
   });
 
+  test("gives each bundled user message its own messageId instead of copying the outer one", () => {
+    const text = [
+      formatAgentMessage({ id: "user-1", source: null, text: "First question" }),
+      formatAgentMessage({ id: "user-2", source: null, text: "Second question" }),
+    ].join("\n\n");
+
+    expect(project(text, "provider-echo")).toEqual([
+      {
+        type: "user_message",
+        text: "First question",
+        clientMessageId: "user-1",
+        messageId: "user-1",
+      },
+      {
+        type: "user_message",
+        text: "Second question",
+        clientMessageId: "user-2",
+        messageId: "user-2",
+      },
+    ]);
+  });
+
   test("a body with leading whitespace replays the same after a provider trims the prompt", () => {
     const source = { kind: "agent-message" as const, agentId: "lead", title: "Lead" };
     for (const text of ["\n  indented code", "  - list"]) {
