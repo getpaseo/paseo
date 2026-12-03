@@ -87,4 +87,50 @@ describe("OpenAISTT", () => {
       }),
     );
   });
+  async function transcribeWithLanguage(language: string | undefined): Promise<unknown> {
+    transcriptionsCreateMock.mockImplementation(
+      async (request: { file: NodeJS.ReadableStream }) => {
+        await new Promise<void>((resolve, reject) => {
+          request.file.once("error", reject);
+          request.file.once("end", resolve);
+          request.file.resume();
+        });
+        return { text: "ok" };
+      },
+    );
+    const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
+    const session = provider.createSession({ logger: pino({ level: "silent" }), language });
+    const done = new Promise<void>((resolve, reject) => {
+      session.on("transcript", (event) => event.isFinal && resolve());
+      session.on("error", (error) =>
+        reject(error instanceof Error ? error : new Error(`${error}`)),
+      );
+    });
+    await session.connect();
+    session.appendPcm16(Buffer.from([0, 0, 0, 0]));
+    session.commit();
+    await done;
+    return transcriptionsCreateMock.mock.calls[0]?.[0];
+  }
+
+  test.each([undefined, "", "   ", "auto"])(
+    "omits language for auto-detect when language is %j",
+    async (language) => {
+      const request = await transcribeWithLanguage(language);
+
+      expect(request).not.toHaveProperty("language");
+    },
+  );
+
+  test.each([
+    ["en", "en"],
+    ["ja", "ja"],
+    ["ko", "ko"],
+    ["ja-JP", "ja"],
+    [" KO_kr ", "ko"],
+  ])("sends ISO-639-1 language for %j as %j", async (configured, sent) => {
+    const request = await transcribeWithLanguage(configured);
+
+    expect(request).toMatchObject({ language: sent });
+  });
 });

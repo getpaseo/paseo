@@ -333,9 +333,10 @@ function describeMcpDebugPayload(value: unknown): Record<string, unknown> {
 export type PaseoOpenAIConfig = OpenAiSpeechProviderConfig;
 export type PaseoLocalSpeechConfig = LocalSpeechProviderConfig;
 
+// Absent means the user left the language blank: providers auto-detect.
 export interface PaseoSpeechSttLanguages {
-  dictation: string;
-  voice: string;
+  dictation?: string;
+  voice?: string;
 }
 
 export interface PaseoSpeechConfig {

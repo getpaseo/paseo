@@ -687,6 +687,41 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
       expect(branch).toBe("dev");
     });
 
+    test("checks out existing CJK branches into distinct ASCII worktree directories", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitRepo();
+      cleanupPaths.push(tempDir);
+      const branches = ["機能追加", "버그수정", "feat/ログイン", "feat/設定", "dev"];
+      for (const branch of branches) {
+        execFileSync("git", ["branch", branch, "main"], { cwd: repoDir, stdio: "pipe" });
+      }
+
+      const created: Array<{ branch: string; worktreePath: string; checkedOut: string }> = [];
+      for (const branch of branches) {
+        const result = await createCoreWorktree(
+          { cwd: repoDir, action: "checkout", refName: branch, paseoHome },
+          createCoreDeps(),
+        );
+        created.push({
+          branch,
+          worktreePath: result.worktree.worktreePath,
+          checkedOut: execFileSync("git", ["branch", "--show-current"], {
+            cwd: result.worktree.worktreePath,
+            stdio: "pipe",
+          })
+            .toString()
+            .trim(),
+        });
+      }
+
+      const directories = created.map(({ worktreePath }) => path.basename(worktreePath));
+      expect(created.map(({ checkedOut }) => checkedOut)).toEqual(branches);
+      expect(directories.every((name) => /^[a-z0-9-]+$/.test(name))).toBe(true);
+      expect(new Set(directories).size).toBe(branches.length);
+      expect(directories[2]).toMatch(/^feat-/);
+      expect(directories[3]).toMatch(/^feat-/);
+      expect(directories[4]).toBe("dev");
+    });
+
     test("checks out a branch that only a remote other than origin has", async () => {
       const { tempDir, repoDir, paseoHome } = createGitRepo();
       cleanupPaths.push(tempDir);

@@ -133,7 +133,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
   function resolveDictationLanguage(params: {
     env?: NodeJS.ProcessEnv;
     persisted?: unknown;
-  }): string {
+  }): string | undefined {
     const home = mkdtempSync(path.join(tmpdir(), "stt-language-"));
     try {
       writeFileSync(path.join(home, "config.json"), JSON.stringify(params.persisted ?? {}));
@@ -166,10 +166,41 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
     return sttProvider;
   }
 
-  it("defaults to English when dictation language config is unset", async () => {
+  it("leaves language unset for auto-detect when dictation language config is unset", async () => {
     const sttProvider = await startWithResolvedDictationLanguage({});
 
+    expect(sttProvider.lastLanguage).toBeUndefined();
+  });
+
+  it("keeps an explicitly configured English language", async () => {
+    const sttProvider = await startWithResolvedDictationLanguage({
+      persisted: { features: { dictation: { stt: { language: "en" } } } },
+    });
+
     expect(sttProvider.lastLanguage).toBe("en");
+  });
+
+  it("picks up a changed language on the next dictation without recreating the manager", async () => {
+    let language: string | undefined = "en";
+    const sttProvider = new FakeSttProvider(new FakeRealtimeSession());
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: () => {},
+      sessionId: "s1",
+      stt: sttProvider,
+      language: () => language,
+    });
+
+    await manager.handleStart("d-1", "audio/pcm;rate=24000;bits=16");
+    expect(sttProvider.lastLanguage).toBe("en");
+
+    language = "ja";
+    await manager.handleStart("d-2", "audio/pcm;rate=24000;bits=16");
+    expect(sttProvider.lastLanguage).toBe("ja");
+
+    language = undefined;
+    await manager.handleStart("d-3", "audio/pcm;rate=24000;bits=16");
+    expect(sttProvider.lastLanguage).toBeUndefined();
   });
 
   it("uses PASEO_DICTATION_LANGUAGE when set", async () => {
@@ -189,7 +220,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
       } as NodeJS.ProcessEnv,
     });
 
-    expect(sttProvider.lastLanguage).toBe("en");
+    expect(sttProvider.lastLanguage).toBeUndefined();
   });
 
   it("uses settings dictation STT language when env var is unset", async () => {
@@ -593,4 +624,35 @@ it("closes every dictation stream when one provider cleanup fails", async () => 
   expect(first.closed).toBe(true);
   expect(second.closed).toBe(true);
   expect(manager.hasDemand).toBe(false);
+});
+
+describe("DictationStreamManager (segment joining)", () => {
+  async function dictateSegments(segments: string[]): Promise<string | undefined> {
+    const session = new FakeRealtimeSession();
+    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "s1",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 0,
+    });
+    await manager.handleStart("d-join", "audio/pcm;rate=24000;bits=16");
+    segments.forEach((transcript, index) => {
+      session.emitCommitted(`seg-${index}`);
+      session.emitTranscript(`seg-${index}`, transcript, true);
+    });
+    await manager.handleFinish("d-join", -1);
+    await tick();
+    const final = emitted.find((msg) => msg.type === "dictation_stream_final");
+    return (final?.payload as { text?: string } | undefined)?.text;
+  }
+
+  it.each([
+    [["hello", "world"], "hello world"],
+    [["今日は", "晴れです"], "今日は晴れです"],
+    [["안녕", "하세요"], "안녕 하세요"],
+  ])("joins %j into %j", async (segments, expected) => {
+    expect(await dictateSegments(segments)).toBe(expected);
+  });
 });

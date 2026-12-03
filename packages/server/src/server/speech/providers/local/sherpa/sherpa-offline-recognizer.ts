@@ -3,7 +3,7 @@ import path from "node:path";
 import type pino from "pino";
 
 import { engineFiles, type SttEngine } from "./model-catalog.js";
-import { loadSherpaOnnxNode } from "./sherpa-onnx-node-loader.js";
+import { loadSherpaOnnxNode, type SherpaOnnxNodeModule } from "./sherpa-onnx-node-loader.js";
 
 function assertFileExists(filePath: string, label: string): void {
   if (!existsSync(filePath)) {
@@ -12,7 +12,12 @@ function assertFileExists(filePath: string, label: string): void {
 }
 
 // Each engine family takes its own block under sherpa's modelConfig.
-function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, unknown> {
+function buildModelConfig(params: {
+  modelDir: string;
+  engine: SttEngine;
+  language: string | undefined;
+}): Record<string, unknown> {
+  const { modelDir, engine, language } = params;
   const file = (name: string) => path.join(modelDir, name);
   switch (engine.family) {
     case "transducer":
@@ -30,13 +35,17 @@ function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, u
         whisper: {
           encoder: file(engine.encoder),
           decoder: file(engine.decoder),
-          language: "",
+          language: language ?? "",
           task: "transcribe",
         },
       };
     case "sense_voice":
       return {
-        senseVoice: { model: file(engine.model), language: "", useInverseTextNormalization: 1 },
+        senseVoice: {
+          model: file(engine.model),
+          language: language ?? "",
+          useInverseTextNormalization: 1,
+        },
       };
     case "dolphin":
       return { dolphin: { model: file(engine.model) } };
@@ -48,6 +57,8 @@ function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, u
 export interface SherpaOfflineRecognizerConfig {
   modelDir: string;
   engine: SttEngine;
+  // ISO-639-1 code for Whisper and SenseVoice; absent lets the model detect it.
+  language?: string;
   numThreads?: number;
   provider?: "cpu";
   debug?: 0 | 1;
@@ -55,6 +66,8 @@ export interface SherpaOfflineRecognizerConfig {
   featureDim?: number;
   decodingMethod?: "greedy_search";
   maxActivePaths?: number;
+  // Tests inject a fake native module; production loads sherpa-onnx-node.
+  loadNative?: () => Pick<SherpaOnnxNodeModule, "OfflineRecognizer">;
 }
 
 interface SherpaOfflineRecognizerNative {
@@ -87,7 +100,7 @@ export class SherpaOfflineRecognizerEngine {
       assertFileExists(path.join(config.modelDir, name), `${config.engine.family} model file`);
     }
 
-    const sherpa = loadSherpaOnnxNode();
+    const sherpa = (config.loadNative ?? loadSherpaOnnxNode)();
 
     const recognizerConfig = {
       featConfig: {
@@ -95,7 +108,11 @@ export class SherpaOfflineRecognizerEngine {
         featureDim: config.featureDim ?? 80,
       },
       modelConfig: {
-        ...buildModelConfig(config.modelDir, config.engine),
+        ...buildModelConfig({
+          modelDir: config.modelDir,
+          engine: config.engine,
+          language: config.language,
+        }),
         tokens: path.join(config.modelDir, config.engine.tokens),
         numThreads: config.numThreads ?? 1,
         provider: config.provider ?? "cpu",
@@ -105,11 +122,9 @@ export class SherpaOfflineRecognizerEngine {
       maxActivePaths: config.maxActivePaths ?? 4,
     };
 
-    this.recognizer = new (
-      sherpa as unknown as {
-        OfflineRecognizer: new (config: unknown) => SherpaOfflineRecognizerNative;
-      }
-    ).OfflineRecognizer(recognizerConfig);
+    this.recognizer = new sherpa.OfflineRecognizer(
+      recognizerConfig,
+    ) as SherpaOfflineRecognizerNative;
     const sr = this.recognizer?.config?.featConfig?.sampleRate;
     this.sampleRate =
       typeof sr === "number" && Number.isFinite(sr) && sr > 0

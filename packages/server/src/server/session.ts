@@ -656,7 +656,7 @@ export interface SessionOptions {
   orchestrationSkills?: import("./orchestration-skills/index.js").OrchestrationSkills;
   mcpBaseUrl?: string | null;
   stt: Resolvable<SpeechToTextProvider | null>;
-  sttLanguage?: string;
+  sttLanguage?: Resolvable<string | undefined>;
   tts: Resolvable<TextToSpeechProvider | null>;
   speechModels?: SpeechModelsSessionOptions["runtime"];
   terminalManager: TerminalManager | null;
@@ -688,7 +688,7 @@ export interface SessionOptions {
   dictation?: {
     finalTimeoutMs?: number;
     stt?: Resolvable<SpeechToTextProvider | null>;
-    sttLanguage?: string;
+    sttLanguage?: Resolvable<string | undefined>;
     getSpeechReadiness?: () => SpeechReadinessSnapshot;
   };
   serverId?: string;

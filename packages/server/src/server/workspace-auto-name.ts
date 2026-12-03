@@ -113,6 +113,7 @@ export class WorkspaceAutoName {
     const result: AttemptFirstAgentBranchAutoNameResult = await attemptFirstAgentBranchAutoName({
       cwd: worktreeRoot,
       firstAgentContext: input.firstAgentContext,
+      logger: this.logger,
       generateBranchNameFromContext: ({ firstAgentContext }) => {
         return this.generateFromContext({
           cwd: input.workspace.cwd,

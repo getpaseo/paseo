@@ -191,6 +191,7 @@ export async function attemptFirstAgentBranchAutoName(options: {
   getCurrentBranch?: typeof getCurrentBranch;
   renameCurrentBranch?: typeof renameCurrentBranch;
   localBranchExists?: typeof localBranchExists;
+  logger?: { warn: (obj: object, msg?: string) => void };
 }): Promise<AttemptFirstAgentBranchAutoNameResult> {
   const firstAgentContext = options.firstAgentContext;
   if (!firstAgentContext || !buildAgentBranchNameSeed(firstAgentContext)) {
@@ -228,7 +229,14 @@ export async function attemptFirstAgentBranchAutoName(options: {
     return { attempted: true, renamed: false, branchName: null };
   }
   const validation = validateBranchSlug(branchName);
-  if (!validation.valid || branchName === placeholderBranchName) {
+  if (!validation.valid) {
+    options.logger?.warn(
+      { cwd: options.cwd, branchName, reason: validation.error },
+      "Skipping first-agent branch rename: generated branch name is invalid",
+    );
+    return { attempted: true, renamed: false, branchName: null };
+  }
+  if (branchName === placeholderBranchName) {
     return { attempted: true, renamed: false, branchName: null };
   }
   if ((await getCurrentBranchImpl(options.cwd)) !== placeholderBranchName) {

@@ -206,7 +206,7 @@ const WHISPER_LANGUAGES = [
   "ln",
   "ha",
   "ba",
-  "jv",
+  "jw",
   "su",
 ] as const;
 
@@ -557,6 +557,27 @@ export function engineFiles(engine: SttEngine | TtsEngine): string[] {
 
 export function getLocalSttEngine(id: LocalSttModelId): SttEngine {
   return SHERPA_ONNX_MODEL_CATALOG[id].engine;
+}
+
+/**
+ * The language to build a recognizer with, or `undefined` for auto-detect.
+ *
+ * Only Whisper and SenseVoice take a language, and sherpa-onnx-node does not forgive a wrong
+ * one: SenseVoice throws while building the recognizer, and Whisper calls `exit(-1)` on the
+ * first decode, killing the worker. A language the model does not list (`fr` on SenseVoice,
+ * `yue` on Whisper Base) must never reach sherpa.
+ */
+export function resolveRecognizerLanguage(params: {
+  modelId: LocalSttModelId;
+  language: string | undefined;
+}): string | undefined {
+  const { modelId, language } = params;
+  const entry = SHERPA_ONNX_MODEL_CATALOG[modelId];
+  const takesLanguage = entry.engine.family === "whisper" || entry.engine.family === "sense_voice";
+  const supported: readonly string[] = entry.languages;
+  return takesLanguage && language !== undefined && supported.includes(language)
+    ? language
+    : undefined;
 }
 
 export function getLocalTtsEngine(id: LocalTtsModelId): TtsEngine {
