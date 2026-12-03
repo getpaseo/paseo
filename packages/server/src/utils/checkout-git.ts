@@ -2799,6 +2799,8 @@ async function getCheckoutCommitRecords({
     "log",
     revision,
     "--diff-merges=first-parent",
+    // Signature diagnostics would prefix the NUL-delimited commit header.
+    "--no-show-signature",
     "-z",
     `--format=${COMMIT_LOG_FORMAT}`,
     "--raw",

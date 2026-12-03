@@ -361,6 +361,42 @@ describe("listCheckoutCommits", () => {
     );
   });
 
+  it("lists signed commits when Git is configured to show signatures", async () => {
+    const { repoDir } = initRepoOnMain();
+    git(["config", "log.showSignature", "true"], repoDir);
+    git(
+      ["config", "gpg.ssh.allowedSignersFile", join(repoDir, "missing-allowed-signers")],
+      repoDir,
+    );
+    writeFileSync(join(repoDir, "signed.txt"), "signed change\n");
+    git(["add", "signed.txt"], repoDir);
+    const gitOutput = (args: string[], input?: string) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", input }).trim();
+    const tree = gitOutput(["write-tree"]);
+    const parent = gitOutput(["rev-parse", "HEAD"]);
+    // The signature header triggers a Git diagnostic without needing a signing key.
+    const commitObject = [
+      `tree ${tree}`,
+      `parent ${parent}`,
+      "author Test User <test@test.com> 1700000000 +0000",
+      "committer Test User <test@test.com> 1700000000 +0000",
+      "gpgsig -----BEGIN SSH SIGNATURE-----",
+      " AA==",
+      " -----END SSH SIGNATURE-----",
+      "",
+      "Signed fixture",
+      "",
+    ].join("\n");
+    const sha = gitOutput(["hash-object", "-t", "commit", "-w", "--stdin"], commitObject);
+    git(["update-ref", "HEAD", sha], repoDir);
+
+    const { commits } = await listCheckoutCommits({ cwd: repoDir });
+    expect(commits.map((entry) => entry.sha)).toEqual([sha, parent]);
+    expect(commits[0]?.files).toEqual([
+      { path: "signed.txt", status: "added", additions: 1, deletions: 0 },
+    ]);
+  });
+
   it("classifies renamed files with status renamed and correct destination path", async () => {
     const { repoDir } = initRepoOnMain();
     git(["checkout", "-b", "feature"], repoDir);
