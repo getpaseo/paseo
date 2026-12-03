@@ -267,6 +267,8 @@ export type WorktreeSource =
       kind: "branch-off";
       baseBranch: string;
       branchName: string;
+      /** Legacy requests that specify only a branch name continue from its local tip. */
+      preferExistingBranch?: boolean;
       /** Where the new branch starts when that is not `baseBranch`, such as a fork's head. */
       startPoint?: string;
     }
@@ -2569,7 +2571,8 @@ async function prepareWorktreeBranchOffAtRepositoryRoot(
 ): Promise<PreparedWorktreeBranchOff> {
   const baseRef = previous?.baseRef ?? (await resolveBaseBranchForWorktree(cwd, source.baseBranch));
   const branchExists = await localBranchExists(cwd, source.branchName);
-  const checkoutRef = source.startPoint ?? baseRef;
+  const fallbackRef = source.preferExistingBranch && branchExists ? source.branchName : baseRef;
+  const checkoutRef = source.startPoint ?? fallbackRef;
   if (checkoutRef !== previous?.checkoutRef) {
     await refreshRemoteTrackingBaseRef(cwd, checkoutRef);
   }
