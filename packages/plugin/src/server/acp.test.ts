@@ -9480,4 +9480,114 @@ describe("AcpTransformer.assistantMessage", () => {
       await connection.close();
     }
   });
+
+  it("keeps buffered assistant prefixes and turnEnd state across excluded tool calls", async () => {
+    const marker = "<DROP>";
+    const stripMarker = (text: string, streaming: boolean): string => {
+      const idx = text.indexOf(marker);
+      if (idx !== -1) return text.slice(0, idx).trimEnd();
+      if (streaming) {
+        for (let len = marker.length - 1; len > 0; len -= 1) {
+          if (text.endsWith(marker.slice(0, len))) {
+            return text.slice(0, -len).trimEnd();
+          }
+        }
+      }
+      return text;
+    };
+
+    const { connector } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const notify = (update: unknown) =>
+          instance.notify("session/update", { sessionId: "connector-session", update });
+        const promptText =
+          (request.params as { prompt: Array<{ text?: string }> }).prompt[0]?.text ?? "";
+        if (promptText === "excluded-drop") {
+          notify(textChunk("Before child <DR"));
+          notify({
+            sessionUpdate: "tool_call",
+            toolCallId: "child:1",
+            name: "run_command",
+            title: "Run",
+            kind: "execute",
+            status: "pending",
+          });
+          notify(textChunk("OP>secret"));
+          notify({ sessionUpdate: "tool_call_update", toolCallId: "child:1", status: "completed" });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        if (promptText === "excluded-false-alarm") {
+          notify(textChunk("False alarm <DR"));
+          notify({
+            sessionUpdate: "tool_call",
+            toolCallId: "child:2",
+            name: "run_command",
+            title: "Run",
+            kind: "execute",
+            status: "pending",
+          });
+          notify({ sessionUpdate: "tool_call_update", toolCallId: "child:2", status: "completed" });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const seenTurnEnd: Array<string | undefined> = [];
+    const connection = await runAcpProvider({
+      id: "assistant-excluded-tool-filter",
+      label: "Assistant Excluded Tool Filter",
+      connector,
+      acpOptions: {
+        includeToolCall: (toolCall) => !toolCall.id.startsWith("child:"),
+      },
+      transformers: [
+        {
+          assistantMessage(text, { streaming }) {
+            return stripMarker(text, streaming);
+          },
+          turnEnd({ lastAssistantMessage }) {
+            seenTurnEnd.push(lastAssistantMessage);
+            return null;
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send(sendPromptInput("turn-1", "excluded-drop"));
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      await connection.send(sendPromptInput("turn-2", "excluded-false-alarm"));
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-2" &&
+          event.state === "completed",
+      );
+
+      const items = events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+      expect(
+        items.flatMap((item) => (item.type === "assistant_message" ? [item.text] : [])),
+      ).toEqual(["Before child", "False alarm", "False alarm <DR"]);
+      expect(items.some((item) => item.type === "tool_call")).toBe(false);
+      expect(seenTurnEnd).toEqual(["Before child", "False alarm <DR"]);
+    } finally {
+      await connection.close();
+    }
+  });
 });
