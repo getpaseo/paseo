@@ -285,12 +285,12 @@ Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Use t
 Client code runs on iOS, Android, and in browsers through React Native Web. A component that works
 in your browser and crashes on a phone is the most common plugin bug. The rules:
 
-| Do                                                                         | Do not                                                                      |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `View`, `Text`, `Pressable`, `ScrollView`, `TextInput` from `react-native` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
-| `style` objects built from `theme.colors` and `layout.compact`             | `className`, CSS strings, or hardcoded colors                               |
-| `onPress`                                                                  | `onClick`, `onMouseEnter`, or other DOM handlers                            |
-| `Linking`, `Clipboard`-style React Native APIs                             | `window`, `document`, `localStorage`, `navigator`, `location` in components |
+| Do                                                                                                                          | Do not                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `View`, `Text`, `Pressable`, `TextInput` from `react-native`; `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
+| `style` objects built from `theme.colors` and `layout.compact`                                                              | `className`, CSS strings, or hardcoded colors                               |
+| `onPress`                                                                                                                   | `onClick`, `onMouseEnter`, or other DOM handlers                            |
+| `Linking`, `Clipboard`-style React Native APIs                                                                              | `window`, `document`, `localStorage`, `navigator`, `location` in components |
 
 The scaffold's `tsconfig.json` omits the DOM library. Keep DOM globals out of cross-platform
 components; do not add `/// <reference lib="dom" />` or `"DOM"` to `lib`.
@@ -1492,9 +1492,18 @@ Modal children keep the plugin runtime context. `usePaseo`, `useRpc`, `useWorksp
 
 ### Scrolling
 
-Import `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` when content can appear in a
-Paseo modal. They accept React Native props and refs and integrate with the sheet's gestures. Outside
-a sheet they use ordinary React Native scrolling. Do not import bottom-sheet libraries directly.
+Import `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` where a React Native scroller
+would fight Paseo's gestures. They accept React Native props and refs.
+
+- **Every horizontal scroller**, on any surface: tabs, chips, wide tables, code. With `horizontal`,
+  a sideways swipe that starts on the list scrolls the list. On a phone it does not open or close
+  the side panels, and in a sheet it does not drag the sheet. A `react-native` horizontal scroller
+  can lose the swipe to a panel on iOS and Android.
+- **Every scroller in a modal.** In a compact sheet, the list shares the sheet's drag, as described
+  below.
+
+A vertical scroller outside a modal behaves the same from either import. Do not import bottom-sheet
+or gesture libraries directly.
 
 Use one vertical scroll owner: either the default modal body, or your own list with
 `scrollable={false}`. A fixed-height vertical list nested inside the default scrolling body can compete
