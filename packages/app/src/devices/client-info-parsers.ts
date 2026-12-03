@@ -67,7 +67,7 @@ function normalizeNonEmpty(
 function cleanDesktopName(desktop: DesktopIdentityInput): string | undefined {
   const explicit = normalizeNonEmpty(desktop.deviceName, 128);
   if (explicit) return explicit;
-  // COMPAT(legacyBrowserHostLabel): strip window suffix from older Electron preloads without --paseo-device-name; remove after 2027-06-15.
+  // COMPAT(legacyBrowserHostLabel): added in v0.19.x, strip window suffix from older Electron preloads without --paseo-device-name; remove after 2027-06-15.
   const stripped = desktop.browserHostLabel?.replace(LEGACY_WINDOW_SUFFIX_PATTERN, "").trim();
   return stripped ? stripped.slice(0, 128) : undefined;
 }
