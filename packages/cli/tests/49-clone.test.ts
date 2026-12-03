@@ -7,17 +7,22 @@ import { createTempDirs, runPaseoCli, startTestDaemon } from "./helpers/test-dae
 const dirs = await createTempDirs();
 const caller = join(dirs.workDir, "caller");
 const source = join(dirs.workDir, "source.git");
+const gitConfig = join(dirs.paseoHome, ".gitconfig");
 const remote = "https://example.test/team/fixture.git";
 await mkdir(caller);
 execFileSync("git", ["init", "--bare", "--quiet", source]);
 execFileSync("git", [
   "config",
   "--file",
-  join(dirs.paseoHome, ".gitconfig"),
+  gitConfig,
   `url.${source.replaceAll("\\", "/")}.insteadOf`,
   remote,
 ]);
-const ctx = await startTestDaemon({ ...dirs, cwd: dirs.workDir });
+const ctx = await startTestDaemon({
+  ...dirs,
+  cwd: dirs.workDir,
+  env: { GIT_CONFIG_GLOBAL: gitConfig },
+});
 try {
   for (const [args, parent] of [
     [[], caller],
