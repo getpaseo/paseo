@@ -6,11 +6,12 @@ import { Check } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
-import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { getPanelRegistration, type PanelIconProps } from "@/panels/panel-registry";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { hasUnsavedDraft, useDraftStore } from "@/stores/draft-store";
 import { usePanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 
 export interface WorkspaceTabPresentation {
@@ -43,7 +44,6 @@ export function WorkspaceTabPresentationResolver({
   workspaceId,
   children,
 }: WorkspaceTabPresentationResolverProps): ReactElement {
-  ensurePanelsRegistered();
   const registration = getPanelRegistration(tab.kind);
   invariant(registration, `No panel registration for kind: ${tab.kind}`);
 
@@ -74,6 +74,15 @@ function WorkspaceTabPresentationResolverInner({
   });
   const attributes = usePanelInstanceAttributes({ serverId, workspaceId, tabId: tab.tabId });
 
+  const draftKey =
+    tab.target.kind === "draft"
+      ? buildDraftStoreKey({ serverId, agentId: "", draftId: tab.target.draftId })
+      : null;
+  const draftModified = useDraftStore(
+    (state) => draftKey !== null && hasUnsavedDraft(state, draftKey),
+  );
+  const modified = attributes.modified || draftModified;
+
   const presentation = useMemo(
     () => ({
       key: tab.key,
@@ -81,7 +90,7 @@ function WorkspaceTabPresentationResolverInner({
       label: descriptor.label,
       subtitle: descriptor.subtitle,
       tooltip: descriptor.tooltip,
-      modified: attributes.modified,
+      modified,
       showCloseButton: registration.showCloseButton,
       titleState: descriptor.titleState,
       icon: descriptor.icon,
@@ -96,7 +105,7 @@ function WorkspaceTabPresentationResolverInner({
       descriptor.titleState,
       tab.key,
       tab.kind,
-      attributes.modified,
+      modified,
       registration.showCloseButton,
     ],
   );

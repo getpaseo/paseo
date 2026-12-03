@@ -78,7 +78,46 @@ test("listed client bundle is published while plugins are disabled; unlisted dir
   }
 }, 60_000);
 
-test("directory, Git, and npm installs reject a built-in ID", async () => {
+test("a repeated catalog fetch leaves out the client bundle the client already holds", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-builtin-catalog-cache-"));
+  roots.push(root);
+  const directory = await fixture(root, "large", true);
+  // About the size of a real plugin client bundle.
+  await writeFile(
+    path.join(directory, "index.client.tsx"),
+    `const payload = ${JSON.stringify("x".repeat(1_000_000))};
+export default function contribute() { void payload; return () => {}; }`,
+  );
+  const daemon = await createTestPaseoDaemon({
+    daemonVersion: "0.9.2",
+    pluginsEnabled: false,
+    builtinPlugins: new BuiltinPluginLoader(root, ["large"]),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.9.2" });
+  const responseBytes: number[] = [];
+  const unsubscribe = client.subscribeRawMessages((message) => {
+    if (message.type === "plugin.catalog.get.response") {
+      responseBytes.push(JSON.stringify(message).length);
+    }
+  });
+  try {
+    await client.connect();
+    const first = await client.getPluginCatalog();
+    const second = await client.getPluginCatalog();
+
+    expect(second).toEqual(first);
+    expect(second[0]?.clientBundle).toContain("x".repeat(1_000_000));
+    expect(responseBytes).toHaveLength(2);
+    expect(responseBytes[0]).toBeGreaterThan(1_000_000);
+    expect(responseBytes[1]).toBeLessThan(500);
+  } finally {
+    unsubscribe();
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
+test("directory, Git, and npm installs reject a reserved ID", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-builtin-install-"));
   roots.push(root);
   const directory = await fixture(root, "reserved");
@@ -126,6 +165,13 @@ test("directory, Git, and npm installs reject a built-in ID", async () => {
     await expect(
       client.installPluginSource({ source: "npm:unused-fixture", id: "reserved" }),
     ).rejects.toThrow(/reserved for a built-in/);
+    // "paseo/<panel>" names Paseo's own panels, so no plugin can take the id.
+    await expect(client.installDirectoryPlugin(gitDirectory, "paseo")).rejects.toThrow(
+      /reserved for Paseo/,
+    );
+    await expect(
+      client.installPluginSource({ source: "npm:unused-fixture", id: "paseo" }),
+    ).rejects.toThrow(/reserved for Paseo/);
     expect(await client.listPlugins()).toEqual([]);
   } finally {
     await client.close();

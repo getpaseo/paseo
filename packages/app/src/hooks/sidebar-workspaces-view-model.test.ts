@@ -507,6 +507,51 @@ describe("shared sidebar workspace model", () => {
     expect(nextEntries.get("srv:two")).not.toBe(previousEntries.get("srv:two"));
   });
 
+  it("keeps the collection when a running agent's update leaves its workspace running", () => {
+    const model = buildSidebarWorkspacePlacementModel({
+      projects: [project({ projectKey: "project", workspaceKeys: ["srv:ws"] })],
+    });
+    const workspaces = new Map([
+      [
+        "ws",
+        workspace({ id: "ws", name: "ws", projectId: "project", projectDisplayName: "project" }),
+      ],
+    ]);
+    const first = agent({ id: "first", workspaceId: "ws", status: "running" });
+    const second = agent({
+      id: "second",
+      workspaceId: "ws",
+      status: "running",
+      updatedAt: new Date(2_000),
+    });
+    const activity = buildWorkspaceAgentActivityIndex(
+      new Map([
+        [first.id, first],
+        [second.id, second],
+      ]),
+    );
+    const previousEntries = buildSidebarWorkspaceEntries({
+      placements: model.workspaces,
+      sessions: [{ serverId: "srv", workspaces, workspaceAgentActivity: activity }],
+    });
+
+    // A usage update moves the first agent's updatedAt past the second's.
+    const nextActivity = buildWorkspaceAgentActivityIndex(
+      new Map([
+        [first.id, { ...first, updatedAt: new Date(3_000) }],
+        [second.id, second],
+      ]),
+      activity,
+    );
+    const nextEntries = buildSidebarWorkspaceEntries({
+      placements: model.workspaces,
+      sessions: [{ serverId: "srv", workspaces, workspaceAgentActivity: nextActivity }],
+      previousEntries,
+    });
+
+    expect(nextEntries).toBe(previousEntries);
+  });
+
   it("keeps a structurally disambiguated project key in status entries", () => {
     const projectKey = "host:srv:project:prj_a";
     const model = buildSidebarWorkspacePlacementModel({
@@ -617,7 +662,7 @@ describe("computeSidebarOrderUpdates", () => {
       persistedProjectOrder: ["stale-project"],
     });
 
-    expect(updates).toEqual({ projectOrder: null });
+    expect(updates).toEqual({ projectOrder: null, workspaceOrders: [] });
   });
 
   it("appends unseen projects without changing saved project order", () => {
@@ -978,4 +1023,21 @@ it("retains unrelated projects and keyed row placements when one project reorder
   expect(after.projects[1]).toBe(before.projects[1]);
   expect(after.projects[0].workspaces[0]).toBe(before.projects[0].workspaces[1]);
   expect(after.projects[0].workspaces[1]).toBe(before.projects[0].workspaces[0]);
+});
+
+it("prepends newly discovered manual workspaces without dropping filtered saved keys", () => {
+  const projects = [sidebarProject({ projectKey: "p", workspaceKeys: ["new", "b", "a"] })];
+  expect(
+    computeSidebarOrderUpdates({
+      projects,
+      persistedProjectOrder: ["p"],
+      getWorkspaceOrder: () => ["srv:hidden", "srv:a", "srv:b"],
+    }),
+  ).toEqual({
+    projectOrder: null,
+    workspaceOrders: [{ projectViewKey: "p", order: ["srv:new", "srv:hidden", "srv:a", "srv:b"] }],
+  });
+  expect(
+    computeSidebarOrderUpdates({ projects, persistedProjectOrder: ["p"] }).workspaceOrders,
+  ).toEqual([]);
 });

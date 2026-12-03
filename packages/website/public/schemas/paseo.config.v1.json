@@ -70,6 +70,41 @@
           },
           "additionalProperties": {}
         },
+        "tools": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "groups": {
+              "type": "object",
+              "properties": {
+                "orchestration": {
+                  "type": "boolean"
+                },
+                "schedules": {
+                  "type": "boolean"
+                },
+                "changeRequests": {
+                  "type": "boolean"
+                },
+                "browser": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
         "browserTools": {
           "type": "object",
           "properties": {
@@ -168,6 +203,16 @@
                 },
                 "additionalProperties": {}
               },
+              "options": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              "systemPrompt": {
+                "type": "string"
+              },
               "notes": {
                 "type": "string"
               }
@@ -195,7 +240,7 @@
               "type": "boolean"
             },
             "requireProtectedSecurity": {
-              "description": "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to false; older clients still connect while it is off.",
+              "description": "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to true; set to false to allow legacy relay clients.",
               "type": "boolean"
             },
             "endpoint": {
@@ -214,18 +259,19 @@
           "additionalProperties": false
         },
         "serviceProxy": {
+          "description": "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
           "type": "object",
           "properties": {
             "enabled": {
-              "description": "Compatibility shim. false suppresses optional service proxy listen/public layers only; localhost proxying remains enabled.",
+              "description": "Deprecated and ignored. Removed in favor of tunnel providers.",
               "type": "boolean"
             },
             "listen": {
-              "description": "Optional service-only listener address. Presence enables the standalone service proxy listener.",
+              "description": "Deprecated and ignored. Removed in favor of tunnel providers.",
               "type": "string"
             },
             "publicBaseUrl": {
-              "description": "Optional public base URL for service host aliases.",
+              "description": "Deprecated and ignored. Removed in favor of tunnel providers.",
               "type": "string",
               "format": "uri"
             }
@@ -257,48 +303,6 @@
     "providers": {
       "type": "object",
       "properties": {
-        "openai": {
-          "type": "object",
-          "properties": {
-            "apiKey": {
-              "type": "string",
-              "minLength": 1
-            },
-            "baseUrl": {
-              "type": "string",
-              "minLength": 1
-            },
-            "stt": {
-              "type": "object",
-              "properties": {
-                "apiKey": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "baseUrl": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              },
-              "additionalProperties": false
-            },
-            "tts": {
-              "type": "object",
-              "properties": {
-                "apiKey": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "baseUrl": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
         "local": {
           "type": "object",
           "properties": {
@@ -523,6 +527,12 @@
                   "required": ["id", "label"]
                 }
               },
+              "shownModels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "disallowedTools": {
                 "type": "array",
                 "items": {
@@ -551,6 +561,15 @@
               }
             }
           }
+        },
+        "idleRuntimeCleanup": {
+          "type": "boolean"
+        },
+        "resumeOnStartup": {
+          "type": "boolean"
+        },
+        "resumePrompt": {
+          "type": "string"
         },
         "catalogRefreshTimeoutMs": {
           "type": "integer",
@@ -581,6 +600,9 @@
                 "required": ["provider"],
                 "additionalProperties": false
               }
+            },
+            "instructions": {
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -636,24 +658,57 @@
               "type": "boolean"
             },
             "stt": {
-              "type": "object",
-              "properties": {
-                "provider": {
-                  "type": "string"
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "local"
+                    },
+                    "model": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "language": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false
                 },
-                "model": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "language": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "confidenceThreshold": {
-                  "type": "number"
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "openai"
+                    },
+                    "apiKey": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "baseUrl": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "model": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "language": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "confidenceThreshold": {
+                      "type": "number"
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false
                 }
-              },
-              "additionalProperties": false
+              ]
             }
           },
           "additionalProperties": false
@@ -678,21 +733,57 @@
               "additionalProperties": false
             },
             "stt": {
-              "type": "object",
-              "properties": {
-                "provider": {
-                  "type": "string"
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "local"
+                    },
+                    "model": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "language": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false
                 },
-                "model": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "language": {
-                  "type": "string",
-                  "minLength": 1
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "openai"
+                    },
+                    "apiKey": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "baseUrl": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "model": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "language": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "confidenceThreshold": {
+                      "type": "number"
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false
                 }
-              },
-              "additionalProperties": false
+              ]
             },
             "turnDetection": {
               "type": "object",
@@ -704,29 +795,58 @@
               "additionalProperties": false
             },
             "tts": {
-              "type": "object",
-              "properties": {
-                "provider": {
-                  "type": "string"
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "local"
+                    },
+                    "model": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "speakerId": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "speed": {
+                      "type": "number"
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false
                 },
-                "model": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "voice": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "speakerId": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
-                "speed": {
-                  "type": "number"
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "openai"
+                    },
+                    "apiKey": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "baseUrl": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "model": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "voice": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false
                 }
-              },
-              "additionalProperties": false
+              ]
             }
           },
           "additionalProperties": false

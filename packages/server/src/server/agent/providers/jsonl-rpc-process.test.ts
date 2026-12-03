@@ -1,8 +1,9 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { readFile } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import pino from "pino";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { JsonlRpcProcess, type JsonlRpcExit } from "./jsonl-rpc-process.js";
 
@@ -53,6 +54,26 @@ readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line
   }
 });
 `;
+
+const TOOL_CHILD_SOURCE = String.raw`
+const { spawn } = require("node:child_process");
+const tool = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1_000);'], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+const ready = new Promise((resolve) => tool.stdout.once("data", resolve));
+const readline = require("node:readline");
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  const request = JSON.parse(line);
+  if (request.type !== "tool_pid") return;
+  await ready;
+  process.stdout.write(JSON.stringify({
+    type: "response", command: request.type, id: request.id, success: true, data: tool.pid,
+  }) + "\n");
+});
+`;
+
+async function isRunningOnLinux(pid: number): Promise<boolean> {
+  const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
+  return stat !== undefined && stat[stat.lastIndexOf(")") + 2] !== "Z";
+}
 
 const CLOSED_STDIN_CHILD_SOURCE = String.raw`
 const fs = require("node:fs");
@@ -290,6 +311,57 @@ describe("JsonlRpcProcess", () => {
     },
   );
 
+  test("requestStopWork retires a live child that does not answer Stop", async () => {
+    const transport = startProcess();
+    try {
+      await transport.request({ type: "echo" });
+      const exit = nextExit(transport);
+
+      await expect(
+        transport.requestStopWork({ type: "hang" }, { timeoutMs: 100, canRetire: () => true }),
+      ).resolves.toBeUndefined();
+      await expect(exit).resolves.toMatchObject({ stopTimedOut: true });
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test.skipIf(process.platform !== "linux")(
+    "Stop timeout ends a detached tool that ignores SIGTERM",
+    async () => {
+      const transport = startProcess({ source: TOOL_CHILD_SOURCE });
+      let toolPid: number | undefined;
+      try {
+        toolPid = Number(await transport.request({ type: "tool_pid" }, 5_000));
+        await transport.requestStopWork(
+          { type: "hang" },
+          { timeoutMs: 100, canRetire: () => true },
+        );
+        const pid = toolPid;
+        await vi.waitFor(async () => expect(await isRunningOnLinux(pid)).toBe(false));
+      } finally {
+        if (toolPid && (await isRunningOnLinux(toolPid))) process.kill(toolPid, "SIGKILL");
+        await transport.close();
+      }
+    },
+  );
+
+  test("requestStopWork leaves the child alive once the interrupted turn is gone", async () => {
+    const transport = startProcess();
+    try {
+      await transport.request({ type: "echo" });
+
+      await expect(
+        transport.requestStopWork({ type: "hang" }, { timeoutMs: 100, canRetire: () => false }),
+      ).rejects.toThrow("request timed out");
+      await expect(transport.request({ type: "echo", value: "next turn" })).resolves.toMatchObject({
+        value: "next turn",
+      });
+    } finally {
+      await transport.close();
+    }
+  });
+
   test("requestStopWork resolves once the child has exited", async () => {
     const child = createInMemoryChildProcess();
     const transport = startProcess({ child });
@@ -469,5 +541,27 @@ describe("JsonlRpcProcess", () => {
     } finally {
       await transport.close();
     }
+  });
+});
+
+describe("JSONL stdout byte admission", () => {
+  test("fails pending requests and publishes the typed failure to live-turn consumers", async () => {
+    const child = createInMemoryChildProcess();
+    const process = startProcess({ child });
+    const exit = new Promise<JsonlRpcExit>((resolve) => process.onExit(resolve));
+    const request = process.request({ type: "hang" }, 1000).catch((error: Error) => error);
+    const chunk = Buffer.alloc(64 * 1024, "x");
+    child.stdout.write('{"type":"notice","text":"');
+    for (let index = 0; index < 1024; index++) child.stdout.write(chunk);
+    const error = await request;
+    expect(error).toMatchObject({
+      name: "ProviderStreamLimitError",
+      code: "PROVIDER_STREAM_LINE_TOO_LARGE",
+      limitBytes: 64 * 1024 * 1024,
+    });
+    expect((await exit).error).toBe(error);
+    await process.close();
+    child.stdout.end();
+    child.stderr.end();
   });
 });

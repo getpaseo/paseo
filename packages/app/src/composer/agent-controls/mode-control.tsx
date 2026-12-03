@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -17,6 +17,7 @@ import { resolveNextAgentModeId } from "@/composer/agent-controls/mode";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { useComposerControlLayout } from "@/composer/agent-controls/layout-context";
 import { AgentControlTrigger } from "@/composer/agent-controls/control";
+import { setLiveAgentMode } from "@/composer/agent-mutations";
 import { useSessionStore } from "@/stores/session-store";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { mergeProviderPreferences, useFormPreferences } from "@/hooks/use-form-preferences";
@@ -27,6 +28,7 @@ import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import type { AgentMode } from "@getpaseo/protocol/agent-types";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import { getAgentModeIcon, getAgentModeOptionIcon } from "@/agent-controls/icons";
+import { DensityIcon } from "@/components/ui/density-icon";
 interface ModeComboboxOptionProps {
   option: ComboboxOption;
   selected: boolean;
@@ -34,7 +36,6 @@ interface ModeComboboxOptionProps {
   onPress: () => void;
   provider: string;
   providerDefinitions: AgentProviderDefinition[];
-  iconColor: string;
 }
 
 function ModeComboboxOption({
@@ -44,12 +45,12 @@ function ModeComboboxOption({
   onPress,
   provider,
   providerDefinitions,
-  iconColor,
 }: ModeComboboxOptionProps) {
   const IconComponent = getAgentModeOptionIcon(provider, option.id, providerDefinitions);
   const leadingSlot = useMemo(
-    () => (IconComponent ? <IconComponent size={16} color={iconColor} /> : null),
-    [IconComponent, iconColor],
+    () =>
+      IconComponent ? <DensityIcon icon={IconComponent} size="md" color="foreground" /> : null,
+    [IconComponent],
   );
   return (
     <ComboboxItem
@@ -85,13 +86,11 @@ export function AgentModeControl({
   surface = "toolbar",
   onClose,
 }: AgentModeControlValue & { surface?: "toolbar" | "sheet"; onClose?: () => void }) {
-  const { theme } = useUnistyles();
   const { presentation } = useComposerControlLayout();
   const { t } = useTranslation();
   const { isActiveComposer } = useComposerKeyboardScope();
   const cycleShortcutKeys = useShortcutKeys("cycle-agent-mode");
   const anchorRef = useRef<View>(null);
-  const keyboardHandlerIdRef = useRef(`mode-control:${Math.random().toString(36).slice(2)}`);
   const openRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -102,7 +101,6 @@ export function AgentModeControl({
   }, [modeOptions, selectedModeId]);
 
   const Icon = getAgentModeIcon(provider, selectedMode?.id ?? "", providerDefinitions);
-  const iconColor = theme.colors.foregroundMuted;
   const selectedModeLabel = selectedMode ? formatAgentModeLabel(selectedMode) : "";
 
   const allOptions = useMemo<ComboboxOption[]>(
@@ -137,26 +135,6 @@ export function AgentModeControl({
     [onSelectMode, handleOpenChange],
   );
 
-  const handleKeyboardAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
-      if (action.id !== "message-input.mode-cycle") return false;
-      if (disabled || !isActiveComposer) return false;
-      const nextModeId = resolveNextAgentModeId({ modeOptions, selectedMode: selectedModeId });
-      if (!nextModeId) return false;
-      onSelectMode(nextModeId);
-      return true;
-    },
-    [disabled, isActiveComposer, modeOptions, onSelectMode, selectedModeId],
-  );
-
-  useKeyboardActionHandler({
-    handlerId: keyboardHandlerIdRef.current,
-    actions: ["message-input.mode-cycle"],
-    enabled: isActiveComposer && !disabled && modeOptions.length > 1,
-    priority: 200,
-    handle: handleKeyboardAction,
-  });
-
   const renderOption = useCallback(
     (args: {
       option: ComboboxOption;
@@ -171,10 +149,9 @@ export function AgentModeControl({
         onPress={args.onPress}
         provider={provider}
         providerDefinitions={providerDefinitions}
-        iconColor={theme.colors.foreground}
       />
     ),
-    [provider, providerDefinitions, theme.colors.foreground],
+    [provider, providerDefinitions],
   );
 
   const sheetHeader = useMemo<SheetHeader>(
@@ -198,7 +175,6 @@ export function AgentModeControl({
           <AgentControlTrigger
             ref={anchorRef}
             icon={Icon}
-            iconColor={iconColor}
             surface={surface}
             label={t("agentControls.mode.title")}
             value={selectedModeLabel}
@@ -237,6 +213,41 @@ export function AgentModeControl({
 }
 
 const EMPTY_MODES: AgentMode[] = [];
+
+/**
+ * Cycles the agent's mode on the mode-cycle shortcut. The composer's controls mount it once,
+ * whatever the layout: a compact composer folds Mode into its settings drawer, and a phone or
+ * narrow window can still have a keyboard.
+ */
+export function useAgentModeCycleShortcut(modeControl: AgentModeControlValue | null | undefined) {
+  const { isActiveComposer } = useComposerKeyboardScope();
+  const handlerIdRef = useRef(`mode-cycle:${Math.random().toString(36).slice(2)}`);
+  const modeOptions = modeControl?.modeOptions ?? EMPTY_MODES;
+  const enabled =
+    isActiveComposer && modeControl != null && !modeControl.disabled && modeOptions.length > 1;
+
+  const handle = useCallback(
+    (action: KeyboardActionDefinition): boolean => {
+      if (action.id !== "message-input.mode-cycle" || !enabled || !modeControl) return false;
+      const nextModeId = resolveNextAgentModeId({
+        modeOptions,
+        selectedMode: modeControl.selectedModeId,
+      });
+      if (!nextModeId) return false;
+      modeControl.onSelectMode(nextModeId);
+      return true;
+    },
+    [enabled, modeControl, modeOptions],
+  );
+
+  useKeyboardActionHandler({
+    handlerId: handlerIdRef.current,
+    actions: ["message-input.mode-cycle"],
+    enabled,
+    priority: 200,
+    handle,
+  });
+}
 
 function compareAvailableModes(a: AgentMode[], b: AgentMode[]): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -285,15 +296,19 @@ export function useLiveAgentModeControl(
       ).catch((error) => {
         console.warn("[AgentModeControl] persist mode preference failed", error);
       });
-      void client
-        .setAgentMode(agentId, modeId)
+      void setLiveAgentMode({
+        serverId,
+        agentId,
+        modeId,
+        expectedProvider: slice.provider,
+      })
         .then((notice) => showProviderNoticeToast(toast, notice))
         .catch((error) => {
           console.warn("[AgentModeControl] setAgentMode failed", error);
           toast.error(toErrorMessage(error));
         });
     },
-    [agentId, client, slice?.provider, toast, updatePreferences],
+    [agentId, client, serverId, slice?.provider, toast, updatePreferences],
   );
 
   return useMemo(() => {

@@ -25,7 +25,15 @@ export function resolveSshFailureDetail(failure: string | null, stderr: string):
   return failure ?? (stderr.trim() || null);
 }
 
-export function createSshTunnel(target: SshTransportTarget): Promise<SshTunnel> {
+export interface SshTunnelOptions {
+  /** Environment for the `ssh` child; defaults to this process's environment. */
+  env?: NodeJS.ProcessEnv;
+}
+
+export function createSshTunnel(
+  target: SshTransportTarget,
+  options: SshTunnelOptions = {},
+): Promise<SshTunnel> {
   let server: Server | null = null;
   let socket: Socket | null = null;
   let child: ChildProcessWithoutNullStreams | null = null;
@@ -50,14 +58,17 @@ export function createSshTunnel(target: SshTransportTarget): Promise<SshTunnel> 
       child = spawn("ssh", buildSshTunnelArgs(target), {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        ...(options.env ? { env: options.env } : {}),
       });
       child.stderr.on("data", (chunk: Buffer | string) => {
         stderr = `${stderr}${chunk.toString()}`.slice(-SSH_STDERR_LIMIT);
       });
-      child.on("error", (error) => {
+      const fail = (error: Error) => {
         failure = error.message;
         acceptedSocket.destroy(error);
-      });
+      };
+      child.on("error", fail);
+      child.stdin.on("error", fail);
       child.on("exit", (code, signal) => {
         if (code !== 0 || signal) failure = formatSshFailure(stderr, code, signal);
         acceptedSocket.destroy(failure ? new Error(failure) : undefined);

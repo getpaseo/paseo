@@ -5,6 +5,13 @@ export interface ScriptRuntimeEntry {
   lifecycle: "running" | "stopped";
   terminalId: string;
   exitCode: number | null;
+  port?: number | null;
+}
+
+export interface RunningServiceRuntimeEntry extends ScriptRuntimeEntry {
+  type: "service";
+  lifecycle: "running";
+  port: number;
 }
 
 interface RuntimeEntryKey {
@@ -12,7 +19,27 @@ interface RuntimeEntryKey {
   scriptName: string;
 }
 
+function isRunningService(entry: ScriptRuntimeEntry): entry is RunningServiceRuntimeEntry {
+  return (
+    entry.type === "service" &&
+    entry.lifecycle === "running" &&
+    typeof entry.port === "number" &&
+    entry.port > 0
+  );
+}
+
 export class WorkspaceScriptRuntimeStore {
+  private readonly listeners = new Set<() => void>();
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  private changed(): void {
+    for (const listener of this.listeners) listener();
+  }
+
   private readonly entries = new Map<string, ScriptRuntimeEntry>();
   private readonly scriptsByWorkspace = new Map<string, Set<string>>();
 
@@ -31,6 +58,7 @@ export class WorkspaceScriptRuntimeStore {
 
     this.entries.set(entryKey, { ...entry });
     this.addScriptToWorkspaceIndex(workspaceKey, entry.scriptName);
+    this.changed();
   }
 
   remove(key: RuntimeEntryKey): void {
@@ -42,6 +70,7 @@ export class WorkspaceScriptRuntimeStore {
 
     this.entries.delete(entryKey);
     this.removeScriptFromWorkspaceIndex(existing.workspaceId, existing.scriptName);
+    this.changed();
   }
 
   listForWorkspace(workspaceId: string): ScriptRuntimeEntry[] {
@@ -65,11 +94,26 @@ export class WorkspaceScriptRuntimeStore {
     return entries;
   }
 
+  listRunningServices(): RunningServiceRuntimeEntry[] {
+    const services: RunningServiceRuntimeEntry[] = [];
+    for (const entry of this.entries.values()) {
+      if (isRunningService(entry)) {
+        services.push({ ...entry });
+      }
+    }
+    return services;
+  }
+
+  listRunningServicesForWorkspace(workspaceId: string): RunningServiceRuntimeEntry[] {
+    return this.listForWorkspace(workspaceId).filter(isRunningService);
+  }
+
   removeForWorkspace(workspaceId: string): void {
     for (const entry of this.listForWorkspace(workspaceId)) {
       this.entries.delete(this.toEntryKey(entry));
     }
     this.scriptsByWorkspace.delete(this.toWorkspaceKey(workspaceId));
+    this.changed();
   }
 
   isRunning(key: RuntimeEntryKey): boolean {
