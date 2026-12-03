@@ -681,8 +681,8 @@ fetches share a five-minute cache only when their ordered login inputs match. Ea
 has a 20-second deadline.
 
 Set `refresh: "manual"` when each fetch costs the user something, for example a vendor quota check
-that the vendor asks you to run only on request. **Requires Paseo 0.18.3**; older versions ignore
-the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.18.3`. Paseo then
+that the vendor asks you to run only on request. **Requires Paseo 0.19.0**; older versions ignore
+the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.19.0`. Paseo then
 calls `fetch()` only when the user selects **Refresh** in Usage or runs `paseo usage ls --refresh`.
 Starting the daemon, opening Usage, the sidebar summary, and agent popovers do not call it. Until
 the first refresh after the daemon starts, the report has the status `not_fetched` and the card asks
@@ -692,12 +692,12 @@ values change only on request. Discovery still runs on every list, so keep `disc
 costly call.
 
 When the vendor says when to ask again, such as a rate limit's `Retry-After`, return
-`{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.18.3**;
+`{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.19.0**;
 older versions ignore the field. Paseo then does not call `fetch()` for that account before
 `retryAt`, except when the user selects **Refresh**. If the vendor must not be called early even on
 Refresh, keep the wait in your source and answer from it. Put the reason in `error` and leave the
 time out: the Usage card counts down to `retryAt`, and `paseo usage` prints it. Clients older than
-0.18.3 show only `error`.
+0.19.0 show only `error`.
 
 Built-in session routes:
 
@@ -2100,7 +2100,7 @@ Every panel receives `PluginPanelProps<Params>` with `theme`, `host`, `layout`, 
 `workspaceId`, read-only `params`, `revision`, and `tab`. Workspace panels have empty
 `PluginWorkspacePanelParams`; agent panels have `PluginAgentPanelParams` containing `agentId`.
 `revision` increments whenever params are re-sent to the same tab, including an identical request.
-`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.18.3 or
+`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.19.0 or
 later.
 
 `tab.setModified(boolean)` marks unsaved work and asks before closing. `tab.state` is opaque
@@ -2200,7 +2200,7 @@ Paseo owns tab focus, splitting, closing, persistence, query state, the API/RPC 
 A plugin reads and arranges the panes and tabs of a workspace on this client through a
 `PluginWorkspaceLayout` handle. Arranging is not navigating: no method changes the screen the user
 is on. To show the workspace after you arrange it, call `navigation.openWorkspace({ workspaceId })`
-from a component. Requires Paseo 0.18.3 or later.
+from a component. Requires Paseo 0.19.0 or later.
 
 | Where you are                                               | How to get the handle                                  |
 | ----------------------------------------------------------- | ------------------------------------------------------ |
@@ -2617,7 +2617,7 @@ Every callback receives:
 | `openScreen(input)`    | All                 | Opens one of this plugin's registered screens: `{ screenId, params? }`.                 |
 | `workspace`            | Workspace and agent | Synchronous workspace snapshot.                                                         |
 | `agent`                | Agent               | Synchronous matching agent snapshot.                                                    |
-| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.18.3 or later. |
+| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.19.0 or later. |
 
 Unknown screen and panel IDs fail visibly. Use `paseo` for normal workspace, agent, provider, and daemon-config operations. Use `rpc` for plugin-specific filesystem, credential, vendor, or daemon-local work.
 
