@@ -8,7 +8,8 @@ import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "./agent-prompt.js";
-import { lastAssistantMessageText, TimelineProjection } from "./timeline-projection.js";
+import { TimelineProjection } from "./timeline-projection.js";
+import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import { applyRecordPatch } from "../record-patch.js";
@@ -236,6 +237,14 @@ export class AgentProviderSwitchStartError extends Error {
   }
 }
 
+/** A provider switch named the provider the agent is already on. */
+export class AgentAlreadyOnProviderError extends Error {
+  constructor(agentId: string, provider: AgentProvider) {
+    super(`Agent ${agentId} is already using provider '${provider}'`);
+    this.name = "AgentAlreadyOnProviderError";
+  }
+}
+
 export interface SwitchAgentProviderInput {
   toProvider: AgentProvider;
   model?: string | null;
@@ -244,6 +253,11 @@ export interface SwitchAgentProviderInput {
   providerOptions?: ProviderOptions | null;
   prompt: AgentPromptInput;
   messageId: string;
+  /**
+   * Cut a running turn for the switch instead of rejecting it. The cut is not a Stop. A target
+   * that is disabled or unavailable leaves the turn running.
+   */
+  interruptRunning?: boolean;
   /**
    * Optional hook invoked while the switch still holds exclusive admission on `agentId`,
    * after the target session is registered. Callers pass `switchReservationToken` into
@@ -264,7 +278,7 @@ export interface SwitchAgentProviderResult {
   context: ProviderSwitchContextSummary;
 }
 
-type RunCancellationCause = "reload" | "replace" | "rewind" | "stop";
+type RunCancellationCause = "reload" | "replace" | "rewind" | "stop" | "switch";
 
 export class AgentRunCancellationError extends Error {
   constructor(agentId: string, action: RunCancellationCause) {
@@ -494,6 +508,11 @@ export type AgentAttentionCallback = (params: {
 }) => void;
 
 export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
+
+interface LifecycleMutationTail {
+  settled: Promise<void>;
+  archive?: { requestedArchivedAt?: string; result: Promise<{ archivedAt: string }> };
+}
 
 export interface ProviderAvailability {
   provider: AgentProvider;
@@ -819,6 +838,19 @@ function attachManagedTurnIdentity(
     default:
       return { event, turnId: undefined };
   }
+}
+
+function streamEventRecordsActivity({
+  event,
+  lifecycle,
+}: {
+  event: AgentStreamEvent;
+  lifecycle: ActiveManagedAgent["lifecycle"];
+}): boolean {
+  // A reopened runtime can announce its thread and replay its token count without a turn.
+  return (
+    event.type !== "thread_started" && (event.type !== "usage_updated" || lifecycle === "running")
+  );
 }
 
 function limitAgentStreamEventContent(event: AgentStreamEvent): AgentStreamEvent {
@@ -1234,7 +1266,7 @@ export class AgentManager {
     string,
     { token: string; promise: Promise<void>; resolve: () => void; onRelease?: () => void }
   >();
-  private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
+  private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly pendingSubmittedPrompts = new Map<
     string,
@@ -1888,7 +1920,7 @@ export class AgentManager {
 
   async waitForAgentClose(agentId: string): Promise<void> {
     // Loading during reload must wait for the replacement, not resume another writer.
-    await this.lifecycleMutationTails.get(agentId);
+    await this.lifecycleMutationTails.get(agentId)?.settled;
     await this.inFlightAgentCloses?.get(agentId)?.catch(() => undefined);
   }
 
@@ -2519,6 +2551,14 @@ export class AgentManager {
     }
   }
 
+  /** Cut a running turn for a switch, once the target is known to be usable. */
+  private async interruptRunForSwitch(agentId: string, toProvider: AgentProvider): Promise<void> {
+    if (!this.hasInFlightRun(agentId)) return;
+    this.requireEnabledProvider(toProvider);
+    await this.requireAvailableClient({ provider: toProvider });
+    await this.cancelAgentRunBefore(agentId, "switch");
+  }
+
   private async ensureSourceAgentReadyForSwitch(
     agentId: string,
     scope: TimelineScope,
@@ -2779,6 +2819,7 @@ export class AgentManager {
 
     const scope: TimelineScope = { agentId };
     const storedRecord = this.registry ? await this.registry.get(agentId) : null;
+    if (input.interruptRunning) await this.interruptRunForSwitch(agentId, input.toProvider);
     const existingLive = await this.ensureSourceAgentReadyForSwitch(agentId, scope, storedRecord);
     const source = await this.extractSwitchSourceContext(agentId, existingLive, storedRecord);
     if (input.toProvider === source.fromProvider) {
@@ -2794,7 +2835,7 @@ export class AgentManager {
       if (resumed) {
         return resumed;
       }
-      throw new Error(`Agent ${agentId} is already using provider '${input.toProvider}'`);
+      throw new AgentAlreadyOnProviderError(agentId, input.toProvider);
     }
 
     this.requireEnabledProvider(input.toProvider);
@@ -3448,14 +3489,67 @@ export class AgentManager {
   }
 
   async archiveAgent(agentId: string, archivedAt?: string): Promise<{ archivedAt: string }> {
-    return this.runLifecycleMutation(agentId, () => this.archiveAgentUnlocked(agentId, archivedAt));
+    return this.runAgentArchive(agentId, archivedAt, () =>
+      this.archiveAgentUnlocked(agentId, archivedAt),
+    );
+  }
+
+  async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
+    return this.runAgentArchive(agentId, undefined, async () => {
+      if (this.getAgent(agentId)) {
+        if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
+        await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+      }
+      return this.archiveAgentUnlocked(agentId);
+    });
+  }
+
+  private async runAgentArchive(
+    agentId: string,
+    requestedArchivedAt: string | undefined,
+    archive: () => Promise<{ archivedAt: string }>,
+  ): Promise<{ archivedAt: string }> {
+    const current = this.lifecycleMutationTails.get(agentId)?.archive;
+    if (current && current.requestedArchivedAt === requestedArchivedAt) return current.result;
+
+    // Only consecutive archives share a result. The timestamp is visible before
+    // the child cascade finishes, so duplicates must also wait for that outcome.
+    const { result, tail } = this.enqueueLifecycleMutation(agentId, archive);
+    tail.archive = { requestedArchivedAt, result };
+    return result;
   }
 
   private async archiveAgentUnlocked(
     agentId: string,
     requestedArchivedAt?: string,
   ): Promise<{ archivedAt: string }> {
-    const agent = this.requireAgent(agentId);
+    const agent = this.agents.get(agentId);
+    if (!agent) {
+      // A concurrent archive or runtime close may have retired or unloaded the live entry
+      // while this call waited behind it in the agent's lifecycle lane.
+      const retiredInternal = this.getRetiredInternalAgent(agentId);
+      if (retiredInternal) {
+        return { archivedAt: retiredInternal.record.archivedAt };
+      }
+      if (this.registry) {
+        const stored = await this.registry.get(agentId);
+        if (stored) {
+          if (stored.archivedAt) {
+            return { archivedAt: stored.archivedAt };
+          }
+          const archived = await this.archiveSnapshotUnlocked(
+            agentId,
+            requestedArchivedAt ?? new Date().toISOString(),
+          );
+          if (!archived.archivedAt) {
+            throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
+          }
+          return { archivedAt: archived.archivedAt };
+        }
+      }
+      validateAgentId(agentId, "archiveAgent");
+      throw new Error(`Unknown agent '${agentId}'`);
+    }
     if (agent.internal) {
       // Nothing about an internal agent is on disk, and archiving must not put
       // it there. Its final snapshot is kept in memory for a while (see
@@ -4285,21 +4379,30 @@ export class AgentManager {
   }
 
   private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
+    return this.enqueueLifecycleMutation(agentId, mutation).result;
+  }
+
+  private enqueueLifecycleMutation<T>(
+    agentId: string,
+    mutation: () => Promise<T>,
+  ): { result: Promise<T>; tail: LifecycleMutationTail } {
     // Parent cascade classifies a child inside the same lane used by open-tab
     // label writes, so a received ownership update cannot be overtaken.
-    const previous = this.lifecycleMutationTails.get(agentId) ?? Promise.resolve();
-    const result = previous.catch(() => undefined).then(mutation);
-    const tail = result.then(
-      () => undefined,
-      () => undefined,
-    );
+    const previous = this.lifecycleMutationTails.get(agentId)?.settled ?? Promise.resolve();
+    const result = previous.then(mutation);
+    const tail: LifecycleMutationTail = {
+      settled: result.then(
+        () => undefined,
+        () => undefined,
+      ),
+    };
     this.lifecycleMutationTails.set(agentId, tail);
-    void tail.finally(() => {
+    void tail.settled.finally(() => {
       if (this.lifecycleMutationTails.get(agentId) === tail) {
         this.lifecycleMutationTails.delete(agentId);
       }
     });
-    return result;
+    return { result, tail };
   }
 
   async runAgent(
@@ -5499,7 +5602,10 @@ export class AgentManager {
     return { status: "settled" };
   }
 
-  private async cancelAgentRunBefore(agentId: string, action: "reload" | "rewind"): Promise<void> {
+  private async cancelAgentRunBefore(
+    agentId: string,
+    action: "reload" | "rewind" | "switch",
+  ): Promise<void> {
     const result = await this.cancelRun(agentId, action);
     if (result.status === "refused") {
       throw new AgentRunCancellationError(agentId, action);
@@ -6810,9 +6916,10 @@ export class AgentManager {
       return false;
     }
 
-    // Only update timestamp for live events, not history replay
     if (!options?.fromHistory) {
-      this.touchUpdatedAt(agent);
+      if (streamEventRecordsActivity({ event, lifecycle: agent.lifecycle })) {
+        this.touchUpdatedAt(agent);
+      }
       if (this.agentStreamCoalescer.handle(agent.id, event)) {
         this.traceCoalescerBuffered(agent, event, eventTurnId);
         return false;

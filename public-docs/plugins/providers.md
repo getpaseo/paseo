@@ -813,6 +813,12 @@ The adapter selects an unambiguous ACP `allow_once` action without opening a Pas
 Set `default: true` to make this the default for new sessions. The adapter requires an idle
 session without pending approvals before it switches to or from this mode.
 
+Set `acpOptions.includeToolCall` for an agent that sends tool calls on the session's stream that
+are not the session's own, such as a subagent's calls relayed to ask for approval. Paseo asks the
+predicate once per call, on its first update. An excluded call still gets its approval prompt, with
+the input from its earlier updates, but adds no timeline row, does not split the streamed reply,
+and does not keep the turn open.
+
 Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level` choices only for
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options
 the agent lists for it. A model without a `thought_level` option gets no thinking picker.

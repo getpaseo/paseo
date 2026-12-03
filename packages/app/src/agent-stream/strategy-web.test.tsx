@@ -572,38 +572,61 @@ describe("createWebStreamStrategy", () => {
     document.body.appendChild(container);
     root = createRoot(container);
 
+    const renderInput: StreamRenderInput = {
+      agentId: "agent",
+      segments: {
+        historyVirtualized: [],
+        historyMounted: [userMessage(1)],
+        liveHead: [userMessage(2)],
+      },
+      boundary: {
+        hasVirtualizedHistory: false,
+        hasMountedHistory: true,
+        hasLiveHead: true,
+      },
+      renderers: createRenderers(vi.fn()),
+      listEmptyComponent: null,
+      viewportRef,
+      routeBottomAnchorRequest: null,
+      isAuthoritativeHistoryReady: true,
+      onNearBottomChange: vi.fn(),
+      onReadingPositionChange,
+      onNearHistoryStart: vi.fn().mockReturnValue(true),
+      isLoadingOlderHistory: false,
+      hasOlderHistory: false,
+      olderHistoryProgressKey: null,
+      scrollEnabled: true,
+      listStyle: null,
+      baseListContentContainerStyle: null,
+      forwardListContentContainerStyle: null,
+      contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+    };
+
     act(() => {
-      root?.render(
-        strategy.render({
-          agentId: "agent",
-          segments: {
-            historyVirtualized: [],
-            historyMounted: [userMessage(1)],
-            liveHead: [userMessage(2)],
-          },
-          boundary: {
-            hasVirtualizedHistory: false,
-            hasMountedHistory: true,
-            hasLiveHead: true,
-          },
-          renderers: createRenderers(vi.fn()),
-          listEmptyComponent: null,
-          viewportRef,
-          routeBottomAnchorRequest: null,
-          isAuthoritativeHistoryReady: true,
-          onNearBottomChange: vi.fn(),
-          onReadingPositionChange,
-          onNearHistoryStart: vi.fn().mockReturnValue(true),
-          isLoadingOlderHistory: false,
-          hasOlderHistory: false,
-          olderHistoryProgressKey: null,
-          scrollEnabled: true,
-          listStyle: null,
-          baseListContentContainerStyle: null,
-          forwardListContentContainerStyle: null,
-          contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
-        }),
-      );
+      root?.render(strategy.render(renderInput));
+    });
+
+    const scrollContainer = container.querySelector('[data-testid="agent-chat-scroll"]');
+    const firstRow = container.querySelector('[data-history-row-id="message-1"]');
+    const secondRow = container.querySelector('[data-history-row-id="message-2"]');
+    if (
+      !(scrollContainer instanceof HTMLElement) ||
+      !(firstRow instanceof HTMLElement) ||
+      !(secondRow instanceof HTMLElement)
+    ) {
+      throw new Error("Expected scroll container and rendered history rows");
+    }
+    scrollContainer.getBoundingClientRect = () => ({ top: 0, height: 500, bottom: 500 }) as DOMRect;
+    firstRow.getBoundingClientRect = () => ({ top: -40, height: 40, bottom: 0 }) as DOMRect;
+    secondRow.getBoundingClientRect = () => ({ top: 0, height: 40, bottom: 40 }) as DOMRect;
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1000 });
+
+    act(() => {
+      root?.render(strategy.render({ ...renderInput, segments: { ...renderInput.segments } }));
+    });
+    act(() => {
+      scrollContainer.dispatchEvent(new Event("scroll"));
     });
 
     expect(onReadingPositionChange).toHaveBeenLastCalledWith("message-2");

@@ -284,7 +284,10 @@ class MultiplexTransportPool {
           if (kind === "session") entry.sessions = Math.max(0, entry.sessions - 1);
           else entry.requests = Math.max(0, entry.requests - 1);
         }
-        return this.closeEntry(entry, closeOptions);
+        return this.closeEntry(entry, {
+          failureMessage: "Shared ACP process stopped while closing another session or request.",
+          ...closeOptions,
+        });
       },
     };
   }
@@ -431,6 +434,7 @@ export async function createAcpProviderConnection(
       options,
       boundarySessionId: "capability-probe",
       emit: () => undefined,
+      emitRuntimeFailure: false,
       sharedTransport: false,
     });
     const warmProbeTimer = setTimeout(discardWarmProbe, WARM_PROBE_IDLE_MS);
@@ -660,6 +664,7 @@ async function withRequestRuntime<Result>(
       options: state.options,
       boundarySessionId: request.boundarySessionId,
       emit: state.emit,
+      emitRuntimeFailure: false,
       sharedTransport: true,
       releaseTransport: acquired.release,
       closeTransport: acquired.closeTransport,
@@ -731,6 +736,7 @@ async function withRequestRuntime<Result>(
       options: state.options,
       boundarySessionId: request.boundarySessionId,
       emit: state.emit,
+      emitRuntimeFailure: false,
       sharedTransport: false,
     });
   }
@@ -955,6 +961,7 @@ interface CloseTransportOptions {
   force?: boolean;
   timeoutMs?: number;
   killGraceMs?: number;
+  failureMessage?: string;
 }
 
 interface StartTransportOptions {
@@ -971,6 +978,7 @@ interface RuntimeOptions {
   options: RunAcpProviderOptions;
   boundarySessionId: string;
   emit(event: ProviderEvent): void;
+  emitRuntimeFailure?: boolean;
   sharedTransport: boolean;
   releaseTransport?: () => void;
   closeTransport?: (options?: CloseTransportOptions) => Promise<void>;
@@ -1031,9 +1039,14 @@ const EXTRA_SESSION_SCAN_BUDGET_MS = 2_000;
 const LEGACY_AUTO_ACCEPT_SETTING = "auto_accept";
 const DEFAULT_DEFERRED_QUIET_LIMIT_MS = 120_000;
 
-interface AcpToolCallState {
+interface AcpToolCallPresentation {
   source: AcpToolCallSnapshot;
   presentation: AcpToolCallSnapshot;
+}
+
+interface AcpToolCallState extends AcpToolCallPresentation {
+  /** False when `includeToolCall` kept the call out of the timeline; it still backs permissions. */
+  included: boolean;
 }
 
 class AcpTransport {
@@ -1262,7 +1275,11 @@ class AcpTransport {
 
   private async closeInternal(options?: CloseTransportOptions): Promise<void> {
     for (const runtime of this.activeRuntimes) {
-      runtime.settlePendingWork();
+      if (options?.failureMessage) {
+        runtime.handleTransportFailure(options.failureMessage);
+      } else {
+        runtime.settlePendingWork();
+      }
     }
     await this.closeConnector(options);
     const child = this.child;
@@ -2449,8 +2466,6 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
-      this.recordLastAssistantMessage(undefined);
       this.reduceToolCall(update, wireSeq);
       return;
     }
@@ -2592,6 +2607,7 @@ class AcpRuntime {
     const preserve = options?.preserveQualifyingOpenTools === true;
     for (const [id, tool] of this.toolCalls) {
       const snapshot = tool.presentation;
+      if (!tool.included) continue;
       if (snapshot.status !== "pending" && snapshot.status !== "in_progress") continue;
       if (preserve && this.liveOpenToolIds.has(id) && this.toolKeepsTurnOpen(snapshot)) continue;
       this.liveOpenToolIds.delete(id);
@@ -2603,6 +2619,7 @@ class AcpRuntime {
       this.toolCalls.set(id, {
         source: { ...tool.source, status: completed.status },
         presentation: completed,
+        included: true,
       });
       this.emit({
         type: "timeline.item",
@@ -2629,7 +2646,7 @@ class AcpRuntime {
   }
 
   /** Merges an update into the call's earlier updates and runs it through the transformers. */
-  private presentToolCall(update: ToolCall | ToolCallUpdate): AcpToolCallState {
+  private presentToolCall(update: ToolCall | ToolCallUpdate): AcpToolCallPresentation {
     const tool = this.toolCalls.get(update.toolCallId);
     const source = mergeToolCallSnapshot(update, tool?.source);
     const context = {
@@ -2663,7 +2680,11 @@ class AcpRuntime {
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
     const { source, presentation: snapshot } = this.presentToolCall(update);
-    this.toolCalls.set(snapshot.id, { source, presentation: snapshot });
+    const included = tool?.included ?? this.includesToolCall(snapshot);
+    this.toolCalls.set(snapshot.id, { source, presentation: snapshot, included });
+    if (!included) return;
+    if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
+    this.recordLastAssistantMessage(undefined);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
     if (this.replayWindow === null) {
       if (isOpen) this.liveOpenToolIds.add(snapshot.id);
@@ -2677,6 +2698,10 @@ class AcpRuntime {
     const isOpenQualifying =
       this.liveOpenToolIds.has(snapshot.id) && this.toolKeepsTurnOpen(snapshot);
     this.noteDeferredToolTransition(wasOpenQualifying, isOpenQualifying, isOpen, snapshot, wireSeq);
+  }
+
+  private includesToolCall(snapshot: AcpToolCallSnapshot): boolean {
+    return this.options.options.acpOptions?.includeToolCall?.(snapshot) ?? true;
   }
 
   vendorNotification(method: string, params: unknown): void {
@@ -2734,7 +2759,7 @@ class AcpRuntime {
     this.processFailed = true;
     this.processFailureMessage = message;
     this.settlePendingWork(message);
-    if (!this.nativeSessionId) return;
+    if (this.options.emitRuntimeFailure === false || !this.nativeSessionId) return;
     this.emit({
       type: "session.runtime_failed",
       sessionId: this.options.boundarySessionId,

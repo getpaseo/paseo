@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { parseHostTarget } from "./host-target.js";
+import { localListenOfHostTarget, parseHostTarget } from "./host-target.js";
 
 test.each([
   ["127.0.0.1:6767", "tcp://127.0.0.1:6767"],
@@ -74,3 +74,26 @@ test("pairing offers cannot publish a credential-bearing or malformed relay auth
     expect(() => parseHostTarget(url)).toThrow("Invalid host connection");
   }
 });
+
+test.each([
+  ["127.0.0.1:6767", "127.0.0.1:6767"],
+  ["4321", "127.0.0.1:4321"],
+  ["tcp://[::1]:4321?password=secret", "[::1]:4321"],
+  ["tcp://example.com:6767?ssl=true", "example.com:6767"],
+  ["ws://localhost:6767/ws", "localhost:6767"],
+  ["wss://example.com/ws", "example.com:443"],
+  ["unix:///tmp/paseo.sock", "unix:///tmp/paseo.sock"],
+  ["/tmp/paseo.sock", "unix:///tmp/paseo.sock"],
+  ["~/paseo.sock", "unix://~/paseo.sock"],
+  ["pipe://\\\\.\\pipe\\paseo", "pipe://\\\\.\\pipe\\paseo"],
+  ["\\\\.\\pipe\\paseo", "pipe://\\\\.\\pipe\\paseo"],
+])("a daemon on this machine serving %s records listen address %s", (connection, listen) => {
+  expect(localListenOfHostTarget(parseHostTarget(connection))).toBe(listen);
+});
+
+test.each(["ssh://box?daemonPort=7000", "relay://relay.example.test:443/srv_test?key=public-key"])(
+  "%s does not dial a listen address directly",
+  (connection) => {
+    expect(localListenOfHostTarget(parseHostTarget(connection))).toBeNull();
+  },
+);

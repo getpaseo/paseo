@@ -634,6 +634,8 @@ Paseo 根据每个调用的 ACP `kind` 生成标准工具卡片：`execute` 显�
 
 `toolCall` 会在调用的每次更新时运行，参数是到目前为止合并后的调用。按照 ACP 的定义，发送了 `content` 的更新会替换之前的内容。如果 Agent 只在较早的更新中发送某个值，请从 `context.previous` 读取，它是 Paseo 上一次展示的调用。[Hermes 终端转换器](https://github.com/getpaseo/paseo/blob/main/plugins/hermes-provider/server/terminal-command.ts)就是这样保留 Hermes 第一次更新中的命令。
 
+如果 Agent 在会话的流上发送不属于该会话自己的工具调用，例如为请求批准而转发的子 Agent 调用，请设置 `acpOptions.includeToolCall`。Paseo 对每个调用只询问一次这个判断函数，时机是它的第一次更新。被排除的调用仍会显示批准请求，并带有较早更新中的输入，但不会添加时间线行，不会拆分正在流式输出的回复，也不会让轮次保持打开。
+
 如果 Agent 只为当前选中的模型列出 `thought_level` 选项，请设置 `acpOptions.perModelThinkingOptions`。目录发现会依次选中每个模型，并为它记录 Agent 列出的思考选项。没有 `thought_level` 选项的模型不会显示思考选择器。
 
 如果 ACP 服务端支持在同一个 stdio 进程中并发托管多个会话，请设置 `acpOptions.multiplexSessions`。适配器会在共享相同启动环境变量与 wrap 包装器的目录发现、会话列表和打开的会话之间复用同一个已初始化进程，同时将使用不同启动 wrap 或环境变量的会话隔离到各自独立的进程中。

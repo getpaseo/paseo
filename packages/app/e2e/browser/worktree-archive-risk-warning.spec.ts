@@ -17,6 +17,7 @@ import { getServerId } from "../support/helpers/server-id";
 import {
   clickArchiveWorkspaceMenuItem,
   expectWorkspaceAbsentFromSidebar,
+  selectSidebarStatusGrouping,
 } from "../support/helpers/sidebar";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
@@ -100,7 +101,7 @@ async function clickRowArchiveButton(page: Page, workspaceId: string): Promise<v
 }
 
 function rowArchivePendingIndicator(page: Page, workspaceId: string) {
-  return workspaceRow(page, workspaceId).getByTestId("workspace-status-indicator-loading");
+  return workspaceRow(page, workspaceId).getByTestId("workspace-archive-pending-indicator");
 }
 
 async function cycleThemeAndWaitForSidebar(page: Page, workspaceId: string): Promise<void> {
@@ -372,19 +373,38 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     expect(existsSync(path.join(worktree.workspaceDirectory, "DIRTY.md"))).toBe(true);
   });
 
-  test("the row shows the archive as pending from the press until the host answers", async ({
+  test("the row shows a trailing archive spinner without changing status or shifting layout", async ({
     page,
   }) => {
     const worktree = await createWorktree("archive-risk-pending");
     const statusRequest = await holdCheckoutStatusRequest(page, worktree);
     await openSidebarRow(page, worktree.workspaceId);
+    const row = workspaceRow(page, worktree.workspaceId);
+    const title = page.getByTestId(
+      `sidebar-workspace-title-${getServerId()}:${worktree.workspaceId}`,
+    );
     await expect(rowArchivePendingIndicator(page, worktree.workspaceId)).toHaveCount(0);
+    await expect(row.getByTestId("workspace-status-indicator-done")).toBeVisible();
+
+    const idleRowBox = await row.boundingBox();
+    const idleTitleBox = await title.boundingBox();
+    expect(idleRowBox).not.toBeNull();
+    expect(idleTitleBox).not.toBeNull();
 
     statusRequest.arm();
     await clickRowArchiveButton(page, worktree.workspaceId);
     await statusRequest.waitForHeld();
     try {
       await expect(rowArchivePendingIndicator(page, worktree.workspaceId)).toBeVisible();
+      // Leading status must stay done — never turn into the Working status ring.
+      await expect(row.getByTestId("workspace-status-indicator-done")).toBeVisible();
+      await expect(row.getByTestId("workspace-status-indicator-loading")).toHaveCount(0);
+      await expect(row.getByTestId("workspace-status-indicator-running")).toHaveCount(0);
+
+      const archivingRowBox = await row.boundingBox();
+      const archivingTitleBox = await title.boundingBox();
+      expect(archivingRowBox).toEqual(idleRowBox);
+      expect(archivingTitleBox).toEqual(idleTitleBox);
       expect(statusRequest.archiveRequests()).toBe(0);
     } finally {
       statusRequest.release();
@@ -392,6 +412,50 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
 
     await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);
     await expect(undoButton(page)).toBeVisible();
+  });
+
+  test("status grouping keeps the row in its original group with no Working badge while archiving", async ({
+    page,
+  }) => {
+    const worktree = await createWorktree("archive-risk-status-pending");
+    const statusRequest = await holdCheckoutStatusRequest(page, worktree);
+    await openSidebarRow(page, worktree.workspaceId);
+    await selectSidebarStatusGrouping(page);
+
+    const doneRows = page.getByTestId("sidebar-status-group-rows-done");
+    const row = doneRows.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${worktree.workspaceId}`,
+    );
+    const title = row.getByTestId(
+      `sidebar-workspace-title-${getServerId()}:${worktree.workspaceId}`,
+    );
+    await expect(row).toBeVisible();
+    await expect(row.getByTestId("project-status-badge")).toHaveCount(0);
+
+    const idleRowBox = await row.boundingBox();
+    const idleTitleBox = await title.boundingBox();
+    expect(idleRowBox).not.toBeNull();
+    expect(idleTitleBox).not.toBeNull();
+
+    statusRequest.arm();
+    await row.hover();
+    await rowArchiveButton(page, worktree.workspaceId).click();
+    await statusRequest.waitForHeld();
+    try {
+      await expect(row.getByTestId("workspace-archive-pending-indicator")).toBeVisible();
+      // Must remain in the Done group and never gain a Working status ring badge.
+      await expect(row).toBeVisible();
+      await expect(row.getByTestId("project-status-badge")).toHaveCount(0);
+
+      const archivingRowBox = await row.boundingBox();
+      const archivingTitleBox = await title.boundingBox();
+      expect(archivingRowBox).toEqual(idleRowBox);
+      expect(archivingTitleBox).toEqual(idleTitleBox);
+    } finally {
+      statusRequest.release();
+    }
+
+    await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);
   });
 
   test("a worktree holding only new files warns when the repository hides untracked files", async ({

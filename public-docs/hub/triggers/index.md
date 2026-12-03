@@ -110,7 +110,7 @@ Hub includes an `executionId` in each prompt. On a continuing agent, pass that `
 | `discord.mention`                      | The bot is mentioned in a Discord channel or thread.                    |
 | `schedule.tick`                        | A recurring calendar schedule fires in your timezone.                   |
 | `webhook.received`                     | An authenticated HTTP `POST` arrives at the trigger's webhook endpoint. |
-| `manual.run`                           | A run is dispatched through the Hub API.                                |
+| `manual.run`                           | A run is started with `paseo hub run` or the Hub API.                   |
 
 Read the guide for each trigger source:
 

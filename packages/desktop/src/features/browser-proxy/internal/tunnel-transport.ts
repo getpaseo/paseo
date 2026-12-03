@@ -1,39 +1,14 @@
 import {
-  buildRelayWebSocketUrl,
-  shouldUseTlsForDefaultHostedRelay,
-} from "@getpaseo/protocol/daemon-endpoints";
+  createHostTransportFactory,
+  type DaemonTransport,
+  type HostTransportOptions,
+  type HostTransportSpec,
+} from "@getpaseo/client/node/lean";
 import {
   WSTunnelHandshakeResponseSchema,
   type WSTunnelHandshakeResponse,
 } from "@getpaseo/protocol/messages";
-import {
-  openClientSecureChannel,
-  type SecureChannel,
-  type Transport as RelayClientTransport,
-} from "@getpaseo/relay/e2ee";
-import { WebSocket, type RawData } from "ws";
-import { createSshProxy } from "../../../daemon/ssh-proxy.js";
-
-export type BrowserProxyTarget =
-  | {
-      type: "directTcp";
-      endpoint: string;
-      useTls?: boolean;
-    }
-  | {
-      type: "remoteSsh";
-      host: string;
-      sshPort?: number;
-      daemonPort?: number;
-    }
-  | {
-      type: "relay";
-      serverId: string;
-      relayEndpoint: string;
-      useTls?: boolean;
-      daemonPublicKeyB64: string;
-      minimumSecurityMode?: "protected";
-    };
+import { buildSshSpawnEnv } from "../../../daemon/ssh-proxy.js";
 
 export interface TunnelReadyLimits {
   maxFramePayloadBytes: number;
@@ -59,451 +34,109 @@ export class TunnelHandshakeError extends Error {
   }
 }
 
+/** Returns the desktop-managed daemon's local credential when `listen` is that daemon. */
+export type LocalCredentialReader = NonNullable<HostTransportOptions["localCredential"]>;
+
+export interface OpenTunnelWireInput {
+  target: HostTransportSpec;
+  ticket: string;
+  timeoutMs?: number;
+  localCredential?: LocalCredentialReader;
+}
+
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
-const WS_ENDPOINT_PATH = "/ws";
+const TRANSPORT_URL = "ws://host-connector/ws";
 
-function rawDataToUint8Array(data: RawData): Uint8Array {
-  if (Buffer.isBuffer(data)) {
+function toError(event: unknown, fallback: string): Error {
+  if (event instanceof Error) return event;
+  const record = event as { code?: unknown; reason?: unknown } | undefined;
+  if (typeof record?.code === "number") {
+    const reason = typeof record.reason === "string" && record.reason ? `: ${record.reason}` : "";
+    return new Error(`${fallback} (${record.code}${reason})`);
+  }
+  return new Error(fallback);
+}
+
+function toBytes(data: unknown): Uint8Array | null {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data))
     return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  }
-  if (Array.isArray(data)) {
-    const joined = Buffer.concat(data);
-    return new Uint8Array(joined.buffer, joined.byteOffset, joined.byteLength);
-  }
-  return new Uint8Array(data);
+  return null;
 }
 
-function buildDirectTcpWebSocketUrl(
-  target: Extract<BrowserProxyTarget, { type: "directTcp" }>,
-): string {
-  const trimmed = target.endpoint.trim().replace(/\/+$/u, "");
-  if (!trimmed) {
-    throw new Error("Direct TCP endpoint is required");
-  }
-  if (/^wss?:\/\//iu.test(trimmed)) {
-    return trimmed.endsWith(WS_ENDPOINT_PATH) ? trimmed : `${trimmed}${WS_ENDPOINT_PATH}`;
-  }
-  const scheme = target.useTls ? "wss" : "ws";
-  return `${scheme}://${trimmed}${WS_ENDPOINT_PATH}`;
+function toText(data: unknown): string {
+  if (typeof data === "string") return data;
+  const bytes = toBytes(data);
+  return bytes ? Buffer.from(bytes).toString("utf8") : String(data);
 }
 
-function waitForWebSocketOpen(
-  ws: WebSocket,
-  timeoutMs: number,
-  getFailureDetail?: () => string | null,
-): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup();
-      try {
-        ws.terminate();
-      } catch {
-        // ignore
-      }
-      reject(new Error("Timed out connecting tunnel WebSocket"));
-    }, timeoutMs);
-    timer.unref?.();
+/**
+ * Runs the `tunnel_hello` → `tunnel_ready` handshake on an unopened transport and
+ * switches it to binary tunnel frames. Owns the transport from here on: it closes
+ * it on handshake failure, timeout, or `close()`.
+ */
+function openTunnelOnTransport(
+  transport: DaemonTransport,
+  input: { ticket: string; timeoutMs: number },
+): Promise<TunnelWireConnection> {
+  const binaryListeners = new Set<(bytes: Uint8Array) => void>();
+  const closeListeners = new Set<(error?: Error) => void>();
+  let closed = false;
+  let handshake: "opening" | "awaiting_ready" | "done" = "opening";
 
-    const onOpen = () => {
-      cleanup();
-      resolve();
-    };
-    const onError = (error: Error) => {
-      cleanup();
-      const detail = getFailureDetail?.();
-      reject(new Error(detail ? `${error.message}: ${detail}` : error.message));
-    };
-    const onClose = (code: number, reason: Buffer) => {
-      cleanup();
-      const detail = getFailureDetail?.();
-      let suffix = "";
-      if (detail) {
-        suffix = `: ${detail}`;
-      } else if (reason.length > 0) {
-        suffix = `: ${reason.toString("utf8")}`;
-      }
-      reject(new Error(`Tunnel WebSocket closed before open (${code})${suffix}`));
-    };
-    const cleanup = () => {
+  return new Promise<TunnelWireConnection>((resolve, reject) => {
+    const subscriptions: (() => void)[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const armTimeout = (message: string) => {
       clearTimeout(timer);
-      ws.off("open", onOpen);
-      ws.off("error", onError);
-      ws.off("close", onClose);
+      timer = setTimeout(() => fail(new Error(message)), input.timeoutMs);
+      timer.unref?.();
     };
 
-    ws.once("open", onOpen);
-    ws.once("error", onError);
-    ws.once("close", onClose);
-  });
-}
-
-async function openPlainWebSocketTunnel(input: {
-  url: string;
-  ticket: string;
-  timeoutMs: number;
-  cleanupTarget?: () => void;
-  getFailureDetail?: () => string | null;
-}): Promise<TunnelWireConnection> {
-  const ws = new WebSocket(input.url, { perMessageDeflate: false });
-  try {
-    await waitForWebSocketOpen(ws, input.timeoutMs, input.getFailureDetail);
-  } catch (error) {
-    input.cleanupTarget?.();
-    throw error;
-  }
-
-  const binaryListeners = new Set<(bytes: Uint8Array) => void>();
-  const closeListeners = new Set<(error?: Error) => void>();
-  let closed = false;
-  let handshakeDone = false;
-
-  const notifyClose = (error?: Error) => {
-    if (closed) return;
-    closed = true;
-    input.cleanupTarget?.();
-    for (const listener of closeListeners) {
-      listener(error);
-    }
-    closeListeners.clear();
-    binaryListeners.clear();
-  };
-
-  let resolveHandshake!: (response: WSTunnelHandshakeResponse) => void;
-  let rejectHandshake!: (error: Error) => void;
-  const handshakePromise = new Promise<WSTunnelHandshakeResponse>((resolve, reject) => {
-    resolveHandshake = resolve;
-    rejectHandshake = reject;
-  });
-
-  const handshakeTimer = setTimeout(() => {
-    if (!handshakeDone) {
-      handshakeDone = true;
-      rejectHandshake(new Error("Timed out waiting for tunnel_ready handshake"));
-      try {
-        ws.terminate();
-      } catch {
-        // ignore
-      }
-      notifyClose(new Error("Tunnel handshake timeout"));
-    }
-  }, input.timeoutMs);
-  handshakeTimer.unref?.();
-
-  ws.on("message", (data: RawData, isBinary: boolean) => {
-    if (!handshakeDone) {
-      if (isBinary) {
-        handshakeDone = true;
-        clearTimeout(handshakeTimer);
-        rejectHandshake(new Error("Received binary frame before tunnel_ready handshake"));
-        ws.close();
-        return;
-      }
-      const text = Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
-      try {
-        const parsed = WSTunnelHandshakeResponseSchema.parse(JSON.parse(text));
-        handshakeDone = true;
-        clearTimeout(handshakeTimer);
-        resolveHandshake(parsed);
-      } catch (error) {
-        handshakeDone = true;
-        clearTimeout(handshakeTimer);
-        rejectHandshake(
-          error instanceof Error ? error : new Error("Invalid tunnel handshake response"),
-        );
-        ws.close();
-      }
-      return;
-    }
-
-    if (!isBinary) {
-      // Ignore unexpected text after entering binary mode.
-      return;
-    }
-    const bytes = rawDataToUint8Array(data);
-    for (const listener of binaryListeners) {
-      listener(bytes);
-    }
-  });
-
-  ws.on("error", (error) => {
-    if (!handshakeDone) {
-      handshakeDone = true;
-      clearTimeout(handshakeTimer);
-      rejectHandshake(error);
-    }
-    notifyClose(error);
-  });
-
-  ws.on("close", (code, reason) => {
-    const detail = reason.length > 0 ? reason.toString("utf8") : `code ${code}`;
-    const err = new Error(`Tunnel closed (${detail})`);
-    if (!handshakeDone) {
-      handshakeDone = true;
-      clearTimeout(handshakeTimer);
-      rejectHandshake(err);
-    }
-    notifyClose(err);
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    ws.send(JSON.stringify({ type: "tunnel_hello", ticket: input.ticket }), (err) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve();
-    });
-  });
-
-  const handshake = await handshakePromise;
-  if (handshake.type === "tunnel_error") {
-    ws.close();
-    notifyClose(new TunnelHandshakeError(handshake.code, handshake.message));
-    throw new TunnelHandshakeError(handshake.code, handshake.message);
-  }
-
-  return {
-    ready: {
-      maxFramePayloadBytes: handshake.maxFramePayloadBytes,
-      initialStreamWindowBytes: handshake.initialStreamWindowBytes,
-      initialConnectionWindowBytes: handshake.initialConnectionWindowBytes,
-    },
-    sendBinary: (bytes) =>
-      new Promise<void>((resolve, reject) => {
-        if (closed || ws.readyState !== WebSocket.OPEN) {
-          reject(new Error("Tunnel WebSocket is not open"));
-          return;
-        }
-        ws.send(bytes, { binary: true }, (err) => {
-          if (err) {
-            reject(err);
-            return;
-          }
-          resolve();
-        });
-      }),
-    onBinary: (handler) => {
-      binaryListeners.add(handler);
-      return () => {
-        binaryListeners.delete(handler);
-      };
-    },
-    onClose: (handler) => {
-      if (closed) {
-        handler();
-        return () => {};
-      }
-      closeListeners.add(handler);
-      return () => {
-        closeListeners.delete(handler);
-      };
-    },
-    close: () => {
+    const finish = (error?: Error) => {
       if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      for (const unsubscribe of subscriptions) unsubscribe();
       try {
-        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-          ws.close();
-        }
+        transport.close();
       } catch {
-        // ignore
+        // Already closed.
       }
-      notifyClose();
-    },
-  };
-}
+      for (const listener of closeListeners) listener(error);
+      closeListeners.clear();
+      binaryListeners.clear();
+    };
 
-async function openRelayE2eeTunnel(input: {
-  target: Extract<BrowserProxyTarget, { type: "relay" }>;
-  ticket: string;
-  timeoutMs: number;
-}): Promise<TunnelWireConnection> {
-  const wsUrl = buildRelayWebSocketUrl({
-    endpoint: input.target.relayEndpoint,
-    useTls: input.target.useTls ?? shouldUseTlsForDefaultHostedRelay(input.target.relayEndpoint),
-    serverId: input.target.serverId,
-    role: "client",
-  });
-  const rawWs = new WebSocket(wsUrl, { perMessageDeflate: false });
-  await waitForWebSocketOpen(rawWs, input.timeoutMs);
+    const fail = (error: Error) => {
+      const pending = handshake !== "done";
+      handshake = "done";
+      finish(error);
+      if (pending) reject(error);
+    };
 
-  const binaryListeners = new Set<(bytes: Uint8Array) => void>();
-  const closeListeners = new Set<(error?: Error) => void>();
-  let closed = false;
-  let handshakeDone = false;
-  let channel: SecureChannel | null = null;
-
-  const notifyClose = (error?: Error) => {
-    if (closed) return;
-    closed = true;
-    for (const listener of closeListeners) {
-      listener(error);
-    }
-    closeListeners.clear();
-    binaryListeners.clear();
-  };
-
-  let resolveHandshake!: (response: WSTunnelHandshakeResponse) => void;
-  let rejectHandshake!: (error: Error) => void;
-  const handshakePromise = new Promise<WSTunnelHandshakeResponse>((resolve, reject) => {
-    resolveHandshake = resolve;
-    rejectHandshake = reject;
-  });
-
-  const transport: RelayClientTransport = {
-    send: (data) =>
-      new Promise<void>((resolve, reject) => {
-        if (rawWs.readyState !== WebSocket.OPEN) {
-          reject(new Error("Relay tunnel WebSocket is not open"));
-          return;
-        }
-        rawWs.send(data, (err) => {
-          if (err) {
-            reject(err);
-            return;
-          }
-          resolve();
-        });
-      }),
-    close: (code, reason) => {
-      try {
-        rawWs.close(code, reason);
-      } catch {
-        // ignore
+    const onHandshake = (response: WSTunnelHandshakeResponse) => {
+      if (response.type === "tunnel_error") {
+        fail(new TunnelHandshakeError(response.code, response.message));
+        return;
       }
-    },
-    onmessage: null,
-    onclose: null,
-    onerror: null,
-  };
+      handshake = "done";
+      clearTimeout(timer);
+      resolve(wire(response));
+    };
 
-  rawWs.on("message", (data: RawData, isBinary: boolean) => {
-    if (!isBinary) {
-      const text = Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
-      transport.onmessage?.({ data: text, isBinary: false });
-      return;
-    }
-    const bytes = rawDataToUint8Array(data);
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    transport.onmessage?.({ data: copy.buffer, isBinary: true });
-  });
-  rawWs.on("close", (code, reason) => {
-    const detail = reason.toString("utf8");
-    transport.onclose?.(code, detail);
-    const err = new Error(`Relay tunnel closed (${code}${detail ? `: ${detail}` : ""})`);
-    if (!handshakeDone) {
-      handshakeDone = true;
-      rejectHandshake(err);
-    }
-    notifyClose(err);
-  });
-  rawWs.on("error", (error) => {
-    transport.onerror?.(error);
-    if (!handshakeDone) {
-      handshakeDone = true;
-      rejectHandshake(error);
-    }
-    notifyClose(error);
-  });
-
-  const handshakeTimer = setTimeout(() => {
-    if (!handshakeDone) {
-      handshakeDone = true;
-      rejectHandshake(new Error("Timed out waiting for encrypted relay tunnel handshake"));
-      try {
-        rawWs.terminate();
-      } catch {
-        // ignore
-      }
-      notifyClose(new Error("Relay tunnel handshake timeout"));
-    }
-  }, input.timeoutMs);
-  handshakeTimer.unref?.();
-
-  try {
-    channel = await openClientSecureChannel(transport, {
-      daemonPublicKeyB64: input.target.daemonPublicKeyB64,
-      ...(input.target.minimumSecurityMode
-        ? { minimumMode: input.target.minimumSecurityMode }
-        : {}),
-      events: {
-        onmessage: (data) => {
-          if (!handshakeDone) {
-            if (typeof data !== "string") {
-              handshakeDone = true;
-              clearTimeout(handshakeTimer);
-              rejectHandshake(new Error("Received binary frame before tunnel_ready handshake"));
-              channel?.close();
-              return;
-            }
-            try {
-              const parsed = WSTunnelHandshakeResponseSchema.parse(JSON.parse(data));
-              handshakeDone = true;
-              clearTimeout(handshakeTimer);
-              resolveHandshake(parsed);
-            } catch (error) {
-              handshakeDone = true;
-              clearTimeout(handshakeTimer);
-              rejectHandshake(
-                error instanceof Error ? error : new Error("Invalid tunnel handshake response"),
-              );
-              channel?.close();
-            }
-            return;
-          }
-
-          if (typeof data === "string") {
-            return;
-          }
-          const bytes = new Uint8Array(data);
-          for (const listener of binaryListeners) {
-            listener(bytes);
-          }
-        },
-        onclose: (code, reason) => {
-          const err = new Error(`Relay E2EE tunnel closed (${code}${reason ? `: ${reason}` : ""})`);
-          if (!handshakeDone) {
-            handshakeDone = true;
-            clearTimeout(handshakeTimer);
-            rejectHandshake(err);
-          }
-          notifyClose(err);
-        },
-        onerror: (error) => {
-          if (!handshakeDone) {
-            handshakeDone = true;
-            clearTimeout(handshakeTimer);
-            rejectHandshake(error);
-          }
-          notifyClose(error);
-        },
-      },
-    });
-
-    await channel.send(JSON.stringify({ type: "tunnel_hello", ticket: input.ticket }));
-    const handshake = await handshakePromise;
-    clearTimeout(handshakeTimer);
-
-    if (handshake.type === "tunnel_error") {
-      channel.close();
-      notifyClose(new TunnelHandshakeError(handshake.code, handshake.message));
-      throw new TunnelHandshakeError(handshake.code, handshake.message);
-    }
-
-    const activeChannel = channel;
-    return {
+    const wire = (
+      ready: Extract<WSTunnelHandshakeResponse, { type: "tunnel_ready" }>,
+    ): TunnelWireConnection => ({
       ready: {
-        maxFramePayloadBytes: handshake.maxFramePayloadBytes,
-        initialStreamWindowBytes: handshake.initialStreamWindowBytes,
-        initialConnectionWindowBytes: handshake.initialConnectionWindowBytes,
+        maxFramePayloadBytes: ready.maxFramePayloadBytes,
+        initialStreamWindowBytes: ready.initialStreamWindowBytes,
+        initialConnectionWindowBytes: ready.initialConnectionWindowBytes,
       },
       sendBinary: async (bytes) => {
-        if (closed) {
-          throw new Error("Relay tunnel channel is closed");
-        }
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        await activeChannel.send(copy.buffer);
+        if (closed) throw new Error("Tunnel transport is closed");
+        await transport.send(bytes);
       },
       onBinary: (handler) => {
         binaryListeners.add(handler);
@@ -521,62 +154,56 @@ async function openRelayE2eeTunnel(input: {
           closeListeners.delete(handler);
         };
       },
-      close: () => {
+      close: () => finish(),
+    });
+
+    subscriptions.push(
+      transport.onOpen(() => {
+        if (closed || handshake !== "opening") return;
+        handshake = "awaiting_ready";
+        armTimeout("Timed out waiting for tunnel_ready handshake");
+        Promise.resolve()
+          .then(() =>
+            transport.send(JSON.stringify({ type: "tunnel_hello", ticket: input.ticket })),
+          )
+          .catch((error: unknown) => fail(toError(error, "Failed to send tunnel_hello")));
+      }),
+      transport.onMessage((data, isBinary) => {
         if (closed) return;
-        try {
-          activeChannel.close();
-        } catch {
-          // ignore
+        if (handshake === "done") {
+          // Text after entering binary mode is not part of the tunnel protocol.
+          const bytes = isBinary ? toBytes(data) : null;
+          if (bytes) for (const listener of binaryListeners) listener(bytes);
+          return;
         }
-        notifyClose();
-      },
-    };
-  } catch (error) {
-    clearTimeout(handshakeTimer);
-    try {
-      channel?.close();
-    } catch {
-      // ignore
-    }
-    try {
-      rawWs.close();
-    } catch {
-      // ignore
-    }
-    throw error;
-  }
+        if (isBinary) {
+          fail(new Error("Received binary frame before tunnel_ready handshake"));
+          return;
+        }
+        let response: WSTunnelHandshakeResponse;
+        try {
+          response = WSTunnelHandshakeResponseSchema.parse(JSON.parse(toText(data)));
+        } catch (error) {
+          fail(toError(error, "Invalid tunnel handshake response"));
+          return;
+        }
+        onHandshake(response);
+      }),
+      transport.onError((event) => fail(toError(event, "Tunnel transport failed"))),
+      transport.onClose((event) => fail(toError(event, "Tunnel closed"))),
+    );
+    armTimeout("Timed out connecting tunnel transport");
+  });
 }
 
-export async function openTunnelWireConnection(input: {
-  target: BrowserProxyTarget;
-  ticket: string;
-  timeoutMs?: number;
-}): Promise<TunnelWireConnection> {
+export async function openTunnelWireConnection(
+  input: OpenTunnelWireInput,
+): Promise<TunnelWireConnection> {
   const timeoutMs = input.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
-  const { target, ticket } = input;
-
-  if (target.type === "directTcp") {
-    return await openPlainWebSocketTunnel({
-      url: buildDirectTcpWebSocketUrl(target),
-      ticket,
-      timeoutMs,
-    });
-  }
-
-  if (target.type === "remoteSsh") {
-    const sshEndpoint = await createSshProxy({
-      host: target.host,
-      ...(target.sshPort !== undefined ? { sshPort: target.sshPort } : {}),
-      ...(target.daemonPort !== undefined ? { daemonPort: target.daemonPort } : {}),
-    });
-    return await openPlainWebSocketTunnel({
-      url: sshEndpoint.url,
-      ticket,
-      timeoutMs,
-      cleanupTarget: sshEndpoint.close,
-      getFailureDetail: sshEndpoint.failureDetail,
-    });
-  }
-
-  return await openRelayE2eeTunnel({ target, ticket, timeoutMs });
+  const transport = createHostTransportFactory(input.target, undefined, {
+    sshEnv: buildSshSpawnEnv(),
+    connectTimeoutMs: timeoutMs,
+    ...(input.localCredential ? { localCredential: input.localCredential } : {}),
+  })({ url: TRANSPORT_URL });
+  return await openTunnelOnTransport(transport, { ticket: input.ticket, timeoutMs });
 }

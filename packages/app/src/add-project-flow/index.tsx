@@ -3,16 +3,19 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Folder, FolderPlus, Plus } from "lucide-react-native";
 import { AdaptiveModalSheet, type SheetKeyboard } from "@/components/adaptive-modal-sheet";
-import { HostStatusDot } from "@/components/host-status-dot";
 import { HostPicker } from "@/components/hosts/host-picker";
 import { GitHubIcon } from "@/components/icons/github-icon";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useAddHost } from "@/hosts/add-host";
+import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { useHardwareKeyboardPresent, type KeyboardInputEvent } from "@/keyboard";
 import { Shortcut } from "@/components/ui/shortcut";
-import { FieldTrigger } from "@/screens/new-workspace/form/field-trigger";
+import {
+  FieldTrigger,
+  type FieldTriggerInteractionState,
+} from "@/screens/new-workspace/form/field-trigger";
 import {
   useAddProjectFlowStore,
   type AddProjectFlowRequest,
@@ -362,7 +365,12 @@ function HostPill({
   const [open, setOpen] = useState(false);
   const openPicker = useCallback(() => setOpen(true), []);
   const label = hosts.find((host) => host.serverId === hostId)?.label ?? hostId;
-  const icon = useMemo(() => <HostStatusDot serverId={hostId} />, [hostId]);
+  const renderIcon = useCallback(
+    ({ backdrop }: FieldTriggerInteractionState) => (
+      <HostStatusIcon serverId={hostId} size="sm" backdrop={backdrop} />
+    ),
+    [hostId],
+  );
   return (
     <HostPicker
       hosts={hosts}
@@ -383,7 +391,7 @@ function HostPill({
         label="Host"
         accessibilityLabel="Project host"
         tooltip="Host"
-        icon={icon}
+        icon={renderIcon}
         value={label}
         onPress={openPicker}
         disabled={disabled}

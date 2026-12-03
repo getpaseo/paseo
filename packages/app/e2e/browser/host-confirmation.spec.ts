@@ -6,10 +6,12 @@ import {
   cancelHostConfirmation,
   connectToConfirmedHost,
   expectHostConfirmationFor,
+  expectHostIdentityChangedWarning,
   expectHostInHostPicker,
   hostConfirmation,
   openPairingLink,
   reopenPairingLinkWithSavedHosts,
+  replaceHostIdentity,
   type LinkedHost,
 } from "../support/helpers/host-confirmation";
 
@@ -44,6 +46,49 @@ test("a pairing link asks before saving a host and reconnects without asking aga
 
   await test.step("reopening the saved host link connects without asking", async () => {
     await reopenPairingLinkWithSavedHosts(page, link);
+    await expectAppRoute(page, "/open-project", { timeout: 30_000 });
+    await expect(hostConfirmation(page)).toHaveCount(0);
+  });
+});
+
+test("a pairing link with a different key for a saved host warns before replacing its identity", async ({
+  page,
+}) => {
+  const rotatedHost: LinkedHost = {
+    ...linkedHost,
+    daemonPublicKeyB64: "cm90YXRlZEhvc3RJZGVudGl0eQ",
+  };
+  const rotatedLink = buildPairingLink(rotatedHost);
+  const warning = {
+    savedHost: linkedHost.serverId,
+    savedKey: "bGlu a0Nv … lvbk tleQ",
+    newKey: "cm90 YXRl … VudG l0eQ",
+    relayEndpoint: linkedHost.relayEndpoint,
+  };
+
+  await test.step("save the host", async () => {
+    await openPairingLink(page, buildPairingLink(linkedHost));
+    await expectHostConfirmationFor(page, linkedHost);
+    await connectToConfirmedHost(page);
+    await expectAppRoute(page, "/open-project");
+  });
+
+  await test.step("Cancel keeps the saved identity", async () => {
+    await reopenPairingLinkWithSavedHosts(page, rotatedLink);
+    await expectHostIdentityChangedWarning(page, warning);
+    await cancelHostConfirmation(page);
+    await expectAppRoute(page, "/settings/general");
+  });
+
+  await test.step("Replace host identity saves the new key", async () => {
+    await reopenPairingLinkWithSavedHosts(page, rotatedLink);
+    await expectHostIdentityChangedWarning(page, warning);
+    await replaceHostIdentity(page);
+    await expectAppRoute(page, "/open-project");
+  });
+
+  await test.step("the new key is now the saved identity", async () => {
+    await reopenPairingLinkWithSavedHosts(page, rotatedLink);
     await expectAppRoute(page, "/open-project", { timeout: 30_000 });
     await expect(hostConfirmation(page)).toHaveCount(0);
   });
