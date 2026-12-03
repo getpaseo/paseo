@@ -5097,6 +5097,55 @@ describe("ForgeService", () => {
     },
   );
 
+  it("keeps the configured upstream and qualified fork head captured for approval", async () => {
+    const runner = createRunner([
+      "upstream-owner/repo\n",
+      JSON.stringify({ owner: { login: "fork-owner" }, name: "repo" }),
+      JSON.stringify({ html_url: "https://github.com/upstream-owner/repo/pull/7", number: 7 }),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveRepoHost: async () => null,
+      resolveOriginRepository: async () => {
+        throw new Error("Approved creation must not consult the live origin");
+      },
+    });
+    const repositoryUrl = "https://github.com/fork-owner/repo.git";
+    const approvedTarget = await service.resolvePullRequestCreateTarget!({
+      cwd: "/repo",
+      repositoryUrl,
+      apiHost: "github.com",
+      head: "feature",
+    });
+    expect(approvedTarget).toEqual({
+      repository: "upstream-owner/repo",
+      head: "fork-owner:feature",
+    });
+    expect(runner.calls[0]?.args).toEqual(["repo", "set-default", "--view"]);
+    await service.createPullRequest({
+      cwd: "/repo",
+      title: "Approved",
+      base: "main",
+      head: "feature",
+      repositoryUrl,
+      repositoryApiHost: "github.com",
+      approvedTarget,
+    });
+    expect(runner.calls).toHaveLength(3);
+    expect(runner.calls[2]?.args).toEqual([
+      "api",
+      "-X",
+      "POST",
+      "repos/upstream-owner/repo/pulls",
+      "-f",
+      "title=Approved",
+      "-f",
+      "head=fork-owner:feature",
+      "-f",
+      "base=main",
+    ]);
+  });
+
   it("routes gh calls to the resolved GitHub Enterprise host via GH_HOST", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),

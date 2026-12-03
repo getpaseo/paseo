@@ -37,6 +37,7 @@ import type {
 import { assertSafeGitRef } from "../../worktree-session.js";
 import type { GitMutationService } from "../git-mutation/git-mutation-service.js";
 import type {
+  ApprovedPullRequestTarget,
   ForgeAuthState,
   ForgeService,
   IssueSummary,
@@ -109,6 +110,7 @@ interface PrIssueCandidate {
 }
 
 interface PrCreateInput {
+  approvedTarget?: ApprovedPullRequestTarget;
   approvedApiHost?: string;
   approvedRepositoryUrl?: string;
   approvedOriginConfig?: Array<[string, string]>;
@@ -122,6 +124,7 @@ interface PrCreateInput {
 }
 
 interface PrCreateProposal {
+  approvedTarget?: PrCreateInput["approvedTarget"];
   approvedApiHost?: string;
   checkoutState: Awaited<ReturnType<typeof capturePrCheckoutState>>;
   requestedBaseRef?: string;
@@ -1096,6 +1099,7 @@ export class CheckoutSession {
           body: input.body,
           draft: input.draft,
           base: input.baseRef,
+          ...(input.approvedTarget ? { approvedTarget: input.approvedTarget } : {}),
           ...(input.head ? { head: input.head } : {}),
           ...(input.approvedHeadSha ? { approvedHeadSha: input.approvedHeadSha } : {}),
           ...(input.approvedApiHost ? { approvedApiHost: input.approvedApiHost } : {}),
@@ -1148,6 +1152,14 @@ export class CheckoutSession {
     const { service, forge } = await this.requireForgeService(msg.cwd);
     const approvedApiHost =
       forge === "github" ? await resolveGitHubApiHost(checkoutState.origin) : null;
+    const approvedTarget = approvedApiHost
+      ? await service.resolvePullRequestCreateTarget?.({
+          cwd: msg.cwd,
+          repositoryUrl: checkoutState.origin,
+          apiHost: approvedApiHost,
+          head: checkoutState.head,
+        })
+      : undefined;
     const generated = await this.gitMetadataGenerator.generatePullRequestText(
       msg.cwd,
       checkoutState.base,
@@ -1174,6 +1186,7 @@ export class CheckoutSession {
     if (JSON.stringify(current) !== JSON.stringify(checkoutState))
       throw new Error("Branch or base changed during PR generation; preview the PR again");
     const proposal: PrCreateProposal = {
+      approvedTarget,
       ...(approvedApiHost ? { approvedApiHost } : {}),
       id: randomUUID(),
       cwd: msg.cwd,
@@ -1224,6 +1237,7 @@ export class CheckoutSession {
     return {
       head: proposal.checkoutState.head,
       approvedHeadSha: proposal.checkoutState.headSha,
+      approvedTarget: proposal.approvedTarget,
       approvedPushUrls: proposal.checkoutState.pushUrls,
       approvedRepositoryUrl: proposal.checkoutState.origin,
       approvedApiHost: proposal.approvedApiHost,

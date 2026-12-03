@@ -28,6 +28,7 @@ import {
 import { parseGitHubRepoFromRemote } from "../server/workspace-git-metadata.js";
 import { createGitHubService } from "../services/github-service.js";
 import type {
+  ApprovedPullRequestTarget,
   CurrentPullRequestStatus,
   ForgeAuthState,
   ForgeService,
@@ -4732,6 +4733,7 @@ function parseHeadPushRefspec(refspec: string | null): string | null {
 }
 
 export interface CreatePullRequestOptions {
+  approvedTarget?: ApprovedPullRequestTarget;
   approvedApiHost?: string;
   approvedRepositoryUrl?: string;
   approvedOriginConfig?: Array<[string, string]>;
@@ -4812,6 +4814,99 @@ function approvedPushConfigEnv(config: Array<[string, string]>): Record<string, 
   return env;
 }
 
+async function detachedSubmodulePushConfig(
+  cwd: string,
+  head: string,
+  scratch: string,
+): Promise<Array<[string, string]>> {
+  const { stdout } = await runGitCommand(
+    ["submodule", "foreach", "--quiet", "--recursive", 'printf "%s\\0" "$PWD"'],
+    { cwd },
+  );
+  const config: Array<[string, string]> = [];
+  const ref = `refs/heads/${head}`;
+  for (const child of stdout.split("\0").filter(Boolean)) {
+    const { exitCode } = await runGitCommand(["symbolic-ref", "--quiet", "HEAD"], {
+      cwd: child,
+      acceptExitCodes: [0, 1],
+    });
+    if (exitCode === 0) continue;
+    const branch = await runGitCommand(["show-ref", "--verify", "--quiet", ref], {
+      cwd: child,
+      acceptExitCodes: [0, 1],
+    });
+    if (branch.exitCode !== 0) continue;
+
+    const remotes = (await runGitCommand(["remote"], { cwd: child })).stdout.trim().split("\n");
+    const remote =
+      (await getGitConfigValue(child, "remote.pushDefault")) ??
+      (remotes.length === 1 ? remotes[0] : "origin");
+    if (!remote || !remotes.includes(remote)) continue;
+    // Explicit refspecs and mirror mode already have their own detached-head
+    // behavior. An additional refspec would change what they publish.
+    const push = await runGitCommand(["config", "--get-all", `remote.${remote}.push`], {
+      cwd: child,
+      acceptExitCodes: [0, 1],
+    });
+    const mirror = await runGitCommand(["config", "--bool", "--get", `remote.${remote}.mirror`], {
+      cwd: child,
+      acceptExitCodes: [0, 1],
+    });
+    if (push.exitCode === 0 || mirror.stdout.trim() === "true") continue;
+
+    const gitDir = parseGitRevParsePath(
+      (await runGitCommand(["rev-parse", "--absolute-git-dir"], { cwd: child })).stdout,
+    );
+    if (!gitDir) throw new Error("Unable to locate detached submodule Git directory");
+    const file = resolve(scratch, String(config.length));
+    await runGitCommand(["config", "--file", file, `remote.${remote}.push`, `${ref}:${ref}`], {
+      cwd: child,
+    });
+    const pattern = gitDir.replace(/[[?*]/g, "\\$&");
+    config.push([`includeIf.gitdir:${pattern}.path`, file]);
+  }
+  return config;
+}
+
+async function pushApprovedPullRequest(
+  cwd: string,
+  args: string[],
+  config: Array<[string, string]>,
+  approvedHeadBranch?: string,
+): Promise<void> {
+  const push = (overrides: Array<[string, string]>) =>
+    runGitCommand(args, { cwd, timeout: 120_000, envOverlay: approvedPushConfigEnv(overrides) });
+  const recurse = approvedHeadBranch
+    ? await getGitConfigValue(cwd, "push.recurseSubmodules")
+    : null;
+  const implicitRecursion =
+    approvedHeadBranch && recurse === null
+      ? await runGitCommand(["config", "--bool", "--get", "submodule.recurse"], {
+          cwd,
+          acceptExitCodes: [0, 1],
+        })
+      : null;
+  if (
+    !approvedHeadBranch ||
+    (recurse !== "on-demand" && recurse !== "only" && implicitRecursion?.stdout.trim() !== "true")
+  ) {
+    await push(config);
+    return;
+  }
+  // Git's URL push keeps the parent SHA out of child refspecs, but detached
+  // children have no default branch. Supply the matching named ref only for
+  // those children; Git still decides which submodule commits need a push.
+  const scratch = await mkdtemp(resolve(tmpdir(), "paseo-approved-submodule-"));
+  try {
+    await push([
+      ...config,
+      ...(await detachedSubmodulePushConfig(cwd, approvedHeadBranch, scratch)),
+    ]);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
 export async function capturePrCheckoutState(
   cwd: string,
   requestedBaseRef?: string,
@@ -4850,6 +4945,26 @@ export async function capturePrCheckoutState(
     pushUrls: (await git("remote", "get-url", "--push", "--all", "origin")).split("\n"),
     originConfig,
   };
+}
+
+async function trackApprovedPrPush(cwd: string, head: string, headSha: string): Promise<void> {
+  // Match push -u without requiring a remote-tracking ref: single-branch
+  // clones may deliberately exclude this branch from origin's fetch refspec.
+  await runGitCommand(["config", `branch.${head}.remote`, "origin"], { cwd });
+  await runGitCommand(["config", `branch.${head}.merge`, `refs/heads/${head}`], { cwd });
+  // Literal-URL pushes do not update origin's tracking refs. Let Git resolve
+  // the configured fetch mapping (which may deliberately exclude this head).
+  const upstream = (
+    await runGitCommand(["for-each-ref", "--format=%(upstream)", `refs/heads/${head}`], { cwd })
+  ).stdout.trim();
+  if (!upstream.startsWith("refs/remotes/")) return;
+  const symbolic = await runGitCommand(["symbolic-ref", "--quiet", upstream], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  if (symbolic.exitCode === 1) {
+    await runGitCommand(["update-ref", "--no-deref", upstream, headSha], { cwd });
+  }
 }
 
 export async function createPullRequest(
@@ -4933,37 +5048,20 @@ export async function createPullRequest(
       ),
     ];
     // Unlike -c name=value, this preserves '=' inside URL-bearing keys.
-    await runGitCommand(pushArgs, {
+    await pushApprovedPullRequest(
       cwd,
-      timeout: 120_000,
-      envOverlay: approvedPushConfigEnv(pushConfig),
-    });
+      pushArgs,
+      pushConfig,
+      options.approvedHeadSha ? head : undefined,
+    );
   }
   if (options.approvedHeadSha) {
-    // Match push -u without requiring a remote-tracking ref: single-branch
-    // clones may deliberately exclude this branch from origin's fetch refspec.
-    await runGitCommand(["config", `branch.${head}.remote`, "origin"], { cwd });
-    await runGitCommand(["config", `branch.${head}.merge`, `refs/heads/${head}`], { cwd });
-    // Literal-URL pushes do not update origin's tracking refs. Let Git resolve
-    // the configured fetch mapping (which may deliberately exclude this head).
-    const upstream = (
-      await runGitCommand(["for-each-ref", "--format=%(upstream)", `refs/heads/${head}`], { cwd })
-    ).stdout.trim();
-    if (upstream.startsWith("refs/remotes/")) {
-      const symbolic = await runGitCommand(["symbolic-ref", "--quiet", upstream], {
-        cwd,
-        acceptExitCodes: [0, 1],
-      });
-      if (symbolic.exitCode === 1) {
-        await runGitCommand(["update-ref", "--no-deref", upstream, options.approvedHeadSha], {
-          cwd,
-        });
-      }
-    }
+    await trackApprovedPrPush(cwd, head, options.approvedHeadSha);
   }
 
   const result = await forgeService.createPullRequest({
     cwd,
+    ...(options.approvedTarget ? { approvedTarget: options.approvedTarget } : {}),
     ...(options.approvedRepositoryUrl ? { repositoryUrl: options.approvedRepositoryUrl } : {}),
     ...(options.approvedApiHost ? { repositoryApiHost: options.approvedApiHost } : {}),
     title: options.title,

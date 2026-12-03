@@ -1415,14 +1415,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     });
   }
 
-  async function resolveLegacyCreateRepository(cwd: string, origin: string | null) {
+  async function resolveCreateRepository(cwd: string, origin: string | null, host?: string) {
     if (!origin) {
       const repo = await getGitHubRepoView({ cwd, run });
       return repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
     }
-    // Honor the CLI default only for legacy creation without a preview.
+    // Honor the CLI default without conflating the API target and push remote.
     try {
-      const selected = await run(["repo", "set-default", "--view"], { cwd });
+      const selected = await run(["repo", "set-default", "--view"], { cwd }, host);
       return parseGitHubRemoteIdentity(selected)?.repo ?? origin;
     } catch (error) {
       if (!(error instanceof GitHubCommandError)) throw error;
@@ -1430,12 +1430,22 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     }
   }
 
-  async function resolveCreateHead(cwd: string, origin: string | null, slug: string, head: string) {
+  async function resolveCreateHead(
+    cwd: string,
+    origin: string | null,
+    slug: string,
+    head: string,
+    host?: string,
+  ) {
     if (!origin || origin.toLowerCase() === slug.toLowerCase() || head.includes(":")) {
       return head;
     }
     // A remote URL can still use the old owner after a repository transfer.
-    const repo = await getGitHubRepoView({ cwd, run, repo: origin });
+    const repo = await getGitHubRepoView({
+      cwd,
+      run: (args, runOptions) => run(args, runOptions, host),
+      repo: origin,
+    });
     const currentOrigin =
       repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : origin;
     return currentOrigin.toLowerCase() === slug.toLowerCase()
@@ -2805,6 +2815,16 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       };
     },
 
+    async resolvePullRequestCreateTarget({ cwd, repositoryUrl, apiHost, head }) {
+      const location = parseGitRemoteLocation(repositoryUrl);
+      const origin = location ? parseGitHubRemoteIdentity(location.path)?.repo : null;
+      if (!origin) throw new Error("Invalid approved GitHub repository URL");
+      const repository = await resolveCreateRepository(cwd, origin, apiHost);
+      if (!repository)
+        throw new Error("Unable to resolve GitHub repository for pull request creation");
+      return { repository, head: await resolveCreateHead(cwd, origin, repository, head, apiHost) };
+    },
+
     async createPullRequest(input) {
       const approved = input.repositoryUrl ? parseGitRemoteLocation(input.repositoryUrl) : null;
       if (input.repositoryUrl && !approved)
@@ -2815,12 +2835,16 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       const origin = approved
         ? (parseGitHubRemoteIdentity(approved.path)?.repo ?? null)
         : await deps.resolveOriginRepository(input.cwd);
-      const slug = approved ? origin : await resolveLegacyCreateRepository(input.cwd, origin);
+      const slug =
+        input.approvedTarget?.repository ??
+        (approved ? origin : await resolveCreateRepository(input.cwd, origin));
       if (!slug) {
         throw new Error("Unable to resolve GitHub repository for pull request creation");
       }
       const args = ["api", "-X", "POST", `repos/${slug}/pulls`, "-f", `title=${input.title}`];
-      const head = await resolveCreateHead(input.cwd, origin, slug, input.head);
+      const head =
+        input.approvedTarget?.head ??
+        (await resolveCreateHead(input.cwd, origin, slug, input.head));
       args.push("-f", `head=${head}`);
       args.push("-f", `base=${input.base}`);
       if (input.draft) {

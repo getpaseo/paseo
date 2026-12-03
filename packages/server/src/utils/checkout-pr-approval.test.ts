@@ -115,10 +115,10 @@ it.each(["local", "symbolic"])(
   },
 );
 
-it.each(["tracked", "untracked"])(
+it.each(["tracked", "untracked", "detached"])(
   "pushes unpublished %s submodule branches on demand while pinning the parent",
   async (tracking) => {
-    const root = mkdtempSync(join(tmpdir(), "paseo-pr-submodules-"));
+    const root = mkdtempSync(join(tmpdir(), "paseo-pr-submodules-[literal] "));
     try {
       const { repo, remote } = initializeRepo(root, "parent");
       const sub = initializeRepo(root, "dependency");
@@ -149,6 +149,9 @@ it.each(["tracked", "untracked"])(
       git(checkout, "add", ".");
       git(checkout, "commit", "-m", "Unpublished dependency change");
       const dependencySha = git(checkout, "rev-parse", "HEAD");
+      if (tracking === "detached") {
+        git(checkout, "switch", "--detach", dependencySha);
+      }
       git(repo, "add", "dependency");
       git(repo, "commit", "-m", "Use dependency change");
       git(repo, "config", "push.recurseSubmodules", "on-demand");
@@ -181,6 +184,12 @@ it.each(["tracked", "untracked"])(
       );
       expect(git(repo, "rev-parse", "HEAD")).not.toBe(approved.headSha);
       expect(creations).toBe(1);
+      expect(git(checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(
+        tracking === "detached" ? "HEAD" : "feature",
+      );
+      expect(git(checkout, "config", "--get-regexp", "^remote\\.origin\\.")).not.toContain(
+        "remote.origin.push ",
+      );
       expect(git(checkout, "for-each-ref", "--format=%(upstream)", "refs/heads/feature")).toBe(
         childUpstream,
       );

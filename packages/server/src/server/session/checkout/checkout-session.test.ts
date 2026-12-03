@@ -1851,13 +1851,22 @@ it("previews related issues and creates only explicitly approved issue links", a
     writeFileSync(join(created.worktreePath, "feature.txt"), "feature\n");
     git(created.worktreePath, "add", "feature.txt");
     git(created.worktreePath, "commit", "-m", "feature");
+    const repositoryUrl = "https://github.com/fork-owner/repo.git";
+    git(repo, "remote", "set-url", "--push", "origin", remote);
+    git(repo, "remote", "set-url", "origin", repositoryUrl);
     const requests: Array<Parameters<ForgeService["createPullRequest"]>[0]> = [];
     const searches: Array<Parameters<ForgeService["listIssues"]>[0]> = [];
     let issueOpen = true;
     let generatedBody = "Retries transient failures.";
     let duringGeneration = () => {};
+    let defaultRepository = "upstream-owner/repo";
     const service: ForgeService = {
       ...createGitHubService(),
+      resolvePullRequestCreateTarget: async ({ repositoryUrl: origin, apiHost, head }) => {
+        expect(origin).toBe(repositoryUrl);
+        expect(apiHost).toBe("github.com");
+        return { repository: defaultRepository, head: `fork-owner:${head}` };
+      },
       listIssues: async (input) => {
         searches.push(input);
         return [
@@ -1935,6 +1944,7 @@ it("previews related issues and creates only explicitly approved issue links", a
       { type: "checkout_pr_create_response" }
     >;
     const proposalId = previewResponse.payload.proposal?.id ?? "";
+    defaultRepository = "another-owner/repo";
     await checkout.handleCheckoutPrCreateRequest({
       type: "checkout_pr_create_request",
       cwd: created.worktreePath,
@@ -1967,9 +1977,17 @@ it("previews related issues and creates only explicitly approved issue links", a
         title: "Fix retry failure",
         body: "Retries transient failures.\n\nCloses https://example.com/issues/7",
         draft: true,
-        repositoryUrl: remote,
+        repositoryUrl,
+        repositoryApiHost: "github.com",
+        approvedTarget: {
+          repository: "upstream-owner/repo",
+          head: `fork-owner:${created.branchName}`,
+        },
       },
     ]);
+    expect(git(root, "--git-dir", remote, "rev-parse", `refs/heads/${created.branchName}`)).toBe(
+      git(created.worktreePath, "rev-parse", "HEAD"),
+    );
 
     await checkout.handleCheckoutPrCreateRequest({
       type: "checkout_pr_create_request",
@@ -2107,6 +2125,7 @@ it("previews related issues and creates only explicitly approved issue links", a
       payload: { error: { message: "Branch changed since the PR preview; preview the PR again" } },
     });
     expect(requests).toHaveLength(2);
+    git(repo, "remote", "set-url", "origin", remote);
     git(repo, "config", "--unset", "remote.origin.pushurl");
     git(repo, "branch", "-D", "main");
     const receivePack = join(root, "receive-pack");
