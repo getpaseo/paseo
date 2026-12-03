@@ -594,13 +594,15 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
+  /** Whether unavailable/rejected mid-turn steering may cancel and replace the running turn. */
+  allowReplace?: boolean;
 }
 
 function stripSteerOptions(
   options?: AgentPromptSteerOptions,
 ): AgentPromptSubmissionOptions | undefined {
   if (!options) return undefined;
-  const { clearPendingPermissions: _, ...runOptions } = options;
+  const { clearPendingPermissions: _, allowReplace: _allowReplace, ...runOptions } = options;
   return runOptions;
 }
 
@@ -612,7 +614,7 @@ function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunO
 
 function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, ...providerOptions } = options;
+  const { uploadedImages: _, allowReplace: _allowReplace, ...providerOptions } = options;
   return providerOptions;
 }
 
@@ -5130,8 +5132,8 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options?: AgentPromptSteerOptions,
     promptStart?: ForegroundPromptStart,
-    allowReplace = true,
   ): Promise<ActiveTurnSteerDispatchResult> {
+    const allowReplace = options?.allowReplace ?? true;
     // A turn that is still starting has no id to steer yet. Replacing it would drop its
     // prompt, so wait until it is accepted (or fails) and steer the turn it became.
     await this.runs.waitForForegroundStart(agentId);
@@ -6446,8 +6448,13 @@ export class AgentManager {
       if (event.type === "provider_subagent") {
         history.subagents.push(event);
       } else if (event.type === "timeline") {
+        const providerMessageId =
+          event.item.type === "user_message" ? event.item.messageId : undefined;
         for (const item of projectAgentMessages(event.item)) {
-          history.entries.push(toTimelineEntry({ ...event, item }));
+          history.entries.push({
+            ...toTimelineEntry({ ...event, item }),
+            ...(item.type === "user_message" && providerMessageId ? { providerMessageId } : {}),
+          });
           projection.append({
             seq: history.entries.length,
             timestamp: event.timestamp ?? "",
@@ -7205,20 +7212,32 @@ export class AgentManager {
 
     flags.shouldDispatchEvent = false;
     flags.shouldNotifyWaiters = false;
+    const providerMessageId = event.item.type === "user_message" ? event.item.messageId : undefined;
     for (const item of projectAgentMessages(event.item)) {
       if (
         item.type === "user_message" &&
         item.clientMessageId &&
-        (await this.reconcileSubmittedPromptEcho(agent, item, event.turnId))
+        (await this.reconcileSubmittedPromptEcho(agent, item, event.turnId, providerMessageId))
       )
         continue;
 
       if (options?.fromHistory) {
-        await this.timeline.append({ agentId: agent.id }, [toTimelineEntry({ ...event, item })]);
+        await this.timeline.append({ agentId: agent.id }, [
+          {
+            ...toTimelineEntry({ ...event, item }),
+            ...(item.type === "user_message" && providerMessageId ? { providerMessageId } : {}),
+          },
+        ]);
         continue;
       }
 
-      await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId);
+      if (item.type === "user_message" && providerMessageId) {
+        await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId, {
+          providerMessageId,
+        });
+      } else {
+        await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId);
+      }
       if (item.type === "user_message") {
         agent.lastUserMessageAt = new Date();
         this.emitState(agent);
@@ -7692,8 +7711,9 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     item: Extract<AgentTimelineItem, { type: "user_message" }>,
     turnId?: string,
+    providerMessageId = item.messageId,
   ): Promise<boolean> {
-    const { clientMessageId, messageId } = item;
+    const { clientMessageId } = item;
     if (!clientMessageId) return false;
     const scope: TimelineScope = { agentId: agent.id };
     const existing = await this.timeline.findSubmittedPrompt(scope, clientMessageId);
@@ -7707,7 +7727,7 @@ export class AgentManager {
           messageId: clientMessageId,
         },
         {
-          ...(messageId ? { providerMessageId: messageId } : {}),
+          ...(providerMessageId ? { providerMessageId } : {}),
           providerPromptText: item.text,
           ...(turnId ? { turnId } : {}),
         },
@@ -7715,8 +7735,8 @@ export class AgentManager {
       return true;
     }
     if (existing.item.type !== "user_message") return false;
-    if (messageId) {
-      await this.timeline.attachProviderMessageId(scope, clientMessageId, messageId, {
+    if (providerMessageId) {
+      await this.timeline.attachProviderMessageId(scope, clientMessageId, providerMessageId, {
         providerPromptText: item.text,
       });
     }

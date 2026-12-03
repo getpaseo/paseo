@@ -91,15 +91,16 @@ async function steerOrReplaceActiveRun(
     return null;
   }
   const submissionOptions = toSubmissionOptions(options.runOptions, options.uploadedImages);
-  const steerOptions = options.clearPendingPermissions
-    ? { ...submissionOptions, clearPendingPermissions: true }
-    : submissionOptions;
+  const steerOptions = {
+    ...submissionOptions,
+    ...(options.clearPendingPermissions ? { clearPendingPermissions: true } : {}),
+    ...(options.replaceRunning !== undefined ? { allowReplace: options.replaceRunning } : {}),
+  };
   const result = await agentManager.steerOrReplaceActiveTurn(
     agentId,
     prompt,
     steerOptions,
     promptStart,
-    options.replaceRunning,
   );
   if (result.status === "steered") {
     return { disposition: "steered" };
