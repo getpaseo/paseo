@@ -20,5 +20,8 @@ export {
   type QueuedMessageUrgency,
   type WithdrawStoreResult,
 } from "./store.js";
-export { createJsonAgentMessageQueueStore, type CorruptQueueFile } from "./internal/json-store.js";
 export { createMemoryAgentMessageQueueStore } from "./internal/memory-store.js";
+export {
+  agentMessageQueueSchema,
+  createSqliteAgentMessageQueueStore,
+} from "./internal/sqlite-store.js";

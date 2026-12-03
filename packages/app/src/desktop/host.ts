@@ -145,8 +145,14 @@ export interface DesktopBrowserNewTabRequestEvent {
 export interface DesktopAttachedBrowserRegistration {
   partition: string;
   browserId: string;
+  serverId: string;
   workspaceId: string;
   webContentsId: number;
+}
+
+export interface DesktopAutomationExecutionContext {
+  serverId: string;
+  uploadRoot: string | null;
 }
 
 export type BrowserProfileColor = IdentityColorName;
@@ -177,7 +183,8 @@ export type DesktopBrowserProxyStatus = "idle" | "connecting" | "ready" | "recon
 
 export interface DesktopBrowserProxyStatusSnapshot {
   serverId: string;
-  partition: string;
+  /** Profile slug -> partition, for every profile session bound to this host's proxy. */
+  profilePartitions: Record<string, string>;
   status: DesktopBrowserProxyStatus;
   error: string | null;
   socksPort: number | null;
@@ -205,6 +212,7 @@ export interface DesktopBrowserBridge {
   registerAttachedBrowser?: (input: DesktopAttachedBrowserRegistration) => Promise<void>;
   unregisterWorkspaceBrowser?: (browserId: string) => Promise<void>;
   setWorkspaceActiveBrowser?: (input: {
+    serverId: string;
     workspaceId: string;
     browserId: string | null;
   }) => Promise<void>;
@@ -218,6 +226,7 @@ export interface DesktopBrowserBridge {
   ensureHostProxy?: (input: {
     serverId: string;
     target: HostTransportSpec;
+    profileSlug?: string;
     forceReconnect?: boolean;
   }) => Promise<DesktopBrowserProxyStatusSnapshot>;
   updateHostProxyTarget?: (input: { serverId: string; target: HostTransportSpec }) => Promise<void>;
@@ -230,6 +239,7 @@ export interface DesktopBrowserBridge {
   }) => Promise<void>;
   executeAutomationCommand?: (
     request: BrowserAutomationExecuteRequest,
+    context: DesktopAutomationExecutionContext,
   ) => Promise<BrowserAutomationExecuteResponse["payload"]>;
   acknowledgeFocusGuard?: (input: { token: string; composing: boolean }) => void;
   /** Capture a PNG screenshot of the guest viewport cropped to `rect`. */

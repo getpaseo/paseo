@@ -228,18 +228,18 @@ Paseo 为客户端代码提供以下模块：
 
 这些确切的模块标识符使用宿主的运行时实例。请求其他宿主模块的客户端包会以 `Module "<name>" is not available in plugin client code` 失败。
 
-不要导入 `lucide-react-native`、`react-native-svg` 或 DOM 库。把贡献的 `icon` 字段设为一个 [Lucide 图标名称](https://lucide.dev/icons/)、内联 SVG 或组件；Paseo 会校验图标并渲染它。参见[图标](#icons)。
+不要导入 `lucide-react-native`、`react-native-svg` 或 DOM 库。在插件 UI 中请使用宿主渲染的 `Icon` 和 `ProviderIcon` 组件。贡献的 `icon` 字段接受 [Lucide 图标名称](https://lucide.dev/icons/)、内联 SVG 或组件；Paseo 会校验图标并渲染它。参见[图标](#icons)。
 
 ### 跨平台规则 {#cross-platform-rules}
 
 客户端代码通过 React Native Web 在 iOS、Android 和浏览器中运行。在浏览器中正常、在手机上崩溃的组件是最常见的插件 bug。规则如下：
 
-| 应该                                                                            | 不应该                                                                     |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| 使用 `react-native` 中的 `View`、`Text`、`Pressable`、`ScrollView`、`TextInput` | 使用 `<div>`、`<span>`、`<button>` 或任何 HTML 元素                        |
-| 使用由 `theme.colors` 和 `layout.compact` 构建的 `style` 对象                   | 使用 `className`、CSS 字符串或写死的颜色                                   |
-| 使用 `onPress`                                                                  | 使用 `onClick`、`onMouseEnter` 或其他 DOM 处理函数                         |
-| 使用 `Linking`、`Clipboard` 之类的 React Native API                             | 在组件中使用 `window`、`document`、`localStorage`、`navigator`、`location` |
+| 应该                                                                                                                                 | 不应该                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| 使用 `react-native` 中的 `View`、`Text`、`Pressable`、`TextInput`，以及 `@getpaseo/plugin/client/ui` 中的 `ScrollView` 和 `FlatList` | 使用 `<div>`、`<span>`、`<button>` 或任何 HTML 元素                        |
+| 使用由 `theme.colors` 和 `layout.compact` 构建的 `style` 对象                                                                        | 使用 `className`、CSS 字符串或写死的颜色                                   |
+| 使用 `onPress`                                                                                                                       | 使用 `onClick`、`onMouseEnter` 或其他 DOM 处理函数                         |
+| 使用 `Linking`、`Clipboard` 之类的 React Native API                                                                                  | 在组件中使用 `window`、`document`、`localStorage`、`navigator`、`location` |
 
 脚手架的 `tsconfig.json` 省略了 DOM 库。请让跨平台组件远离 DOM 全局对象；不要添加 `/// <reference lib="dom" />`，也不要在 `lib` 中加入 `"DOM"`。`layout.platform` 携带与 React Native 的 `Platform.OS` 相同的值，用于渲染决策。
 
@@ -517,9 +517,9 @@ type UsageProblem =
 
 输入指定凭据存储的位置；不要把凭据放进输入或报告中。Paseo 在调用 `fetch()` 之前会按你的 schema 校验每个输入。在任何范围内，相同的键就是同一份报告；只有当有序的登录输入一致时，获取才会共享五分钟的缓存。每次登录获取有 20 秒的截止时间。
 
-如果每次获取都会让用户付出代价（例如厂商要求只在用户请求时才运行的配额检查），请设置 `refresh: "manual"`。**需要 Paseo 0.18.3**；更早的版本会忽略该字段并按自己的计划获取，所以请把 `requirements.paseo` 设为 `>=0.18.3`。设置后，Paseo 只在用户在 Usage 中选择 **Refresh** 或运行 `paseo usage ls --refresh` 时调用 `fetch()`。启动 daemon、打开 Usage、侧边栏摘要和 Agent 弹出框都不会调用它。在 daemon 启动后的第一次刷新之前，报告的状态是 `not_fetched`，卡片会提示用户刷新。之后，Paseo 会一直显示上一次的结果，直到下一次刷新，并且不会重试失败的获取。报告带有 `refresh: "manual"`，所以每个客户端都能知道它的值只在请求时才会变化。每次列出时仍会运行发现，所以不要在 `discover()` 中执行代价高的调用。
+如果每次获取都会让用户付出代价（例如厂商要求只在用户请求时才运行的配额检查），请设置 `refresh: "manual"`。**需要 Paseo 0.19.0**；更早的版本会忽略该字段并按自己的计划获取，所以请把 `requirements.paseo` 设为 `>=0.19.0`。设置后，Paseo 只在用户在 Usage 中选择 **Refresh** 或运行 `paseo usage ls --refresh` 时调用 `fetch()`。启动 daemon、打开 Usage、侧边栏摘要和 Agent 弹出框都不会调用它。在 daemon 启动后的第一次刷新之前，报告的状态是 `not_fetched`，卡片会提示用户刷新。之后，Paseo 会一直显示上一次的结果，直到下一次刷新，并且不会重试失败的获取。报告带有 `refresh: "manual"`，所以每个客户端都能知道它的值只在请求时才会变化。每次列出时仍会运行发现，所以不要在 `discover()` 中执行代价高的调用。
 
-当厂商告知何时可以再次请求时（例如限流的 `Retry-After`），请返回 `{ status: "error", error, retryAt }`，其中 `retryAt` 是 ISO 时间。**需要 Paseo 0.18.3**；更早的版本会忽略该字段。之后在 `retryAt` 之前，Paseo 不会再为该账号调用 `fetch()`，除非用户选择 **Refresh**。如果即使是 Refresh 也不能提前调用厂商，请在来源中保存等待时间，并直接用它作答。请在 `error` 中只写原因，不要写时间：用量卡片会倒计时到 `retryAt`，`paseo usage` 会打印该时间。早于 0.18.3 的客户端只显示 `error`。
+当厂商告知何时可以再次请求时（例如限流的 `Retry-After`），请返回 `{ status: "error", error, retryAt }`，其中 `retryAt` 是 ISO 时间。**需要 Paseo 0.19.0**；更早的版本会忽略该字段。之后在 `retryAt` 之前，Paseo 不会再为该账号调用 `fetch()`，除非用户选择 **Refresh**。如果即使是 Refresh 也不能提前调用厂商，请在来源中保存等待时间，并直接用它作答。请在 `error` 中只写原因，不要写时间：用量卡片会倒计时到 `retryAt`，`paseo usage` 会打印该时间。早于 0.19.0 的客户端只显示 `error`。
 
 内置的会话路由：
 
@@ -1175,7 +1175,12 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 
 ### 滚动 {#scrolling}
 
-当内容可能出现在 Paseo 弹窗中时，请从 `@getpaseo/plugin/client/ui` 导入 `ScrollView` 和 `FlatList`。它们接受 React Native 的属性和 ref，并与底部面板的手势集成。在底部面板之外，它们使用普通的 React Native 滚动。不要直接导入底部面板库。
+当 React Native 的滚动组件会与 Paseo 的手势冲突时，请从 `@getpaseo/plugin/client/ui` 导入 `ScrollView` 和 `FlatList`。它们接受 React Native 的属性和 ref。
+
+- **所有水平滚动区域**，无论位于哪个界面：标签页、标签条、宽表格、代码。设置 `horizontal` 后，从列表上开始的横向滑动会滚动列表。在手机上，它不会打开或关闭侧边面板；在底部面板中，它不会拖动底部面板。在 iOS 和 Android 上，`react-native` 的水平滚动组件可能会把这次滑动让给侧边面板。
+- **弹窗中的所有滚动区域。** 在紧凑布局的底部面板中，列表与底部面板共享拖动手势，详见下文。
+
+在弹窗之外，垂直滚动区域无论从哪里导入，行为都相同。不要直接导入底部面板库或手势库。
 
 只使用一个垂直滚动的所有者：要么是默认的弹窗主体，要么是你自己的、配合 `scrollable={false}` 使用的列表。在默认可滚动主体中嵌套一个固定高度的垂直列表，可能会在 Android 上与底部面板争夺手势。水平滚动可以与宿主的垂直主体共存。
 
@@ -1316,6 +1321,22 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 | `color` | `string`     | 否                      | 图标颜色，也是 SVG 的 `currentColor`。请使用插件主题令牌。 |
 
 未知的名称或违反规则的 SVG 不会渲染任何内容。
+
+`ProviderIcon` 用于渲染内置、目录或插件提供的 Agent Provider 图标。省略 `hostId` 时，默认使用当前插件安装所在的宿主；跨宿主渲染（例如在侧边栏视图中）时请显式传入 `hostId`。
+
+```tsx
+<ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
+<ProviderIcon provider="codex" hostId={host.id} size={18} color={theme.colors.foreground} />
+```
+
+| 属性       | 类型     | 是否必填 | 行为                                                       |
+| ---------- | -------- | -------- | ---------------------------------------------------------- |
+| `provider` | `string` | 是       | Provider ID，例如 `codex`、`claude` 或 `cursor`。          |
+| `hostId`   | `string` | 否       | 目标宿主 ID。默认使用当前插件安装所在的宿主。              |
+| `size`     | `number` | 否       | 图标的宽度和高度。默认为 24。                              |
+| `color`    | `string` | 否       | 图标颜色，也是 SVG 的 `currentColor`。请使用插件主题令牌。 |
+
+未知的 Provider 会渲染 Paseo 的标准 Provider 回退图标。
 
 ## 时间线条目 {#timeline-items}
 
@@ -1674,7 +1695,7 @@ export default function contribute(client: PluginClientContext) {
 `workspaceId`、只读的 `params`、`revision` 和 `tab`。工作区面板使用空的
 `PluginWorkspacePanelParams`；Agent 面板的 `PluginAgentPanelParams` 包含 `agentId`。
 每次向同一标签页重新发送 params 时，`revision` 都会递增，即使请求与上次相同。
-`tab.id` 是该标签页在[工作区布局](#workspace-layout)中的 ID。它需要 Paseo 0.18.3 或更高版本。
+`tab.id` 是该标签页在[工作区布局](#workspace-layout)中的 ID。它需要 Paseo 0.19.0 或更高版本。
 
 `tab.setModified(boolean)` 标记未保存的更改，并在关闭前询问。`tab.state` 是由面板定义的持久化
 JSON，初始为 `undefined`；`tab.setState(value)` 替换整个值。每个标签页拥有独立状态。
@@ -1764,7 +1785,7 @@ if (busy === null) return null; // Agent 不可用。
 
 插件通过 `PluginWorkspaceLayout` 句柄读取并编排本客户端上某个工作区的窗格和标签页。编排不等于导航：
 任何方法都不会改变用户所在的屏幕。要在编排之后显示该工作区，请在组件中调用
-`navigation.openWorkspace({ workspaceId })`。需要 Paseo 0.18.3 或更高版本。
+`navigation.openWorkspace({ workspaceId })`。需要 Paseo 0.19.0 或更高版本。
 
 | 你所在的位置                                   | 如何获得句柄                                       |
 | ---------------------------------------------- | -------------------------------------------------- |
@@ -2111,7 +2132,7 @@ client.addCommandCenterItem({
 | `openScreen(input)`    | 全部           | 打开此插件注册的某个界面：`{ screenId, params? }`。                             |
 | `workspace`            | 工作区和 Agent | 同步的工作区快照。                                                              |
 | `agent`                | Agent          | 同步的、与之匹配的 Agent 快照。                                                 |
-| `workspaceLayout`      | 工作区和 Agent | `workspace` 的[窗格和标签页](#workspace-layout)。需要 Paseo 0.18.3 或更高版本。 |
+| `workspaceLayout`      | 工作区和 Agent | `workspace` 的[窗格和标签页](#workspace-layout)。需要 Paseo 0.19.0 或更高版本。 |
 
 未知的界面和面板 ID 会明确报错。普通的工作区、Agent、Provider 和 daemon 配置操作请使用 `paseo`。插件特有的文件系统、凭据、厂商或 daemon 本地工作请使用 `rpc`。
 

@@ -10,6 +10,7 @@ import { resolveAppVersion } from "@/utils/app-version";
 import { createPluginClientRuntime } from "./client-runtime";
 import { createPluginSubscribe } from "./subscriptions";
 import { runPluginClientBundle } from "./evaluate";
+import { pluginExecutionApprovals } from "./execution-approval";
 import type { InstalledPlugin } from "./types";
 
 type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
@@ -30,8 +31,29 @@ export class PluginRegistry {
       localeSource: import("@getpaseo/plugin/client/host").PluginLocaleSource;
       version: string | null;
       createRuntime: typeof createPluginClientRuntime;
+      /**
+       * Checks whether `(serverId, pluginId)` is approved to evaluate client code.
+       * Required so no caller can omit the gate; pass `null` only in unit tests that
+       * exercise unrelated registry mechanics.
+       */
+      isExecutionApproved: ((serverId: string, pluginId: string) => boolean) | null;
     },
   ) {}
+
+  isCompatible(entry: Pick<CatalogPlugin, "id" | "requirements">): boolean {
+    try {
+      assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private isAllowed(serverId: string, pluginId: string): boolean {
+    return this.dependencies.isExecutionApproved === null
+      ? true
+      : this.dependencies.isExecutionApproved(serverId, pluginId);
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -73,12 +95,14 @@ export class PluginRegistry {
       .map((plugin) => `${plugin.id}\0${plugin.clientBundle}`);
     const preserved = catalog.flatMap((entry) => {
       if (!sameClient) return [];
+      if (!this.isAllowed(serverId, entry.id)) return [];
       const existing = previous.find(
         (plugin) =>
           plugin.id !== options.replacePluginId &&
           plugin.id === entry.id &&
           plugin.clientBundle === entry.clientBundle &&
-          plugin.requirements?.paseo === entry.requirements?.paseo,
+          plugin.requirements?.paseo === entry.requirements?.paseo &&
+          plugin.requirements?.app === entry.requirements?.app,
       );
       return existing ? [existing] : [];
     });
@@ -88,91 +112,15 @@ export class PluginRegistry {
       this.publish();
       for (const plugin of removed) this.dispose(plugin);
     }
-    const installed = catalog.flatMap((entry) => {
-      const key = `${serverId}/${entry.id}`;
-      let installation: InstalledPlugin | undefined;
-      try {
-        if (!entry.clientBundle) return [];
-        assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
-        const existing = preserved.find(
-          (plugin) => plugin.id === entry.id && plugin.clientBundle === entry.clientBundle,
-        );
-        if (existing) {
-          this.evaluationErrors.delete(key);
-          return [existing];
-        }
-        const client = options.client;
-        const lifetime = new AbortController();
-        installation = {
-          lifetime,
-          locale: this.dependencies.localeSource.getLocale(),
-          i18n: new PluginTranslationRuntime(this.dependencies.localeSource),
-          paseo: createPaseoApi(client),
-          invoke: (method, input) => client.invokePluginRpc(entry.id, method, input),
-          subscribe: createPluginSubscribe({
-            client,
-            pluginId: entry.id,
-            lifetime: lifetime.signal,
-          }),
-          id: entry.id,
-          serverId,
-          clientBundle: entry.clientBundle,
-          requirements: entry.requirements,
-          queryClient: new QueryClient(),
-          cleanup: () => undefined,
-          surfaces: [],
-          settingsScreens: [],
-          sidebarViews: [],
-          sidebarItems: { header: [], footer: [] },
-          legacySidebarItems: [],
-          workspaceRowBadgeItems: [],
-          filePanels: [],
-          composerItems: [],
-          newWorkspaceItems: [],
-          workspacePanels: [],
-          commandCenterItems: [],
-          clientSlashCommands: [],
-          attachmentSources: [],
-          themes: [],
-          timelineTransformers: [],
-          timelineRenderers: [],
-          notificationOpenHandlers: [],
-        };
-        const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
-        installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {
-          once: true,
-        });
-        const runtime = this.dependencies.createRuntime(installation, options.audio);
-        const evaluated = runPluginClientBundle(
-          { serverId, pluginId: entry.id },
-          entry.clientBundle,
-          runtime,
-          () => this.publish(),
-        );
-        Object.assign(installation, evaluated);
-        const paseo = installation.paseo;
-        installation.cleanup = async () => {
-          const results = await Promise.allSettled([paseo.dispose(), evaluated.cleanup()]);
-          const failures = results.filter((result) => result.status === "rejected");
-          if (failures.length)
-            throw new AggregateError(
-              failures.map((result) => result.reason),
-              "Plugin cleanup failed",
-            );
-        };
-        this.evaluationErrors.delete(key);
-        return [installation];
-      } catch (error) {
-        installation?.lifetime.abort();
-        installation?.i18n.dispose();
-        void installation?.paseo
-          .dispose()
-          .catch((failure) => console.warn(`[Plugins] API cleanup failed for ${key}`, failure));
-        this.evaluationErrors.set(key, error instanceof Error ? error.message : String(error));
-        console.warn(`[Plugins] Failed to evaluate ${serverId}/${entry.id}`, error);
-        return [];
-      }
-    });
+    const installed = catalog.flatMap((entry) =>
+      this.installPlugin({
+        serverId,
+        entry,
+        preserved,
+        client: options.client,
+        audio: options.audio,
+      }),
+    );
     const configuredIds = new Set(catalog.map((entry) => entry.id));
     for (const key of this.evaluationErrors.keys()) {
       if (key.startsWith(`${serverId}/`) && !configuredIds.has(key.slice(serverId.length + 1))) {
@@ -196,6 +144,21 @@ export class PluginRegistry {
     );
   }
 
+  /** Disposes any active installations for `serverId` that are no longer approved (e.g. blocked offline). */
+  pruneDisallowed(serverId: string): void {
+    const previous = this.byHost.get(serverId);
+    if (!previous || previous.length === 0) return;
+    const kept = previous.filter((plugin) => this.isAllowed(serverId, plugin.id));
+    const removed = previous.filter((plugin) => !this.isAllowed(serverId, plugin.id));
+    if (removed.length === 0) return;
+    for (const plugin of removed) {
+      this.evaluationErrors.delete(`${serverId}/${plugin.id}`);
+    }
+    this.byHost.set(serverId, kept);
+    this.publish();
+    for (const plugin of removed) this.dispose(plugin);
+  }
+
   removeHost(serverId: string): void {
     const hadCatalog = this.catalogStatuses.delete(serverId);
     const installed = this.byHost.get(serverId);
@@ -212,6 +175,108 @@ export class PluginRegistry {
     this.byHost.delete(serverId);
     this.clientByHost.delete(serverId);
     this.publish();
+  }
+
+  // Keep the closures for one installation out of the scope that holds the previous catalog.
+  private installPlugin({
+    serverId,
+    entry,
+    preserved,
+    client,
+    audio,
+  }: {
+    serverId: string;
+    entry: CatalogPlugin;
+    preserved: InstalledPlugin[];
+    client: DaemonClient;
+    audio: Pick<AudioEngine, "play">;
+  }): InstalledPlugin[] {
+    const key = `${serverId}/${entry.id}`;
+    let installation: InstalledPlugin | undefined;
+    try {
+      if (!entry.clientBundle) return [];
+      assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
+      if (!this.isAllowed(serverId, entry.id)) {
+        this.evaluationErrors.delete(key);
+        return [];
+      }
+      const existing = preserved.find(
+        (plugin) => plugin.id === entry.id && plugin.clientBundle === entry.clientBundle,
+      );
+      if (existing) {
+        this.evaluationErrors.delete(key);
+        return [existing];
+      }
+      const lifetime = new AbortController();
+      installation = {
+        lifetime,
+        locale: this.dependencies.localeSource.getLocale(),
+        i18n: new PluginTranslationRuntime(this.dependencies.localeSource),
+        paseo: createPaseoApi(client),
+        invoke: (method, input) => client.invokePluginRpc(entry.id, method, input),
+        subscribe: createPluginSubscribe({
+          client,
+          pluginId: entry.id,
+          lifetime: lifetime.signal,
+        }),
+        id: entry.id,
+        serverId,
+        clientBundle: entry.clientBundle,
+        requirements: entry.requirements,
+        queryClient: new QueryClient(),
+        cleanup: () => undefined,
+        surfaces: [],
+        settingsScreens: [],
+        sidebarViews: [],
+        sidebarItems: { header: [], footer: [] },
+        legacySidebarItems: [],
+        workspaceRowBadgeItems: [],
+        filePanels: [],
+        composerItems: [],
+        newWorkspaceItems: [],
+        workspacePanels: [],
+        commandCenterItems: [],
+        clientSlashCommands: [],
+        attachmentSources: [],
+        themes: [],
+        timelineTransformers: [],
+        timelineRenderers: [],
+        notificationOpenHandlers: [],
+      };
+      const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
+      installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {
+        once: true,
+      });
+      const runtime = this.dependencies.createRuntime(installation, audio);
+      const evaluated = runPluginClientBundle(
+        { serverId, pluginId: entry.id },
+        entry.clientBundle,
+        runtime,
+        () => this.publish(),
+      );
+      Object.assign(installation, evaluated);
+      const paseo = installation.paseo;
+      installation.cleanup = async () => {
+        const results = await Promise.allSettled([paseo.dispose(), evaluated.cleanup()]);
+        const failures = results.filter((result) => result.status === "rejected");
+        if (failures.length)
+          throw new AggregateError(
+            failures.map((result) => result.reason),
+            "Plugin cleanup failed",
+          );
+      };
+      this.evaluationErrors.delete(key);
+      return [installation];
+    } catch (error) {
+      installation?.lifetime.abort();
+      installation?.i18n.dispose();
+      void installation?.paseo
+        .dispose()
+        .catch((failure) => console.warn(`[Plugins] API cleanup failed for ${key}`, failure));
+      this.evaluationErrors.set(key, error instanceof Error ? error.message : String(error));
+      console.warn(`[Plugins] Failed to evaluate ${serverId}/${entry.id}`, error);
+      return [];
+    }
   }
 
   private hostEvaluationErrors(serverId: string): string {
@@ -261,6 +326,8 @@ export const pluginRegistry = new PluginRegistry({
   },
   version: resolveAppVersion(),
   createRuntime: createPluginClientRuntime,
+  isExecutionApproved: (serverId, pluginId) =>
+    pluginExecutionApprovals.isApproved(serverId, pluginId),
 });
 
 export function useInstalledPlugins(): InstalledPlugin[] {

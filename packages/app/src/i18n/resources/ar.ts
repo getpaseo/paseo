@@ -2019,6 +2019,56 @@ export const ar: TranslationResources = {
       confirmMessage: "هذا الجهاز متصل عبر Tailscale وسيفقد اتصاله بالمضيف.",
       confirmAction: "إيقاف",
     },
+    access: {
+      title: "الوصول",
+      passwordLabel: "كلمة المرور",
+      passwordNotSetSummary: "غير مضبوطة",
+      passwordNotSetHint: "يمكن لأي شخص لديه رابط اقتران الاتصال",
+      passwordSetSummary: "مضبوطة",
+      passwordSetHint: "مطلوبة للاتصالات البعيدة",
+      passwordEnvSummary: "مضبوطة عبر البيئة",
+      passwordEnvHint: "يتم التحكم بها عبر PASEO_PASSWORD على هذا المضيف",
+    },
+    password: {
+      setTitle: "تعيين كلمة المرور",
+      changeTitle: "تغيير كلمة المرور",
+      removeTitle: "إزالة كلمة المرور",
+      setAction: "تعيين كلمة المرور",
+      setting: "جارٍ التعيين...",
+      saveAction: "حفظ كلمة المرور",
+      saving: "جارٍ الحفظ...",
+      removeAction: "إزالة كلمة المرور",
+      removing: "جارٍ الإزالة...",
+      show: "إظهار كلمة المرور",
+      hide: "إخفاء كلمة المرور",
+      setInfo:
+        "سيتم قطع اتصال الأجهزة البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور هذه. سيبقى هذا الجهاز متصلًا.",
+      changeInfo:
+        "سيتم قطع اتصال الأجهزة البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور الجديدة. سيبقى هذا الجهاز متصلًا.",
+      removeWarning: "سيتمكن أي شخص لديه رابط اقتران أو وصول إلى الشبكة من الاتصال دون كلمة مرور.",
+      fields: {
+        current: "كلمة المرور الحالية",
+        new: "كلمة المرور الجديدة",
+        confirm: "تأكيد كلمة المرور",
+        confirmNew: "تأكيد كلمة المرور الجديدة",
+      },
+      errors: {
+        currentRequired: "أدخل كلمة المرور الحالية.",
+        currentIncorrect: "كلمة المرور الحالية غير صحيحة.",
+        tooShort: "استخدم 8 أحرف على الأقل.",
+        tooLong: "يجب أن تكون كلمة المرور 72 بايت أو أقل.",
+        mismatch: "كلمتا المرور غير متطابقتين.",
+      },
+      toast: {
+        set: "تم تعيين كلمة المرور.",
+        setDisconnectedOne: "تم تعيين كلمة المرور. تم قطع اتصال جهاز آخر واحد.",
+        setDisconnectedOther: "تم تعيين كلمة المرور. تم قطع اتصال {{count}} أجهزة أخرى.",
+        updated: "تم تحديث كلمة المرور.",
+        updatedDisconnectedOne: "تم تحديث كلمة المرور. تم قطع اتصال جهاز آخر واحد.",
+        updatedDisconnectedOther: "تم تحديث كلمة المرور. تم قطع اتصال {{count}} أجهزة أخرى.",
+        removed: "تمت إزالة كلمة المرور.",
+      },
+    },
     connected: {
       title: "العملاء المتصلون",
       thisDevice: "هذا الجهاز",
@@ -2083,6 +2133,50 @@ export const ar: TranslationResources = {
       minutesAgo: "منذ {{count}} د",
       hoursAgo: "منذ {{count}} س",
       daysAgo: "منذ {{count}} ي",
+    },
+  },
+  hostRefusal: {
+    passwordRequired: {
+      title: "كلمة المرور مطلوبة",
+      description: "أدخل كلمة مرور هذا المضيف للاتصال.",
+    },
+    incorrectPassword: {
+      title: "كلمة مرور غير صحيحة",
+      description: "رفض هذا المضيف كلمة المرور المحفوظة.",
+    },
+    updateRequired: {
+      title: "حدّث Paseo للاتصال",
+      incompatibleDescription: "يتطلب هذا المضيف إصدارًا أحدث من Paseo.",
+      unsupportedAuthDescription: "يتطلب هذا المضيف طريقة تسجيل دخول لا يدعمها هذا الإصدار من Paseo.",
+    },
+    pairingRequired: {
+      title: "الإقران مطلوب",
+      description: "أعد إقران هذا الجهاز مع المضيف للاتصال.",
+    },
+    refusedByHost: {
+      title: "رفض {{hostName}} الاتصال",
+      description: "تحقق من إعدادات هذا المضيف ثم حاول مجددًا.",
+    },
+    messageFromHost: "رسالة من {{hostName}}: «{{message}}»",
+    shortStatus: {
+      passwordRequired: "كلمة المرور مطلوبة",
+      updateRequired: "التحديث مطلوب",
+      pairingRequired: "الإقران مطلوب",
+      refused: "مرفوض",
+    },
+    actions: {
+      enterPassword: "إدخال كلمة المرور",
+      pairLink: "لصق رابط الإقران",
+      scanQr: "مسح رمز QR",
+      checkForUpdates: "التحقق من التحديثات",
+    },
+    passwordSheet: {
+      title: "كلمة مرور {{hostName}}",
+      label: "كلمة المرور",
+      placeholder: "أدخل كلمة مرور المضيف",
+      connect: "اتصال",
+      connecting: "جارٍ الاتصال...",
+      requiredError: "أدخل كلمة مرور للمتابعة.",
     },
   },
   pairing: {
@@ -2249,6 +2343,8 @@ export const ar: TranslationResources = {
       hint: "قم بمسح رمز QR هذا باستخدام Paseo على هاتفك، أو انسخ الرابط أدناه.",
       securityWarning:
         "تعامل مع رابط الاقتران هذا ككلمة مرور. يمكن لأي شخص يملكه الوصول إلى هذا البرنامج الخفي.",
+      passwordProtected:
+        "كلمة المرور مطلوبة. ستقوم الأجهزة التي تمسح هذا الرمز بإدخال كلمة مرور هذا المضيف.",
       qrUnavailable: "رمز QR غير متاح.",
       qrAccessibility: "رمز QR للإقران",
       retry: "أعد المحاولة",
@@ -2815,9 +2911,18 @@ export const ar: TranslationResources = {
       title: "عام",
       sending: "الإرسال",
       setup: {
-        label: "الإعداد الأولي",
-        description: "أعد المرور على المظهر والمزوّدين والمشاريع وإقران الهاتف",
-        action: "إظهار الإعداد مجددًا",
+        label: "الإعداد",
+        description: "أعد تشغيل دليل الترحيب",
+        action: "عرض",
+      },
+      pluginExecutionBypass: {
+        label: "تشغيل الإضافات دون سؤال",
+        description:
+          "يمكن لأي مضيف متصل تشغيل تعليمات الإضافات داخل Paseo والوصول إلى المضيفين الآخرين",
+        confirmTitle: "تشغيل الإضافات دون سؤال؟",
+        confirmMessage:
+          "يمكن لأي مضيف متصل تشغيل تعليمات الإضافات داخل Paseo والوصول إلى المضيفين المتصلين الآخرين. فعّل هذا الخيار فقط إذا كنت تثق بكل مضيف تتصل به.",
+        confirmAction: "تفعيل",
       },
       browserData: {
         title: "بيانات المتصفح",

@@ -49,7 +49,7 @@ const QUEUE_MAX_HEIGHT_COMPACT = 140;
 interface ComposerQueueTrackProps {
   serverId: string;
   agentId: string;
-  /** The user's send behavior setting. Send now steers or interrupts accordingly. */
+  /** The user's send behavior setting. Send now interrupts only when it is `interrupt`; otherwise it steers. */
   sendBehavior: SendBehavior;
   providerLabel: (provider: string) => string;
   onRestore: (message: RestoredQueuedMessage) => void;

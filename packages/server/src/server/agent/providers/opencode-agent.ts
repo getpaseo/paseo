@@ -4946,19 +4946,27 @@ class OpenCodeAgentSession implements AgentSession {
       sessionID: this.sessionId,
       directory: this.config.cwd,
     });
+    if (sessionResponse.error || !sessionResponse.data) {
+      throw new Error(
+        `Failed to load OpenCode session ${this.sessionId}: ${
+          sessionResponse.error ? toDiagnosticErrorMessage(sessionResponse.error) : "empty response"
+        }`,
+      );
+    }
+
     const response = await this.client.session.messages({
       sessionID: this.sessionId,
       directory: this.config.cwd,
     });
-
     if (response.error || !response.data) {
-      return;
+      throw new Error(
+        `Failed to load OpenCode session messages for ${this.sessionId}: ${
+          response.error ? toDiagnosticErrorMessage(response.error) : "empty response"
+        }`,
+      );
     }
 
-    const messages = filterOpenCodeRevertedMessages(
-      response.data,
-      sessionResponse.error ? null : sessionResponse.data?.revert,
-    );
+    const messages = filterOpenCodeRevertedMessages(response.data, sessionResponse.data.revert);
     for (const message of messages) {
       for (const event of buildOpenCodeReplayTimelineEvents(message)) {
         yield event;

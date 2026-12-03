@@ -1,6 +1,11 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toNativeLinkRecognition } from "react-native-enriched-markdown/src/utils/regexParser";
-import { parseMarkdown } from "react-native-enriched-markdown/src/web/parseMarkdown";
+import {
+  isMarkdownParserReady,
+  parseMarkdown,
+  parseMarkdownSync,
+  preloadMarkdownParser,
+} from "react-native-enriched-markdown/src/web/parseMarkdown";
 import { recognizeTextLinks } from "react-native-enriched-markdown/src/web/recognizeTextLinks";
 import { matchCommandLink } from "@/agent-commands";
 import { createForgeShorthand } from "@/git/forge-shorthand";
@@ -486,6 +491,30 @@ it("recognizes forge references in prose but not in code, links or paths", async
     "https://gitlab.com/src/a/b/c/-/issues/18",
   ]);
   // A rejected native regex silently falls back to no recognition at all.
+  expect(toNativeLinkRecognition(prepared.linkRecognition).text).toMatchObject({
+    isDisabled: false,
+    isDefault: false,
+  });
+});
+
+it.each([
+  ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
+  ["改了 src/a/b/c，然后", ["src/a/b/c"]],
+  ["src/foo.ts、src/bar.ts", ["src/foo.ts", "src/bar.ts"]],
+  ["查看：docs/说明.md:12。", ["docs/说明.md:12"]],
+  ["see src/app/main.ts, ok", ["src/app/main.ts"]],
+])("recognizes bare file paths next to sentence punctuation: %s", async (source, expected) => {
+  const prepared = prepareMarkdownSource(source, "/repo");
+  const tree = recognizeTextLinks(
+    await parseMarkdown(prepared.render(), { latexMath: false }),
+    prepared.linkRecognition.text,
+    prepared.linkRecognition.inlineCode,
+  );
+  const parts = tree.children?.[0]?.children ?? [];
+  expect(parts.map((node) => node.content ?? node.children?.[0]?.content).join("")).toBe(source);
+  expect(parts.filter((node) => node.type === "Link").map((node) => node.attributes?.url)).toEqual(
+    expected,
+  );
   expect(toNativeLinkRecognition(prepared.linkRecognition).text).toMatchObject({
     isDisabled: false,
     isDefault: false,
@@ -1223,6 +1252,18 @@ it.each([
 });
 
 it.each([
+  ["更正此前的进度说明：A/B/C/D 主实验", ["A/B/C/D"]],
+  ["修改：src/index.ts，然后提交。", ["src/index.ts"]],
+  ["见（docs/说明.md）。", ["docs/说明.md"]],
+  ["参考「src/index.ts:12」、「README.md」", ["src/index.ts:12", "README.md"]],
+  ["“./scripts/run”…", ["./scripts/run"]],
+  ["文档在 docs/说明.md 里", ["docs/说明.md"]],
+])("ends prose paths at CJK and typographic punctuation: %s", (source, expected) => {
+  const { linkRecognition } = prepareMarkdownSource(source, "/repo");
+  expect([...source.matchAll(linkRecognition.text)].map(([text]) => text)).toEqual(expected);
+});
+
+it.each([
   "before/after",
   "and/or",
   "input/output",
@@ -1340,11 +1381,15 @@ it.each([false, true])(
   },
 );
 
-describe("external Markdown", () => {
-  const external = (source: string) => prepareMarkdownSource(source, undefined, { external: true });
+describe("https-only destinations Markdown", () => {
+  const httpsOnly = (source: string, forgeReferencePattern?: string) =>
+    prepareMarkdownSource(source, "/repo", {
+      destinations: "https",
+      forgeReferencePattern,
+    });
 
-  it("recognizes no files, forge references or commands, only https URLs", () => {
-    const { linkRecognition } = external("Needs Node.js 22 and `~/.dsh/.env`, see #12");
+  it("recognizes no files, forge references or commands when forge shorthand is omitted", () => {
+    const { linkRecognition } = httpsOnly("Needs Node.js 22 and `~/.dsh/.env`, see #12");
     expect("Needs Node.js 22, see #12".match(linkRecognition.text)).toBeNull();
     expect(linkRecognition.inlineCode.test("~/.dsh/.env")).toBe(false);
     expect("Docs at https://example.com/a.".match(linkRecognition.text)).toEqual([
@@ -1352,17 +1397,48 @@ describe("external Markdown", () => {
     ]);
   });
 
-  it("keeps https links and leaves any other destination as its label", () => {
+  it("keeps forge references alongside https URLs without recognizing local file paths", () => {
+    const shorthand = createForgeShorthand({
+      forge: "github",
+      remoteUrl: "https://github.com/acme/widgets.git",
+    });
+    expect(shorthand).not.toBeNull();
+    const { linkRecognition } = httpsOnly(
+      "Fixes #123 and other/repo#456, touches src/index.ts and `package.json`, see https://example.com/docs",
+      shorthand!.pattern,
+    );
     expect(
-      external(
-        "[Guide](docs/guide.md), [site](https://example.com), [mail](mailto:a@b.c), [ref][r]\n\n[r]: ./x",
-      ).render(),
-    ).toBe("Guide, [site](https://example.com), mail, ref\n\n[r]: ./x");
+      "Fixes #123 and other/repo#456, touches src/index.ts, see https://example.com/docs".match(
+        linkRecognition.text,
+      ),
+    ).toEqual(["#123", "other/repo#456", "https://example.com/docs"]);
+    expect(linkRecognition.inlineCode.test("package.json")).toBe(false);
+    expect(linkRecognition.inlineCode.test("https://example.com/docs")).toBe(true);
   });
 
-  it("shows a relative image as its alt text", () => {
-    expect(external("![Demo](media/demo.png) ![Shot](https://x/a.png)").render()).toBe(
-      "Demo ![Shot](https://x/a.png)",
+  it("keeps https links and leaves any other destination as its label", () => {
+    expect(
+      httpsOnly(
+        "[Guide](docs/guide.md), [Local](/etc/passwd), [site](https://example.com), [mail](mailto:a@b.c), [ref][r]\n\n[r]: ./x",
+      ).render(),
+    ).toBe("Guide, Local, [site](https://example.com), mail, ref\n\n[r]: ./x");
+  });
+
+  it("keeps only https images and leaves relative, local, and UNC images as alt text", () => {
+    const prepared = httpsOnly(
+      "![Demo](media/demo.png) ![Local](/etc/passwd) ![Unc](\\\\host\\share\\x.png) ![Shot](https://x/a.png)",
     );
+    expect(prepared.images.map((image) => image.source)).toEqual(["https://x/a.png"]);
+    expect(prepared.render()).toBe("Demo Local Unc ![Shot](https://x/a.png)");
+  });
+});
+
+describe("web Markdown parser preload", () => {
+  it("marks the WASM parser ready and enables synchronous parsing after preload", async () => {
+    await preloadMarkdownParser();
+    expect(isMarkdownParserReady()).toBe(true);
+    const ast = parseMarkdownSync("# Heading\n\nBody");
+    expect(ast).not.toBeNull();
+    expect(ast?.children?.map((node) => node.type)).toEqual(["Heading", "Paragraph"]);
   });
 });

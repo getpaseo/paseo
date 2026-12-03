@@ -284,7 +284,8 @@ export function envelopeMessage(
 export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem[] {
   if (item.type !== "user_message") return [item];
   const messages = parseAgentMessages(item.text);
-  return messages ? messages.map((message) => projectAgentMessage(item, message)) : [item];
+  if (!messages) return [item];
+  return messages.map((message) => projectAgentMessage(item, message));
 }
 
 const AGENT_MESSAGE_CALL = "paseo-agent-message:";
@@ -309,7 +310,9 @@ function projectAgentMessage(
   message: AgentMessage,
 ): AgentTimelineItem {
   const { source } = message;
-  if (!source) return { ...item, text: message.text, clientMessageId: message.id };
+  if (!source) {
+    return { ...item, text: message.text, clientMessageId: message.id };
+  }
   switch (source.kind) {
     case "host-instruction":
       return {

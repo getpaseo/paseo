@@ -1,3 +1,4 @@
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -297,6 +298,7 @@ test.describe("plugin workspace panels and Command Center", () => {
       await primaryClient.installDirectoryPlugin(directory);
       await page.setViewportSize(WIDE_VIEWPORT);
       await gotoAppShell(page);
+      await approveClientPluginsInUi(page, [PLUGIN_ID]);
       await addConnectedHostAndReload(page, {
         serverId: secondaryDaemon.serverId,
         label: "Secondary plugin host",

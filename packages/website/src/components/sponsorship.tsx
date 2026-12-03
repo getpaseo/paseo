@@ -267,27 +267,27 @@ export function HomepageSponsorsSection() {
     <section aria-labelledby="sponsors-heading">
       <SectionOpener headingId="sponsors-heading" title={t("sponsor.sponsors")} className="mb-10" />
 
-      <ul className="flex flex-wrap items-start gap-x-14 gap-y-8">
+      <ul className="grid grid-cols-2 items-start gap-x-6 gap-y-8 sm:flex sm:flex-wrap sm:gap-x-10">
         {SPONSORS.map((sponsor) => (
-          <li key={sponsor.url}>
+          <li key={sponsor.url} className="min-w-0">
             <a
               href={sponsorHref(sponsor, "website")}
               target="_blank"
               rel="noopener noreferrer"
               className="block"
             >
-              <img src={sponsor.logo.onDark} alt={sponsor.name} className="h-12 w-auto" />
+              <img src={sponsor.logo.onDark} alt={sponsor.name} className="h-7 w-auto sm:h-12" />
             </a>
-            <p className="mt-2 max-w-72 text-sm text-balance text-white/55">
+            <p className="mt-2 max-w-60 text-xs text-balance text-white/55 sm:text-sm">
               {sponsor.description}
             </p>
           </li>
         ))}
         {open > 0 ? (
-          <li>
+          <li className="min-w-0">
             <a
               href={localize("/sponsor#spot")}
-              className="inline-flex h-11 items-center rounded-lg border border-dashed border-white/15 px-4 text-sm text-white/50 transition-colors hover:border-white/30 hover:text-white/80"
+              className="inline-flex h-9 items-center whitespace-nowrap rounded-lg border border-dashed border-white/15 px-3 text-xs text-white/50 transition-colors hover:border-white/30 hover:text-white/80 sm:h-11 sm:px-4 sm:text-sm"
             >
               {t("sponsor.becomeSponsor")}
             </a>
@@ -315,23 +315,23 @@ const SPONSORS_PLACEMENTS = {
     section: "space-y-10",
     heading: "gap-2.5 text-3xl font-medium tracking-tight",
     heart: "size-6",
-    list: "gap-x-14",
+    list: "sm:gap-x-14",
     link: "",
-    logo: "h-14",
-    description: "mt-2 max-w-72 text-sm text-balance text-white/55",
-    button: "h-12 px-5 text-sm",
+    logo: "h-7 sm:h-14",
+    description: "mt-2 max-w-72 text-xs text-balance text-white/55 sm:text-sm",
+    button: "h-9 px-3 text-xs sm:h-12 sm:px-5 sm:text-sm",
   },
   footer: {
     section: "space-y-5 py-8",
     heading:
       "gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-extra-muted-foreground",
     heart: "size-3",
-    // Narrower than `page` so two captions and the invitation fit one row in the docs column.
-    list: "gap-x-10",
+    // Narrower than `page` so the footer band fits one row on full-width rails and pairs cleanly in the docs column.
+    list: "sm:gap-x-10",
     link: "opacity-85 transition-opacity hover:opacity-100",
-    logo: "h-9",
+    logo: "h-7 sm:h-9",
     description: "mt-1.5 max-w-58 text-xs text-balance text-white/45",
-    button: "h-9 px-3.5 text-xs",
+    button: "h-9 px-3 text-xs sm:px-3.5",
   },
 } as const;
 
@@ -359,9 +359,11 @@ export function SponsorsSection({ placement }: SponsorsSectionProps) {
         />
         {t("sponsor.sponsors")}
       </h2>
-      <ul className={`flex flex-wrap items-start gap-y-8 ${style.list}`}>
+      <ul
+        className={`grid grid-cols-2 items-start gap-x-6 gap-y-8 sm:flex sm:flex-wrap ${style.list}`}
+      >
         {SPONSORS.map((sponsor) => (
-          <li key={sponsor.url}>
+          <li key={sponsor.url} className="min-w-0">
             <a
               href={sponsorHref(sponsor, "website")}
               target="_blank"
@@ -378,10 +380,10 @@ export function SponsorsSection({ placement }: SponsorsSectionProps) {
           </li>
         ))}
         {open > 0 ? (
-          <li>
+          <li className="min-w-0">
             <a
               href={localize("/sponsor#spot")}
-              className={`inline-flex items-center rounded-lg border border-dashed border-white/15 text-white/45 transition-colors hover:border-white/30 hover:text-white/75 ${style.button}`}
+              className={`inline-flex items-center whitespace-nowrap rounded-lg border border-dashed border-white/15 text-white/45 transition-colors hover:border-white/30 hover:text-white/75 ${style.button}`}
             >
               {t("sponsor.becomeSponsor")}
             </a>

@@ -1,8 +1,12 @@
 import { Worker } from "node:worker_threads";
 import type { Logger } from "pino";
 
+const BUSY_TIMEOUT_MS = 5000;
 const CHECKPOINT_INTERVAL_MS = 1000;
+const MAX_BACKOFF_MS = 30_000;
+const MAX_CONSECUTIVE_FAILURES = 5;
 const STOP_TIMEOUT_MS = 2000;
+const CHECKPOINTER_PRAGMAS = "PRAGMA synchronous = NORMAL; PRAGMA checkpoint_fullfsync = ON";
 
 const RUNNING = 0;
 const STOPPING = 1;
@@ -10,19 +14,34 @@ const STOPPED = 1;
 
 /**
  * Runs in the worker. It sleeps on the shared state, so `stop` wakes it at once, and needs no
- * event loop: a checkpoint is one synchronous call.
+ * event loop: a checkpoint is one synchronous call. Repeated checkpoint errors back off and then
+ * exit so the daemon thread takes over WAL checkpoints instead of looping forever.
  */
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require("node:worker_threads");
 const state = new Int32Array(workerData.state);
 let connection;
 try {
-  connection = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(workerData.path);
-  while (Atomics.wait(state, 0, ${RUNNING}, workerData.intervalMs) === "timed-out") {
+  connection = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(workerData.path, {
+    timeout: workerData.busyTimeoutMs,
+  });
+  let pragmasApplied = false;
+  let consecutiveFailures = 0;
+  let waitMs = workerData.intervalMs;
+  while (Atomics.wait(state, 0, ${RUNNING}, waitMs) === "timed-out") {
     try {
+      if (!pragmasApplied) {
+        connection.exec(workerData.pragmas);
+        pragmasApplied = true;
+      }
       connection.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
+      consecutiveFailures = 0;
+      waitMs = workerData.intervalMs;
     } catch (error) {
+      consecutiveFailures += 1;
       parentPort.postMessage(String(error && error.message ? error.message : error));
+      if (consecutiveFailures >= workerData.maxConsecutiveFailures) break;
+      waitMs = Math.min(workerData.maxBackoffMs, workerData.intervalMs * 2 ** consecutiveFailures);
     }
   }
 } catch (error) {
@@ -33,6 +52,15 @@ try {
   Atomics.notify(state, 1);
 }
 `;
+
+export interface WalCheckpointerInput {
+  path: string;
+  logger: Logger;
+  onExit: () => void;
+  intervalMs?: number;
+  maxConsecutiveFailures?: number;
+  busyTimeoutMs?: number;
+}
 
 /**
  * Copies committed WAL pages into the database file from a worker thread. A checkpoint syncs the
@@ -46,14 +74,19 @@ export class WalCheckpointer {
   private stopped = false;
 
   /** `onExit` runs when the worker ends before `stop`, so checkpoints have stopped. */
-  constructor(input: { path: string; logger: Logger; onExit: () => void }) {
+  constructor(input: WalCheckpointerInput) {
     const { logger } = input;
+    const intervalMs = input.intervalMs ?? CHECKPOINT_INTERVAL_MS;
     this.worker = new Worker(WORKER_SOURCE, {
       eval: true,
       workerData: {
         path: input.path,
         state: this.state.buffer,
-        intervalMs: CHECKPOINT_INTERVAL_MS,
+        intervalMs,
+        maxBackoffMs: Math.max(intervalMs, MAX_BACKOFF_MS),
+        maxConsecutiveFailures: input.maxConsecutiveFailures ?? MAX_CONSECUTIVE_FAILURES,
+        busyTimeoutMs: input.busyTimeoutMs ?? BUSY_TIMEOUT_MS,
+        pragmas: CHECKPOINTER_PRAGMAS,
       },
       // Node 22 prints an experimental warning when the worker loads node:sqlite; the daemon
       // already printed it once.

@@ -48,6 +48,15 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
     },
     description: "Encore lets AI agents ship to production safely, at scale, in your own cloud.",
   },
+  {
+    name: "Logits",
+    url: "https://logits.com",
+    logo: {
+      onDark: "/sponsors/logits-on-dark.svg",
+      onLight: "/sponsors/logits-on-light.svg",
+    },
+    description: "Optimized intelligence per token, second, dollar.",
+  },
 ];
 
 /** Where a sponsor link is shown. Becomes the link's `utm_medium`. */

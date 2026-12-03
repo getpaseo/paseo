@@ -783,6 +783,10 @@ export class HostInstructionsRuntime {
           ]);
         },
       );
+      if (result.disposition === "queued") {
+        // Only the restricted inbox can authorize and cancel a host instruction before admission.
+        throw new Error("Host instruction did not start its own turn");
+      }
       await this.inbox.markRunning(sourceId, id, target.agentId);
       await this.inbox.finish(sourceId, id, await result.finished);
       logger.info(

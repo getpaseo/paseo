@@ -101,7 +101,7 @@ these fields during installation.
 
 ### Requirements
 
-`requirements` is an optional object. Its currently supported key, `paseo`, accepts an npm semver
+`requirements` is an optional object. Its supported keys, `paseo` and `app`, accept an npm semver
 range. An omitted `requirements.paseo` means `<0.8.0`: the plugin predates the first breaking
 plugin release. Paseo 0.8 and later reject it with a link to the [migration guide](migration).
 Empty strings, invalid ranges, and unknown manifest requirement keys are rejected.
@@ -126,8 +126,24 @@ Each connected app checks its own version before evaluating client code and show
 in Settings → Plugins. A compatible daemon does not make an older app compatible. A plugin with no
 client entry does not require the connected app to match.
 
-For example: `Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` Use a compatible plugin
-revision or update the named runtime. Releases before 0.8 do not understand this manifest field
+By default `requirements.paseo` applies to both the daemon and the app. Add `requirements.app` to
+split them: `paseo` then constrains only the daemon, and `app` constrains only the app's client
+bundle. Use it when the backend needs a newer release than the client code does, since mobile apps
+lag the daemon.
+
+```json
+{ "requirements": { "paseo": ">=0.18.2", "app": ">=0.12.0" } }
+```
+
+`requirements.app` needs a daemon from the release that introduces it. Older daemons validate
+manifests strictly and reject the unknown key at install and load, before any range check runs, so
+they never show a version message. Always set `requirements.paseo` to that release or later when you
+use `app`; `paseo` remains the daemon minimum and the fallback for apps that predate `app`, which
+ignore it and keep applying `paseo`.
+
+For example: `Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` When `requirements.app`
+is the failing range, the message reads `requires Paseo app >=0.12.0. Your app is 0.11.0.` Use a
+compatible plugin revision or update the named runtime. Releases before 0.8 do not understand this manifest field
 and cannot show this new diagnostic.
 
 ### Runtime entries
@@ -262,19 +278,19 @@ guarantee compatibility with another host's renderer.
 
 These exact module specifiers use the host's runtime instances. A client bundle that requests another host module fails with `Module "<name>" is not available in plugin client code`.
 
-Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Set contribution `icon` fields to a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
+Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Use the host-rendered `Icon` and `ProviderIcon` components in plugin UI. Contribution `icon` fields take a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
 
 ### Cross-platform rules
 
 Client code runs on iOS, Android, and in browsers through React Native Web. A component that works
 in your browser and crashes on a phone is the most common plugin bug. The rules:
 
-| Do                                                                         | Do not                                                                      |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `View`, `Text`, `Pressable`, `ScrollView`, `TextInput` from `react-native` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
-| `style` objects built from `theme.colors` and `layout.compact`             | `className`, CSS strings, or hardcoded colors                               |
-| `onPress`                                                                  | `onClick`, `onMouseEnter`, or other DOM handlers                            |
-| `Linking`, `Clipboard`-style React Native APIs                             | `window`, `document`, `localStorage`, `navigator`, `location` in components |
+| Do                                                                                                                          | Do not                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `View`, `Text`, `Pressable`, `TextInput` from `react-native`; `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
+| `style` objects built from `theme.colors` and `layout.compact`                                                              | `className`, CSS strings, or hardcoded colors                               |
+| `onPress`                                                                                                                   | `onClick`, `onMouseEnter`, or other DOM handlers                            |
+| `Linking`, `Clipboard`-style React Native APIs                                                                              | `window`, `document`, `localStorage`, `navigator`, `location` in components |
 
 The scaffold's `tsconfig.json` omits the DOM library. Keep DOM globals out of cross-platform
 components; do not add `/// <reference lib="dom" />` or `"DOM"` to `lib`.
@@ -665,8 +681,8 @@ fetches share a five-minute cache only when their ordered login inputs match. Ea
 has a 20-second deadline.
 
 Set `refresh: "manual"` when each fetch costs the user something, for example a vendor quota check
-that the vendor asks you to run only on request. **Requires Paseo 0.18.3**; older versions ignore
-the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.18.3`. Paseo then
+that the vendor asks you to run only on request. **Requires Paseo 0.19.0**; older versions ignore
+the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.19.0`. Paseo then
 calls `fetch()` only when the user selects **Refresh** in Usage or runs `paseo usage ls --refresh`.
 Starting the daemon, opening Usage, the sidebar summary, and agent popovers do not call it. Until
 the first refresh after the daemon starts, the report has the status `not_fetched` and the card asks
@@ -676,12 +692,12 @@ values change only on request. Discovery still runs on every list, so keep `disc
 costly call.
 
 When the vendor says when to ask again, such as a rate limit's `Retry-After`, return
-`{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.18.3**;
+`{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.19.0**;
 older versions ignore the field. Paseo then does not call `fetch()` for that account before
 `retryAt`, except when the user selects **Refresh**. If the vendor must not be called early even on
 Refresh, keep the wait in your source and answer from it. Put the reason in `error` and leave the
 time out: the Usage card counts down to `retryAt`, and `paseo usage` prints it. Clients older than
-0.18.3 show only `error`.
+0.19.0 show only `error`.
 
 Built-in session routes:
 
@@ -1476,9 +1492,18 @@ Modal children keep the plugin runtime context. `usePaseo`, `useRpc`, `useWorksp
 
 ### Scrolling
 
-Import `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` when content can appear in a
-Paseo modal. They accept React Native props and refs and integrate with the sheet's gestures. Outside
-a sheet they use ordinary React Native scrolling. Do not import bottom-sheet libraries directly.
+Import `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` where a React Native scroller
+would fight Paseo's gestures. They accept React Native props and refs.
+
+- **Every horizontal scroller**, on any surface: tabs, chips, wide tables, code. With `horizontal`,
+  a sideways swipe that starts on the list scrolls the list. On a phone it does not open or close
+  the side panels, and in a sheet it does not drag the sheet. A `react-native` horizontal scroller
+  can lose the swipe to a panel on iOS and Android.
+- **Every scroller in a modal.** In a compact sheet, the list shares the sheet's drag, as described
+  below.
+
+A vertical scroller outside a modal behaves the same from either import. Do not import bottom-sheet
+or gesture libraries directly.
 
 Use one vertical scroll owner: either the default modal body, or your own list with
 `scrollable={false}`. A fixed-height vertical list nested inside the default scrolling body can compete
@@ -1641,6 +1666,24 @@ not import `lucide-react-native` or `react-native-svg`.
 | `color` | `string`     | No               | Icon color and SVG `currentColor`. Use a plugin theme token. |
 
 An unknown name or an SVG that breaks a rule renders nothing.
+
+`ProviderIcon` renders Paseo's icon for a built-in, catalog, or plugin-provided agent provider.
+When `hostId` is omitted, it uses the current plugin installation's host; pass `hostId` explicitly
+when rendering across hosts, such as in a sidebar view.
+
+```tsx
+<ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
+<ProviderIcon provider="codex" hostId={host.id} size={18} color={theme.colors.foreground} />
+```
+
+| Prop       | Type     | Required | Behavior                                                     |
+| ---------- | -------- | -------- | ------------------------------------------------------------ |
+| `provider` | `string` | Yes      | Provider ID, such as `codex`, `claude`, or `cursor`.         |
+| `hostId`   | `string` | No       | Target host ID. Defaults to the current plugin installation. |
+| `size`     | `number` | No       | Icon width and height. Defaults to 24.                       |
+| `color`    | `string` | No       | Icon color and SVG `currentColor`. Use a plugin theme token. |
+
+Unknown providers render Paseo's standard provider fallback.
 
 ## Timeline items
 
@@ -2066,7 +2109,7 @@ Every panel receives `PluginPanelProps<Params>` with `theme`, `host`, `layout`, 
 `workspaceId`, read-only `params`, `revision`, and `tab`. Workspace panels have empty
 `PluginWorkspacePanelParams`; agent panels have `PluginAgentPanelParams` containing `agentId`.
 `revision` increments whenever params are re-sent to the same tab, including an identical request.
-`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.18.3 or
+`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.19.0 or
 later.
 
 `tab.setModified(boolean)` marks unsaved work and asks before closing. `tab.state` is opaque
@@ -2166,7 +2209,7 @@ Paseo owns tab focus, splitting, closing, persistence, query state, the API/RPC 
 A plugin reads and arranges the panes and tabs of a workspace on this client through a
 `PluginWorkspaceLayout` handle. Arranging is not navigating: no method changes the screen the user
 is on. To show the workspace after you arrange it, call `navigation.openWorkspace({ workspaceId })`
-from a component. Requires Paseo 0.18.3 or later.
+from a component. Requires Paseo 0.19.0 or later.
 
 | Where you are                                               | How to get the handle                                  |
 | ----------------------------------------------------------- | ------------------------------------------------------ |
@@ -2583,7 +2626,7 @@ Every callback receives:
 | `openScreen(input)`    | All                 | Opens one of this plugin's registered screens: `{ screenId, params? }`.                 |
 | `workspace`            | Workspace and agent | Synchronous workspace snapshot.                                                         |
 | `agent`                | Agent               | Synchronous matching agent snapshot.                                                    |
-| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.18.3 or later. |
+| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.19.0 or later. |
 
 Unknown screen and panel IDs fail visibly. Use `paseo` for normal workspace, agent, provider, and daemon-config operations. Use `rpc` for plugin-specific filesystem, credential, vendor, or daemon-local work.
 

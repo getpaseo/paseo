@@ -1,12 +1,15 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
 import {
+  agentMessageQueueSchema,
   createAgentMessageDelivery,
-  createJsonAgentMessageQueueStore,
+  createSqliteAgentMessageQueueStore,
   MAX_AGENT_QUEUE_DEPTH,
   projectAgentMessages,
   type AgentMessageDelivery,
@@ -19,6 +22,23 @@ async function createHome(): Promise<string> {
   const paseoHome = await mkdtemp(join(tmpdir(), "paseo-queue-durability-"));
   onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
   return paseoHome;
+}
+
+const openDatabases: DaemonDatabase[] = [];
+
+function openQueueDatabase(paseoHome: string): DaemonDatabase {
+  const database = openDaemonDatabase({
+    path: join(paseoHome, "paseo.db"),
+    modules: [agentMessageQueueSchema],
+    logger: createTestLogger(),
+  });
+  openDatabases.push(database);
+  onTestFinished(() => {
+    database.close();
+    const index = openDatabases.indexOf(database);
+    if (index >= 0) openDatabases.splice(index, 1);
+  });
+  return database;
 }
 
 interface DaemonOptions {
@@ -58,9 +78,10 @@ function trackWrites(store: AgentMessageQueueStore) {
   return { store: tracked, settle };
 }
 
-/** One daemon process over the queue files in `paseoHome`. Open another to restart it. */
+/** One daemon process over `paseo.db` in `paseoHome`. Open another to restart it. */
 function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
-  const { store, settle } = trackWrites(createJsonAgentMessageQueueStore(paseoHome));
+  const database = openQueueDatabase(paseoHome);
+  const { store, settle } = trackWrites(createSqliteAgentMessageQueueStore(database));
   const sent: Array<{ ids: readonly string[]; behavior: string; prompt: AgentPromptInput }> = [];
   const withdrawn: string[] = [];
   const errors: unknown[] = [];
@@ -284,16 +305,16 @@ test("Stop holds the queue across a restart until it is promoted", async () => {
   await second.delivery.close();
 });
 
-test("a prompt sent after a restart carries the held messages", async () => {
+test("a prompt sent after a restart runs alone, clears the hold, and delivers held messages after the turn ends", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });
   await queue(first.delivery, "held");
   await first.stop();
   await first.delivery.close();
 
-  const second = openDaemon(home);
-  await second.delivery.start();
   let prompt: AgentPromptInput = "";
+  const second = openDaemon(home, { running: true });
+  await second.delivery.start();
   await second.delivery.sendDirect(
     { recipientId: "parent", prompt: "continue", messageId: "next" },
     async (joined) => {
@@ -302,7 +323,12 @@ test("a prompt sent after a restart carries the held messages", async () => {
     },
   );
   await second.settle();
-  expect(String(prompt)).toContain('message-id="held"');
+  expect(prompt).toBe("continue");
+  expect(await second.saved("parent")).toEqual([{ id: "held", state: "queued", held: false }]);
+  expect(second.ids()).toEqual([]);
+
+  await second.endTurn();
+  expect(second.ids()).toEqual([["held"]]);
   expect(await second.saved("parent")).toEqual([]);
   await second.delivery.close();
 });
@@ -442,4 +468,37 @@ test("a message that cannot be read is dropped instead of blocking the ones behi
   expect(daemon.ids()).toEqual([["fine"]]);
   expect(await daemon.saved("parent")).toEqual([]);
   await daemon.delivery.close();
+});
+
+test("splitting an urgent release persists the urgency downgrade so a restart waits for the resumed turn", async () => {
+  const home = await createHome();
+  const first = openDaemon(home, { running: true });
+  const planned = await queue(first.delivery, "plan-1", {
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  await queue(first.delivery, "direct-1", {
+    sessionMode: "bypassPermissions",
+    activeTurnBehavior: "interrupt",
+  });
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await first.settle();
+
+  expect(first.sent.map(({ ids }) => ids)).toEqual([["plan-1"]]);
+  expect(await first.delivery.list("parent")).toMatchObject({
+    held: false,
+    items: [{ id: "direct-1", urgency: null, state: "queued" }],
+  });
+  await first.delivery.close();
+
+  // After restart while the first group's turn is running, direct-1 must NOT interrupt it.
+  await expect(access(join(home, "agent-queues"))).rejects.toMatchObject({ code: "ENOENT" });
+  const second = openDaemon(home, { running: true });
+  await second.delivery.start();
+  await second.settle();
+  expect(second.sent).toEqual([]);
+
+  await second.endTurn();
+  expect(second.sent.map(({ ids }) => ids)).toEqual([["direct-1"]]);
+  await second.delivery.close();
 });

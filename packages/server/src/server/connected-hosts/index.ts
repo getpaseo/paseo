@@ -345,7 +345,7 @@ export class ConnectedHosts {
         });
       } catch (error) {
         if (stopped) return;
-        row.error = connectionFailure(error, client.authFailureReason !== null) ?? {
+        row.error = connectionFailure(error, client.helloRejection !== null) ?? {
           code: "host_offline",
           message: "Host connection failed",
         };
@@ -379,7 +379,7 @@ export class ConnectedHosts {
           Object.assign(new Error("Check the SSH configuration and daemon credentials"), {
             code: state.failureCode,
           }),
-          client.authFailureReason !== null,
+          client.helloRejection !== null,
         ) ?? {
           code: "host_offline",
           message: "Cannot reach host. Check the connection; retrying automatically.",

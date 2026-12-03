@@ -25,6 +25,7 @@ export interface ConnectOptions {
   target: DaemonTarget;
   timeout?: number;
   instance?: DaemonInstance;
+  preferLocalCredential?: boolean;
 }
 export function resolveClientPaseoHome(
   target: DaemonTarget,
@@ -32,7 +33,13 @@ export function resolveClientPaseoHome(
 ): string {
   return target.kind === "instance" ? target.home : resolvePaseoHome(env);
 }
-const DEFAULT_TIMEOUT = 15000;
+export function defaultConnectTimeout(target: DaemonTarget, directTimeout = 15_000): number {
+  if (target.kind === "endpoint") {
+    const host = parseHostTarget(target.host);
+    if (host.kind === "socket" && host.offer) return 90_000;
+  }
+  return directTimeout;
+}
 type TransportTarget =
   | { type: "tcp"; url: string }
   | { type: "ipc"; url: string; socketPath: string };
@@ -195,7 +202,14 @@ export function resolveDaemonPassword(host: string): string | undefined {
 export function resolveDaemonCredential(
   host: string,
   home: string,
+  options?: { preferLocalCredential?: boolean },
 ): { kind: "password"; password: string } | { kind: "localCredential"; token: string } | null {
+  if (options?.preferLocalCredential) {
+    const token = readLocalCredentialForTarget(home, host);
+    if (token) return { kind: "localCredential", token };
+    const password = resolveDaemonPassword(host);
+    return password ? { kind: "password", password } : null;
+  }
   const password = resolveDaemonPassword(host);
   if (password) return { kind: "password", password };
   const token = readLocalCredentialForTarget(home, host);
@@ -203,7 +217,7 @@ export function resolveDaemonCredential(
 }
 
 async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonClient> {
-  const timeout = options.timeout ?? DEFAULT_TIMEOUT;
+  const timeout = options.timeout ?? defaultConnectTimeout(options.target);
   const host =
     options.target.kind === "endpoint"
       ? options.target.host
@@ -214,7 +228,9 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
           })
         ).listen;
   const home = resolveClientPaseoHome(options.target);
-  const credential = resolveDaemonCredential(host, home);
+  const credential = resolveDaemonCredential(host, home, {
+    preferLocalCredential: options.preferLocalCredential,
+  });
   const client = createLeanHostClient(host, {
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",

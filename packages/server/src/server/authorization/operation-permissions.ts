@@ -3,7 +3,11 @@ import type { DaemonPermission } from "./index.js";
 
 type InboundOperation = SessionInboundMessage["type"];
 type OutboundOperation = SessionOutboundMessage["type"];
-export type PermissionRequirement = DaemonPermission | readonly DaemonPermission[] | null;
+export type PermissionRequirement =
+  | DaemonPermission
+  | readonly DaemonPermission[]
+  | { readonly all: readonly DaemonPermission[] }
+  | null;
 
 const INBOUND_PERMISSION = {
   "host.instructions.manage.request": "access.manage",
@@ -88,6 +92,7 @@ const INBOUND_PERMISSION = {
   "creation.subscribe.request": "workspace.read",
   create_paseo_worktree_request: "workspace.manage",
   create_terminal_request: "workspace.write",
+  "daemon.auth.password.set.request": { all: ["daemon.manage", "access.manage"] },
   "daemon.clients.list.request": "access.manage",
   "daemon.config.reload.request": "daemon.manage",
   "daemon.get_pairing_offer.request": "access.manage",
@@ -359,6 +364,7 @@ const OUTBOUND_PERMISSION = {
   close_items_response: "workspace.manage",
   create_paseo_worktree_response: "workspace.manage",
   create_terminal_response: "workspace.write",
+  "daemon.auth.password.set.response": { all: ["daemon.manage", "access.manage"] },
   "daemon.clients.list.response": "access.manage",
   "daemon.clients.changed": "access.manage",
   "daemon.config.reload.response": "daemon.manage",
