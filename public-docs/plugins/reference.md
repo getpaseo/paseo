@@ -1484,10 +1484,10 @@ export function Overseer() {
 
 `composer` takes:
 
-| Field         | Values                        | Meaning                                                                                                                                                                                             |
-| ------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `controls`    | `"all"` (default) or `"none"` | `"all"` is the agent tab's composer. `"none"` leaves a text box and Send: no model, mode, or thinking controls, no attachments (pasted and dropped files too), voice, autocomplete, or usage meter. |
-| `placeholder` | A string                      | Replaces the text box's placeholder.                                                                                                                                                                |
+| Field         | Values                        | Meaning                                                                                                                                                                                                      |
+| ------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `controls`    | `"all"` (default) or `"none"` | `"all"` is the agent tab's composer. `"none"` leaves a text box and Send: no model, mode, or thinking controls, no way to attach files (button, paste, or drop), and no voice, autocomplete, or usage meter. |
+| `placeholder` | A string                      | Replaces the text box's placeholder.                                                                                                                                                                         |
 
 The conversation is the host's own: [timeline items](#timeline-items) your plugin and others
 contribute, older history as the user scrolls up, streaming, permissions, rewind, and the loading,
@@ -1506,6 +1506,9 @@ Behavior that differs from the agent's tab:
 - **Slash text.** With `controls: "none"` everything the user types, including `/exit` and
   `/clear`, is sent to the agent as written. With the tab's composer, `/exit` archives the agent
   and `/clear` archives it and opens a fresh draft in its workspace, which leaves your screen.
+- **Draft.** The chat edits the agent's own draft, the same one its tab shows. Files the user
+  attached in the tab stay in that draft: with `controls: "none"` they show above the text box,
+  can be removed there, and are sent with the message.
 - **No pill track.** Tasks, subagents, and [composer pills](#composer-pills) open tabs and sheets
   of a workspace, so the chat does not show them.
 
