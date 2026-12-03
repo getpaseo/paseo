@@ -48,6 +48,8 @@ import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { MenuHeader } from "@/components/headers/menu-header";
+import { NavigationHistoryButtons } from "@/components/navigation-history/navigation-history-buttons";
+import { useRecordNavigationHistory } from "@/hooks/use-record-navigation-history";
 import { FloatingHeaderLayout } from "@/components/floating-header";
 import { StreamTopOverlayProvider, supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
 import {
@@ -1377,6 +1379,13 @@ function WorkspaceScreenContent({
       }),
     [uiTabs, workspaceLayout, unfocusedPaneId],
   );
+  useRecordNavigationHistory({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    enabled: isRouteFocused,
+    layoutHydrated: hasHydratedWorkspaceLayoutStore,
+    tab: focusedPaneTabState.activeTab,
+  });
   const viewedTimelineSync = useSessionStore(
     (state) => state.sessions[normalizedServerId]?.viewedTimelineSync ?? null,
   );
@@ -2994,6 +3003,7 @@ function WorkspaceScreenContent({
           left={
             <>
               <SidebarMenuToggle />
+              <NavigationHistoryButtons />
               <WorkspaceHeaderTitleBar
                 isLoading={isWorkspaceHeaderLoading}
                 title={workspaceHeaderTitle}
@@ -3111,6 +3121,7 @@ function WorkspaceScreenContent({
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
           serverId={normalizedServerId}
         >
+          {actionsOnly || desktopFocusModeEnabled ? null : <NavigationHistoryButtons />}
           <WorkspaceHeaderMenuMobile
             pane={paneTabs?.actions.pane}
             onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
@@ -3137,6 +3148,7 @@ function WorkspaceScreenContent({
       renderWorkspaceTabSwitcher,
       explorerControls.inDesktopTitlebar,
       explorerControls.compactAction,
+      desktopFocusModeEnabled,
       isFocusModeEnabled,
       toggleFocusMode,
       canOpenImportSheet,

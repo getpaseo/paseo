@@ -3,6 +3,8 @@ import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import {
+  ArrowLeft,
+  ArrowRight,
   CalendarClock,
   CircleDashed,
   Copy,
@@ -27,6 +29,12 @@ import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatch
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { resolveShortcutKeysForAction } from "@/keyboard/keyboard-shortcuts";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import {
+  navigateHistoryBack,
+  navigateHistoryForward,
+  useCanNavigateHistoryBack,
+  useCanNavigateHistoryForward,
+} from "@/stores/navigation-history-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
@@ -66,6 +74,12 @@ const ThemedCircleDashed = withUnistyles(CircleDashed, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const ThemedPanelLeft = withUnistyles(PanelLeft, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const ThemedArrowLeft = withUnistyles(ArrowLeft, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const ThemedArrowRight = withUnistyles(ArrowRight, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const BrowserHostCopyIcon = getCommandCenterIcon(Copy);
@@ -114,6 +128,14 @@ function PanelLeftIcon({ size }: CommandCenterIconProps) {
   return <ThemedPanelLeft size={size} strokeWidth={2.2} />;
 }
 
+function BackIcon({ size }: CommandCenterIconProps) {
+  return <ThemedArrowLeft size={size} strokeWidth={2.2} />;
+}
+
+function ForwardIcon({ size }: CommandCenterIconProps) {
+  return <ThemedArrowRight size={size} strokeWidth={2.2} />;
+}
+
 export function CommandCenterRootActions() {
   const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const { t } = useTranslation();
@@ -132,6 +154,8 @@ export function CommandCenterRootActions() {
   // each time host filters are reconciled.
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
+  const canGoBack = useCanNavigateHistoryBack();
+  const canGoForward = useCanNavigateHistoryForward();
   const isCompact = useIsCompactFormFactor();
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
@@ -142,6 +166,46 @@ export function CommandCenterRootActions() {
   );
   const actions = useMemo<CommandCenterContribution[]>(() => {
     const availableActions: CommandCenterContribution[] = [
+      {
+        id: "navigation-back",
+        group: "actions",
+        groupRank: 0,
+        rank: 0,
+        keywords: ["back", "previous", "history", "navigate", "session", "tab"],
+        visibility: "always",
+        run: () => {
+          navigateHistoryBack();
+        },
+        presentation: {
+          kind: "action",
+          title: t("settings.shortcuts.help.goBack"),
+          sectionTitle: t("shell.commandCenter.actions"),
+          icon: BackIcon,
+          shortcutKeys:
+            resolveShortcutKeysForAction("navigation-back", overrides, shortcutPlatform) ??
+            undefined,
+        },
+      },
+      {
+        id: "navigation-forward",
+        group: "actions",
+        groupRank: 0,
+        rank: 0,
+        keywords: ["forward", "next", "history", "navigate", "session", "tab"],
+        visibility: "always",
+        run: () => {
+          navigateHistoryForward();
+        },
+        presentation: {
+          kind: "action",
+          title: t("settings.shortcuts.help.goForward"),
+          sectionTitle: t("shell.commandCenter.actions"),
+          icon: ForwardIcon,
+          shortcutKeys:
+            resolveShortcutKeysForAction("navigation-forward", overrides, shortcutPlatform) ??
+            undefined,
+        },
+      },
       {
         id: "add-project",
         group: "actions",
@@ -364,9 +428,15 @@ export function CommandCenterRootActions() {
       }),
     );
 
-    return availableActions;
+    return availableActions.filter((contribution) => {
+      if (contribution.id === "navigation-back") return canGoBack;
+      if (contribution.id === "navigation-forward") return canGoForward;
+      return true;
+    });
   }, [
     browserHostLabel,
+    canGoBack,
+    canGoForward,
     groupMode,
     homeRoute,
     keyboardActionDispatcher,

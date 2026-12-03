@@ -3134,6 +3134,8 @@ export const fr: TranslationResources = {
         openProject: "Ouvrir un projet",
         newWorkspace: "Nouvel espace de travail",
         newWorktree: "Nouveau worktree",
+        goBack: "Retour",
+        goForward: "Avancer",
         archiveWorkspace: "Archiver l’espace de travail",
         newTab: "Nouvel onglet",
         closeCurrentTab: "Fermer l’onglet actuel",

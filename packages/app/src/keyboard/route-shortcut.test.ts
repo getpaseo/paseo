@@ -82,6 +82,20 @@ describe("routeKeyboardShortcut — dispatch passthroughs", () => {
   });
 });
 
+describe("routeKeyboardShortcut — visit history", () => {
+  it("routes back to the history action", () => {
+    expect(
+      routeKeyboardShortcut({ action: "navigation.back", payload: null }, makeCtx()),
+    ).toEqual<ShortcutAction>({ kind: "history-back" });
+  });
+
+  it("routes forward to the history action", () => {
+    expect(
+      routeKeyboardShortcut({ action: "navigation.forward", payload: null }, makeCtx()),
+    ).toEqual<ShortcutAction>({ kind: "history-forward" });
+  });
+});
+
 describe("routeKeyboardShortcut — workspace.tab.navigate", () => {
   it("forwards index payloads to the workspace.tab.navigate-index dispatch", () => {
     expect(

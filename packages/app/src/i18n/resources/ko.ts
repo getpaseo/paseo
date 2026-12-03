@@ -3078,6 +3078,8 @@ export const ko: TranslationResources = {
         openProject: "프로젝트 열기",
         newWorkspace: "새 워크스페이스",
         newWorktree: "새 워크트리",
+        goBack: "뒤로",
+        goForward: "앞으로",
         archiveWorkspace: "워크스페이스 보관",
         newTab: "새 탭",
         closeCurrentTab: "현재 탭 닫기",

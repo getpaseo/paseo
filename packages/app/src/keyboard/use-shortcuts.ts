@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { usePathname, useRouter } from "expo-router";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { navigateHistoryBack, navigateHistoryForward } from "@/stores/navigation-history-store";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import {
   type ChordState,
@@ -133,6 +134,12 @@ export function useKeyboardShortcuts({
           return true;
         }
         router.replace(buildOpenProjectRoute());
+        return true;
+      case "history-back":
+        navigateHistoryBack();
+        return true;
+      case "history-forward":
+        navigateHistoryForward();
         return true;
       case "router-replace":
         router.replace(action.route as Parameters<typeof router.replace>[0]);

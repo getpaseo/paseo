@@ -27,6 +27,8 @@ export type ShortcutAction =
   | { kind: "dispatch"; action: KeyboardActionDefinition }
   | { kind: "navigate-workspace"; serverId: string; workspaceId: string }
   | { kind: "navigate-last-workspace" }
+  | { kind: "history-back" }
+  | { kind: "history-forward" }
   | { kind: "router-replace"; route: string }
   | { kind: "router-back" }
   | { kind: "router-push"; route: string }
@@ -196,6 +198,10 @@ export function routeKeyboardShortcut(
   }
 
   switch (input.action) {
+    case "navigation.back":
+      return { kind: "history-back" };
+    case "navigation.forward":
+      return { kind: "history-forward" };
     case "workspace.tab.navigate.index":
       return routeWorkspaceTabNavigateIndex(input.payload);
     case "workspace.tab.navigate.relative":

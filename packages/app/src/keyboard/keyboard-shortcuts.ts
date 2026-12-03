@@ -172,6 +172,8 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
     "undo-archive-workspace",
   ],
   "tabs-panes": [
+    "navigation-back",
+    "navigation-forward",
     "workspace-tab-new",
     "workspace-tab-target-agent",
     "workspace-terminal-new",
@@ -210,6 +212,8 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
 const SHORTCUT_HELP_LABEL_KEYS: Record<string, string> = {
   "new-agent": "settings.shortcuts.help.openProject",
   "new-workspace": "settings.shortcuts.help.newWorkspace",
+  "navigation-back": "settings.shortcuts.help.goBack",
+  "navigation-forward": "settings.shortcuts.help.goForward",
   "switch-project": "settings.shortcuts.help.switchProject",
   "archive-workspace": "settings.shortcuts.help.archiveWorkspace",
   "workspace-tab-new": "settings.shortcuts.help.newTab",
@@ -641,6 +645,70 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       section: "tabs-panes",
       label: "Jump to tab",
       defaultDisplayKeys: ["alt", "shift", "1-9"],
+    },
+  },
+
+  // --- Visit history navigation ---
+  // Obsidian's back/forward keys. Paseo already uses Cmd+[ / Cmd+] for workspace
+  // navigation, so the visit history keeps the arrow-based chord.
+  {
+    id: "navigation-back-cmd-alt-left-mac",
+    action: "navigation.back",
+    combo: "Cmd+Alt+ArrowLeft",
+    repeat: false,
+    when: { mac: true, commandCenter: false, editable: false },
+    help: {
+      id: "navigation-back",
+      section: "tabs-panes",
+      label: "Go back",
+    },
+  },
+  {
+    id: "navigation-forward-cmd-alt-right-mac",
+    action: "navigation.forward",
+    combo: "Cmd+Alt+ArrowRight",
+    repeat: false,
+    when: { mac: true, commandCenter: false, editable: false },
+    help: {
+      id: "navigation-forward",
+      section: "tabs-panes",
+      label: "Go forward",
+    },
+  },
+  {
+    id: "navigation-back-ctrl-alt-left-non-mac",
+    action: "navigation.back",
+    combo: "Ctrl+Alt+ArrowLeft",
+    repeat: false,
+    when: {
+      mac: false,
+      desktopBindings: true,
+      commandCenter: false,
+      editable: false,
+      terminal: false,
+    },
+    help: {
+      id: "navigation-back",
+      section: "tabs-panes",
+      label: "Go back",
+    },
+  },
+  {
+    id: "navigation-forward-ctrl-alt-right-non-mac",
+    action: "navigation.forward",
+    combo: "Ctrl+Alt+ArrowRight",
+    repeat: false,
+    when: {
+      mac: false,
+      desktopBindings: true,
+      commandCenter: false,
+      editable: false,
+      terminal: false,
+    },
+    help: {
+      id: "navigation-forward",
+      section: "tabs-panes",
+      label: "Go forward",
     },
   },
 

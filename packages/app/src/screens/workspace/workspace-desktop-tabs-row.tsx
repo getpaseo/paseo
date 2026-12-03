@@ -1,4 +1,5 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { NavigationHistoryButtons } from "@/components/navigation-history/navigation-history-buttons";
 import React, {
   Fragment,
   createContext,
@@ -395,10 +396,12 @@ function WorkspacePaneToolbarActions({
 
 function WorkspaceExitFocusModeButton({
   visible,
+  isFocused,
   onPress,
   onLayout,
 }: {
   visible: boolean;
+  isFocused: boolean;
   onPress: () => void;
   onLayout: (event: LayoutChangeEvent) => void;
 }) {
@@ -410,6 +413,7 @@ function WorkspaceExitFocusModeButton({
 
   return (
     <View style={styles.exitFocusModeSlot} onLayout={onLayout}>
+      {isFocused ? <NavigationHistoryButtons variant="toolbar" /> : null}
       <ToolbarButton
         label={t("workspace.tabs.actions.exitFocusMode")}
         shortcut={focusModeKeys}
@@ -1432,6 +1436,7 @@ function ResolvedWorkspaceDesktopTabsRow({
       </View>
       <WorkspaceExitFocusModeButton
         visible={focusModeEnabled}
+        isFocused={isFocused}
         onPress={onExitFocusMode}
         onLayout={handleExitFocusModeLayout}
       />
