@@ -99,6 +99,19 @@ test("CLI selects an explicit password before a matching local credential and ne
       kind: "password",
       password: "explicit",
     });
+    process.env.PASEO_PASSWORD = "from-env";
+    expect(
+      resolveDaemonCredential("tcp://localhost:6767", home, { preferLocalCredential: true }),
+    ).toEqual({
+      kind: "localCredential",
+      token,
+    });
+    expect(
+      resolveDaemonCredential("tcp://remote.example:6767", home, { preferLocalCredential: true }),
+    ).toEqual({
+      kind: "password",
+      password: "from-env",
+    });
   } finally {
     if (previousPassword === undefined) delete process.env.PASEO_PASSWORD;
     else process.env.PASEO_PASSWORD = previousPassword;

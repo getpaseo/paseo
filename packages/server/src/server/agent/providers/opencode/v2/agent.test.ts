@@ -6,6 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
+import { AgentTimeline } from "../../../timeline/index.js";
 import type { V2RuntimeAcquireOptions } from "./runtime.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
 import { OpenCodeV2Session } from "./session.js";
@@ -887,20 +888,19 @@ describe("OpenCode v2 session lifecycle", () => {
           { provider: "opencode", cwd: "/tmp/project" },
           launchEnvironment === "with" ? { env: { PASEO_AGENT_ID: "parent" } } : undefined,
         );
-        const store = new ProviderSubagentStore();
+        const store = new ProviderSubagentStore(new AgentTimeline());
         session.subscribe((event) => {
-          if (event.type === "provider_subagent") store.apply("parent", "opencode", event.event);
+          if (event.type === "provider_subagent")
+            void store.apply("parent", "opencode", event.event);
         });
         try {
           for (const info of [child, sibling, grandchild]) sessions.set(info.id, info);
           harness.push({ id: child.id, created: 2, type: "session.created", data: child });
-          const ids = () =>
-            store
-              .list("parent")
-              .map(({ id }) => id)
-              .sort();
+          const ids = async () => (await store.list("parent")).map(({ id }) => id).sort();
           await expect.poll(ids).toEqual([child.id, grandchild.id, sibling.id]);
-          expect(store.list("parent").find(({ id }) => id === child.id)?.status).toBe("running");
+          expect((await store.list("parent")).find(({ id }) => id === child.id)?.status).toBe(
+            "running",
+          );
 
           sessions.delete(child.id);
           harness.environments.length = 0;
@@ -3207,5 +3207,54 @@ describe("OpenCode v2 usageSession()", () => {
     } finally {
       await session.close();
     }
+  });
+});
+
+describe("OpenCode v2 rewind", () => {
+  async function rewindCalls(
+    rewind: (session: Awaited<ReturnType<OpenCodeV2AgentClient["createSession"]>>) => Promise<void>,
+  ) {
+    const harness = new V2Harness();
+    const calls: string[] = [];
+    const stages: unknown[] = [];
+    harness.api.session.revert.stage = async (input) => {
+      calls.push("stage");
+      stages.push(input);
+      return { data: true } as never;
+    };
+    harness.api.session.revert.commit = async () => {
+      calls.push("commit");
+      return { data: true } as never;
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await rewind(session);
+    } finally {
+      await session.close();
+    }
+    return { calls, stages };
+  }
+
+  test("rewind conversation stages without restoring files, then commits", async () => {
+    let supportsConversation: boolean | undefined;
+    const { calls, stages } = await rewindCalls(async (session) => {
+      supportsConversation = session.capabilities.supportsRewindConversation;
+      await session.revertConversation!({ messageId: "msg_1" });
+    });
+    expect(supportsConversation).toBe(true);
+    expect(calls).toEqual(["stage", "commit"]);
+    expect(stages).toEqual([expect.objectContaining({ messageID: "msg_1", files: false })]);
+  });
+
+  test("rewind conversation and files stages with file restore, then commits", async () => {
+    const { calls, stages } = await rewindCalls(async (session) => {
+      await session.revertBoth!({ messageId: "msg_1" });
+    });
+    expect(calls).toEqual(["stage", "commit"]);
+    expect(stages).toEqual([expect.objectContaining({ messageID: "msg_1", files: true })]);
   });
 });
