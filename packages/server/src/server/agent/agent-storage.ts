@@ -172,6 +172,10 @@ function mergeStoredAgentSnapshot(
     hasTitleOverride: boolean;
     hasInternalOverride: boolean;
     hasPreviousSessionsOverride: boolean;
+    resolveResumeOnStartup?: (
+      agent: ManagedAgent,
+      existing: StoredAgentRecord | null | undefined,
+    ) => boolean;
     options?: {
       title?: string | null;
       internal?: boolean;
@@ -192,8 +196,11 @@ function mergeStoredAgentSnapshot(
   if (previousSessions && previousSessions.length > 0) {
     record.previousSessions = previousSessions;
   }
-  record.resumeOnStartup =
-    Boolean(existing?.resumeOnStartup) && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
+  record.resumeOnStartup = overrides.resolveResumeOnStartup
+    ? overrides.resolveResumeOnStartup(agent, existing)
+    : Boolean(existing?.resumeOnStartup) &&
+      agent.lifecycle !== "idle" &&
+      agent.lifecycle !== "error";
   return record;
 }
 
@@ -211,6 +218,8 @@ export class AgentStorage {
   private readonly promptTimeByAgent = new Map<string, string>();
   private readonly promptTimes = new Map<string, string>();
   private loaded = false;
+  private shuttingDown = false;
+  private preserveResumeOnShutdown: ((agentId: string) => boolean) | null = null;
   private baseDir: string;
   private loadPromise: Promise<void> | null = null;
   private logger: Logger;
@@ -218,6 +227,11 @@ export class AgentStorage {
   constructor(baseDir: string, logger: Logger) {
     this.baseDir = baseDir;
     this.logger = logger.child({ module: "agent", component: "agent-storage" });
+  }
+
+  prepareForShutdown(shouldPreserveResumeOnStartup?: (agentId: string) => boolean): void {
+    this.shuttingDown = true;
+    this.preserveResumeOnShutdown = shouldPreserveResumeOnStartup ?? null;
   }
 
   async initialize(): Promise<void> {
@@ -497,9 +511,24 @@ export class AgentStorage {
         hasTitleOverride,
         hasInternalOverride,
         hasPreviousSessionsOverride,
+        resolveResumeOnStartup: (snapshotAgent, stored) =>
+          this.resolveResumeOnStartup(snapshotAgent, stored),
         options,
       }),
     );
+  }
+
+  private resolveResumeOnStartup(
+    agent: ManagedAgent,
+    existing: StoredAgentRecord | null | undefined,
+  ): boolean {
+    if (!existing?.resumeOnStartup) {
+      return false;
+    }
+    if (this.shuttingDown) {
+      return this.preserveResumeOnShutdown === null || this.preserveResumeOnShutdown(agent.id);
+    }
+    return agent.lifecycle !== "idle" && agent.lifecycle !== "error";
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {

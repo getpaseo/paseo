@@ -1,4 +1,12 @@
 import { AgentStorage } from "../agent/agent-storage.js";
+import type {
+  AgentClient,
+  AgentLaunchContext,
+  AgentPersistenceHandle,
+  AgentSession,
+  AgentSessionConfig,
+  AgentStreamEvent,
+} from "../agent/agent-sdk-types.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -10,7 +18,12 @@ import {
   createSqliteAgentMessageQueueStore,
 } from "../agent/agent-messages/index.js";
 import { openDaemonDatabase } from "../database/index.js";
-import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+import {
+  createDaemonTestContext,
+  createTestPaseoDaemon,
+  type DaemonTestContext,
+} from "../test-utils/index.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import type { PersistenceHandle } from "@getpaseo/protocol/messages";
 
 function tmpCwd(): string {
@@ -643,4 +656,230 @@ test("a message the saved timeline holds is not sent again after a crash mid-dis
     // Reading the saved timeline opened no provider session.
     expect((await restarted.fetchAgent(agent.id))?.agent.status).toBe("closed");
   });
+}, 60000);
+
+test("daemon shutdown recovers provider-canceled turns but does not restart explicitly stopped turns", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "daemon-shutdown-cancel-vs-stop-"));
+  const cwd = path.join(root, "workspace");
+  await (await import("node:fs/promises")).mkdir(cwd, { recursive: true });
+  const heldTurns = new Map<string, PromiseWithResolvers<void>>();
+  const sessionControls = new Map<
+    string,
+    {
+      emit: (event: AgentStreamEvent) => void;
+      getLastTurnId: () => string | null;
+    }
+  >();
+  const startedPrompts: Array<{ sessionId: string; prompt: string }> = [];
+
+  const wrapClient = (base: AgentClient): AgentClient => {
+    const wrapSession = (session: AgentSession): AgentSession => {
+      const subscribers = new Set<(event: AgentStreamEvent) => void>();
+      let lastTurnId: string | null = null;
+      const emit = (event: AgentStreamEvent) => {
+        for (const cb of subscribers) cb(event);
+      };
+      sessionControls.set(session.id, { emit, getLastTurnId: () => lastTurnId });
+      const origStartTurn = session.startTurn.bind(session);
+      const origSubscribe = session.subscribe.bind(session);
+      const origInterrupt = session.interrupt.bind(session);
+      return {
+        get id() {
+          return session.id;
+        },
+        get provider() {
+          return session.provider;
+        },
+        get capabilities() {
+          return session.capabilities;
+        },
+        get controls() {
+          return session.controls;
+        },
+        run: session.run.bind(session),
+        startTurn: async (prompt, options) => {
+          startedPrompts.push({ sessionId: session.id, prompt: String(prompt) });
+          const res = await origStartTurn(prompt, options);
+          lastTurnId = res.turnId;
+          return res;
+        },
+        streamHistory: session.streamHistory.bind(session),
+        subscribe: (cb) => {
+          subscribers.add(cb);
+          const unsub = origSubscribe(cb);
+          return () => {
+            subscribers.delete(cb);
+            unsub();
+          };
+        },
+        getRuntimeInfo: session.getRuntimeInfo.bind(session),
+        getAvailableModes: session.getAvailableModes.bind(session),
+        getCurrentMode: session.getCurrentMode.bind(session),
+        setMode: session.setMode.bind(session),
+        getPendingPermissions: session.getPendingPermissions.bind(session),
+        respondToPermission: session.respondToPermission.bind(session),
+        describePersistence: session.describePersistence.bind(session),
+        interrupt: async () => {
+          await origInterrupt();
+          if (lastTurnId) {
+            emit({
+              type: "turn_canceled",
+              provider: session.provider,
+              reason: "Interrupted",
+              turnId: lastTurnId,
+            });
+          }
+        },
+        close: session.close.bind(session),
+      };
+    };
+
+    return {
+      capabilities: base.capabilities,
+      isAvailable: base.isAvailable.bind(base),
+      fetchCatalog: base.fetchCatalog.bind(base),
+      createSession: async (config: AgentSessionConfig, ctxArg?: AgentLaunchContext) =>
+        wrapSession(await base.createSession(config, ctxArg)),
+      resumeSession: async (
+        handle: AgentPersistenceHandle,
+        overrides?: Partial<AgentSessionConfig>,
+        ctxArg?: AgentLaunchContext,
+      ) => wrapSession(await base.resumeSession(handle, overrides, ctxArg)),
+    };
+  };
+
+  const makeClients = () => {
+    const baseClients = createTestAgentClients({
+      beforeTurnComplete: async (prompt) => {
+        const key = String(prompt);
+        if (key.includes("HOLD_TURN")) {
+          const gate = Promise.withResolvers<void>();
+          heldTurns.set(key, gate);
+          await gate.promise;
+        }
+      },
+    });
+    return {
+      claude: wrapClient(baseClients.claude!),
+      codex: wrapClient(baseClients.codex!),
+      opencode: wrapClient(baseClients.opencode!),
+    };
+  };
+
+  let firstDaemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+  let secondDaemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+  let client: DaemonClient | undefined;
+  try {
+    firstDaemon = await createTestPaseoDaemon({
+      paseoHomeRoot: root,
+      cleanup: false,
+      resumeOnStartup: true,
+      agentClients: makeClients(),
+    });
+    client = await connectClient(firstDaemon.port);
+
+    const providerCanceled = await client.createAgent({
+      provider: "claude",
+      cwd,
+      title: "Provider canceled",
+      modeId: "full-access",
+    });
+    const explicitlyStopped = await client.createAgent({
+      provider: "claude",
+      cwd,
+      title: "Explicitly stopped",
+      modeId: "full-access",
+    });
+    const completed = await client.createAgent({
+      provider: "claude",
+      cwd,
+      title: "Completed",
+      modeId: "full-access",
+    });
+
+    await client.sendMessage(providerCanceled.id, "HOLD_TURN_CANCEL");
+    await client.sendMessage(explicitlyStopped.id, "HOLD_TURN_STOP");
+    await client.sendMessage(completed.id, "HOLD_TURN_COMPLETE");
+
+    const readPersisted = () =>
+      new AgentStorage(path.join(firstDaemon!.paseoHome, "agents"), createTestLogger());
+    await expect
+      .poll(async () => {
+        const reader = readPersisted();
+        const statuses = await Promise.all([
+          reader.get(providerCanceled.id),
+          reader.get(explicitlyStopped.id),
+          reader.get(completed.id),
+        ]);
+        return statuses.map((s) => s?.lastStatus);
+      }, SETTLE)
+      .toEqual(["running", "running", "running"]);
+
+    const providerCanceledSid = firstDaemon.daemon.agentManager.getAgent(providerCanceled.id)!
+      .persistence!.sessionId;
+    const completedSid = firstDaemon.daemon.agentManager.getAgent(completed.id)!.persistence!
+      .sessionId;
+
+    // Begin daemon shutdown, then force provider cancellation, explicit Stop,
+    // and normal completion while shutdown is in progress (before scan/close).
+    const stopPromise = firstDaemon.daemon.stop();
+
+    const cancelCtrl = sessionControls.get(providerCanceledSid)!;
+    cancelCtrl.emit({
+      type: "turn_canceled",
+      provider: "claude",
+      reason: "provider shutdown cancel",
+      turnId: cancelCtrl.getLastTurnId()!,
+    });
+
+    await expect(
+      firstDaemon.daemon.agentManager.cancelAgentRun(explicitlyStopped.id),
+    ).resolves.toEqual({ status: "settled" });
+
+    const completeCtrl = sessionControls.get(completedSid)!;
+    completeCtrl.emit({
+      type: "turn_completed",
+      provider: "claude",
+      turnId: completeCtrl.getLastTurnId()!,
+      usage: { inputTokens: 1, outputTokens: 1 },
+    });
+
+    await stopPromise;
+    await client.close();
+    client = undefined;
+
+    const afterStopStorage = readPersisted();
+    const stoppedSid = (await afterStopStorage.get(explicitlyStopped.id))!.persistence!.sessionId;
+    expect((await afterStopStorage.get(providerCanceled.id))?.resumeOnStartup).toBe(true);
+    expect((await afterStopStorage.get(explicitlyStopped.id))?.resumeOnStartup).toBe(false);
+    expect((await afterStopStorage.get(completed.id))?.resumeOnStartup).toBe(false);
+
+    startedPrompts.length = 0;
+    secondDaemon = await createTestPaseoDaemon({
+      paseoHomeRoot: root,
+      cleanup: false,
+      resumeOnStartup: true,
+      agentClients: makeClients(),
+    });
+
+    await expect
+      .poll(() => startedPrompts.filter((entry) => entry.prompt === "Resume working."), SETTLE)
+      .toEqual([{ sessionId: providerCanceledSid, prompt: "Resume working." }]);
+
+    // Give the event loop a moment to confirm neither stopped nor completed agents are resumed.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(
+      startedPrompts.filter(
+        (entry) =>
+          entry.prompt === "Resume working." &&
+          (entry.sessionId === stoppedSid || entry.sessionId === completedSid),
+      ),
+    ).toEqual([]);
+  } finally {
+    for (const gate of heldTurns.values()) gate.resolve();
+    await client?.close().catch(() => undefined);
+    await firstDaemon?.close().catch(() => undefined);
+    await secondDaemon?.close().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
 }, 60000);

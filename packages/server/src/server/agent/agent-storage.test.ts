@@ -485,6 +485,69 @@ describe("AgentStorage", () => {
     expect(recordAfterSnapshot?.archivedAt).toBe(archivedAt);
   });
 
+  test("applySnapshot preserves resumeOnStartup during shutdown across idle and closed transitions", async () => {
+    const agentId = "agent-shutdown-recovery";
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        lifecycle: "running",
+      }),
+    );
+
+    const record = await storage.get(agentId);
+    expect(record).not.toBeNull();
+    await storage.upsert({ ...record!, resumeOnStartup: true });
+
+    storage.prepareForShutdown();
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        lifecycle: "idle",
+      }),
+    );
+
+    const afterIdleSnapshot = await storage.get(agentId);
+    expect(afterIdleSnapshot?.resumeOnStartup).toBe(true);
+    expect(afterIdleSnapshot?.lastStatus).toBe("idle");
+
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        lifecycle: "closed",
+      }),
+    );
+
+    const afterClosedSnapshot = await storage.get(agentId);
+    expect(afterClosedSnapshot?.resumeOnStartup).toBe(true);
+    expect(afterClosedSnapshot?.lastStatus).toBe("closed");
+  });
+
+  test("applySnapshot clears resumeOnStartup during shutdown when predicate rejects agent", async () => {
+    const agentId = "agent-shutdown-cleared";
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        lifecycle: "running",
+      }),
+    );
+
+    const record = await storage.get(agentId);
+    expect(record).not.toBeNull();
+    await storage.upsert({ ...record!, resumeOnStartup: true });
+
+    storage.prepareForShutdown((id) => id !== agentId);
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        lifecycle: "closed",
+      }),
+    );
+
+    const afterShutdownSnapshot = await storage.get(agentId);
+    expect(afterShutdownSnapshot?.resumeOnStartup).toBe(false);
+    expect(afterShutdownSnapshot?.lastStatus).toBe("closed");
+  });
+
   test("stores titles independently of snapshots", async () => {
     await storage.applySnapshot(
       createManagedAgent({

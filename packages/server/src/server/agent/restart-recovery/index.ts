@@ -44,12 +44,23 @@ export function createRestartRecovery(deps: Dependencies) {
         }
       }
     },
-    async captureRunningAgents() {
+    async captureRunningAgents(
+      runningAgentIds?: Iterable<string>,
+      clearedAgentIds?: Iterable<string>,
+    ) {
       await deps.storage.flush();
+      const runningIds = runningAgentIds ? new Set(runningAgentIds) : null;
+      const clearedIds = clearedAgentIds ? new Set(clearedAgentIds) : null;
       // Shutdown recovery captures running state once before the daemon exits.
       for (const record of await deps.storage.listAll()) {
-        if (record.lastStatus === "running" && (await eligible(record)))
+        const isCleared = clearedIds?.has(record.id) ?? false;
+        const isRunning =
+          !isCleared && (record.lastStatus === "running" || (runningIds?.has(record.id) ?? false));
+        if (isRunning && (await eligible(record))) {
           await deps.storage.upsert({ ...record, resumeOnStartup: deps.settings().enabled });
+        } else if (isCleared && record.resumeOnStartup) {
+          await deps.storage.upsert({ ...record, resumeOnStartup: false });
+        }
       }
     },
     /** Resume every candidate in the background; a slow provider holds back only its agent. */

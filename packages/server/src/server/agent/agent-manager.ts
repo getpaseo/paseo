@@ -913,7 +913,12 @@ function isAgentBusy(status: AgentLifecycleStatus): boolean {
   return BUSY_STATUSES.has(status);
 }
 
-function isTurnTerminalEvent(event: AgentStreamEvent): boolean {
+function isTurnTerminalEvent(
+  event: AgentStreamEvent,
+): event is Extract<
+  AgentStreamEvent,
+  { type: "turn_completed" | "turn_failed" | "turn_canceled" }
+> {
   return (
     event.type === "turn_completed" ||
     event.type === "turn_failed" ||
@@ -1294,6 +1299,11 @@ export class AgentManager {
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
   private acceptingAgentRegistrations = true;
+  private shuttingDown = false;
+  private readonly runningAgentsAtShutdown = new Set<string>();
+  private readonly completedAgentsAtShutdown = new Set<string>();
+  private readonly explicitlyStoppedAtShutdown = new Set<string>();
+  private readonly activeStopCancellations = new Map<string, number>();
 
   constructor(options: AgentManagerOptions) {
     this.pluginLifecycle = options.pluginLifecycle;
@@ -1396,8 +1406,78 @@ export class AgentManager {
     this.mcpBaseUrl = url;
   }
 
+  beginShutdownTracking(): void {
+    this.shuttingDown = true;
+    for (const agent of this.agents.values()) {
+      if (this.activeStopCancellations.has(agent.id)) {
+        this.explicitlyStoppedAtShutdown.add(agent.id);
+        this.runningAgentsAtShutdown.delete(agent.id);
+        continue;
+      }
+      this.captureRunningAgentAtShutdown(agent);
+    }
+  }
+
   prepareForShutdown(): void {
+    this.beginShutdownTracking();
     this.acceptingAgentRegistrations = false;
+  }
+
+  getRunningAgentsAtShutdown(): Set<string> {
+    return new Set(this.runningAgentsAtShutdown);
+  }
+
+  hasRunningAgentAtShutdown(agentId: string): boolean {
+    return this.runningAgentsAtShutdown.has(agentId);
+  }
+
+  getCompletedAgentsAtShutdown(): Set<string> {
+    return new Set(this.completedAgentsAtShutdown);
+  }
+
+  getExplicitlyStoppedAgentsAtShutdown(): Set<string> {
+    return new Set(this.explicitlyStoppedAtShutdown);
+  }
+
+  getShutdownClearedAgents(): Set<string> {
+    return new Set([...this.completedAgentsAtShutdown, ...this.explicitlyStoppedAtShutdown]);
+  }
+
+  private isAgentRunning(agent: LiveManagedAgent | ActiveManagedAgent): boolean {
+    const pendingRun = this.runs.getPendingRun(agent.id);
+    if (pendingRun && pendingRun.start.status === "pending") {
+      return agent.lifecycle === "running" || Boolean(agent.activeForegroundTurnId);
+    }
+    return (
+      agent.lifecycle === "running" ||
+      Boolean(agent.activeForegroundTurnId) ||
+      this.runs.hasRun(agent.id)
+    );
+  }
+
+  private markAgentRunningAtShutdown(agent: ActiveManagedAgent): void {
+    if (!this.shuttingDown || this.activeStopCancellations.has(agent.id)) return;
+    this.explicitlyStoppedAtShutdown.delete(agent.id);
+    this.captureRunningAgentAtShutdown(agent);
+  }
+
+  private captureRunningAgentAtShutdown(
+    agent: LiveManagedAgent | ActiveManagedAgent | string,
+    options?: { force?: boolean },
+  ): void {
+    if (!this.shuttingDown) return;
+    const targetAgent = typeof agent === "string" ? this.agents.get(agent) : agent;
+    const targetId = typeof agent === "string" ? agent : agent.id;
+    if (
+      this.explicitlyStoppedAtShutdown.has(targetId) ||
+      this.activeStopCancellations.has(targetId)
+    ) {
+      return;
+    }
+    if (options?.force || (targetAgent && this.isAgentRunning(targetAgent))) {
+      this.completedAgentsAtShutdown.delete(targetId);
+      this.runningAgentsAtShutdown.add(targetId);
+    }
   }
 
   setPaseoToolsEnabled(enabled: boolean): void {
@@ -3435,6 +3515,7 @@ export class AgentManager {
     );
     await this.drainSessionEvents(agentId);
     if (canClose && !canClose()) return null;
+    this.captureRunningAgentAtShutdown(agent);
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
     await agent.session.close();
@@ -4696,7 +4777,7 @@ export class AgentManager {
             provider: agent.provider,
             reason: "interrupted",
           });
-          this.finalizeForegroundTurn(agent);
+          this.finalizeForegroundTurn({ agent, terminalEventType: "turn_canceled" });
           this.runs.settleForegroundRun(agentId, pendingRun.token);
         }
         return null;
@@ -4737,7 +4818,7 @@ export class AgentManager {
           provider: agent.provider,
           error: errorMsg,
         });
-        this.finalizeForegroundTurn(agent);
+        this.finalizeForegroundTurn({ agent, terminalEventType: "turn_failed" });
       } finally {
         // A steer waiting on this start is released only once the run is cleared.
         this.runs.settleForegroundRun(agentId, pendingRun.token);
@@ -4921,6 +5002,7 @@ export class AgentManager {
       this.openActiveTurn(agent, turnId, turnStartedAt);
       agent.attention = { requiresAttention: false };
       agent.lifecycle = "running";
+      this.markAgentRunningAtShutdown(agent);
       this.touchUpdatedAt(agent);
       // AgentManager owns the accepted-turn boundary. Publish liveness before the canonical
       // prompt so clients can retire optimistic activity without painting an idle frame.
@@ -5014,7 +5096,12 @@ export class AgentManager {
     return streamForwarder;
   }
 
-  private finalizeForegroundTurn(agent: ActiveManagedAgent, turnId?: string): void {
+  private finalizeForegroundTurn(params: {
+    agent: ActiveManagedAgent;
+    turnId?: string;
+    terminalEventType?: "turn_completed" | "turn_failed" | "turn_canceled";
+  }): void {
+    const { agent, turnId, terminalEventType } = params;
     const mutableAgent = agent;
     if (turnId) {
       this.runs.rememberFinalizedTurn(mutableAgent, turnId);
@@ -5032,6 +5119,11 @@ export class AgentManager {
       nextLifecycle = "idle";
     }
     mutableAgent.lifecycle = nextLifecycle;
+    this.updateShutdownTrackingOnTerminalEvent({
+      agent: mutableAgent,
+      terminalEventType,
+      shouldHoldBusyForReplacement,
+    });
     const persistenceHandle =
       mutableAgent.session.describePersistence() ??
       (mutableAgent.runtimeInfo?.sessionId
@@ -5058,6 +5150,26 @@ export class AgentManager {
     if (!shouldHoldBusyForReplacement) {
       this.touchUpdatedAt(mutableAgent);
       this.emitState(mutableAgent);
+    }
+  }
+
+  private updateShutdownTrackingOnTerminalEvent(params: {
+    agent: ActiveManagedAgent;
+    terminalEventType?: "turn_completed" | "turn_failed" | "turn_canceled";
+    shouldHoldBusyForReplacement: boolean;
+  }): void {
+    if (!this.shuttingDown) return;
+    const { agent, terminalEventType, shouldHoldBusyForReplacement } = params;
+    if (terminalEventType === "turn_completed" && !shouldHoldBusyForReplacement) {
+      this.runningAgentsAtShutdown.delete(agent.id);
+      this.completedAgentsAtShutdown.add(agent.id);
+      return;
+    }
+    if (
+      this.explicitlyStoppedAtShutdown.has(agent.id) ||
+      this.activeStopCancellations.has(agent.id)
+    ) {
+      this.runningAgentsAtShutdown.delete(agent.id);
     }
   }
 
@@ -5517,6 +5629,20 @@ export class AgentManager {
     agentId: string,
     cause: RunCancellationCause,
   ): Promise<AgentRunCancellationResult> {
+    if (cause === "stop") {
+      this.activeStopCancellations.set(
+        agentId,
+        (this.activeStopCancellations.get(agentId) ?? 0) + 1,
+      );
+      if (
+        this.shuttingDown &&
+        (this.agents.has(agentId) || this.runningAgentsAtShutdown.has(agentId))
+      ) {
+        this.explicitlyStoppedAtShutdown.add(agentId);
+        this.runningAgentsAtShutdown.delete(agentId);
+        this.completedAgentsAtShutdown.delete(agentId);
+      }
+    }
     const cancellation = this.runForegroundMutation(agentId, () => {
       this.requireSessionAgent(agentId).pendingReplacement = false;
       return this.cancelAgentRunNow(agentId, cause);
@@ -5525,6 +5651,14 @@ export class AgentManager {
     try {
       return await cancellation;
     } finally {
+      if (cause === "stop") {
+        const remaining = (this.activeStopCancellations.get(agentId) ?? 1) - 1;
+        if (remaining <= 0) {
+          this.activeStopCancellations.delete(agentId);
+        } else {
+          this.activeStopCancellations.set(agentId, remaining);
+        }
+      }
       if (this.pendingCancellations.get(agentId) === cancellation) {
         this.pendingCancellations.delete(agentId);
       }
@@ -5536,6 +5670,15 @@ export class AgentManager {
     cause: RunCancellationCause,
   ): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
+    if (cause === "stop") {
+      if (this.shuttingDown) {
+        this.explicitlyStoppedAtShutdown.add(agentId);
+        this.runningAgentsAtShutdown.delete(agentId);
+        this.completedAgentsAtShutdown.delete(agentId);
+      }
+    } else {
+      this.captureRunningAgentAtShutdown(agent);
+    }
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
@@ -6548,6 +6691,7 @@ export class AgentManager {
     agent: LiveManagedAgent,
     cancelReason: string,
   ): Promise<ManagedAgentClosed> {
+    this.captureRunningAgentAtShutdown(agent);
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
@@ -6954,8 +7098,17 @@ export class AgentManager {
       if (isTurnTerminalEvent(event)) {
         this.runs.settleTerminalRun(agent.id, eventTurnId);
         if (isForegroundEvent) {
-          this.finalizeForegroundTurn(agent, eventTurnId);
+          this.finalizeForegroundTurn({
+            agent,
+            turnId: eventTurnId,
+            terminalEventType: event.type,
+          });
         } else if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
+          this.updateShutdownTrackingOnTerminalEvent({
+            agent,
+            terminalEventType: event.type,
+            shouldHoldBusyForReplacement: agent.pendingReplacement && !agent.lastError,
+          });
           // Publish autonomous readiness only after the tracked run has settled.
           this.emitState(agent);
         }
@@ -7372,6 +7525,7 @@ export class AgentManager {
       agent.attention = { requiresAttention: false };
     }
     agent.lifecycle = "running";
+    this.markAgentRunningAtShutdown(agent);
     this.emitState(agent);
   }
 
