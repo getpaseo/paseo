@@ -546,15 +546,18 @@ export function createPluginWorker(options: {
     ): boolean => {
       const failure = { message: error.message };
       if ("requestId" in rawEvent && typeof rawEvent.requestId === "string") {
-        if ("sessionId" in rawEvent && typeof rawEvent.sessionId === "string") {
+        const hasSessionId = "sessionId" in rawEvent && typeof rawEvent.sessionId === "string";
+        if (hasSessionId) {
           failedSessions.add(rawEvent.sessionId);
-          closeFailedSession(rawEvent.sessionId);
         }
         send({
           type: "provider.event",
           connectionId: message.connectionId,
           event: { type: "request.failed", requestId: rawEvent.requestId, error: failure },
         });
+        if (hasSessionId) {
+          closeFailedSession(rawEvent.sessionId);
+        }
         return true;
       }
       if (rawEvent.type === "session.prompt_result") {

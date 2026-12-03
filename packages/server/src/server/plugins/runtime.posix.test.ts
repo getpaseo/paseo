@@ -2707,4 +2707,77 @@ export default function contribute(server: any) { server.registerProvider(provid
       await runtime.stopAll();
     }
   }, 15_000);
+
+  it("delivers request.failed before closing when session.opened is oversized", async () => {
+    const directory = await createPlugin(
+      "oversized-open-provider",
+      `import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const provider: ProviderRegistration = {
+  id: "oversized-open",
+  label: "Oversized Open",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: ProviderEvent) => { for (const listener of listeners) listener(event); };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: ["prompt.message"],
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({
+            type: "session.opened",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            capabilities: ["prompt.message"],
+            restoration: "core",
+            cwd: input.config.cwd,
+            persistence: { version: 1, data: { raw: "x".repeat(65 * 1024 * 1024) } },
+          });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type === "session.close") {
+          emit({ type: "session.closed", sessionId: input.sessionId });
+        }
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {},
+    };
+  },
+};
+export default function contribute(server: any) { server.registerProvider(provider); return () => undefined; }`,
+    );
+    const runtime = createTestRuntime();
+    try {
+      await runtime.startPlugin("oversized-open-provider", directory);
+      const connection = await runtime.connectProvider(
+        "oversized-open-provider",
+        "oversized-open",
+        {
+          versions: [1],
+          capabilities: ["prompt.message"],
+        },
+      );
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      const findTerminalEvent = () =>
+        events.find((event) => event.type === "request.failed" || event.type === "session.closed");
+
+      await connection.send({
+        type: "session.open",
+        requestId: "open-oversized",
+        sessionId: "oversized-open-session",
+        config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await expect.poll(findTerminalEvent, { timeout: 5_000 }).toMatchObject({
+        type: "request.failed",
+        requestId: "open-oversized",
+        error: {
+          message: expect.stringMatching(/Start a new thread or reduce the provider response size/),
+        },
+      });
+    } finally {
+      await runtime.stopAll();
+    }
+  }, 15_000);
 });
