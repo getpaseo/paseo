@@ -24,3 +24,15 @@ export function isSameOrDescendantPath(basePath: string, candidatePath: string):
     normalizedCandidate === normalizedBase || normalizedCandidate.startsWith(normalizedBase + "/")
   );
 }
+
+/** Shorten home directory in path */
+export function shortenHomePath(path: string, home = process.env.HOME): string {
+  if (!home) return path;
+  const windows = process.platform === "win32";
+  const base = home.replace(windows ? /[\\/]+$/ : /\/+$/, "");
+  if (path === home || path === base) return "~";
+  if (path.startsWith(base + "/") || (windows && path.startsWith(base + "\\"))) {
+    return "~" + path.slice(base.length);
+  }
+  return path;
+}
