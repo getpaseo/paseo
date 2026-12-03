@@ -16,8 +16,16 @@ function DefaultView() {
 function PluginView() {
   return <div>Stored plugin sidebar</div>;
 }
-function Sidebar({ storage }: { storage: SidebarViewStorage }) {
-  const selection = useSidebarViewSelection(storage);
+function Sidebar({
+  storage,
+  hostDefault,
+  availableViewIds,
+}: {
+  storage: SidebarViewStorage;
+  hostDefault?: string | null;
+  availableViewIds?: readonly string[];
+}) {
+  const selection = useSidebarViewSelection(storage, { hostDefault, availableViewIds });
   const fallback = useMemo(() => <DefaultView />, []);
   const selected =
     selection.state.status === "ready" && selection.state.selection === "example/workspaces";
@@ -64,6 +72,31 @@ it("never renders the default before a stored plugin selection is known", async 
   await act(async () => {
     finishRead("example/workspaces");
   });
+  await expect.poll(() => container?.textContent).toContain("Stored plugin sidebar");
+  expect(defaultRenders).toBe(0);
+});
+
+const EMPTY_STORAGE: SidebarViewStorage = {
+  getItem: async () => null,
+  setItem: async () => {},
+};
+const AVAILABLE_VIEWS = ["example/workspaces"] as const;
+
+it("applies a host-configured default sidebar view when local storage is empty", async () => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () =>
+    root?.render(
+      <QueryClientProvider client={client}>
+        <Sidebar
+          storage={EMPTY_STORAGE}
+          hostDefault="example/workspaces"
+          availableViewIds={AVAILABLE_VIEWS}
+        />
+      </QueryClientProvider>,
+    ),
+  );
   await expect.poll(() => container?.textContent).toContain("Stored plugin sidebar");
   expect(defaultRenders).toBe(0);
 });

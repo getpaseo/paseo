@@ -296,6 +296,11 @@
       "properties": {
         "baseUrl": {
           "type": "string"
+        },
+        "defaultSidebarView": {
+          "description": "Default sidebar view (\"default\" or \"<pluginId>/<viewId>\") applied when a client has no saved local sidebar view preference.",
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false
