@@ -5,7 +5,7 @@ import { createExternalUrlOpener } from "./opener";
 describe("desktop opener", () => {
   it("passes a canonical web URL to its external owner", async () => {
     const opened: string[] = [];
-    const open = createExternalUrlOpener({
+    const { open } = createExternalUrlOpener({
       open: async (url) => {
         opened.push(url);
       },
@@ -18,7 +18,7 @@ describe("desktop opener", () => {
 
   it("does not hand non-web or relative URLs to the external owner", async () => {
     const opened: string[] = [];
-    const open = createExternalUrlOpener({
+    const { open } = createExternalUrlOpener({
       open: async (url) => {
         opened.push(url);
       },

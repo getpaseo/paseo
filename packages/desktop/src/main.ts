@@ -386,6 +386,8 @@ if (process.platform === "linux") {
   });
 }
 
+const externalUrlOpener = createExternalUrlOpener({ open: shell.openExternal });
+
 let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
   argv: process.argv,
   isDefaultApp: process.defaultApp,
@@ -884,6 +886,11 @@ async function createWindow(
   }
   setupDefaultContextMenu(mainWindow);
   setupDragDropPrevention(mainWindow);
+  mainWindow.webContents.setWindowOpenHandler((details) =>
+    externalUrlOpener.handleWindowOpen(details, (error) => {
+      log.warn("[window] failed to open external link", error);
+    }),
+  );
   mainWindow.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     if (
       !isPaseoBrowserWebviewAttach({
@@ -1141,8 +1148,7 @@ async function bootstrap(): Promise<void> {
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
   registerDialogHandlers();
   registerNotificationHandlers();
-  const openExternalUrl = createExternalUrlOpener({ open: shell.openExternal });
-  ipcMain.handle("paseo:opener:openUrl", (_event, value: unknown) => openExternalUrl(value));
+  ipcMain.handle("paseo:opener:openUrl", (_event, value: unknown) => externalUrlOpener.open(value));
   registerEditorTargetHandlers();
   registerBrowserAutomationIpc();
   browserProxy.registerIpc();
