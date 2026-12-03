@@ -2049,6 +2049,57 @@ export const en = {
         "This device is connected through Tailscale and will lose its connection to the host.",
       confirmAction: "Turn off",
     },
+    access: {
+      title: "Access",
+      passwordLabel: "Password",
+      passwordNotSetSummary: "Not set",
+      passwordNotSetHint: "Anyone with a pairing link can connect",
+      passwordSetSummary: "Set",
+      passwordSetHint: "Required for remote connections",
+      passwordEnvSummary: "Set by environment",
+      passwordEnvHint: "Controlled by PASEO_PASSWORD on this host",
+    },
+    password: {
+      setTitle: "Set password",
+      changeTitle: "Change password",
+      removeTitle: "Remove password",
+      setAction: "Set password",
+      setting: "Setting...",
+      saveAction: "Save password",
+      saving: "Saving...",
+      removeAction: "Remove password",
+      removing: "Removing...",
+      show: "Show password",
+      hide: "Hide password",
+      setInfo:
+        "Other remote devices disconnect immediately and will need this password. This device stays connected.",
+      changeInfo:
+        "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      removeWarning:
+        "Anyone with a pairing link or network access will be able to connect without a password.",
+      fields: {
+        current: "Current password",
+        new: "New password",
+        confirm: "Confirm password",
+        confirmNew: "Confirm new password",
+      },
+      errors: {
+        currentRequired: "Enter the current password.",
+        currentIncorrect: "Current password is incorrect.",
+        tooShort: "Use at least 8 characters.",
+        tooLong: "Password must be 72 bytes or fewer.",
+        mismatch: "Passwords do not match.",
+      },
+      toast: {
+        set: "Password set.",
+        setDisconnectedOne: "Password set. Disconnected 1 other device.",
+        setDisconnectedOther: "Password set. Disconnected {{count}} other devices.",
+        updated: "Password updated.",
+        updatedDisconnectedOne: "Password updated. Disconnected 1 other device.",
+        updatedDisconnectedOther: "Password updated. Disconnected {{count}} other devices.",
+        removed: "Password removed.",
+      },
+    },
     connected: {
       title: "Connected clients",
       thisDevice: "This device",
@@ -2279,6 +2330,8 @@ export const en = {
       hint: "Scan this QR code with Paseo on your phone, or copy the link below.",
       securityWarning:
         "Treat this pairing link like a password. Anyone with it can access this daemon.",
+      passwordProtected:
+        "Password required. Devices scanning this code will enter this host's password.",
       qrUnavailable: "QR code unavailable.",
       qrAccessibility: "Pairing QR code",
       retry: "Retry",
