@@ -858,6 +858,53 @@ describe("home search with excluded discovery paths", () => {
       }),
     ).resolves.toEqual([]);
   });
+
+  it("stops traversing remaining branches when aborted mid-search", async () => {
+    const abortHomeDir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "dir-mid-abort-")));
+    const branchCount = 20;
+    for (let index = 0; index < branchCount; index += 1) {
+      mkdirSync(path.join(abortHomeDir, `branch-${index}`, "level-1", "level-2", "target-match"), {
+        recursive: true,
+      });
+    }
+
+    const controller = new AbortController();
+    let fsRequests = 0;
+    // Wait until prepareSearchInput (realpath + stat) and the root readdir have run so the abort
+    // fires only after directory traversal is actively descending into child branches.
+    const abortAfterFsRequests = 4;
+    const hook = createHook({
+      init(_asyncId, type) {
+        if (type !== "FSREQPROMISE" && type !== "FSREQCALLBACK") return;
+        fsRequests += 1;
+        if (fsRequests === abortAfterFsRequests) {
+          controller.abort();
+        }
+      },
+    });
+    hook.enable();
+    try {
+      await expect(
+        searchDirectoryEntries({
+          root: abortHomeDir,
+          query: "target-match",
+          pathFormat: "absolute",
+          includeDirectories: true,
+          includeFiles: false,
+          pathQueryPolicy: "rooted",
+          rootAliases: ["~"],
+          signal: controller.signal,
+        }),
+      ).resolves.toEqual([]);
+    } finally {
+      hook.disable();
+      rmSync(abortHomeDir, { recursive: true, force: true });
+    }
+
+    expect(controller.signal.aborted).toBe(true);
+    expect(fsRequests).toBeGreaterThanOrEqual(abortAfterFsRequests);
+    expect(fsRequests).toBeLessThan(branchCount);
+  });
 });
 
 describe("rooted queries with a typed parent", () => {
