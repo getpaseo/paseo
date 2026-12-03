@@ -240,6 +240,19 @@ async function openToolDetails(badge: Locator): Promise<void> {
   await badge.getByRole("button").first().click();
 }
 
+test("shows the exit code when a completed shell call has no output", async ({ page }) => {
+  const agent = await createOverviewAgent(page, "Shell exit code");
+  try {
+    await openOverviewAgent(page, agent);
+    await agent.client.sendAgentMessage(agent.agentId, "Hold a running shell tool call for 0ms.");
+    const badge = page.getByTestId("tool-call-badge").filter({ hasText: "sleep 0" });
+    await openToolDetails(badge);
+    await expect(badge.getByText("exit 0", { exact: true })).toBeVisible();
+  } finally {
+    await agent.cleanup();
+  }
+});
+
 async function timelineRowOf(locator: Locator) {
   const row = await locator.locator("xpath=ancestor::*[@data-history-row-id][1]").elementHandle();
   if (!row) throw new Error("Expected the locator inside a timeline row");

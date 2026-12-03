@@ -153,12 +153,13 @@ function useDiffLines(detail: ToolCallDetail | undefined): DiffLine[] | undefine
 }
 
 interface ShellDetailProps {
-  command: string;
-  output: string | null | undefined;
+  detail: Extract<ToolCallDetail, { type: "shell" }>;
   ds: DetailStyles;
 }
 
-function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
+function ShellDetailSection({ detail, ds }: ShellDetailProps) {
+  const { t } = useTranslation();
+  const { command, output, exitCode } = detail;
   const normalizedCommand = command.replace(/\n+$/, "");
   const commandOutput = (output ?? "").replace(/^\n+/, "");
   const hasOutput = commandOutput.length > 0;
@@ -184,6 +185,11 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
                 {normalizedCommand}
                 {hasOutput ? `\n\n${commandOutput}` : ""}
               </Text>
+              {exitCode != null && (
+                <Text style={styles.rangeText}>
+                  {t("workspace.scripts.states.exitCode", { code: exitCode })}
+                </Text>
+              )}
             </View>
           </ScrollView>
         </DetailSectionBody>
@@ -463,9 +469,7 @@ function buildDetailSections(
 ): ReactNode[] {
   if (!detail) return [];
   if (detail.type === "shell") {
-    return [
-      <ShellDetailSection key="shell" command={detail.command} output={detail.output} ds={ds} />,
-    ];
+    return [<ShellDetailSection key="shell" detail={detail} ds={ds} />];
   }
   if (detail.type === "worktree_setup" || detail.type === "sub_agent") return [];
   if (detail.type === "edit") {
