@@ -122,6 +122,11 @@ export class SessionDelivery {
     return owner?.scope === this.scope ? owner : undefined;
   }
 
+  get currentRequestSource(): object | undefined {
+    const request = this.currentRequest;
+    return request?.active ? request.source.socket : undefined;
+  }
+
   get requestSignal(): AbortSignal {
     const request = this.currentRequest;
     if (!request) throw new Error("Operation has no requesting source");

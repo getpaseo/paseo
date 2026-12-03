@@ -1053,7 +1053,10 @@ export class Session {
   private inflightRequests = 0;
   private rejectedInflightRequests = 0;
   private rejectedInflightRequestsInBurst = 0;
-  private readonly signaledInflightRequestlessTypes = new Set<RequestlessInboundType>();
+  private readonly signaledInflightRequestlessTypesBySocket = new Map<
+    object,
+    Set<RequestlessInboundType>
+  >();
   private readonly signaledInflightDictationIds = new Set<string>();
   private inflightNoticeWindowStartedAt: number | null = null;
   private inflightLimitWarned: InflightLimit | null = null;
@@ -2902,7 +2905,7 @@ export class Session {
           this.inflightNoticeWindowStartedAt === null ||
           now - this.inflightNoticeWindowStartedAt > INFLIGHT_NOTICE_WINDOW_MS
         ) {
-          this.signaledInflightRequestlessTypes.clear();
+          this.signaledInflightRequestlessTypesBySocket.clear();
           this.signaledInflightDictationIds.clear();
           this.inflightNoticeWindowStartedAt = now;
         }
@@ -2929,8 +2932,15 @@ export class Session {
           }
         }
 
-        if (this.signaledInflightRequestlessTypes.has(requestType)) return;
-        this.signaledInflightRequestlessTypes.add(requestType);
+        const socket = noticeSource ?? this.delivery.currentRequestSource;
+        if (!socket) return;
+        const signaledTypes = this.signaledInflightRequestlessTypesBySocket.get(socket);
+        if (signaledTypes?.has(requestType)) return;
+        if (signaledTypes) {
+          signaledTypes.add(requestType);
+        } else {
+          this.signaledInflightRequestlessTypesBySocket.set(socket, new Set([requestType]));
+        }
         const notice: SessionOutboundMessage = {
           type: "rpc_error",
           payload: {
@@ -2980,7 +2990,7 @@ export class Session {
     this.inflightLimitWarned = null;
     this.rejectedInflightRequestsInBurst = 0;
     this.inflightNoticeWindowStartedAt = null;
-    this.signaledInflightRequestlessTypes.clear();
+    this.signaledInflightRequestlessTypesBySocket.clear();
     this.signaledInflightDictationIds.clear();
     this.sessionLogger.info(
       { clientId: this.clientId, rejectedInflightRequests },

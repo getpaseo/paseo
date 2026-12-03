@@ -4587,6 +4587,7 @@ describe("session workspace descriptors", () => {
   test("drops binary terminal input at the session cap and shares the JSON notice window", async () => {
     const pending = deferred<void>();
     const source = {};
+    const otherSource = {};
     const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
     const send = vi.fn();
     const getTerminal = vi.fn(() => ({
@@ -4606,6 +4607,7 @@ describe("session workspace descriptors", () => {
       },
     });
     session.updateClientCapabilities({ owned_subscriptions: true }, source);
+    session.updateClientCapabilities({ owned_subscriptions: true }, otherSource);
     const requests: Promise<void>[] = [];
 
     try {
@@ -4657,12 +4659,17 @@ describe("session workspace descriptors", () => {
       expect.soft(notices()).toMatchObject([notice]);
       expect.soft(notices()[0]?.source).toBe(source);
 
-      await session.handleMessage(
-        { type: "terminal_input", terminalId: "terminal", message: { type: "input", data: "x" } },
-        source,
-      );
+      const terminalInput = {
+        type: "terminal_input",
+        terminalId: "terminal",
+        message: { type: "input", data: "x" },
+      } as const;
+      await session.handleMessage(terminalInput, source);
       await session.handleBinaryFrame(frame, source);
-      expect(notices()).toMatchObject([notice]);
+      await session.handleMessage(terminalInput, otherSource);
+      await session.handleMessage(terminalInput, otherSource);
+      expect(notices()).toMatchObject([notice, { ...notice, source: otherSource }]);
+      expect(notices()[1]?.source).toBe(otherSource);
 
       pending.resolve(undefined);
       await Promise.all(requests);
