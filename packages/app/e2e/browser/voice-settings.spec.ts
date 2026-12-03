@@ -145,6 +145,31 @@ test("enters custom OpenAI-compatible model and voice ids from Voice settings", 
         voice: "ryan",
       });
     await expectSpeechSiteSummary(page, "Speaking", "OpenAI · qwen3-tts-flash");
+
+    const caseSheet = await openSpeechSite(page, "Speaking");
+    await selectOpenAiCustomValue(page, caseSheet, {
+      triggerTestId: "voice-openai-model-trigger",
+      searchPlaceholder: "Search or enter model ID...",
+      value: "TTS-1",
+    });
+    await selectOpenAiCustomValue(page, caseSheet, {
+      triggerTestId: "voice-openai-voice-trigger",
+      searchPlaceholder: "Search or enter voice ID...",
+      value: "Alloy",
+    });
+    await expect(caseSheet.getByTestId("voice-openai-model-trigger")).toHaveText("TTS-1");
+    await expect(caseSheet.getByTestId("voice-openai-voice-trigger")).toHaveText("Alloy");
+    await saveSpeechSite(caseSheet);
+    await expectSheetClosed(page);
+    await expect
+      .poll(() => readSpeechSite("voiceMode.tts"))
+      .toMatchObject({
+        provider: "openai",
+        baseUrl: BASE_URL,
+        model: "TTS-1",
+        voice: "Alloy",
+      });
+    await expectSpeechSiteSummary(page, "Speaking", "OpenAI · TTS-1");
   } finally {
     await resetSpeechSite("dictation.stt");
     await resetSpeechSite("voiceMode.tts");

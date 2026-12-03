@@ -70,4 +70,31 @@ describe("SettingsCombobox", () => {
     await waitFor(() => expect(onChange).toHaveBeenLastCalledWith("gpt-4o-transcribe"));
     expect(screen.getByTestId("model-combobox-trigger").textContent).toContain("gpt-4o-transcribe");
   });
+
+  it("preserves exact case when a custom value differs from a preset only by case", async () => {
+    const onChange = vi.fn();
+    render(<ControlledCombobox onChange={onChange} />);
+
+    fireEvent.click(screen.getByTestId("model-combobox-trigger"));
+    const input = await screen.findByPlaceholderText("Search or enter model ID...");
+    fireEvent.change(input, { target: { value: "GPT-4o-transcribe" } });
+
+    const customOption = await screen.findByRole("button", {
+      name: 'Use "GPT-4o-transcribe"',
+    });
+    expect(screen.getByRole("button", { name: "gpt-4o-transcribe" })).toBeTruthy();
+
+    fireEvent.click(customOption);
+
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith("GPT-4o-transcribe"));
+    expect(screen.getByTestId("model-combobox-trigger").textContent).toContain("GPT-4o-transcribe");
+
+    fireEvent.click(screen.getByTestId("model-combobox-trigger"));
+    const reopenedInput = await screen.findByPlaceholderText("Search or enter model ID...");
+    fireEvent.change(reopenedInput, { target: { value: "GPT-4o-transcribe" } });
+
+    expect(screen.queryByRole("button", { name: 'Use "GPT-4o-transcribe"' })).toBeNull();
+    expect(screen.getByRole("button", { name: "GPT-4o-transcribe" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "gpt-4o-transcribe" })).toBeTruthy();
+  });
 });
