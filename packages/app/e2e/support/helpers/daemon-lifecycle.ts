@@ -34,10 +34,13 @@ export async function restartDaemonInSettings(
 }
 
 export async function expectDaemonRestartFailed(page: Page, text: string) {
+  // The replacement can reconnect on a backoff of up to 30 seconds.
+  await expect(page.getByRole("button", { name: "Restart", exact: true })).toBeEnabled({
+    timeout: 45_000,
+  });
   const error = page.getByTestId("host-page-restart-error");
-  await expect(error).toBeVisible({ timeout: 30_000 });
+  await expect(error).toBeVisible();
   await expect(error).toContainText(text);
-  await expect(page.getByRole("button", { name: "Restart", exact: true })).toBeEnabled();
 }
 
 export async function expectDaemonRestartComplete(page: Page) {

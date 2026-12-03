@@ -216,8 +216,11 @@ export const EnrichedMarkdownText = ({
   const styles = useMemo(() => buildStyles(normalizedStyle), [normalizedStyle]);
 
   const lastChildStyles = useMemo(
-    () => buildStyles(lastChildStyle),
-    [lastChildStyle]
+    () => ({
+      ...buildStyles(lastChildStyle),
+      paragraphInList: styles.paragraphInList,
+    }),
+    [lastChildStyle, styles]
   );
 
   const wrapperStyle = useMemo<CSSProperties>(

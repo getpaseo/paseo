@@ -134,7 +134,10 @@ export const EnrichedMarkdownText = ({
   }), [katex, enableTaskListItemToggle, renderers]);
   const lastChildStyle = useMemo(() => allowTrailingMargin ? normalizedStyle : zeroTrailingMargins(normalizedStyle), [normalizedStyle, allowTrailingMargin]);
   const styles = useMemo(() => buildStyles(normalizedStyle), [normalizedStyle]);
-  const lastChildStyles = useMemo(() => buildStyles(lastChildStyle), [lastChildStyle]);
+  const lastChildStyles = useMemo(() => ({
+    ...buildStyles(lastChildStyle),
+    paragraphInList: styles.paragraphInList
+  }), [lastChildStyle, styles]);
   const wrapperStyle = useMemo(() => ({
     display: 'flex',
     flexDirection: 'column',
