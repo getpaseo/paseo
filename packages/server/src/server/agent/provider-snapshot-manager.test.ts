@@ -1,5 +1,13 @@
 import pino from "pino";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
@@ -29,6 +37,7 @@ import {
 } from "./provider-snapshot-manager.js";
 import { raceProviderRefreshAbort } from "./provider-refresh-deadline.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
+import { ClaudeAgentClient } from "./providers/claude/agent.js";
 import { getClaudeModels } from "./providers/claude/models.js";
 
 const TEST_CAPABILITIES = {
@@ -4206,4 +4215,141 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
     await manager.shutdown();
     manager.destroy();
   }
+});
+
+describe.skipIf(isPlatform("win32"))("Claude login state per workspace", () => {
+  const HELPER_SETTINGS = JSON.stringify({ apiKeyHelper: "echo paseo-test-helper" });
+
+  // Like Claude Code, the shim reads project settings from the cwd only, and the host is checked
+  // in the home directory, so HOME points into the fixture.
+  function createClaudeFixture(homeSettings?: string) {
+    const root = mkdtempSync(join(tmpdir(), "paseo-claude-login-"));
+    const claude = join(root, "claude");
+    const authLog = join(root, "auth-checks");
+    const previousHome = process.env.HOME;
+    process.env.HOME = join(root, "home");
+    mkdirSync(join(root, "home", ".claude"), { recursive: true });
+    if (homeSettings) writeFileSync(join(root, "home", ".claude", "settings.json"), homeSettings);
+    writeFileSync(
+      claude,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; exit 0; fi',
+        'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then',
+        `  echo >> '${authLog}'`,
+        "  if grep -q paseo-test-helper .claude/settings.json 2>/dev/null; then",
+        `    echo '{"loggedIn": true, "authMethod": "api_key_helper"}'; exit 0`,
+        "  fi",
+        `  echo '{"loggedIn": false, "authMethod": "none"}'; exit 1`,
+        "fi",
+        "exit 0",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(claude, 0o755);
+    let discoveries = 0;
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        claude: new ClaudeAgentClient({
+          logger: createTestLogger(),
+          runtimeSettings: {
+            command: { mode: "replace", argv: [claude] },
+            env: { CLAUDE_CONFIG_DIR: join(root, "config") },
+          },
+          resolveVersion: async () => "2.1.0",
+          resolveBinary: async () => claude,
+          discoverModels: async () => {
+            discoveries += 1;
+            return [];
+          },
+        }),
+      },
+    });
+    return {
+      read: (cwd?: string) => manager.getProvider({ provider: "claude", cwd, wait: true }),
+      workspace(name: string, settings?: string): string {
+        const cwd = join(root, name);
+        mkdirSync(join(cwd, ".claude"), { recursive: true });
+        if (settings) writeFileSync(join(cwd, ".claude", "settings.json"), settings);
+        return cwd;
+      },
+      discoveries: () => discoveries,
+      authChecks: () => (existsSync(authLog) ? readFileSync(authLog, "utf8").length : 0),
+      cleanup() {
+        manager.destroy();
+        if (previousHome === undefined) delete process.env.HOME;
+        else process.env.HOME = previousHome;
+        rmSync(root, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("keeps a logged-in workspace ready after the logged-out host was read", async () => {
+    const fixture = createClaudeFixture();
+    try {
+      expect(await fixture.read()).toMatchObject({ status: "error" });
+      const workspace = await fixture.read(fixture.workspace("helper", HELPER_SETTINGS));
+      expect(workspace).toMatchObject({ status: "ready" });
+      expect(workspace.models?.length).toBeGreaterThan(0);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  test("keeps the logged-out host in error after a logged-in workspace was read", async () => {
+    const fixture = createClaudeFixture();
+    try {
+      expect(await fixture.read(fixture.workspace("helper", HELPER_SETTINGS))).toMatchObject({
+        status: "ready",
+      });
+      const host = await fixture.read();
+      expect(host).toMatchObject({ status: "error" });
+      expect(host.models ?? []).toEqual([]);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  test("shares the host login and model discovery where a workspace cannot change login", async () => {
+    const fixture = createClaudeFixture();
+    try {
+      expect(await fixture.read(fixture.workspace("plain"))).toMatchObject({ status: "error" });
+      expect(
+        await fixture.read(fixture.workspace("permissions-only", '{"permissions":{}}')),
+      ).toMatchObject({ status: "error" });
+      expect(await fixture.read(fixture.workspace("first", HELPER_SETTINGS))).toMatchObject({
+        status: "ready",
+      });
+      expect(await fixture.read(fixture.workspace("second", HELPER_SETTINGS))).toMatchObject({
+        status: "ready",
+      });
+      expect(fixture.discoveries()).toBe(1);
+      // One check for the shared entry, one for each workspace with its own login.
+      expect(fixture.authChecks()).toBe(3);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  test("keeps a home-directory login off workspaces that share the host entry", async () => {
+    const hostFirst = createClaudeFixture(HELPER_SETTINGS);
+    try {
+      expect(await hostFirst.read()).toMatchObject({ status: "ready" });
+      expect(await hostFirst.read(hostFirst.workspace("plain"))).toMatchObject({
+        status: "error",
+      });
+    } finally {
+      hostFirst.cleanup();
+    }
+    const workspaceFirst = createClaudeFixture(HELPER_SETTINGS);
+    try {
+      expect(await workspaceFirst.read(workspaceFirst.workspace("plain"))).toMatchObject({
+        status: "error",
+      });
+      expect(await workspaceFirst.read()).toMatchObject({ status: "ready" });
+    } finally {
+      workspaceFirst.cleanup();
+    }
+  });
 });
