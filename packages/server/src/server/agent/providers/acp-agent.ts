@@ -2107,6 +2107,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private fallbackAssistantMessageId: string | null = null;
   private closed = false;
   private streamFailure: ProviderStreamLimitError | null = null;
+  private streamFailurePromise: Promise<never> | null = null;
   private historyPending = false;
   private historyRuntimeReleased = false;
   private replayingHistory = false;
@@ -3559,6 +3560,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
 
     this.streamFailure = null;
+    let rejectStreamFailure!: (error: ProviderStreamLimitError) => void;
+    const streamFailurePromise = new Promise<never>((_resolve, reject) => {
+      rejectStreamFailure = reject;
+    });
+    streamFailurePromise.catch(() => undefined);
+    this.streamFailurePromise = streamFailurePromise;
     const stream = createLoggedNdJsonStream(
       Writable.toWeb(child.stdin),
       Readable.toWeb(child.stdout),
@@ -3568,6 +3575,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         closeOnStreamLimit: true,
         onStreamLimit: (error) => {
           this.streamFailure ??= error;
+          rejectStreamFailure(error);
           void this.terminateSessionChildQuietly(child);
         },
       },
@@ -3606,17 +3614,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     if (this.streamFailure) {
       throw this.streamFailure;
     }
-    const closed = this.connection?.closed;
+    const streamFailurePromise = this.streamFailurePromise;
     try {
-      if (!closed) {
+      if (!streamFailurePromise) {
         return await request();
       }
-      return await Promise.race([
-        request(),
-        closed.then(() => {
-          throw this.streamFailure ?? new Error(describeACPDisconnect(this.child));
-        }),
-      ]);
+      return await Promise.race([request(), streamFailurePromise]);
     } catch (error) {
       throw toACPRequestError(error);
     }

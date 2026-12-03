@@ -283,6 +283,10 @@ export function createBoundedNdJsonStream<TMessage>(
         controller.close();
       } catch (error) {
         if (cancelled || errored) return;
+        if (options.closeOnStreamLimit) {
+          controller.close();
+          return;
+        }
         controller.error(streamLimitError ?? error);
       } finally {
         if (inputReader === reader) {

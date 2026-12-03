@@ -100,4 +100,22 @@ describe("createBoundedNdJsonStream", () => {
     expect(limitErrors).toHaveLength(1);
     reader.releaseLock();
   });
+
+  it("closes readable cleanly instead of erroring on underlying read errors when closeOnStreamLimit is enabled", async () => {
+    const output = new TransformStream<Uint8Array, Uint8Array>();
+    const input = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("Premature close"));
+      },
+    });
+    const stream = createBoundedNdJsonStream<Record<string, unknown>>(
+      output.writable as never,
+      input as never,
+      { closeOnStreamLimit: true },
+    );
+    const reader = stream.readable.getReader();
+
+    await expect(reader.read()).resolves.toEqual({ value: undefined, done: true });
+    reader.releaseLock();
+  });
 });
