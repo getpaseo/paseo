@@ -1578,7 +1578,7 @@ test(
       source: { kind: "directory", path: a.staticDir },
     });
     const parent = await workspace.agents.create({
-      config: { provider: "claude/claude-test" },
+      config: { provider: "claude/claude-test", modeId: "bypassPermissions" },
       title: "Fleet parent",
     });
     const mcp = new Client({ name: "fleet-delegation", version: "1" });

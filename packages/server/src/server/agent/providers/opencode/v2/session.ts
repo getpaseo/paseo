@@ -559,7 +559,16 @@ export class OpenCodeV2Session implements AgentSession {
   interrupt() {
     return this.turns.interrupt();
   }
-  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+  revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.revert({ messageId: input.messageId, files: true });
+  }
+  revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.revert({ messageId: input.messageId, files: false });
+  }
+  private async revert(input: {
+    messageId: string;
+    files: boolean;
+  }): Promise<ConversationRewindCut> {
     try {
       await this.interrupt();
       await this.reconnectIfExited();
@@ -570,7 +579,7 @@ export class OpenCodeV2Session implements AgentSession {
     await this.client.session.revert.stage({
       sessionID: this.id,
       messageID: input.messageId,
-      files: true,
+      files: input.files,
     });
     await this.client.session.revert.commit({ sessionID: this.id });
     return { kind: "at_target" };

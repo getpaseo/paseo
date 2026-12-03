@@ -2,8 +2,13 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import { z } from "zod";
 import {
+  DaemonAuthenticationError,
   DaemonClient,
   DaemonConnectionError,
+  DaemonHelloRejectedError,
+  getDaemonAuthFailureReason,
+  getDaemonHelloRejection,
+  normalizeHelloRejection,
   supportsUsageReports,
   type DaemonClientTrace,
   type CreateAgentRequestOptions,
@@ -104,11 +109,18 @@ function createMockTransport() {
   return {
     transport,
     sent,
-    triggerOpen: (options?: { preserveSent?: boolean; features?: Record<string, boolean> }) => {
+    triggerOpen: (options?: {
+      preserveSent?: boolean;
+      features?: Record<string, boolean>;
+      skipServerInfo?: boolean;
+    }) => {
       onOpen();
       if (!options?.preserveSent) {
         // Ignore HELLO handshake payloads in assertions.
         sent.length = 0;
+      }
+      if (options?.skipServerInfo) {
+        return;
       }
       onMessage(
         JSON.stringify({
@@ -1030,6 +1042,175 @@ test("stops reconnecting after a password rejection on an established connection
   socket.triggerClose({ code: 4003, reason: "Incorrect password" });
   await new Promise((resolve) => setTimeout(resolve, 30));
   expect(client.authFailureReason).toBe("incorrect_password");
+  expect(client.helloRejection).toEqual({
+    reason: "incorrect_password",
+    accepts: [],
+  });
+  expect(attempts).toBe(1);
+});
+
+test("normalizeHelloRejection sanitizes, bounds, deduplicates, and clears legacy incompatible_protocol accepts", () => {
+  const sanitized = normalizeHelloRejection({
+    reason: `  ${"r".repeat(80)}  `,
+    accepts: [
+      " password ",
+      "password",
+      "",
+      "   ",
+      "invite",
+      ...Array.from({ length: 20 }, (_, i) => `kind_${i}_${"x".repeat(70)}`),
+    ],
+    message:
+      "Line 1\n\t\u001b[31mVisit https://evil.test\u001b[0m \u202E\u200B\u061C\uFEFF\u0007  now",
+  });
+
+  expect([...sanitized.reason]).toHaveLength(64);
+  expect(sanitized.accepts).toHaveLength(16);
+  expect(sanitized.accepts[0]).toBe("password");
+  expect(sanitized.accepts[1]).toBe("invite");
+  expect([...sanitized.accepts[2]]).toHaveLength(64);
+  expect(sanitized.message).toBe("Line 1 Visit https://evil.test now");
+
+  const truncated = normalizeHelloRejection({
+    reason: "maintenance",
+    accepts: [],
+    message: "🚀".repeat(250),
+  });
+  expect(truncated.message).toBeDefined();
+  expect([...truncated.message!]).toHaveLength(200);
+  expect(truncated.message!.endsWith("…")).toBe(true);
+
+  const blankMessage = normalizeHelloRejection({
+    reason: "maintenance",
+    message: "  \u202E\u200B\n\r\t  ",
+  });
+  expect(blankMessage.message).toBeUndefined();
+
+  const legacyIncompatible = normalizeHelloRejection({
+    reason: "incompatible_protocol",
+    accepts: ["password"],
+    message: "ignored or kept",
+  });
+  expect(legacyIncompatible.accepts).toEqual([]);
+});
+
+test("stops reconnecting and rejects connect() on incompatible_protocol even with legacy accepts", async () => {
+  const socket = createMockTransport();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_incompatible_protocol_test",
+    reconnect: { enabled: true, baseDelayMs: 1, maxDelayMs: 1 },
+    transportFactory: () => {
+      attempts += 1;
+      return socket.transport;
+    },
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  socket.triggerOpen({ skipServerInfo: true });
+  socket.triggerMessage(
+    JSON.stringify({
+      type: "hello.rejected",
+      reason: "incompatible_protocol",
+      accepts: ["password"],
+    }),
+  );
+  socket.triggerClose({ code: 4003, reason: "Incompatible protocol version" });
+
+  const error = await connectPromise.catch((caught: unknown) => caught);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  expect(error).toBeInstanceOf(DaemonHelloRejectedError);
+  expect(error).not.toBeInstanceOf(DaemonAuthenticationError);
+  expect(getDaemonAuthFailureReason(error)).toBeNull();
+  expect(getDaemonHelloRejection(error)).toEqual({
+    reason: "incompatible_protocol",
+    accepts: [],
+  });
+  expect(client.authFailureReason).toBeNull();
+  expect(client.helloRejection).toEqual({
+    reason: "incompatible_protocol",
+    accepts: [],
+  });
+  expect(attempts).toBe(1);
+});
+
+test("stops reconnecting and surfaces sanitized rejection for unknown future reasons", async () => {
+  const socket = createMockTransport();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_future_reason_test",
+    reconnect: { enabled: true, baseDelayMs: 1, maxDelayMs: 1 },
+    transportFactory: () => {
+      attempts += 1;
+      return socket.transport;
+    },
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  socket.triggerOpen({ skipServerInfo: true });
+  socket.triggerMessage(
+    JSON.stringify({
+      type: "hello.rejected",
+      reason: "pairing_required",
+      accepts: ["invite"],
+      message: "Re-pair\nvia QR \u202E",
+    }),
+  );
+  socket.triggerClose({ code: 4401, reason: "Pairing required" });
+
+  const error = await connectPromise.catch((caught: unknown) => caught);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  expect(error).toBeInstanceOf(DaemonHelloRejectedError);
+  expect(getDaemonHelloRejection(error)).toEqual({
+    reason: "pairing_required",
+    accepts: ["invite"],
+    message: "Re-pair via QR",
+  });
+  expect(client.helloRejection).toEqual({
+    reason: "pairing_required",
+    accepts: ["invite"],
+    message: "Re-pair via QR",
+  });
+  expect(client.authFailureReason).toBeNull();
+  expect(attempts).toBe(1);
+});
+
+test("synthesizes helloRejection from legacy incompatible protocol close frame and halts reconnect", async () => {
+  const socket = createMockTransport();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_legacy_close_incompatible",
+    reconnect: { enabled: true, baseDelayMs: 1, maxDelayMs: 1 },
+    transportFactory: () => {
+      attempts += 1;
+      return socket.transport;
+    },
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  socket.triggerOpen({ skipServerInfo: true });
+  socket.triggerClose({ code: 4003, reason: "Incompatible protocol version" });
+
+  const error = await connectPromise.catch((caught: unknown) => caught);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  expect(error).toBeInstanceOf(DaemonHelloRejectedError);
+  expect(getDaemonHelloRejection(error)).toEqual({
+    reason: "incompatible_protocol",
+    accepts: [],
+  });
+  expect(client.helloRejection).toEqual({
+    reason: "incompatible_protocol",
+    accepts: [],
+  });
   expect(attempts).toBe(1);
 });
 
@@ -1159,6 +1340,7 @@ test("advertises client capabilities in hello", async () => {
       workspace_setup_blocked: true,
       workspace_setup_observation: true,
       hello_rejection: true,
+      evolvable_hello_rejection: true,
       background_agents: true,
       browser_host: {
         supportedCommands: ["list_tabs"],

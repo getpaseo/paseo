@@ -2090,6 +2090,57 @@ export const it: TranslationResources = {
       confirmMessage: "Questo dispositivo usa Tailscale e perderà la connessione all'host.",
       confirmAction: "Disattiva",
     },
+    access: {
+      title: "Accesso",
+      passwordLabel: "Password",
+      passwordNotSetSummary: "Non impostata",
+      passwordNotSetHint: "Chiunque abbia un link di associazione può connettersi",
+      passwordSetSummary: "Impostata",
+      passwordSetHint: "Richiesta per le connessioni remote",
+      passwordEnvSummary: "Impostata tramite variabile d’ambiente",
+      passwordEnvHint: "Gestita dalla variabile PASEO_PASSWORD su questo host",
+    },
+    password: {
+      setTitle: "Imposta password",
+      changeTitle: "Cambia password",
+      removeTitle: "Rimuovi password",
+      setAction: "Imposta password",
+      setting: "Impostazione in corso...",
+      saveAction: "Salva password",
+      saving: "Salvataggio in corso...",
+      removeAction: "Rimuovi password",
+      removing: "Rimozione in corso...",
+      show: "Mostra password",
+      hide: "Nascondi password",
+      setInfo:
+        "Gli altri dispositivi remoti verranno scollegati subito e dovranno usare questa password. Questo dispositivo rimarrà connesso.",
+      changeInfo:
+        "Gli altri dispositivi remoti verranno scollegati subito e dovranno usare la nuova password. Questo dispositivo rimarrà connesso.",
+      removeWarning:
+        "Chiunque abbia un link di associazione o accesso alla rete potrà connettersi senza password.",
+      fields: {
+        current: "Password attuale",
+        new: "Nuova password",
+        confirm: "Conferma password",
+        confirmNew: "Conferma nuova password",
+      },
+      errors: {
+        currentRequired: "Inserisci la password attuale.",
+        currentIncorrect: "La password attuale è errata.",
+        tooShort: "Usa almeno 8 caratteri.",
+        tooLong: "La password può occupare al massimo 72 byte.",
+        mismatch: "Le password non coincidono.",
+      },
+      toast: {
+        set: "Password impostata.",
+        setDisconnectedOne: "Password impostata. Scollegato 1 altro dispositivo.",
+        setDisconnectedOther: "Password impostata. Scollegati altri {{count}} dispositivi.",
+        updated: "Password aggiornata.",
+        updatedDisconnectedOne: "Password aggiornata. Scollegato 1 altro dispositivo.",
+        updatedDisconnectedOther: "Password aggiornata. Scollegati altri {{count}} dispositivi.",
+        removed: "Password rimossa.",
+      },
+    },
     connected: {
       title: "Client connessi",
       thisDevice: "Questo dispositivo",
@@ -2154,6 +2205,51 @@ export const it: TranslationResources = {
       minutesAgo: "{{count}} min fa",
       hoursAgo: "{{count}} h fa",
       daysAgo: "{{count}} gg fa",
+    },
+  },
+  hostRefusal: {
+    passwordRequired: {
+      title: "Password richiesta",
+      description: "Inserisci la password di questo host per connetterti.",
+    },
+    incorrectPassword: {
+      title: "Password errata",
+      description: "Questo host ha rifiutato la password salvata.",
+    },
+    updateRequired: {
+      title: "Aggiorna Paseo per connetterti",
+      incompatibleDescription: "Questo host richiede una versione più recente di Paseo.",
+      unsupportedAuthDescription:
+        "Questo host richiede un metodo di accesso che questa versione di Paseo non supporta.",
+    },
+    pairingRequired: {
+      title: "Associazione richiesta",
+      description: "Associa di nuovo questo dispositivo all’host per connetterti.",
+    },
+    refusedByHost: {
+      title: "Connessione rifiutata da {{hostName}}",
+      description: "Controlla le impostazioni di questo host e riprova.",
+    },
+    messageFromHost: "Messaggio da {{hostName}}: «{{message}}»",
+    shortStatus: {
+      passwordRequired: "Password richiesta",
+      updateRequired: "Aggiornamento richiesto",
+      pairingRequired: "Associazione richiesta",
+      refused: "Connessione rifiutata",
+    },
+    actions: {
+      enterPassword: "Inserisci password",
+      pairLink: "Incolla link di associazione",
+      scanQr: "Scansiona codice QR",
+      checkForUpdates: "Controlla aggiornamenti",
+    },
+    passwordSheet: {
+      title: "Password per {{hostName}}",
+      label: "Password",
+      placeholder: "Inserisci la password dell’host",
+      connect: "Connetti",
+      connecting: "Connessione in corso...",
+      requiredError: "Inserisci una password per continuare.",
     },
   },
   pairing: {
@@ -2322,6 +2418,8 @@ export const it: TranslationResources = {
       hint: "Scansiona questo codice QR con Paseo sul telefono oppure copia il link qui sotto.",
       securityWarning:
         "Tratta questo link di associazione come una password. Chiunque lo possieda può accedere a questo daemon.",
+      passwordProtected:
+        "Password richiesta. Dopo aver scansionato questo codice, dovrai inserire la password dell’host.",
       qrUnavailable: "Codice QR non disponibile.",
       qrAccessibility: "Codice QR di associazione",
       retry: "Riprova",
@@ -2900,10 +2998,18 @@ export const it: TranslationResources = {
       title: "Generali",
       sending: "Invio",
       setup: {
-        label: "Configurazione iniziale",
+        label: "Configurazione",
+        description: "Avvia di nuovo la guida introduttiva",
+        action: "Mostra",
+      },
+      pluginExecutionBypass: {
+        label: "Esegui i plugin senza chiedere conferma",
         description:
-          "Rivedi la configurazione di aspetto, provider, progetti e associazione del telefono",
-        action: "Mostra di nuovo la configurazione",
+          "Qualsiasi host connesso può eseguire il codice dei plugin in Paseo e accedere agli altri host",
+        confirmTitle: "Eseguire i plugin senza chiedere conferma?",
+        confirmMessage:
+          "Qualsiasi host connesso può eseguire il codice dei plugin in Paseo e accedere agli altri host connessi. Attiva questa opzione solo se ti fidi di tutti gli host a cui ti connetti.",
+        confirmAction: "Attiva",
       },
       browserData: {
         title: "Dati del browser",

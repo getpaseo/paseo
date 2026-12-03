@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react-native";
 import type { TFunction } from "i18next";
+import { useIsFocused } from "expo-router/react-navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
@@ -36,6 +37,7 @@ import {
 } from "@/screens/settings/terminal-profile-edit-modal";
 import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section";
 import { ConnectedDevicesView } from "@/devices";
+import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { useHostFeature } from "@/runtime/host-features";
@@ -58,6 +60,7 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
 import { resolveAppVersion } from "@/utils/app-version";
 import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
+import { HostRefusalAlert } from "@/hosts/host-refusal-alert";
 import { ICON_SIZE } from "@/styles/theme";
 import type { Theme } from "@/styles/theme";
 import { useProviderIcon } from "@/components/provider-icons";
@@ -211,8 +214,23 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
 }
 
 export function HostConnectionError({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
+  const isFocused = useIsFocused();
+  useActiveRefusalHost(serverId, isFocused);
   const snapshot = useHostRuntimeSnapshot(serverId);
+  const host = useHostProfile(serverId);
+  const hostName = host?.label?.trim() || serverId;
+  if (snapshot?.helloRejection) {
+    return (
+      <View style={styles.connectionError}>
+        <HostRefusalAlert
+          serverId={serverId}
+          hostName={hostName}
+          rejection={snapshot.helloRejection}
+          testID="host-connection-error"
+        />
+      </View>
+    );
+  }
   const lastError = snapshot?.lastError ?? null;
   const connectionError =
     typeof lastError === "string" && lastError.trim().length > 0 ? lastError.trim() : null;
@@ -223,7 +241,6 @@ export function HostConnectionError({ serverId }: { serverId: string }) {
         size="sm"
         variant="error"
         title={connectionError}
-        description={snapshot?.authFailureReason ? t("settings.host.password.guidance") : undefined}
         testID="host-connection-error"
       />
     </View>
@@ -237,7 +254,12 @@ export function HostDevicesPage({ serverId }: { serverId: string }) {
     return <HostNotFound />;
   }
 
-  return <ConnectedDevicesView serverId={serverId} />;
+  return (
+    <View>
+      <HostConnectionError serverId={serverId} />
+      <ConnectedDevicesView serverId={serverId} />
+    </View>
+  );
 }
 
 export function HostToolsPage({ serverId }: { serverId: string }) {

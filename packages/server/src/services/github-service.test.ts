@@ -163,6 +163,9 @@ if [ "$1" = "auth" ] && [ "$2" = "status" ] && [ "$3" = "--hostname" ]; then
       ;;
   esac
 fi
+if [ "$1" = "repo" ] && [ "$2" = "set-default" ]; then
+  exit 0
+fi
 if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
   echo '{"owner":{"login":"acme"},"name":"repo"}'
   exit 0
@@ -4924,6 +4927,89 @@ describe("ForgeService", () => {
     ]);
   });
 
+  it.each([
+    {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+    {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: null,
+      expectedBase: "fork-owner/repo",
+      expectedHead: "feature",
+    },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "acme",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "feature",
+    },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+  ])(
+    "creates a PR in $expectedBase from $originOwner/repo with selected base $selectedBase",
+    async ({ originOwner, currentOriginOwner, selectedBase, expectedBase, expectedHead }) => {
+      const cwd = mkdtempSync(join(tmpdir(), "gh-fork-pr-"));
+      try {
+        execFileSync("git", ["init", "-q"], { cwd });
+        execFileSync(
+          "git",
+          ["remote", "add", "origin", `https://github.com/${originOwner}/repo.git`],
+          {
+            cwd,
+          },
+        );
+        execFileSync("git", ["remote", "add", "upstream", "https://github.com/acme/repo.git"], {
+          cwd,
+        });
+        const calls: string[][] = [];
+        const service = createGitHubService({
+          resolveRepoHost: async () => null,
+          runner: async (args) => {
+            calls.push(args);
+            if (args[1] === "set-default") {
+              return { stdout: selectedBase ?? "", stderr: "" };
+            }
+            const result =
+              args[0] === "repo" && args[1] === "view" && args[2] === `${originOwner}/repo`
+                ? { owner: { login: currentOriginOwner }, name: "repo" }
+                : {
+                    number: 7,
+                    url: "https://api.github.com/repos/acme/repo/pulls/7",
+                    html_url: "https://github.com/acme/repo/pull/7",
+                  };
+            return { stdout: JSON.stringify(result), stderr: "" };
+          },
+        });
+        await service.createPullRequest({ cwd, title: "Update", base: "main", head: "feature" });
+        expect(calls.at(-1)).toEqual([
+          "api",
+          "-X",
+          "POST",
+          `repos/${expectedBase}/pulls`,
+          "-f",
+          "title=Update",
+          "-f",
+          `head=${expectedHead}`,
+          "-f",
+          "base=main",
+        ]);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("routes gh calls to the resolved GitHub Enterprise host via GH_HOST", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
@@ -4987,7 +5073,7 @@ describe("ForgeService", () => {
         expect(readFakeGitHubCliLog(fixture.logPath)).toEqual(
           expect.arrayContaining([
             "auth status --hostname github.acme.internal|",
-            "repo view --json owner,name,parent,defaultBranchRef|github.acme.internal",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );
@@ -5032,7 +5118,7 @@ describe("ForgeService", () => {
         ).toHaveLength(2);
         expect(log).toEqual(
           expect.arrayContaining([
-            "repo view --json owner,name,parent,defaultBranchRef|github.acme.internal",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );

@@ -11,6 +11,7 @@ import { getActiveTabTestId } from "../support/helpers/launcher";
 import type { Page, Locator } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
@@ -188,6 +189,7 @@ export default function contribute(client) {
         run: async () => {
           await page.setViewportSize({ width: 1280, height: 1000 });
           await openAgentRoute(page, agent);
+          await approveClientPluginsInUi(page, ["reply-fold-e2e"]);
           await expectComposerVisible(page);
           for (const width of [1280, 390]) {
             await page.setViewportSize({ width, height: 1000 });

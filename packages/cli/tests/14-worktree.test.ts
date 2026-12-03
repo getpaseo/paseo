@@ -181,7 +181,7 @@ const git = promisify(execFile);
 let daemon: TestDaemonContext | undefined;
 try {
   await mkdir(repo);
-  await git("git", ["init", repo]);
+  await git("git", ["init", "-b", "main", repo]);
   await git("git", [
     "-C",
     repo,
@@ -235,6 +235,29 @@ try {
     assert.notStrictEqual(result.exitCode, 0);
     assert.strictEqual(JSON.parse(result.stderr).error.code, "WORKTREE_NOT_FOUND", result.stderr);
   }
+
+  const created = await runPaseoCli(
+    daemon,
+    [
+      "worktree",
+      "create",
+      "--cwd",
+      "./repository",
+      "--mode",
+      "branch-off",
+      "--new-branch",
+      "topic",
+      "--base",
+      "main",
+      "--json",
+    ],
+    { cwd: fixtureDir },
+  );
+  assert.strictEqual(created.exitCode, 0, created.stderr);
+  const { worktreePath } = JSON.parse(created.stdout);
+  const source = await git("git", ["-C", repo, "rev-parse", "HEAD"]);
+  const checkout = await git("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
+  assert.strictEqual(checkout.stdout, source.stdout);
 } finally {
   try {
     await daemon?.stop();

@@ -2040,6 +2040,58 @@ export const ja: TranslationResources = {
       confirmMessage: "このデバイスは Tailscale 経由で接続しているため、ホストとの接続が切れます。",
       confirmAction: "オフにする",
     },
+    access: {
+      title: "アクセス",
+      passwordLabel: "パスワード",
+      passwordNotSetSummary: "未設定",
+      passwordNotSetHint: "ペアリングリンクを知る誰でも接続できます",
+      passwordSetSummary: "設定済み",
+      passwordSetHint: "リモート接続に必須",
+      passwordEnvSummary: "環境変数で設定",
+      passwordEnvHint: "このホストの PASEO_PASSWORD で管理されています",
+    },
+    password: {
+      setTitle: "パスワードを設定",
+      changeTitle: "パスワードを変更",
+      removeTitle: "パスワードを削除",
+      setAction: "パスワードを設定",
+      setting: "設定中...",
+      saveAction: "パスワードを保存",
+      saving: "保存中...",
+      removeAction: "パスワードを削除",
+      removing: "削除中...",
+      show: "パスワードを表示",
+      hide: "パスワードを隠す",
+      setInfo:
+        "他のリモートデバイスは即座に切断され、このパスワードが必要になります。このデバイスは接続を維持します。",
+      changeInfo:
+        "他のリモートデバイスは即座に切断され、新しいパスワードが必要になります。このデバイスは接続を維持します。",
+      removeWarning:
+        "ペアリングリンクまたはネットワークアクセスを持つ誰でもパスワードなしで接続できるようになります。",
+      fields: {
+        current: "現在のパスワード",
+        new: "新しいパスワード",
+        confirm: "パスワードの確認",
+        confirmNew: "新しいパスワードの確認",
+      },
+      errors: {
+        currentRequired: "現在のパスワードを入力してください。",
+        currentIncorrect: "現在のパスワードが正しくありません。",
+        tooShort: "8文字以上入力してください。",
+        tooLong: "パスワードは72バイト以下にしてください。",
+        mismatch: "パスワードが一致しません。",
+      },
+      toast: {
+        set: "パスワードを設定しました。",
+        setDisconnectedOne: "パスワードを設定しました。他の1台のデバイスを切断しました。",
+        setDisconnectedOther: "パスワードを設定しました。他の{{count}}台のデバイスを切断しました。",
+        updated: "パスワードを更新しました。",
+        updatedDisconnectedOne: "パスワードを更新しました。他の1台のデバイスを切断しました。",
+        updatedDisconnectedOther:
+          "パスワードを更新しました。他の{{count}}台のデバイスを切断しました。",
+        removed: "パスワードを削除しました。",
+      },
+    },
     connected: {
       title: "接続中のクライアント",
       thisDevice: "このデバイス",
@@ -2104,6 +2156,51 @@ export const ja: TranslationResources = {
       minutesAgo: "{{count}}分前",
       hoursAgo: "{{count}}時間前",
       daysAgo: "{{count}}日前",
+    },
+  },
+  hostRefusal: {
+    passwordRequired: {
+      title: "パスワードが必要です",
+      description: "接続するにはこのホストのパスワードを入力してください。",
+    },
+    incorrectPassword: {
+      title: "パスワードが正しくありません",
+      description: "保存されたパスワードがこのホストによって拒否されました。",
+    },
+    updateRequired: {
+      title: "接続するにはPaseoを更新してください",
+      incompatibleDescription: "このホストには新しいバージョンのPaseoが必要です。",
+      unsupportedAuthDescription:
+        "このホストには、このバージョンのPaseoでサポートされていないサインイン方法が必要です。",
+    },
+    pairingRequired: {
+      title: "ペアリングが必要です",
+      description: "接続するには、このデバイスをホストと再度ペアリングしてください。",
+    },
+    refusedByHost: {
+      title: "{{hostName}} によって接続が拒否されました",
+      description: "このホストの設定を確認して、もう一度お試しください。",
+    },
+    messageFromHost: "{{hostName}} からのメッセージ: 「{{message}}」",
+    shortStatus: {
+      passwordRequired: "パスワードが必要",
+      updateRequired: "更新が必要",
+      pairingRequired: "ペアリングが必要",
+      refused: "拒否されました",
+    },
+    actions: {
+      enterPassword: "パスワードを入力",
+      pairLink: "ペアリングリンクを貼り付け",
+      scanQr: "QRコードをスキャン",
+      checkForUpdates: "アップデートを確認",
+    },
+    passwordSheet: {
+      title: "{{hostName}} のパスワード",
+      label: "パスワード",
+      placeholder: "ホストのパスワードを入力",
+      connect: "接続",
+      connecting: "接続中...",
+      requiredError: "続行するにはパスワードを入力してください。",
     },
   },
   pairing: {
@@ -2272,6 +2369,8 @@ export const ja: TranslationResources = {
       hint: "スマートフォンのPaseoでこのQRコードをスキャンするか、以下のリンクをコピーしてください。",
       securityWarning:
         "このペアリングリンクはパスワードと同様に扱ってください。リンクを知っている人は誰でもこのデーモンにアクセスできます。",
+      passwordProtected:
+        "パスワードが必要です。このコードをスキャンしたデバイスはこのホストのパスワードを入力します。",
       qrUnavailable: "QRコードが利用できません。",
       qrAccessibility: "ペアリング QR コード",
       retry: "再試行",
@@ -2805,10 +2904,18 @@ export const ja: TranslationResources = {
       title: "一般",
       sending: "送信",
       setup: {
-        label: "初回セットアップ",
+        label: "セットアップ",
+        description: "ようこそガイドをもう一度開く",
+        action: "表示",
+      },
+      pluginExecutionBypass: {
+        label: "確認せずにプラグインを実行",
         description:
-          "外観、プロバイダー、プロジェクト、スマートフォンのペアリングをもう一度設定します",
-        action: "セットアップを再表示",
+          "接続中のどのホストも Paseo 内でプラグインコードを実行し、他のホストにアクセスできます",
+        confirmTitle: "確認せずにプラグインを実行しますか？",
+        confirmMessage:
+          "接続中のどのホストも Paseo 内でプラグインコードを実行し、接続中の他のホストにアクセスできます。接続するすべてのホストを信頼する場合にのみオンにしてください。",
+        confirmAction: "オンにする",
       },
       browserData: {
         title: "ブラウザーデータ",

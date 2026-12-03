@@ -178,9 +178,9 @@ the switch. Promoting the switch cuts the running turn once the target is known 
 already on the target takes the message and its settings as a plain prompt. A switch that fails keeps
 the message and holds the queue; the reason is in the daemon log.
 
-The queue is saved in `$PASEO_HOME/agent-queues/` ([data model](data-model.md#directory-layout)),
+The queue is saved in `$PASEO_HOME/paseo.db` ([data model](data-model.md#agent-message-queues)),
 and a message is saved before its receipt is sent. Inline images are first saved as uploads, so the
-queue file holds references. An empty message is refused, and a recipient holds at most 100
+queue holds references. An empty message is refused, and a recipient holds at most 100
 messages.
 
 A message is marked `dispatching` before the provider can receive it and removed when the provider
@@ -450,7 +450,7 @@ the message is queued, so any device can open a row's attachments.
 
 Rows take these commands:
 
-- **Send now** promotes the row with your send behavior setting: `steer`, otherwise `interrupt`.
+- **Send now** promotes the row as `interrupt` when your send behavior setting is `interrupt`, and as `steer` otherwise (including `queue`, where the row is already waiting and Send now should not cancel the turn).
 - **Edit** is offered on your own messages only. It withdraws the row, then replaces the composer
   draft with its text and attachments, and stages the row's provider switch again. If the host
   already started sending the row, the draft stays as it is.

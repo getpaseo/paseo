@@ -2056,6 +2056,57 @@ export const ru: TranslationResources = {
       confirmMessage: "Это устройство подключено через Tailscale и потеряет соединение с хостом.",
       confirmAction: "Выключить",
     },
+    access: {
+      title: "Доступ",
+      passwordLabel: "Пароль",
+      passwordNotSetSummary: "Не задан",
+      passwordNotSetHint: "Подключиться может любой, у кого есть ссылка для сопряжения",
+      passwordSetSummary: "Задан",
+      passwordSetHint: "Требуется для удалённых подключений",
+      passwordEnvSummary: "Задан через окружение",
+      passwordEnvHint: "Управляется переменной PASEO_PASSWORD на этом хосте",
+    },
+    password: {
+      setTitle: "Задать пароль",
+      changeTitle: "Изменить пароль",
+      removeTitle: "Удалить пароль",
+      setAction: "Задать пароль",
+      setting: "Сохранение...",
+      saveAction: "Сохранить пароль",
+      saving: "Сохранение...",
+      removeAction: "Удалить пароль",
+      removing: "Удаление...",
+      show: "Показать пароль",
+      hide: "Скрыть пароль",
+      setInfo:
+        "Другие удалённые устройства немедленно отключатся и потребуют этот пароль. Это устройство останется подключённым.",
+      changeInfo:
+        "Другие удалённые устройства немедленно отключатся и потребуют новый пароль. Это устройство останется подключённым.",
+      removeWarning:
+        "Любой, у кого есть ссылка для сопряжения или доступ к сети, сможет подключаться без пароля.",
+      fields: {
+        current: "Текущий пароль",
+        new: "Новый пароль",
+        confirm: "Подтвердите пароль",
+        confirmNew: "Подтвердите новый пароль",
+      },
+      errors: {
+        currentRequired: "Введите текущий пароль.",
+        currentIncorrect: "Неверный текущий пароль.",
+        tooShort: "Используйте не менее 8 символов.",
+        tooLong: "Пароль должен быть не длиннее 72 байт.",
+        mismatch: "Пароли не совпадают.",
+      },
+      toast: {
+        set: "Пароль задан.",
+        setDisconnectedOne: "Пароль задан. Отключено 1 другое устройство.",
+        setDisconnectedOther: "Пароль задан. Отключено других устройств: {{count}}.",
+        updated: "Пароль обновлён.",
+        updatedDisconnectedOne: "Пароль обновлён. Отключено 1 другое устройство.",
+        updatedDisconnectedOther: "Пароль обновлён. Отключено других устройств: {{count}}.",
+        removed: "Пароль удалён.",
+      },
+    },
     connected: {
       title: "Подключённые клиенты",
       thisDevice: "Это устройство",
@@ -2120,6 +2171,51 @@ export const ru: TranslationResources = {
       minutesAgo: "{{count}} мин назад",
       hoursAgo: "{{count}} ч назад",
       daysAgo: "{{count}} дн назад",
+    },
+  },
+  hostRefusal: {
+    passwordRequired: {
+      title: "Требуется пароль",
+      description: "Введите пароль этого хоста для подключения.",
+    },
+    incorrectPassword: {
+      title: "Неверный пароль",
+      description: "Сохранённый пароль был отклонён этим хостом.",
+    },
+    updateRequired: {
+      title: "Обновите Paseo для подключения",
+      incompatibleDescription: "Для этого хоста требуется более новая версия Paseo.",
+      unsupportedAuthDescription:
+        "Этот хост требует способ входа, который не поддерживается этой версией Paseo.",
+    },
+    pairingRequired: {
+      title: "Требуется сопряжение",
+      description: "Повторно выполните сопряжение этого устройства с хостом для подключения.",
+    },
+    refusedByHost: {
+      title: "Подключение отклонено хостом {{hostName}}",
+      description: "Проверьте настройки этого хоста и повторите попытку.",
+    },
+    messageFromHost: "Сообщение от {{hostName}}: «{{message}}»",
+    shortStatus: {
+      passwordRequired: "Требуется пароль",
+      updateRequired: "Требуется обновление",
+      pairingRequired: "Требуется сопряжение",
+      refused: "Отклонено",
+    },
+    actions: {
+      enterPassword: "Ввести пароль",
+      pairLink: "Вставить ссылку сопряжения",
+      scanQr: "Сканировать QR-код",
+      checkForUpdates: "Проверить обновления",
+    },
+    passwordSheet: {
+      title: "Пароль для {{hostName}}",
+      label: "Пароль",
+      placeholder: "Введите пароль хоста",
+      connect: "Подключиться",
+      connecting: "Подключение...",
+      requiredError: "Введите пароль, чтобы продолжить.",
     },
   },
   pairing: {
@@ -2289,6 +2385,8 @@ export const ru: TranslationResources = {
       hint: "Отсканируйте этот QR-код с помощью Paseo на телефоне или скопируйте ссылку ниже.",
       securityWarning:
         "Обращайтесь с этой ссылкой для сопряжения как с паролем. Любой, у кого она есть, может получить доступ к этому демону.",
+      passwordProtected:
+        "Требуется пароль. Устройства, сканирующие этот код, должны будут ввести пароль этого хоста.",
       qrUnavailable: "QR-код недоступен.",
       qrAccessibility: "QR-код сопряжения",
       retry: "Повторить попытку",
@@ -2825,9 +2923,18 @@ export const ru: TranslationResources = {
       title: "Основные",
       sending: "Отправка",
       setup: {
-        label: "Первоначальная настройка",
-        description: "Снова пройти оформление, провайдеры, проекты и привязку телефона",
-        action: "Показать настройку снова",
+        label: "Настройка",
+        description: "Открыть приветственное руководство снова",
+        action: "Показать",
+      },
+      pluginExecutionBypass: {
+        label: "Запускать плагины без запроса",
+        description:
+          "Любой подключённый хост может выполнять код плагинов в Paseo и обращаться к другим вашим хостам",
+        confirmTitle: "Запускать плагины без запроса?",
+        confirmMessage:
+          "Любой подключённый хост может выполнять код плагинов в Paseo и обращаться к другим подключённым хостам. Включайте эту настройку, только если доверяете каждому хосту, к которому подключаетесь.",
+        confirmAction: "Включить",
       },
       browserData: {
         title: "Данные браузера",
