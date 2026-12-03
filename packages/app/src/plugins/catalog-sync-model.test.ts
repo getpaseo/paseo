@@ -855,6 +855,37 @@ it("disposes retained client plugins immediately when blocked while the host is 
   stopOffline();
 });
 
+it("disposes retained client plugins immediately when blocked while reconnect catalog fetch is pending or failed", async () => {
+  const h = approvalHarness({ host: { alpha: "approved" } });
+  h.client.catalog = [probeEntry("alpha")];
+  const stopInitial = h.sync();
+
+  await expect.poll(() => h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["alpha"]);
+  stopInitial();
+
+  // Reconnect starts with a slow/in-flight catalog request (latestCatalog is still null).
+  const pendingCatalog = Promise.withResolvers<Catalog>();
+  class SlowReconnectClient extends CatalogClient {
+    override getPluginCatalog() {
+      this.fetches++;
+      return pendingCatalog.promise;
+    }
+  }
+  const slowClient = new SlowReconnectClient();
+  const stopReconnect = h.sync({ client: slowClient, connected: true });
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["alpha"]);
+
+  // Blocking alpha while the reconnect catalog has not arrived must dispose it immediately.
+  h.approvals.setDecision("host", "alpha", "declined");
+  expect(h.registry.getSnapshot()).toEqual([]);
+  expect(h.disposals()).toBe(1);
+
+  pendingCatalog.resolve([probeEntry("alpha")]);
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+  expect(h.registry.getSnapshot()).toEqual([]);
+  stopReconnect();
+});
+
 it("clears saved decisions after external uninstall while preserving decisions for disabled plugins", async () => {
   const h = approvalHarness({ host: { alpha: "approved", beta: "approved" } });
   h.client.catalog = [probeEntry("alpha"), probeEntry("beta")];

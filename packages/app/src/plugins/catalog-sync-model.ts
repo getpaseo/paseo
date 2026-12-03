@@ -145,7 +145,12 @@ export function syncPluginCatalog({
     return refreshQueue;
   }
   const unsubscribeApprovals = approvals?.subscribe(() => {
-    applyCatalog();
+    if (cancelled) return;
+    if (latestCatalog) {
+      applyCatalog();
+      return;
+    }
+    registry.pruneDisallowed?.(serverId);
   });
   const observation = client.observeEvents([
     "status.plugin_catalog_changed",
