@@ -8,16 +8,22 @@ import {
   expectNotificationSwitchState,
   expectRecordedAgentNotifications,
   expectRecordedPluginNotifications,
+  expectWorkspaceFilterMode,
+  expectWorkspaceNotificationSwitchState,
   installBrowserNotificationRecorder,
   openNotificationSettings,
   readRecordedBrowserNotifications,
   reloadAndWaitForDevicePresence,
   setNotificationSwitch,
   setPluginNotificationSwitch,
+  setWorkspaceFilterMode,
+  setWorkspaceNotificationSwitch,
 } from "../support/helpers/notification-settings";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { seedWorkspace, type SeedDaemonClient } from "../support/helpers/seed-client";
+import { getServerId } from "../support/helpers/server-id";
+import { expectWorkspaceListed, openWorkspaceSidebarKebab } from "../support/helpers/sidebar";
 
 const FAST_FINISHED_PROMPT =
   "emit settled assistant image markdown: ![done](https://example.com/done.png)";
@@ -243,6 +249,129 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
       }
       await pluginExample.cleanup().catch(() => undefined);
       await seeded.cleanup();
+    }
+  });
+
+  test("filters OS notifications by workspace from the sidebar menu and Settings → Notifications", async ({
+    page,
+  }) => {
+    await installBrowserNotificationRecorder(page);
+    const orchestrator = await seedWorkspace({
+      repoPrefix: "notif-orchestrator-",
+      title: "Orchestrator",
+    });
+    const worker = await seedWorkspace({
+      repoPrefix: "notif-worker-",
+      title: "Worker",
+    });
+    const serverId = getServerId();
+
+    try {
+      await gotoAppShell(page);
+      await expectWorkspaceListed(page, "Orchestrator");
+      await expectWorkspaceListed(page, "Worker");
+
+      await test.step("sidebar Notify only from this workspace silences other workspaces while keeping them in the sidebar", async () => {
+        await openWorkspaceSidebarKebab(page, orchestrator.workspaceId);
+        await page
+          .getByTestId(
+            `sidebar-workspace-menu-notifications-${serverId}:${orchestrator.workspaceId}`,
+          )
+          .click();
+        await page
+          .getByTestId(
+            `sidebar-workspace-menu-notifications-only-${serverId}-${orchestrator.workspaceId}`,
+          )
+          .click();
+
+        await expectWorkspaceListed(page, "Worker");
+        await clearRecordedBrowserNotifications(page);
+
+        await runMockAgentTurn(worker.client, {
+          cwd: worker.repoPath,
+          workspaceId: worker.workspaceId,
+          title: "Silenced worker error",
+          prompt: ERROR_PROMPT,
+          waitForStatus: "error",
+        });
+
+        const orchestratorErrorId = await runMockAgentTurn(orchestrator.client, {
+          cwd: orchestrator.repoPath,
+          workspaceId: orchestrator.workspaceId,
+          title: "Allowed orchestrator error",
+          prompt: ERROR_PROMPT,
+          waitForStatus: "error",
+        });
+
+        await expectRecordedAgentNotifications(page, [
+          { agentId: orchestratorErrorId, reason: "error" },
+        ]);
+      });
+
+      await test.step("Settings → Notifications reflects allowlist state, persists across reload, and supports Except muted", async () => {
+        await openSettings(page);
+        await openNotificationSettings(page);
+
+        await expectWorkspaceFilterMode(page, "only");
+        await expectWorkspaceNotificationSwitchState(page, serverId, orchestrator.workspaceId, {
+          checked: true,
+          disabled: false,
+        });
+        await expectWorkspaceNotificationSwitchState(page, serverId, worker.workspaceId, {
+          checked: false,
+          disabled: false,
+        });
+
+        await reloadAndWaitForDevicePresence(page);
+        await expectWorkspaceFilterMode(page, "only");
+        await expectWorkspaceNotificationSwitchState(page, serverId, orchestrator.workspaceId, {
+          checked: true,
+          disabled: false,
+        });
+        await expectWorkspaceNotificationSwitchState(page, serverId, worker.workspaceId, {
+          checked: false,
+          disabled: false,
+        });
+
+        await setWorkspaceFilterMode(page, "except");
+        await setWorkspaceNotificationSwitch(page, serverId, worker.workspaceId, false);
+
+        await reloadAndWaitForDevicePresence(page);
+        await expectWorkspaceFilterMode(page, "except");
+        await expectWorkspaceNotificationSwitchState(page, serverId, orchestrator.workspaceId, {
+          checked: true,
+          disabled: false,
+        });
+        await expectWorkspaceNotificationSwitchState(page, serverId, worker.workspaceId, {
+          checked: false,
+          disabled: false,
+        });
+
+        await clearRecordedBrowserNotifications(page);
+
+        await runMockAgentTurn(worker.client, {
+          cwd: worker.repoPath,
+          workspaceId: worker.workspaceId,
+          title: "Muted worker error",
+          prompt: ERROR_PROMPT,
+          waitForStatus: "error",
+        });
+
+        const allowedOrchErrorId = await runMockAgentTurn(orchestrator.client, {
+          cwd: orchestrator.repoPath,
+          workspaceId: orchestrator.workspaceId,
+          title: "Unmuted orchestrator error",
+          prompt: ERROR_PROMPT,
+          waitForStatus: "error",
+        });
+
+        await expectRecordedAgentNotifications(page, [
+          { agentId: allowedOrchErrorId, reason: "error" },
+        ]);
+      });
+    } finally {
+      await worker.cleanup().catch(() => undefined);
+      await orchestrator.cleanup().catch(() => undefined);
     }
   });
 });

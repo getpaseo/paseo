@@ -229,6 +229,14 @@ export async function expectNotificationSwitchState(
   }
 }
 
+type NotificationWorkspaceFilterMode = "all" | "only" | "except";
+
+const WORKSPACE_FILTER_MODES: readonly NotificationWorkspaceFilterMode[] = [
+  "all",
+  "only",
+  "except",
+];
+
 export async function expectDefaultNotificationSettings(page: Page): Promise<void> {
   await expectNotificationSwitchState(page, "Enable notifications", {
     checked: true,
@@ -254,6 +262,7 @@ export async function expectDefaultNotificationSettings(page: Page): Promise<voi
     checked: false,
     disabled: false,
   });
+  await expectWorkspaceFilterMode(page, "all");
   await expectNotificationSwitchState(page, "Plugin notifications", {
     checked: true,
     disabled: false,
@@ -266,6 +275,58 @@ export async function setNotificationSwitch(
   checked: boolean,
 ): Promise<void> {
   const toggle = notificationSwitch(page, name);
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveAttribute("aria-checked", String(!checked));
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", String(checked));
+}
+
+export async function expectWorkspaceFilterMode(
+  page: Page,
+  mode: NotificationWorkspaceFilterMode,
+): Promise<void> {
+  for (const candidate of WORKSPACE_FILTER_MODES) {
+    await expect(page.getByTestId(`notifications-workspaces-mode-${candidate}`)).toHaveAttribute(
+      "aria-selected",
+      String(candidate === mode),
+    );
+  }
+}
+
+export async function setWorkspaceFilterMode(
+  page: Page,
+  mode: NotificationWorkspaceFilterMode,
+): Promise<void> {
+  const segment = page.getByTestId(`notifications-workspaces-mode-${mode}`);
+  await expect(segment).toBeEnabled();
+  await segment.click();
+  await expectWorkspaceFilterMode(page, mode);
+}
+
+export async function expectWorkspaceNotificationSwitchState(
+  page: Page,
+  serverId: string,
+  workspaceId: string,
+  expected: { checked: boolean; disabled?: boolean },
+): Promise<void> {
+  const toggle = page.getByTestId(`notifications-workspace-switch-${serverId}-${workspaceId}`);
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-checked", String(expected.checked));
+  if (expected.disabled) {
+    await expect(toggle).toBeDisabled();
+  } else {
+    await expect(toggle).toBeEnabled();
+  }
+}
+
+export async function setWorkspaceNotificationSwitch(
+  page: Page,
+  serverId: string,
+  workspaceId: string,
+  checked: boolean,
+): Promise<void> {
+  const toggle = page.getByTestId(`notifications-workspace-switch-${serverId}-${workspaceId}`);
+  await expect(toggle).toBeVisible();
   await expect(toggle).toBeEnabled();
   await expect(toggle).toHaveAttribute("aria-checked", String(!checked));
   await toggle.click();
@@ -290,6 +351,14 @@ export async function expectNotificationSubControlsDisabled(
       await expect(toggle).toBeDisabled();
     } else {
       await expect(toggle).toBeEnabled();
+    }
+  }
+  for (const mode of WORKSPACE_FILTER_MODES) {
+    const segment = page.getByTestId(`notifications-workspaces-mode-${mode}`);
+    if (disabled) {
+      await expect(segment).toBeDisabled();
+    } else {
+      await expect(segment).toBeEnabled();
     }
   }
 }

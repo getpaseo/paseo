@@ -245,6 +245,7 @@ function resolvePluginNotificationWorkspaceId(
   if (payload.workspaceId) {
     return payload.workspaceId;
   }
+  // COMPAT(pluginNotificationWorkspaceId): added in v0.20.0, remove after 2027-06-03 once daemon floor emits payload.workspaceId.
   if (payload.open?.type === "workspace") {
     return payload.open.workspaceId;
   }

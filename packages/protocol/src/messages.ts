@@ -7846,6 +7846,7 @@ export const PluginNotificationMessageSchema = z.object({
   payload: z.object({
     subscriptionId: z.string().optional(),
     serverId: z.string().optional(),
+    // COMPAT(pluginNotificationWorkspaceId): added in v0.20.0, remove optional after 2027-06-03 once daemon floor emits workspaceId.
     workspaceId: z.string().optional(),
     pluginId: z.string(),
     notificationId: z.string(),
