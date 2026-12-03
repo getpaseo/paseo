@@ -995,6 +995,18 @@ function historyEvent(provider: AgentProvider, commit: TimelineCommit): AgentStr
   };
 }
 
+function projectTimelineItems(item: AgentTimelineItem): Array<{
+  item: AgentTimelineItem;
+  providerMessageId?: string;
+}> {
+  const providerMessageId = item.type === "user_message" ? item.messageId : undefined;
+  return projectAgentMessages(item).map((projectedItem) =>
+    projectedItem.type === "user_message" && providerMessageId
+      ? { item: projectedItem, providerMessageId }
+      : { item: projectedItem },
+  );
+}
+
 function projectImportedTimelineEntries(
   provider: AgentProvider,
   entries: readonly ImportedTimelineEntry[],
@@ -1003,11 +1015,12 @@ function projectImportedTimelineEntries(
   // Finds the footer row a turn's stats belong on, by the same rule live turns use.
   const projection = new TimelineProjection();
   for (const entry of entries) {
-    for (const item of projectAgentMessages(entry.item)) {
+    for (const { item, providerMessageId } of projectTimelineItems(entry.item)) {
       const timelineEntry: TimelineEntry = {
         item,
         provider,
         ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
+        ...(providerMessageId ? { providerMessageId } : {}),
       };
       projected.push(timelineEntry);
       projection.append({
@@ -6448,12 +6461,10 @@ export class AgentManager {
       if (event.type === "provider_subagent") {
         history.subagents.push(event);
       } else if (event.type === "timeline") {
-        const providerMessageId =
-          event.item.type === "user_message" ? event.item.messageId : undefined;
-        for (const item of projectAgentMessages(event.item)) {
+        for (const { item, providerMessageId } of projectTimelineItems(event.item)) {
           history.entries.push({
             ...toTimelineEntry({ ...event, item }),
-            ...(item.type === "user_message" && providerMessageId ? { providerMessageId } : {}),
+            ...(providerMessageId ? { providerMessageId } : {}),
           });
           projection.append({
             seq: history.entries.length,
@@ -7212,8 +7223,7 @@ export class AgentManager {
 
     flags.shouldDispatchEvent = false;
     flags.shouldNotifyWaiters = false;
-    const providerMessageId = event.item.type === "user_message" ? event.item.messageId : undefined;
-    for (const item of projectAgentMessages(event.item)) {
+    for (const { item, providerMessageId } of projectTimelineItems(event.item)) {
       if (
         item.type === "user_message" &&
         item.clientMessageId &&
@@ -7225,13 +7235,13 @@ export class AgentManager {
         await this.timeline.append({ agentId: agent.id }, [
           {
             ...toTimelineEntry({ ...event, item }),
-            ...(item.type === "user_message" && providerMessageId ? { providerMessageId } : {}),
+            ...(providerMessageId ? { providerMessageId } : {}),
           },
         ]);
         continue;
       }
 
-      if (item.type === "user_message" && providerMessageId) {
+      if (providerMessageId) {
         await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId, {
           providerMessageId,
         });

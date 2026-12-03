@@ -18553,6 +18553,97 @@ test("bundled user messages keep distinct row messageIds while preserving outer 
 
     await manager.rewind(agent.id, "user-2", "files");
     expect(rewindMessageIds).toEqual(["provider-msg-bundle"]);
+
+    session.history.push(
+      {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "user_message", text: "Third prompt", messageId: "provider-msg-3" },
+      },
+      {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "assistant_message", text: "Third reply" },
+      },
+    );
+    expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "appended" });
+    const reconciledTexts = (await manager.getTimeline(agent.id))
+      .filter((item) => item.type === "user_message" || item.type === "assistant_message")
+      .map((item) => item.text);
+    expect(reconciledTexts).toEqual([
+      "First bundled prompt",
+      "Second bundled prompt",
+      "Third prompt",
+      "Third reply",
+    ]);
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("initialTimeline preserves outer providerMessageId across split bundled user messages for rewind and history sync", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-imported-bundled-rewind-"));
+  const rewindMessageIds: string[] = [];
+  const bundled = [
+    formatAgentMessage({ id: "user-1", source: null, text: "First imported prompt" }),
+    formatAgentMessage({ id: "user-2", source: null, text: "Second imported prompt" }),
+  ].join("\n\n");
+  const history: AgentStreamEvent[] = [
+    {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "user_message", text: bundled, messageId: "provider-imported-bundle" },
+    },
+    {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "Imported reply" },
+    },
+  ];
+  class ImportedBundledSession extends TestAgentSession {
+    override readonly capabilities = {
+      ...TEST_CAPABILITIES,
+      supportsRewindFiles: true,
+    };
+    readonly initialTimeline = history.flatMap((event) =>
+      event.type === "timeline" ? [{ item: event.item }] : [],
+    );
+    override async *streamHistory() {
+      for (const event of history) yield event;
+    }
+    override async revertFiles({ messageId }: { messageId: string }) {
+      rewindMessageIds.push(messageId);
+    }
+  }
+  const session = new ImportedBundledSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await manager.rewind(agent.id, "user-2", "files");
+    expect(rewindMessageIds).toEqual(["provider-imported-bundle"]);
+
+    history.push(
+      {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "user_message", text: "Next prompt", messageId: "provider-next" },
+      },
+      {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "assistant_message", text: "Next reply" },
+      },
+    );
+    expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "appended" });
   } finally {
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
