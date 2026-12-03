@@ -583,7 +583,7 @@ export interface AgentManagerOptions {
 }
 
 export type ActiveTurnSteerDispatchResult =
-  | { status: "inactive" | "steered" }
+  | { status: "inactive" | "steered" | "busy" }
   | { status: "replaced"; iterator: AsyncGenerator<AgentStreamEvent> };
 
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
@@ -594,13 +594,15 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
+  /** Whether unavailable/rejected mid-turn steering may cancel and replace the running turn. */
+  allowReplace?: boolean;
 }
 
 function stripSteerOptions(
   options?: AgentPromptSteerOptions,
 ): AgentPromptSubmissionOptions | undefined {
   if (!options) return undefined;
-  const { clearPendingPermissions: _, ...runOptions } = options;
+  const { clearPendingPermissions: _, allowReplace: _allowReplace, ...runOptions } = options;
   return runOptions;
 }
 
@@ -612,7 +614,7 @@ function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunO
 
 function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, ...providerOptions } = options;
+  const { uploadedImages: _, allowReplace: _allowReplace, ...providerOptions } = options;
   return providerOptions;
 }
 
@@ -4878,7 +4880,7 @@ export class AgentManager {
         },
         "agent.manager.stream.reject",
       );
-      throw new Error(`Agent ${agentId} already has an active run`);
+      throw new AgentTurnBusyError(`Agent ${agentId} already has an active run`);
     }
 
     const agent = existingAgent;
@@ -5131,6 +5133,7 @@ export class AgentManager {
     options?: AgentPromptSteerOptions,
     promptStart?: ForegroundPromptStart,
   ): Promise<ActiveTurnSteerDispatchResult> {
+    const allowReplace = options?.allowReplace ?? true;
     // A turn that is still starting has no id to steer yet. Replacing it would drop its
     // prompt, so wait until it is accepted (or fails) and steer the turn it became.
     await this.runs.waitForForegroundStart(agentId);
@@ -5167,6 +5170,11 @@ export class AgentManager {
     // admission may recognize the turn, but only an accepted steer can own it without replacement.
     if (agent.activeForegroundTurnId === null && agent.activeTurnId === expectedTurnId) {
       return { status: "inactive" };
+    }
+
+    this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
+    if (!allowReplace) {
+      return { status: "busy" };
     }
 
     await this.beforeSteerUnavailableFallback?.({ agentId, expectedTurnId });
@@ -7639,17 +7647,21 @@ export class AgentManager {
       text: submittedPromptText(prompt),
       clientMessageId,
       ...(images.length > 0 ? { images } : {}),
-      ...(options?.messageId ? { messageId: options.messageId } : {}),
     });
     const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
     const writes: Promise<void>[] = [];
     for (const item of items) {
       // Human attempts stay in history on rejection; delivery notifications require acceptance.
       if (outcome === "rejected" && item.type !== "user_message") continue;
+      // Give each projected user row its own submitted display ID rather than cloning one shared outer ID.
+      const submittedItem =
+        item.type === "user_message" && options?.messageId
+          ? { ...item, messageId: item.clientMessageId ?? options.messageId }
+          : item;
       writes.push(
-        this.recordSubmittedPromptItem(agent, item, {
+        this.recordSubmittedPromptItem(agent, submittedItem, {
           ...options,
-          ...(item.type === "user_message" ? { providerPromptText } : {}),
+          ...(submittedItem.type === "user_message" ? { providerPromptText } : {}),
           ...(outcome === "rejected" ? { rejected: true } : {}),
         }),
       );
@@ -7686,8 +7698,9 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     item: Extract<AgentTimelineItem, { type: "user_message" }>,
     turnId?: string,
+    providerMessageId = item.messageId,
   ): Promise<boolean> {
-    const { clientMessageId, messageId } = item;
+    const { clientMessageId } = item;
     if (!clientMessageId) return false;
     const scope: TimelineScope = { agentId: agent.id };
     const existing = await this.timeline.findSubmittedPrompt(scope, clientMessageId);
@@ -7701,7 +7714,7 @@ export class AgentManager {
           messageId: clientMessageId,
         },
         {
-          ...(messageId ? { providerMessageId: messageId } : {}),
+          ...(providerMessageId ? { providerMessageId } : {}),
           providerPromptText: item.text,
           ...(turnId ? { turnId } : {}),
         },
@@ -7709,8 +7722,8 @@ export class AgentManager {
       return true;
     }
     if (existing.item.type !== "user_message") return false;
-    if (messageId) {
-      await this.timeline.attachProviderMessageId(scope, clientMessageId, messageId, {
+    if (providerMessageId) {
+      await this.timeline.attachProviderMessageId(scope, clientMessageId, providerMessageId, {
         providerPromptText: item.text,
       });
     }
