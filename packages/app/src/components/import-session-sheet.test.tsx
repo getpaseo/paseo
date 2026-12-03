@@ -800,55 +800,55 @@ describe("ImportSessionSheet", () => {
     await screen.findByText("Could not load Claude Code sessions");
   });
 
-  it("fetches an older directory before paging and imports into its own workspace", async () => {
-    const older = createProviderSessionEntry({
-      providerId: "codex",
-      providerHandleId: "older-thread",
-      cwd: "/repo/older-project",
-      title: "Older project session",
-    });
-    const fetchRecentProviderSessions = vi.fn(async (options: { cwd?: string } | undefined) => ({
-      requestId: "recent-codex",
-      entries: options?.cwd === older.cwd ? [older] : [],
-    }));
-    const imported = createImportedAgentSnapshot("imported-older");
-    const importAgent = vi.fn().mockResolvedValue(imported);
-    const onImported = vi.fn();
-    renderSheet(createRecentSessionsClient(fetchRecentProviderSessions, importAgent), {
-      cwd: "/repo/paseo",
-      workspaceId: "original-workspace",
-      onImported,
-      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
-    });
-
-    await screen.findByText("No recent sessions to import.");
-    expect(screen.queryByTestId("import-session-directory-trigger")).toBeNull();
-    fireEvent.click(screen.getByTestId("import-session-filter-trigger"));
-    fireEvent.click(screen.getByTestId("import-session-filter-codex"));
-    fireEvent.click(screen.getByTestId("import-session-directory-trigger"));
-    await screen.findByText("Older project session");
-    expect(fetchRecentProviderSessions).toHaveBeenCalledWith(
-      expect.objectContaining({ cwd: older.cwd, providers: ["codex"], limit: 15 }),
-    );
-    fireEvent.click(screen.getByTestId("import-session-show-all"));
-    await waitFor(() => {
-      expect(fetchRecentProviderSessions).toHaveBeenCalledWith(
-        expect.objectContaining({ providers: ["codex"], limit: 15 }),
-      );
-      expect(screen.queryByText("Older project session")).toBeNull();
-    });
-    fireEvent.click(screen.getByTestId("import-session-directory-trigger"));
-    await screen.findByText("Older project session");
-    fireEvent.click(screen.getByTestId("import-session-session-codex-older-thread"));
-    await waitFor(() =>
-      expect(importAgent).toHaveBeenCalledWith({
-        providerId: "codex",
+  it.each(["codex", "claude", "opencode", "custom-provider"])(
+    "filters older %s sessions by directory and imports into their own workspace",
+    async (provider) => {
+      const older = createProviderSessionEntry({
+        providerId: provider,
         providerHandleId: "older-thread",
-        cwd: older.cwd,
-      }),
-    );
-    await waitFor(() => expect(onImported).toHaveBeenCalledWith(imported));
-  });
+        cwd: "/repo/older-project",
+        title: "Older project session",
+      });
+      const fetchRecentProviderSessions = vi.fn(async (options: { cwd?: string } | undefined) => ({
+        requestId: `recent-${provider}`,
+        entries: options?.cwd === older.cwd ? [older] : [],
+      }));
+      const imported = createImportedAgentSnapshot("imported-older");
+      const importAgent = vi.fn().mockResolvedValue(imported);
+      const onImported = vi.fn();
+      renderSheet(createRecentSessionsClient(fetchRecentProviderSessions, importAgent), {
+        cwd: "/repo/paseo",
+        workspaceId: "original-workspace",
+        onImported,
+        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry(provider)] },
+      });
+
+      await screen.findByText("No recent sessions to import.");
+      fireEvent.click(screen.getByTestId("import-session-directory-trigger"));
+      await screen.findByText("Older project session");
+      expect(fetchRecentProviderSessions).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: older.cwd, providers: [provider], limit: 15 }),
+      );
+      fireEvent.click(screen.getByTestId("import-session-show-all"));
+      await waitFor(() => {
+        expect(fetchRecentProviderSessions).toHaveBeenCalledWith(
+          expect.objectContaining({ providers: [provider], limit: 15 }),
+        );
+        expect(screen.queryByText("Older project session")).toBeNull();
+      });
+      fireEvent.click(screen.getByTestId("import-session-directory-trigger"));
+      await screen.findByText("Older project session");
+      fireEvent.click(screen.getByTestId(`import-session-session-${provider}-older-thread`));
+      await waitFor(() =>
+        expect(importAgent).toHaveBeenCalledWith({
+          providerId: provider,
+          providerHandleId: "older-thread",
+          cwd: older.cwd,
+        }),
+      );
+      await waitFor(() => expect(onImported).toHaveBeenCalledWith(imported));
+    },
+  );
 
   it("filters the merged list when a provider badge is selected and restores it on All", async () => {
     const fetchRecentProviderSessions = vi.fn(
@@ -887,17 +887,28 @@ describe("ImportSessionSheet", () => {
     await screen.findByText("Session claude");
     await screen.findByText("Session codex");
 
+    fireEvent.click(screen.getByTestId("import-session-directory-trigger"));
+    await waitFor(() => {
+      for (const provider of ["claude", "codex"]) {
+        expect(fetchRecentProviderSessions).toHaveBeenCalledWith(
+          expect.objectContaining({ cwd: "/repo/older-project", providers: [provider] }),
+        );
+      }
+    });
+
     fireEvent.click(screen.getByTestId("import-session-filter-trigger"));
     fireEvent.click(screen.getByTestId("import-session-filter-codex"));
 
     screen.getByText("Session codex");
     expect(screen.queryByText("Session claude")).toBeNull();
+    expect(screen.getByTestId("import-session-scope").textContent).toBe("/repo/older-project");
 
     fireEvent.click(screen.getByTestId("import-session-filter-trigger"));
     fireEvent.click(screen.getByTestId("import-session-filter-all"));
 
     screen.getByText("Session claude");
     screen.getByText("Session codex");
+    expect(screen.getByTestId("import-session-scope").textContent).toBe("/repo/older-project");
   });
 
   it("does not render filter badges when only one importable provider is enabled", async () => {

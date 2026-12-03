@@ -530,11 +530,10 @@ export function ImportSessionSheet({
   const [selectedProvider, setSelectedProvider] = useState<string>(ALL_FILTER_VALUE);
 
   const [selectedDirectory, setSelectedDirectory] = useState<string | null>(null);
-  const codexDirectory = selectedProvider === "codex" ? selectedDirectory : null;
   useEffect(() => {
     setSelectedDirectory(null);
   }, [serverId]);
-  const scopeCwd = codexDirectory ?? (isShowingAllDirectories ? null : (cwd ?? null));
+  const scopeCwd = selectedDirectory ?? (isShowingAllDirectories ? null : (cwd ?? null));
   const supportsSearch = useHostFeature(serverId, "importSessionSearch");
   const query = useDebouncedValue(supportsSearch ? searchInput : "", SEARCH_DEBOUNCE_MS).trim();
 
@@ -721,7 +720,7 @@ export function ImportSessionSheet({
         entryCwd: entry.cwd,
         workspaceCwd: cwd,
         workspaceId,
-        isScopedListing: scopeCwd !== null && codexDirectory === null,
+        isScopedListing: scopeCwd !== null && selectedDirectory === null,
         newWorkspace,
       });
       const agent = await client.importAgent({
@@ -803,7 +802,7 @@ export function ImportSessionSheet({
         <ScopeSubtitle
           hostLabel={hostLabel}
           isScoped={scopeCwd !== null}
-          directory={codexDirectory}
+          directory={selectedDirectory}
           onShowAll={handleShowAll}
         />
       ),
@@ -835,7 +834,7 @@ export function ImportSessionSheet({
       hostLabel,
       isRefreshing,
       scopeCwd,
-      codexDirectory,
+      selectedDirectory,
       supportsSearch,
       t,
       visible,
@@ -868,20 +867,23 @@ export function ImportSessionSheet({
     totalAlreadyImportedCount,
     providerLabelById,
   });
-  const showDirectoryFilter = selectedProvider === "codex";
+  const showDirectoryFilter = filterProviders.length > 0;
   const recommendedDirectories = useMemo(
     () => [
       ...new Set([
         ...(cwd ? [cwd] : []),
         ...directoryProjects.map((project) => project.rootPath),
         ...aggregatedEntries
-          .filter((entry) => entry.providerId === "codex")
+          .filter(
+            (entry) =>
+              selectedProvider === ALL_FILTER_VALUE || entry.providerId === selectedProvider,
+          )
           .map((entry) => entry.cwd),
       ]),
     ],
-    [cwd, directoryProjects, aggregatedEntries],
+    [cwd, directoryProjects, aggregatedEntries, selectedProvider],
   );
-  const showFilter = filterProviders.length > 0;
+  const showFilter = filterProviders.length > 1;
   const showLoadMore = hasMoreSessions(queries, pageLimit);
   const showListHeader = hasListHeader({
     showFilter,
