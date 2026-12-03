@@ -33,7 +33,12 @@ import {
   createWorkspaceBaseBranchService,
   type WorkspaceBaseBranchService,
 } from "./session/workspace-base-branch/service.js";
-import type { CreationSnapshot } from "@getpaseo/protocol/messages";
+import {
+  KNOWN_HELLO_REJECTED_REASONS,
+  type CreationSnapshot,
+  type KnownHelloRejectedReason,
+  type WSHelloRejectedMessage,
+} from "@getpaseo/protocol/messages";
 import { CreationService } from "./creation/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
@@ -595,6 +600,64 @@ export class MissingDaemonVersionError extends Error {
   constructor() {
     super("VoiceAssistantWebSocketServer requires a non-empty daemonVersion.");
     this.name = "MissingDaemonVersionError";
+  }
+}
+
+export interface HelloRejectionSpec {
+  readonly reason: string;
+  readonly accepts?: readonly string[];
+  readonly message?: string;
+}
+
+const KNOWN_HELLO_REJECTED_REASON_SET = new Set<string>(KNOWN_HELLO_REJECTED_REASONS);
+
+export function formatHelloRejectedFrame(
+  hello: WSHelloMessage,
+  rejection: HelloRejectionSpec,
+): WSHelloRejectedMessage | null {
+  const accepts = rejection.accepts ? [...rejection.accepts] : [];
+  if (hello.capabilities?.[CLIENT_CAPS.evolvableHelloRejection] === true) {
+    return {
+      type: "hello.rejected",
+      reason: rejection.reason,
+      accepts,
+      ...(rejection.message ? { message: rejection.message } : {}),
+    };
+  }
+  // Older clients discard unknown frames, then use the close code and reason.
+  // They never send hello.auth, so avoid sending an unknown envelope to them.
+  if (!hello.auth && hello.capabilities?.[CLIENT_CAPS.helloRejection] !== true) {
+    return null;
+  }
+  // COMPAT(evolvableHelloRejection): added in v0.20.0, remove after 2027-06-03 once client floor >= v0.20.0.
+  const acceptsPassword = accepts.includes("password");
+  let legacyReason: KnownHelloRejectedReason;
+  if (KNOWN_HELLO_REJECTED_REASON_SET.has(rejection.reason)) {
+    legacyReason = rejection.reason as KnownHelloRejectedReason;
+  } else if (acceptsPassword) {
+    legacyReason = "password_required";
+  } else {
+    legacyReason = "incompatible_protocol";
+  }
+  const legacyAccepts =
+    legacyReason !== "incompatible_protocol" && acceptsPassword ? ["password"] : [];
+  return {
+    type: "hello.rejected",
+    reason: legacyReason,
+    accepts: legacyAccepts,
+  };
+}
+
+function closeReasonForHelloRejection(reason: string): string {
+  switch (reason) {
+    case "password_required":
+      return "Password required";
+    case "incorrect_password":
+      return "Incorrect password";
+    case "incompatible_protocol":
+      return "Incompatible protocol version";
+    default:
+      return "Connection refused";
   }
 }
 
@@ -2099,7 +2162,7 @@ export class VoiceAssistantWebSocketServer {
         },
         "Rejected hello due to protocol version mismatch",
       );
-      await this.rejectHello(ws, message, "incompatible_protocol");
+      await this.rejectHello(ws, message, { reason: "incompatible_protocol", accepts: [] });
       return;
     }
 
@@ -2225,7 +2288,14 @@ export class VoiceAssistantWebSocketServer {
       if (this.pendingConnections.get(ws) !== pending) return false;
       if ("rejection" in resolved) {
         this.clearPendingConnection(ws);
-        await this.rejectHello(ws, message, resolved.rejection);
+        if (resolved.rejection === "throttled") {
+          this.closeThrottledHello(ws);
+        } else {
+          await this.rejectHello(ws, message, {
+            reason: resolved.rejection,
+            accepts: ["password"],
+          });
+        }
         return false;
       }
       if (
@@ -2235,11 +2305,10 @@ export class VoiceAssistantWebSocketServer {
         this.passwordStore.getPasswordHash()
       ) {
         this.clearPendingConnection(ws);
-        await this.rejectHello(
-          ws,
-          message,
-          message.auth ? "incorrect_password" : "password_required",
-        );
+        await this.rejectHello(ws, message, {
+          reason: message.auth ? "incorrect_password" : "password_required",
+          accepts: ["password"],
+        });
         return false;
       }
       pending.admission = resolved.admission;
@@ -2248,42 +2317,40 @@ export class VoiceAssistantWebSocketServer {
       pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
       if (this.pendingConnections.get(ws) === pending) {
         this.clearPendingConnection(ws);
-        await this.rejectHello(ws, message, "incorrect_password");
+        await this.rejectHello(ws, message, {
+          reason: "incorrect_password",
+          accepts: ["password"],
+        });
       }
       return false;
+    }
+  }
+
+  private closeThrottledHello(ws: WebSocketLike): void {
+    try {
+      ws.close(WS_CLOSE_TRY_AGAIN_LATER, "Too many password attempts");
+    } catch {
+      // Ignore a transport that closed while the rejection was sent.
     }
   }
 
   private async rejectHello(
     ws: WebSocketLike,
     hello: WSHelloMessage,
-    reason: "password_required" | "incorrect_password" | "incompatible_protocol" | "throttled",
+    rejection: HelloRejectionSpec,
   ): Promise<void> {
-    if (reason === "throttled") {
+    const frame = formatHelloRejectedFrame(hello, rejection);
+    if (frame) {
       try {
-        ws.close(WS_CLOSE_TRY_AGAIN_LATER, "Too many password attempts");
-      } catch {
-        // Ignore a transport that closed while the rejection was sent.
-      }
-      return;
-    }
-    // Older clients discard unknown frames, then use the close code and reason.
-    // They never send hello.auth, so avoid sending an unknown envelope to them.
-    if (hello.auth || hello.capabilities?.[CLIENT_CAPS.helloRejection] === true) {
-      try {
-        await ws.send(JSON.stringify({ type: "hello.rejected", reason, accepts: ["password"] }));
+        await ws.send(JSON.stringify(frame));
       } catch {
         // The close reason remains the compatibility signal.
       }
     }
-    const closeReason = {
-      password_required: "Password required",
-      incorrect_password: "Incorrect password",
-      incompatible_protocol: "Incompatible protocol version",
-    }[reason];
+    const closeReason = closeReasonForHelloRejection(rejection.reason);
     try {
       ws.close(
-        reason === "incompatible_protocol"
+        rejection.reason === "incompatible_protocol"
           ? WS_CLOSE_INCOMPATIBLE_PROTOCOL
           : WS_CLOSE_DAEMON_AUTH_FAILED,
         closeReason,

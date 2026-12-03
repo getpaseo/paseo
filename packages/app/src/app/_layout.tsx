@@ -9,6 +9,7 @@ import {
   resolveDesktopDivisionLayout,
 } from "@/window-layout";
 import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
+import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
@@ -531,6 +532,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     <View style={layoutStyles.surfaceFill}>
       {workspaceChrome}
       <AddHostFlowHost />
+      <HostRefusalSheetHost />
       <WorkspaceArchiveShortcutHandler />
       <AppearanceStyleBoundary>
         {!isCompactLayout && appChromeLayout.sidebarToggleOwner === "window" ? (

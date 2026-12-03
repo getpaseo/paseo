@@ -9046,6 +9046,7 @@ export const WSHelloMessageSchema = z.object({
     .object({
       voice: z.boolean().optional(),
       [CLIENT_CAPS.helloRejection]: z.boolean().optional(),
+      [CLIENT_CAPS.evolvableHelloRejection]: z.boolean().optional(),
       pushNotifications: z.boolean().optional(),
       [CLIENT_CAPS.explicitEventSubscriptions]: z.boolean().optional(),
       [CLIENT_CAPS.allProviders]: z.boolean().optional(),
@@ -9085,11 +9086,20 @@ export const WSSessionOutboundSchema = z.object({
   message: SessionOutboundMessageSchema,
 });
 
+export const KNOWN_HELLO_REJECTED_REASONS = [
+  "password_required",
+  "incorrect_password",
+  "incompatible_protocol",
+] as const;
+export type KnownHelloRejectedReason = (typeof KNOWN_HELLO_REJECTED_REASONS)[number];
+
 export const WSHelloRejectedMessageSchema = z.object({
   type: z.literal("hello.rejected"),
-  reason: z.enum(["password_required", "incorrect_password", "incompatible_protocol"]),
-  accepts: z.array(z.literal("password")),
+  reason: z.string().min(1),
+  accepts: z.array(z.string().min(1)).optional(),
+  message: z.string().optional(),
 });
+export type WSHelloRejectedMessage = z.infer<typeof WSHelloRejectedMessageSchema>;
 
 export const WSTunnelHelloMessageSchema = z.object({
   type: z.literal("tunnel_hello"),

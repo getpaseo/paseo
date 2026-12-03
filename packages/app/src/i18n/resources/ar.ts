@@ -2135,6 +2135,50 @@ export const ar: TranslationResources = {
       daysAgo: "منذ {{count}} ي",
     },
   },
+  hostRefusal: {
+    passwordRequired: {
+      title: "كلمة المرور مطلوبة",
+      description: "أدخل كلمة مرور هذا المضيف للاتصال.",
+    },
+    incorrectPassword: {
+      title: "كلمة مرور غير صحيحة",
+      description: "رفض هذا المضيف كلمة المرور المحفوظة.",
+    },
+    updateRequired: {
+      title: "حدّث Paseo للاتصال",
+      incompatibleDescription: "يتطلب هذا المضيف إصدارًا أحدث من Paseo.",
+      unsupportedAuthDescription: "يتطلب هذا المضيف طريقة تسجيل دخول لا يدعمها هذا الإصدار من Paseo.",
+    },
+    pairingRequired: {
+      title: "الإقران مطلوب",
+      description: "أعد إقران هذا الجهاز مع المضيف للاتصال.",
+    },
+    refusedByHost: {
+      title: "رفض {{hostName}} الاتصال",
+      description: "تحقق من إعدادات هذا المضيف ثم حاول مجددًا.",
+    },
+    messageFromHost: "رسالة من {{hostName}}: «{{message}}»",
+    shortStatus: {
+      passwordRequired: "كلمة المرور مطلوبة",
+      updateRequired: "التحديث مطلوب",
+      pairingRequired: "الإقران مطلوب",
+      refused: "مرفوض",
+    },
+    actions: {
+      enterPassword: "إدخال كلمة المرور",
+      pairLink: "لصق رابط الإقران",
+      scanQr: "مسح رمز QR",
+      checkForUpdates: "التحقق من التحديثات",
+    },
+    passwordSheet: {
+      title: "كلمة مرور {{hostName}}",
+      label: "كلمة المرور",
+      placeholder: "أدخل كلمة مرور المضيف",
+      connect: "اتصال",
+      connecting: "جارٍ الاتصال...",
+      requiredError: "أدخل كلمة مرور للمتابعة.",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "كلمة المرور لـ {{host}}",

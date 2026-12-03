@@ -2166,6 +2166,51 @@ export const en = {
       daysAgo: "{{count}}d ago",
     },
   },
+  hostRefusal: {
+    passwordRequired: {
+      title: "Password required",
+      description: "Enter this host's password to connect.",
+    },
+    incorrectPassword: {
+      title: "Incorrect password",
+      description: "The saved password was rejected by this host.",
+    },
+    updateRequired: {
+      title: "Update Paseo to connect",
+      incompatibleDescription: "This host requires a newer version of Paseo.",
+      unsupportedAuthDescription:
+        "This host requires a sign-in method this version of Paseo does not support.",
+    },
+    pairingRequired: {
+      title: "Pairing required",
+      description: "Pair this device with the host again to connect.",
+    },
+    refusedByHost: {
+      title: "Connection refused by {{hostName}}",
+      description: "Check this host's settings and try again.",
+    },
+    messageFromHost: "Message from {{hostName}}: “{{message}}”",
+    shortStatus: {
+      passwordRequired: "Password required",
+      updateRequired: "Update required",
+      pairingRequired: "Pairing required",
+      refused: "Refused",
+    },
+    actions: {
+      enterPassword: "Enter password",
+      pairLink: "Paste pairing link",
+      scanQr: "Scan QR code",
+      checkForUpdates: "Check for updates",
+    },
+    passwordSheet: {
+      title: "Password for {{hostName}}",
+      label: "Password",
+      placeholder: "Enter host password",
+      connect: "Connect",
+      connecting: "Connecting...",
+      requiredError: "Enter a password to continue.",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "Password for {{host}}",

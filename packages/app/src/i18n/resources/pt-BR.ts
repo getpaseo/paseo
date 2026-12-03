@@ -2174,6 +2174,51 @@ export const ptBR: TranslationResources = {
       daysAgo: "há {{count}}d",
     },
   },
+  hostRefusal: {
+    passwordRequired: {
+      title: "Senha necessária",
+      description: "Digite a senha deste host para conectar.",
+    },
+    incorrectPassword: {
+      title: "Senha incorreta",
+      description: "A senha salva foi recusada por este host.",
+    },
+    updateRequired: {
+      title: "Atualize o Paseo para conectar",
+      incompatibleDescription: "Este host requer uma versão mais recente do Paseo.",
+      unsupportedAuthDescription:
+        "Este host requer um método de login não suportado por esta versão do Paseo.",
+    },
+    pairingRequired: {
+      title: "Pareamento necessário",
+      description: "Pareie este dispositivo novamente com o host para conectar.",
+    },
+    refusedByHost: {
+      title: "Conexão recusada por {{hostName}}",
+      description: "Verifique as configurações deste host e tente novamente.",
+    },
+    messageFromHost: "Mensagem de {{hostName}}: “{{message}}”",
+    shortStatus: {
+      passwordRequired: "Senha necessária",
+      updateRequired: "Atualização necessária",
+      pairingRequired: "Pareamento necessário",
+      refused: "Recusado",
+    },
+    actions: {
+      enterPassword: "Digitar senha",
+      pairLink: "Colar link de pareamento",
+      scanQr: "Escanear código QR",
+      checkForUpdates: "Verificar atualizações",
+    },
+    passwordSheet: {
+      title: "Senha para {{hostName}}",
+      label: "Senha",
+      placeholder: "Digite a senha do host",
+      connect: "Conectar",
+      connecting: "Conectando...",
+      requiredError: "Digite uma senha para continuar.",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "Senha de {{host}}",
