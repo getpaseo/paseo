@@ -15,12 +15,15 @@ const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const locationIcon = <ThemedHardDrive size={ICON_SIZE.md} uniProps={mutedColor} />;
 
 interface LocationFieldProps {
+  label?: string;
+  accessibilityLabel?: string;
   hostId: string | null;
   /** The parent directory the project goes into. */
   location: string;
   /** Where the project ends up, shown on the field so the user rarely needs to open it. */
   destination: string;
   recommendedPaths: string[];
+  useExactRecommendedPaths?: boolean;
   onChange: (location: string) => void;
   disabled: boolean;
   testID: string;
@@ -28,10 +31,13 @@ interface LocationFieldProps {
 
 /** Picks the parent directory for a new project: recent parents, a folder search, or a typed path. */
 export function LocationField({
+  label = "Location",
+  accessibilityLabel = "Project location",
   hostId,
   location,
   destination,
   recommendedPaths,
+  useExactRecommendedPaths = false,
   onChange,
   disabled,
   testID,
@@ -46,14 +52,17 @@ export function LocationField({
   const pickerOptions = useMemo(() => {
     const suggestions = [
       location,
-      ...buildSuggestedParentDirectories(recommendedPaths).filter((path) => path !== location),
+      ...(useExactRecommendedPaths
+        ? recommendedPaths
+        : buildSuggestedParentDirectories(recommendedPaths)
+      ).filter((path) => path !== location),
     ];
     return buildProjectPickerOptions({
       recommendedPaths: suggestions,
       serverPaths: search.items,
       query,
     });
-  }, [location, query, recommendedPaths, search.items]);
+  }, [location, query, recommendedPaths, useExactRecommendedPaths, search.items]);
   const options = useMemo<ComboboxOption[]>(
     () =>
       pickerOptions.map(
@@ -80,8 +89,8 @@ export function LocationField({
       <FieldTrigger
         ref={anchorRef}
         variant="field"
-        label="Location"
-        accessibilityLabel="Project location"
+        label={label}
+        accessibilityLabel={accessibilityLabel}
         icon={locationIcon}
         value={shortenPath(destination)}
         onPress={handleOpen}
@@ -98,7 +107,7 @@ export function LocationField({
         onSearchQueryChange={setQuery}
         searchPlaceholder="Search folders or enter a path"
         emptyText={search.error ?? (search.pending ? "Searching..." : "No matching folders")}
-        title="Location"
+        title={label}
         open={open}
         onOpenChange={handleOpenChange}
         anchorRef={anchorRef}

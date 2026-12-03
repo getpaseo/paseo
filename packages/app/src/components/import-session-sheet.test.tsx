@@ -58,6 +58,15 @@ vi.mock("react-native-unistyles", () => ({
     },
 }));
 
+vi.mock("@/add-project-flow/location-field", () => ({
+  LocationField: ({ onChange, testID }: { onChange: (path: string) => void; testID: string }) =>
+    React.createElement(
+      "button",
+      { type: "button", "data-testid": testID, onClick: () => onChange("/repo/older-project") },
+      "Choose directory",
+    ),
+}));
+
 vi.mock("@/constants/layout", () => ({
   useIsCompactFormFactor: () => false,
 }));
@@ -789,6 +798,56 @@ describe("ImportSessionSheet", () => {
 
     await screen.findByText("Session codex");
     await screen.findByText("Could not load Claude Code sessions");
+  });
+
+  it("fetches an older directory before paging and imports into its own workspace", async () => {
+    const older = createProviderSessionEntry({
+      providerId: "codex",
+      providerHandleId: "older-thread",
+      cwd: "/repo/older-project",
+      title: "Older project session",
+    });
+    const fetchRecentProviderSessions = vi.fn(async (options: { cwd?: string } | undefined) => ({
+      requestId: "recent-codex",
+      entries: options?.cwd === older.cwd ? [older] : [],
+    }));
+    const imported = createImportedAgentSnapshot("imported-older");
+    const importAgent = vi.fn().mockResolvedValue(imported);
+    const onImported = vi.fn();
+    renderSheet(createRecentSessionsClient(fetchRecentProviderSessions, importAgent), {
+      cwd: "/repo/paseo",
+      workspaceId: "original-workspace",
+      onImported,
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+    });
+
+    await screen.findByText("No recent sessions to import.");
+    expect(screen.queryByTestId("import-session-directory-trigger")).toBeNull();
+    fireEvent.click(screen.getByTestId("import-session-filter-trigger"));
+    fireEvent.click(screen.getByTestId("import-session-filter-codex"));
+    fireEvent.click(screen.getByTestId("import-session-directory-trigger"));
+    await screen.findByText("Older project session");
+    expect(fetchRecentProviderSessions).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: older.cwd, providers: ["codex"], limit: 15 }),
+    );
+    fireEvent.click(screen.getByTestId("import-session-show-all"));
+    await waitFor(() => {
+      expect(fetchRecentProviderSessions).toHaveBeenCalledWith(
+        expect.objectContaining({ providers: ["codex"], limit: 15 }),
+      );
+      expect(screen.queryByText("Older project session")).toBeNull();
+    });
+    fireEvent.click(screen.getByTestId("import-session-directory-trigger"));
+    await screen.findByText("Older project session");
+    fireEvent.click(screen.getByTestId("import-session-session-codex-older-thread"));
+    await waitFor(() =>
+      expect(importAgent).toHaveBeenCalledWith({
+        providerId: "codex",
+        providerHandleId: "older-thread",
+        cwd: older.cwd,
+      }),
+    );
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith(imported));
   });
 
   it("filters the merged list when a provider badge is selected and restores it on All", async () => {
