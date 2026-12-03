@@ -1,14 +1,16 @@
 import { execFile } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync, realpathSync, statSync, watch } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync, watch } from "node:fs";
+import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces, platform, tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { Writable } from "node:stream";
 import pino from "pino";
 import { WebSocket } from "ws";
+import { Client as McpSdkClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
   AgentSnapshotPayload,
   HubExecutionAgentCreateResponse,
@@ -21,6 +23,7 @@ import type {
   SessionOutboundMessage,
 } from "../../messages.js";
 import { createPaseoDaemon, type PaseoDaemon, type PaseoDaemonConfig } from "../../bootstrap.js";
+import { BuiltinPluginLoader } from "../../plugins/builtin/index.js";
 import type { WebSocketLike } from "../../websocket-server.js";
 import type {
   AgentClient,
@@ -63,6 +66,35 @@ const HUB_ORIGIN = "https://hub.test";
 const SOCKET_URL = "wss://hub.test/daemon";
 const REPOSITORY_ROOT = path.resolve(import.meta.dirname, "../../../../../..");
 const REMOVAL_RETRY_CODES = new Set(["EBUSY", "ENOTEMPTY", "EPERM"]);
+
+let hubGitTemplatePromise: Promise<string> | null = null;
+let hubGitTemplateDir: string | null = null;
+
+function getHubGitTemplate(): Promise<string> {
+  if (!hubGitTemplatePromise) {
+    hubGitTemplatePromise = (async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "paseo-hub-git-template-"));
+      execFileSync("git", ["init", "-b", "main", dir], { stdio: "ignore" });
+      execFileSync("git", ["-C", dir, "config", "user.email", "hub@test.invalid"]);
+      execFileSync("git", ["-C", dir, "config", "user.name", "Hub Test"]);
+      execFileSync("git", ["-C", dir, "commit", "--allow-empty", "-m", "initial"], {
+        stdio: "ignore",
+      });
+      hubGitTemplateDir = dir;
+      process.once("exit", () => {
+        if (hubGitTemplateDir) {
+          try {
+            rmSync(hubGitTemplateDir, { recursive: true, force: true });
+          } catch {
+            // Best-effort cleanup on process exit.
+          }
+        }
+      });
+      return dir;
+    })();
+  }
+  return hubGitTemplatePromise;
+}
 
 async function removeDirectoryAfterWritesSettle(directory: string): Promise<void> {
   for (let retry = 0; retry < 10; retry += 1) {
@@ -720,9 +752,9 @@ export class HubRelationshipHarness {
     this.rejectLatestSocket(code);
   }
 
-  closeLatestSocket(code: number): void {
+  closeLatestSocket(code: number, reason?: string): void {
     const socket = this.latestSocket();
-    socket.events.closed(code);
+    socket.events.closed(code, reason);
     socket.socket.close(code);
   }
 
@@ -1046,15 +1078,15 @@ export class HubRelationshipHarness {
     );
   }
 
-  ownedAgentDiagnostic(agentId: string): {
+  async ownedAgentDiagnostic(agentId: string): Promise<{
     lifecycle: string;
     lastError?: string;
     assistantText?: string;
     timelineTypes: string[];
-  } {
+  }> {
     const agent = this.daemon!.agentManager.getAgent(agentId);
     if (!agent) throw new Error(`Owned agent ${agentId} does not exist`);
-    const timeline = this.daemon!.agentManager.getTimeline(agentId);
+    const timeline = await this.daemon!.agentManager.getTimeline(agentId);
     const assistantText = timeline
       .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []))
       .join("");
@@ -1399,15 +1431,10 @@ export class HubRelationshipHarness {
 
   private async createHome(): Promise<void> {
     this.root = await mkdtemp(path.join(tmpdir(), "paseo-hub-relationship-"));
+    await cp(await getHubGitTemplate(), this.root, { recursive: true });
     this.paseoHome = path.join(this.root, ".paseo");
     const staticDir = path.join(this.root, "static");
     await Promise.all([mkdir(this.paseoHome, { recursive: true }), mkdir(staticDir)]);
-    execFileSync("git", ["init", "-b", "main", this.root], { stdio: "ignore" });
-    execFileSync("git", ["-C", this.root, "config", "user.email", "hub@test.invalid"]);
-    execFileSync("git", ["-C", this.root, "config", "user.name", "Hub Test"]);
-    execFileSync("git", ["-C", this.root, "commit", "--allow-empty", "-m", "initial"], {
-      stdio: "ignore",
-    });
     this.config = {
       listen: "0.0.0.0:0",
       paseoHome: this.paseoHome,
@@ -1435,6 +1462,8 @@ export class HubRelationshipHarness {
       },
     });
     this.daemon = await createPaseoDaemon(this.config, pino({ level: "trace" }, destination), {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
       hubRelationshipRemote: this.remote,
       hubRelationshipClock: this.clock,
       hubRelationshipRetryPolicy: this.clock,
@@ -1449,6 +1478,50 @@ export class HubRelationshipHarness {
   private async stopDaemon(): Promise<void> {
     await this.daemon?.stop();
     this.daemon = null;
+  }
+
+  withTrustedClient<T>(action: (client: DaemonClient) => Promise<T>): Promise<T> {
+    return this.withClient(action);
+  }
+
+  async spawnSubagentViaLatestMcp(input: {
+    provider: string;
+    title: string;
+    initialPrompt: string;
+    modeId?: string;
+    notifyOnFinish?: boolean;
+  }): Promise<{ agentId: string }> {
+    const paseoMcp = this.latestProviderCreateConfig()?.mcpServers?.paseo;
+    if (!paseoMcp || paseoMcp.type !== "http") {
+      throw new Error("Latest created agent did not receive an HTTP Paseo MCP configuration");
+    }
+    const client = new McpSdkClient({ name: "hub-test-mcp-client", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(paseoMcp.url), {
+      requestInit: paseoMcp.headers ? { headers: paseoMcp.headers } : undefined,
+    });
+    await client.connect(transport);
+    try {
+      const result = await client.callTool({
+        name: "create_agent",
+        arguments: {
+          provider: input.provider,
+          title: input.title,
+          initialPrompt: input.initialPrompt,
+          ...(input.notifyOnFinish !== undefined ? { notifyOnFinish: input.notifyOnFinish } : {}),
+          ...(input.modeId ? { settings: { modeId: input.modeId } } : {}),
+        },
+      });
+      if (result.isError) {
+        throw new Error(`MCP create_agent failed: ${JSON.stringify(result)}`);
+      }
+      const structured = result.structuredContent as { agentId?: unknown } | undefined;
+      if (typeof structured?.agentId !== "string") {
+        throw new Error(`MCP create_agent returned no agentId: ${JSON.stringify(result)}`);
+      }
+      return { agentId: structured.agentId };
+    } finally {
+      await client.close();
+    }
   }
 
   private withClient<T>(action: (client: DaemonClient) => Promise<T>): Promise<T> {

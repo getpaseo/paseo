@@ -17,6 +17,7 @@ import {
 } from "./compact-workspace-scripts";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { seedWorkspace } from "./seed-client";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 const PLUGIN_ID = "button-showcase";
@@ -45,6 +46,9 @@ function Details({ workspaceId, theme, layout, close }) {
     owner.subscribe({ snapshot(value) { setOwnerId(value.subscriptionId); }, update() { setUpdates((n) => n + 1); } });
     return () => { void owner.release(); };
   }, [paseo]);
+  React.useEffect(() => {
+    globalThis.__buttonContentMounts = (globalThis.__buttonContentMounts ?? 0) + 1;
+  }, []);
   const rpc = useRpc(summary);
   const query = useQuery({ queryKey: ["summary"], queryFn: () => rpc({}) });
   if (failed) throw new Error("Button content failed");
@@ -198,6 +202,21 @@ async function expectDetails(page: Page) {
   await expect(page.getByText("All systems operational", { exact: true })).toBeInViewport();
 }
 
+/** How many times button content has mounted on the page, counted by the content itself. */
+async function contentMounts(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (globalThis as { __buttonContentMounts?: number }).__buttonContentMounts ?? 0,
+  );
+}
+
+// The details render before the daemon answers their event subscription, and reopened
+// details show the cached summary at once, so wait for the subscription id to arrive.
+async function readContentObservation(page: Page): Promise<string> {
+  const observation = page.getByLabel("Content observation", { exact: true });
+  await expect(observation).not.toHaveText("");
+  return (await observation.textContent())!;
+}
+
 function workspaceMenuRow(page: Page, title: string): Locator {
   return compactWorkspaceMenu(page).getByRole("menuitem", { name: title, exact: true });
 }
@@ -223,20 +242,34 @@ async function expectCompactDetails(page: Page) {
   await expect(menu.getByText("Presentation: compact", { exact: true })).toBeVisible();
 }
 
-/** Resolves once `subject` renders the same pixels twice in a row: entering animations are done. */
+/**
+ * Resolves once `subject` renders the same pixels twice in a row: entering animations are done.
+ * A remount detaches the element mid-screenshot; that is not still yet, so the poll starts over.
+ */
 async function expectStill(subject: Locator) {
   let previous: Buffer | null = null;
   await expect
     .poll(
       async () => {
-        const current = await subject.screenshot();
-        const still = previous !== null && current.equals(previous);
+        const current = await screenshotAttached(subject);
+        const still = previous !== null && current !== null && current.equals(previous);
         previous = current;
         return still;
       },
       { intervals: [150] },
     )
     .toBe(true);
+}
+
+async function screenshotAttached(subject: Locator): Promise<Buffer | null> {
+  try {
+    return await subject.screenshot();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("Element is not attached to the DOM")) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /** Attaches the screen once per colour scheme, for review alongside the run. */
@@ -346,23 +379,25 @@ export async function withButtonShowcase(
   try {
     await page.setViewportSize(WIDE);
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await page.goto(buildAgentRoute(workspace.workspaceId, agent.id));
     await expect(page.getByRole("button", { name: "Run review", exact: true })).toBeVisible();
 
     await run({
       verifyObservationLifetime: () =>
         test.step("closing and crashing content release its owner while sibling buttons and app remain live", async () => {
+          const mountsBefore = await contentMounts(page);
           await press(page, "Header status");
           await expectDetails(page);
-          const observation = page.getByLabel("Content observation", { exact: true });
-          await expect(observation).not.toHaveText("");
-          const first = (await observation.textContent())!;
+          const first = await readContentObservation(page);
+          expect(await contentMounts(page)).toBe(mountsBefore + 1);
           await press(page, "Close deployment details");
           await expect.poll(() => released.has(first)).toBe(true);
           await press(page, "Composer status");
           await expectDetails(page);
-          const second = (await observation.textContent())!;
+          const second = await readContentObservation(page);
           expect(second).not.toBe(first);
+          expect(await contentMounts(page)).toBe(mountsBefore + 2);
           await workspace.client.renameProject(workspace.projectId, "Observer control");
           await expect(page.getByText("Observed updates: 1", { exact: true })).toBeVisible();
           await press(page, "Fail button content");
@@ -373,7 +408,7 @@ export async function withButtonShowcase(
           await page.keyboard.press("Escape");
           await press(page, "Header status");
           await expectDetails(page);
-          const recovered = (await observation.textContent())!;
+          const recovered = await readContentObservation(page);
           expect([first, second]).not.toContain(recovered);
           await showcase.setTitle("Healthy app after button failure");
           await expect(page.getByTestId("workspace-header-title")).toHaveText(
@@ -687,9 +722,7 @@ export async function withButtonShowcase(
             page,
             page.getByRole("button", { name: "Close deployment details", exact: true }),
           );
-          const observation = page.getByLabel("Content observation", { exact: true });
-          await expect(observation).not.toHaveText("");
-          const owner = (await observation.textContent())!;
+          const owner = await readContentObservation(page);
           await showcase.disable();
           await expect.poll(() => released.has(owner)).toBe(true);
           await expect(

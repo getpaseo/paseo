@@ -1,6 +1,9 @@
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { openFileFromExplorer } from "../support/helpers/file-explorer";
+import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
 import { openSettingsSection, clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import { expect, test } from "../support/fixtures";
 import {
@@ -512,4 +515,99 @@ test("compact file sheets cover Explorer and return to its retained file list", 
   } finally {
     await workspace.cleanup();
   }
+});
+
+async function toggleCommentInMainEditor(page: Parameters<typeof ensureExplorerSidebar>[0]) {
+  const editor = page.getByLabel("Source editor for comment.cs").getByRole("textbox");
+  await expect(editor).toBeVisible();
+  await editor.press(process.platform === "darwin" ? "Meta+Slash" : "Control+Slash");
+  await expect(editor).toHaveText("// public class Example {}");
+}
+
+test("keeps the comment shortcut in the editor beside an Explorer agent", async ({ page }) => {
+  const workspace = await seedMockAgentWorkspace({
+    repoPrefix: "explorer-comment-shortcut-",
+    title: "Chat beside the editor",
+    model: "ten-second-stream",
+  });
+  try {
+    await writeFile(`${workspace.cwd}/comment.cs`, "public class Example {}");
+    await openAgentRoute(page, workspace);
+    await expect(
+      page.getByRole("button", { name: "Select model (Ten second stream)" }),
+    ).toBeVisible();
+    await ensureExplorerSidebar(page);
+    await dragTabIntoExplorer(page, `agent_${workspace.agentId}`);
+    await expect(
+      explorerSidebar(page).getByRole("button", { name: "Select model (Ten second stream)" }),
+    ).toBeVisible();
+    await openFilesPanel(page);
+    await openFileFromExplorer(page, "comment.cs");
+    await explorerSidebar(page).getByTestId(`workspace-tab-agent_${workspace.agentId}`).click();
+    await toggleCommentInMainEditor(page);
+    await expect(page.getByPlaceholder(/Search (all )?models/)).toBeHidden();
+  } finally {
+    await workspace.cleanup();
+  }
+});
+
+async function restoreHostConnection(gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>) {
+  gate.holdNextServerMessage("status");
+  gate.restore();
+  await gate.waitForHeldServerMessage("status");
+  gate.releaseHeldServerMessage("status");
+}
+
+test("loads Files and file filter automatically once the host connects after launch or disconnect", async ({
+  page,
+  withWorkspace,
+}) => {
+  const gate = await installDaemonWebSocketGate(page);
+  const workspace = await withWorkspace();
+  await writeFile(path.join(workspace.repoPath, "startup-repro.txt"), "hello\n", "utf8");
+
+  await test.step("open Files on the workspace before reloading", async () => {
+    await workspace.navigateTo();
+    const explorer = await ensureExplorerSidebar(page);
+    await openFilesPanel(page);
+    await expect(
+      explorer
+        .getByTestId("file-explorer-tree-scroll")
+        .getByText("startup-repro.txt", { exact: true }),
+    ).toBeVisible();
+    await waitForWorkspaceInReplicaCache(page, workspace.workspaceId);
+  });
+
+  await test.step("reload while the host is unreachable and recover automatically on connect", async () => {
+    await gate.drop();
+    await page.reload();
+    await gate.waitForBlockedConnection();
+
+    const explorer = explorerSidebar(page);
+    await expect(explorer).toBeVisible();
+
+    await restoreHostConnection(gate);
+
+    await expect(
+      explorer
+        .getByTestId("file-explorer-tree-scroll")
+        .getByText("startup-repro.txt", { exact: true }),
+    ).toBeVisible();
+    await expect(explorer.getByText("Host is not connected", { exact: true })).toHaveCount(0);
+  });
+
+  await test.step("filter Files while disconnected and recover automatically on reconnect", async () => {
+    const explorer = explorerSidebar(page);
+    await gate.drop();
+    await gate.waitForBlockedConnection();
+
+    await explorer.getByPlaceholder("Search files").fill("startup-repro");
+
+    await restoreHostConnection(gate);
+
+    await expect(
+      explorer.getByTestId("file-filter-results").getByText("startup-repro.txt", { exact: true }),
+    ).toBeVisible();
+    await expect(explorer.getByText("Host is not connected", { exact: true })).toHaveCount(0);
+  });
 });

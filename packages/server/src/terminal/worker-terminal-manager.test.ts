@@ -88,6 +88,20 @@ function nodeTerminalCommand(script: string): { command: string; args: string[] 
   };
 }
 
+const terminalStopFile = ".test-terminal-stop";
+const terminalStopDirectories = new Set<string>();
+
+function terminalCommandWithStopFile(cwd: string, script = "") {
+  terminalStopDirectories.add(cwd);
+  return nodeTerminalCommand(`
+    ${script}
+    const { existsSync } = require('node:fs');
+    setInterval(() => {
+      if (existsSync('${terminalStopFile}')) process.exit(0);
+    }, 50);
+  `);
+}
+
 async function waitForCondition(
   predicate: () => boolean | Promise<boolean>,
   timeoutMs: number,
@@ -217,6 +231,15 @@ function trackTerminal(session: TerminalSession): TerminalSession {
   return session;
 }
 
+// A forcibly stopped worker can leave a terminal program alive with a temporary
+// directory as its cwd. Remember the processes until teardown confirms they exited.
+const crashedWorkerProcesses: number[] = [];
+
+function crashWorker(record: TerminalWorkerRecord): void {
+  crashedWorkerProcesses.push(record.pid, ...record.terminals.map((terminal) => terminal.pid));
+  process.kill(record.pid, "SIGKILL");
+}
+
 async function removeTemporaryDir(dir: string): Promise<void> {
   let lastError: unknown;
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -245,12 +268,40 @@ afterEach(async () => {
   );
   await manager?.closeTerminals();
   manager = null;
+  // The stop file reaches fixtures even if the worker and its PTY connection are gone.
+  for (const cwd of terminalStopDirectories) {
+    writeFileSync(join(cwd, terminalStopFile), "");
+  }
+  terminalStopDirectories.clear();
+  const crashed = crashedWorkerProcesses.splice(0);
+  await waitForCondition(() => !crashed.some(isProcessAlive), 10000);
   while (temporaryDirs.length > 0) {
     const dir = temporaryDirs.pop();
     if (dir) {
       await removeTemporaryDir(dir);
     }
   }
+});
+
+it("teardown stops a terminal fixture without a worker connection", async () => {
+  const cwd = createTemporaryHome();
+  // Bound the child lifetime if teardown fails to deliver the stop file.
+  const command = terminalCommandWithStopFile(
+    cwd,
+    "process.send('ready'); setTimeout(() => process.exit(0), 15000);",
+  );
+  const child = spawn(command.command, command.args, {
+    cwd,
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+  });
+  await new Promise<void>((resolve, reject) => {
+    child.once("message", () => resolve());
+    child.once("error", reject);
+    child.once("exit", (code) =>
+      reject(new Error(`Terminal fixture exited before ready: ${code}`)),
+    );
+  });
+  crashedWorkerProcesses.push(child.pid!);
 });
 
 it("retires a killed worker's sessions and shares one replacement across concurrent creates", async () => {
@@ -260,8 +311,9 @@ it("retires a killed worker's sessions and shares one replacement across concurr
   const terminal = await manager.createTerminal({
     workspaceId: "ws-recovery",
     cwd: paseoHome,
-    ...nodeTerminalCommand(
-      "process.stdin.on('data', chunk => process.stdout.write('echo:' + process.env.QA_RECOVERY_ENV + ':' + chunk)); setInterval(() => {}, 1000)",
+    ...terminalCommandWithStopFile(
+      paseoHome,
+      "process.stdin.on('data', chunk => process.stdout.write('echo:' + process.env.QA_RECOVERY_ENV + ':' + chunk));",
     ),
   });
   const records = await listTerminalWorkerRecords(paseoHome);
@@ -273,7 +325,7 @@ it("retires a killed worker's sessions and shares one replacement across concurr
   );
   const exits: unknown[] = [];
   terminal.onExit((info) => exits.push(info));
-  process.kill(file.record.pid, "SIGKILL");
+  crashWorker(file.record);
   await waitForCondition(() => manager!.getTerminal(terminal.id) === undefined, 10000);
   expect(changes).toContainEqual([]);
   expect(exits).toHaveLength(1);
@@ -352,10 +404,10 @@ it.each(["detach", "closeTerminals"] as const)(
     await manager.createTerminal({
       workspaceId: "ws-stop-recovery",
       cwd: paseoHome,
-      ...nodeTerminalCommand("setInterval(() => {}, 1000)"),
+      ...terminalCommandWithStopFile(paseoHome),
     });
     const [record] = await workerRecords(paseoHome);
-    process.kill(record!.pid, "SIGKILL");
+    crashWorker(record!);
     await manager[operation]();
     await expect(
       manager.createTerminal({ workspaceId: "ws-stop-recovery", cwd: paseoHome }),
@@ -374,10 +426,10 @@ it.each(["detach", "closeTerminals"] as const)(
     const terminal = await manager.createTerminal({
       workspaceId: "ws-launch-race",
       cwd: paseoHome,
-      ...nodeTerminalCommand("setInterval(() => {}, 1000)"),
+      ...terminalCommandWithStopFile(paseoHome),
     });
     const [record] = await workerRecords(paseoHome);
-    process.kill(record!.pid, "SIGKILL");
+    crashWorker(record!);
     await waitForCondition(() => !manager!.getTerminal(terminal.id), 10000);
     const creating = manager.createTerminal({ workspaceId: "ws-launch-race", cwd: paseoHome });
     const rejected = expect(creating).rejects.toBeInstanceOf(NoTerminalWorkerAvailableError);
@@ -404,7 +456,7 @@ it.each(["current", "draining"] as const)(
     const added = await manager.createTerminal({
       workspaceId: "ws-peer",
       cwd: seed.cwd,
-      ...nodeTerminalCommand("setInterval(() => {}, 1000)"),
+      ...terminalCommandWithStopFile(seed.cwd),
     });
     const records = await workerRecords(paseoHome);
     const current = records.find((record) =>
@@ -416,7 +468,7 @@ it.each(["current", "draining"] as const)(
     const healthyId = target === "current" ? drainingId : added.id;
     const healthy = manager.getTerminal(healthyId);
     expect(healthy).toBeDefined();
-    process.kill(target === "current" ? current.pid : draining.pid, "SIGKILL");
+    crashWorker(target === "current" ? current : draining);
     await waitForCondition(() => !manager!.getTerminal(deadId), 10000);
     expect(manager.getTerminal(healthyId)).toBe(healthy);
     expect(await readReplay(manager, healthyId)).not.toBeNull();
@@ -1639,8 +1691,8 @@ async function leaveWorkerWithTerminal(
   };
 }
 
-it.each([1, 4])(
-  "hard cuts unreleased worker protocol %s, closing its terminals",
+it.each([1, 4, 5])(
+  "hard cuts obsolete worker protocol %s, closing its terminals",
   async (version) => {
     const paseoHome = createTemporaryHome();
     const old = await leaveWorkerWithTerminal(paseoHome, version);
@@ -1666,19 +1718,58 @@ it.each([1, 4])(
     expect(manager.getTerminal(old.terminalId)).toBeUndefined();
     const workers = await workerRecords(paseoHome);
     expect(workers).toHaveLength(1);
-    expect(workers[0]!.protocolVersion).toBe(6);
+    expect(workers[0]!.protocolVersion).toBe(TERMINAL_WORKER_PROTOCOL_VERSION);
   },
 );
 
+it("drains a v6 worker safely while v7 carries creation and live terminal palettes", async () => {
+  const paseoHome = createTemporaryHome();
+  const draining = await leaveWorkerWithTerminal(paseoHome, 6);
+  const light = { foreground: "#1a1a1e", background: "#ffffff", cursor: "#1a1a1e" };
+  const dark = { foreground: "#fafafa", background: "#181b1a", cursor: "#fafafa" };
+
+  manager = await startRealWorkerManager({ paseoHome });
+
+  const drainingSession = manager.getTerminal(draining.terminalId);
+  expect(drainingSession).toBeDefined();
+  expect(drainingSession?.getDefaultColors?.()).toBeUndefined();
+  // v6 draining adapter drops v7 palette sends without erroring or killing the draining worker.
+  drainingSession?.send({ type: "palette", defaultColors: light });
+  expect(drainingSession?.getDefaultColors?.()).toBeUndefined();
+  expect(isProcessAlive(draining.programPid)).toBe(true);
+
+  // New terminals land on the v7 worker with creation-time and live palette state.
+  const created = await manager.createTerminal({
+    workspaceId: "ws-protocol",
+    cwd: draining.cwd,
+    defaultColors: light,
+    ...nodeTerminalCommand("setInterval(() => {}, 1000);"),
+  });
+  expect(created.getDefaultColors?.()).toEqual(light);
+
+  created.send({ type: "palette", defaultColors: dark });
+  expect(created.getDefaultColors?.()).toEqual(dark);
+
+  // Detach and re-adopt to confirm the v7 worker retains the live palette across daemon restarts.
+  await manager.detach({ afterPendingRequests: true });
+  manager = await startRealWorkerManager({ paseoHome });
+  expect(manager.getTerminal(created.id)?.getDefaultColors?.()).toEqual(dark);
+  expect(manager.getTerminal(draining.terminalId)).toBeDefined();
+
+  const workers = await workerRecords(paseoHome);
+  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([6, 7]);
+}, 30000);
+
 it("leaves a worker from a newer Paseo running, reports it incompatible, and closes it on a kill stop", async () => {
   const paseoHome = createTemporaryHome();
-  const newer = await leaveWorkerWithTerminal(paseoHome, 7);
+  const newerProtocol = TERMINAL_WORKER_PROTOCOL_VERSION + 1;
+  const newer = await leaveWorkerWithTerminal(paseoHome, newerProtocol);
 
   manager = await startRealWorkerManager({ paseoHome });
 
   const unavailable = manager.getUnavailableError?.();
   expect(unavailable).toBeInstanceOf(TerminalWorkerIncompatibleError);
-  expect(unavailable?.message).toContain("worker protocol 7");
+  expect(unavailable?.message).toContain(`worker protocol ${newerProtocol}`);
   await expect(manager.getTerminals(newer.cwd)).rejects.toBeInstanceOf(
     TerminalWorkerIncompatibleError,
   );
@@ -1690,10 +1781,11 @@ it("leaves a worker from a newer Paseo running, reports it incompatible, and clo
 
   await manager.closeTerminals();
 
-  expect(isProcessAlive(newer.programPid)).toBe(false);
-  // Cleanup counts the worker gone once its socket refuses connections, which happens before
-  // its process exits.
-  await waitForCondition(() => !isProcessAlive(newer.workerPid), 5000);
+  // The worker can close its socket before the OS reports both processes gone.
+  await waitForCondition(
+    () => !isProcessAlive(newer.programPid) && !isProcessAlive(newer.workerPid),
+    5000,
+  );
   expect(await workerRecords(paseoHome)).toEqual([]);
 });
 
@@ -1725,7 +1817,7 @@ async function launchDetachedWorkerWithTerminal(
   const session = await worker.createTerminal({
     workspaceId: "ws-detached",
     cwd,
-    ...nodeTerminalCommand("setInterval(() => {}, 1000);"),
+    ...terminalCommandWithStopFile(cwd),
   });
   await worker.detach();
   return { terminalId: session.id, workerPid: launched.record.pid, cwd };
@@ -2287,21 +2379,30 @@ it.each(["replacement", "socket-overflow"] as const)(
   async (loss) => {
     const paseoHome = createTemporaryHome();
     const drained = join(paseoHome, "burst-drained");
+    // The worker closes its controller socket above 4 MiB of queued writes.
+    // Leave room for bytes already in the pipe.
+    const burstMiB = 8;
     manager = await startRealWorkerManager({ paseoHome });
     const session = trackTerminal(
       await manager.createTerminal({
         cwd: paseoHome,
         workspaceId: "attached-reconnect",
         ...nodeTerminalCommand(
-          `process.stdout.write("RETAINED\\r\\n"); process.stdin.on("data", data => {
-            if (data.toString().includes("BURST")) process.stdout.write("x".repeat(12 * 1024 * 1024) + "\\r\\nRETAINED-AFTER-LOSS\\r\\n", () => require("node:fs").writeFileSync(${JSON.stringify(drained)}, "done"));
-            else process.stdout.write("ECHO:" + data);
+          `process.stdout.write("BEFORE-LOSS\\r\\n"); process.stdin.on("data", data => {
+            if (data.toString().includes("BURST")) {
+              // Keep the startup line in the main screen while filling the socket.
+              const burst = "\\x1b[?1049h" + "x".repeat(${burstMiB} * 1024 * 1024);
+              process.stdout.write(burst + "\\x1b[?1049lAFTER-LOSS\\r\\n", () => {
+                require("node:fs").writeFileSync(${JSON.stringify(drained)}, "done");
+              });
+            } else process.stdout.write("ECHO:" + data);
           }); setInterval(() => {}, 1000);`,
         ),
       }),
     );
     await waitForCondition(
-      async () => (await manager!.captureTerminal(session.id)).lines.join("").includes("RETAINED"),
+      async () =>
+        (await manager!.captureTerminal(session.id)).lines.join("").includes("BEFORE-LOSS"),
       10000,
     );
     const viewers = terminalViewers(manager, session.id);
@@ -2321,18 +2422,35 @@ it.each(["replacement", "socket-overflow"] as const)(
         session.send({ type: "input", data: "BURST\r" });
         // Stall only the daemon event loop. The detached worker and PTY keep running,
         // filling the bounded worker socket and forcing its disconnect/re-adoption path.
+        // ConPTY takes 2-6 s to accept the burst on a loaded Windows runner, so give it
+        // far more than that before calling the write stuck.
         const stall = new Int32Array(new SharedArrayBuffer(4));
-        const deadline = Date.now() + 10000;
+        const deadline = Date.now() + 30000;
         while (!existsSync(drained) && Date.now() < deadline) Atomics.wait(stall, 0, 0, 25);
-        expect(existsSync(drained)).toBe(true);
+        expect(existsSync(drained), "terminal finished writing the overflow burst").toBe(true);
       }
       await waitForCondition(() => viewers.replayed(desktop), 10000);
+      const replayEnd = viewers.frames.findIndex(
+        (row) => row.frame.opcode === TerminalStreamOpcode.ReplayEnd,
+      );
       const replay = viewers.frames
+        .slice(0, replayEnd)
         .filter((row) => row.frame.opcode === TerminalStreamOpcode.ReplayData)
         .map((row) => Buffer.from(row.frame.payload).toString("utf8"))
         .join("");
-      expect(replay).toContain("RETAINED");
-      if (loss === "socket-overflow") expect(replay).toContain("RETAINED-AFTER-LOSS");
+      expect(replay).toContain("BEFORE-LOSS");
+      if (loss === "socket-overflow") {
+        // The PTY finishing its write does not mean the worker has parsed it.
+        // When the reconnect snapshot is cut first (ConPTY on Windows lags), the
+        // rest must reach the viewer as live output after the replay.
+        const afterReplay = () =>
+          viewers.frames
+            .slice(replayEnd + 1)
+            .filter((row) => row.frame.opcode === TerminalStreamOpcode.Output)
+            .map((row) => Buffer.from(row.frame.payload).toString("utf8"))
+            .join("");
+        await waitForCondition(() => (replay + afterReplay()).includes("AFTER-LOSS"), 10000);
+      }
       expect((await workerRecords(paseoHome)).map((worker) => worker.pid)).toEqual([record!.pid]);
       session.send({ type: "input", data: "RECOVERED\r" });
       await waitForCondition(() => viewers.text(desktop).includes("ECHO:RECOVERED"), 3000);
@@ -2342,7 +2460,7 @@ it.each(["replacement", "socket-overflow"] as const)(
       await viewers.delivery.close();
     }
   },
-  30000,
+  60000,
 );
 
 it.each([true, false])(
@@ -2469,7 +2587,13 @@ it.each([3000, 12050])(
               watcher.close();process.stdout.write("\\r\\nROWS-COMPLETE");
             }
           });
-          for(let i=0;i<${count};i++) process.stdout.write("\\x1b[31mrow-"+String(i).padStart(5,"0")+" 界é🙂\\x1b[0m"+(i===${count}-1?"":"\\r\\n"));
+          // Batch writes so Windows ConPTY does not spend 15s on 12,050 individual TTY writes.
+          for(let start=0;start<${count};start+=256){
+            let chunk="";
+            const end=Math.min(${count},start+256);
+            for(let i=start;i<end;i++) chunk+="\\x1b[31mrow-"+String(i).padStart(5,"0")+" 界é🙂\\x1b[0m"+(i===${count}-1?"":"\\r\\n");
+            process.stdout.write(chunk);
+          }
           setInterval(()=>{},1000)`,
         ),
       }),
@@ -2542,14 +2666,31 @@ it.each([false, true])(
         ...nodeTerminalCommand(`
       process.stdin.setRawMode(true);
       let row = 0;
-      function print(count) {
-        for(let i=0;i<count;i++,row++) process.stdout.write("\\x1b[31mrow-" + String(row).padStart(5,"0") + " 界é🙂 " + "log ".repeat(20) + "\\x1b[0m\\r\\n");
+      function nextRow() {
+        return "\\x1b[31mrow-" + String(row++).padStart(5,"0") + " 界é🙂 " + "log ".repeat(20) + "\\x1b[0m\\r\\n";
       }
-      print(12050);
+      // Write rows in batches: ConPTY on Windows pays for every TTY write.
+      function writeRows(total) {
+        for (let start = 0; start < total; start += 256) {
+          const count = Math.min(256, total - start);
+          process.stdout.write(Array.from({ length: count }, nextRow).join(""));
+        }
+      }
+      writeRows(12050);
       process.stdout.write("READY\\r\\n");
+      // A PTY can split one input write across reads (ConPTY does on Windows),
+      // so match commands against everything read so far, not one chunk.
+      let input = "";
       process.stdin.on("data", data => {
-        if(data.toString().includes("BURST")) { print(4000); process.stdout.write("BURST-DONE\\r\\n"); }
-        else process.stdout.write("ECHO:" + data.toString() + "\\r\\n");
+        input += data.toString();
+        if (input.includes("BURST")) {
+          input = "";
+          writeRows(4000);
+          process.stdout.write("BURST-DONE\\r\\n");
+        } else if (input.includes("AFTER-CATCH-UP")) {
+          input = "";
+          process.stdout.write("ECHO:AFTER-CATCH-UP\\r\\n");
+        }
       });
       setInterval(()=>{},1000);
     `),

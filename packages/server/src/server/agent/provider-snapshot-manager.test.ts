@@ -1,13 +1,16 @@
 import pino from "pino";
-import { homedir } from "node:os";
-import { resolve } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import type {
   ProviderEvent,
   ProviderRegistration,
   ProviderLaunch,
 } from "@getpaseo/plugin/server/provider";
 
+import { isPlatform } from "../../test-utils/platform.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type {
   AgentClient,
@@ -25,7 +28,9 @@ import {
   type ProviderSnapshot,
   resolveSnapshotCwd,
 } from "./provider-snapshot-manager.js";
+import { raceProviderRefreshAbort } from "./provider-refresh-deadline.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
+import { getClaudeModels } from "./providers/claude/models.js";
 
 const TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -50,7 +55,6 @@ const CLOSED_PARENT: ManagedAgent = {
   inFlightPermissionResponses: new Set(),
   pendingReplacement: false,
   persistence: null,
-  historyPrimed: false,
   lastUserMessageAt: null,
   activeTurnId: null,
   activeTurnStartedAt: null,
@@ -64,6 +68,22 @@ const CLOSED_PARENT: ManagedAgent = {
   activeForegroundTurnId: null,
 };
 const TEST_REFRESH_TIMEOUT_MS = 120_000;
+const workspaceRoots: string[] = [];
+
+afterAll(() => {
+  for (const root of workspaceRoots) rmSync(root, { recursive: true, force: true });
+});
+
+/** Background refreshes skip workspace targets whose directory is gone, so targets need a real one. */
+function createWorkspaceDirectories(count: number, name: string): string[] {
+  const root = mkdtempSync(join(tmpdir(), `paseo-${name}-`));
+  workspaceRoots.push(root);
+  return Array.from({ length: count }, (_, index) => {
+    const cwd = join(root, `workspace-${index}`);
+    mkdirSync(cwd);
+    return resolveSnapshotCwd(cwd);
+  });
+}
 
 // Builds an AgentClient that can be injected via the public extraClients option.
 // extraClients is the only injection surface the manager exposes for tests.
@@ -215,12 +235,105 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
-  test("carries a plugin provider icon in snapshot metadata", () => {
+  test("reports a plugin provider whose command is not installed as unavailable", async () => {
+    const manager = new ProviderSnapshotManager({ logger: createTestLogger() });
+    manager.replacePluginProviders([
+      {
+        id: "uninstalled-plugin",
+        label: "Uninstalled plugin",
+        command: ["paseo-test-command-that-is-not-installed"],
+        async getCatalogCacheKey({ launch }) {
+          if (!launch) throw new Error("requires a daemon-resolved executable");
+          return launch.command;
+        },
+        async status({ launch }) {
+          return launch ? { available: true } : { available: false, diagnostic: "Install it" };
+        },
+        async connect() {
+          throw new Error("an uninstalled provider is never connected");
+        },
+      },
+    ]);
+    try {
+      const entry = await manager.getProvider({
+        provider: "uninstalled-plugin",
+        cwd: "/tmp/project",
+        wait: true,
+      });
+      expect(entry).toMatchObject({ status: "unavailable" });
+      expect(entry.error).toBeUndefined();
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test.skipIf(isPlatform("win32"))(
+    "reports a workspace-cached plugin provider as unavailable after its executable is removed",
+    async () => {
+      const directory = mkdtempSync(join(tmpdir(), "paseo-removed-plugin-"));
+      const executable = join(directory, "removed-plugin");
+      writeFileSync(executable, "#!/bin/sh\necho 1.0.0\n");
+      chmodSync(executable, 0o755);
+      const manager = new ProviderSnapshotManager({ logger: createTestLogger() });
+      manager.replacePluginProviders([
+        {
+          id: "removed-plugin",
+          label: "Removed plugin",
+          command: [executable],
+          // undefined asks the snapshot manager to cache the catalogue per workspace.
+          async getCatalogCacheKey() {
+            return undefined;
+          },
+          async status({ launch }) {
+            return launch ? { available: true } : { available: false, diagnostic: "Install it" };
+          },
+          async connect() {
+            let listener: ((event: ProviderEvent) => void) | undefined;
+            return {
+              version: 1,
+              capabilities: [],
+              async send(input) {
+                if (input.type === "catalog")
+                  listener?.({
+                    type: "catalog",
+                    requestId: input.requestId,
+                    catalog: { models: [{ id: "model", label: "Model" }], modes: [] },
+                  });
+              },
+              onEvent(next) {
+                listener = next;
+                return () => {
+                  listener = undefined;
+                };
+              },
+              async close() {},
+            };
+          },
+        },
+      ]);
+      try {
+        const read = () =>
+          manager.getProvider({ provider: "removed-plugin", cwd: "/tmp/project", wait: true });
+        expect(await read()).toMatchObject({ status: "ready" });
+
+        rmSync(directory, { recursive: true, force: true });
+
+        expect(await read()).toMatchObject({ status: "unavailable" });
+      } finally {
+        manager.destroy();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("carries a plugin provider icon and docs link in snapshot metadata", () => {
     const iconSvg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
+    const docsUrl = "https://example.com/docs";
     const registration: ProviderRegistration = {
       id: "icon-provider",
       label: "Icon Provider",
       icon: iconSvg,
+      docsUrl,
       async connect() {
         throw new Error("not opened by this test");
       },
@@ -231,7 +344,13 @@ describe("ProviderSnapshotManager public surface", () => {
       manager.replacePluginProviders([registration]);
 
       expect(manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry)).toContainEqual(
-        expect.objectContaining({ provider: "icon-provider", iconSvg }),
+        expect.objectContaining({ provider: "icon-provider", iconSvg, docsUrl }),
+      );
+      expect(manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry)).toContainEqual(
+        expect.objectContaining({
+          provider: "claude",
+          docsUrl: "https://paseo.sh/docs/supported-providers/claude-code",
+        }),
       );
     } finally {
       manager.destroy();
@@ -311,6 +430,63 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("validates workspace-only models against the requested working directory", async () => {
+    const cwd = resolveSnapshotCwd("/tmp/workspace-models");
+    const model = { provider: "opencode", id: "workspace-model", label: "Workspace model" };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        opencode: createExtraClient("opencode", {
+          isAvailable: async () => true,
+          fetchCatalog: async (options) => ({
+            models: options.scope === "workspace" && options.cwd === cwd ? [model] : [],
+            modes: [],
+          }),
+        }),
+      },
+    });
+    const input = { provider: model.provider, model: model.id };
+    const unavailable = [
+      {
+        path: ["model"],
+        message: "Model 'workspace-model' is not available for provider 'opencode'",
+      },
+    ];
+
+    try {
+      await expect(manager.validateAgentConfiguration(input)).resolves.toEqual(unavailable);
+      await expect(manager.validateAgentConfiguration({ ...input, cwd })).resolves.toEqual([]);
+      await expect(
+        manager.validateAgentConfiguration({ ...input, cwd: "/tmp/missing-workspace" }),
+      ).resolves.toEqual(unavailable);
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("accepts a legacy Ultra Code choice on a model with an independent effort catalog", async () => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        claude: createExtraClient("claude", {
+          isAvailable: async () => true,
+          fetchCatalog: async () => ({ models: getClaudeModels("2.1.284"), modes: [] }),
+        }),
+      },
+    });
+    try {
+      await expect(
+        manager.validateAgentConfiguration({
+          provider: "claude",
+          model: "claude-opus-4-8",
+          thinkingOptionId: "ultracode",
+        }),
+      ).resolves.toEqual([]);
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("reports an unavailable Hub agent provider at the authored provider field", async () => {
     const manager = new ProviderSnapshotManager({ logger: createTestLogger() });
     try {
@@ -377,6 +553,23 @@ describe("ProviderSnapshotManager public surface", () => {
       expect(claude?.label).toBe("Claude");
       expect(claude?.defaultModeId).toBe("auto");
       expect(codex?.defaultModeId).toBe("auto-review");
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("loading entries already report launch-wrap support, before any discovery", () => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { "my-codex": { extends: "codex", label: "My Codex" } },
+    });
+    try {
+      const snapshot = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry);
+      const byProvider = (provider: string) =>
+        snapshot.find((entry) => entry.provider === provider);
+      expect(byProvider("codex")).toMatchObject({ status: "loading", launchWrap: true });
+      expect(byProvider("my-codex")).toMatchObject({ status: "loading", launchWrap: true });
+      expect(byProvider("claude")).toMatchObject({ status: "loading", launchWrap: true });
     } finally {
       manager.destroy();
     }
@@ -1013,6 +1206,40 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("getProviderDiagnostic gives the client the installation that the Installation row shows", async () => {
+    let inspections = 0;
+    const client = createExtraClient("codex", {
+      installation: {
+        async inspect() {
+          inspections += 1;
+          return { status: "installed", version: `1.0.${inspections}` };
+        },
+      },
+      async getDiagnostic(context) {
+        const inspection = await context.inspectInstallation();
+        return {
+          diagnostic: `codex ${inspection?.status === "installed" ? inspection.version : "?"}`,
+        };
+      },
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: { codex: client },
+    });
+    try {
+      const { diagnostic } = await manager.getProviderDiagnostic("codex");
+      expect(diagnostic).toContain("codex 1.0.1");
+      // The report refreshed the installation, so the Installation row reads the same answer.
+      expect((await manager.installations.inspect("codex"))?.inspection).toEqual({
+        status: "installed",
+        version: "1.0.1",
+      });
+      expect(inspections).toBe(1);
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("getProviderDiagnostic force-refreshes the snapshot and appends models/status", async () => {
     const catalogModels: AgentModelDefinition[] = [
       { provider: "codex", id: "gpt-5.4-mini", label: "GPT 5.4 Mini" },
@@ -1275,6 +1502,56 @@ describe("ProviderSnapshotManager public surface", () => {
       expect(state.clients.claude).toBe(claudeClient);
       expect(state.providerDefinitions.opencode).toMatchObject({ enabled: false });
       expect(state.providerDefinitions.codex).toMatchObject({ enabled: true });
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("agent creation retries a failed workspace catalogue after the provider recovers", async () => {
+    let extensionConflict = true;
+    let probes = 0;
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        pi: createExtraClient("pi", {
+          isAvailable: async () => true,
+          async fetchCatalog() {
+            probes += 1;
+            if (extensionConflict) throw new Error("Duplicate extension tool");
+            return { models: [], modes: [] };
+          },
+        }),
+      },
+    });
+    const input = {
+      cwd: "/tmp/project",
+      provider: "pi",
+      requestedMode: undefined,
+      providerOptions: undefined,
+      parent: null,
+      unattended: false,
+    };
+
+    try {
+      await expect(manager.resolveCreateConfig(input)).rejects.toThrow("Duplicate extension tool");
+      const entries = await manager.listProviders({ cwd: input.cwd, wait: true });
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          provider: "pi",
+          status: "error",
+          error: "Duplicate extension tool",
+        }),
+      );
+      expect(probes).toBe(1);
+
+      extensionConflict = false;
+      await manager.warmUpSnapshotForCwd({ cwd: input.cwd, providers: [input.provider] });
+      expect(probes).toBe(1);
+
+      const recovered = await manager.resolveCreateConfig(input);
+      expect(probes).toBe(2);
+      await expect(manager.resolveCreateConfig(input)).resolves.toEqual(recovered);
+      expect(probes).toBe(2);
     } finally {
       manager.destroy();
     }
@@ -1669,6 +1946,67 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
       for (const cwd of cwds) await manager.warmUpSnapshotForCwd({ cwd });
       expect(calls).toEqual({ claude: 2, codex: 1 });
       expect(listener).not.toHaveBeenCalled();
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("shown models reach the snapshot without rediscovering or trimming the catalog", async () => {
+    let fetches = 0;
+    const models = [
+      {
+        provider: "codex",
+        id: "gpt-5",
+        label: "GPT-5",
+        thinkingOptions: [{ id: "high", label: "High" }],
+      },
+      { provider: "codex", id: "gpt-5-mini", label: "GPT-5 mini" },
+      { provider: "codex", id: "o3", label: "o3" },
+    ];
+    const config = {
+      claude: { enabled: false },
+      codex: { enabled: true },
+      copilot: { enabled: false },
+      opencode: { enabled: false },
+      pi: { enabled: false },
+      omp: { enabled: false },
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: config,
+      extraClients: {
+        codex: createExtraClient("codex", {
+          async isAvailable() {
+            return true;
+          },
+          async fetchCatalog() {
+            fetches++;
+            return { models, modes: [] };
+          },
+        }),
+      },
+    });
+    const cwd = resolve("/tmp/catalog-shown-models");
+    const getCodexEntry = () =>
+      manager.getSnapshot(cwd).records.find(({ entry }) => entry.provider === "codex")?.entry;
+    try {
+      await manager.warmUpSnapshotForCwd({ cwd });
+      const listener = vi.fn();
+      manager.on("change", listener);
+
+      manager.applyMutableProviderConfig({ codex: { shownModels: ["o3", "gpt-5"] } });
+      await manager.warmUpSnapshotForCwd({ cwd });
+
+      expect(getCodexEntry()?.shownModels).toEqual(["o3", "gpt-5"]);
+      expect(getCodexEntry()?.models).toEqual(models);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      manager.applyMutableProviderConfig({ codex: { shownModels: [] } });
+      await manager.warmUpSnapshotForCwd({ cwd });
+
+      expect(getCodexEntry()).not.toHaveProperty("shownModels");
+      expect(getCodexEntry()?.models).toEqual(models);
+      expect(fetches).toBe(1);
     } finally {
       manager.destroy();
     }
@@ -2672,7 +3010,7 @@ test("settings refresh starts independent workspace discoveries together and sha
   let refreshing = false;
   const started: string[] = [];
   let sharedFetches = 0;
-  const cwds = [resolveSnapshotCwd("/refresh-a"), resolveSnapshotCwd("/refresh-b")];
+  const cwds = createWorkspaceDirectories(2, "refresh");
   const manager = new ProviderSnapshotManager({
     logger: createTestLogger(),
     extraClients: {
@@ -2730,7 +3068,7 @@ test("bounds each provider across workspaces without blocking another provider",
   let peak = 0;
   const started = new Set<string>();
   const updated = new Set<string>();
-  const cwds = Array.from({ length: 16 }, (_, index) => resolveSnapshotCwd(`/bounded-${index}`));
+  const cwds = createWorkspaceDirectories(16, "bounded");
   const manager = new ProviderSnapshotManager({
     logger: createTestLogger(),
     extraClients: {
@@ -2796,6 +3134,150 @@ test("bounds each provider across workspaces without blocking another provider",
   }
 });
 
+describe("workspace targets whose directory is gone", () => {
+  function createWorkspaceProbeManager(
+    statWorkspaceDirectory: (cwd: string) => Promise<unknown> = stat,
+  ) {
+    const probes: string[] = [];
+    let release!: () => void;
+    const missingDirectoryHold = new Promise<void>((finish) => {
+      release = finish;
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      statWorkspaceDirectory,
+      extraClients: {
+        pi: createExtraClient("pi", {
+          async isAvailable(_signal, options) {
+            if (options?.scope !== "workspace") return true;
+            probes.push(options.cwd);
+            // A provider launched in a missing directory only ever runs into its ready timeout.
+            if (!existsSync(options.cwd)) await missingDirectoryHold;
+            return true;
+          },
+          async fetchCatalog() {
+            return { models: [{ provider: "pi", id: "pi-1", label: "pi-1" }], modes: [] };
+          },
+        }),
+        // A second provider whose refresh prunes targets while a pi read is still waiting.
+        claude: createExtraClient("claude", {
+          async isAvailable() {
+            return true;
+          },
+          async fetchCatalog() {
+            return { models: [], modes: [] };
+          },
+        }),
+      },
+    });
+    return { manager, probes, release };
+  }
+
+  test("a settings refresh neither probes them nor keeps them registered", async () => {
+    const [live, removed] = createWorkspaceDirectories(2, "stale-targets");
+    const { manager, probes, release } = createWorkspaceProbeManager();
+    try {
+      await Promise.all(
+        [live, removed].map((cwd) => manager.warmUpSnapshotForCwd({ cwd, providers: ["pi"] })),
+      );
+      rmSync(removed, { recursive: true });
+      probes.length = 0;
+      // This test counts probes; letting them finish keeps a failing run from waiting on a timeout.
+      release();
+
+      await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+      expect(probes).toEqual([live]);
+
+      // The removed target was forgotten, so it stays quiet even if the directory returns.
+      mkdirSync(removed);
+      probes.length = 0;
+      await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+      expect(probes).toEqual([live]);
+    } finally {
+      release();
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
+  test("an agent's provider check for a fresh workspace does not queue behind them", async () => {
+    const [fresh, ...stale] = createWorkspaceDirectories(9, "stale-queue");
+    const { manager, probes, release } = createWorkspaceProbeManager();
+    let refresh: Promise<void> | undefined;
+    try {
+      await Promise.all(
+        stale.map((cwd) => manager.warmUpSnapshotForCwd({ cwd, providers: ["pi"] })),
+      );
+      for (const cwd of stale) rmSync(cwd, { recursive: true });
+      probes.length = 0;
+      refresh = manager.refreshSettingsSnapshot({ providers: ["pi"] });
+      // Let any stale probes take the provider's discovery slots before the agent asks.
+      await new Promise((finish) => setImmediate(finish));
+
+      let status: string | undefined;
+      void manager
+        .getProvider({ provider: "pi", cwd: fresh, wait: true })
+        .then((entry) => (status = entry.status));
+      await expect.poll(() => status).toBe("ready");
+      expect(probes.filter((cwd) => stale.includes(cwd))).toEqual([]);
+    } finally {
+      release();
+      await refresh;
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
+  test("a read waiting on one of them still gets its own probe's result", async () => {
+    const [missing] = createWorkspaceDirectories(1, "stale-reader");
+    rmSync(missing, { recursive: true });
+    const { manager, probes, release } = createWorkspaceProbeManager();
+    try {
+      const read = manager.getProvider({ provider: "pi", cwd: missing, wait: true });
+      await expect.poll(() => probes).toEqual([missing]);
+
+      // Refreshing another provider prunes every missing target, but leaves pi's load running.
+      await manager.refreshSettingsSnapshot({ providers: ["claude"] });
+      release();
+
+      expect((await read).status).toBe("ready");
+      expect(probes).toEqual([missing]);
+    } finally {
+      release();
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
+  test("a directory check that never answers doesn't hold up the refresh", async () => {
+    const [live, stalled] = createWorkspaceDirectories(2, "stalled-mount");
+    let stalledChecks = 0;
+    const { manager, probes, release } = createWorkspaceProbeManager(async (cwd: string) => {
+      if (cwd !== stalled) return stat(cwd);
+      stalledChecks++;
+      return new Promise(() => {});
+    });
+    release();
+    try {
+      await Promise.all(
+        [live, stalled].map((cwd) => manager.warmUpSnapshotForCwd({ cwd, providers: ["pi"] })),
+      );
+      probes.length = 0;
+
+      await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+      await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+
+      // Treated as present, so its target stays and is refreshed like the live one.
+      expect(probes.toSorted()).toEqual([live, live, stalled, stalled].toSorted());
+      // The second refresh reuses the stalled check instead of stacking another blocked stat.
+      expect(stalledChecks).toBe(1);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+});
+
 test.each(["configuration", "shutdown", "destroy"])(
   "discards queued discovery after %s",
   async (action) => {
@@ -2818,9 +3300,9 @@ test.each(["configuration", "shutdown", "destroy"])(
           async isAvailable() {
             return true;
           },
-          async fetchCatalog(options) {
+          async fetchCatalog(options, context) {
             if (options.scope === "workspace") calls.push(options.cwd);
-            await pending;
+            await raceProviderRefreshAbort(context?.signal, pending);
             return { models: [], modes: [] };
           },
         }),
@@ -3523,7 +4005,8 @@ describe("plugin provider overrides and launch", () => {
     try {
       manager.replacePluginProviders([registration]);
       expect(await manager.getProvider({ provider: registration.id, wait: true })).toMatchObject({
-        status: "unavailable",
+        status: "error",
+        error: "Sign in to the provider",
       });
       expect((await manager.getProviderDiagnostic(registration.id)).diagnostic).toContain(
         "Sign in to the provider",
@@ -3581,7 +4064,8 @@ describe("plugin provider overrides and launch", () => {
       });
       expect(manager.getAgentManagerProviderState().clients[registration.id]).not.toBe(previous);
       expect(await manager.getProvider({ provider: registration.id, wait: true })).toMatchObject({
-        status: "unavailable",
+        status: "error",
+        error: "Sign in to the provider",
       });
       manager.applyMutableProviderConfig({
         [registration.id]: {
@@ -3784,6 +4268,150 @@ test("model overrides preserve negotiated plugin capabilities and connection shu
     expect(client.capabilities.supportsSessionPersistence).toBe(true);
     await manager.shutdown();
     expect(closed).toBe(1);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+test("isProviderActiveForUsage rechecks on forceRefresh and enforces a real timeout deadline", async () => {
+  let codexAvailable = false;
+  let codexChecks = 0;
+  let copilotSignalAborted = false;
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    extraClients: {
+      codex: createExtraClient("codex", {
+        async isAvailable() {
+          codexChecks += 1;
+          return codexAvailable;
+        },
+      }),
+      copilot: createExtraClient("copilot", {
+        isAvailable(signal) {
+          signal?.addEventListener("abort", () => {
+            copilotSignalAborted = true;
+          });
+          // Simulate a plugin provider RPC that ignores AbortSignal and hangs indefinitely.
+          return new Promise<boolean>(() => {});
+        },
+      }),
+    },
+  });
+  try {
+    // Prime the global snapshot while codex is unavailable.
+    await manager.getProvider({ provider: "codex", wait: true });
+    expect(await manager.isProviderActiveForUsage("codex")).toBe(false);
+    const checksAfterSnapshot = codexChecks;
+
+    // Install codex externally; a forced Usage refresh re-probes and persists the fresh result.
+    codexAvailable = true;
+    expect(await manager.isProviderActiveForUsage("codex", { forceRefresh: true })).toBe(true);
+    expect(codexChecks).toBeGreaterThan(checksAfterSnapshot);
+
+    // Subsequent non-forced reads keep the fresher probe result instead of falling back to the
+    // older unavailable snapshot.
+    const checksAfterForce = codexChecks;
+    expect(await manager.isProviderActiveForUsage("codex")).toBe(true);
+    expect(codexChecks).toBe(checksAfterForce);
+
+    // Refreshing Providers after uninstalling codex updates the shared availability reading even
+    // though an unavailable snapshot entry carries no fetchedAt.
+    codexAvailable = false;
+    await manager.refreshSettingsSnapshot({ providers: ["codex"] });
+    const checksAfterSettingsRefresh = codexChecks;
+    expect(await manager.isProviderActiveForUsage("codex")).toBe(false);
+    expect(codexChecks).toBe(checksAfterSettingsRefresh);
+
+    // Once the TTL elapses, a normal read re-probes automatically.
+    codexAvailable = true;
+    expect(await manager.isProviderActiveForUsage("codex", { ttlMs: 0 })).toBe(true);
+    expect(codexChecks).toBeGreaterThan(checksAfterSettingsRefresh);
+
+    // A hung non-abortable provider check resolves at the deadline instead of blocking callers.
+    const started = Date.now();
+    expect(await manager.isProviderActiveForUsage("copilot", { timeoutMs: 30 })).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(copilotSignalAborted).toBe(true);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+test("listProviderEnvironments returns enabled env-configured providers with base ID and configuredEnvKeys", async () => {
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      "claude-work": {
+        extends: "claude",
+        label: "Claude (Work)",
+        env: {
+          CLAUDE_CONFIG_DIR: "/tmp/claude-work",
+          CLAUDE_SECURESTORAGE_CONFIG_DIR: "/tmp/claude-work-secure",
+        },
+      },
+      "claude-disabled": {
+        extends: "claude",
+        label: "Claude (Disabled)",
+        enabled: false,
+        env: {
+          CLAUDE_CONFIG_DIR: "/tmp/claude-disabled",
+        },
+      },
+      "codex-work": {
+        extends: "codex",
+        label: "Codex (Work)",
+        env: {
+          CODEX_HOME: "/tmp/codex-work",
+        },
+      },
+      "codex-wrapper": {
+        extends: "codex",
+        label: "Codex (Wrapper)",
+        command: ["/opt/homebrew/bin/teamcodex", "run", "--"],
+        env: {
+          CODEX_HOME: "/tmp/codex-wrapper",
+        },
+      },
+      "codex-no-env": {
+        extends: "codex",
+        label: "Codex (No Env)",
+      },
+    },
+  });
+  try {
+    const envs = manager.listProviderEnvironments();
+    expect(
+      envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
+        provider,
+        label,
+        configuredEnvKeys,
+        launch,
+      })),
+    ).toEqual([
+      {
+        provider: "claude",
+        label: "Claude (Work)",
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"],
+        launch: { command: "claude", args: [] },
+      },
+      {
+        provider: "codex",
+        label: "Codex (Work)",
+        configuredEnvKeys: ["CODEX_HOME"],
+        launch: { command: "codex", args: [] },
+      },
+      {
+        provider: "codex",
+        label: "Codex (Wrapper)",
+        configuredEnvKeys: ["CODEX_HOME"],
+        launch: { command: "/opt/homebrew/bin/teamcodex", args: ["run", "--"] },
+      },
+    ]);
+    expect(envs[0]!.env.CLAUDE_CONFIG_DIR).toBe("/tmp/claude-work");
+    expect(envs[0]!.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe("/tmp/claude-work-secure");
+    expect(envs[1]!.env.CODEX_HOME).toBe("/tmp/codex-work");
   } finally {
     await manager.shutdown();
     manager.destroy();

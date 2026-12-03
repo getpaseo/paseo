@@ -20,7 +20,7 @@ export { FilePanelLoading as Loading } from "@/file-panels/loading";
 // COMPAT(pluginSettingsGroup): added in v0.13.0, remove after 2027-04-20
 export { SettingsGroup } from "@/components/settings";
 
-export { Icon } from "../icons";
+export { Icon, ProviderIcon } from "../icons";
 export { Action, Combobox, Select, Toggle } from "./composer-controls";
 export { Modal } from "./modal";
 export { ScrollView, FlatList } from "./scroll-view";

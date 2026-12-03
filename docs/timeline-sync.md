@@ -5,15 +5,9 @@ Agent chat delivery has two paths:
 1. **Live stream** — `agent_stream` WebSocket messages for immediacy. These may be delta-shaped lifecycle updates.
 2. **Authoritative history** — `fetch_agent_timeline_request` for correctness. This always returns full projected timeline items, never lifecycle deltas.
 
-The daemon retains projected items in memory. Each source event advances the stream sequence,
-then replaces the previous tool state or merges into the current text item. Intermediate payloads
-are never retained for history or catch-up. Provider history is the durable transcript authority
-and rebuilds the projection when an agent resumes.
-
-Pagination bounds each read, not total resident history. Active and idle agents retain their
-projected transcript; archive releases it and later history reads rebuild it from the provider.
-Streaming overhead must remain proportional to the retained transcript. Cumulative text snapshots
-must be released after their deltas have been consumed.
+Pagination bounds each read, not total resident history. Streaming overhead must remain
+proportional to the retained transcript. Cumulative text snapshots must be released after their
+deltas have been consumed.
 
 The invariants are:
 
@@ -32,6 +26,50 @@ bounded item is used for runtime timeline rows and live stream events. Provider 
 applies the same rule so reopening an agent cannot restore an oversized payload. Fetches apply it
 again to assistant and reasoning rows the projection merges from many chunks.
 
+## Owned history
+
+The daemon owns each agent's history in `AgentTimeline`
+(`packages/server/src/server/agent/timeline/`): one ordered history per agent, with each provider
+child's descriptor and history in a child scope of the same agent. Each source event advances the
+stream sequence, then replaces the previous tool state or merges into the current text item.
+Intermediate payloads are never retained for history or catch-up.
+
+History is append-only: rewind, import, reload and archive never delete or rewrite a row. Only
+deleting the agent, or a provider removing one of its own children, deletes history.
+
+- **Rewind** retires a range of rows. They leave the conversation and stay stored, in the same
+  epoch. See [Rewind retires rows](#rewind-retires-rows).
+- **Provider history** is imported only into an agent that has no history. After that, resume
+  does not read it. Reload agent and Unarchive require the provider history to start with the
+  same prompt IDs and text in order. They then append whole new turns, starting at the next
+  prompt. Existing replies, including partial replies, stay as recorded. If the prompts differ,
+  for example because the provider stored expanded attachment text, the chat stays unchanged and
+  Paseo reports a mismatch. A provider child Paseo already holds, listed or retired, is never imported again.
+- **Archive and reload** keep the history and the provider children. An archived chat reads them
+  without its provider. Opening a stored agent that has no provider session to resume starts its
+  first session on the same history.
+- **Delete** removes the agent's history and every child's, retired ones included, before the
+  agent record. If the history cannot be removed, the request fails and the agent stays listed. The
+  user can keep using it and delete it again.
+
+`epoch` is the stored history's identity, minted once when the history is created.
+
+`AgentTimeline` serializes every operation of one agent, child scopes included, and keeps its
+state in an `AgentTimelineBackend`: the sequence, the rows and retirements, prompt identities, the
+open rewind, and the children. The backend contract suite is `agent-timeline.test.ts`, run over
+`TIMELINE_CONTRACT_BACKENDS` in `timeline/testing.ts`. The daemon uses the SQLite backend in the
+[daemon database](data-model.md#daemon-database). History, retirements, the open rewind, and
+provider children survive a daemon restart in the same epoch, so clients keep their cursors. A
+closed or archived agent holds no history in memory. Each fetch reads the page from the database
+and starts no provider. An internal agent, such as the one that writes a commit message, keeps its
+history in a memory backend instead, so it leaves nothing on disk. The memory backend also serves
+tests.
+
+An open rewind is stored with the history. Resuming an agent whose history holds one settles it
+before the agent takes prompts: a recorded provider cut is committed, and an unknown outcome is
+judged from the resumed provider history. When that history proves nothing, the rewind stays open
+and the agent refuses prompts with the unknown-outcome error.
+
 ## Presence is not delivery
 
 Client heartbeat reports presence:
@@ -49,9 +87,22 @@ Large unbounded timeline responses can exceed relay frame limits, so catch-up us
 
 Page limits are projected-item targets. A tool call lifecycle is one projected item even if it spans many source sequence numbers, and assistant/reasoning chunks are merged before counting. The response carries `seqStart`, `seqEnd`, `sourceSeqRanges`, and `collapsed` so clients can advance sequence cursors without rendering delta rows.
 
-When live delivery detects a sequence gap, the app fetches `direction: "after"`. If the daemon
-responds with `hasNewer: true`, the app immediately fetches the next page from `endCursor`. Gap
-recovery is complete only when `hasNewer: false`.
+When live delivery detects a sequence gap, the app fetches `direction: "after"` its end cursor. If
+the daemon responds with `hasNewer: true`, the app immediately fetches the next page from
+`endCursor`. Gap recovery is complete only when `hasNewer: false`.
+
+A chat that was empty when it last caught up has no end cursor to compare a live row against. Such a
+row starts coverage only if it is the epoch's first row, seq 1. A later row means the chat missed the
+rows before it, such as a prompt sent while the app was offline, so the app drops it and recovers
+after seq 0. Coverage started at that later row would make the resume page look already applied, and
+the chat and its replica cache would keep only the end of the reply. A recovery that waits behind a
+running catch-up starts after whatever that catch-up applied, because the app applies a forward page
+row by row and an older cursor repeats rows.
+
+A live row whose epoch differs from the local cursor is a rewind or replacement this client never
+saw as an invalidation, not a stale row. The app recovers like a gap: it asks `after` its own
+cursor, and the daemon answers that stale epoch with a reset tail. Dropping the rows instead would
+leave the chat on pre-rewind history while the new epoch streams.
 
 Initialization timeouts guard lack of catch-up progress, not the full multi-page sync. A successful page that queues the next `after` page refreshes the watchdog.
 
@@ -121,9 +172,10 @@ is offline and until a reconnected chat's check answers, so an unchanged chat ne
 toast. Returning from background on a socket that stayed connected shows nothing until the check
 answers: the chat stayed subscribed, so a slow answer is no reason to doubt it, and a socket that
 died without closing fails the foreground liveness probe and becomes a reconnect. Updating messages
-appears for a chat that is behind, until the fetch completes, and for an opened chat whose check is
-still unanswered `FRESHNESS_CHECK_QUIET_MS` after it was sent. That delay measures the daemon, so it
-starts at the request: on a cold start the cache read alone can take longer. Socket connectivity
+appears for a chat that is behind, until the fetch completes, and for an opened chat whose check or
+cursorless initial tail catch-up (such as a display-only cache) is still unanswered
+`FRESHNESS_CHECK_QUIET_MS` after the subscribe request was sent. That delay measures the daemon, so
+it starts at the request: on a cold start the cache read alone can take longer. Socket connectivity
 alone cannot certify that the displayed conversation is current. The timeline owner publishes freshness; the view renders it without a toast timer or a
 separate resume workflow.
 
@@ -160,7 +212,7 @@ or retry backoff. This cannot keep a mobile socket alive after the operating sys
   bookkeeping without replacing timeline arrays, preserving an upward-scrolled viewport.
 - When the page overlaps or is adjacent to the local end cursor, only projected items newer than
   that cursor are applied. Already-covered rows are not replayed.
-- A true middle gap, epoch change, or rewind atomically replaces stale canonical history with the
+- A true middle gap or epoch change atomically replaces stale canonical history with the
   latest tail. The replacement reconciles positioned live rows beyond its coverage and unresolved
   local submissions; it never retains two discontiguous canonical ranges.
 
@@ -172,6 +224,24 @@ A plan approval keeps the original proposal's tool-call identity through resolut
 history replay. The pending approval UI can hide that tool from presentation, but the client model
 must retain its position. Creating a new history card on rejection places it after the prompt that
 rejected it; changing steer-event ordering would also put new assistant output before that prompt.
+
+## Rewind retires rows
+
+A conversation rewind commits a retirement `{ seq, retireFromSeq }`: active rows anchored in
+`[retireFromSeq, seq)` leave the conversation, and `seq` is the retirement's own position in the
+sequence. The provider children spawned by retired tool calls, and their descendants, are retired
+in the same commit. They leave the listing, keep their history, and drop late provider events.
+
+Clients learn of a retirement live through `agent.timeline.rewind`, and on pages through
+`retirements`, which lists the retirements whose `seq` lies inside the page's span. The client
+drops the rows it holds in that range; rows without a timeline position are unechoed local sends
+and stay. Retired ranges and the retirement's `seq` count as covered, so forward cursors advance
+through them. Tail, before and prompt-jump pages are served from active rows, so one served before
+a retirement the client already applied is stale and is refetched (`viewed-timeline-sync.ts`).
+
+Clients without `timeline_rewind_operations` cannot drop retired rows. For them the session derives
+a wire epoch that changes with each retirement, so they take the destructive replacement they
+always took on rewind. The shim is tagged `COMPAT(timelineRewindOperations)`.
 
 ## Provider child history
 
@@ -194,10 +264,23 @@ owner wraps cached preparation, network catch-up, accepted timeline application,
 behind one interface. React supplies transport and projection operations without selecting a cache
 path or issuing a separate persistence notification.
 
-Active-agent list reconciliation does not own transcript lifetime. An archived agent's fresh
-history response can arrive before the active-list response that omits it. Clearing history there
-would discard accepted rows while the viewed owner still considers them synchronized. Entity
-deletion clears the transcript; list membership changes do not.
+The viewed-timeline owner also owns how long a transcript stays in memory. An active agent's
+transcript stays resident while its chat is hidden, so switching back to it needs no fetch. An
+archived agent's transcript stays resident only while its chat is shown, for example when it is
+opened from History. When an agent is archived, or the active list drops it because its workspace
+was archived, the owner releases the transcript unless the chat is shown. It also releases the
+transcript when the chat stops being shown. A released chat leaves the opened chats. When it is
+shown again, it reads the replica cache and catches up again. A history page, live event, or cache
+read that arrives after the release is dropped.
+
+The active-list reconciliation does not release transcripts itself. An archived agent's fresh
+history response can arrive before the active-list response that omits it, while the chat is
+open in History. Clearing history there would discard rows the user is reading.
+
+An agent counts as archived when the active list omits it, when its row has an archive timestamp,
+or when the workspace list omits its workspace. The workspace check matters because a workspace
+archive can complete while one of its agents keeps a row with no archive timestamp. Until a list
+first hydrates, it marks no agent as archived. Deleting the agent clears the transcript.
 
 Removing the host from the registry is the destructive boundary: it stops the runtime and clears the
 session and host-scoped setup state together.
@@ -304,19 +387,35 @@ that starts or accepts them. Received messages retain sender attribution, while 
 notifications remain visible events. Collapse, timing and locally mounted history share
 these boundaries.
 
-Agent-message XML belongs to the daemon's `agent/agent-messages` boundary. Prompt delivery encodes
+Agent-message markup belongs to the daemon's `agent/agent-messages` boundary. Prompt delivery encodes
 provenance; acceptance, provider echoes, import, and replay share its projection. The delivery ID is
 also the projected call ID, so a provider echo cannot create a second row. Sender IDs are opaque and
 do not imply local ownership or authorization. Capture the sender title at delivery: archived or
 removed senders must remain understandable without a live directory lookup.
 
-The optional `agentMessage` payload carries event, sender, and delivered text. Shared client
-presentation (`protocol/paseo-tool-presentation`) owns its heading and expanded details, next to the
-labels for every Paseo MCP tool. The daemon
-must not construct UI labels or prepend sender labels to the semantic message body. The existing
-`tool_call` / `plain_text` envelope is a compatibility adapter: older clients still parse the row and
-expand its body. New clients use the typed payload, never infer the event from a tool name or parse
-XML. Stream reduction and disk-cache serialization preserve the payload without rendering it.
+Each delivered message keeps its text first and ends with a `<paseo-message … length="N"/>` marker.
+Text at character 0 stays the sender's, so a provider still reads a slash command there, and bodies
+are never escaped. `length` bounds the text before the marker, so marker syntax inside a body cannot
+split it, and a batch splits back into rows by reading markers from the end. A person's prompt gets a
+marker only when it shares a provider turn with other deliveries or contains `<paseo-message` or
+`<paseo-system`. Transcripts written before markers open with a `<paseo-system>` envelope; the
+projection still reads those (`COMPAT(leadingPaseoSystemEnvelope)`).
+
+The daemon decides whether a delivery is a message or a tool call, and clients render what it sends:
+
+- A person's text is a `user_message`.
+- A peer message is an `agent_message` tool call whose `agentMessage` carries sender and text. The
+  wire has no sender on `user_message`, so clients present it as a "Sent by" bubble.
+- Lifecycle notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`,
+  `agent_closed`), schedule fires (`heartbeat`), and change-request updates
+  are plain tool calls. `plain_text` detail carries the sender in `label`, the body in `text`, and
+  the icon. Clients render the heading from the tool name, so no notification event reaches them.
+
+`isTimelineTurnTrigger` (`packages/protocol/src/timeline-turn.ts`) lists the delivered tool names that
+start a turn. Add a name there when the daemon projects a new delivery. Rows that older daemons stored
+with notification `agentMessage` metadata are rewritten to the plain call at presentation
+(`COMPAT(agentNotificationMetadata)`). Stream reduction and disk-cache serialization preserve the
+payload without rendering it.
 
 The compatibility boundary for older daemons is snapshot normalization: running/idle status becomes an
 anonymous active turn or idle state once, and downstream code consumes the same activity shape. The app
@@ -337,7 +436,7 @@ the draft-create handoff is the one boundary that also permits the legacy canoni
 arrived first. Generic reducers and consumers do not reimplement message identity matching.
 
 Ordinary bootstrap, same-epoch reset, and catch-up replacement preserve unmatched locally submitted
-rows because a provider may never echo them. A known epoch change or rewind replaces history and
+rows because a provider may never echo them. A known epoch change replaces history and
 drops acknowledged local rows omitted by the new canonical epoch; every transaction not yet
 acknowledged by the provider, and no other local row, crosses that destructive boundary. A cold
 reset without an existing epoch is destructive because the client has no continuity anchor.
@@ -353,6 +452,7 @@ canonical assistant prefix, it stays in the head lane. No row may be returned in
 
 ## Relevant code
 
+- Server owned history: `packages/server/src/server/agent/timeline/`
 - Server live stream forwarding: `packages/server/src/server/session.ts`
 - App sync planning: `packages/app/src/timeline/timeline-sync-plan.ts`
 - App viewed-agent synchronization: `packages/app/src/timeline/viewed-timeline-sync.ts`

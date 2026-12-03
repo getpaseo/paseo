@@ -455,24 +455,43 @@ describe("ImportSessionSheet", () => {
     expect(screen.queryByText("No recent sessions to import.")).toBeNull();
   });
 
-  it("shows a fetch error state when recent provider sessions cannot be loaded", async () => {
-    const fetchRecentProviderSessions = vi.fn(async () => {
-      throw new Error("recent sessions unavailable");
-    });
-    const importAgent = vi.fn();
-
-    renderSheet(
-      { fetchRecentProviderSessions, importAgent } as Pick<
-        DaemonClient,
-        "fetchRecentProviderSessions" | "importAgent"
-      >,
-      {
-        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] },
+  it("keeps a request error visible while Retry is pending and clears it after success", async () => {
+    const retry =
+      Promise.withResolvers<Awaited<ReturnType<DaemonClient["fetchRecentProviderSessions"]>>>();
+    let firstRequest = true;
+    const client = createRecentSessionsClient(
+      async () => {
+        if (firstRequest) {
+          firstRequest = false;
+          throw new Error("recent sessions unavailable");
+        }
+        return retry.promise;
+      },
+      async () => {
+        throw new Error("Unexpected import");
       },
     );
 
-    await screen.findByText("Could not load Claude Code sessions");
-    screen.getByTestId("import-session-retry-claude");
+    renderSheet(client, {
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] },
+    });
+
+    await screen.findByText("recent sessions unavailable");
+    fireEvent.click(screen.getByTestId("import-session-retry-claude"));
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByText("recent sessions unavailable")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Retry" }).getAttribute("aria-disabled")).toBe(
+          "true",
+        );
+      });
+    } finally {
+      retry.resolve({ requestId: "retry", entries: [] });
+    }
+
+    await screen.findByText("No recent sessions to import.");
+    expect(screen.queryByText("recent sessions unavailable")).toBeNull();
   });
 
   it("loads recent provider sessions for the workspace and renders descriptor-owned labels", async () => {
@@ -1170,6 +1189,44 @@ describe("ImportSessionSheet", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("import-session-load-more")).toBeNull();
     });
+  });
+
+  it("keeps the loaded list in place while Load more fetches the next page", async () => {
+    let releaseNextPage: () => void = () => undefined;
+    const nextPage = new Promise<void>((resolve) => {
+      releaseNextPage = resolve;
+    });
+    const fetchRecentProviderSessions = vi.fn(async (options: { limit?: number } | undefined) => {
+      if (options?.limit !== 15) await nextPage;
+      return {
+        requestId: "recent-provider-sessions",
+        entries: createPageOfEntries(options?.limit === 15 ? 15 : 20),
+      };
+    });
+
+    renderSheet(createRecentSessionsClient(fetchRecentProviderSessions, vi.fn()), {
+      cwd: null,
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] },
+    });
+
+    fireEvent.click(await screen.findByTestId("import-session-load-more"));
+    // The list the user scrolled to Load more is the one they keep: replacing it would drop
+    // them back at the top, behind a loading state, until the larger page lands.
+    const list = screen.getByTestId("import-session-list");
+    await waitFor(() => {
+      expect(fetchRecentProviderSessions).toHaveBeenCalledWith({
+        providers: ["claude"],
+        limit: 45,
+      });
+    });
+    expect(screen.getByTestId("import-session-list")).toBe(list);
+    expect(screen.queryByText("Loading sessions...")).toBeNull();
+
+    releaseNextPage();
+    await waitFor(() => {
+      expect(screen.queryByTestId("import-session-load-more")).toBeNull();
+    });
+    expect(screen.getByTestId("import-session-list")).toBe(list);
   });
 
   it("stops the refresh spinner and retries only the failed provider", async () => {

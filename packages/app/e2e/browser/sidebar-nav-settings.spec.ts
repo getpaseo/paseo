@@ -9,7 +9,11 @@ import {
   expectCompactSidebarOpen,
 } from "../support/helpers/usage-sidebar-item";
 import { gotoAppShell } from "../support/helpers/app";
-import { SHOWCASE_PLUGIN_ID, installSidebarPlugins } from "../support/helpers/plugin-sidebar-items";
+import {
+  SHOWCASE_PLUGIN_ID,
+  approveSidebarPluginsInUi,
+  installSidebarPlugins,
+} from "../support/helpers/plugin-sidebar-items";
 import {
   expectFooterIconRow,
   expectFooterSeparator,
@@ -110,6 +114,7 @@ test.describe("Sidebar items in Appearance settings", () => {
 
     await test.step("the sidebar starts in the default order", async () => {
       await expectSidebarOrder(page, ["new-workspace", "history", "search", "schedules"]);
+      await expect(page.locator('[data-testid="sidebar-nav-separator"]:visible')).toHaveCount(1);
     });
 
     await test.step("the Sidebar section lists every item in the same order", async () => {
@@ -195,6 +200,9 @@ test.describe("Sidebar items in Appearance settings", () => {
     await expectSidebarItemHidden(page, "history");
     await expectSidebarItemHidden(page, "search");
     await expectSidebarItemHidden(page, "schedules");
+    // Nothing is left above the Workspaces section: no drag strip, no empty divider.
+    await expect(page.locator('[data-testid="sidebar-nav-drag-strip"]:visible')).toHaveCount(0);
+    await expect(page.locator('[data-testid="sidebar-nav-separator"]:visible')).toHaveCount(0);
   });
 });
 
@@ -223,6 +231,7 @@ test.describe("Sidebar footer rows in Appearance settings", () => {
       { key: "import", visible: false },
     ]);
     await gotoAppShell(page);
+    await approveSidebarPluginsInUi(page);
 
     await test.step("the Footer card lists only the footer rows", async () => {
       await openSidebarNavSettings(page);

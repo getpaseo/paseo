@@ -1,6 +1,11 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toNativeLinkRecognition } from "react-native-enriched-markdown/src/utils/regexParser";
-import { parseMarkdown } from "react-native-enriched-markdown/src/web/parseMarkdown";
+import {
+  isMarkdownParserReady,
+  parseMarkdown,
+  parseMarkdownSync,
+  preloadMarkdownParser,
+} from "react-native-enriched-markdown/src/web/parseMarkdown";
 import { recognizeTextLinks } from "react-native-enriched-markdown/src/web/recognizeTextLinks";
 import { matchCommandLink } from "@/agent-commands";
 import { createForgeShorthand } from "@/git/forge-shorthand";
@@ -13,7 +18,7 @@ import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { describe, expect, it } from "vitest";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
-import { prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
+import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
 import { normalizeMarkdownHtml } from "./html";
 
 it("recognizes complete known commands in inline code", () => {
@@ -36,6 +41,13 @@ it("resolves authored root-relative links only when the target is a known comman
   expect(matchCommandLink("/code-review/file", "markdown", names)).toBeNull();
   expect(matchCommandLink("/code-review", "text", names)).toBeNull();
   expect(matchCommandLink("https://example.com/code-review", "markdown", names)).toBeNull();
+});
+
+it("treats only a parsed path or code span as a link the author did not write", () => {
+  expect(isRecognizedLink({ sourceType: "text" })).toBe(true);
+  expect(isRecognizedLink({ sourceType: "inline-code" })).toBe(true);
+  expect(isRecognizedLink({ sourceType: "markdown" })).toBe(false);
+  expect(isRecognizedLink({})).toBe(false);
 });
 
 describe("shared Markdown source adaptation", () => {
@@ -681,6 +693,32 @@ it("keeps workspace-relative hover titles on explicit absolute file links", () =
   );
 });
 
+it.each([
+  [
+    "an angle-bracket destination",
+    "[Open](</repo/src/file.ts>)",
+    '[Open](</repo/src/file.ts> "src/file.ts")',
+  ],
+  ["an escaped slash", "[Open](\\/repo/src/file.ts)", '[Open](\\/repo/src/file.ts "src/file.ts")'],
+  [
+    "an escaped separator",
+    "[Open](/repo\\/src/file.ts)",
+    '[Open](/repo\\/src/file.ts "src/file.ts")',
+  ],
+  [
+    "a character reference",
+    "[Open](&#x2F;repo/src/file.ts)",
+    '[Open](&#x2F;repo/src/file.ts "src/file.ts")',
+  ],
+])("keeps the workspace hover title on a link written with %s", (_form, source, rendered) => {
+  expect(prepareMarkdownSource(source, "/repo").render()).toBe(rendered);
+});
+
+it("leaves links outside the workspace as written", () => {
+  const source = "[Docs](https://example.com/repo/x) and [Other](/repository/x) near /repo/x";
+  expect(prepareMarkdownSource(source, "/repo").render()).toBe(source);
+});
+
 it.each(['""', "''", "()"])("preserves an authored empty link title: %s", (title) => {
   const source = `[Open](/repo/file.ts ${title})`;
   expect(prepareMarkdownSource(source, "/repo").render()).toBe(source);
@@ -804,6 +842,188 @@ describe("GitHub comment HTML normalization", () => {
     ],
   ])("normalizes %s without changing code", (source, expected) => {
     expect(prepareMarkdownSource(source).render()).toBe(expected);
+  });
+
+  it("keeps <br> line breaks inside GFM table headers and cells within a single row", async () => {
+    const source = [
+      "| Col<br>One | Col<br />Two |",
+      "| --- | --- |",
+      "| First<br>Second<br/>Third | Plain |",
+    ].join("\n");
+    const tree = await parseMarkdown(prepareMarkdownSource(source).render(), {
+      hardSoftBreaks: true,
+      latexMath: false,
+    });
+    const table = tree.children?.find((node) => node.type === "Table");
+    expect(table).toBeDefined();
+    const headRows = table?.children?.find((node) => node.type === "TableHead")?.children ?? [];
+    const bodyRows = table?.children?.find((node) => node.type === "TableBody")?.children ?? [];
+    expect(headRows).toHaveLength(1);
+    expect(bodyRows).toHaveLength(1);
+    const [headCells, bodyCells] = [headRows[0].children ?? [], bodyRows[0].children ?? []];
+    expect(headCells[0].children).toEqual([
+      { type: "Text", content: "Col" },
+      { type: "LineBreak" },
+      { type: "Text", content: "One" },
+    ]);
+    expect(headCells[1].children).toEqual([
+      { type: "Text", content: "Col" },
+      { type: "LineBreak" },
+      { type: "Text", content: "Two" },
+    ]);
+    expect(bodyCells[0].children).toEqual([
+      { type: "Text", content: "First" },
+      { type: "LineBreak" },
+      { type: "Text", content: "Second" },
+      { type: "LineBreak" },
+      { type: "Text", content: "Third" },
+    ]);
+  });
+
+  it.each([
+    "<details><summary>Results</summary>\n\n| A | B |\n| - | - |\n| 1<br>2 | 3 |\n</details>",
+    "<details><summary>Results</summary>| A | B |\n| - | - |\n| 1<br>2 | 3 |</details>",
+    "<details><summary>Results</summary><div>| A | B |\n| - | - |\n| 1<br>2 | 3 |</div></details>",
+    "<span></span><div>| A | B |\n| - | - |\n| 1<br>2 | 3 |</div>",
+  ])("keeps table <br> inside wrapped table cells: %s", async (source) => {
+    const tree = await parseMarkdown(prepareMarkdownSource(source).render(), {
+      hardSoftBreaks: true,
+      latexMath: false,
+    });
+    const table = tree.children?.find((node) => node.type === "Table");
+    expect(table).toBeDefined();
+    const body = table?.children?.find((node) => node.type === "TableBody");
+    expect(body?.children).toHaveLength(1);
+    expect(body?.children?.[0]?.children?.[0]?.children).toEqual([
+      { type: "Text", content: "1" },
+      { type: "LineBreak" },
+      { type: "Text", content: "2" },
+    ]);
+  });
+
+  it("recognizes file paths and URLs separated by <br> inside table cells", async () => {
+    const source = [
+      "| Paths | Mixed | URLs |",
+      "| --- | --- | --- |",
+      "| src/first.ts<br>src/second.ts | https://example.com/first<br>src/second.ts | https://example.com/first<br>https://example.com/second |",
+    ].join("\n");
+    const prepared = prepareMarkdownSource(source);
+    const linked = recognizeTextLinks(
+      await parseMarkdown(prepared.render(), {
+        hardSoftBreaks: true,
+        latexMath: false,
+      }),
+      prepared.linkRecognition.text,
+      prepared.linkRecognition.inlineCode,
+    );
+    const table = linked.children?.find((node) => node.type === "Table");
+    const row = table?.children?.find((node) => node.type === "TableBody")?.children?.[0];
+    expect(row?.children?.[0]?.children).toEqual([
+      {
+        type: "Link",
+        attributes: { url: "src/first.ts", recognizedLink: "true" },
+        children: [{ type: "Text", content: "src/first.ts" }],
+      },
+      { type: "LineBreak" },
+      {
+        type: "Link",
+        attributes: { url: "src/second.ts", recognizedLink: "true" },
+        children: [{ type: "Text", content: "src/second.ts" }],
+      },
+    ]);
+    expect(row?.children?.[1]?.children).toEqual([
+      {
+        type: "Link",
+        attributes: { url: "https://example.com/first" },
+        children: [{ type: "Text", content: "https://example.com/first" }],
+      },
+      { type: "LineBreak" },
+      {
+        type: "Link",
+        attributes: { url: "src/second.ts", recognizedLink: "true" },
+        children: [{ type: "Text", content: "src/second.ts" }],
+      },
+    ]);
+    expect(row?.children?.[2]?.children).toEqual([
+      {
+        type: "Link",
+        attributes: { url: "https://example.com/first" },
+        children: [{ type: "Text", content: "https://example.com/first" }],
+      },
+      { type: "LineBreak" },
+      {
+        type: "Link",
+        attributes: { url: "https://example.com/second" },
+        children: [{ type: "Text", content: "https://example.com/second" }],
+      },
+    ]);
+  });
+
+  it("keeps literal U+2028 outside tables, inline code, and escaped <br> untouched", async () => {
+    const source = [
+      "before\u2028after `before\u2028after`",
+      "",
+      "| Inline | Escaped | Entity |",
+      "| --- | --- | --- |",
+      "| `before\u2028after` | \\<br> | &lt;br&gt; `<br>` |",
+    ].join("\n");
+    const tree = await parseMarkdown(prepareMarkdownSource(source).render(), {
+      hardSoftBreaks: true,
+      latexMath: false,
+    });
+    const collectLineBreaks = (node: ASTNode): number =>
+      (node.type === "LineBreak" ? 1 : 0) +
+      (node.children?.reduce((count, child) => count + collectLineBreaks(child), 0) ?? 0);
+    expect(collectLineBreaks(tree)).toBe(0);
+
+    const paragraph = tree.children?.find((node) => node.type === "Paragraph");
+    expect(paragraph?.children).toEqual([
+      { type: "Text", content: "before\u2028after " },
+      { type: "Code", children: [{ type: "Text", content: "before\u2028after" }] },
+    ]);
+
+    const row = tree.children
+      ?.find((node) => node.type === "Table")
+      ?.children?.find((node) => node.type === "TableBody")?.children?.[0];
+    expect(row?.children?.[0]?.children).toEqual([
+      { type: "Code", children: [{ type: "Text", content: "before\u2028after" }] },
+    ]);
+    expect(row?.children?.[1]?.children).toEqual([{ type: "Text", content: "<br>" }]);
+    expect(row?.children?.[2]?.children).toEqual([
+      { type: "Text", content: "<br> " },
+      { type: "Code", children: [{ type: "Text", content: "<br>" }] },
+    ]);
+    expect(prepareMarkdownSource("<table><tr><td>a<br>b</td></tr></table>").render()).toBe(
+      "a  \nb",
+    );
+  });
+
+  it("preserves emphasis and strong delimiters adjacent to <br> inside table cells", async () => {
+    const source = [
+      "| A | B |",
+      "| --- | --- |",
+      "| **方案 B（最猛 · 推荐）**<br>阶梯首充 | **`基准 → 30% → 50%`**<br>*(复购：基准)* |",
+    ].join("\n");
+    const tree = await parseMarkdown(prepareMarkdownSource(source).render(), {
+      hardSoftBreaks: true,
+      latexMath: false,
+    });
+    const row = tree.children
+      ?.find((node) => node.type === "Table")
+      ?.children?.find((node) => node.type === "TableBody")?.children?.[0];
+    expect(row?.children?.[0]?.children).toEqual([
+      { type: "Strong", children: [{ type: "Text", content: "方案 B（最猛 · 推荐）" }] },
+      { type: "LineBreak" },
+      { type: "Text", content: "阶梯首充" },
+    ]);
+    expect(row?.children?.[1]?.children).toEqual([
+      {
+        type: "Strong",
+        children: [{ type: "Code", children: [{ type: "Text", content: "基准 → 30% → 50%" }] }],
+      },
+      { type: "LineBreak" },
+      { type: "Emphasis", children: [{ type: "Text", content: "(复购：基准)" }] },
+    ]);
   });
 });
 
@@ -1125,11 +1345,15 @@ it.each([false, true])(
   },
 );
 
-describe("external Markdown", () => {
-  const external = (source: string) => prepareMarkdownSource(source, undefined, { external: true });
+describe("https-only destinations Markdown", () => {
+  const httpsOnly = (source: string, forgeReferencePattern?: string) =>
+    prepareMarkdownSource(source, "/repo", {
+      destinations: "https",
+      forgeReferencePattern,
+    });
 
-  it("recognizes no files, forge references or commands, only https URLs", () => {
-    const { linkRecognition } = external("Needs Node.js 22 and `~/.dsh/.env`, see #12");
+  it("recognizes no files, forge references or commands when forge shorthand is omitted", () => {
+    const { linkRecognition } = httpsOnly("Needs Node.js 22 and `~/.dsh/.env`, see #12");
     expect("Needs Node.js 22, see #12".match(linkRecognition.text)).toBeNull();
     expect(linkRecognition.inlineCode.test("~/.dsh/.env")).toBe(false);
     expect("Docs at https://example.com/a.".match(linkRecognition.text)).toEqual([
@@ -1137,17 +1361,48 @@ describe("external Markdown", () => {
     ]);
   });
 
-  it("keeps https links and leaves any other destination as its label", () => {
+  it("keeps forge references alongside https URLs without recognizing local file paths", () => {
+    const shorthand = createForgeShorthand({
+      forge: "github",
+      remoteUrl: "https://github.com/acme/widgets.git",
+    });
+    expect(shorthand).not.toBeNull();
+    const { linkRecognition } = httpsOnly(
+      "Fixes #123 and other/repo#456, touches src/index.ts and `package.json`, see https://example.com/docs",
+      shorthand!.pattern,
+    );
     expect(
-      external(
-        "[Guide](docs/guide.md), [site](https://example.com), [mail](mailto:a@b.c), [ref][r]\n\n[r]: ./x",
-      ).render(),
-    ).toBe("Guide, [site](https://example.com), mail, ref\n\n[r]: ./x");
+      "Fixes #123 and other/repo#456, touches src/index.ts, see https://example.com/docs".match(
+        linkRecognition.text,
+      ),
+    ).toEqual(["#123", "other/repo#456", "https://example.com/docs"]);
+    expect(linkRecognition.inlineCode.test("package.json")).toBe(false);
+    expect(linkRecognition.inlineCode.test("https://example.com/docs")).toBe(true);
   });
 
-  it("shows a relative image as its alt text", () => {
-    expect(external("![Demo](media/demo.png) ![Shot](https://x/a.png)").render()).toBe(
-      "Demo ![Shot](https://x/a.png)",
+  it("keeps https links and leaves any other destination as its label", () => {
+    expect(
+      httpsOnly(
+        "[Guide](docs/guide.md), [Local](/etc/passwd), [site](https://example.com), [mail](mailto:a@b.c), [ref][r]\n\n[r]: ./x",
+      ).render(),
+    ).toBe("Guide, Local, [site](https://example.com), mail, ref\n\n[r]: ./x");
+  });
+
+  it("keeps only https images and leaves relative, local, and UNC images as alt text", () => {
+    const prepared = httpsOnly(
+      "![Demo](media/demo.png) ![Local](/etc/passwd) ![Unc](\\\\host\\share\\x.png) ![Shot](https://x/a.png)",
     );
+    expect(prepared.images.map((image) => image.source)).toEqual(["https://x/a.png"]);
+    expect(prepared.render()).toBe("Demo Local Unc ![Shot](https://x/a.png)");
+  });
+});
+
+describe("web Markdown parser preload", () => {
+  it("marks the WASM parser ready and enables synchronous parsing after preload", async () => {
+    await preloadMarkdownParser();
+    expect(isMarkdownParserReady()).toBe(true);
+    const ast = parseMarkdownSync("# Heading\n\nBody");
+    expect(ast).not.toBeNull();
+    expect(ast?.children?.map((node) => node.type)).toEqual(["Heading", "Paragraph"]);
   });
 });

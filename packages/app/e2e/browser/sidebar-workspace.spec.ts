@@ -2,6 +2,8 @@ import path from "node:path";
 import type { Page, TestInfo } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { addConnectedHostsAndReload } from "../support/helpers/hosts";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
   closeMobileAgentSidebar,
   expectMobileAgentSidebarHidden,
@@ -25,6 +27,10 @@ import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { escapeRegex } from "../support/helpers/regex";
 import { openFilesPanel } from "../support/helpers/workspace-tabs";
 import { seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import {
+  readSharedStylesheetChanges,
+  rememberSharedStylesheet,
+} from "../support/helpers/shared-stylesheet";
 
 const GITHUB_REMOTE_URL = "https://github.com/test-owner/test-repo.git";
 
@@ -137,6 +143,7 @@ async function withPaseoOwnedWorktree(
 async function readCachedRowIds(
   page: Page,
   rowKind: "workspace" | "checkpoint",
+  hostServerId = getServerId(),
 ): Promise<string[]> {
   return page.evaluate(
     async ({ serverId, kind }) => {
@@ -165,7 +172,7 @@ async function readCachedRowIds(
         database.close();
       }
     },
-    { serverId: getServerId(), kind: rowKind },
+    { serverId: hostServerId, kind: rowKind },
   );
 }
 
@@ -206,13 +213,14 @@ async function simulateDamagedLegacyDirectoryCache(
               return;
             }
             const stored = JSON.parse(checkpoint.payload);
-            // Accept either writer so this fixture also reproduces on the unfixed client.
-            const cursors = stored.version === 1 ? stored.cursors : stored;
-            if (!cursors.workspaces?.generation) {
+            // Read the cursors from whichever version wrote them, then store them as version 2:
+            // the format whose writer could keep a checkpoint after another tab evicted its rows.
+            const cursors = typeof stored.version === "number" ? stored.cursors : stored;
+            if (!cursors?.workspaces?.generation) {
               transaction.abort();
               return;
             }
-            store.put({ ...checkpoint, payload: JSON.stringify(cursors) });
+            store.put({ ...checkpoint, payload: JSON.stringify({ version: 2, cursors }) });
             for (const row of rows) {
               if (
                 row.serverId === serverId &&
@@ -312,7 +320,60 @@ async function expectRecoveredWorkspacesAfterReload(
   });
 }
 
+async function expectTimeSortingAvailable(page: Page): Promise<void> {
+  await page.getByLabel("Display preferences", { exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Sort/ }).click();
+  await expect(page.getByRole("menuitem", { name: "Created", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Last prompt", exact: true })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Created", exact: true }).click();
+  await page.getByLabel("Display preferences", { exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: /^Sort/ })).toContainText("Created");
+  await page.keyboard.press("Escape");
+}
+
+async function cacheSecondaryHostWorkspace(page: Page, serverId: string, workspaceId: string) {
+  await expect(page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`)).toBeVisible();
+  await expect.poll(() => readCachedRowIds(page, "workspace", serverId)).toContain(workspaceId);
+}
+
 test.describe("Sidebar workspace list", () => {
+  test("keeps time sorting when a host's cached workspaces load offline", async ({ page }) => {
+    test.setTimeout(120_000);
+    const laptop = await startIsolatedHostDaemon("sidebar-sort-laptop");
+    try {
+      const other = await startIsolatedHostDaemon("sidebar-sort-other");
+      try {
+        const workspace = await seedWorkspace({
+          repoPrefix: "sidebar-sort-laptop-",
+          port: laptop.port,
+        });
+        try {
+          await gotoAppShell(page);
+          const hosts = [
+            { ...laptop, label: "Laptop" },
+            { ...other, label: "Other host" },
+          ];
+          await test.step("cache the laptop workspace while its host is online", async () => {
+            await addConnectedHostsAndReload(page, hosts);
+            await cacheSecondaryHostWorkspace(page, laptop.serverId, workspace.workspaceId);
+            await expectTimeSortingAvailable(page);
+          });
+          await test.step("reopen the sidebar with the laptop offline", async () => {
+            await laptop.close();
+            await addConnectedHostsAndReload(page, hosts);
+            await cacheSecondaryHostWorkspace(page, laptop.serverId, workspace.workspaceId);
+            await expectTimeSortingAvailable(page);
+          });
+        } finally {
+          await workspace.cleanup();
+        }
+      } finally {
+        await other.close();
+      }
+    } finally {
+      await laptop.close();
+    }
+  });
   test("recovers missing workspaces from a damaged legacy cache after reload", async ({
     page,
   }, testInfo) => {
@@ -423,6 +484,32 @@ test.describe("Sidebar workspace list", () => {
       const hoverCard = await openWorkspaceHoverCard(page, workspace.workspaceId);
       await expect(page.getByTestId("hover-card-workspace-host")).toHaveText("localhost");
       await expect(hoverCard).not.toContainText(/\b(Online|Connecting|Offline|Error|Idle)\b/);
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+
+  test("workspace hover card opens and closes without rebuilding the shared stylesheet", async ({
+    page,
+  }) => {
+    const workspace = await seedWorkspace({ repoPrefix: "sidebar-hover-stylesheet-" });
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarProject(page, path.basename(workspace.repoPath));
+      await movePointerAwayFromWorkspaceHoverCard(page);
+      await rememberSharedStylesheet(page);
+
+      await openWorkspaceHoverCard(page, workspace.workspaceId);
+      const opened = await readSharedStylesheetChanges(page);
+      // The card brings styles nothing else on screen uses, so the stylesheet has to grow.
+      expect(opened.added).toBeGreaterThan(0);
+      expect(opened.rebuilt).toBe(0);
+
+      await rememberSharedStylesheet(page);
+      await movePointerAwayFromWorkspaceHoverCard(page);
+      await expectWorkspaceHoverCardClosed(page);
+      expect((await readSharedStylesheetChanges(page)).rebuilt).toBe(0);
     } finally {
       await workspace.cleanup();
     }

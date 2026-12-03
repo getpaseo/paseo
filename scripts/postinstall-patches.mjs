@@ -9,18 +9,11 @@ import { join, relative } from "node:path";
 // the patch's node_modules/... paths relative to its working directory.
 const patchedPackages = [
   // Backport for expo-modules-core 57.0.23: https://github.com/expo/expo/pull/49634.
-  // Remove when the installed Expo SDK includes the Activity recreation fix.
+  // Also retain in-flight picker callbacks across same-process Activity recreation (#7557).
+  // Remove when the installed Expo SDK includes both Activity recreation fixes.
   {
     nodeModulesPath: "node_modules/expo-modules-core",
     patchPrefix: "expo-modules-core+",
-  },
-  // Backport https://github.com/software-mansion/enriched-markdown/pull/924: preserve settled
-  // Android measurements across parent clones. Remove those hunks when upgrading past
-  // 1.2.0-nightly-20261019-926ef06f0; reconcile the other local patch hunks separately.
-  {
-    nodeModulesPath: "packages/app/node_modules/react-native-enriched-markdown",
-    patchPrefix: "react-native-enriched-markdown+",
-    cwd: "packages/app",
   },
   // Registry cleanup: remove after react-native-unistyles ships
   // https://github.com/jpudysz/react-native-unistyles/pull/1203.
@@ -31,9 +24,28 @@ const patchedPackages = [
   // Layout constraints: backport of https://github.com/jpudysz/react-native-unistyles/pull/1357
   // (commit from the root the commit hands us, so a concurrent window-size commit is kept).
   // Remove the ShadowTreeManager hunk when the installed release includes that PR.
+  // Web stylesheet: backport of https://github.com/jpudysz/react-native-unistyles/pull/1354
+  // (3.8.0). Classes are added and removed as CSSOM rules, not by rewriting the style tag, which
+  // made the browser restyle the whole document. Remove the web/css hunks at >= 3.8.0.
   {
     nodeModulesPath: "node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",
+  },
+  // Portal state lives in a store that each host subscribes to. As the provider's context value it
+  // changed on every portal add, update and remove, and React searched every fiber under the
+  // provider (the whole app) for consumers. No upstream fix; keep while the app uses this package.
+  // Keyed hosts: backport of https://github.com/gorhom/react-native-portal/pull/62, unreleased
+  // after 1.0.14. Remove the PortalHost hunks when an installed release includes it.
+  {
+    nodeModulesPath: "node_modules/@gorhom/portal",
+    patchPrefix: "@gorhom+portal+",
+  },
+  // Backport of React 19.3.0 to the development builds: clear each render timing after reporting
+  // it. The browser keeps every performance measure for the life of the page, so a development
+  // session held millions of them and gigabytes of memory. Remove when react-dom is >= 19.3.0.
+  {
+    nodeModulesPath: "node_modules/react-dom",
+    patchPrefix: "react-dom+",
   },
   // Backport of https://github.com/software-mansion/react-native-reanimated/pull/10435
   // (Reanimated 4.7.1): skip synchronous Android prop updates for unmounted view tags
@@ -52,6 +64,9 @@ const patchedPackages = [
   // each moved cell a fresh transform host. Reanimated re-applies a view's last animated
   // transform to every React commit, so a reused host painted one frame of new order plus old
   // drag translate (upstream computerjazz/react-native-draggable-flatlist#621, open).
+  // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
+  // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
+  // on launch. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",
@@ -59,6 +74,10 @@ const patchedPackages = [
   // Web pointer capture: capture only pointers the handler still tracks after pointer-down, so a
   // touch-only pan that fails the mouse leaves browser text selection alone. Keep until upstream
   // stops capturing pointers a handler has rejected.
+  // Android mouse buttons: backport of
+  // https://github.com/software-mansion/react-native-gesture-handler/pull/4265 (2.33.0), so a
+  // mouse click reaches Tap and LongPress. Remove the RNGestureHandlerRootView, Extensions and
+  // LongPressGestureHandler hunks at >= 2.33.0.
   {
     nodeModulesPath: "node_modules/react-native-gesture-handler",
     patchPrefix: "react-native-gesture-handler+",
@@ -82,13 +101,38 @@ const patchedPackages = [
     patchPrefix: "react-native-svg+",
     cwd: "packages/app",
   },
+  // Reconcile ResponderEventPlugin trackedTouchCount and ResponderTouchHistoryStore touchBank with
+  // nativeEvent.touches.length so an unmatched touch start or single-pointer synthetic cancel
+  // (e.g. Modal dismiss while touching, RNGH pinch takeover, or double ACTION_DOWN in
+  // ReactRootView/ReactModalHostView) self-heals instead of leaving trackedTouchCount > 0 or stale
+  // active contacts in touchBank. Remove once upstream React/React Native reconciles both.
+  {
+    nodeModulesPath: "node_modules/react-native",
+    patchPrefix: "react-native+",
+  },
+  // Keep Android PasteTextInput aligned with RN AndroidTextInput (omit iOS-only
+  // onSelectionChangeShouldSetResponder), plus ref/eventCount/trailing-newline fixes.
   {
     nodeModulesPath: "node_modules/@mattermost/react-native-paste-input",
     patchPrefix: "@mattermost+react-native-paste-input+",
   },
+  // Backport of https://github.com/mermaid-js/mermaid/pull/8459 (lexer half): a flowchart label
+  // with an "@" parses. The patch header has the details. Remove when the app uses mermaid 12.
+  {
+    nodeModulesPath: "node_modules/mermaid",
+    patchPrefix: "mermaid+",
+  },
   {
     nodeModulesPath: "packages/server/node_modules/@opencode-ai/sdk",
     patchPrefix: "@opencode-ai+sdk+",
+    cwd: "packages/server",
+  },
+  // Windows: wait 30 s instead of 5 s for the ConPTY output worker to report ready. A loaded
+  // machine delays that message past 5 s, and the program then exits with code -1 before it
+  // starts. Upstream keeps 5 s through 1.2.0-beta.18; keep while the server uses node-pty.
+  {
+    nodeModulesPath: "packages/server/node_modules/node-pty",
+    patchPrefix: "node-pty+",
     cwd: "packages/server",
   },
 ];
