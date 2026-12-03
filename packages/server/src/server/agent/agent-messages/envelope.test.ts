@@ -79,6 +79,28 @@ describe("trailing marker", () => {
     }
   });
 
+  test("keeps the outer provider messageId across split bundled user messages", () => {
+    const text = [
+      formatAgentMessage({ id: "user-1", source: null, text: "First question" }),
+      formatAgentMessage({ id: "user-2", source: null, text: "Second question" }),
+    ].join("\n\n");
+
+    expect(project(text, "provider-echo")).toEqual([
+      {
+        type: "user_message",
+        text: "First question",
+        clientMessageId: "user-1",
+        messageId: "provider-echo",
+      },
+      {
+        type: "user_message",
+        text: "Second question",
+        clientMessageId: "user-2",
+        messageId: "provider-echo",
+      },
+    ]);
+  });
+
   test("a body with leading whitespace replays the same after a provider trims the prompt", () => {
     const source = { kind: "agent-message" as const, agentId: "lead", title: "Lead" };
     for (const text of ["\n  indented code", "  - list"]) {

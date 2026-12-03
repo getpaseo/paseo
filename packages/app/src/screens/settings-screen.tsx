@@ -43,7 +43,7 @@ import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
@@ -70,7 +70,9 @@ import { PageLayout } from "@/components/page-layout";
 import { KeyboardShortcutsSection } from "@/screens/settings/keyboard-shortcuts-section";
 import { EditorSection } from "@/screens/settings/editor-section";
 import { FilesSection } from "@/screens/settings/files-section";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -107,6 +109,11 @@ import {
   HostTerminalsPage,
 } from "@/screens/settings/host-page";
 import { ClientHostDetailPage, ClientHostsSection } from "@/screens/settings/client-hosts-page";
+import {
+  pluginExecutionApprovals,
+  usePluginExecutionApprovalBypass,
+  usePluginExecutionBypassDisableUnsaved,
+} from "@/plugins/execution-approval";
 import {
   PluginGalleryMenu,
   PluginGalleryPage,
@@ -327,7 +334,7 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
     : settings.language;
   return (
     <SettingsSection title={t("settings.general.title")}>
-      <View style={settingsStyles.card}>
+      <SettingsCard>
         <View style={settingsStyles.row}>
           <View style={settingsStyles.rowContent}>
             <Text style={settingsStyles.rowTitle}>{t("settings.general.language.label")}</Text>
@@ -351,7 +358,8 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
           </DropdownMenu>
         </View>
         {isNative ? null : <ShowSetupAgainRow />}
-      </View>
+        <PluginExecutionBypassRow />
+      </SettingsCard>
     </SettingsSection>
   );
 }
@@ -360,7 +368,7 @@ function ShowSetupAgainRow() {
   const { t } = useTranslation();
   const openOnboarding = useOpenOnboarding();
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+    <View style={settingsStyles.row}>
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>{t("settings.general.setup.label")}</Text>
         <Text style={settingsStyles.rowHint}>{t("settings.general.setup.description")}</Text>
@@ -369,6 +377,134 @@ function ShowSetupAgainRow() {
         {t("settings.general.setup.action")}
       </Button>
     </View>
+  );
+}
+
+function PluginExecutionBypassRow() {
+  const { t } = useTranslation();
+  const bypass = usePluginExecutionApprovalBypass();
+  const disableUnsaved = usePluginExecutionBypassDisableUnsaved();
+  const [confirming, setConfirming] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const persistBypass = useCallback(
+    async (enabled: boolean) => {
+      setSaving(true);
+      setSaveError(null);
+      try {
+        await pluginExecutionApprovals.setBypassEnabled(enabled);
+      } catch {
+        if (!mountedRef.current) return;
+        setSaveError(t("common.errors.unableToSave"));
+      } finally {
+        if (mountedRef.current) {
+          setSaving(false);
+        }
+      }
+    },
+    [t],
+  );
+
+  const handleChange = useCallback(
+    (enabled: boolean) => {
+      if (enabled) {
+        setConfirming(true);
+        return;
+      }
+      void persistBypass(false);
+    },
+    [persistBypass],
+  );
+
+  const handleCancel = useCallback(() => {
+    setConfirming(false);
+  }, []);
+
+  const handleConfirm = useCallback(() => {
+    setConfirming(false);
+    void persistBypass(true);
+  }, [persistBypass]);
+
+  const handleRetryDisable = useCallback(() => {
+    void persistBypass(false);
+  }, [persistBypass]);
+
+  const confirmHeader = useMemo<SheetHeader>(
+    () => ({ title: t("settings.general.pluginExecutionBypass.confirmTitle") }),
+    [t],
+  );
+
+  const label = t("settings.general.pluginExecutionBypass.label");
+  const hint = t("settings.general.pluginExecutionBypass.description");
+  const visibleError = saveError ?? (disableUnsaved ? t("common.errors.unableToSave") : undefined);
+
+  return (
+    <>
+      {disableUnsaved ? (
+        <SettingsRow
+          label={label}
+          hint={hint}
+          error={visibleError}
+          testID="settings-plugin-execution-bypass-row"
+        >
+          <View style={styles.bypassControls}>
+            <Button variant="outline" onPress={handleRetryDisable} disabled={saving}>
+              {t("common.actions.retry")}
+            </Button>
+            <Switch
+              value={bypass}
+              onValueChange={handleChange}
+              disabled={saving}
+              accessibilityLabel={label}
+            />
+          </View>
+        </SettingsRow>
+      ) : (
+        <SettingsSwitch
+          label={label}
+          hint={hint}
+          value={bypass}
+          onValueChange={handleChange}
+          disabled={saving}
+          error={visibleError}
+          testID="settings-plugin-execution-bypass-row"
+        />
+      )}
+      {confirming ? (
+        <AdaptiveModalSheet
+          header={confirmHeader}
+          visible
+          onClose={handleCancel}
+          testID="plugin-execution-bypass-confirm-modal"
+        >
+          <Text style={styles.confirmText}>
+            {t("settings.general.pluginExecutionBypass.confirmMessage")}
+          </Text>
+          <View style={styles.confirmActions}>
+            <Button variant="secondary" style={FLEX_1_STYLE} onPress={handleCancel}>
+              {t("common.actions.cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              style={FLEX_1_STYLE}
+              onPress={handleConfirm}
+              testID="plugin-execution-bypass-confirm"
+            >
+              {t("settings.general.pluginExecutionBypass.confirmAction")}
+            </Button>
+          </View>
+        </AdaptiveModalSheet>
+      ) : null}
+    </>
   );
 }
 
@@ -1718,7 +1854,24 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
+  confirmText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+  },
+  confirmActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    marginTop: theme.spacing[4],
+  },
+  bypassControls: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
 }));
+
+const FLEX_1_STYLE = { flex: 1 } as const;
 
 const desktopStyles = StyleSheet.create({
   row: {

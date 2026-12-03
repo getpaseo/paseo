@@ -216,9 +216,11 @@ its own.
   grew once its data arrived left the menu clipped, or hanging over its anchor, until it moved
   again. `AnchoredSurface` plays the same keyframes through the Web Animations API on web, which
   leaves no inline style; native keeps the Reanimated `Keyframe`.
-- **Animate only once placed.** `AnchoredSurface` remounts the surface when its position resolves,
-  so the entering animation runs at the final position rather than ending unseen at the
-  off-screen measuring position.
+- **Animate only once placed.** The entering animation must run at the final position, not end
+  unseen at the off-screen measuring position. Native remounts the surface when its position
+  resolves, because Reanimated's `entering` runs only on mount. Web keeps the surface mounted and
+  starts its Web Animations entering animation on placement, so a popover's content mounts once
+  per open.
 - **Sheets size to content.** `enableDynamicSizing`, not fixed snap points. A pushed page is
   rarely the height of the page before it. A fill page is the one exception.
 - **The sheet's content is teleported out of the menu's subtree**, so `MenuSheetSurface` rebuilds

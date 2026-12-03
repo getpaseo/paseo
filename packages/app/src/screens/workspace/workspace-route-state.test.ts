@@ -31,7 +31,8 @@ function createWorkspaceDescriptor(): WorkspaceDescriptor {
 
 function resolve(input: {
   workspace?: WorkspaceDescriptor | null;
-  connectionStatus?: "online" | "offline" | "connecting" | "idle";
+  connectionStatus?: "online" | "offline" | "connecting" | "idle" | "error";
+  helloRejection?: { reason: string; accepts: readonly string[]; message?: string } | null;
   hasHydratedWorkspaces?: boolean;
   hasRestoredCachedDirectory?: boolean;
   recovery?: WorkspaceRecoveryModel;
@@ -39,7 +40,11 @@ function resolve(input: {
   return resolveWorkspaceRouteState({
     hostName: "Laptop",
     connectionStatus: input.connectionStatus ?? "online",
-    lastError: input.connectionStatus === "offline" ? "transport closed" : null,
+    lastError:
+      input.connectionStatus === "offline" || input.connectionStatus === "error"
+        ? "transport closed"
+        : null,
+    helloRejection: input.helloRejection ?? null,
     workspace: input.workspace ?? null,
     hasHydratedWorkspaces: input.hasHydratedWorkspaces ?? true,
     hasRestoredCachedDirectory: input.hasRestoredCachedDirectory ?? true,
@@ -67,6 +72,31 @@ describe("resolveWorkspaceRouteState", () => {
       hostName: "Laptop",
       connectionStatus: "offline",
       lastError: "transport closed",
+      helloRejection: null,
+    });
+  });
+
+  it("carries helloRejection on reconnecting cached workspaces and unreachable routes", () => {
+    const rejection = { reason: "incorrect_password", accepts: ["password"] };
+    expect(
+      resolve({
+        workspace: createWorkspaceDescriptor(),
+        connectionStatus: "error",
+        helloRejection: rejection,
+      }),
+    ).toEqual({
+      kind: "reconnecting",
+      hostName: "Laptop",
+      connectionStatus: "error",
+      lastError: "transport closed",
+      helloRejection: rejection,
+    });
+    expect(resolve({ connectionStatus: "error", helloRejection: rejection })).toEqual({
+      kind: "unreachable",
+      hostName: "Laptop",
+      connectionStatus: "error",
+      lastError: "transport closed",
+      helloRejection: rejection,
     });
   });
 
@@ -104,6 +134,7 @@ describe("resolveWorkspaceRouteState", () => {
       hostName: "Laptop",
       connectionStatus: "offline",
       lastError: "transport closed",
+      helloRejection: null,
     });
   });
 
@@ -474,8 +505,15 @@ describe("post-restore handoff state machine", () => {
         hostName: "Laptop",
         connectionStatus: "offline",
         lastError: "closed",
+        helloRejection: null,
       },
-      { kind: "unreachable", hostName: "Laptop", connectionStatus: "offline", lastError: "closed" },
+      {
+        kind: "unreachable",
+        hostName: "Laptop",
+        connectionStatus: "offline",
+        lastError: "closed",
+        helloRejection: null,
+      },
       { kind: "loading", hostName: "Laptop", waitingFor: "workspace" },
       { kind: "missing", hostName: "Laptop" },
       { kind: "recoveryUnavailable", hostName: "Laptop", message: "missing" },

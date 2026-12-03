@@ -189,7 +189,7 @@ const items = turn.entries.filter((entry) => entry.turnId === event.turnId).map(
 ### v0.18 中的 openPanel {#openpanel-in-v018}
 
 `openPanel` 已弃用，在 2027-05-01 之后移除前仍然可用。请通过[工作区布局](./reference.md#workspace-layout)句柄打开面板，
-并在这样做时将 `requirements.paseo` 声明为 `>=0.18.3`。
+并在这样做时将 `requirements.paseo` 声明为 `>=0.19.0`。
 
 `openPanel` 还会显示该工作区，而句柄只做编排。在界面或工作区以外的其他位置，请在 `open` 之后调用 `navigation.openWorkspace`。
 

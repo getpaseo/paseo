@@ -26,8 +26,11 @@ import { HighlightedLines } from "./highlighted-content";
 import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
 import { isWeb } from "@/constants/platform";
+import { ScrollView } from "@/components/ui/scroll-view";
 
-const ScrollView = isWeb ? RNScrollView : GHScrollView;
+// Horizontal code scrolls through the shared ScrollView, which keeps its swipes from the mobile
+// panels. Vertical section scrolling keeps its own scroller.
+const SectionScrollView = isWeb ? RNScrollView : GHScrollView;
 
 // A capped detail scrolls as a whole. Only full-height sheets need section scrollers.
 function DetailSectionBody({
@@ -40,9 +43,13 @@ function DetailSectionBody({
   const bodyStyle = useMemo(() => [style, contentContainerStyle], [style, contentContainerStyle]);
   if (fillAvailableHeight) {
     return (
-      <ScrollView {...scrollProps} style={style} contentContainerStyle={contentContainerStyle}>
+      <SectionScrollView
+        {...scrollProps}
+        style={style}
+        contentContainerStyle={contentContainerStyle}
+      >
         {children}
-      </ScrollView>
+      </SectionScrollView>
     );
   }
   return <View style={bodyStyle}>{children}</View>;
@@ -576,13 +583,13 @@ export function ToolCallDetailsContent({
 
   if (resolvedMaxHeight !== undefined) {
     return (
-      <ScrollView
+      <SectionScrollView
         style={inlineUnistylesStyle({ maxHeight: resolvedMaxHeight })}
         contentContainerStyle={ds.fullBleedContainerStyle}
         nestedScrollEnabled
       >
         {sections}
-      </ScrollView>
+      </SectionScrollView>
     );
   }
   return <View style={ds.fullBleedContainerStyle}>{sections}</View>;
@@ -747,6 +754,7 @@ const styles = StyleSheet.create((theme) => {
       color: theme.colors.destructive,
     },
     emptyStateText: {
+      padding: insets.padding,
       color: theme.colors.foregroundMuted,
       fontSize: theme.fontSize.base,
       fontStyle: "italic",
