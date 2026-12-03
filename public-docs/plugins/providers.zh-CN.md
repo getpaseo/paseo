@@ -638,6 +638,8 @@ Paseo 根据每个调用的 ACP `kind` 生成标准工具卡片：`execute` 显�
 
 如果 Agent 只为当前选中的模型列出 `thought_level` 选项，请设置 `acpOptions.perModelThinkingOptions`。目录发现会依次选中每个模型，并为它记录 Agent 列出的思考选项。没有 `thought_level` 选项的模型不会显示思考选择器。
 
+如果 ACP 服务端支持在同一个 stdio 进程中并发托管多个会话，请设置 `acpOptions.multiplexSessions`。适配器会在共享相同启动环境变量与 wrap 包装器的目录发现、会话列表和打开的会话之间复用同一个已初始化进程，同时将使用不同启动 wrap 或环境变量的会话隔离到各自独立的进程中。
+
 当 Agent 把失败写成普通回复文本、却仍返回成功的停止原因时，使用 `turnEnd`。它接收 ACP 的 `stopReason` 和 `lastAssistantMessage`，后者是结束这次回复的那条助手消息的文本。如果最后一条消息之后还有工具调用、工具调用更新、思考或计划，`lastAssistantMessage` 不存在。
 
 ```ts

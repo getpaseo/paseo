@@ -823,6 +823,11 @@ Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level`
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options
 the agent lists for it. A model without a `thought_level` option gets no thinking picker.
 
+Set `acpOptions.multiplexSessions` for an ACP server that supports multiple concurrent sessions
+over one stdio process. The adapter reuses one initialized process across catalog discovery,
+session listing, and open sessions that share the same launch environment and wrap, while isolating
+sessions with distinct launch wraps or environments into separate processes.
+
 ## Test and publish
 
 Test the provider against the real agent, not only mocked frames:

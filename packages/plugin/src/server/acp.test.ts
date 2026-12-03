@@ -9011,6 +9011,678 @@ describe("turnEnd transformer hook", () => {
   );
 });
 
+describe("multiplexSessions", () => {
+  it("reuses one process across probe, catalog, listing, concurrent sessions, and permissions", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-mplex-"));
+    temporaryDirectories.push(directory);
+    const pidLog = path.join(directory, "pids.log");
+    const agent = await fakeAcp(`
+      const { appendFileSync } = require("node:fs");
+      const { createInterface } = require("node:readline");
+      appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + "\\n");
+      let seq = 0;
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } } });
+        } else if (msg.method === "session/new") {
+          const id = "native-" + (++seq);
+          send({ id: msg.id, result: { sessionId: id, modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+        } else if (msg.method === "session/list") {
+          send({ id: msg.id, result: { sessions: [{ sessionId: "native-1", cwd: msg.params.cwd || ${JSON.stringify(directory)}, title: "Existing" }] } });
+        } else if (msg.method === "session/prompt") {
+          const text = msg.params.prompt[0].text;
+          const sid = msg.params.sessionId;
+          if (text === "ask") {
+            send({
+              id: "perm-" + sid,
+              method: "session/request_permission",
+              params: {
+                sessionId: sid,
+                toolCall: { toolCallId: "tc-" + sid, title: "Confirm " + sid, kind: "execute" },
+                options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+              },
+            });
+            pending.set("perm-" + sid, { promptId: msg.id, sid });
+          } else {
+            send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: sid + ":" + text } } } });
+            send({ id: msg.id, result: { stopReason: "end_turn" } });
+          }
+        } else if (msg.result && msg.id && pending.has(msg.id)) {
+          const { promptId, sid } = pending.get(msg.id);
+          pending.delete(msg.id);
+          send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: sid + ":approved" } } } });
+          send({ id: promptId, result: { stopReason: "end_turn" } });
+        } else if (msg.method === "session/close") {
+          send({ id: msg.id, result: {} });
+        }
+      });
+      const pending = new Map();
+    `);
+    const connection = await runAcpProvider({
+      id: "mplex-acp",
+      label: "Mplex ACP",
+      command: [process.execPath, agent],
+      acpOptions: { multiplexSessions: true },
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.list", "session.persistence", "permission"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "catalog", requestId: "cat-1", cwd: directory });
+      await waitForEvent(
+        events,
+        (event) => event.type === "catalog" && event.requestId === "cat-1",
+      );
+
+      await connection.send({ type: "sessions", requestId: "list-1", cwd: directory });
+      await waitForEvent(
+        events,
+        (event) => event.type === "sessions" && event.requestId === "list-1",
+      );
+
+      await Promise.all([
+        connection.send({
+          type: "session.open",
+          requestId: "open-a",
+          sessionId: "paseo-a",
+          history: "skip",
+          config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+        }),
+        connection.send({
+          type: "session.open",
+          requestId: "open-b",
+          sessionId: "paseo-b",
+          history: "skip",
+          config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+        }),
+      ]);
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "paseo-a",
+      );
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "paseo-b",
+      );
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-a",
+        prompt: {
+          clientMessageId: "m-a",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "ask" }] },
+        },
+      });
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-b",
+        prompt: {
+          clientMessageId: "m-b",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "fast" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "paseo-b" &&
+          event.state === "completed",
+      );
+      const permReq = await waitForEvent(
+        events,
+        (event) => event.type === "session.permission" && event.sessionId === "paseo-a",
+      );
+      if (permReq.type !== "session.permission") throw new Error("expected permission");
+      await connection.send({
+        type: "session.permission",
+        sessionId: "paseo-a",
+        permissionId: permReq.request.id,
+        response: { behavior: "allow", selectedActionId: "allow" },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "paseo-a" &&
+          event.state === "completed",
+      );
+
+      const pids = (await readFile(pidLog, "utf8")).trim().split("\n");
+      expect(pids).toHaveLength(1);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("isolates sessions with distinct wrap or env into separate processes", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-mplex-env-"));
+    temporaryDirectories.push(directory);
+    const pidLog = path.join(directory, "pids.log");
+    const wrapScript = path.join(directory, "wrap.cjs");
+    await writeFile(
+      wrapScript,
+      `const { spawn } = require("node:child_process");
+       const child = spawn(process.argv[2], process.argv.slice(3), { stdio: "inherit" });
+       child.on("exit", (code) => process.exit(code ?? 0));`,
+      "utf8",
+    );
+    const agent = await fakeAcp(`
+      const { appendFileSync } = require("node:fs");
+      const { createInterface } = require("node:readline");
+      appendFileSync(${JSON.stringify(pidLog)}, JSON.stringify({ pid: process.pid, tag: process.env.TAG || "default" }) + "\\n");
+      let seq = 0;
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: 1 } });
+        else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s-" + (++seq) } });
+        else if (msg.method === "session/close") send({ id: msg.id, result: {} });
+      });
+    `);
+    const connection = await runAcpProvider({
+      id: "mplex-wrap",
+      label: "Mplex Wrap",
+      command: [process.execPath, agent],
+      acpOptions: { multiplexSessions: true },
+    }).connect({ versions: [1], capabilities: ["session.launch_wrap"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "o1",
+        sessionId: "bare-1",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await connection.send({
+        type: "session.open",
+        requestId: "o2",
+        sessionId: "bare-2",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await connection.send({
+        type: "session.open",
+        requestId: "o3",
+        sessionId: "custom-env",
+        history: "skip",
+        config: {
+          cwd: directory,
+          env: { TAG: "isolated" },
+          mcpServers: {},
+          settings: {},
+          persist: false,
+        },
+      });
+      await connection.send({
+        type: "session.open",
+        requestId: "o4",
+        sessionId: "wrapped",
+        history: "skip",
+        config: {
+          cwd: directory,
+          env: {},
+          wrap: [process.execPath, wrapScript],
+          mcpServers: {},
+          settings: {},
+          persist: false,
+        },
+      });
+      for (const sid of ["bare-1", "bare-2", "custom-env", "wrapped"]) {
+        await waitForEvent(
+          events,
+          (event) => event.type === "session.ready" && event.sessionId === sid,
+        );
+      }
+      const entries = (await readFile(pidLog, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { pid: number; tag: string });
+      expect(entries).toHaveLength(3);
+      expect(entries.map((entry) => entry.tag)).toEqual(["default", "isolated", "default"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("retires an interrupted deferred session via session/close without killing sibling sessions", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-mplex-retire-"));
+    temporaryDirectories.push(directory);
+    const pidLog = path.join(directory, "pids.log");
+    const closedSessionsLog = path.join(directory, "closed.log");
+    const agent = await fakeAcp(`
+      const { appendFileSync } = require("node:fs");
+      const { createInterface } = require("node:readline");
+      appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + "\\n");
+      let seq = 0;
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (msg.method === "session/new") {
+          send({ id: msg.id, result: { sessionId: "native-" + (++seq) } });
+        } else if (msg.method === "session/prompt") {
+          const sid = msg.params.sessionId;
+          const text = msg.params.prompt[0].text;
+          if (text === "bg") {
+            send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "bg-1", title: "Background", status: "in_progress" } } });
+            send({ id: msg.id, result: { stopReason: "end_turn" } });
+          } else {
+            send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok:" + sid } } } });
+            send({ id: msg.id, result: { stopReason: "end_turn" } });
+          }
+        } else if (msg.method === "session/close") {
+          appendFileSync(${JSON.stringify(closedSessionsLog)}, msg.params.sessionId + "\\n");
+          send({ id: msg.id, result: {} });
+        }
+      });
+    `);
+    const connection = await runAcpProvider({
+      id: "mplex-retire",
+      label: "Mplex Retire",
+      command: [process.execPath, agent],
+      acpOptions: {
+        multiplexSessions: true,
+        deferTurnOnRunningTools: { settleDelayMs: 50, quietLimitMs: 5_000 },
+      },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "o1",
+        sessionId: "s1",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await connection.send({
+        type: "session.open",
+        requestId: "o2",
+        sessionId: "s2",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s1",
+      );
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s2",
+      );
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s1",
+        prompt: {
+          clientMessageId: "p1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "bg" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.sessionId === "s1" &&
+          event.item.type === "tool_call",
+      );
+      await connection.send({ type: "session.interrupt", requestId: "int-1", sessionId: "s1" });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.closed" && event.sessionId === "s1",
+      );
+
+      // Sibling s2 remains alive on the same process.
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s2",
+        prompt: {
+          clientMessageId: "p2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "ping" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" && event.sessionId === "s2" && event.state === "completed",
+      );
+      expect((await readFile(pidLog, "utf8")).trim().split("\n")).toHaveLength(1);
+      expect((await readFile(closedSessionsLog, "utf8")).trim().split("\n")).toEqual(["native-1"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("reports shared process exits to all attached sessions and respawns on next open", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-mplex-crash-"));
+    temporaryDirectories.push(directory);
+    const pidLog = path.join(directory, "pids.log");
+    const agent = await fakeAcp(`
+      const { appendFileSync } = require("node:fs");
+      const { createInterface } = require("node:readline");
+      appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + "\\n");
+      let seq = 0;
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: 1 } });
+        else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s-" + (++seq) } });
+        else if (msg.method === "session/prompt") {
+          if (msg.params.prompt[0].text === "crash") process.exit(17);
+          send({ id: msg.id, result: { stopReason: "end_turn" } });
+        } else if (msg.method === "session/close") {
+          send({ id: msg.id, result: {} });
+        }
+      });
+    `);
+    const connection = await runAcpProvider({
+      id: "mplex-crash",
+      label: "Mplex Crash",
+      command: [process.execPath, agent],
+      acpOptions: { multiplexSessions: true },
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "o1",
+        sessionId: "s1",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await connection.send({
+        type: "session.open",
+        requestId: "o2",
+        sessionId: "s2",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s1",
+      );
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s2",
+      );
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s1",
+        prompt: {
+          clientMessageId: "c1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "crash" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.runtime_failed" && event.sessionId === "s1",
+      );
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.runtime_failed" && event.sessionId === "s2",
+      );
+
+      await connection.send({
+        type: "session.open",
+        requestId: "o3",
+        sessionId: "s3",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s3",
+      );
+      expect((await readFile(pidLog, "utf8")).trim().split("\n")).toHaveLength(2);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("closes a late catalog native session created after cancellation without disturbing siblings", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-mplex-cat-cancel-"));
+    temporaryDirectories.push(directory);
+    const pidLog = path.join(directory, "pids.log");
+    const startedLog = path.join(directory, "started.log");
+    const closedLog = path.join(directory, "closed.log");
+    const agent = await fakeAcp(`
+      const { appendFileSync, writeFileSync } = require("node:fs");
+      const { createInterface } = require("node:readline");
+      appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + "\\n");
+      let seq = 0;
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          send({ id: msg.id, result: { protocolVersion: 1 } });
+        } else if (msg.method === "session/new") {
+          const id = "native-" + (++seq);
+          // Second session/new (catalog) resolves asynchronously after cancellation.
+          if (seq === 2) {
+            writeFileSync(${JSON.stringify(startedLog)}, id);
+            setTimeout(() => send({ id: msg.id, result: { sessionId: id, modes: null, configOptions: [] } }), 60);
+          } else {
+            send({ id: msg.id, result: { sessionId: id, modes: null, configOptions: [] } });
+          }
+        } else if (msg.method === "session/prompt") {
+          send({ method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });
+          send({ id: msg.id, result: { stopReason: "end_turn" } });
+        } else if (msg.method === "session/close") {
+          appendFileSync(${JSON.stringify(closedLog)}, msg.params.sessionId + "\\n");
+          send({ id: msg.id, result: {} });
+        }
+      });
+    `);
+    const connection = await runAcpProvider({
+      id: "mplex-cat-cancel",
+      label: "Mplex Cat Cancel",
+      command: [process.execPath, agent],
+      acpOptions: { multiplexSessions: true },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "request.cancel"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "o1",
+        sessionId: "s1",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s1",
+      );
+
+      await connection.send({ type: "catalog", requestId: "cat-abort", cwd: directory });
+      await expect.poll(() => existsSync(startedLog)).toBe(true);
+      await connection.send({ type: "request.cancel", requestId: "cat-abort" });
+
+      await expect
+        .poll(async () => (existsSync(closedLog) ? (await readFile(closedLog, "utf8")).trim() : ""))
+        .toBe("native-2");
+
+      // Sibling s1 remains alive on the same process.
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s1",
+        prompt: {
+          clientMessageId: "p1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "ping" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" && event.sessionId === "s1" && event.state === "completed",
+      );
+      expect((await readFile(pidLog, "utf8")).trim().split("\n")).toHaveLength(1);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("stops paginated session/list scans when canceled with an active sibling session", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-mplex-list-cancel-"));
+    temporaryDirectories.push(directory);
+    const listLog = path.join(directory, "list.log");
+    const agent = await fakeAcp(`
+      const { appendFileSync } = require("node:fs");
+      const { createInterface } = require("node:readline");
+      let seq = 0;
+      let page = 0;
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { list: {} } } } });
+        } else if (msg.method === "session/new") {
+          send({ id: msg.id, result: { sessionId: "native-" + (++seq) } });
+        } else if (msg.method === "session/list") {
+          page += 1;
+          appendFileSync(${JSON.stringify(listLog)}, String(page) + "\\n");
+          setTimeout(() => {
+            send({ id: msg.id, result: { sessions: [{ sessionId: "s-" + page, cwd: ${JSON.stringify(directory)} }], nextCursor: "cursor-" + page } });
+          }, 60);
+        } else if (msg.method === "session/close") {
+          send({ id: msg.id, result: {} });
+        }
+      });
+    `);
+    const connection = await runAcpProvider({
+      id: "mplex-list-cancel",
+      label: "Mplex List Cancel",
+      command: [process.execPath, agent],
+      acpOptions: { multiplexSessions: true },
+    }).connect({ versions: [1], capabilities: ["session.list", "request.cancel"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "o1",
+        sessionId: "s1",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s1",
+      );
+
+      await connection.send({ type: "sessions", requestId: "list-abort", cwd: directory });
+      await expect
+        .poll(async () => (existsSync(listLog) ? (await readFile(listLog, "utf8")).trim() : ""))
+        .toBe("1");
+      await connection.send({ type: "request.cancel", requestId: "list-abort" });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect((await readFile(listLog, "utf8")).trim().split("\n")).toEqual(["1"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("escalates failed session/close on a shared transport to process termination", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-mplex-close-fail-"));
+    temporaryDirectories.push(directory);
+    const pidLog = path.join(directory, "pids.log");
+    const agent = await fakeAcp(`
+      const { appendFileSync } = require("node:fs");
+      const { createInterface } = require("node:readline");
+      appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + "\\n");
+      let seq = 0;
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: 1 } });
+        else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "native-" + (++seq) } });
+        else if (msg.method === "session/close") {
+          send({ id: msg.id, error: { code: -32000, message: "close refused" } });
+        }
+      });
+    `);
+    const connection = await runAcpProvider({
+      id: "mplex-close-fail",
+      label: "Mplex Close Fail",
+      command: [process.execPath, agent],
+      acpOptions: { multiplexSessions: true },
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "o1",
+        sessionId: "s1",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await connection.send({
+        type: "session.open",
+        requestId: "o2",
+        sessionId: "s2",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s1",
+      );
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s2",
+      );
+
+      const firstPid = Number((await readFile(pidLog, "utf8")).trim().split("\n")[0]);
+      expect(isRunning(firstPid)).toBe(true);
+
+      await connection.send({ type: "session.close", requestId: "c1", sessionId: "s1" });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.closed" && event.sessionId === "s1",
+      );
+      expect(isRunning(firstPid)).toBe(false);
+      expect(events).toContainEqual({
+        type: "session.runtime_failed",
+        sessionId: "s2",
+        error: { message: "Shared ACP process stopped while closing another session or request." },
+      });
+
+      // Next open spawns a fresh process rather than reusing the terminated transport.
+      await connection.send({
+        type: "session.open",
+        requestId: "o3",
+        sessionId: "s3",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "s3",
+      );
+      expect((await readFile(pidLog, "utf8")).trim().split("\n")).toHaveLength(2);
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
 describe("includeToolCall", () => {
   type PermissionEvent = Extract<ProviderEvent, { type: "session.permission" }>;
   const excludeChildCalls = (toolCall: { id: string }) => !toolCall.id.startsWith("child:");

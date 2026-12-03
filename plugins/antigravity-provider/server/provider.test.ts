@@ -1523,6 +1523,144 @@ it.each([
   }
 });
 
+it("reuses one agy acp process across catalog, listing, and multiple concurrent sessions", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { appendFileSync } = require("node:fs");
+    const { createInterface } = require("node:readline");
+    appendFileSync(process.env.CAPTURE, String(process.pid) + "\\n");
+    let seq = 0;
+    const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") {
+        send({
+          id,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+          },
+        });
+      } else if (method === "session/new") {
+        const sessionId = "agy-" + (++seq);
+        send({
+          id,
+          result: {
+            sessionId,
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                category: "mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: "gemini-4-hydrogen",
+                options: [{ value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }],
+              },
+            ],
+          },
+        });
+        send({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+          },
+        });
+      } else if (method === "session/list") {
+        send({ id, result: { sessions: [] } });
+      } else if (method === "session/prompt") {
+        send({
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "ok:" + params.sessionId },
+            },
+          },
+        });
+        send({ id, result: { stopReason: "end_turn" } });
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "session.list", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({ type: "catalog", requestId: "cat", cwd: directory });
+    await expect.poll(() => events.some((event) => event.type === "catalog")).toBe(true);
+
+    await connection.send({ type: "sessions", requestId: "list", cwd: directory });
+    await expect.poll(() => events.some((event) => event.type === "sessions")).toBe(true);
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "s1",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+    });
+    await connection.send({
+      type: "session.open",
+      requestId: "open-2",
+      sessionId: "s2",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+    });
+    await expect
+      .poll(
+        () =>
+          events.filter((event) => event.type === "session.ready").map((event) => event.sessionId)
+            .length,
+      )
+      .toBe(2);
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "s1",
+      prompt: {
+        clientMessageId: "p1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hi" }] },
+      },
+    });
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "s2",
+      prompt: {
+        clientMessageId: "p2",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hi" }] },
+      },
+    });
+    await expect
+      .poll(
+        () =>
+          events.filter((event) => event.type === "session.turn" && event.state === "completed")
+            .length,
+      )
+      .toBe(2);
+
+    const pids = (await readFile(launch.env.CAPTURE, "utf8")).trim().split("\n");
+    expect(pids).toHaveLength(1);
+  } finally {
+    await connection.close();
+  }
+});
+
 const childCallId = "277a0473-70f4-44e7-8ba7-2c24228b71df:call_8302772568382536906";
 
 // Replays agy 1.5.21: a subagent's approval-gated run_command is relayed onto the parent session
