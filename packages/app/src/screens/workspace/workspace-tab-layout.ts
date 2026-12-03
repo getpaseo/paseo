@@ -12,7 +12,7 @@ export interface WorkspaceTabLayoutMetrics {
   rowPaddingHorizontal: number;
   tabGap: number;
   minTabWidth: number;
-  maxTabWidth: number;
+  preferredMaxTabWidth: number;
   tabIconWidth: number;
   tabContentGap: number;
   tabHorizontalPadding: number;
@@ -79,8 +79,8 @@ export function computeWorkspaceTabLayout(
     0,
     input.viewportWidth - input.metrics.rowHorizontalInset * 2 - input.metrics.actionsReservedWidth,
   );
-  const rowOverhead =
-    input.metrics.rowPaddingHorizontal * 2 + Math.max(tabCount - 1, 0) * input.metrics.tabGap;
+  // Each tab slot has half a gap on both sides, including the first and last slots.
+  const rowOverhead = input.metrics.rowPaddingHorizontal * 2 + tabCount * input.metrics.tabGap;
   const availableTabsWidth = Math.max(0, availableWidth - rowOverhead);
   const tabChromeWidth =
     input.metrics.tabIconWidth +
@@ -88,7 +88,11 @@ export function computeWorkspaceTabLayout(
     input.metrics.tabHorizontalPadding * 2 +
     input.metrics.closeButtonWidth;
   const naturalWidths = input.tabLabelWidths.map((labelWidth) =>
-    clamp(tabChromeWidth + labelWidth, input.metrics.minTabWidth, input.metrics.maxTabWidth),
+    clamp(
+      tabChromeWidth + labelWidth,
+      input.metrics.minTabWidth,
+      input.metrics.preferredMaxTabWidth,
+    ),
   );
   const naturalTotalWidth = naturalWidths.reduce((total, width) => total + width, 0);
   const minimumTotalWidth = input.metrics.minTabWidth * tabCount;
@@ -111,11 +115,21 @@ export function computeWorkspaceTabLayout(
     resolvedWidths = naturalWidths.map(
       (width) => width - (width - input.metrics.minTabWidth) * shrinkRatio,
     );
+  } else if (!input.compact && naturalTotalWidth < availableTabsWidth) {
+    // Distribute only spare space: a long title never takes width from a shorter neighbour.
+    const clipped = input.tabLabelWidths.map((label, i) =>
+      Math.max(0, tabChromeWidth + label - naturalWidths[i]),
+    );
+    const totalClipped = clipped.reduce((total, width) => total + width, 0);
+    if (totalClipped > 0) {
+      const extra = Math.min(totalClipped, availableTabsWidth - naturalTotalWidth);
+      resolvedWidths = naturalWidths.map(
+        (width, i) => width + Math.floor((clipped[i] * extra) / totalClipped),
+      );
+    }
   }
 
-  const roundedWidths = resolvedWidths.map((width) =>
-    Math.round(clamp(width, input.metrics.minTabWidth, input.metrics.maxTabWidth)),
-  );
+  const roundedWidths = resolvedWidths.map(Math.round);
 
   return {
     items: roundedWidths.map((width) => ({
