@@ -157,7 +157,10 @@ describe("respectful ACP probing", () => {
       // The global read binds the probe first, as the daemon's warm-up does. When all four start
       // together, launch resolution timing decides which read runs the probe and in which cwd.
       const globalRead = manager1.getProvider({ provider: "fake-acp", wait: true });
-      await expect.poll(async () => acpSpawns(await readEvents(logFile))).toHaveLength(1);
+      // A loaded Windows runner takes more than the 1 s default to start the binary through cmd.exe.
+      await expect
+        .poll(async () => acpSpawns(await readEvents(logFile)), { timeout: 20_000 })
+        .toHaveLength(1);
       await Promise.all([
         globalRead,
         manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-1"), wait: true }),
