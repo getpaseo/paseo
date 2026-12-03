@@ -75,19 +75,22 @@ function replayNextVisit(activeRoute: Parameters<typeof appVisitHistory.takeNext
     });
     const key = buildWorkspaceTabPersistenceKey(candidate);
     if (!workspace || !key) return false;
-    const tabs = layout.getWorkspaceTabs(key);
-    if (!candidate.tabId) return tabs.length === 0;
-    const target = tabs.find((tab) => tab.tabId === candidate.tabId)?.target;
-    if (target?.kind === "agent") {
-      const directoryAgent = session.agents.get(target.agentId);
-      const agent = directoryAgent ?? session.agentDetails.get(target.agentId);
-      const pinned = layout.pinnedAgentIdsByWorkspace[key]?.has(target.agentId);
-      // An archived agent can disappear from the active directory before reconciliation.
-      if (agent?.archivedAt || (session.hasHydratedAgents && !directoryAgent && !pinned)) {
-        return false;
-      }
-    }
-    return layout.getTabDestination(key, candidate.tabId)?.kind === "pane";
+    if (!candidate.tabId) return layout.getWorkspaceTabs(key).length === 0;
+
+    // The history observer follows the focused workspace pane. Explorer selection is independent.
+    const destination = layout.getTabDestination(key, candidate.tabId);
+    if (destination?.kind !== "pane" || destination.host !== "main") return false;
+
+    const target = layout
+      .getWorkspaceTabs(key)
+      .find((tab) => tab.tabId === candidate.tabId)?.target;
+    if (target?.kind !== "agent") return true;
+    // An explicit open pins archived chats so their tabs survive directory reconciliation.
+    if (layout.pinnedAgentIdsByWorkspace[key]?.has(target.agentId)) return true;
+
+    const directoryAgent = session.agents.get(target.agentId);
+    const agent = directoryAgent ?? session.agentDetails.get(target.agentId);
+    return !agent?.archivedAt && (!session.hasHydratedAgents || Boolean(directoryAgent));
   });
   if (!replay) return;
 

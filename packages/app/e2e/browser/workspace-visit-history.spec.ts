@@ -1,6 +1,7 @@
 import { expect, test } from "../support/fixtures";
 import {
   archiveAgentFromSessions,
+  clickSessionRow,
   createMockIdleAgent,
   fetchAgentArchivedAt,
   openWorkspaceWithAgents,
@@ -10,6 +11,7 @@ import {
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
+import { dragTabIntoExplorer, ensureExplorerSidebar } from "../support/helpers/workspace-tabs";
 import {
   BOTS_PLUGIN_ID,
   approveSidebarPluginsInUi,
@@ -138,6 +140,33 @@ test("replays tabs, workspaces and plugin screens in both directions", async ({ 
       await expect(page.getByText("Bot screen: bot-2", { exact: true })).toBeVisible();
       await page.keyboard.press("Alt+]");
       await expectSelected(alpha);
+    });
+
+    await test.step("restore an archived chat explicitly reopened from History", async () => {
+      await openSessions(page);
+      await clickSessionRow(page, gamma.title);
+      await expectSelected(gamma);
+      await expect(page.getByText("This agent is archived", { exact: true })).toBeVisible();
+      await selectTab(survivor);
+      await expectSelected(survivor);
+
+      await page.keyboard.press("Alt+[");
+      await expectSelected(gamma);
+      await page.keyboard.press("Alt+]");
+      await expectSelected(survivor);
+    });
+
+    await test.step("skip visits to tabs moved into Explorer in both directions", async () => {
+      const explorer = await ensureExplorerSidebar(page);
+      const gammaTabId = `agent_${gamma.id}`;
+      await dragTabIntoExplorer(page, gammaTabId);
+      await expect(explorer.getByTestId(`workspace-tab-${gammaTabId}`)).toBeVisible();
+      await expectSelected(survivor);
+
+      await page.keyboard.press("Alt+[");
+      await expectSelected(alpha);
+      await page.keyboard.press("Alt+]");
+      await expectSelected(survivor);
     });
   } finally {
     await plugins.cleanup();
