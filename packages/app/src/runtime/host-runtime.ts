@@ -583,15 +583,22 @@ export async function buildRoutedProbeClientConfig(params: {
   trace?: DaemonClientConfig["trace"];
   getClientId?: () => Promise<string>;
   resolveClientIdentity?: typeof resolveAppClientIdentity;
+  probeScopeId?: string;
 }): Promise<DaemonClientConfig> {
   const clientId = await (params.getClientId ?? getOrCreateClientId)();
+  const probeScopeId = params.probeScopeId ?? crypto.randomUUID();
   const appIdentity = (params.resolveClientIdentity ?? resolveAppClientIdentity)();
   return {
     url: "ws://routed-host/ws",
     clientId,
     clientType: appIdentity.clientType,
     clientInfo: appIdentity.clientInfo,
-    transportFactory: createHostChannelTransport(params.origin, params.serverId, clientId, null),
+    transportFactory: createHostChannelTransport(
+      params.origin,
+      params.serverId,
+      probeScopeId,
+      null,
+    ),
     reconnect: { enabled: false },
     logger: createHostLogger(() => params.serverId),
     appVersion: resolveAppVersion() ?? undefined,

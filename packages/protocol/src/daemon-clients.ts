@@ -18,7 +18,7 @@ export type HelloClientPlatform = z.infer<typeof HelloClientPlatformSchema>;
 export const HelloClientInfoSchema = z.object({
   name: z.string().max(128).optional(),
   platform: HelloClientPlatformSchema.optional(),
-  // COMPAT(richClientInfo): added in v0.19.x; older clients omit them and older daemons ignore them.
+  // COMPAT(richClientInfo): added in v0.19.x, remove after 2027-06-15 once older clients/daemons age out.
   appKind: z.string().max(32).optional(),
   osName: z.string().max(48).optional(),
   osVersion: z.string().max(48).optional(),
