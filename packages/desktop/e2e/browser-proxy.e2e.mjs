@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import net from "node:net";
@@ -12,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { WebSocket, WebSocketServer } from "ws";
+import { createPaseoApi } from "@getpaseo/client";
+import { createHostClient } from "@getpaseo/client/node";
 import { exportPublicKey, generateKeyPair, openDaemonSecureChannel } from "@getpaseo/relay/e2ee";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 
@@ -179,7 +182,11 @@ async function startTargetHttpAndWsServer() {
   });
 
   const wss = new WebSocketServer({ server, path: "/ws" });
-  wss.on("connection", (ws) => {
+  // Client ports of guest WebSockets, in arrival order, so a scenario can find
+  // which process opened its connection.
+  const wsClientPorts = [];
+  wss.on("connection", (ws, req) => {
+    wsClientPorts.push(req.socket.remotePort);
     ws.on("message", (data) => {
       ws.send(`ack:${data.toString()}`);
     });
@@ -193,6 +200,7 @@ async function startTargetHttpAndWsServer() {
   assert(address && typeof address !== "string", "Target server did not bind TCP port");
   return {
     port: address.port,
+    wsClientPorts,
     close: async () => {
       wss.close();
       await new Promise((resolve) => server.close(resolve));
@@ -507,6 +515,308 @@ async function startLegacyDaemonRelayAdapter({ relayPort, serverId, upstreamDaem
   };
 }
 
+function hostBrowserProxyPartition(serverId) {
+  const digest = createHash("sha256").update(serverId, "utf8").digest("hex").slice(0, 16);
+  return `persist:paseo-browser-host-${digest}`;
+}
+
+/**
+ * Registers `connection` on the daemon at `daemonPort`, so clients of that daemon
+ * reach the registered host only as a routed host through it.
+ */
+async function connectWhenReady({ daemonPort, password }) {
+  // The port opens before the daemon admits sessions; it answers 503 until then.
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const client = createHostClient(`127.0.0.1:${daemonPort}`, {
+      clientId: "browser-proxy-e2e-host-registration",
+      reconnect: { enabled: false },
+      password,
+    });
+    try {
+      await client.connect();
+      return client;
+    } catch (error) {
+      await client.close().catch(() => undefined);
+      if (Date.now() > deadline) throw error;
+      await delay(500);
+    }
+  }
+}
+
+async function registerRoutedHost({ daemonPort, password, connection, label }) {
+  const origin = await connectWhenReady({ daemonPort, password });
+  const paseo = createPaseoApi(origin);
+  try {
+    const registration = await paseo.hosts.add({ connection, label });
+    await expect
+      .poll(
+        async () =>
+          (await paseo.hosts.list()).hosts.find(
+            (host) => host.registrationId === registration.registrationId,
+          )?.status,
+        { timeout: 30_000, intervals: [250, 500, 1000] },
+      )
+      .toBe("online");
+  } finally {
+    await paseo.dispose();
+    await origin.close();
+  }
+}
+
+/** Returns the PID that owns the local end of a loopback TCP connection, found with `ss`. */
+function processOwningConnection({ localPort, peerPort }) {
+  const sockets = execFileSync("ss", ["-Htnp", "state", "established"], { encoding: "utf8" });
+  // Both ends of a loopback connection are listed; match "local peer" in order.
+  const line = sockets.split("\n").find((candidate) => {
+    const fields = candidate.trim().split(/\s+/);
+    return fields.some(
+      (field, index) =>
+        field.endsWith(`:${localPort}`) && fields[index + 1]?.endsWith(`:${peerPort}`),
+    );
+  });
+  const pid = line?.match(/pid=(\d+)/)?.[1];
+  return pid ? Number(pid) : null;
+}
+
+/** Names the daemon a process belongs to: every daemon process inherits PASEO_SERVER_ID. */
+function describeProcess(pid) {
+  const environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+  const serverId = environ.find((entry) => entry.startsWith("PASEO_SERVER_ID="))?.slice(16);
+  const command = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ").trim();
+  return { pid, serverId: serverId ?? null, command };
+}
+
+async function evaluateMainProcess(inspectorPort, expression) {
+  const [target] = await (await fetch(`http://127.0.0.1:${inspectorPort}/json/list`)).json();
+  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  try {
+    return await new Promise((resolve, reject) => {
+      socket.once("error", reject);
+      socket.on("message", (data) => {
+        const response = JSON.parse(String(data));
+        if (response.id !== 1) return;
+        if (response.error || response.result?.exceptionDetails) reject(new Error(String(data)));
+        else resolve(response.result.result.value);
+      });
+      socket.once("open", () =>
+        socket.send(
+          JSON.stringify({
+            id: 1,
+            method: "Runtime.evaluate",
+            params: {
+              expression: `(async () => { const electron = process.mainModule.require('electron'); ${expression} })()`,
+              returnByValue: true,
+              awaitPromise: true,
+            },
+          }),
+        ),
+      );
+    });
+  } finally {
+    socket.close();
+  }
+}
+
+/** Accepts the next native confirm dialog by clicking the button labeled `label`. */
+async function acceptNextDialog(inspect, label) {
+  await inspect(`const { dialog } = electron; const show = dialog.showMessageBox;
+    dialog.showMessageBox = async (owner, options) => {
+      dialog.showMessageBox = show;
+      return { response: options.buttons.indexOf(${JSON.stringify(label)}), checkboxChecked: false };
+    }; return true;`);
+}
+
+async function openBrowserProfileSettings(page) {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .locator('[data-testid="settings-sidebar"]:visible')
+    .getByRole("button", { name: "Chat & panes", exact: true })
+    .click();
+  await expect(page.getByTestId("settings-browser-profile-row-default")).toBeVisible();
+}
+
+/**
+ * On a host-proxied tab, creates and switches profiles, and proves each profile on the
+ * host has its own storage while its requests still leave through the host daemon over
+ * the host's one tunnel. Then clears and removes the profile from Settings.
+ */
+async function verifyHostProxiedProfiles({
+  page,
+  inspect,
+  relayBridge,
+  targetServer,
+  targetUrl,
+  hostPartition,
+  routingPill,
+  userData,
+}) {
+  const picker = () => page.locator('[data-testid="browser-profile-picker"]:visible');
+  const hostWorkPartition = `${hostPartition}-profile-work`;
+  const guestAt = (partition) => readGuestState(page, { exactPartition: partition });
+  const runInGuest = (partition, code) =>
+    page.evaluate(
+      async (input) => {
+        const wv = [...document.querySelectorAll("webview")].find(
+          (el) => el.getAttribute("partition") === input.partition,
+        );
+        return await wv.executeJavaScript(input.code);
+      },
+      { partition, code },
+    );
+  const markGuest = (partition, marker) =>
+    runInGuest(
+      partition,
+      `localStorage.setItem("partition_marker", ${JSON.stringify(marker)}); document.cookie = "profile=${marker}; Path=/; Max-Age=86400";`,
+    );
+  const cookieAt = (partition) => runInGuest(partition, "document.cookie");
+  const choose = async (slug, name) => {
+    await picker().click();
+    await page.getByTestId(`browser-profile-option-${slug}`).click();
+    await expect(picker()).toHaveAttribute("aria-label", `Browser profile: ${name}`);
+  };
+  const tunnelStats = () => {
+    const stats = relayBridge.getStats("e2e-remote-host");
+    return {
+      clientConnections: stats.clientConnections,
+      tunnelBytes: stats.connections[1]?.serverToClientBytes ?? 0,
+    };
+  };
+  const loadedPage = {
+    found: true,
+    heading: "Proxied HTTP OK",
+    wsResult: "WS_OK:ack:hello-tunnel",
+  };
+  const poll = (fn) => expect.poll(fn, { timeout: 30_000, intervals: [250, 500, 1000] });
+
+  // 1. The profile picker is on the host-proxied tab; create Work there.
+  await expect(picker()).toHaveAttribute("aria-label", "Browser profile: Default");
+  const before = tunnelStats();
+  const wsCountBefore = targetServer.wsClientPorts.length;
+  await picker().click();
+  await page.getByTestId("browser-profile-create-trigger").click();
+  await page.getByTestId("browser-create-profile-input").fill("Work");
+  await page.getByTestId("browser-create-profile-submit").click();
+  await expect(picker()).toHaveAttribute("aria-label", "Browser profile: Work");
+  await poll(() => guestAt(hostWorkPartition)).toMatchObject({ ...loadedPage, marker: null });
+
+  // 2. Work still goes through the host: same SOCKS5 port, same tunnel, host daemon egress.
+  const status = await page.evaluate(
+    async () => await window.paseoDesktop.browser.getHostProxyStatus("e2e-remote-host"),
+  );
+  assert(
+    status?.status === "ready" &&
+      status.profilePartitions.default === hostPartition &&
+      status.profilePartitions.work === hostWorkPartition &&
+      typeof status.socksPort === "number",
+    `Expected Default and Work bound to the host proxy, got ${JSON.stringify(status)}`,
+  );
+  const resolvedProxy = await inspect(
+    `return await electron.session.fromPartition(${JSON.stringify(hostWorkPartition)}).resolveProxy("http://localhost:${targetServer.port}/");`,
+  );
+  assert(
+    resolvedProxy.includes(`SOCKS5 127.0.0.1:${status.socksPort}`),
+    `Expected Work to resolve to the host SOCKS5 port ${status.socksPort}, got ${resolvedProxy}`,
+  );
+  const after = tunnelStats();
+  assert(
+    after.clientConnections === before.clientConnections && after.tunnelBytes > before.tunnelBytes,
+    `Expected Work to reuse the host tunnel, before=${JSON.stringify(before)} after=${JSON.stringify(after)}`,
+  );
+  const workWsPort = targetServer.wsClientPorts.slice(wsCountBefore).at(-1);
+  assert(workWsPort, "Expected a guest WebSocket from the Work profile");
+  const egressPid =
+    process.platform === "linux"
+      ? processOwningConnection({ localPort: workWsPort, peerPort: targetServer.port })
+      : null;
+  const egressProcess = egressPid ? describeProcess(egressPid) : "skipped: needs Linux";
+  assert(
+    process.platform !== "linux" || egressProcess.serverId === "e2e-remote-host",
+    `Expected the remote daemon to own Work's target connection, got ${JSON.stringify(egressProcess)}`,
+  );
+
+  // 3. Default and Work keep separate storage and cookies on the same host.
+  await markGuest(hostWorkPartition, "host-work");
+  await choose("default", "Default");
+  await poll(() => guestAt(hostPartition)).toMatchObject({
+    ...loadedPage,
+    marker: "from-host-partition",
+  });
+  assert(
+    !(await cookieAt(hostPartition)).includes("profile=host-work"),
+    "Expected the host Default profile not to see Work's cookie",
+  );
+  await choose("work", "Work");
+  await poll(() => guestAt(hostWorkPartition)).toMatchObject({
+    ...loadedPage,
+    marker: "host-work",
+  });
+
+  // 4. Work on the local route is a different partition from Work on the host route.
+  await routingPill.click();
+  await expect(routingPill).toHaveAttribute(
+    "aria-label",
+    "Switch browser routing from Local to Remote Proxy Host",
+    { timeout: 15_000 },
+  );
+  await poll(() => guestAt("persist:paseo-profile-work")).toMatchObject({
+    ...loadedPage,
+    marker: null,
+  });
+  await routingPill.click();
+  await expect(routingPill).toHaveAttribute(
+    "aria-label",
+    "Switch browser routing from Remote Proxy Host to Local",
+    { timeout: 15_000 },
+  );
+  await poll(() => guestAt(hostWorkPartition)).toMatchObject({
+    ...loadedPage,
+    marker: "host-work",
+  });
+
+  // 5. A second host tab on Default, to prove Clear and Remove leave Default alone.
+  await openNewBrowserTabAndNavigate(page, targetUrl);
+  await expect(picker()).toHaveAttribute("aria-label", "Browser profile: Default");
+  await poll(() => guestAt(hostPartition)).toMatchObject({
+    ...loadedPage,
+    marker: "from-host-partition",
+  });
+
+  // 6. Clear Work in Settings clears it on the host route too; Default keeps its data.
+  const hostWorkDir = path.join(userData, "Partitions", hostWorkPartition.slice("persist:".length));
+  await poll(() => fs.existsSync(hostWorkDir)).toBe(true);
+  await openBrowserProfileSettings(page);
+  await acceptNextDialog(inspect, "Clear data");
+  await page.getByTestId("settings-browser-profile-menu-work").click();
+  await page.getByTestId("settings-browser-profile-clear-work").click();
+  await expect(page.getByText("Browser data cleared", { exact: true })).toBeVisible();
+  await poll(() => guestAt(hostWorkPartition)).toMatchObject({ ...loadedPage, marker: null });
+  assert(
+    !(await cookieAt(hostWorkPartition)).includes("profile=host-work"),
+    "Expected Clear data to remove Work's cookie on the host route",
+  );
+  await poll(() => guestAt(hostPartition)).toMatchObject({ marker: "from-host-partition" });
+
+  // 7. Remove Work closes its host-proxied tab and deletes its host partition directory.
+  await acceptNextDialog(inspect, "Remove");
+  await page.getByTestId("settings-browser-profile-menu-work").click();
+  await page.getByTestId("settings-browser-profile-remove-work").click();
+  await expect(page.getByTestId("settings-browser-profile-row-work")).toHaveCount(0);
+  await poll(() => fs.existsSync(hostWorkDir)).toBe(false);
+  await page.getByTestId("settings-back-to-workspace").click();
+  await poll(async () => (await guestAt(hostWorkPartition)).found).toBe(false);
+  await poll(() => guestAt(hostPartition)).toMatchObject({ marker: "from-host-partition" });
+
+  return {
+    hostWorkPartition,
+    socksPort: status.socksPort,
+    resolvedProxy,
+    tunnelConnections: after.clientConnections,
+    egressProcess,
+    clearAndRemove: "passed",
+  };
+}
+
 async function waitForAppPage(browser, expoPort) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -599,8 +909,10 @@ async function openNewBrowserTabAndNavigate(page, url) {
   await expect(newTabBtn).toBeVisible({ timeout: 30_000 });
   await newTabBtn.click();
 
+  // An empty pane lists launchers as buttons; a pane with tabs opens a menu instead.
   const browserOption = page
     .getByRole("button", { name: /^Browser/i })
+    .or(page.getByRole("menuitem", { name: /^Browser/i }))
     .and(page.locator(":visible"))
     .first();
   await expect(browserOption).toBeVisible({ timeout: 15_000 });
@@ -613,6 +925,92 @@ async function openNewBrowserTabAndNavigate(page, url) {
   await urlInput.press("Enter");
 }
 
+/**
+ * Opens a browser tab on the routed host and proves the guest page loaded
+ * through desktop -> local daemon -> routed daemon -> target.
+ */
+async function verifyRoutedHostBrowsing({ page, targetServer, targetUrl }) {
+  const routedProfile = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("@paseo:daemon-registry") ?? "[]").find(
+      (host) => host.serverId === "e2e-routed-host",
+    ),
+  );
+  assert(
+    routedProfile?.connections.length === 1 &&
+      routedProfile.connections[0].type === "routed" &&
+      routedProfile.connections[0].originServerId === "e2e-local-host",
+    `Expected the routed host to have only a route through the local host, got ${JSON.stringify(routedProfile)}`,
+  );
+
+  const routedWsButton = page
+    .getByRole("button", {
+      name: /^Routed Proxy Workspace(?:,|$)/,
+    })
+    .first();
+  await expect(routedWsButton).toBeVisible({ timeout: timeoutMs });
+  await routedWsButton.click();
+
+  const wsCountBeforeRouted = targetServer.wsClientPorts.length;
+  await openNewBrowserTabAndNavigate(page, targetUrl);
+
+  const routedRoutingPill = page
+    .getByTestId("browser-routing-pill")
+    .and(page.locator(":visible"))
+    .first();
+  await expect(routedRoutingPill).toBeVisible({ timeout: 30_000 });
+  await expect(routedRoutingPill).toHaveAttribute(
+    "aria-label",
+    "Switch browser routing from Routed Proxy Host to Local",
+    { timeout: 30_000 },
+  );
+
+  const routedPartition = hostBrowserProxyPartition("e2e-routed-host");
+  await expect
+    .poll(async () => await readGuestState(page, { exactPartition: routedPartition }), {
+      timeout: 30_000,
+      intervals: [250, 500, 1000],
+    })
+    .toMatchObject({
+      found: true,
+      partition: routedPartition,
+      heading: "Proxied HTTP OK",
+      wsResult: "WS_OK:ack:hello-tunnel",
+    });
+
+  const routedProxyStatus = await page.evaluate(
+    async () => await window.paseoDesktop.browser.getHostProxyStatus("e2e-routed-host"),
+  );
+  assert(
+    routedProxyStatus?.status === "ready" &&
+      routedProxyStatus.profilePartitions.default === routedPartition &&
+      typeof routedProxyStatus.socksPort === "number",
+    `Expected a ready routed host proxy, got ${JSON.stringify(routedProxyStatus)}`,
+  );
+
+  // The routed daemon, not the desktop or the local daemon, opened the guest's
+  // WebSocket to the target.
+  // The newest connection is the one the loaded page holds open.
+  const routedWsClientPort = targetServer.wsClientPorts.slice(wsCountBeforeRouted).at(-1);
+  assert(routedWsClientPort, "Expected a guest WebSocket from the routed tab");
+  // Socket ownership comes from `ss` and `/proc`, so this proof runs on Linux only.
+  const egressPid =
+    process.platform === "linux"
+      ? processOwningConnection({ localPort: routedWsClientPort, peerPort: targetServer.port })
+      : null;
+  const egressProcess = egressPid ? describeProcess(egressPid) : "skipped: needs Linux";
+  assert(
+    process.platform !== "linux" || egressProcess.serverId === "e2e-routed-host",
+    `Expected the routed daemon to own the target connection, got ${JSON.stringify(egressProcess)}`,
+  );
+
+  return {
+    partition: routedPartition,
+    proxyStatus: routedProxyStatus.status,
+    socksPort: routedProxyStatus.socksPort,
+    egressProcess,
+  };
+}
+
 async function main() {
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_PROXY_E2E_ARTIFACT_DIR ??
@@ -623,22 +1021,37 @@ async function main() {
   const localHome = path.join(runtimeDir, "local-home");
   const remoteHome = path.join(runtimeDir, "remote-home");
   const oldHome = path.join(runtimeDir, "old-home");
+  const routedHome = path.join(runtimeDir, "routed-home");
   const userData = path.join(runtimeDir, "electron-user-data");
   const workspaceRoot = path.join(runtimeDir, "workspaces");
 
-  const [localDaemonPort, remoteDaemonPort, oldDaemonPort, expoPort, cdpPort] = await Promise.all([
+  const [
+    localDaemonPort,
+    remoteDaemonPort,
+    oldDaemonPort,
+    routedDaemonPort,
+    expoPort,
+    cdpPort,
+    inspectorPort,
+  ] = await Promise.all([
+    reservePort(),
+    reservePort(),
     reservePort(),
     reservePort(),
     reservePort(),
     reservePort(),
     reservePort(),
   ]);
+  // The local daemon requires a password the renderer never sees, so the routed
+  // tunnel can only authenticate to it with the desktop-managed local credential.
+  const localDaemonPassword = "browser-proxy-e2e-local-password";
 
   const targetServer = await startTargetHttpAndWsServer();
   const relayBridge = await startLocalRelayBridge();
   const children = [];
   let legacyAdapter = null;
   let browser = null;
+  let appPage = null;
 
   try {
     seedPaseoHome({
@@ -667,6 +1080,13 @@ async function main() {
       workspaceId: "wks-old-proxy",
       workspaceTitle: "Old Legacy Workspace",
     });
+    seedPaseoHome({
+      paseoHome: routedHome,
+      listen: `127.0.0.1:${routedDaemonPort}`,
+      workspaceRoot,
+      workspaceId: "wks-routed-proxy",
+      workspaceTitle: "Routed Proxy Workspace",
+    });
 
     const baseEnv = {
       ...process.env,
@@ -690,6 +1110,8 @@ async function main() {
           PASEO_HOME: localHome,
           PASEO_LISTEN: `127.0.0.1:${localDaemonPort}`,
           PASEO_SERVER_ID: "e2e-local-host",
+          PASEO_PASSWORD: localDaemonPassword,
+          PASEO_DESKTOP_MANAGED: "1",
         },
       },
       artifactDir,
@@ -730,11 +1152,37 @@ async function main() {
     );
     children.push(oldDaemon.child);
 
+    const routedDaemon = spawnLogged(
+      "routed-daemon",
+      process.execPath,
+      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      {
+        cwd: rootDir,
+        env: {
+          ...baseEnv,
+          PASEO_HOME: routedHome,
+          PASEO_LISTEN: `127.0.0.1:${routedDaemonPort}`,
+          PASEO_SERVER_ID: "e2e-routed-host",
+        },
+      },
+      artifactDir,
+    );
+    children.push(routedDaemon.child);
+
     await Promise.all([
       waitForPort(localDaemonPort, "local daemon", localDaemon),
       waitForPort(remoteDaemonPort, "remote daemon", remoteDaemon),
       waitForPort(oldDaemonPort, "old daemon", oldDaemon),
+      waitForPort(routedDaemonPort, "routed daemon", routedDaemon),
     ]);
+
+    // The app gets no direct entry for the routed host; it discovers it on the local daemon.
+    await registerRoutedHost({
+      daemonPort: localDaemonPort,
+      password: localDaemonPassword,
+      connection: `127.0.0.1:${routedDaemonPort}`,
+      label: "Routed Proxy Host",
+    });
 
     await relayBridge.waitForServerControl("e2e-remote-host");
     const remoteKeyPair = await waitForFileJson(path.join(remoteHome, "daemon-keypair.json"));
@@ -749,6 +1197,7 @@ async function main() {
     const desktopArgs = [
       process.execPath,
       devRunner,
+      `--inspect=127.0.0.1:${inspectorPort}`,
       ...(process.platform === "linux" ? ["--no-sandbox"] : []),
     ];
     const desktopCommand = process.platform === "linux" ? "xvfb-run" : desktopArgs.shift();
@@ -783,6 +1232,7 @@ async function main() {
 
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
     const page = await waitForAppPage(browser, expoPort);
+    appPage = page;
     await hideDeveloperToasts(page);
     await waitForDesktopStatus(page);
 
@@ -962,7 +1412,22 @@ async function main() {
       });
 
     // -------------------------------------------------------------------------
-    // 3. Old daemon without features.networkTunnel fails closed + Browse locally
+    // 3. Browser profiles on the host-proxied tab
+    // -------------------------------------------------------------------------
+    const hostProfiles = await verifyHostProxiedProfiles({
+      page,
+      inspect: (expression) => evaluateMainProcess(inspectorPort, expression),
+      relayBridge,
+      targetServer,
+      targetUrl,
+      hostPartition: hostGuest.partition,
+      routingPill,
+      userData,
+    });
+    await page.screenshot({ path: path.join(artifactDir, "03-host-profiles.png") });
+
+    // -------------------------------------------------------------------------
+    // 4. Old daemon without features.networkTunnel fails closed + Browse locally
     // -------------------------------------------------------------------------
     const oldWsButton = page
       .getByRole("button", {
@@ -1025,6 +1490,16 @@ async function main() {
 
     await page.screenshot({ path: path.join(artifactDir, "04-old-daemon-browse-locally.png") });
 
+    // -------------------------------------------------------------------------
+    // 5. Routed host: desktop -> local daemon -> routed daemon -> target
+    // -------------------------------------------------------------------------
+    const routedHost = await verifyRoutedHostBrowsing({
+      page,
+      targetServer,
+      targetUrl,
+    });
+    await page.screenshot({ path: path.join(artifactDir, "05-routed-host-loaded.png") });
+
     console.log(
       JSON.stringify(
         {
@@ -1037,13 +1512,20 @@ async function main() {
             binaryFrames: secondaryTunnelConn.binaryFrames,
           },
           togglePartitionIsolation: "passed",
+          hostProfiles,
           oldDaemonFailClosedAndBrowseLocally: "passed",
+          routedHost,
           artifactDir,
         },
         null,
         2,
       ),
     );
+  } catch (error) {
+    await appPage
+      ?.screenshot({ path: path.join(artifactDir, "failure.png") })
+      .catch(() => undefined);
+    throw error;
   } finally {
     await browser?.close().catch(() => undefined);
     legacyAdapter?.close();

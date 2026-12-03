@@ -4565,6 +4565,58 @@ describe("ClaudeAgentSession context window usage", () => {
     }
   });
 
+  test("shows Claude Code system notifications in the timeline and daemon log", async () => {
+    const logs: Array<{ level: number; msg: string; key?: string; text?: string }> = [];
+    const notification = (key: string, text: string, priority: string) => ({
+      type: "system",
+      subtype: "notification",
+      key,
+      text,
+      priority,
+      timeout_ms: 8000,
+      uuid: `uuid-${key}`,
+      session_id: "session-1",
+    });
+    const client = new ClaudeAgentClient({
+      logger: pino({}, { write: (line: string) => logs.push(JSON.parse(line)) }),
+      queryFactory: createQueryFactoryForTurns([
+        [
+          notification("code-mode-opt-in", "Code Mode isn't available.", "medium"),
+          notification("urgent", "Something needs attention.", "immediate"),
+          notification("stop-hook-error", "stop hook problem · ctrl+o to see", "immediate"),
+          createSuccessResult(),
+        ],
+      ]),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+
+    try {
+      const events = await collectStreamEvents(session, "turn");
+
+      expect(
+        events.flatMap((event) =>
+          event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
+        ),
+      ).toEqual([
+        { type: "notification", level: "info", message: "Code Mode isn't available." },
+        { type: "notification", level: "warning", message: "Something needs attention." },
+        { type: "notification", level: "warning", message: "stop hook problem" },
+      ]);
+      expect(
+        logs
+          .filter((entry) => entry.msg === "claude.notification")
+          .map(({ level, key, text }) => ({ level, key, text })),
+      ).toEqual([
+        { level: 30, key: "code-mode-opt-in", text: "Code Mode isn't available." },
+        { level: 40, key: "urgent", text: "Something needs attention." },
+        { level: 40, key: "stop-hook-error", text: "stop hook problem · ctrl+o to see" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("an interrupted compaction does not suppress the next compaction marker", async () => {
     // The first turn starts compacting and is then interrupted, so it never reaches a
     // compact_boundary and the marker it opened is never resolved.

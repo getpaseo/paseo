@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { buildHostWorkspaceRoute } from "@/utils/host-routes";
+import { buildHostWorkspaceRoute, parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 import { gotoAppShell } from "./app";
 import { openCommandCenter } from "./command-center";
 import { openGlobalNewWorkspaceComposer } from "./new-workspace";
@@ -132,10 +132,30 @@ export class ImportSessionFlow {
   }
   async retryProvider(provider: string, label: string) {
     await this.expectProviderError(label);
-    await this.page.getByTestId(`import-session-retry-${provider}`).click();
+    await this.startProviderRetry(provider);
     await expect(this.page.getByTestId(`import-session-retry-${provider}`)).toBeEnabled();
     await this.expectProviderError(label);
     await expect(this.page.getByRole("progressbar")).toHaveCount(0);
+  }
+  async startProviderRetry(provider: string) {
+    await this.page.getByTestId(`import-session-retry-${provider}`).click();
+  }
+  async expectProviderRetryPending(provider: string) {
+    await expect(this.page.getByTestId(`import-session-retry-${provider}`)).toBeDisabled();
+  }
+  async expectProviderRequestTimeout() {
+    await expect(
+      this.page
+        .getByText("No response to fetch_recent_provider_sessions_request after 100000ms", {
+          exact: true,
+        })
+        .first(),
+    ).toBeVisible();
+  }
+  async expectProviderRecovered(label: string) {
+    await expect(
+      this.page.getByText(`Could not load ${label} sessions`, { exact: true }),
+    ).toHaveCount(0);
   }
   async startImport(id: string) {
     await this.revealSession(id);
@@ -174,6 +194,30 @@ export class ImportSessionFlow {
       userText,
     );
   }
+  /** The import opened in a workspace of its own, listed in the sidebar beside `existingWorkspaceId`. */
+  async expectImportedIntoNewWorkspace(input: {
+    existingWorkspaceId: string;
+    userText: string;
+  }): Promise<string> {
+    await expect
+      .poll(
+        () => {
+          const workspaceId = this.currentWorkspaceId();
+          return workspaceId !== null && workspaceId !== input.existingWorkspaceId;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    const importedWorkspaceId = this.currentWorkspaceId();
+    if (!importedWorkspaceId) throw new Error("The import left the workspace route");
+    await this.expectImportedIntoWorkspace(importedWorkspaceId, input.userText);
+    for (const id of [input.existingWorkspaceId, importedWorkspaceId]) {
+      await expect(
+        this.page.getByTestId(`sidebar-workspace-row-${getServerId()}:${id}`),
+      ).toBeVisible();
+    }
+    return importedWorkspaceId;
+  }
   async close() {
     await this.page.getByRole("button", { name: "Close", exact: true }).last().click();
     await expect(this.page.getByTestId("import-session-sheet")).toHaveCount(0);
@@ -197,6 +241,11 @@ export class ImportSessionFlow {
     await expect(sheet.getByText("Loading sessions...", { exact: true })).toHaveCount(0, {
       timeout: 30_000,
     });
+  }
+  private currentWorkspaceId(): string | null {
+    return (
+      parseHostWorkspaceRouteFromPathname(new URL(this.page.url()).pathname)?.workspaceId ?? null
+    );
   }
   private async rowIds() {
     return await this.page

@@ -100,7 +100,6 @@ function makeManagedAgent(args: {
       ...(args.nativeHandle ? { nativeHandle: args.nativeHandle } : {}),
       metadata: { provider, cwd: args.cwd },
     },
-    historyPrimed: true,
     lastUserMessageAt: null,
     attention: { requiresAttention: false },
     foregroundTurnWaiters: new Set(),
@@ -276,6 +275,47 @@ test("listImportableProviderSessions filters, sorts, limits, and projects import
       },
     ],
   });
+});
+
+test("listImportableProviderSessions excludes sessions recorded in active previousSessions", async () => {
+  const cwd = "/tmp/project";
+  const previousClaude = makeImportableSession({
+    provider: "claude",
+    sessionId: "claude-before-switch",
+    cwd,
+    lastActivityAt: "2026-04-30T12:02:00.000Z",
+  });
+  const freshClaude = makeImportableSession({
+    provider: "claude",
+    sessionId: "claude-unimported",
+    cwd,
+    lastActivityAt: "2026-04-30T12:01:00.000Z",
+  });
+  const listImportableSessions = vi.fn(async (options?: { limit?: number }) =>
+    makeImportableSessionsResult([previousClaude, freshClaude].slice(0, options?.limit)),
+  );
+
+  const result = await listImportableProviderSessions({
+    request: makeRequest({ cwd, providers: ["claude"], limit: 5 }),
+    agentManager: {
+      listAgents: () => [],
+      listImportableSessions,
+    },
+    agentStorage: {
+      listAll: async () => [
+        {
+          id: "agent-switched",
+          provider: "codex",
+          persistence: { provider: "codex", sessionId: "codex-after-switch" },
+          previousSessions: [{ provider: "claude", sessionId: "claude-before-switch" }],
+        } as StoredAgentRecord,
+      ],
+    },
+    providerSnapshotManager: { getProviderLabel: () => "Claude" },
+  });
+
+  expect(result.filteredAlreadyImportedCount).toBe(1);
+  expect(result.entries.map((entry) => entry.providerHandleId)).toEqual(["claude-unimported"]);
 });
 
 test("listImportableProviderSessions looks past already-imported rows to fill the requested limit", async () => {
@@ -579,6 +619,39 @@ test("normalizeImportAgentRequest accepts new and legacy import handle shapes", 
   });
 });
 
+test("normalizeImportAgentRequest carries a request for a new workspace", () => {
+  expect(
+    normalizeImportAgentRequest({
+      type: "import_agent_request",
+      requestId: "new-workspace",
+      providerId: "codex",
+      providerHandleId: "thread-1",
+      cwd: "/tmp/repo",
+      newWorkspace: true,
+    }),
+  ).toEqual({
+    requestId: "new-workspace",
+    provider: "codex",
+    providerHandleId: "thread-1",
+    cwd: "/tmp/repo",
+    newWorkspace: true,
+  });
+});
+
+test("normalizeImportAgentRequest rejects a request for both an existing and a new workspace", () => {
+  expect(
+    normalizeImportAgentRequest({
+      type: "import_agent_request",
+      requestId: "conflicting-placement",
+      providerId: "codex",
+      providerHandleId: "thread-1",
+      cwd: "/tmp/repo",
+      workspaceId: "wks_0000000000000001",
+      newWorkspace: true,
+    }),
+  ).toEqual({ error: "Import targets either workspaceId or a new workspace, not both" });
+});
+
 function makeStoredProviderSession(input: {
   id: string;
   cwd: string;
@@ -678,8 +751,7 @@ class ProviderImportHarness {
         this.activeAgent = this.snapshot;
         return this.snapshot;
       },
-      hydrateTimelineFromProvider: async () => {},
-      getTimeline: () => this.timeline,
+      getTimeline: async () => this.timeline,
       closeAgent: async (agentId: string) => {
         this.closedAgentIds.push(agentId);
         this.activeAgent = null;

@@ -186,6 +186,20 @@ const items = turn.entries.filter((entry) => entry.turnId === event.turnId).map(
 
 基于旧版 SDK 构建的插件在 2027-05-31 之后移除兼容层之前仍会收到 `timeline: []`。
 
+### v0.18 中的 openPanel {#openpanel-in-v018}
+
+`openPanel` 已弃用，在 2027-05-01 之后移除前仍然可用。请通过[工作区布局](./reference.md#workspace-layout)句柄打开面板，
+并在这样做时将 `requirements.paseo` 声明为 `>=0.19.0`。
+
+`openPanel` 还会显示该工作区，而句柄只做编排。在界面或工作区以外的其他位置，请在 `open` 之后调用 `navigation.openWorkspace`。
+
+| 之前的 API                                             | 替代方式                                                                               |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `openPanel("review")`，工作区面板                      | `workspaceLayout.open({ panelId: "review" })`                                          |
+| `openPanel("review")`，Agent 面板                      | `workspaceLayout.open({ panelId: "review", params: { agentId: agent.id } })`           |
+| `openPanel("review", { location: "explorer" })`        | `workspaceLayout.open({ panelId: "review" }, { placement: { type: "explorer" } })`     |
+| `client.openPanel("review", { workspaceId, agentId })` | `client.workspaceLayout(workspaceId).open({ panelId: "review", params: { agentId } })` |
+
 ## 5. 识别只迁移了一半的错误 {#5-recognize-half-migration-errors}
 
 | 编译器或加载错误                                                                                                           | 含义与修复方法                                                                                     |

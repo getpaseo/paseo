@@ -16,7 +16,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 
 - React Native screens and sidebar header and footer items to Paseo clients;
 - a [sidebar view](/docs/plugins/sidebar-views) that replaces the sidebar list, and [badges](#workspace-row-badge-items) on workspace rows;
-- workspace and agent panels opened as workspace tabs;
+- workspace and agent panels opened as workspace tabs, and the [layout](#workspace-layout) of those tabs;
 - [file panels](#file-panels) for viewing or editing matching files;
 - global, workspace, and agent actions in the Command Center;
 - slash commands, [controls](#composer-items), pills, and searchable external resources in the message composer;
@@ -101,7 +101,7 @@ these fields during installation.
 
 ### Requirements
 
-`requirements` is an optional object. Its currently supported key, `paseo`, accepts an npm semver
+`requirements` is an optional object. Its supported keys, `paseo` and `app`, accept an npm semver
 range. An omitted `requirements.paseo` means `<0.8.0`: the plugin predates the first breaking
 plugin release. Paseo 0.8 and later reject it with a link to the [migration guide](migration).
 Empty strings, invalid ranges, and unknown manifest requirement keys are rejected.
@@ -126,8 +126,24 @@ Each connected app checks its own version before evaluating client code and show
 in Settings → Plugins. A compatible daemon does not make an older app compatible. A plugin with no
 client entry does not require the connected app to match.
 
-For example: `Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` Use a compatible plugin
-revision or update the named runtime. Releases before 0.8 do not understand this manifest field
+By default `requirements.paseo` applies to both the daemon and the app. Add `requirements.app` to
+split them: `paseo` then constrains only the daemon, and `app` constrains only the app's client
+bundle. Use it when the backend needs a newer release than the client code does, since mobile apps
+lag the daemon.
+
+```json
+{ "requirements": { "paseo": ">=0.18.2", "app": ">=0.12.0" } }
+```
+
+`requirements.app` needs a daemon from the release that introduces it. Older daemons validate
+manifests strictly and reject the unknown key at install and load, before any range check runs, so
+they never show a version message. Always set `requirements.paseo` to that release or later when you
+use `app`; `paseo` remains the daemon minimum and the fallback for apps that predate `app`, which
+ignore it and keep applying `paseo`.
+
+For example: `Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` When `requirements.app`
+is the failing range, the message reads `requires Paseo app >=0.12.0. Your app is 0.11.0.` Use a
+compatible plugin revision or update the named runtime. Releases before 0.8 do not understand this manifest field
 and cannot show this new diagnostic.
 
 ### Runtime entries
@@ -262,23 +278,36 @@ guarantee compatibility with another host's renderer.
 
 These exact module specifiers use the host's runtime instances. A client bundle that requests another host module fails with `Module "<name>" is not available in plugin client code`.
 
-Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Set contribution `icon` fields to a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
+Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Use the host-rendered `Icon` and `ProviderIcon` components in plugin UI. Contribution `icon` fields take a [Lucide icon name](https://lucide.dev/icons/), inline SVG, or a component; Paseo validates the icon and renders it. See [Icons](#icons).
 
 ### Cross-platform rules
 
 Client code runs on iOS, Android, and in browsers through React Native Web. A component that works
 in your browser and crashes on a phone is the most common plugin bug. The rules:
 
-| Do                                                                         | Do not                                                                      |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `View`, `Text`, `Pressable`, `ScrollView`, `TextInput` from `react-native` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
-| `style` objects built from `theme.colors` and `layout.compact`             | `className`, CSS strings, or hardcoded colors                               |
-| `onPress`                                                                  | `onClick`, `onMouseEnter`, or other DOM handlers                            |
-| `Linking`, `Clipboard`-style React Native APIs                             | `window`, `document`, `localStorage`, `navigator`, `location` in components |
+| Do                                                                                                                          | Do not                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `View`, `Text`, `Pressable`, `TextInput` from `react-native`; `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
+| `style` objects built from `theme.colors` and `layout.compact`                                                              | `className`, CSS strings, or hardcoded colors                               |
+| `onPress`                                                                                                                   | `onClick`, `onMouseEnter`, or other DOM handlers                            |
+| `Linking`, `Clipboard`-style React Native APIs                                                                              | `window`, `document`, `localStorage`, `navigator`, `location` in components |
 
 The scaffold's `tsconfig.json` omits the DOM library. Keep DOM globals out of cross-platform
 components; do not add `/// <reference lib="dom" />` or `"DOM"` to `lib`.
 `layout.platform` carries the same value as React Native's `Platform.OS` for rendering decisions.
+
+### Uncaught errors
+
+On iOS and Android, React Native treats an error thrown out of a press handler, timer, animation
+frame, or microtask as fatal: a release app terminates. Paseo catches such an error when its stack
+has a frame of plugin code. The app logs `[Plugins] Uncaught error in <host>/<plugin>` and keeps
+running. Render and effect errors stay inside the plugin error boundary.
+
+Paseo finds plugin code by its source URL, `paseo-plugin://<host>/<plugin>/index.client.js`. Code
+that your client bundle compiles with `new Function` gets a source URL too. Other compiled code has
+no source URL on Hermes, so its errors stay fatal. This includes code from `eval`, from
+`globalThis.Function`, and from a `new Function` call inside code that was itself compiled. If you
+compile code that way, end the source with `//# sourceURL=paseo-plugin://<plugin-id>/<file>.js`.
 
 ### Play audio
 
@@ -400,7 +429,8 @@ for remote workspaces; `localhost` URLs refer to that desktop.
 | Target host/workspace is unknown or its workspace list has not loaded | Throws `Workspace is unavailable on the requested host.` before creating a tab |
 
 Use the [settings API](#settings-screens) for typed host-scoped persistence across clients.
-Use `openSettings`, `openScreen`, and `openPanel` for your own registered contributions.
+Use `openSettings` and `openScreen` for your own registered contributions, and the
+[workspace layout](#workspace-layout) handle to open panels.
 
 ### Server runtime
 
@@ -603,6 +633,7 @@ interface UsageSourceRegistration {
   provider?: string;
   providers?: readonly string[];
   input: ZodType;
+  refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   fetch(input: unknown): Promise<UsageReport>;
 }
@@ -616,7 +647,7 @@ type UsageReport =
       details?: UsageDetail[];
     }
   | { status: "unavailable"; problem: UsageProblem }
-  | { status: "error"; error: string };
+  | { status: "error"; error: string; retryAt?: string };
 
 type UsageProblem =
   | { kind: "expired"; expiresAt: string; refreshedBy?: string }
@@ -648,6 +679,25 @@ Inputs name credential stores; never put credentials in inputs or reports. Paseo
 input against your schema before calling `fetch()`. The same key in any scope is the same report;
 fetches share a five-minute cache only when their ordered login inputs match. Each login fetch
 has a 20-second deadline.
+
+Set `refresh: "manual"` when each fetch costs the user something, for example a vendor quota check
+that the vendor asks you to run only on request. **Requires Paseo 0.19.0**; older versions ignore
+the field and fetch on their own schedule, so set `requirements.paseo` to `>=0.19.0`. Paseo then
+calls `fetch()` only when the user selects **Refresh** in Usage or runs `paseo usage ls --refresh`.
+Starting the daemon, opening Usage, the sidebar summary, and agent popovers do not call it. Until
+the first refresh after the daemon starts, the report has the status `not_fetched` and the card asks
+the user to refresh. After that, Paseo shows the last result until the next refresh, and it does
+not retry a failed fetch. The report carries `refresh: "manual"`, so every client can tell that its
+values change only on request. Discovery still runs on every list, so keep `discover()` free of the
+costly call.
+
+When the vendor says when to ask again, such as a rate limit's `Retry-After`, return
+`{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.19.0**;
+older versions ignore the field. Paseo then does not call `fetch()` for that account before
+`retryAt`, except when the user selects **Refresh**. If the vendor must not be called early even on
+Refresh, keep the wait in your source and answer from it. Put the reason in `error` and leave the
+time out: the Usage card counts down to `retryAt`, and `paseo usage` prints it. Clients older than
+0.19.0 show only `error`.
 
 Built-in session routes:
 
@@ -1442,9 +1492,18 @@ Modal children keep the plugin runtime context. `usePaseo`, `useRpc`, `useWorksp
 
 ### Scrolling
 
-Import `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` when content can appear in a
-Paseo modal. They accept React Native props and refs and integrate with the sheet's gestures. Outside
-a sheet they use ordinary React Native scrolling. Do not import bottom-sheet libraries directly.
+Import `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` where a React Native scroller
+would fight Paseo's gestures. They accept React Native props and refs.
+
+- **Every horizontal scroller**, on any surface: tabs, chips, wide tables, code. With `horizontal`,
+  a sideways swipe that starts on the list scrolls the list. On a phone it does not open or close
+  the side panels, and in a sheet it does not drag the sheet. A `react-native` horizontal scroller
+  can lose the swipe to a panel on iOS and Android.
+- **Every scroller in a modal.** In a compact sheet, the list shares the sheet's drag, as described
+  below.
+
+A vertical scroller outside a modal behaves the same from either import. Do not import bottom-sheet
+or gesture libraries directly.
 
 Use one vertical scroll owner: either the default modal body, or your own list with
 `scrollable={false}`. A fixed-height vertical list nested inside the default scrolling body can compete
@@ -1607,6 +1666,24 @@ not import `lucide-react-native` or `react-native-svg`.
 | `color` | `string`     | No               | Icon color and SVG `currentColor`. Use a plugin theme token. |
 
 An unknown name or an SVG that breaks a rule renders nothing.
+
+`ProviderIcon` renders Paseo's icon for a built-in, catalog, or plugin-provided agent provider.
+When `hostId` is omitted, it uses the current plugin installation's host; pass `hostId` explicitly
+when rendering across hosts, such as in a sidebar view.
+
+```tsx
+<ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
+<ProviderIcon provider="codex" hostId={host.id} size={18} color={theme.colors.foreground} />
+```
+
+| Prop       | Type     | Required | Behavior                                                     |
+| ---------- | -------- | -------- | ------------------------------------------------------------ |
+| `provider` | `string` | Yes      | Provider ID, such as `codex`, `claude`, or `cursor`.         |
+| `hostId`   | `string` | No       | Target host ID. Defaults to the current plugin installation. |
+| `size`     | `number` | No       | Icon width and height. Defaults to 24.                       |
+| `color`    | `string` | No       | Icon color and SVG `currentColor`. Use a plugin theme token. |
+
+Unknown providers render Paseo's standard provider fallback.
 
 ## Timeline items
 
@@ -2032,6 +2109,8 @@ Every panel receives `PluginPanelProps<Params>` with `theme`, `host`, `layout`, 
 `workspaceId`, read-only `params`, `revision`, and `tab`. Workspace panels have empty
 `PluginWorkspacePanelParams`; agent panels have `PluginAgentPanelParams` containing `agentId`.
 `revision` increments whenever params are re-sent to the same tab, including an identical request.
+`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.19.0 or
+later.
 
 `tab.setModified(boolean)` marks unsaved work and asks before closing. `tab.state` is opaque
 persisted JSON, initially `undefined`; `tab.setState(value)` replaces it. Each tab owns its state.
@@ -2124,6 +2203,188 @@ workspace's own `background` for that. `backgroundWork` and `background` require
 later.
 
 Paseo owns tab focus, splitting, closing, persistence, query state, the API/RPC providers, and the render error boundary. A restored tab whose plugin, panel, context, workspace, or agent is unavailable stays open with an unavailable message instead of crashing the workspace.
+
+## Workspace layout
+
+A plugin reads and arranges the panes and tabs of a workspace on this client through a
+`PluginWorkspaceLayout` handle. Arranging is not navigating: no method changes the screen the user
+is on. To show the workspace after you arrange it, call `navigation.openWorkspace({ workspaceId })`
+from a component. Requires Paseo 0.19.0 or later.
+
+| Where you are                                               | How to get the handle                                  |
+| ----------------------------------------------------------- | ------------------------------------------------------ |
+| A component                                                 | `useWorkspaceLayout(workspaceId)`                      |
+| A workspace or agent command (Command Center or slash)      | `workspaceLayout` in the context, bound to `workspace` |
+| Other client code, such as a header button or composer pill | `client.workspaceLayout(workspaceId)`                  |
+
+Each of them returns the same handle for the same workspace.
+
+This command opens an agent's chat on the left and a review panel on the right:
+
+```ts
+client.addCommandCenterItem({
+  id: "review-layout",
+  title: "Review layout",
+  icon: "Columns2",
+  context: "agent",
+  onSelect({ workspaceLayout, agent }) {
+    const chat = workspaceLayout.open({ panelId: "paseo/agent", params: { agentId: agent.id } });
+    workspaceLayout.open(
+      { panelId: "review", params: { agentId: agent.id } },
+      {
+        // `paneId` is null when a phone shows the chat over the workspace: nothing to split.
+        placement: chat.paneId
+          ? { type: "split", paneId: chat.paneId, side: "right", size: 0.4 }
+          : undefined,
+      },
+    );
+  },
+});
+```
+
+The [workspace layout example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/workspace-layout)
+has this command, a `/aside` slash command, and an outline panel that follows the focused file.
+
+### Open and arrange tabs
+
+| Method                                    | Effect                                                                                                   |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `open(target, options?)`                  | Opens a registered panel and returns `{ tabId, paneId }`.                                                |
+| `focus(tabId)`                            | Shows and focuses an open tab.                                                                           |
+| `close(tabId)`                            | Does what the tab's close button does.                                                                   |
+| `move(tabId, placement)`                  | Moves an open tab and returns `{ tabId, paneId }`. A move into a hidden Explorer leaves it hidden.       |
+| `closePane(paneId)`                       | Closes a main pane and its tabs, or hides the Explorer. It does nothing when only one main pane is left. |
+| `explorer.show()`, `.hide()`, `.toggle()` | Shows or hides the Explorer.                                                                             |
+
+`close` and `closePane` ask the same questions as the close buttons and have the same effects.
+For example, closing a terminal tab kills the terminal. `focus`, `close`, and `closePane` do nothing
+when no tab or pane has the id.
+
+A `target` is `{ panelId, params? }`. By default, `open` reveals: if a tab of the same panel and
+identity is open, Paseo focuses it where it is and sends it the params again with a new `revision`.
+`placement` only decides where a tab that is not open yet goes. To move an open tab, call `move`.
+
+| `placement`                              | Where the tab goes                                                                                                                                                                      |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ type: "focused" }`                    | The default: the focused pane, or the panel's first location if it is not allowed there.                                                                                                |
+| `{ type: "pane", paneId }`               | That pane.                                                                                                                                                                              |
+| `{ type: "beside" }`                     | The side pane. Paseo creates it on first use.                                                                                                                                           |
+| `{ type: "split", paneId, side, size? }` | A new pane on the `left`, `right`, `top`, or `bottom` of `paneId`. `size` is its share of the space `paneId` had, 0.1 to 0.9. Without `size`, the split is sized as one made in the UI. |
+| `{ type: "explorer" }`                   | The Explorer.                                                                                                                                                                           |
+
+| `intent`       | Effect                                                                                    |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| `"reveal"`     | The default. Reuses an open tab, shows it, and focuses it.                                |
+| `"background"` | Reuses or adds a tab without taking focus.                                                |
+| `"new"`        | Adds a tab. For agents, terminals, browsers, Changes, and Files it behaves as `"reveal"`. |
+
+`open` throws when the panel is not registered, the panel rejects the params, the panel does not
+allow the placement, the pane does not exist, or the pane cannot be split any further. `move` throws
+for the same placement errors and for a tab that is not open. Your own panels are registered after
+the entry function returns, so call `open` from a callback or a component.
+
+Every method that changes the layout throws `PluginWorkspaceUnavailableError` when this client does
+not know the workspace on the plugin's host. That includes the time before the host's workspaces
+have loaded.
+
+### Panel IDs
+
+A panel ID is `<pluginId>/<panelId>`. A bare ID means your own panel. Reads always return the
+qualified form. A workspace panel takes no params, and an agent panel takes `{ agentId }`.
+
+Paseo's own panels use the `paseo` namespace:
+
+| Panel ID             | Shows                        | Params                           | Locations           |
+| -------------------- | ---------------------------- | -------------------------------- | ------------------- |
+| `paseo/agent`        | An agent's chat              | `{ agentId }`                    | workspace, explorer |
+| `paseo/subagent`     | A provider's subagent        | `{ parentAgentId, subagentId }`  | workspace, explorer |
+| `paseo/terminal`     | A terminal                   | `{ terminalId }`                 | workspace, explorer |
+| `paseo/browser`      | A browser tab                | `{ browserId }`                  | workspace           |
+| `paseo/file`         | A file                       | `{ path, lineStart?, lineEnd? }` | workspace, explorer |
+| `paseo/diff`         | The working diff             | none                             | workspace, explorer |
+| `paseo/commit-diff`  | The diff of one commit       | `{ sha }`                        | workspace, explorer |
+| `paseo/pull-request` | The workspace's pull request | none                             | workspace, explorer |
+| `paseo/changes`      | The Changes tree             | none                             | explorer            |
+| `paseo/files`        | The file tree                | `{ reveal? }`                    | explorer            |
+
+- `path` is relative to the workspace directory, or absolute. `lineEnd` needs `lineStart` and must
+  not be smaller than it.
+- `reveal` is a path inside the workspace to expand and select. It is relative and has no `..`.
+  Reads do not return it.
+- `paseo/new_tab`, `paseo/draft`, and `paseo/setup` appear in reads. `open` cannot open them.
+
+### Read the layout
+
+`get()` returns the current state:
+
+| Field           | Meaning                                                                                                                                  |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `panes`         | Visible panes in reading order: `{ id, kind, tabIds, activeTabId }`. `kind` is `main` or `explorer`. The Explorer is listed while shown. |
+| `tabs`          | Every open tab, including tabs of a hidden Explorer: `{ id, paneId, panelId, params, locations, title, modified }`.                      |
+| `focusedPaneId` | The focused main pane. The Explorer never takes focus; read its `activeTabId` for what it shows.                                         |
+| `focusedTabId`  | The active tab of the focused pane, or the tab shown over the workspace on a phone.                                                      |
+| `explorer`      | `{ visible }`.                                                                                                                           |
+
+For a workspace this client does not know, `get()` returns empty lists, `null` IDs, and a hidden
+Explorer. `get()` returns the same object until the layout changes. `subscribe(listener)` calls
+`listener({ type: "changed" })` after it changes and returns the unsubscribe function. Paseo
+releases the subscriptions that are left when the plugin stops.
+
+In a component, pass `useWorkspaceLayout` a selector. The component re-renders when the selection
+changes, compared shallowly:
+
+```tsx
+const path = useWorkspaceLayout(workspaceId, (state) => {
+  const focused = state.tabs.find((tab) => tab.id === state.focusedTabId);
+  return focused?.panelId === "paseo/file" ? String(focused.params.path) : null;
+});
+```
+
+A panel finds its own tab with `tab.id`, for example `workspaceLayout.close(tab.id)`.
+
+### Phones and touch tablets
+
+Phones and touch tablets show one main pane, so `pane`, `beside`, and `split` mean that pane. The
+same code works on every layout without a check.
+
+On a phone:
+
+- A file, a subagent, or a child agent's chat opened into the main pane shows over the workspace.
+  Its `paneId` is `null`.
+- The Explorer covers the screen. The app has one Explorer overlay and one agent list, over
+  whichever workspace is on screen.
+
+For a workspace that is not on screen, layout commands change that workspace's layout and do not
+open or close what is on screen. Tabs are still selected inside it. `close` and `closePane` still
+ask the user first, as in the UI.
+
+- After `navigation.openWorkspace` on a phone, the Explorer is closed, and the tab you opened is
+  selected inside it. Call `explorer.show()` once the workspace is on screen, for example from a
+  command the user runs there.
+- On a phone, `get().explorer.visible` reports the app's one overlay, whichever workspace is on
+  screen.
+
+### Arrange what you create
+
+Create everything first. Then arrange it with no `await` between the layout calls, so the user
+cannot change the layout halfway.
+
+```ts
+async onSelect({ paseo, workspace, workspaceLayout }) {
+  const ref = paseo.workspaces.ref(workspace.id);
+  const [agent, terminal] = await Promise.all([
+    ref.agents.create({ config: { provider: "codex/gpt-5.5" }, prompt: "Run the tests" }),
+    ref.terminals.create({ name: "tests" }),
+  ]);
+  workspaceLayout.open({ panelId: "paseo/agent", params: { agentId: agent.id } });
+  const tests = workspaceLayout.open({ panelId: "paseo/terminal", params: { terminalId: terminal.id } });
+  workspaceLayout.move(tests.tabId, { type: "beside" });
+},
+```
+
+Paseo adds a tab by itself for a new terminal and for a new agent that has no parent. That can
+happen before your `open` runs, and `open` leaves an open tab where it is. Call `move` to put such a
+tab in its place. A child agent, created with `parent`, gets no tab by itself.
 
 ## File panels
 
@@ -2334,10 +2595,10 @@ client.addCommandCenterItem({
   icon: "Scan",
   keywords: ["inspect"],
   context: "agent",
-  async onSelect({ paseo, rpc, workspace, agent, openPanel }) {
+  async onSelect({ paseo, rpc, workspace, agent, workspaceLayout }) {
     await paseo.workspaces.ref(workspace.id).setTitle(`Review ${agent.id}`);
     await rpc(refreshReview, { agentId: agent.id });
-    openPanel("review");
+    workspaceLayout.open({ panelId: "review", params: { agentId: agent.id } });
   },
 });
 ```
@@ -2357,17 +2618,21 @@ Global items appear on the installation's selected host. Workspace items appear 
 
 Every callback receives:
 
-| Field                     | Context             | Meaning                                                                                                         |
-| ------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `context`                 | All                 | Matching discriminator.                                                                                         |
-| `paseo`                   | All                 | Selected host's existing `PaseoApi`.                                                                            |
-| `rpc(contract, input)`    | All                 | Typed call to this installation's daemon-side plugin handler.                                                   |
-| `openScreen(input)`       | All                 | Opens one of this plugin's registered screens: `{ screenId, params? }`.                                         |
-| `workspace`               | Workspace and agent | Synchronous workspace snapshot.                                                                                 |
-| `agent`                   | Agent               | Synchronous matching agent snapshot.                                                                            |
-| `openPanel(id, options?)` | Workspace and agent | Opens a registered panel in the callback's current context. Pass `{ location: "explorer" }` to target Explorer. |
+| Field                  | Context             | Meaning                                                                                 |
+| ---------------------- | ------------------- | --------------------------------------------------------------------------------------- |
+| `context`              | All                 | Matching discriminator.                                                                 |
+| `paseo`                | All                 | Selected host's existing `PaseoApi`.                                                    |
+| `rpc(contract, input)` | All                 | Typed call to this installation's daemon-side plugin handler.                           |
+| `openScreen(input)`    | All                 | Opens one of this plugin's registered screens: `{ screenId, params? }`.                 |
+| `workspace`            | Workspace and agent | Synchronous workspace snapshot.                                                         |
+| `agent`                | Agent               | Synchronous matching agent snapshot.                                                    |
+| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.19.0 or later. |
 
-An agent callback may open either an agent panel or a workspace panel. A workspace callback may open only a workspace panel. Unknown screen and panel IDs fail visibly. Use `paseo` for normal workspace, agent, provider, and daemon-config operations. Use `rpc` for plugin-specific filesystem, credential, vendor, or daemon-local work.
+Unknown screen and panel IDs fail visibly. Use `paseo` for normal workspace, agent, provider, and daemon-config operations. Use `rpc` for plugin-specific filesystem, credential, vendor, or daemon-local work.
+
+**Deprecated until removal after 2027-05-01:** `openPanel(id, options?)`, on the command contexts and
+on `client`, continues to work. Open the panel through the [workspace layout](#workspace-layout) as
+the [migration guide](/docs/plugins/migration#openpanel-in-v018) shows.
 
 ## Slash commands
 
@@ -2380,9 +2645,9 @@ client.addSlashCommand({
   description: "Run the review bot",
   argumentHint: "[scope]",
   context: "agent",
-  async onSubmit({ args, agent, rpc, openPanel }) {
+  async onSubmit({ args, agent, rpc, workspaceLayout }) {
     await rpc(refreshReview, { agentId: agent.id, scope: args });
-    openPanel("review");
+    workspaceLayout.open({ panelId: "review", params: { agentId: agent.id } });
   },
 });
 ```
@@ -2424,7 +2689,7 @@ const review = client.addHeaderButton({
     behavior: {
       kind: "action",
       onPress() {
-        client.openPanel("review", { workspaceId });
+        client.workspaceLayout(workspaceId).open({ panelId: "review" });
       },
     },
   },
@@ -2723,7 +2988,7 @@ const pill = client.addComposerPill({
     behavior: {
       kind: "action",
       onPress() {
-        client.openPanel("review", { workspaceId, agentId });
+        client.workspaceLayout(workspaceId).open({ panelId: "review", params: { agentId } });
       },
     },
   },

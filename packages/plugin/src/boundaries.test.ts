@@ -225,6 +225,129 @@ describe("plugin panel SDK boundary", () => {
   });
 });
 
+describe("plugin workspace layout SDK boundary", () => {
+  it("lets a panel arrange and read a workspace through one handle", () => {
+    expect(
+      typeErrors(`
+      import {
+        PluginWorkspaceUnavailableError,
+        useWorkspaceLayout,
+        type PluginAgentPanelProps,
+        type PluginClientContext,
+        type PluginLayoutTab,
+        type PluginOpenTabOptions,
+        type PluginPane,
+        type PluginPanelLocation,
+        type PluginPanelTarget,
+        type PluginPanelTargetParams,
+        type PluginTabLocation,
+        type PluginTabPlacement,
+        type PluginWorkspaceLayout,
+        type PluginWorkspaceLayoutEvent,
+        type PluginWorkspaceLayoutState,
+      } from "@getpaseo/plugin/client";
+      function focusedFile(state: PluginWorkspaceLayoutState): string | null {
+        const tab: PluginLayoutTab | undefined = state.tabs.find((entry) => entry.id === state.focusedTabId);
+        return tab?.panelId === "paseo/file" ? String(tab.params.path) : null;
+      }
+      function ReviewPanel({ workspaceId, params }: PluginAgentPanelProps) {
+        const layout: PluginWorkspaceLayout = useWorkspaceLayout(workspaceId);
+        const path: string | null = useWorkspaceLayout(workspaceId, focusedFile);
+        function arrange() {
+          const agentParams: PluginPanelTargetParams = { agentId: params.agentId };
+          const target: PluginPanelTarget = { panelId: "paseo/agent", params: agentParams };
+          const agent: PluginTabLocation = layout.open(target);
+          if (!agent.paneId) return;
+          const placement: PluginTabPlacement = { type: "split", paneId: agent.paneId, side: "right", size: 0.4 };
+          const options: PluginOpenTabOptions = { placement };
+          const review = layout.open({ panelId: "review", params: agentParams }, options);
+          layout.open({ panelId: "paseo/diff" }, { placement: { type: "pane", paneId: agent.paneId }, intent: "background" });
+          layout.open({ panelId: "acme-coverage/report" }, { placement: { type: "beside" }, intent: "new" });
+          layout.open({ panelId: "findings" }, { placement: { type: "explorer" }, intent: "reveal" });
+          const moved: PluginTabLocation = layout.move(review.tabId, { type: "focused" });
+          layout.focus(moved.tabId);
+          layout.close(moved.tabId);
+          layout.closePane(agent.paneId);
+          layout.explorer.show();
+          layout.explorer.hide();
+          layout.explorer.toggle();
+          const stop: () => void = layout.subscribe((event: PluginWorkspaceLayoutEvent) => {
+            const type: "changed" = event.type;
+          });
+          const state = layout.get();
+          const pane: PluginPane | undefined = state.panes[0];
+          const kind: "main" | "explorer" | undefined = pane?.kind;
+          const locations: readonly PluginPanelLocation[] = state.tabs[0]?.locations ?? [];
+          // @ts-expect-error reads are not writable
+          state.tabs = [];
+          // @ts-expect-error the split tree is not exposed
+          state.root;
+          // @ts-expect-error arranging is not navigating
+          layout.navigate();
+          // @ts-expect-error placements name places a user can see
+          layout.open({ panelId: "findings" }, { placement: { type: "group" } });
+          // @ts-expect-error params are strings and numbers
+          layout.open({ panelId: "findings", params: { nested: {} } });
+        }
+        function guarded() {
+          try {
+            arrange();
+          } catch (error) {
+            if (!(error instanceof PluginWorkspaceUnavailableError)) throw error;
+          }
+        }
+        return null;
+      }
+      export default function contribute(client: PluginClientContext) {
+        client.addAgentPanel({ id: "review", title: "Review", icon: "File", Component: ReviewPanel });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin workspace layout reach SDK boundary", () => {
+  it("reaches the handle from the entry context, workspace and agent commands, and a tab", () => {
+    expect(
+      typeErrors(`
+      import {
+        type PluginClientContext,
+        type PluginWorkspaceLayout,
+        type PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      function Panel({ tab }: PluginWorkspacePanelProps) {
+        const id: string = tab.id;
+        // @ts-expect-error the host names the tab
+        tab.id = "other";
+        return null;
+      }
+      export default function contribute(client: PluginClientContext) {
+        client.addWorkspacePanel({ id: "panel", title: "Panel", icon: "File", Component: Panel });
+        const layout: PluginWorkspaceLayout = client.workspaceLayout("workspace-1");
+        client.addCommandCenterItem({ id: "workspace", title: "Workspace", icon: "File", context: "workspace",
+          onSelect({ workspaceLayout }) { workspaceLayout.open({ panelId: "panel" }); } });
+        client.addSlashCommand({ name: "aside", description: "Aside", argumentHint: "<message>", context: "agent",
+          async onSubmit({ args, agent, workspace, paseo, workspaceLayout }) {
+            const aside = await paseo.workspaces.ref(workspace.id).agents.create({
+              config: { provider: \`\${agent.provider}/\${agent.model}\` },
+              parent: agent.id,
+              prompt: args,
+            });
+            workspaceLayout.open({ panelId: "paseo/agent", params: { agentId: aside.id } }, { placement: { type: "explorer" } });
+          } });
+        client.addCommandCenterItem({ id: "global", title: "Global", icon: "File", context: "global",
+          onSelect(context) {
+            // @ts-expect-error a global command has no workspace to arrange
+            context.workspaceLayout;
+          } });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("plugin composer SDK boundary", () => {
   it("lets a composer item read and change the composer through typed commands and controls", () => {
     expect(
@@ -429,8 +552,27 @@ describe("lifecycle hook SDK types", () => {
           const path: string = worktree.path;
           const branch: string = worktree.branch;
           const source: string = worktree.sourceCheckout;
+          const untrusted: boolean = worktree.untrusted;
+          void path;
+          void branch;
+          void source;
+          void untrusted;
+          // @ts-expect-error Trust status is read-only.
+          worktree.untrusted = false;
           // @ts-expect-error Worktree facts have no workspace identity.
           worktree.workspaceId;
+        });
+        server.addHook("workspace.create.after", async ({ workspace }) => {
+          const untrusted: boolean = workspace.untrusted;
+          void untrusted;
+          // @ts-expect-error Trust status is read-only.
+          workspace.untrusted = false;
+        });
+        server.addHook("workspace.archive.after", async ({ workspace }) => {
+          const untrusted: boolean = workspace.untrusted;
+          void untrusted;
+          // @ts-expect-error Trust status is read-only.
+          workspace.untrusted = false;
         });
         server.addHook("workspace.create.before", async ({ request }) => ({ ...request, title: "Changed" }));
         server.addHook("workspace.create.before", async () => {});
@@ -862,6 +1004,53 @@ describe("tunnel provider SDK boundary", () => {
         };
         const dispose: () => void = server.registerTunnelProvider(provider);
         return dispose;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("provider icon SDK boundary", () => {
+  it("exposes ProviderIcon and PluginProviderIconProps from client UI and client types", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginProviderIconProps,
+        PluginSurfaceProps,
+      } from "@getpaseo/plugin/client";
+      import {
+        Icon,
+        ProviderIcon,
+        type PluginProviderIconProps as UiProviderIconProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      function Surface({ host, theme }: PluginSurfaceProps) {
+        const explicit: PluginProviderIconProps = {
+          provider: "codex",
+          hostId: host.id,
+          size: 18,
+          color: theme.colors.foreground,
+        };
+        const implicit: UiProviderIconProps = {
+          provider: "claude",
+        };
+        return (
+          <>
+            <Icon name="Settings" size={18} color={theme.colors.foreground} />
+            <ProviderIcon {...explicit} />
+            <ProviderIcon {...implicit} />
+            {/* @ts-expect-error provider is required */}
+            <ProviderIcon hostId={host.id} />
+            {/* @ts-expect-error hostId must be a string when passed */}
+            <ProviderIcon provider="codex" hostId={123} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Surface });
+        return () => {};
       }
     `),
     ).toEqual([]);
