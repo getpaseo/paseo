@@ -6098,6 +6098,28 @@ describe("update_agent MCP tool", () => {
     expect(spies.agentManager.setAgentOptions).not.toHaveBeenCalled();
   });
 
+  it("rejects a reserved parent label before applying settings or metadata", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger,
+    });
+    const tool = registeredTool(server, "update_agent");
+
+    await expect(
+      tool.handler({
+        agentId: "agent-1",
+        labels: { "paseo.parent-agent-id": "some-other-id" },
+        settings: { modeId: "full-access" },
+      }),
+    ).rejects.toThrow('Label "paseo.parent-agent-id" is reserved');
+
+    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
+    expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
+  });
+
   it("does not update metadata when runtime settings fail", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.setAgentOptions.mockRejectedValue(new Error("unsupported feature"));

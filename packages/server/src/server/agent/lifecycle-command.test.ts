@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { getParentAgentIdFromLabels, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  getParentAgentIdFromLabels,
+  PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
@@ -217,6 +221,29 @@ describe("agent lifecycle commands", () => {
       },
     ]);
   });
+
+  test.each([PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL])(
+    "rejects metadata updates that set the reserved %s label",
+    async (label) => {
+      const storage = new FakeLifecycleAgentStorage();
+      storage.records.set("agent-1", storedAgent("agent-1"));
+      const manager = new FakeLifecycleAgentManager(storage);
+
+      await expect(
+        updateAgentCommand(
+          { agentManager: manager },
+          {
+            agentId: "agent-1",
+            name: "Renamed agent",
+            labels: { team: "infra", [label]: "other" },
+          },
+        ),
+      ).rejects.toThrow(`Label "${label}" is reserved`);
+
+      expect(manager.metadataUpdates).toEqual([]);
+      expect(storage.upserts).toHaveLength(0);
+    },
+  );
 
   test("detaches an agent by clearing only the parent relationship", async () => {
     const storage = new FakeLifecycleAgentStorage();
