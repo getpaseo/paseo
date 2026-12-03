@@ -79,7 +79,7 @@ describe("trailing marker", () => {
     }
   });
 
-  test("gives each bundled user message its own messageId instead of copying the outer one", () => {
+  test("keeps the outer provider messageId across split bundled user messages", () => {
     const text = [
       formatAgentMessage({ id: "user-1", source: null, text: "First question" }),
       formatAgentMessage({ id: "user-2", source: null, text: "Second question" }),
@@ -90,13 +90,13 @@ describe("trailing marker", () => {
         type: "user_message",
         text: "First question",
         clientMessageId: "user-1",
-        messageId: "user-1",
+        messageId: "provider-echo",
       },
       {
         type: "user_message",
         text: "Second question",
         clientMessageId: "user-2",
-        messageId: "user-2",
+        messageId: "provider-echo",
       },
     ]);
   });

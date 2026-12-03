@@ -349,7 +349,7 @@ export interface SendPromptToAgentParams {
   logger: Logger;
 }
 
-/** A prompt that does not wait its turn. Messages queued for the agent go with it. */
+/** A prompt that does not wait its turn. */
 export interface SendDirectPromptParams extends SendPromptToAgentParams {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
   /** Raw message text when the caller has it, used if queueing behind a boundary. */

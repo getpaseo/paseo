@@ -278,8 +278,7 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
   if (item.type !== "user_message") return [item];
   const messages = parseAgentMessages(item.text);
   if (!messages) return [item];
-  const bundled = messages.length > 1;
-  return messages.map((message) => projectAgentMessage(item, message, bundled));
+  return messages.map((message) => projectAgentMessage(item, message));
 }
 
 const AGENT_MESSAGE_CALL = "paseo-agent-message:";
@@ -302,17 +301,10 @@ export function projectedMessageIds(item: AgentTimelineItem): string[] {
 function projectAgentMessage(
   item: Extract<AgentTimelineItem, { type: "user_message" }>,
   message: AgentMessage,
-  bundled: boolean,
 ): AgentTimelineItem {
   const { source } = message;
   if (!source) {
-    return {
-      ...item,
-      text: message.text,
-      clientMessageId: message.id,
-      // Keep each bundled human row uniquely identified instead of cloning the outer messageId.
-      ...(bundled && item.messageId !== undefined ? { messageId: message.id } : {}),
-    };
+    return { ...item, text: message.text, clientMessageId: message.id };
   }
   switch (source.kind) {
     case "schedule":

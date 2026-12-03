@@ -13,7 +13,7 @@ interface Prompt {
 
 interface ProviderPrompt extends Prompt {
   start: number;
-  rowMessageId?: string;
+  clientMessageId?: string;
 }
 
 /**
@@ -42,13 +42,13 @@ export function planProviderHistory(input: {
   if (owned.prompts.length > provider.length) {
     return { kind: "diverged", reason: "The provider history is missing turns Paseo shows" };
   }
-  // Adjacent prompts from one bundled batch share `providerMessageId` across distinct row IDs.
+  // Adjacent prompts from one bundled batch share a provider ID across distinct `clientMessageId`s.
   if (
     provider.some(
       (prompt, index) =>
         index > 0 &&
         prompt.id === provider[index - 1].id &&
-        prompt.rowMessageId === provider[index - 1].rowMessageId,
+        prompt.clientMessageId === provider[index - 1].clientMessageId,
     )
   ) {
     return { kind: "diverged", reason: "The provider history has two prompts with one id" };
@@ -96,15 +96,15 @@ function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {
       id: entry.providerMessageId ?? item.messageId,
       text: item.text,
       start,
-      rowMessageId: item.messageId,
+      clientMessageId: item.clientMessageId,
     };
     const previous = prompts.at(-1);
     // Some providers replay a prompt twice. Reusing an ID for different text (or a second
-    // bundled row with its own message ID) is kept distinct so validation can judge it.
+    // bundled row with its own clientMessageId) is kept distinct so validation can judge it.
     if (
       previous &&
       prompt.id !== undefined &&
-      prompt.rowMessageId === previous.rowMessageId &&
+      prompt.clientMessageId === previous.clientMessageId &&
       samePrompt(prompt, previous)
     ) {
       return;

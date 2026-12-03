@@ -995,18 +995,6 @@ function historyEvent(provider: AgentProvider, commit: TimelineCommit): AgentStr
   };
 }
 
-function projectTimelineItems(item: AgentTimelineItem): Array<{
-  item: AgentTimelineItem;
-  providerMessageId?: string;
-}> {
-  const providerMessageId = item.type === "user_message" ? item.messageId : undefined;
-  return projectAgentMessages(item).map((projectedItem) =>
-    projectedItem.type === "user_message" && providerMessageId
-      ? { item: projectedItem, providerMessageId }
-      : { item: projectedItem },
-  );
-}
-
 function projectImportedTimelineEntries(
   provider: AgentProvider,
   entries: readonly ImportedTimelineEntry[],
@@ -1015,12 +1003,11 @@ function projectImportedTimelineEntries(
   // Finds the footer row a turn's stats belong on, by the same rule live turns use.
   const projection = new TimelineProjection();
   for (const entry of entries) {
-    for (const { item, providerMessageId } of projectTimelineItems(entry.item)) {
+    for (const item of projectAgentMessages(entry.item)) {
       const timelineEntry: TimelineEntry = {
         item,
         provider,
         ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
-        ...(providerMessageId ? { providerMessageId } : {}),
       };
       projected.push(timelineEntry);
       projection.append({
@@ -6461,11 +6448,8 @@ export class AgentManager {
       if (event.type === "provider_subagent") {
         history.subagents.push(event);
       } else if (event.type === "timeline") {
-        for (const { item, providerMessageId } of projectTimelineItems(event.item)) {
-          history.entries.push({
-            ...toTimelineEntry({ ...event, item }),
-            ...(providerMessageId ? { providerMessageId } : {}),
-          });
+        for (const item of projectAgentMessages(event.item)) {
+          history.entries.push(toTimelineEntry({ ...event, item }));
           projection.append({
             seq: history.entries.length,
             timestamp: event.timestamp ?? "",
@@ -7223,31 +7207,20 @@ export class AgentManager {
 
     flags.shouldDispatchEvent = false;
     flags.shouldNotifyWaiters = false;
-    for (const { item, providerMessageId } of projectTimelineItems(event.item)) {
+    for (const item of projectAgentMessages(event.item)) {
       if (
         item.type === "user_message" &&
         item.clientMessageId &&
-        (await this.reconcileSubmittedPromptEcho(agent, item, event.turnId, providerMessageId))
+        (await this.reconcileSubmittedPromptEcho(agent, item, event.turnId))
       )
         continue;
 
       if (options?.fromHistory) {
-        await this.timeline.append({ agentId: agent.id }, [
-          {
-            ...toTimelineEntry({ ...event, item }),
-            ...(providerMessageId ? { providerMessageId } : {}),
-          },
-        ]);
+        await this.timeline.append({ agentId: agent.id }, [toTimelineEntry({ ...event, item })]);
         continue;
       }
 
-      if (providerMessageId) {
-        await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId, {
-          providerMessageId,
-        });
-      } else {
-        await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId);
-      }
+      await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId);
       if (item.type === "user_message") {
         agent.lastUserMessageAt = new Date();
         this.emitState(agent);
@@ -7674,17 +7647,21 @@ export class AgentManager {
       text: submittedPromptText(prompt),
       clientMessageId,
       ...(images.length > 0 ? { images } : {}),
-      ...(options?.messageId ? { messageId: options.messageId } : {}),
     });
     const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
     const writes: Promise<void>[] = [];
     for (const item of items) {
       // Human attempts stay in history on rejection; delivery notifications require acceptance.
       if (outcome === "rejected" && item.type !== "user_message") continue;
+      // Give each projected user row its own submitted display ID rather than cloning one shared outer ID.
+      const submittedItem =
+        item.type === "user_message" && options?.messageId
+          ? { ...item, messageId: item.clientMessageId ?? options.messageId }
+          : item;
       writes.push(
-        this.recordSubmittedPromptItem(agent, item, {
+        this.recordSubmittedPromptItem(agent, submittedItem, {
           ...options,
-          ...(item.type === "user_message" ? { providerPromptText } : {}),
+          ...(submittedItem.type === "user_message" ? { providerPromptText } : {}),
           ...(outcome === "rejected" ? { rejected: true } : {}),
         }),
       );
