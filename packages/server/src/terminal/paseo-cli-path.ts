@@ -68,7 +68,7 @@ function hasPaseoCliShim(binDir: string): boolean {
   return resolvePaseoCliShim(binDir) !== null;
 }
 
-function resolvePaseoCliShim(binDir: string): string | null {
+export function resolvePaseoCliShim(binDir: string): string | null {
   for (const name of paseoCliShimNames()) {
     const candidate = join(binDir, name);
     if (existsSync(candidate)) {
@@ -78,8 +78,8 @@ function resolvePaseoCliShim(binDir: string): string | null {
   return null;
 }
 
-function paseoCliShimNames(): string[] {
+export function paseoCliShimNames(platform: NodeJS.Platform = process.platform): string[] {
   // paseo.exe preserves PowerShell arguments. A sibling paseo.cmd is the legacy launcher
   // that strips quotes, so it only applies when the exe is absent.
-  return process.platform === "win32" ? ["paseo.exe", "paseo.cmd", "paseo"] : ["paseo"];
+  return platform === "win32" ? ["paseo.exe", "paseo.cmd", "paseo"] : ["paseo"];
 }

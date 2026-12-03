@@ -593,7 +593,9 @@ function runShellCommand({ script, env, label }) {
 function getCliShimScript(cliShimPath, args) {
   const commandArgs = args.map(shellQuoteCliArg).join(" ");
   if (process.platform === "win32") {
-    return `"${cliShimPath}" ${commandArgs}`;
+    // `call` keeps cmd.exe /c from stripping the first and last quote once the
+    // quoted argument list pushes the command past two quotes.
+    return `call "${cliShimPath}" ${commandArgs}`;
   }
 
   return `${shellQuote(cliShimPath)} ${commandArgs}`;

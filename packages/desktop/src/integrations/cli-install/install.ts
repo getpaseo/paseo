@@ -8,9 +8,12 @@ import { ensurePathInShellRc } from "./shell-rc.js";
 import {
   WINDOWS_CLI_FORWARD_TARGET,
   canReplaceWindowsCliExecutable,
+  cleanupWindowsCliBackups,
   isLegacyWindowsCliTrampoline,
   isWindowsCliForwardTarget,
   legacyWindowsCmdTrampoline,
+  removeWindowsCliExecutable,
+  replaceWindowsCliExecutable,
   windowsCliForwardTargetContents,
 } from "./windows-cli-install.js";
 
@@ -51,20 +54,22 @@ export async function installCli(): Promise<InstallStatus> {
 
   await fs.mkdir(getLocalBinDir(), { recursive: true });
   const targetExists = await pathOrSymlinkExists(targetPath);
-  if (process.platform === "win32" && app.isPackaged) {
+  const packagedWindowsExe = process.platform === "win32" && app.isPackaged;
+  if (packagedWindowsExe) {
     const ownInstall = targetExists && (await isOwnInstall(targetPath));
     if (!canReplaceWindowsCliExecutable(targetExists, ownInstall)) {
       log.warn("[integrations] Left a paseo CLI this app did not install", { targetPath });
       throw new Error(`A paseo command this app did not install is already at ${targetPath}`);
     }
+    await cleanupWindowsCliBackups(targetPath);
   }
-  if (targetExists) {
+  if (targetExists && !packagedWindowsExe) {
     await fs.unlink(targetPath);
   }
-  if (process.platform === "win32" && app.isPackaged) {
+  if (packagedWindowsExe) {
     // PowerShell's Windows argument mode rewrites .cmd arguments before the batch file
     // starts, so the PATH entry has to be the console exe that forwards the raw command line.
-    await fs.copyFile(shimPath, targetPath);
+    await replaceWindowsCliExecutable(shimPath, targetPath);
     await fs.writeFile(
       windowsForwardTargetPath(targetPath),
       windowsCliForwardTargetContents(shimPath),
@@ -93,15 +98,49 @@ export async function installCli(): Promise<InstallStatus> {
 export async function uninstallCli(): Promise<InstallStatus> {
   const targetPath = getCliTargetPath();
   if (await isOwnInstall(targetPath)) {
-    await fs.unlink(targetPath);
     if (process.platform === "win32" && app.isPackaged) {
+      // Runs before paseo.target is removed so a locked exe does not leave a half-uninstall.
+      await removeWindowsCliExecutable(targetPath);
       await fs.unlink(windowsForwardTargetPath(targetPath));
       await removeLegacyWindowsCmd(getBundledCliShimPath());
+      await cleanupWindowsCliBackups(targetPath);
+    } else {
+      await fs.unlink(targetPath);
     }
   } else if (await pathOrSymlinkExists(targetPath)) {
     log.warn("[integrations] Left a paseo CLI this app did not install", { targetPath });
   }
   return getCliInstallStatus();
+}
+
+/**
+ * Moves a pre-exe install onto the exe launcher without waiting for the user to reinstall,
+ * so an app update does not leave `paseo` broken. Only a legacy paseo.cmd this app wrote
+ * qualifies; an existing or third-party exe or cmd is left alone. Never throws: a failed
+ * migration must not block desktop startup.
+ */
+export async function migrateLegacyWindowsCliIfNeeded(): Promise<void> {
+  if (process.platform !== "win32" || !app.isPackaged) {
+    return;
+  }
+  try {
+    const targetPath = getCliTargetPath();
+    if (await pathOrSymlinkExists(targetPath)) {
+      return;
+    }
+    const legacyPath = legacyWindowsCmdPath(targetPath);
+    if (!(await pathOrSymlinkExists(legacyPath))) {
+      return;
+    }
+    const contents = await fs.readFile(legacyPath, "utf8");
+    if (!isLegacyWindowsCliTrampoline(contents, getBundledCliShimPath())) {
+      return;
+    }
+    log.info("[integrations] Migrating legacy paseo.cmd launcher to paseo.exe");
+    await installCli();
+  } catch (error) {
+    log.warn("[integrations] Legacy paseo.cmd migration failed", error);
+  }
 }
 
 async function removeLegacyWindowsCmd(shimPath: string): Promise<void> {
