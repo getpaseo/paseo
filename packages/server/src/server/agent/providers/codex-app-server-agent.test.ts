@@ -9313,12 +9313,7 @@ test("projects a Codex shell completion after the reply onto its original row", 
     const callId = "background-command";
     const command = "sleep 40; echo DONE-AFTER-REPLY";
     const started = waitForTimelineToolCall(session, callId);
-    appServer.child.stdout.write(
-      JSON.stringify({
-        method: "codex/event/exec_command_begin",
-        params: { threadId, msg: { type: "exec_command_begin", call_id: callId, command } },
-      }) + "\n",
-    );
+    appServer.startsLegacyCommand({ threadId, callId, command });
     await expect(started).resolves.toMatchObject({ item: { status: "running" } });
 
     appServer.says({ threadId, itemId: "reply", text: "Sleep started." });
