@@ -456,4 +456,35 @@ describe("AgentConfigSession", () => {
       payload: { requestId: "req-1", agentId: "agent-1", accepted: false, error: "apply boom" },
     });
   });
+
+  test("emits accepted config responses after queued live agent updates finish", async () => {
+    const emitted: Array<SessionOutboundMessage["type"]> = [];
+    const operations = new FakeAgentConfigOperations();
+    const afterUpdateCallbacks: Array<() => void> = [];
+    const subsystem = new AgentConfigSession({
+      host: {
+        emit: (msg) => emitted.push(msg.type),
+        runAfterAgentUpdates: (_agentId, action) => {
+          afterUpdateCallbacks.push(action);
+        },
+      },
+      operations,
+      logger: pino({ level: "silent" }),
+    });
+
+    await subsystem.handleSetAgentThinkingRequest({
+      type: "set_agent_thinking_request",
+      agentId: "agent-1",
+      thinkingOptionId: "high",
+      requestId: "req-1",
+    });
+
+    // Response waits until the agent's live update queue drains.
+    expect(emitted).toEqual([]);
+    expect(afterUpdateCallbacks).toHaveLength(1);
+
+    emitted.push("agent_update");
+    afterUpdateCallbacks[0]();
+    expect(emitted).toEqual(["agent_update", "set_agent_thinking_response"]);
+  });
 });
