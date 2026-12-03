@@ -1,9 +1,11 @@
+import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { Text, View } from "react-native";
 import { ArrowLeftToLine, RotateCw, Settings } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { HostRefusalEmptyState } from "@/hosts/host-refusal-alert";
 import type { AgentRouteResolution } from "@/navigation/agent-route-resolution";
 import { formatConnectionStatus } from "@/utils/daemons";
 import type { Theme } from "@/styles/theme";
@@ -19,16 +21,20 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 });
 
 export function AgentRouteResolutionView({
+  serverId,
   resolution,
   hostName,
   lastHostError,
+  helloRejection,
   onRetry,
   onManageHost,
   onBack,
 }: {
+  serverId: string;
   resolution: VisibleAgentRouteResolution;
   hostName: string;
   lastHostError: string | null;
+  helloRejection?: DaemonHelloRejection | null;
   onRetry: () => void;
   onManageHost: () => void;
   onBack: () => void;
@@ -70,6 +76,20 @@ export function AgentRouteResolutionView({
 
   const isConnecting =
     resolution.connectionStatus === "connecting" || resolution.connectionStatus === "idle";
+
+  if (!isConnecting && helloRejection) {
+    return (
+      <HostRefusalEmptyState
+        serverId={serverId}
+        hostName={hostName}
+        rejection={helloRejection}
+        onManageHost={onManageHost}
+        testID="agent-route-refusal"
+        testIDPrefix="agent-route-refusal"
+      />
+    );
+  }
+
   let title = t("workspace.route.cannotReachHost", { hostName });
   if (isConnecting) {
     title = t("agentPanel.unavailable.connecting", { serverLabel: hostName });
@@ -112,36 +132,35 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    gap: theme.spacing[3],
     paddingHorizontal: theme.spacing[6],
+    gap: theme.spacing[4],
   },
   textStack: {
     alignItems: "center",
     gap: theme.spacing[2],
-    maxWidth: 520,
+    maxWidth: 420,
   },
   title: {
+    fontSize: theme.fontSize.lg,
+    fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
     textAlign: "center",
   },
   description: {
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
     textAlign: "center",
   },
   error: {
+    fontSize: theme.fontSize.sm,
     color: theme.colors.destructive,
-    fontSize: theme.fontSize.base,
-    lineHeight: Math.round(theme.fontSize.base * 1.4),
     textAlign: "center",
   },
   actions: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "center",
-    flexWrap: "wrap",
     gap: theme.spacing[2],
   },
 }));

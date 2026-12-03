@@ -6137,7 +6137,8 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       resumeMode: "load",
       responsiveDelayMs: 60,
     });
-    const session = createLiveSession(dir, scriptPath, { interruptGraceMs: 500 });
+    // The default grace: a short one expires on a slow runner and retires the child under test.
+    const session = createLiveSession(dir, scriptPath);
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 

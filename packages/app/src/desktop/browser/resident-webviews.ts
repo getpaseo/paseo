@@ -3,7 +3,8 @@ import {
   type DesktopAttachedBrowserRegistration,
   type DesktopBrowserBridge,
 } from "@/desktop/host";
-import type { BrowserViewport } from "@/desktop/browser/store";
+import { useBrowserStore, type BrowserViewport } from "@/desktop/browser/store";
+import { i18n } from "@/i18n/i18next";
 import { WEB_SURFACE_PLANE } from "@/lib/overlay-root";
 
 const RESIDENT_BROWSER_HOST_ID = "paseo-browser-resident-webviews";
@@ -22,24 +23,21 @@ interface BrowserWebviewElement extends HTMLElement {
 }
 
 interface BrowserWebviewIdentity {
+  partition: string;
   browserId: string;
+  serverId: string;
   workspaceId: string;
 }
 
 export interface BrowserWebviewProfileHost {
-  profilePartition: string;
+  readonly profilePartition?: string;
   registerAttachedBrowser(input: DesktopAttachedBrowserRegistration): Promise<void>;
 }
 
 function isAttachedBrowserBridge(
   browser: DesktopBrowserBridge | undefined,
 ): browser is BrowserWebviewProfileHost {
-  return (
-    browser !== undefined &&
-    typeof browser.profilePartition === "string" &&
-    browser.profilePartition.startsWith("persist:") &&
-    typeof browser.registerAttachedBrowser === "function"
-  );
+  return browser !== undefined && typeof browser.registerAttachedBrowser === "function";
 }
 
 function getBrowserBridge(override?: BrowserWebviewProfileHost): BrowserWebviewProfileHost {
@@ -60,17 +58,47 @@ function registerBrowserWhenAttached(
 ): void {
   // Reparenting a webview can replace its guest WebContents without replacing
   // this DOM element, so every attachment needs a fresh main-process registration.
+  let attachment = 0;
   webview.addEventListener("did-attach", () => {
-    const webContentsId = webview.getWebContentsId();
-    void browser
-      .registerAttachedBrowser({
-        browserId: identity.browserId,
-        workspaceId: identity.workspaceId,
-        webContentsId,
-      })
-      .catch((error) => {
-        console.error("[browser-webview] attached registration failed", error);
+    const current = ++attachment;
+    const isCurrent = () => webview.isConnected && current === attachment;
+    delete webview.dataset.registeredPartition;
+    const register = async () => {
+      // Electron dispatches did-attach before publishing the guest ID on the renderer element.
+      // A slow first document need never become ready for the guest to be usable by ID.
+      const deadline = Date.now() + 5000;
+      while (isCurrent()) {
+        let webContentsId: number;
+        try {
+          webContentsId = webview.getWebContentsId();
+          if (!Number.isInteger(webContentsId) || webContentsId <= 0)
+            throw new Error("Missing attached guest ID");
+        } catch (error) {
+          if (Date.now() >= deadline) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 16));
+          continue;
+        }
+        await browser.registerAttachedBrowser({
+          partition: identity.partition,
+          browserId: identity.browserId,
+          serverId: identity.serverId,
+          workspaceId: identity.workspaceId,
+          webContentsId,
+        });
+        if (isCurrent()) {
+          webview.dataset.registeredPartition = identity.partition;
+          webview.dispatchEvent(new Event("paseo-profile-registered"));
+        }
+        return;
+      }
+    };
+    void register().catch((error) => {
+      if (!isCurrent()) return;
+      useBrowserStore.getState().updateBrowser(identity.browserId, {
+        lastError: i18n.t("workspace.browser.profiles.attachFailed"),
       });
+      console.error("[browser-webview] attached registration failed", error);
+    });
   });
 }
 
@@ -301,6 +329,7 @@ export function prepareBrowserWebview(
   webview: HTMLElement,
   input: {
     browserId: string;
+    serverId: string;
     workspaceId: string;
     initialUrl?: string | null;
     partition?: string;
@@ -308,7 +337,7 @@ export function prepareBrowserWebview(
   },
 ): void {
   const browser = getBrowserBridge(input.profileHost);
-  const targetPartition = input.partition ?? browser.profilePartition;
+  const targetPartition = input.partition ?? browser.profilePartition ?? "persist:paseo-browser";
   webview.setAttribute(BROWSER_ID_ATTRIBUTE, input.browserId);
   webview.setAttribute("partition", targetPartition);
   webview.setAttribute("allowpopups", "true");
@@ -317,7 +346,16 @@ export function prepareBrowserWebview(
   if (input.initialUrl) {
     (webview as BrowserWebviewElement).src = input.initialUrl;
   }
-  registerBrowserWhenAttached(webview as BrowserWebviewElement, input, browser);
+  registerBrowserWhenAttached(
+    webview as BrowserWebviewElement,
+    {
+      partition: targetPartition,
+      browserId: input.browserId,
+      serverId: input.serverId,
+      workspaceId: input.workspaceId,
+    },
+    browser,
+  );
 }
 
 export function getResidentBrowserWebviewPartition(webview: HTMLElement): string | null {
@@ -326,6 +364,7 @@ export function getResidentBrowserWebviewPartition(webview: HTMLElement): string
 
 export function ensureResidentBrowserWebview(input: {
   browserId: string;
+  serverId: string;
   workspaceId: string;
   url: string;
   partition?: string;
@@ -341,7 +380,7 @@ export function ensureResidentBrowserWebview(input: {
   }
 
   const browser = getBrowserBridge(input.profileHost);
-  const desiredPartition = input.partition ?? browser.profilePartition;
+  const desiredPartition = input.partition ?? browser.profilePartition ?? "persist:paseo-browser";
 
   const resident = residentWebviewsByBrowserId.get(browserId) ?? null;
   if (resident?.isConnected) {
@@ -366,6 +405,7 @@ export function ensureResidentBrowserWebview(input: {
   const webview = ownerDocument.createElement("webview") as BrowserWebviewElement;
   prepareBrowserWebview(webview, {
     browserId,
+    serverId: input.serverId,
     workspaceId: input.workspaceId,
     initialUrl: input.url,
     partition: desiredPartition,
