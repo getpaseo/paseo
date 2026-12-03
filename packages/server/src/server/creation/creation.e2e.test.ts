@@ -487,9 +487,7 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
 test.each(["workspace.create", "agent.create"] as const)(
   "%s names a workspace from an inline screenshot",
   async (route) => {
-    const artifacts = join(import.meta.dirname, "../../../../../.artifacts");
-    await mkdir(artifacts, { recursive: true });
-    const root = await mkdtemp(join(artifacts, "image-title-"));
+    const root = await mkdtemp(join(tmpdir(), "creation-image-title-"));
     const cwd = join(root, "project");
     await mkdir(cwd);
     try {

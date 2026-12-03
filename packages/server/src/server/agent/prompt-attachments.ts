@@ -1,6 +1,7 @@
 import { getForgeDefinitionOrNeutral } from "@getpaseo/protocol/forge-manifest";
 import type {
   AgentAttachment,
+  FirstAgentContext,
   UploadedFileAttachment,
   UploadedImage,
 } from "@getpaseo/protocol/messages";
@@ -282,6 +283,8 @@ function formatIssueNumber(forge: string, number: number): string {
 function padLineNumber(lineNumber: number | null): string {
   return (lineNumber?.toString() ?? "-").padStart(2);
 }
+
+export type WorkspaceNamingContext = FirstAgentContext & { imageCount?: number };
 
 export function buildAgentBranchNameSeed(
   firstAgentContext:
