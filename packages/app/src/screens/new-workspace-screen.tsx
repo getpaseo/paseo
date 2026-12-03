@@ -1190,6 +1190,15 @@ function NewWorkspaceScreenReady({
   const { workspace } = creationResult;
   const client = useHostRuntimeClient(selectedServerId);
   const isConnected = useHostRuntimeIsConnected(selectedServerId);
+  const draftKey = buildNewWorkspaceDraftKey(draftId);
+  const restoredProjectId = useMemo(() => {
+    const identity = { serverId: selectedServerId, draftKey };
+    const saved = useWorkspaceDraftSubmissionStore.getState().getPlacement(identity);
+    const currentId = useDraftStore.getState().getDraftCreationId(identity);
+    return saved && saved.creationId === currentId && saved.target.serverId === selectedServerId
+      ? saved.target.projectId
+      : null;
+  }, [draftKey, selectedServerId]);
   const {
     selectedProject,
     selectedSourceDirectory,
@@ -1205,6 +1214,7 @@ function NewWorkspaceScreenReady({
     routeProjectContextViewKey,
     lastActiveProject,
     allowAllProjects: supportsWorkspaceMultiplicity,
+    restoredProjectId,
   });
   const projectIconTargets = useMemo(
     () => buildNewWorkspaceProjectIconTargets(projects, selectedServerId),
@@ -1214,7 +1224,6 @@ function NewWorkspaceScreenReady({
   const projectIconDataByProjectViewKey = useProjectIcons({
     projects: projectIconTargets,
   });
-  const draftKey = buildNewWorkspaceDraftKey(draftId);
   const forkDraftSetup = usePendingWorkspaceDraftSetup(draftId);
   const draftContextScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
   const visibleDraftContextScopeKeys = useMemo(

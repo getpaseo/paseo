@@ -288,17 +288,22 @@ export function collectWorkspaceAttachmentsForScopes(input: {
   scopeKeys: readonly string[];
 }): readonly WorkspaceComposerAttachment[] {
   const attachments: WorkspaceComposerAttachment[] = [];
-  const seen = new Set<WorkspaceComposerAttachment>();
+  const seen = new Set<string>();
   for (const scopeKey of input.scopeKeys) {
     const normalizedScopeKey = scopeKey.trim();
     if (!normalizedScopeKey) {
       continue;
     }
-    // An admitted draft shares its submitted objects with the still-visible workspace scope.
+    // A restored draft and a publisher can independently reconstruct the same context.
     for (const attachment of input.attachmentsByScope[normalizedScopeKey] ??
       EMPTY_WORKSPACE_ATTACHMENTS) {
-      if (seen.has(attachment)) continue;
-      seen.add(attachment);
+      const key = JSON.stringify(attachment, (_key, value: unknown) =>
+        value && typeof value === "object" && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+          : value,
+      );
+      if (seen.has(key)) continue;
+      seen.add(key);
       attachments.push(attachment);
     }
   }

@@ -35,6 +35,8 @@ import {
   connectNewWorkspaceDaemonClient,
   loadSessionMessageReaders,
   openNewWorkspaceComposer,
+  selectNewWorkspaceProject,
+  expectNewWorkspaceProjectSelected,
 } from "../support/helpers/new-workspace";
 import {
   selectLaunchOption,
@@ -1419,11 +1421,12 @@ for (const scenario of ["unchanged options", "newer context"] as const) {
 }
 
 for (const action of ["branch-off", "checkout"] as const) {
-  test(`a background worktree failure restores its admitted base branch after reload (${action})`, async ({
+  test(`a background worktree failure restores its admitted project and base branch after reload (${action})`, async ({
     page,
     startup,
   }) => {
     test.setTimeout(120_000);
+    const routedProject = await seedWorkspace({ repoPrefix: "creation-stale-route-" });
     const project = await seedWorkspace({
       repoPrefix: "creation-base-reload-",
       repo: { branches: ["release"] },
@@ -1432,7 +1435,8 @@ for (const action of ["branch-off", "checkout"] as const) {
     try {
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
-      await openNewWorkspaceComposer(page, project);
+      await openNewWorkspaceComposer(page, routedProject);
+      await selectNewWorkspaceProject(page, project);
       await selectWorkspaceIsolation(page, "worktree");
       await openStartingRefPicker(page);
       await page.getByTestId(`new-workspace-ref-picker-${action}`).click();
@@ -1453,6 +1457,7 @@ for (const action of ["branch-off", "checkout"] as const) {
       ).toBeVisible();
       await page.goForward();
       await page.reload();
+      await expectNewWorkspaceProjectSelected(page, project.projectDisplayName);
       await expectPickerSelected(page, "release");
       await fillComposerDraft(page, "Recover the admitted release-branch task");
       await page.getByRole("button", { name: "Create", exact: true }).click();
@@ -1460,7 +1465,11 @@ for (const action of ["branch-off", "checkout"] as const) {
         page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
       ).toBeVisible();
       expect((await project.client.fetchAgents()).entries).toHaveLength(1);
-      expect((await project.client.fetchWorkspaces()).entries).toHaveLength(2);
+      expect(
+        (await project.client.fetchWorkspaces()).entries.filter(
+          (workspace) => workspace.projectId === project.projectId,
+        ),
+      ).toHaveLength(2);
       await expect(page.getByText(/Workspace placement has changed/)).toHaveCount(0);
       await openNewWorkspaceComposer(page, project);
       await selectWorkspaceIsolation(page, "worktree");
@@ -1469,6 +1478,7 @@ for (const action of ["branch-off", "checkout"] as const) {
       delay.release();
       await startup.release();
       await project.cleanup();
+      await routedProject.cleanup();
     }
   });
 }

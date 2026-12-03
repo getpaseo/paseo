@@ -351,3 +351,22 @@ it("checkpoints submitted workspace context for recovery and removes it when con
   await completed.hydrate();
   expect(completed.getState().attachmentsByScope).toEqual({});
 });
+
+it("deduplicates independently restored review context without losing changed content or scope order", () => {
+  const review = reviewAttachment("Original comment");
+  const restored = JSON.parse(JSON.stringify(review));
+  const rebuilt = Object.fromEntries(
+    Object.entries(restored).toReversed(),
+  ) as WorkspaceComposerAttachment;
+  const changed = {
+    ...reviewAttachment("Edited comment"),
+    reviewDraftKey: "review:Original comment",
+  };
+  const context = contextAttachment("comment-1");
+  const submitted = collectWorkspaceAttachmentsForScopes({
+    attachmentsByScope: { draft: [restored], workspace: [rebuilt, changed, context] },
+    scopeKeys: ["draft", "workspace"],
+  });
+  expect(submitted).toEqual([review, changed, context]);
+  expect(submitted[0]).toBe(restored);
+});
