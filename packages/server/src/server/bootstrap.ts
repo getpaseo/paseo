@@ -1074,6 +1074,11 @@ async function assemblePaseoDaemon({
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
+    canRestoreAgentWorkspace: async (workspaceId) => {
+      if (workspaceArchiveOperations.getArchivingAt(workspaceId) !== null) return false;
+      const workspace = await workspaceRegistry.get(workspaceId);
+      return workspace ? !workspace.archivedAt : true;
+    },
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {
       const workspace = await workspaceRegistry.get(workspaceId);
       return (

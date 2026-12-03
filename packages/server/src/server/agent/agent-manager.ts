@@ -561,6 +561,7 @@ export interface AgentManagerOptions {
   idFactory?: () => string;
   registry?: AgentStorage;
   onAgentAttention?: AgentAttentionCallback;
+  canRestoreAgentWorkspace?: (workspaceId: string) => Promise<boolean>;
   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   timeline?: AgentTimeline;
   terminalManager?: TerminalManager | null;
@@ -1297,6 +1298,7 @@ export class AgentManager {
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
+  private readonly canRestoreAgentWorkspace?: AgentManagerOptions["canRestoreAgentWorkspace"];
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
@@ -1307,6 +1309,7 @@ export class AgentManager {
     this.idFactory = options.idFactory ?? (() => randomUUID());
     this.registry = options?.registry;
     this.onAgentAttention = options?.onAgentAttention;
+    this.canRestoreAgentWorkspace = options.canRestoreAgentWorkspace;
     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpAuthToken = options?.mcpAuthToken ?? null;
@@ -4377,6 +4380,14 @@ export class AgentManager {
     return this.sendRestoreAttempts.has(agentId);
   }
 
+  private async assertSendRestoreWorkspaceAvailable(
+    workspaceId: string | undefined,
+  ): Promise<void> {
+    if (workspaceId && (await this.canRestoreAgentWorkspace?.(workspaceId)) === false) {
+      throw new Error(`Workspace is archived: ${workspaceId}`);
+    }
+  }
+
   private async beginSendRestoreUnlocked(agentId: string, attempt: symbol): Promise<boolean> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
@@ -4387,6 +4398,7 @@ export class AgentManager {
     let closedAgent: ManagedAgentClosed | null = null;
     let pendingRecord: StoredAgentRecord | undefined;
     try {
+      await this.assertSendRestoreWorkspaceAvailable(record.workspaceId);
       if (this.agents.has(agentId)) {
         closedAgent = await this.closeAgentRuntime(agentId, undefined, { emitState: false });
       }
@@ -4427,9 +4439,11 @@ export class AgentManager {
     try {
       await prepare();
       await this.runLifecycleMutation(agentId, async () => {
-        if ((await this.requireRegistry().get(agentId))?.archivedAt || !this.agents.has(agentId)) {
+        const current = await this.requireRegistry().get(agentId);
+        if (!current || current.archivedAt || !this.agents.has(agentId)) {
           throw new Error(`Agent is archived: ${agentId}`);
         }
+        await this.assertSendRestoreWorkspaceAvailable(current.workspaceId);
       });
     } catch (error) {
       if (archivedAt === null) throw error;
@@ -4509,7 +4523,10 @@ export class AgentManager {
   private async reconcilePendingNativeRestoreUnlocked(
     record: StoredAgentRecord,
   ): Promise<StoredAgentRecord> {
-    if (!(await this.tryArchiveNativeSession(record.provider, record.persistence))) return record;
+    const archived = await this.tryArchiveNativeSession(record.provider, record.persistence, {
+      requireProvider: Boolean(record.pendingNativeRestore),
+    });
+    if (!archived) return record;
     if (!record.pendingNativeRestore) return record;
     const registry = this.requireRegistry();
     const current = await registry.get(record.id);
@@ -6492,6 +6509,8 @@ export class AgentManager {
     const existing = await registry.get(agent.id);
     this.assertAgentRegistrationActive(agent);
     if (!existing?.archivedAt) return false;
+    await this.assertSendRestoreWorkspaceAvailable(existing.workspaceId);
+    this.assertAgentRegistrationActive(agent);
     const { pendingNativeRestore: _pendingNativeRestore, ...restoredRecord } = existing;
     const committedRecord = {
       ...restoredRecord,
@@ -8589,9 +8608,11 @@ export class AgentManager {
   private async tryArchiveNativeSession(
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
+    options?: { requireProvider?: boolean },
   ): Promise<boolean> {
+    if (!persistence) return true;
     const client = this.clients.get(provider);
-    if (!persistence || !client?.archiveNativeSession) return true;
+    if (!client?.archiveNativeSession) return !options?.requireProvider;
     try {
       await client.archiveNativeSession(persistence);
       return true;

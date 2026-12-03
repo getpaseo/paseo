@@ -22,6 +22,7 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
+import { WorkspaceArchiveOperations } from "../workspace-archive-operations.js";
 import { archiveWorkspaceContents } from "../workspace-archive-service.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
@@ -7754,16 +7755,25 @@ test("shutdown before interactive registration reconciles the native archive on 
 
     const nextStorage = new AgentStorage(fixture.storagePath, logger);
     const client = createNativeArchiveTestClient();
-    const nextManager = new AgentManager({
-      clients: { codex: client },
-      registry: nextStorage,
-      logger,
-    });
+    const nextManager = new AgentManager({ clients: {}, registry: nextStorage, logger });
     expect(await nextStorage.get(fixture.agentId)).toMatchObject({
       archivedAt: fixture.archivedAt,
       pendingNativeRestore: true,
     });
     await nextManager.reconcilePendingSendRestores();
+    expect((await nextStorage.get(fixture.agentId))?.pendingNativeRestore).toBe(true);
+
+    nextManager.registerClient("codex", new TestAgentClient());
+    await nextManager.reconcilePendingSendRestores();
+    expect(
+      (await new AgentStorage(fixture.storagePath, logger).get(fixture.agentId))
+        ?.pendingNativeRestore,
+    ).toBe(true);
+
+    nextManager.registerClient("codex", client);
+    await expect(nextManager.archiveAgent(fixture.agentId)).resolves.toEqual({
+      archivedAt: fixture.archivedAt,
+    });
     expect(client.archiveNativeSession).toHaveBeenCalledTimes(1);
     expect(await nextStorage.get(fixture.agentId)).toMatchObject({
       archivedAt: fixture.archivedAt,
@@ -7827,11 +7837,21 @@ test("archiving an unloaded agent retries pending native archive cleanup", async
   }
 });
 
-async function setupPausedSendResume(options: { withParent?: boolean } = {}) {
+async function setupPausedSendResume(
+  options: {
+    withParent?: boolean;
+    canRestoreAgentWorkspace?: (workspaceId: string) => Promise<boolean>;
+  } = {},
+) {
   const workdir = mkdtempSync(join(tmpdir(), "paused-agent-restore-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const client = new TestAgentClient();
-  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    canRestoreAgentWorkspace: options.canRestoreAgentWorkspace,
+    logger,
+  });
   const openStarted = Promise.withResolvers<void>();
   const releaseOpen = Promise.withResolvers<void>();
   const config = { provider: "codex" as const, cwd: workdir };
@@ -7899,6 +7919,126 @@ async function setupPausedSendResume(options: { withParent?: boolean } = {}) {
     throw error;
   }
 }
+
+test.each(["archiving", "archived"] as const)(
+  "a workspace that is %s after target selection rejects a send paused before restore",
+  async (phase) => {
+    const workdir = mkdtempSync(join(tmpdir(), "archiving-before-agent-restore-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const operations = new WorkspaceArchiveOperations();
+    const workspaceId = "wks_restore";
+    const agentArchivedAt = "2024-01-01T00:00:00.000Z";
+    const archiveTime = "2024-02-01T00:00:00.000Z";
+    let workspaceArchivedAt: string | null = null;
+    const client = new TestAgentClient();
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      canRestoreAgentWorkspace: async (id) =>
+        operations.getArchivingAt(id) === null && workspaceArchivedAt === null,
+      logger,
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId,
+    });
+    await manager.archiveAgent(agent.id, agentArchivedAt);
+    const resume = vi.spyOn(client, "resumeSession");
+    const startTurn = vi.spyOn(TestAgentSession.prototype, "startTurn");
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const teardownFinished = Promise.withResolvers<void>();
+    const finishArchive = Promise.withResolvers<void>();
+    const get = storage.get.bind(storage);
+    vi.spyOn(storage, "get").mockImplementationOnce(async (id) => {
+      const record = await get(id);
+      readStarted.resolve();
+      await releaseRead.promise;
+      return record;
+    });
+
+    const send = sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      logger,
+    });
+    let archive: Promise<void> | undefined;
+    try {
+      await Promise.race([
+        readStarted.promise,
+        send.then(() => {
+          throw new Error("Send completed before reading the archived agent");
+        }),
+      ]);
+      expect(manager.hasPendingSendRestore(agent.id)).toBe(false);
+
+      const archiveSnapshot = vi.spyOn(manager, "archiveSnapshot");
+      archive = (async () => {
+        operations.markArchiving([workspaceId], archiveTime);
+        try {
+          await archiveWorkspaceContents(
+            {
+              agentManager: manager,
+              agentStorage: storage,
+              killTerminalsForWorkspace: async () => {},
+            },
+            workspaceId,
+            archiveTime,
+          );
+          teardownFinished.resolve();
+          await finishArchive.promise;
+          workspaceArchivedAt = archiveTime;
+        } finally {
+          operations.clearArchiving([workspaceId]);
+        }
+      })();
+      await Promise.race([teardownFinished.promise, archive]);
+      expect(archiveSnapshot).not.toHaveBeenCalled();
+      if (phase === "archived") {
+        finishArchive.resolve();
+        await archive;
+      }
+
+      releaseRead.resolve();
+      await expect(send).rejects.toThrow(`Workspace is archived: ${workspaceId}`);
+      expect((await storage.get(agent.id))?.archivedAt).toBe(agentArchivedAt);
+      expect(manager.getAgent(agent.id)).toBeNull();
+      expect(manager.hasPendingSendRestore(agent.id)).toBe(false);
+      expect(resume).not.toHaveBeenCalled();
+      expect(startTurn).not.toHaveBeenCalled();
+    } finally {
+      releaseRead.resolve();
+      finishArchive.resolve();
+      await Promise.allSettled([send, archive]);
+      startTurn.mockRestore();
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+      await storage.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("interactive registration cannot commit a send restore into an archiving workspace", async () => {
+  const operations = new WorkspaceArchiveOperations();
+  const fixture = await setupPausedSendResume({
+    canRestoreAgentWorkspace: async (id) => operations.getArchivingAt(id) === null,
+  });
+  const { manager, storage, child, workspaceId, send } = fixture;
+  const before = await storage.get(child.id);
+  try {
+    operations.markArchiving([workspaceId], "2024-02-01T00:00:00.000Z");
+    fixture.release();
+    await expect(send).rejects.toThrow(`Workspace is archived: ${workspaceId}`);
+    expect((await storage.get(child.id))?.archivedAt).toBe(before?.archivedAt);
+    expect(manager.getAgent(child.id)).toBeNull();
+    expect(fixture.startTurn).not.toHaveBeenCalled();
+  } finally {
+    operations.clearArchiving([workspaceId]);
+    await fixture.cleanup();
+  }
+});
 
 test("workspace archive waits for a provisional restore and rejects its send", async () => {
   const fixture = await setupPausedSendResume();
