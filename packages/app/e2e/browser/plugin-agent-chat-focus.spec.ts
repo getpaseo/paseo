@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { seedMockAgentWorkspace, type MockAgentWorkspace } from "../support/helpers/mock-agent";
+import { openCommandCenter } from "../support/helpers/command-center";
+import {
+  openAgentRoute,
+  seedMockAgentWorkspace,
+  type MockAgentWorkspace,
+} from "../support/helpers/mock-agent";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 
@@ -18,7 +23,7 @@ interface EmbedComposer {
 /**
  * A screen with one `AgentChat` per agent under a header of its own, plus a client slash command
  * that a full composer runs and a `controls: "none"` composer sends as text. A button opens the
- * first agent's chat in a plugin modal too.
+ * first agent's chat in a plugin modal too, and a workspace panel shows the same chats side by side.
  */
 function pluginSource(input: { agentIds: string[]; composer: EmbedComposer }): string {
   return `import { useCallback } from "react";
@@ -53,6 +58,18 @@ function Embeds() {
   );
 }
 
+function Board() {
+  return (
+    <View style={{ flex: 1, flexDirection: "row" }}>
+      {AGENT_IDS.map((agentId) => (
+        <View key={agentId} style={{ flex: 1, minWidth: 0 }}>
+          <AgentChat agentId={agentId} composer={COMPOSER} testID={"panel-embed-" + agentId} />
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function EmbedsItem({ currentScreen, openScreen }) {
   const open = useCallback(() => openScreen({ screenId: "main" }), [openScreen]);
   return <SidebarRow icon="Bot" active={currentScreen?.screenId === "main"} onPress={open} />;
@@ -61,6 +78,16 @@ function EmbedsItem({ currentScreen, openScreen }) {
 export default function contribute(plugin) {
   plugin.addScreen({ id: "main", title: "${SCREEN_TITLE}", Component: Embeds });
   plugin.addSidebarHeaderItem({ id: "main", title: "${SCREEN_TITLE}", Component: EmbedsItem });
+  plugin.addWorkspacePanel({ id: "board", title: "Board", icon: "Bot", context: "workspace", Component: Board });
+  plugin.addCommandCenterItem({
+    id: "board",
+    title: "Open embeds board",
+    icon: "Bot",
+    context: "workspace",
+    onSelect({ openPanel }) {
+      openPanel("board");
+    },
+  });
   plugin.addSlashCommand({
     name: "stamp",
     context: "agent",
@@ -283,6 +310,40 @@ test("a portaled mode picker keeps its embed focused for Escape", async ({ page 
       await page.keyboard.press("Escape");
       await expect.poll(() => agentStatus(left), { timeout: 15_000 }).toBe("idle");
       expect(await agentStatus(right)).toBe("running");
+    },
+  );
+});
+
+test("embeds in one workspace panel keep their own composers", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await withEmbeds(
+    page,
+    {
+      agents: [
+        { title: "Left agent", model: "e2e-fast-stream", prompt: "Say hello left." },
+        { title: "Right agent", model: "e2e-fast-stream", prompt: "Say hello right." },
+      ],
+      composer: {},
+    },
+    async ({ agents: [left, right] }) => {
+      await openAgentRoute(page, left);
+      const commands = await openCommandCenter(page);
+      await commands.getByTestId("command-center-input").fill("Open embeds board");
+      await commands.getByRole("button", { name: "Open embeds board", exact: true }).click();
+      const leftEmbed = page.getByTestId(`panel-embed-${left.agentId}`);
+      const rightEmbed = page.getByTestId(`panel-embed-${right.agentId}`);
+      await expect(leftEmbed.getByTestId("user-message").first()).toBeVisible({ timeout: 30_000 });
+      await expect(rightEmbed.getByTestId("user-message").first()).toBeVisible({ timeout: 30_000 });
+
+      // The fullscreen control shows on a phone once the draft runs past two lines.
+      await page.setViewportSize(PHONE);
+      await leftEmbed
+        .getByRole("textbox", { name: "Message agent..." })
+        .fill("First line\nSecond line\nThird line\nFourth line");
+      await leftEmbed.getByRole("button", { name: "Fullscreen", exact: true }).click();
+      await expect(leftEmbed.getByTestId("composer-fullscreen")).toBeVisible();
+      await expect(rightEmbed.getByTestId("composer-fullscreen")).toHaveCount(0);
     },
   );
 });

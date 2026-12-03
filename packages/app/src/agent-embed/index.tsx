@@ -1,6 +1,7 @@
 import { useId, useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { LocalComposerEditingScope } from "@/composer/editing-session";
 import {
   AgentPanelContent,
   type ConversationSurface,
@@ -31,7 +32,8 @@ export interface AgentEmbedProps {
  * mounted and shares the tab's observation when the agent is also open in a tab.
  *
  * Several embeds can share a screen. Like workspace panes, the one the user last pressed owns the
- * composer's key handlers, and only while its pane or screen is the one in front.
+ * composer's key handlers, and only while its pane or screen is the one in front. Each embed edits
+ * in its own composer session, even inside a workspace panel that has one of its own.
  */
 export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedProps) {
   const viewerId = `embed:${useId()}`;
@@ -61,15 +63,18 @@ export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedPr
   return (
     <View {...claimProps} style={styles.root} testID={testID}>
       <PaneFocusProvider value={focus}>
-        <RetainedChatContent>
-          <AgentPanelContent
-            serverId={serverId}
-            workspaceId={workspaceId}
-            target={target}
-            surface={surface}
-            isPaneFocused={isPaneFocused}
-          />
-        </RetainedChatContent>
+        {/* Keyed like a pane's session, which follows its target. */}
+        <LocalComposerEditingScope key={agentId}>
+          <RetainedChatContent>
+            <AgentPanelContent
+              serverId={serverId}
+              workspaceId={workspaceId}
+              target={target}
+              surface={surface}
+              isPaneFocused={isPaneFocused}
+            />
+          </RetainedChatContent>
+        </LocalComposerEditingScope>
       </PaneFocusProvider>
     </View>
   );
