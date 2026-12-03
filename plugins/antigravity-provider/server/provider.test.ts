@@ -1640,3 +1640,159 @@ it.each([
     }
   },
 );
+
+it("strips leaked Gemini turn-boundary SYSTEM_MESSAGE envelopes from live chunks and session/load replay without dropping quoted examples", async () => {
+  const leakedReplay = [
+    "Replayed lead.",
+    "user",
+    "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.",
+    "",
+    "<SYSTEM_MESSAGE>",
+    '[Message] timestamp=2026-11-25T00:25:15Z sender=saved/task-1 priority=MESSAGE_PRIORITY_HIGH content={"ok":true}',
+    "</SYSTEM_MESSAGE>",
+  ].join("\n");
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let turn = 0;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+          break;
+        case "session/load":
+          send({
+            method: "session/update",
+            params: {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(leakedReplay)} } },
+            },
+          });
+          send({
+            id,
+            result: {
+              configOptions: [
+                { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }] },
+              ],
+            },
+          });
+          send({
+            method: "session/update",
+            params: { sessionId: params.sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: [] } },
+          });
+          break;
+        case "session/prompt":
+          turn += 1;
+          if (turn === 1) {
+            for (const text of [
+              "Working on task.",
+              "\\nuser\\n",
+              "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\\n\\n",
+              "<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-11-25T00:25:15Z sender=live/task-2 priority=MESSAGE_PRIORITY_HIGH content=secret\\n</SYSTEM_MESSAGE>",
+            ]) {
+              send({
+                method: "session/update",
+                params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } },
+              });
+            }
+            send({ id, result: { stopReason: "end_turn" } });
+          } else if (turn === 2) {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: params.sessionId,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: {
+                    type: "text",
+                    text: "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\\n\\n<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-11-25T00:25:15Z sender=live/task-3 priority=MESSAGE_PRIORITY_HIGH content=only-leak",
+                  },
+                },
+              },
+            });
+            send({ id, result: { stopReason: "end_turn" } });
+          } else {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: params.sessionId,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: {
+                    type: "text",
+                    text: "\`\`\`xml\\nuser\\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\\n\\n<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-11-25T00:25:15Z sender=live/task-4 priority=MESSAGE_PRIORITY_HIGH content=quoted\\n</SYSTEM_MESSAGE>\\n\`\`\`",
+                  },
+                },
+              },
+            });
+            send({ id, result: { stopReason: "end_turn" } });
+          }
+          break;
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open-replay",
+      sessionId: "agy-leak",
+      history: "replay",
+      persistence: { version: 1, data: { conversationId: "saved-leak" } },
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+    });
+    await expect.poll(() => events.some((event) => event.type === "session.ready")).toBe(true);
+
+    for (const [id, text] of [
+      ["turn-1", "stream leak"],
+      ["turn-2", "whole leak"],
+      ["turn-3", "fenced example"],
+    ] as const) {
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "agy-leak",
+        prompt: {
+          clientMessageId: id,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text }] },
+        },
+      });
+      await expect
+        .poll(() =>
+          events.find(
+            (event) =>
+              event.type === "session.turn" &&
+              event.turnId === `acp:${id}` &&
+              event.state === "completed",
+          ),
+        )
+        .toBeDefined();
+    }
+
+    const assistantTexts = events.flatMap((event) =>
+      event.type === "timeline.item" && event.item.type === "assistant_message"
+        ? [event.item.text]
+        : [],
+    );
+    expect(assistantTexts).toEqual([
+      "Replayed lead.",
+      "Working on task.",
+      expect.stringContaining("```xml\nuser\nThe following is a <SYSTEM_MESSAGE>"),
+    ]);
+    expect(assistantTexts.some((text) => text.includes("content=secret"))).toBe(false);
+    expect(assistantTexts.some((text) => text.includes("only-leak"))).toBe(false);
+    expect(assistantTexts.some((text) => text.trim().length === 0)).toBe(false);
+  } finally {
+    await connection.close();
+  }
+});

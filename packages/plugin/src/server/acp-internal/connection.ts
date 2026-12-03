@@ -26,6 +26,7 @@ import {
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
+  AcpAssistantMessageContext,
   AcpConfigAccess,
   AcpConfigChange,
   AcpConfigureContext,
@@ -99,6 +100,20 @@ interface AcpBoundarySession {
   runtime: AcpRuntime;
   capabilities: readonly ProviderCapability[];
   mutationLane: Promise<void>;
+}
+
+interface ActiveAssistantMessage {
+  id: string;
+  messageId?: string;
+  suppressedFromTurnEnd?: boolean;
+}
+
+interface EmitAssistantMessageInput {
+  id: string;
+  rawText: string;
+  streaming: boolean;
+  messageId?: string;
+  recordForTurnEnd?: boolean;
 }
 
 export async function createAcpProviderConnection(
@@ -625,6 +640,8 @@ class AcpRuntime {
   private readonly child: ChildProcessWithoutNullStreams | null;
   private emit: (event: ProviderEvent) => void;
   private readonly messages = new Map<string, string>();
+  private readonly emittedAssistantMessages = new Map<string, string>();
+  private activeAssistantMessage: ActiveAssistantMessage | null = null;
   private readonly toolCalls = new Map<string, AcpToolCallState>();
   private mcpServerNames: readonly string[] = [];
   private readonly liveOpenToolIds = new Set<string>();
@@ -855,7 +872,10 @@ class AcpRuntime {
         }),
       );
       await this.drainNotifications();
-      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) this.replayWindow = null;
+      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) {
+        this.flushAssistantMessage();
+        this.replayWindow = null;
+      }
     } else {
       const newSession = await this.call(
         this.connection.newSession({
@@ -904,6 +924,7 @@ class AcpRuntime {
     const quietPeriod = this.options.options.acpOptions?.loadReplayQuietPeriodMs;
     if (this.replayWindow && quietPeriod && quietPeriod > 0) {
       await this.waitForLoadReplay(quietPeriod, isConnectionClosed);
+      this.flushAssistantMessage();
       this.replayWindow = "skip";
     }
     if (this.processFailed && !isConnectionClosed()) {
@@ -993,6 +1014,7 @@ class AcpRuntime {
     const prompt = toAcpPrompt(input.prompt);
     this.replayWindow = null;
     const turnId = `acp:${input.prompt.clientMessageId}`;
+    this.flushAssistantMessage();
     this.fallbackChunkIds.clear();
     this.emit({
       type: "timeline.item",
@@ -1038,6 +1060,7 @@ class AcpRuntime {
     ).then(
       async (response): Promise<void> => {
         await this.drainNotifications();
+        this.flushAssistantMessage();
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
         if (response.usage) this.recordTurnUsage(turnId, response.usage);
@@ -1778,11 +1801,15 @@ class AcpRuntime {
       update.sessionUpdate === "user_message_chunk"
     ) {
       if (update.sessionUpdate === "user_message_chunk") {
+        this.flushAssistantMessage();
         this.fallbackChunkIds.clear();
         return;
       }
       // A chunk of one kind ends every other kind's open item, whatever its
       // content or id: reasoning, then text, then reasoning again are three items.
+      if (update.sessionUpdate === "agent_thought_chunk") {
+        this.flushAssistantMessage();
+      }
       this.fallbackChunkIds.delete(
         update.sessionUpdate === "agent_message_chunk"
           ? "agent_thought_chunk"
@@ -1793,21 +1820,31 @@ class AcpRuntime {
       const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
       this.messages.set(id, text);
-      this.recordLastAssistantMessage(
-        update.sessionUpdate === "agent_message_chunk" ? text : undefined,
-      );
-      this.emit({
-        type: "timeline.item",
-        sessionId: this.options.boundarySessionId,
-        item: {
-          type: update.sessionUpdate === "agent_message_chunk" ? "assistant_message" : "reasoning",
+      if (update.sessionUpdate === "agent_message_chunk") {
+        if (this.activeAssistantMessage && this.activeAssistantMessage.id !== id) {
+          this.flushAssistantMessage();
+        }
+        const messageId = update.messageId ?? undefined;
+        this.activeAssistantMessage = { id, messageId };
+        this.emitAssistantMessage({
           id,
-          text,
-          ...(update.sessionUpdate === "agent_message_chunk"
-            ? { messageId: update.messageId ?? undefined }
-            : {}),
-        },
-      });
+          rawText: text,
+          streaming: true,
+          messageId,
+          recordForTurnEnd: true,
+        });
+      } else {
+        this.recordLastAssistantMessage(undefined);
+        this.emit({
+          type: "timeline.item",
+          sessionId: this.options.boundarySessionId,
+          item: {
+            type: "reasoning",
+            id,
+            text,
+          },
+        });
+      }
       this.noteDeferredChunk(update.sessionUpdate, wireSeq);
       return;
     }
@@ -1816,10 +1853,83 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "plan") {
+      this.flushAssistantMessage();
       this.fallbackChunkIds.clear();
       this.recordLastAssistantMessage(undefined);
     }
     this.reduceStateUpdate(update, wireSeq);
+  }
+
+  private flushAssistantMessage(): void {
+    const active = this.activeAssistantMessage;
+    if (!active) return;
+    this.activeAssistantMessage = null;
+    const rawText = this.messages.get(active.id);
+    if (rawText === undefined) return;
+    this.emitAssistantMessage({
+      id: active.id,
+      rawText,
+      streaming: false,
+      messageId: active.messageId,
+      recordForTurnEnd: !active.suppressedFromTurnEnd,
+    });
+  }
+
+  private emitAssistantMessage({
+    id,
+    rawText,
+    streaming,
+    messageId,
+    recordForTurnEnd = true,
+  }: EmitAssistantMessageInput): void {
+    const hasTransformer = this.transformers.some((transformer) => transformer.assistantMessage);
+    if (!hasTransformer) {
+      if (!streaming) return;
+      if (recordForTurnEnd) this.recordLastAssistantMessage(rawText);
+      this.emit({
+        type: "timeline.item",
+        sessionId: this.options.boundarySessionId,
+        item: {
+          type: "assistant_message",
+          id,
+          text: rawText,
+          ...(messageId ? { messageId } : {}),
+        },
+      });
+      return;
+    }
+    let text = rawText;
+    const context: AcpAssistantMessageContext = {
+      sessionId: this.options.boundarySessionId,
+      streaming,
+    };
+    for (const transformer of this.transformers) {
+      if (transformer.assistantMessage) {
+        text = transformer.assistantMessage(text, context);
+      }
+    }
+    const previous = this.emittedAssistantMessages.get(id);
+    if (previous === undefined && text.length === 0) {
+      if (!streaming && recordForTurnEnd) this.recordLastAssistantMessage(undefined);
+      return;
+    }
+    if (previous !== undefined && !text.startsWith(previous)) {
+      if (!streaming && recordForTurnEnd) this.recordLastAssistantMessage(previous);
+      return;
+    }
+    if (recordForTurnEnd) this.recordLastAssistantMessage(text);
+    if (text === previous) return;
+    this.emittedAssistantMessages.set(id, text);
+    this.emit({
+      type: "timeline.item",
+      sessionId: this.options.boundarySessionId,
+      item: {
+        type: "assistant_message",
+        id,
+        text,
+        ...(messageId ? { messageId } : {}),
+      },
+    });
   }
 
   // Historical user messages arrive only as replayed chunks; a live prompt
@@ -1827,6 +1937,7 @@ class AcpRuntime {
   private reduceUserMessageChunk(
     update: Extract<SessionUpdate, { sessionUpdate: "user_message_chunk" }>,
   ): void {
+    this.flushAssistantMessage();
     this.fallbackChunkIds.delete("agent_message_chunk");
     this.fallbackChunkIds.delete("agent_thought_chunk");
     if (update.content.type !== "text") return;
@@ -2029,7 +2140,14 @@ class AcpRuntime {
     const included = tool?.included ?? this.includesToolCall(snapshot);
     this.toolCalls.set(snapshot.id, { source, presentation: snapshot, included });
     if (!included) return;
-    if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
+    if (update.sessionUpdate === "tool_call") {
+      this.flushAssistantMessage();
+      this.fallbackChunkIds.clear();
+    } else if (this.activeAssistantMessage) {
+      // Keep buffered text across tool status updates that allow the same message to continue,
+      // while keeping lastAssistantMessage cleared unless another message chunk follows.
+      this.activeAssistantMessage.suppressedFromTurnEnd = true;
+    }
     this.recordLastAssistantMessage(undefined);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
     if (this.replayWindow === null) {
@@ -2159,6 +2277,7 @@ class AcpRuntime {
     error?: ProviderError,
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
+    this.flushAssistantMessage();
     this.fallbackChunkIds.clear();
     this.terminalizeTransientItems(state, options);
     this.finishTurnPermissions(turnId);
@@ -2204,6 +2323,7 @@ class AcpRuntime {
     active.wirePromptsInFlight += 1;
     this.scheduleDeferredSettle();
     this.replayWindow = null;
+    this.flushAssistantMessage();
     this.fallbackChunkIds.clear();
     this.emit({
       type: "timeline.item",
@@ -2234,6 +2354,7 @@ class AcpRuntime {
         ) {
           return;
         }
+        this.flushAssistantMessage();
         this.fallbackChunkIds.clear();
         active.lastPromptResponseWireSeq = null;
         active.lastAssistantMessage = undefined;
@@ -2404,6 +2525,7 @@ class AcpRuntime {
     ) {
       return;
     }
+    this.flushAssistantMessage();
     const turnFailure = this.evaluateTurnEnd(active, "end_turn");
     if (turnFailure) {
       this.finishDeferredTurn(active, { type: "fail", error: turnFailure.error });
@@ -2453,6 +2575,7 @@ class AcpRuntime {
     clientMessageId: string,
     stopReason: string,
   ): void {
+    this.flushAssistantMessage();
     if (stopReason === "cancelled") {
       this.finishDeferredTurn(active, { type: "cancel" });
       return;

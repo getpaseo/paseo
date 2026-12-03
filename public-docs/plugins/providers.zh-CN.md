@@ -654,6 +654,8 @@ export const vendorFailures: AcpTransformer = {
 
 返回 `{ state: "failed", error }` 会让这个回合失败而不是完成。`error` 包含 `message`，还可以包含 `code` 和 `diagnostic`。Paseo 会对每一个未被取消的回复调用 `turnEnd`，包括对后续提示词的回复，所以它在一个回合中可能运行多次。如果某条后续提示词失败时后面还有排队的提示词，Paseo 会用通知显示这次失败，继续发送排队的提示词，并由最后一个回复决定回合的结果。[Antigravity 转换器](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)用它处理执行器错误。
 
+使用 `assistantMessage` 在 Paseo 发出 `timeline.item` 更新前清洗或改写累计的助手文本。它接收当前助手消息的累计全文与 `context.streaming`：在仍有后续分片时为 `true`，当工具调用、思考、计划、回复结束或重放结束关闭该消息时为 `false`。`context.streaming` 为 `true` 时可以暂留存在歧义的尾部，但不得缩短已经发出的前缀；若最终返回空字符串，Paseo 会跳过发送，避免出现空白消息气泡。
+
 ## 测试与发布 {#test-and-publish}
 
 用真实的 Agent 测试 Provider，而不只是模拟的数据帧：

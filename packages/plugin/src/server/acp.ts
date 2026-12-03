@@ -101,6 +101,14 @@ export interface AcpContext {
   sessionId: string;
 }
 
+export interface AcpAssistantMessageContext extends AcpContext {
+  /**
+   * True while more chunks may still append to this assistant message. False once a different
+   * update kind, tool call, plan, reply end, or replay end closes the message.
+   */
+  streaming: boolean;
+}
+
 export interface AcpTurnEndContext extends AcpContext {
   /** The ACP `stopReason` of the reply. */
   stopReason: string;
@@ -190,6 +198,12 @@ export interface AcpTransformer {
       previous?: AcpToolCallSnapshot;
     },
   ): AcpToolCallSnapshot;
+  /**
+   * Rewrites accumulated assistant message text before Paseo emits it as a `timeline.item`.
+   * During streaming (`context.streaming === true`), a transformer that buffers an ambiguous tail
+   * must keep returning a monotonically growing prefix of the text already emitted for this item.
+   */
+  assistantMessage?(text: string, context: AcpAssistantMessageContext): string;
   /**
    * Inspects an agent reply that resolved without being canceled, before Paseo accepts it.
    * Return `{ state: "failed", error }` to report it as a failure. It can run more than once
