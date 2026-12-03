@@ -2445,7 +2445,7 @@ export class AgentManager {
     const imported = await client.importSession(
       {
         providerHandleId: input.providerHandleId,
-        cwd: input.cwd,
+        cwd: storedConfig.cwd,
       },
       { config: providerLaunchConfig, storedConfig, launchContext },
     );

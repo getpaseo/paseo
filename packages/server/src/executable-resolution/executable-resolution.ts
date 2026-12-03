@@ -8,6 +8,22 @@ import { windowsExecutableResolution } from "./windows.js";
 
 const PROBE_TIMEOUT_MS = 2000;
 
+function readEnvValue(env: ProcessEnvRecord | undefined, name: string): string | undefined {
+  if (!env) {
+    return undefined;
+  }
+  const direct = env[name];
+  if (direct !== undefined) {
+    return direct;
+  }
+  if (process.platform !== "win32") {
+    return undefined;
+  }
+  const target = name.toLowerCase();
+  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === target);
+  return key === undefined ? undefined : env[key];
+}
+
 function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
 }
@@ -41,14 +57,17 @@ async function enumerateCandidates(
   env?: ProcessEnvRecord,
   probe = true,
 ): Promise<string[]> {
-  const rawPath = env?.PATH !== undefined ? env.PATH : process.env.PATH;
+  const envPath = readEnvValue(env, "PATH");
+  const rawPath = envPath !== undefined ? envPath : process.env.PATH;
   const absolutePathDirs = extractAbsolutePathDirs(rawPath);
   if (absolutePathDirs.length === 0) {
     return [];
   }
+  const envPathExt = readEnvValue(env, "PATHEXT");
   const filteredEnv: ProcessEnvRecord = {
     ...(env ?? process.env),
     PATH: absolutePathDirs.join(delimiter),
+    ...(envPathExt !== undefined ? { PATHEXT: envPathExt } : {}),
   };
   const allowedDirs = new Set(absolutePathDirs.map(normalizeDirectory));
   const candidates =
@@ -82,7 +101,11 @@ async function enumerateCandidatesViaLibrary(
 ): Promise<string[]> {
   let candidates: string[];
   try {
-    candidates = await which(name, { all: true, path: env?.PATH, pathExt: env?.PATHEXT });
+    candidates = await which(name, {
+      all: true,
+      path: readEnvValue(env, "PATH"),
+      pathExt: readEnvValue(env, "PATHEXT"),
+    });
   } catch (error) {
     // `which` throws ENOENT when the command is absent from PATH.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -221,7 +244,7 @@ export async function findExecutable(
       enumeratePathCandidates: (command) => enumerateCandidates(command, env, probe),
       probeExecutable: checkCandidate,
       exists: existsSync,
-      localAppData: env?.LOCALAPPDATA,
+      localAppData: readEnvValue(env, "LOCALAPPDATA"),
       probeTimeoutMs,
     });
   }

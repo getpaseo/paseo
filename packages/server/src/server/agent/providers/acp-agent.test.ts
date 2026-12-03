@@ -33,6 +33,7 @@ import {
   deriveModelDefinitionsFromACP,
   deriveModesFromACP,
   mapACPUsage,
+  normalizeACPListedCwd,
   resolveACPModeSelection,
   resolveACPModelSelection,
   summarizeACPRequestError,
@@ -6606,6 +6607,103 @@ lines.on("line", (line) => {
       resolvePrompt({ stopReason: "cancelled" });
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("ACP Windows cwd normalization, launch resolution, and probe extension notifications", () => {
+  test("normalizeACPListedCwd strips Windows leading-slash drive letters and decodes file:// URIs", () => {
+    expect(normalizeACPListedCwd("/C:/Workspace/my-repo", "win32")).toBe("C:\\Workspace\\my-repo");
+    expect(normalizeACPListedCwd("/C:/Workspace/my-repo", "linux")).toBe("/C:/Workspace/my-repo");
+    expect(
+      normalizeACPListedCwd("file:///C:/Workspace/AI%20Agent%E5%BC%80%E5%8F%91", "win32"),
+    ).toBe("C:\\Workspace\\AI Agent开发");
+    expect(normalizeACPListedCwd("C:\\Workspace\\100%20done", "win32")).toBe(
+      "C:\\Workspace\\100%20done",
+    );
+  });
+
+  test("GenericACPAgentClient reports a clear command-not-found error instead of spawning cmd.exe", async () => {
+    const client = new GenericACPAgentClient({
+      logger: createTestLogger(),
+      providerId: "cursor",
+      label: "Cursor",
+      command: ["paseo-missing-cursor-agent-cli", "acp"],
+    });
+    await expect(client.listImportableSessions()).rejects.toThrow(
+      "cursor command 'paseo-missing-cursor-agent-cli' not found",
+    );
+  });
+
+  test("ACPAgentClient replace override does not append defaultCommand args and reports the override command when missing", async () => {
+    class TestLaunchClient extends ACPAgentClient {
+      async resolveForTest() {
+        return await this.resolveLaunchCommand();
+      }
+    }
+
+    const client = new TestLaunchClient({
+      provider: "copilot",
+      logger: createTestLogger(),
+      defaultCommand: ["copilot", "--acp"],
+      defaultModes: [],
+      runtimeSettings: {
+        command: { mode: "replace", argv: [process.execPath, "--custom-acp"] },
+      },
+    });
+    const resolved = await client.resolveForTest();
+    expect(resolved.args).toEqual(["--custom-acp"]);
+
+    const missingOverrideClient = new TestLaunchClient({
+      provider: "copilot",
+      logger: createTestLogger(),
+      defaultCommand: ["copilot", "--acp"],
+      defaultModes: [],
+      runtimeSettings: {
+        command: { mode: "replace", argv: ["paseo-missing-override-bin", "--custom"] },
+      },
+    });
+    await expect(missingOverrideClient.resolveForTest()).rejects.toThrow(
+      "copilot command 'paseo-missing-override-bin' not found",
+    );
+  });
+
+  test("probe client accepts vendor extension notifications without Method not found errors", async () => {
+    const client = new GenericACPAgentClient({
+      logger: createTestLogger(),
+      providerId: "grok",
+      label: "Grok",
+      command: [
+        process.execPath,
+        "-e",
+        `
+          const readline = require("node:readline");
+          const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+          readline.createInterface({ input: process.stdin }).on("line", (line) => {
+            const req = JSON.parse(line);
+            if (req.method === "initialize") {
+              send({ method: "_x.ai/mcp/servers_updated", params: { mcpServers: [] } });
+              send({ id: req.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { list: {} } } } });
+            } else if (req.method === "session/list") {
+              send({ method: "_x.ai/models/update", params: { currentModelId: "grok-4.7" } });
+              send({ id: req.id, result: { sessions: [{ sessionId: "grok-1", cwd: process.cwd(), title: "Grok session", updatedAt: "2026-12-03T10:00:00Z" }] } });
+            }
+          });
+        `,
+      ],
+    });
+    const stderrSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const sessions = await client.listImportableSessions();
+      expect(sessions).toEqual([
+        expect.objectContaining({
+          providerHandleId: "grok-1",
+          title: "Grok session",
+        }),
+      ]);
+      expect(stderrSpy).not.toHaveBeenCalled();
+    } finally {
+      stderrSpy.mockRestore();
     }
   });
 });

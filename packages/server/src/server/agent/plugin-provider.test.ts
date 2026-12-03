@@ -2053,6 +2053,83 @@ describe("PluginAgentClientRegistry", () => {
     await registry.shutdown();
   });
 
+  test("advertises session listing before first connect and skips uninstalled default command plugins", async () => {
+    let connectCount = 0;
+    const harness = createProviderHarness({
+      capabilities: ["session.list", "session.persistence"],
+      handleInput(input, emit) {
+        if (input.type !== "sessions") return false;
+        emit({
+          type: "sessions",
+          requestId: input.requestId,
+          sessions: [
+            {
+              persistence: { version: 1, data: { sessionId: "cold-1" } },
+              cwd: process.cwd(),
+              title: "Cold start session",
+              updatedAt: "2026-12-03T12:00:00Z",
+            },
+          ],
+        });
+        return true;
+      },
+    });
+    const installedRegistration = {
+      ...harness.registration,
+      id: "cold-installed-plugin",
+      command: [process.execPath, "--version"] as const,
+      async connect(request: Parameters<typeof harness.registration.connect>[0]) {
+        connectCount += 1;
+        return await harness.registration.connect(request);
+      },
+    };
+    const missingDefaultRegistration = {
+      ...harness.registration,
+      id: "cold-missing-plugin",
+      command: ["paseo-definitely-missing-builtin-cli", "acp"] as const,
+      async connect(request: Parameters<typeof harness.registration.connect>[0]) {
+        connectCount += 1;
+        return await harness.registration.connect(request);
+      },
+    };
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([installedRegistration, missingDefaultRegistration]);
+    try {
+      const installedClient = registry.clients()[installedRegistration.id]!;
+      const missingClient = registry.clients()[missingDefaultRegistration.id]!;
+
+      // Before first connect, both optimistically advertise session listing so Import Session does not skip them.
+      expect(installedClient.capabilities.supportsSessionListing).toBe(true);
+      expect(missingClient.capabilities.supportsSessionListing).toBe(true);
+
+      // Uninstalled default-command plugin returns [] cleanly without connecting or erroring.
+      await expect(missingClient.listImportableSessions?.()).resolves.toEqual([]);
+      expect(connectCount).toBe(0);
+
+      // Installed on-demand plugin connects lazily and returns its sessions on first Import Session call.
+      const listed = await installedClient.listImportableSessions?.();
+      expect(connectCount).toBe(1);
+      expect(listed).toEqual([
+        expect.objectContaining({
+          title: "Cold start session",
+          cwd: process.cwd(),
+        }),
+      ]);
+
+      // An explicit missing override still surfaces an error instead of returning [].
+      const definition = registry.definitions()[missingDefaultRegistration.id];
+      if (!definition) throw new Error("Expected plugin definition");
+      const overrideClient = definition.createClient(createTestLogger(), {
+        command: { mode: "replace", argv: ["paseo-explicit-missing-override", "acp"] },
+      });
+      await expect(overrideClient.listImportableSessions?.()).rejects.toThrow(
+        /paseo-explicit-missing-override not found on PATH/,
+      );
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("terminalizes an active turn exactly once when its plugin provider is removed", async () => {
     const harness = createProviderHarness({ completeTurn: false });
     const registry = new PluginAgentClientRegistry(createTestLogger());
