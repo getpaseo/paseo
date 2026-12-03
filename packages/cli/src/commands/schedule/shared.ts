@@ -222,7 +222,7 @@ export function parseScheduleCreateInput(options: {
   });
 
   const maxRuns =
-    options.maxRuns === undefined ? undefined : parsePositiveInt(options.maxRuns, "--max-runs");
+    options.maxRuns === undefined ? undefined : requireScheduleMaxRuns(options.maxRuns);
   const expiresAt =
     options.expiresIn === undefined
       ? undefined
@@ -375,7 +375,7 @@ function parseUpdateMaxRuns(options: ScheduleUpdateOptionsInput): number | null 
     return null;
   }
   if (options.maxRuns !== undefined) {
-    return parsePositiveInt(options.maxRuns, "--max-runs");
+    return requireScheduleMaxRuns(options.maxRuns);
   }
   return undefined;
 }
@@ -454,12 +454,19 @@ function buildNewAgentConfigPatch(
   return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
-function parsePositiveInt(value: string, flag: string): number {
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+export function parseMaxRuns(value: string): number | null {
+  const parsed = Number(value);
+  return /^\+?\d+$/.test(value.trim()) && Number.isSafeInteger(parsed) && parsed > 0
+    ? parsed
+    : null;
+}
+
+function requireScheduleMaxRuns(value: string): number {
+  const parsed = parseMaxRuns(value);
+  if (parsed === null) {
     throw {
       code: "INVALID_INTEGER",
-      message: `${flag} must be a positive integer`,
+      message: "--max-runs must be a positive integer",
     } satisfies CommandError;
   }
   return parsed;

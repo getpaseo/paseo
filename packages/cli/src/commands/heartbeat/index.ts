@@ -5,6 +5,7 @@ import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { parseDuration } from "../../utils/duration.js";
 import {
   connectScheduleClient,
+  parseMaxRuns,
   toScheduleCommandError,
   toScheduleRow,
   type ScheduleRow,
@@ -66,8 +67,8 @@ async function runCreateHeartbeat(
   }
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const maxRuns = options.maxRuns ? Number.parseInt(options.maxRuns, 10) : undefined;
-    if (maxRuns !== undefined && (!Number.isSafeInteger(maxRuns) || maxRuns <= 0)) {
+    const maxRuns = options.maxRuns === undefined ? undefined : parseMaxRuns(options.maxRuns);
+    if (maxRuns === null) {
       throw new Error("--max-runs must be a positive integer");
     }
     const payload = await client.scheduleCreate({

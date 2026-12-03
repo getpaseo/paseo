@@ -173,6 +173,25 @@ try {
     assert.strictEqual(initial.maxRuns, 3);
     assert.strictEqual(typeof initial.expiresAt, "string");
 
+    const invalidUpdate = await ctx.paseo([
+      "schedule",
+      "update",
+      id,
+      "--max-runs",
+      "2.5",
+      "--json",
+    ]);
+    assert.equal(invalidUpdate.exitCode, 1, invalidUpdate.stdout);
+    assert.equal(JSON.parse(invalidUpdate.stderr).error.code, "INVALID_INTEGER");
+    assert.equal((await inspect()).maxRuns, initial.maxRuns);
+
+    const invalidHeartbeat = await ctx.paseo(
+      ["heartbeat", "create", "Review", "--cron", "0 0 1 1 *", "--max-runs", "2,000", "--json"],
+      { env: { PASEO_AGENT_ID: "00000000-0000-4000-8000-000000000001" } },
+    );
+    assert.equal(invalidHeartbeat.exitCode, 1, invalidHeartbeat.stdout);
+    assert.equal(JSON.parse(invalidHeartbeat.stderr).error.code, "HEARTBEAT_CREATE_FAILED");
+
     const renamed = await ctx.paseo([
       "schedule",
       "update",
