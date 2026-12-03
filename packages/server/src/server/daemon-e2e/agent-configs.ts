@@ -45,6 +45,13 @@ export const agentConfigs = {
       ask: "https://agentclientprotocol.com/protocol/session-modes#agent",
     },
   },
+  atomcode: {
+    provider: "atomcode",
+    modes: {
+      full: "bypass",
+      ask: "build",
+    },
+  },
   opencode: {
     provider: "opencode",
     model: "opencode/big-pickle",

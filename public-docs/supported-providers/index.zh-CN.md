@@ -13,6 +13,7 @@ Paseo 运行由你在 daemon 主机上安装并登录的编程 Agent。关于 Pa
 Paseo 为以下每个 Agent 都提供了集成。大多数 Agent 在你安装并登录 CLI 后会自动出现在 Paseo 中。打开对应 Provider 的页面可查看安装步骤和默认设置。
 
 - [Antigravity](/docs/supported-providers/antigravity)：通过你已安装的 `agy` CLI 经由 ACP 运行。
+- [AtomCode](/docs/supported-providers/atomcode)：通过你已安装的 `atomcode` CLI 经由 ACP 运行。
 - [Claude Code](/docs/supported-providers/claude-code)：Anthropic 的编程 Agent。
 - [Codex](/docs/supported-providers/codex)：OpenAI 的工作区 Agent。
 - [fx](/docs/supported-providers/fx)：Vercel Labs 的编程 Agent（从设置中添加）。

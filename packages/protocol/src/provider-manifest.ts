@@ -147,6 +147,38 @@ const OPENCODE_MODES: AgentProviderModeDefinition[] = [
   },
 ];
 
+const ATOMCODE_MODES: AgentProviderModeDefinition[] = [
+  {
+    id: "build",
+    label: "Build",
+    description: "Standard mode; approves each tool request",
+    icon: "Shield",
+    colorTier: "moderate",
+  },
+  {
+    id: "accept_edits",
+    label: "AcceptEdits",
+    description: "Automatically approves file edits within the working directory",
+    icon: "ShieldAlert",
+    colorTier: "moderate",
+  },
+  {
+    id: "bypass",
+    label: "Auto",
+    description: "Runs without approval prompts",
+    icon: "ShieldOff",
+    colorTier: "dangerous",
+    isUnattended: true,
+  },
+  {
+    id: "plan",
+    label: "Plan",
+    description: "Read-only planning mode",
+    icon: "ShieldEllipsis",
+    colorTier: "planning",
+  },
+];
+
 export const OMP_MODES: AgentProviderModeDefinition[] = [
   {
     id: "full",
@@ -234,6 +266,15 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
     catalogRefresh: "on_demand",
     defaultModeId: "https://agentclientprotocol.com/protocol/session-modes#agent",
     modes: COPILOT_MODES,
+  },
+  {
+    id: "atomcode",
+    label: "AtomCode",
+    description: "AtomCode coding agent via Agent Client Protocol with dynamic modes and MCP",
+    docsUrl: "https://paseo.sh/docs/supported-providers/atomcode",
+    catalogRefresh: "on_demand",
+    defaultModeId: "build",
+    modes: ATOMCODE_MODES,
   },
   {
     id: "opencode",

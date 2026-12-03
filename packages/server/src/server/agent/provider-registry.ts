@@ -33,6 +33,7 @@ import type {
   ProviderProfileModel,
   ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
+import { AtomCodeACPAgentClient } from "./providers/atomcode-acp-agent.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
 import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
 import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
@@ -172,6 +173,7 @@ const PROVIDER_CONTRACTS: Record<string, ProviderContract> = {
   claude: { supportsExactMcpPreapproval: true, supportsLaunchWrap: true },
   codex: { supportsExactMcpPreapproval: true, supportsLaunchWrap: true },
   copilot: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true },
+  atomcode: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true },
   opencode: { supportsExactMcpPreapproval: true, supportsLaunchWrap: true },
   pi: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true },
   omp: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true },
@@ -227,6 +229,11 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
     }),
   copilot: (logger, runtimeSettings) =>
     new CopilotACPAgentClient({
+      logger,
+      runtimeSettings,
+    }),
+  atomcode: (logger, runtimeSettings) =>
+    new AtomCodeACPAgentClient({
       logger,
       runtimeSettings,
     }),

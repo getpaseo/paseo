@@ -15,6 +15,7 @@ Paseo runs coding agents that you install and sign in to on your daemon host. Fo
 Paseo ships an integration for each of these agents. Most appear in Paseo automatically after you install and sign in to the CLI. Open a provider page for setup steps and defaults.
 
 - [Antigravity](/docs/supported-providers/antigravity), runs through your installed `agy` CLI over ACP.
+- [AtomCode](/docs/supported-providers/atomcode), runs through your installed `atomcode` CLI over ACP.
 - [Claude Code](/docs/supported-providers/claude-code), Anthropic's coding agent.
 - [Codex](/docs/supported-providers/codex), OpenAI's workspace agent.
 - [fx](/docs/supported-providers/fx), Vercel Labs' coding agent (add from Settings).
