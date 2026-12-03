@@ -114,10 +114,18 @@ export class MessageReceipts {
     if (await this.isDelivered(key, fingerprint, legacyFingerprints)) return;
     const receipt = { fingerprint, agentId: input.agentId };
     let pending: Promise<void> | null = null;
-    const outcome = await input.send(() => {
-      pending ??= writeJsonFileAtomic(file, { ...receipt, state: "pending" });
-      return pending;
-    });
+    const outcome = await input
+      .send(() => {
+        pending ??= writeJsonFileAtomic(file, { ...receipt, state: "pending" });
+        return pending;
+      })
+      .catch((error: unknown) => {
+        // An aborted wait after dispatch leaves the provider outcome unknown.
+        if (pending && error instanceof Error && error.name === "AbortError") {
+          throw new Error("agent_request_outcome_unknown", { cause: error });
+        }
+        throw error;
+      });
     if (outcome !== "queued") {
       await writeJsonFileAtomic(file, { ...receipt, state: "completed" });
     }

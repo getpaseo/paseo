@@ -7807,3 +7807,66 @@ describe("session agent_update and agent_stream ordering", () => {
     }
   });
 });
+
+test("reports a direct send with a pending receipt as ambiguous when turn start times out", async () => {
+  mkdirSync(".artifacts", { recursive: true });
+  const receiptDir = mkdtempSync(resolvePath(".artifacts", "direct-timeout-"));
+  const messages: SessionOutboundMessage[] = [];
+  const providerReceivedPrompt = deferred<void>();
+  const releaseProvider = deferred<void>();
+  const session = createSessionForTest({
+    messages,
+    messageReceipts: new MessageReceipts(receiptDir),
+    paseoHome: receiptDir,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getAgent: (id: string) => ({
+        id,
+        provider: "claude",
+        status: "idle",
+        config: { title: "Test agent" },
+      }),
+      hasInFlightRun: () => false,
+      tryRunOutOfBand: async () => false,
+      reloadStalePluginSession: async () => undefined,
+      streamAgent: async function* () {
+        providerReceivedPrompt.resolve();
+        await releaseProvider.promise;
+        yield { type: "turn_completed", provider: "claude", turnId: "late-turn" };
+      },
+    },
+  });
+  const request = {
+    type: "send_agent_message_request" as const,
+    requestId: "direct-timeout",
+    agentId: "agent-1",
+    text: "Run once",
+    messageId: "direct-timeout-message",
+  };
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const send = session.handleMessage(request);
+    await Promise.race([
+      providerReceivedPrompt.promise,
+      send.then(() => {
+        throw new Error(JSON.stringify(findByType(messages, "send_agent_message_response")));
+      }),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await send;
+    const initialResponse = findByType(messages, "send_agent_message_response");
+    messages.length = 0;
+    await session.handleMessage({ ...request, requestId: "direct-timeout-retry" });
+    expect(findByType(messages, "send_agent_message_response")?.payload.error).toBe(
+      "agent_request_outcome_unknown",
+    );
+    expect(initialResponse?.payload.error).toBe("agent_request_outcome_unknown");
+  } finally {
+    releaseProvider.resolve();
+    vi.useRealTimers();
+    await session.cleanup();
+    rmSync(receiptDir, { recursive: true, force: true });
+  }
+});
