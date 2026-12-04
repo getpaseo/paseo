@@ -8,19 +8,36 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const requireFromTest = createRequire(import.meta.url);
+
+function parseBooleanEntitlementKeys(plistPath: string): string[] {
+  const xml = readFileSync(plistPath, "utf8");
+  const keys: string[] = [];
+  const pattern = /<key>([^<]+)<\/key>\s*<(true|false)\/>/g;
+  for (const match of xml.matchAll(pattern)) {
+    if (match[2] === "true") {
+      keys.push(match[1]!);
+    }
+  }
+  return keys.sort();
+}
 
 function writeExecutable(filePath: string, contents: string): void {
   writeFileSync(filePath, contents, "utf8");
   chmodSync(filePath, 0o755);
 }
 
-function createFakeMacBundle(options: { includeHelper: boolean }): {
+function createFakeMacBundle(options: {
+  includePluginHelper: boolean;
+  includeGenericHelper?: boolean;
+}): {
   root: string;
   shimPath: string;
 } {
@@ -30,13 +47,21 @@ function createFakeMacBundle(options: { includeHelper: boolean }): {
   const resourcesPath = join(contentsPath, "Resources");
   const shimPath = join(resourcesPath, "bin", "paseo");
   const mainPath = join(contentsPath, "MacOS", "Paseo");
-  const helperPath = join(
+  const genericHelperPath = join(
     contentsPath,
     "Frameworks",
     "Paseo Helper.app",
     "Contents",
     "MacOS",
     "Paseo Helper",
+  );
+  const pluginHelperPath = join(
+    contentsPath,
+    "Frameworks",
+    "Paseo Helper (Plugin).app",
+    "Contents",
+    "MacOS",
+    "Paseo Helper (Plugin)",
   );
 
   mkdirSync(dirname(shimPath), { recursive: true });
@@ -46,13 +71,18 @@ function createFakeMacBundle(options: { includeHelper: boolean }): {
 
   writeExecutable(mainPath, "#!/bin/sh\necho main-executable\n");
 
-  if (options.includeHelper) {
-    mkdirSync(dirname(helperPath), { recursive: true });
+  if (options.includeGenericHelper) {
+    mkdirSync(dirname(genericHelperPath), { recursive: true });
+    writeExecutable(genericHelperPath, "#!/bin/sh\necho generic-helper-executable\n");
+  }
+
+  if (options.includePluginHelper) {
+    mkdirSync(dirname(pluginHelperPath), { recursive: true });
     writeExecutable(
-      helperPath,
+      pluginHelperPath,
       [
         "#!/bin/sh",
-        'printf "helper env=%s/%s cli=%s\\n" "$ELECTRON_RUN_AS_NODE" "$PASEO_NODE_ENV" "$PASEO_CLI"',
+        'printf "plugin-helper env=%s/%s cli=%s\\n" "$ELECTRON_RUN_AS_NODE" "$PASEO_NODE_ENV" "$PASEO_CLI"',
         'printf "args=%s\\n" "$*"',
         "",
       ].join("\n"),
@@ -143,38 +173,179 @@ describe("desktop packaging", () => {
     }
   });
 
-  it("launches the packaged macOS CLI through Helper instead of the main app executable", () => {
+  it("launches the packaged macOS CLI through Helper (Plugin) instead of the main app or generic Helper", () => {
     if (process.platform === "win32") return;
 
-    const bundle = createFakeMacBundle({ includeHelper: true });
+    const bundle = createFakeMacBundle({
+      includePluginHelper: true,
+      includeGenericHelper: true,
+    });
     try {
       const result = spawnSync(bundle.shimPath, ["--version"], { encoding: "utf8" });
 
       expect(result.status).toBe(0);
-      expect(result.stdout).toContain(`helper env=1/production cli=${bundle.shimPath}`);
+      expect(result.stdout).toContain(`plugin-helper env=1/production cli=${bundle.shimPath}`);
       expect(result.stdout).toContain("node-entrypoint-runner.js");
       expect(result.stdout).toContain("node-script");
       expect(result.stdout).toContain("@getpaseo/cli/dist/index.js");
       expect(result.stdout).toContain("--version");
       expect(result.stdout).not.toContain("main-executable");
+      expect(result.stdout).not.toContain("generic-helper-executable");
     } finally {
       rmSync(bundle.root, { recursive: true, force: true });
     }
   });
 
-  it("fails packaged macOS CLI startup when Helper is missing", () => {
+  it("fails packaged macOS CLI startup when Helper (Plugin) is missing", () => {
     if (process.platform === "win32") return;
 
-    const bundle = createFakeMacBundle({ includeHelper: false });
+    const bundle = createFakeMacBundle({
+      includePluginHelper: false,
+      includeGenericHelper: true,
+    });
     try {
       const result = spawnSync(bundle.shimPath, ["--version"], { encoding: "utf8" });
 
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("Bundled Paseo Helper executable not found");
+      expect(result.stderr).toContain("Bundled Paseo Helper (Plugin) executable not found");
       expect(result.stdout).not.toContain("main-executable");
+      expect(result.stdout).not.toContain("generic-helper-executable");
     } finally {
       rmSync(bundle.root, { recursive: true, force: true });
     }
+  });
+
+  it("scopes macOS disable-library-validation to Helper (Plugin) while keeping main app and other helpers library-validated", () => {
+    const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
+    expect(config).toContain("hardenedRuntime: true");
+    expect(config).toContain("sign: ./scripts/mac-sign.js");
+    expect(config).toContain("entitlements: build/entitlements.mac.plist");
+    expect(config).toContain("entitlementsInherit: build/entitlements.mac.inherit.plist");
+
+    const appEntitlements = parseBooleanEntitlementKeys(
+      join(packageRoot, "build", "entitlements.mac.plist"),
+    );
+    const inheritEntitlements = parseBooleanEntitlementKeys(
+      join(packageRoot, "build", "entitlements.mac.inherit.plist"),
+    );
+    const pluginEntitlements = parseBooleanEntitlementKeys(
+      join(packageRoot, "build", "entitlements.mac.plugin.plist"),
+    );
+
+    expect(appEntitlements).toEqual([
+      "com.apple.security.cs.allow-jit",
+      "com.apple.security.device.audio-input",
+    ]);
+    expect(appEntitlements).not.toContain("com.apple.security.cs.disable-library-validation");
+    expect(appEntitlements).not.toContain("com.apple.security.cs.allow-unsigned-executable-memory");
+
+    expect(inheritEntitlements).toEqual(["com.apple.security.cs.allow-jit"]);
+    expect(inheritEntitlements).not.toContain("com.apple.security.cs.disable-library-validation");
+    expect(inheritEntitlements).not.toContain("com.apple.security.device.audio-input");
+
+    expect(pluginEntitlements).toEqual([
+      "com.apple.security.cs.allow-jit",
+      "com.apple.security.cs.allow-unsigned-executable-memory",
+      "com.apple.security.cs.disable-library-validation",
+    ]);
+    for (const key of pluginEntitlements) {
+      expect(key).not.toMatch(/^com\.apple\.security\.(device|personal-information|automation)\./);
+    }
+  });
+
+  it("assigns per-helper macOS entitlements via scripts/mac-sign.js", async () => {
+    const macSign = requireFromTest(join(packageRoot, "scripts", "mac-sign.js")) as {
+      default: (opts: unknown) => Promise<void>;
+      sign: (opts: unknown) => Promise<void>;
+      DEFAULT_ENTITLEMENTS: { app: string; inherit: string; pluginHelper: string };
+      createMacSignOptions: (opts: {
+        app: string;
+        platform: string;
+        optionsForFile?: (filePath: string) => Record<string, unknown>;
+      }) => {
+        optionsForFile?: (filePath: string) => Record<string, unknown>;
+      };
+      signMacAppWith: (
+        opts: { app: string; platform: string },
+        deps: {
+          signAsync: (opts: unknown) => Promise<void>;
+          sleep: (ms: number) => Promise<void>;
+          maxAttempts?: number;
+          baseDelayMs?: number;
+        },
+      ) => Promise<void>;
+    };
+
+    expect(macSign.default).toBe(macSign.sign);
+
+    const appPath = "/tmp/release/mac-arm64/Paseo.app";
+    const signOpts = macSign.createMacSignOptions({
+      app: appPath,
+      platform: "darwin",
+      optionsForFile: () => ({
+        hardenedRuntime: true,
+        timestamp: "http://timestamp.apple.com/ts01",
+        additionalArguments: ["--strict"],
+      }),
+    });
+
+    const forFile = (relativePath: string) =>
+      signOpts.optionsForFile!(relativePath ? join(appPath, relativePath) : appPath);
+
+    expect(forFile("")).toEqual({
+      hardenedRuntime: true,
+      timestamp: "http://timestamp.apple.com/ts01",
+      additionalArguments: ["--strict"],
+      entitlements: macSign.DEFAULT_ENTITLEMENTS.app,
+    });
+    expect(forFile("Contents/MacOS/Paseo").entitlements).toBe(macSign.DEFAULT_ENTITLEMENTS.app);
+
+    expect(forFile("Contents/Frameworks/Paseo Helper (Plugin).app").entitlements).toBe(
+      macSign.DEFAULT_ENTITLEMENTS.pluginHelper,
+    );
+    expect(
+      forFile("Contents/Frameworks/Paseo Helper (Plugin).app/Contents/MacOS/Paseo Helper (Plugin)")
+        .entitlements,
+    ).toBe(macSign.DEFAULT_ENTITLEMENTS.pluginHelper);
+
+    for (const libraryValidatedPath of [
+      "Contents/Frameworks/Paseo Helper.app",
+      "Contents/Frameworks/Paseo Helper.app/Contents/MacOS/Paseo Helper",
+      "Contents/Frameworks/Paseo Helper (GPU).app",
+      "Contents/Frameworks/Paseo Helper (GPU).app/Contents/MacOS/Paseo Helper (GPU)",
+      "Contents/Frameworks/Paseo Helper (Renderer).app",
+      "Contents/Frameworks/Paseo Helper (Renderer).app/Contents/MacOS/Paseo Helper (Renderer)",
+      "Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt",
+      "Contents/Resources/app.asar.unpacked/Paseo Helper (Plugin).app/Contents/MacOS/fake",
+    ]) {
+      expect(forFile(libraryValidatedPath).entitlements, libraryValidatedPath).toBe(
+        macSign.DEFAULT_ENTITLEMENTS.inherit,
+      );
+    }
+
+    const masOpts = { app: appPath, platform: "mas" };
+    expect(macSign.createMacSignOptions(masOpts)).toBe(masOpts);
+
+    let attempts = 0;
+    const sleeps: number[] = [];
+    await macSign.signMacAppWith(
+      { app: appPath, platform: "darwin" },
+      {
+        signAsync: async () => {
+          attempts += 1;
+          if (attempts < 3) {
+            throw new Error("The timestamp service is not available.");
+          }
+        },
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+        maxAttempts: 4,
+        baseDelayMs: 100,
+      },
+    );
+    expect(attempts).toBe(3);
+    expect(sleeps).toEqual([100, 200]);
   });
 });
 
