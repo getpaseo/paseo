@@ -562,6 +562,19 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
         state: "queued",
       }),
     ]);
+
+    await store.clearHeld("agent-1");
+    expect(
+      (await store.listByRecipient("agent-1")).map((item) => ({
+        id: item.id,
+        held: item.held,
+        urgency: item.urgency,
+        state: item.state,
+      })),
+    ).toEqual([
+      { id: "m1", held: false, urgency: null, state: "dispatching" },
+      { id: "m2", held: false, urgency: null, state: "queued" },
+    ]);
   });
 
   test("promote promotes FIFO prefix 0..k, clears held, and reports not_found / already_dispatching", async () => {

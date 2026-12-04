@@ -43,6 +43,7 @@ jobs:
       browser: ${{ steps.filter.outputs.browser }}
       relay: ${{ steps.filter.outputs.relay }}
       cli: ${{ steps.filter.outputs.cli }}
+      website: ${{ steps.filter.outputs.website }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -163,12 +164,11 @@ jobs:
       - name: Run plugin SDK tests
         run: npm run test --workspace=@getpaseo/plugin
 
-  # The locked Playwright installers do not support ubuntu-latest's Ubuntu 26.04.
   typecheck:
     name: typecheck
     needs: changes
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.quality != 'false') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -194,6 +194,32 @@ jobs:
 
       - name: Typecheck all packages
         run: npm run typecheck
+
+      - name: Verify public package contents
+        run: |
+          npm pack --dry-run --ignore-scripts --workspace=@getpaseo/protocol
+          npm pack --dry-run --ignore-scripts --workspace=@getpaseo/client
+          npm pack --dry-run --ignore-scripts --workspace=@getpaseo/server
+
+  # The locked Playwright installers do not support ubuntu-latest's Ubuntu 26.04.
+  website-tests:
+    name: website-tests
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.website != 'false') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: node scripts/npm-retry.mjs ci
+
+      - name: Build protocol
+        run: npm run build:protocol
 
       - name: Run website tests
         run: npx vitest run packages/website/src --bail=1
@@ -222,7 +248,7 @@ jobs:
             cp "${archive_debs[@]}" ~/website-browser-debs/
           fi
 
-      - name: Verify website mockups
+      - name: Run website E2E tests
         run: npm run test:e2e --workspace=@getpaseo/website
 
       - name: Upload website test artifacts
@@ -230,15 +256,11 @@ jobs:
         if: failure()
         with:
           name: website-playwright-results
-          path: packages/website/test-results/
+          path: |
+            packages/website/test-results/
+            packages/website/playwright-report/
           if-no-files-found: ignore
           retention-days: 7
-
-      - name: Verify public package contents
-        run: |
-          npm pack --dry-run --ignore-scripts --workspace=@getpaseo/protocol
-          npm pack --dry-run --ignore-scripts --workspace=@getpaseo/client
-          npm pack --dry-run --ignore-scripts --workspace=@getpaseo/server
 
   server-tests-ubuntu:
     name: server-tests (ubuntu-latest)

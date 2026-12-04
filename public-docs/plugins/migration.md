@@ -228,7 +228,7 @@ Plugins built against an older SDK keep receiving `timeline: []` until removal a
 
 `openPanel` is deprecated and keeps working until removal after 2027-05-01. Open panels through the
 [workspace layout](./reference.md#workspace-layout) handle, and declare `requirements.paseo` as
-`>=0.18.3` when you do.
+`>=0.19.0` when you do.
 
 `openPanel` also shows the workspace. The handle only arranges it. From a screen or another place
 outside the workspace, call `navigation.openWorkspace` after `open`.

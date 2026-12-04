@@ -301,6 +301,20 @@ export function useMobilePanelsRuntime(): MobilePanelsRuntime {
   return context;
 }
 
+/**
+ * The panel pans a surface inside the panels can block. A sheet portaled above the panels has none.
+ */
+export function useMobilePanelGestureRefs(): readonly RefObject<GestureType | undefined>[] {
+  const context = useContext(MobilePanelsContext);
+  const leftOpen = context?.leftOpenGestureRef;
+  const leftClose = context?.leftCloseGestureRef;
+  const rightOpen = context?.rightOpenGestureRef;
+  return useMemo(
+    () => (leftOpen && leftClose && rightOpen ? [leftOpen, leftClose, rightOpen] : []),
+    [leftOpen, leftClose, rightOpen],
+  );
+}
+
 /** The resolved left sidebar width shared by the dock, the overlay, and their gestures. */
 export function useLeftPanelWidth(): number {
   return useMobilePanelsRuntime().leftPanelWidth;
