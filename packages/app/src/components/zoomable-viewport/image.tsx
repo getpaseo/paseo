@@ -84,9 +84,9 @@ export function ZoomableImage({
       <ViewportImage
         // No transition, so the image appears together with its toolbar.
         transition={null}
-        // Android decodes to the fitted layout size by default. Pinching scales that same bitmap.
-        allowDownscaling={Platform.OS !== "android"}
-        contentFit="contain"
+        // The viewport already fits the image's aspect ratio. On Android, fill selects
+        // Expo Image's bitmap size cap while preserving detail below that cap for zoom.
+        contentFit={Platform.OS === "android" ? "fill" : "contain"}
         onError={onError}
         onLoad={handleLoad}
         source={source}
