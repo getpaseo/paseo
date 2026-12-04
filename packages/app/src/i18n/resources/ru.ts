@@ -1495,6 +1495,8 @@ export const ru: TranslationResources = {
         unpin: "Открепить",
         select: "Выбрать",
         archive: "Архивировать",
+        openBeside: "Открыть рядом",
+        closeSplitView: "Закрыть разделённый вид",
         archiveWorkspace: "Архивировать рабочее пространство",
         hideFromSidebar: "Скрыть на боковой панели",
         archiving: "Архивирование...",

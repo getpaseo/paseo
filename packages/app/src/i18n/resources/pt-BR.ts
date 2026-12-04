@@ -1502,6 +1502,8 @@ export const ptBR: TranslationResources = {
         unpin: "Desafixar",
         select: "Selecionar",
         archive: "Arquivar",
+        openBeside: "Abrir ao lado",
+        closeSplitView: "Fechar visualização dividida",
         archiveWorkspace: "Arquivar workspace",
         hideFromSidebar: "Ocultar da barra lateral",
         archiving: "Arquivando...",

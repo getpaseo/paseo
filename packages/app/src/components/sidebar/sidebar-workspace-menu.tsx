@@ -1,4 +1,10 @@
-import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  type ComponentProps,
+  type PropsWithChildren,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -7,14 +13,24 @@ import {
   CheckSquare,
   Circle,
   CircleCheck,
+  Columns2,
   Copy,
   MoreVertical,
   Pencil,
   Pin,
   PinOff,
   Tag,
+  X,
 } from "lucide-react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import {
+  navigateToWorkspace,
+  useLastWorkspaceSelection,
+} from "@/stores/navigation-active-workspace-store";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { useWorkspaceSplitStore } from "@/stores/workspace-split-store";
+import { resolveWorkspaceSplitSide } from "@/screens/workspace/workspace-split-view";
+import { areWorkspaceSelectionsEqual } from "@/screens/workspace/workspace-deck-retention";
 import { isWeb } from "@/constants/platform";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
@@ -64,6 +80,8 @@ const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedTag = withUnistyles(Tag);
+const ThemedColumns2 = withUnistyles(Columns2);
+const ThemedX = withUnistyles(X);
 
 const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const renameLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
@@ -75,6 +93,8 @@ const selectLeadingIcon = <ThemedCheckSquare size={14} uniProps={foregroundMuted
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={foregroundMutedColorMapping} />;
 const pinLeadingIcon = <ThemedPin size={14} uniProps={foregroundMutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={foregroundMutedColorMapping} />;
+const openBesideLeadingIcon = <ThemedColumns2 size={14} uniProps={foregroundMutedColorMapping} />;
+const closeSplitLeadingIcon = <ThemedX size={14} uniProps={foregroundMutedColorMapping} />;
 
 /** Pointer-only, so it is always the kebab's pointer size. */
 const ARCHIVE_BUTTON_SIZE = 18;
@@ -164,6 +184,64 @@ function WorkspaceMenuItem({
     return <ContextMenuItem {...props}>{children}</ContextMenuItem>;
   }
   return <DropdownMenuItem {...props}>{children}</DropdownMenuItem>;
+}
+
+/**
+ * Shows the workspace beside the one you are working in, or closes the split it belongs to.
+ * Only layouts that split panes can show two workspaces.
+ */
+function WorkspaceSplitMenuItem({
+  surface,
+  workspaceKey,
+  serverId,
+  workspaceId,
+}: {
+  surface: MenuSurface;
+  workspaceKey: string;
+  serverId: string;
+  workspaceId: string;
+}): ReactNode {
+  const { t } = useTranslation();
+  const canSplit = useWorkspaceLayoutStore((state) => state.layoutMode === "split-panes");
+  const activeSelection = useLastWorkspaceSelection();
+  const split = useWorkspaceSplitStore((state) => state.split);
+  const target = useMemo(() => ({ serverId, workspaceId }), [serverId, workspaceId]);
+  const isInSplit = resolveWorkspaceSplitSide(split, target) !== null;
+
+  const openBeside = useCallback(() => {
+    if (!activeSelection) return;
+    useWorkspaceSplitStore.getState().openBeside({ active: activeSelection, target });
+    // Settings and other screens hide the deck; return to the workspace you were working in.
+    navigateToWorkspace(activeSelection);
+  }, [activeSelection, target]);
+  const closeSplit = useCallback(() => {
+    useWorkspaceSplitStore.getState().close();
+  }, []);
+
+  if (!canSplit) return null;
+  if (isInSplit) {
+    return (
+      <WorkspaceMenuItem
+        surface={surface}
+        testID={`sidebar-workspace-menu-close-split-${workspaceKey}`}
+        leading={closeSplitLeadingIcon}
+        onSelect={closeSplit}
+      >
+        {t("sidebar.workspace.actions.closeSplitView")}
+      </WorkspaceMenuItem>
+    );
+  }
+  if (!activeSelection || areWorkspaceSelectionsEqual(activeSelection, target)) return null;
+  return (
+    <WorkspaceMenuItem
+      surface={surface}
+      testID={`sidebar-workspace-menu-open-beside-${workspaceKey}`}
+      leading={openBesideLeadingIcon}
+      onSelect={openBeside}
+    >
+      {t("sidebar.workspace.actions.openBeside")}
+    </WorkspaceMenuItem>
+  );
 }
 
 function SidebarWorkspaceMenuItems({
@@ -257,6 +335,14 @@ function SidebarWorkspaceMenuItems({
         >
           {isPinned ? t("sidebar.workspace.actions.unpin") : t("sidebar.workspace.actions.pin")}
         </WorkspaceMenuItem>
+      ) : null}
+      {serverId && workspaceId ? (
+        <WorkspaceSplitMenuItem
+          surface={surface}
+          workspaceKey={workspaceKey}
+          serverId={serverId}
+          workspaceId={workspaceId}
+        />
       ) : null}
       {serverId && workspaceId ? (
         <DropdownMenuSubTrigger

@@ -115,6 +115,17 @@ describe("reconcileRetainedWorkspaceSelections", () => {
     expect(retainedEntries).toEqual([retained("B", null)]);
   });
 
+  it("never expires a workspace shown beside the active one", () => {
+    const retainedEntries = reconcileRetainedWorkspaceSelections({
+      currentEntries: [retained("B", null), retained("A", 0)],
+      activeSelection: workspace("B"),
+      visibleSelections: [workspace("A")],
+      now: WORKSPACE_DECK_INACTIVE_TTL_MS,
+    });
+
+    expect(retainedEntries).toEqual([retained("B", null), retained("A", null)]);
+  });
+
   it("deduplicates retained workspace selections", () => {
     const retainedEntries = reconcileRetainedWorkspaceSelections({
       currentEntries: [retained("B", 2), retained("A", 1), retained("B", 0)],

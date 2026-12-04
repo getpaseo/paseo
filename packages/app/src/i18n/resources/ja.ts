@@ -1490,6 +1490,8 @@ export const ja: TranslationResources = {
         unpin: "固定解除",
         select: "選択",
         archive: "アーカイブ",
+        openBeside: "横に開く",
+        closeSplitView: "分割表示を閉じる",
         archiveWorkspace: "ワークスペースをアーカイブ",
         hideFromSidebar: "サイドバーから非表示",
         archiving: "アーカイブ中...",

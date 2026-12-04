@@ -1486,6 +1486,8 @@ export const en = {
         unpin: "Unpin",
         select: "Select",
         archive: "Archive",
+        openBeside: "Open beside",
+        closeSplitView: "Close split view",
         archiveWorkspace: "Archive workspace",
         hideFromSidebar: "Hide from sidebar",
         archiving: "Archiving...",

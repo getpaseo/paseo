@@ -1475,6 +1475,8 @@ export const ar: TranslationResources = {
         unpin: "إلغاء التثبيت",
         select: "تحديد",
         archive: "أرشيف",
+        openBeside: "افتح بجانبها",
+        closeSplitView: "أغلق العرض المقسّم",
         archiveWorkspace: "أرشفة مساحة العمل",
         hideFromSidebar: "إخفاء من الشريط الجانبي",
         archiving: "أرشفة...",

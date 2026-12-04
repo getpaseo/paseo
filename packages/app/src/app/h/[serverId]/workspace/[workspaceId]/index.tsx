@@ -1,13 +1,29 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigation } from "expo-router/react-navigation";
-import { StyleSheet, View } from "react-native";
+import {
+  StyleSheet,
+  View,
+  type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
 import {
   type ActiveWorkspaceSelection,
+  navigateToWorkspace,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import { ResizeHandle } from "@/components/resize-handle";
+import { useWorkspaceSplitStore } from "@/stores/workspace-split-store";
+import {
+  resolveWorkspaceSplitSide,
+  resolveWorkspaceSplitView,
+  type WorkspaceSplitSide,
+  type WorkspaceSplitView,
+} from "@/screens/workspace/workspace-split-view";
+import { WindowChromeRegion } from "@/utils/desktop-window";
 import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -151,6 +167,16 @@ function WorkspaceDeck() {
   "use no memo";
 
   const activeSelection = useActiveWorkspaceSelection();
+  const splitView = useWorkspaceSplitDeckView(activeSelection);
+  const visibleSelections = useMemo(
+    () =>
+      splitView
+        ? [splitView.left, splitView.right].filter(
+            (selection) => !areWorkspaceSelectionsEqual(selection, activeSelection),
+          )
+        : [],
+    [activeSelection, splitView],
+  );
   const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
     activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],
   );
@@ -166,10 +192,11 @@ function WorkspaceDeck() {
       reconcileRetainedWorkspaceSelections({
         currentEntries: retainedSelections,
         activeSelection,
+        visibleSelections,
         now: reconciliationNow,
         maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
       }),
-    [activeSelection, reconciliationNow, retainedSelections],
+    [activeSelection, reconciliationNow, retainedSelections, visibleSelections],
   );
   const renderedSelections = useMemo(
     () =>
@@ -203,39 +230,133 @@ function WorkspaceDeck() {
         reconcileRetainedWorkspaceSelections({
           currentEntries: current,
           activeSelection,
+          visibleSelections,
           now: Date.now(),
           maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
         }),
       );
     }, expirationDelay + 1);
     return () => clearTimeout(timeout);
-  }, [activeSelection, nextRetainedSelections, reconciliationNow]);
+  }, [activeSelection, nextRetainedSelections, reconciliationNow, visibleSelections]);
+
+  const [deckWidth, setDeckWidth] = useState(0);
+  const handleDeckLayout = useCallback((event: LayoutChangeEvent) => {
+    setDeckWidth(event.nativeEvent.layout.width);
+  }, []);
 
   return (
     <RenderProfile id="WorkspaceDeck">
-      <View style={styles.deck}>
+      <View style={styles.deck} onLayout={handleDeckLayout}>
         {renderedEntries.map(({ selection, active }) => {
           return (
             <WorkspaceDeckEntry
               key={getWorkspaceSelectionKey(selection)}
               selection={selection}
               active={active}
+              splitSide={splitView ? resolveWorkspaceSplitSide(splitView, selection) : null}
+              splitLeftFraction={splitView?.leftFraction ?? null}
               onUnmountInactive={unmountWorkspaceSelection}
             />
           );
         })}
+        {splitView ? <WorkspaceSplitDivider splitView={splitView} deckWidth={deckWidth} /> : null}
       </View>
     </RenderProfile>
   );
 }
 
+/**
+ * The split shown in the deck. Only pane-splitting layouts show two workspaces; other layouts keep
+ * the saved split and show the active workspace alone.
+ */
+function useWorkspaceSplitDeckView(
+  activeSelection: ActiveWorkspaceSelection | null,
+): WorkspaceSplitView | null {
+  const split = useWorkspaceSplitStore((state) => state.split);
+  const enabled = useWorkspaceLayoutStore((state) => state.layoutMode === "split-panes");
+  const activeServerId = activeSelection?.serverId ?? null;
+  const activeWorkspaceId = activeSelection?.workspaceId ?? null;
+  const previousActiveRef = useRef<ActiveWorkspaceSelection | null>(activeSelection);
+
+  // Layout effect so a sidebar navigation that replaces the focused side never paints the
+  // workspace alone for a frame.
+  useLayoutEffect(() => {
+    const previous = previousActiveRef.current;
+    const next =
+      activeServerId && activeWorkspaceId
+        ? { serverId: activeServerId, workspaceId: activeWorkspaceId }
+        : null;
+    previousActiveRef.current = next;
+    useWorkspaceSplitStore.getState().followActive({ previous, next });
+  }, [activeServerId, activeWorkspaceId]);
+
+  return useMemo(
+    () => resolveWorkspaceSplitView({ split, active: activeSelection, enabled }),
+    [activeSelection, enabled, split],
+  );
+}
+
+const WORKSPACE_SPLIT_DIVIDER_GROUP_ID = "workspace-split";
+
+function WorkspaceSplitDivider({
+  splitView,
+  deckWidth,
+}: {
+  splitView: WorkspaceSplitView;
+  deckWidth: number;
+}) {
+  const sizes = useMemo(
+    () => [splitView.leftFraction, 1 - splitView.leftFraction],
+    [splitView.leftFraction],
+  );
+  const handleResize = useCallback((_groupId: string, nextSizes: number[]) => {
+    const [leftFraction] = nextSizes;
+    if (leftFraction !== undefined) {
+      useWorkspaceSplitStore.getState().setLeftFraction(leftFraction);
+    }
+  }, []);
+  const dividerStyle = useMemo(
+    () => StyleSheet.compose(styles.splitDivider, { left: `${splitView.leftFraction * 100}%` }),
+    [splitView.leftFraction],
+  );
+  return (
+    <View style={dividerStyle}>
+      <ResizeHandle
+        testID="workspace-deck-split-resize-handle"
+        direction="horizontal"
+        groupId={WORKSPACE_SPLIT_DIVIDER_GROUP_ID}
+        index={0}
+        sizes={sizes}
+        containerSize={deckWidth}
+        onPreviewResizeSplit={handleResize}
+        onResizeSplit={handleResize}
+      />
+    </View>
+  );
+}
+
+function resolveSplitSideStyle(
+  side: WorkspaceSplitSide | null,
+  leftFraction: number | null,
+): StyleProp<ViewStyle> {
+  if (!side || leftFraction === null) return undefined;
+  const boundary = `${leftFraction * 100}%` as const;
+  return side === "left"
+    ? StyleSheet.compose(styles.splitSide, { left: 0, width: boundary })
+    : StyleSheet.compose(styles.splitSide, { left: boundary, right: 0 });
+}
+
 function WorkspaceDeckEntry({
   selection,
   active,
+  splitSide,
+  splitLeftFraction,
   onUnmountInactive,
 }: {
   selection: ActiveWorkspaceSelection;
   active: boolean;
+  splitSide: WorkspaceSplitSide | null;
+  splitLeftFraction: number | null;
   onUnmountInactive: (selection: ActiveWorkspaceSelection) => void;
 }) {
   const hasHydratedWorkspaces = useHasHydratedWorkspaces(selection.serverId);
@@ -249,8 +370,20 @@ function WorkspaceDeckEntry({
   useEffect(() => {
     if (!shouldKeepMounted) {
       onUnmountInactive(selection);
+      useWorkspaceSplitStore.getState().removeWorkspace(selection);
     }
   }, [onUnmountInactive, selection, shouldKeepMounted]);
+
+  const sideStyle = useMemo(
+    () => resolveSplitSideStyle(splitSide, splitLeftFraction),
+    [splitLeftFraction, splitSide],
+  );
+  // Pressing into the other side makes it the route's workspace, so keyboard shortcuts, the
+  // sidebar selection and the URL follow the side you are working in.
+  const focusSplitSide = useCallback(() => {
+    if (active || !splitSide) return;
+    navigateToWorkspace({ serverId: selection.serverId, workspaceId: selection.workspaceId });
+  }, [active, selection, splitSide]);
 
   if (!shouldKeepMounted) {
     return null;
@@ -258,20 +391,50 @@ function WorkspaceDeckEntry({
 
   return (
     <RetainedPanel
-      active={active}
+      active={active || splitSide !== null}
+      style={sideStyle}
       testID={`workspace-deck-entry-${selection.serverId}:${selection.workspaceId}`}
     >
-      <WorkspaceScreen
-        serverId={selection.serverId}
-        workspaceId={selection.workspaceId}
-        isRouteFocused={active}
-      />
+      <WindowChromeRegion corners={resolveSplitSideWindowChromeCorners(splitSide)}>
+        <View
+          style={styles.splitSideContent}
+          onPointerDownCapture={splitSide ? focusSplitSide : undefined}
+          testID={splitSide ? `workspace-deck-split-${splitSide}` : undefined}
+        >
+          <WorkspaceScreen
+            serverId={selection.serverId}
+            workspaceId={selection.workspaceId}
+            isRouteFocused={active}
+          />
+        </View>
+      </WindowChromeRegion>
     </RetainedPanel>
   );
+}
+
+function resolveSplitSideWindowChromeCorners(side: WorkspaceSplitSide | null) {
+  if (side === "left") return "top-left";
+  if (side === "right") return "top-right";
+  return "both";
 }
 
 const styles = StyleSheet.create({
   deck: {
     flex: 1,
+  },
+  splitSide: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+  },
+  splitSideContent: {
+    flex: 1,
+  },
+  splitDivider: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    flexDirection: "row",
+    zIndex: 10,
   },
 });

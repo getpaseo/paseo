@@ -1482,6 +1482,8 @@ export const ko: TranslationResources = {
         unpin: "고정 해제",
         select: "선택",
         archive: "보관",
+        openBeside: "옆에 열기",
+        closeSplitView: "분할 보기 닫기",
         archiveWorkspace: "워크스페이스 보관",
         hideFromSidebar: "사이드바에서 숨기기",
         archiving: "보관하는 중...",

@@ -1512,6 +1512,8 @@ export const es: TranslationResources = {
         unpin: "Desanclar",
         select: "Seleccionar",
         archive: "Archivo",
+        openBeside: "Abrir al lado",
+        closeSplitView: "Cerrar vista dividida",
         archiveWorkspace: "Archivar espacio de trabajo",
         hideFromSidebar: "Ocultar de la barra lateral",
         archiving: "Archivando...",

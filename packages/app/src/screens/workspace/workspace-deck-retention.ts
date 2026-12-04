@@ -15,6 +15,8 @@ export function resolveWorkspaceDeckRetentionLimit(input: { isNative: boolean })
 interface ReconcileRetainedWorkspaceSelectionsInput {
   currentEntries: RetainedWorkspaceSelection[];
   activeSelection: ActiveWorkspaceSelection | null;
+  /** Shown beside the active workspace, so they never expire while visible. */
+  visibleSelections?: ActiveWorkspaceSelection[];
   now: number;
   maxMountedWorkspaces?: number;
   inactiveTtlMs?: number;
@@ -69,6 +71,7 @@ export function areRetainedWorkspaceSelectionListsEqual(
 export function reconcileRetainedWorkspaceSelections({
   currentEntries,
   activeSelection,
+  visibleSelections = [],
   now,
   maxMountedWorkspaces = WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
   inactiveTtlMs = WORKSPACE_DECK_INACTIVE_TTL_MS,
@@ -94,9 +97,15 @@ export function reconcileRetainedWorkspaceSelections({
   if (activeSelection) {
     appendEntry({ selection: activeSelection, inactiveSince: null });
   }
+  for (const selection of visibleSelections) {
+    appendEntry({ selection, inactiveSince: null });
+  }
 
   for (const entry of currentEntries) {
-    if (areWorkspaceSelectionsEqual(entry.selection, activeSelection)) {
+    if (
+      areWorkspaceSelectionsEqual(entry.selection, activeSelection) ||
+      visibleSelections.some((selection) => areWorkspaceSelectionsEqual(entry.selection, selection))
+    ) {
       continue;
     }
     const inactiveSince = entry.inactiveSince ?? now;
