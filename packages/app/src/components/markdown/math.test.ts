@@ -172,6 +172,22 @@ describe("math source adaptation — currency, shell, regex, and literal prose",
     expect(collectText(codeBlock!)).toBe("echo $PATH\n");
   });
 
+  it("exits an unclosed list-nested fence when the enclosing list ends and adapts later math", async () => {
+    const withBlank = "- ~~~sh\n  echo ok\n\nOutside \\(x+1\\).";
+    const renderedWithBlank = prepareMarkdownSource(withBlank).render();
+    expect(renderedWithBlank).toBe("- ~~~sh\n  echo ok\n\nOutside $x+1$.");
+    const astWithBlank = await parseMarkdown(renderedWithBlank, MATH_FLAGS);
+    expect(collectMathNodes(astWithBlank)).toEqual([{ type: "LatexMathInline", content: "x+1" }]);
+
+    const noBlank = "- ~~~sh\n  echo ok\nOutside \\(x+1\\).";
+    const astRaw = await parseMarkdown(noBlank, MATH_FLAGS);
+    // Verify md4c closes the list fence immediately on unindented non-blank lines too.
+    expect(collectNodes(astRaw).some((node) => node.type === "CodeBlock")).toBe(true);
+    const renderedNoBlank = prepareMarkdownSource(noBlank).render();
+    const astNoBlank = await parseMarkdown(renderedNoBlank, MATH_FLAGS);
+    expect(collectMathNodes(astNoBlank)).toEqual([{ type: "LatexMathInline", content: "x+1" }]);
+  });
+
   it("ignores escaped \\\\( and \\\\[ and HTML comments", async () => {
     const source = "Literal \\\\(x\\\\) and \\\\[y\\\\] and <!-- $hidden$ -->";
     const rendered = prepareMarkdownSource(source).render();

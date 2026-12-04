@@ -4,6 +4,7 @@ import {
   findLineEnd,
   isAsciiAlnum,
   isAsciiPunctuation,
+  isBlankRange,
   isClosingFenceAt,
   isWhitespaceChar,
   measureIndentAt,
@@ -151,6 +152,7 @@ function findClosingFence(
   contentStart: number,
   quoteDepth: number,
   maxCloseIndent: number,
+  listMinIndent: number,
   char: "`" | "~",
   minLength: number,
 ): FenceCloseResult {
@@ -163,6 +165,14 @@ function findClosingFence(
       contentEnd,
     );
     if (lineQuoteDepth < quoteDepth) {
+      return { closed: false, exitedAt: lineStart };
+    }
+    if (
+      listMinIndent > 0 &&
+      lineQuoteDepth === quoteDepth &&
+      !isBlankRange(source, afterQuotes, contentEnd) &&
+      measureIndentAt(source, afterQuotes, contentEnd).spaces < listMinIndent
+    ) {
       return { closed: false, exitedAt: lineStart };
     }
     if (isClosingFenceAt(source, afterQuotes, contentEnd, maxCloseIndent, char, minLength)) {
@@ -891,6 +901,7 @@ function stepLineBoundary(source: string, i: number, cursor: LineScannerCursor):
       nextLineStart,
       line.quoteDepth,
       line.maxCloseIndent,
+      line.listMinIndent,
       line.char,
       line.length,
     );

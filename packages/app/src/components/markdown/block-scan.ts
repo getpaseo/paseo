@@ -51,6 +51,7 @@ export type BlockLine =
       maxCloseIndent: number;
       contentStripIndent: number;
       inList: boolean;
+      listMinIndent: number;
       firstLinePrefix: string;
       continuationPrefix: string;
     }
@@ -409,6 +410,7 @@ function buildFenceBlockLine(
   state.prevQuoteDepth = quoteDepth;
   const quotePrefix = source.slice(lineStart, afterQuotes);
   const contentStripIndent = peeledList ? containerIndent + opener.indent : opener.indent;
+  const inList = quoteDepth === state.listQuoteDepth && state.listIndents.length > 0;
   return {
     kind: "fence",
     quoteDepth,
@@ -419,7 +421,8 @@ function buildFenceBlockLine(
     info: opener.info,
     maxCloseIndent: containerIndent + 3,
     contentStripIndent,
-    inList: quoteDepth === state.listQuoteDepth && state.listIndents.length > 0,
+    inList,
+    listMinIndent: inList ? containerIndent : 0,
     firstLinePrefix: source.slice(lineStart, opener.fenceOffset),
     continuationPrefix: `${quotePrefix}${" ".repeat(contentStripIndent)}`,
   };
