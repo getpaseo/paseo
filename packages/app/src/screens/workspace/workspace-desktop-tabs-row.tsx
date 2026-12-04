@@ -971,7 +971,7 @@ function TabChip({
 
         <ContextMenuContent
           align="start"
-          width={DROPDOWN_WIDTH}
+          minWidth={DROPDOWN_WIDTH}
           pages={openWith.pages}
           testID={contextMenuTestId}
         >
