@@ -347,12 +347,11 @@ function DecisionsPanel({
 }: PluginWorkspacePanelProps<z.infer<typeof decisionParams>>) {
   const [state, setState] = useTabState(tab, decisionStateSchema, { note: "initial" });
   return (
-    <View testID="qa-decisions-panel" style={{ flex: 1, padding: 16, gap: 8 }}>
-      <Text testID="qa-decisions-value" style={{ color: theme.colors.foreground }}>
+    <View style={{ flex: 1, padding: 16, gap: 8 }}>
+      <Text style={{ color: theme.colors.foreground }}>
         {\`decision:\${params.decisionId}|rev:\${revision}|state:\${state.note}\`}
       </Text>
       <Pressable
-        testID="qa-decisions-pin"
         accessibilityRole="button"
         onPress={() => setState({ note: "pinned" })}
       >
@@ -378,12 +377,12 @@ function PrPanel({
     return found ? JSON.stringify(found.params) : "missing";
   });
   return (
-    <View testID={\`qa-pr-panel-\${params.prNumber}\`} style={{ flex: 1, padding: 16, gap: 8 }}>
-      <Text testID={\`qa-pr-value-\${params.prNumber}\`} style={{ color: theme.colors.foreground }}>
+    <View style={{ flex: 1, padding: 16, gap: 8 }}>
+      <Text style={{ color: theme.colors.foreground }}>
         {\`pr:\${params.prNumber}|comment:\${params.commentId ?? "none"}|rev:\${revision}\`}
       </Text>
-      <Text testID={\`qa-pr-readback-\${params.prNumber}\`} style={{ color: theme.colors.foregroundMuted }}>
-        {readBack}
+      <Text style={{ color: theme.colors.foregroundMuted }}>
+        {\`readback:\${params.prNumber}:\${readBack}\`}
       </Text>
     </View>
   );
@@ -391,7 +390,7 @@ function PrPanel({
 
 function StaticPanel({ theme }: PluginWorkspacePanelProps) {
   return (
-    <View testID="qa-static-panel" style={{ flex: 1, padding: 16 }}>
+    <View style={{ flex: 1, padding: 16 }}>
       <Text style={{ color: theme.colors.foreground }}>Static parameterless panel</Text>
     </View>
   );
@@ -472,6 +471,72 @@ export default function contribute(client: PluginClientContext) {
 }
 `;
 
+async function expectNewTabLauncherPanelAvailability(
+  page: Page,
+  input: { present: readonly string[]; absent: readonly string[] },
+): Promise<void> {
+  await mainPanes(page).first().getByTestId("workspace-new-tab-button").click();
+  const menu = page.getByTestId("workspace-new-tab-menu").filter({ visible: true });
+  for (const label of input.present) {
+    await expect(menu.getByText(label, { exact: true })).toBeVisible();
+  }
+  for (const label of input.absent) {
+    await expect(menu.getByText(label, { exact: true })).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
+}
+
+async function expectDecisionsPanel(
+  page: Page,
+  input: { tabs: number; decisionId: string; revision: number; stateNote: string },
+): Promise<void> {
+  await expect(
+    explorer(page)
+      .getByTestId("workspace-tabs-row")
+      .getByRole("button", { name: "Decisions", exact: true }),
+  ).toHaveCount(input.tabs);
+  await expect(
+    explorer(page).getByText(
+      `decision:${input.decisionId}|rev:${input.revision}|state:${input.stateNote}`,
+      { exact: true },
+    ),
+  ).toBeVisible();
+}
+
+async function pinDecisionState(page: Page): Promise<void> {
+  await explorer(page).getByRole("button", { name: "Pin decision state" }).click();
+}
+
+async function expectPrPanel(
+  page: Page,
+  input: {
+    tabs: number;
+    prNumber: number;
+    commentId: string;
+    revision: number;
+    persistedParams?: { prNumber: number; commentId: string };
+  },
+): Promise<void> {
+  await expect(
+    mainPanes(page)
+      .first()
+      .getByTestId("workspace-tabs-row")
+      .getByRole("button", { name: "PR", exact: true }),
+  ).toHaveCount(input.tabs);
+  await expect(
+    page.getByText(`pr:${input.prNumber}|comment:${input.commentId}|rev:${input.revision}`, {
+      exact: true,
+    }),
+  ).toBeVisible();
+  if (input.persistedParams) {
+    await expect(
+      page.getByText(`readback:${input.prNumber}:${JSON.stringify(input.persistedParams)}`, {
+        exact: true,
+      }),
+    ).toBeVisible();
+  }
+}
+
 test("reused Explorer panels and keyed workspace panels deliver params, identity, revision, and tab state", async ({
   page,
 }) => {
@@ -490,70 +555,53 @@ test("reused Explorer panels and keyed workspace panels deliver params, identity
       await approveClientPluginsInUi(page, ["workspace-layout"]);
 
       await test.step("parameterless launcher hides panels with required params and keeps parameterless ones", async () => {
-        await mainPanes(page).first().getByTestId("workspace-new-tab-button").click();
-        const menu = page.getByTestId("workspace-new-tab-menu").filter({ visible: true });
-        await expect(
-          menu.getByTestId("workspace-new-tab-menu-plugin:workspace-layout:static"),
-        ).toBeVisible();
-        await expect(
-          menu.getByTestId("workspace-new-tab-menu-plugin:workspace-layout:pr"),
-        ).toHaveCount(0);
-        await expect(
-          menu.getByTestId("workspace-new-tab-menu-plugin:workspace-layout:decisions"),
-        ).toHaveCount(0);
-        await page.keyboard.press("Escape");
+        await expectNewTabLauncherPanelAvailability(page, {
+          present: ["Static"],
+          absent: ["PR", "Decisions"],
+        });
       });
 
       await test.step("reused Explorer panel updates params in place, bumps revision, and preserves tab.state", async () => {
         await runCommand(page, "Open decision D1");
-        const decisionsTabs = explorer(page).locator(
-          '[data-testid^="workspace-tab-plugin_workspace_16_workspace-layout_9_decisions"]',
-        );
-        await expect(decisionsTabs).toHaveCount(1);
-        await expect(explorer(page).getByTestId("qa-decisions-value")).toHaveText(
-          "decision:D1|rev:1|state:initial",
-        );
+        await expectDecisionsPanel(page, {
+          tabs: 1,
+          decisionId: "D1",
+          revision: 1,
+          stateNote: "initial",
+        });
 
-        await explorer(page).getByTestId("qa-decisions-pin").click();
-        await expect(explorer(page).getByTestId("qa-decisions-value")).toHaveText(
-          "decision:D1|rev:1|state:pinned",
-        );
+        await pinDecisionState(page);
+        await expectDecisionsPanel(page, {
+          tabs: 1,
+          decisionId: "D1",
+          revision: 1,
+          stateNote: "pinned",
+        });
 
         await runCommand(page, "Open decision D2");
-        await expect(decisionsTabs).toHaveCount(1);
-        await expect(explorer(page).getByTestId("qa-decisions-value")).toHaveText(
-          "decision:D2|rev:2|state:pinned",
-        );
-        if (process.env.QA_SCREENSHOT_DIR) {
-          await page.screenshot({
-            path: path.join(process.env.QA_SCREENSHOT_DIR, "qa-reused-explorer-panel.png"),
-          });
-        }
+        await expectDecisionsPanel(page, {
+          tabs: 1,
+          decisionId: "D2",
+          revision: 2,
+          stateNote: "pinned",
+        });
       });
 
       await test.step("keyed panel opens separate tabs per identity key and updates hint params on reveal", async () => {
         await runCommand(page, "Open PR 1 comment a");
-        const prTabs = mainPanes(page)
-          .first()
-          .locator('[data-testid^="workspace-tab-plugin_key_workspace_16_workspace-layout_2_pr_"]');
-        await expect(prTabs).toHaveCount(1);
-        await expect(page.getByTestId("qa-pr-value-1")).toHaveText("pr:1|comment:a|rev:1");
+        await expectPrPanel(page, { tabs: 1, prNumber: 1, commentId: "a", revision: 1 });
 
         await runCommand(page, "Open PR 2 comment x");
-        await expect(prTabs).toHaveCount(2);
-        await expect(page.getByTestId("qa-pr-value-2")).toHaveText("pr:2|comment:x|rev:1");
+        await expectPrPanel(page, { tabs: 2, prNumber: 2, commentId: "x", revision: 1 });
 
         await runCommand(page, "Open PR 1 comment b");
-        await expect(prTabs).toHaveCount(2);
-        await expect(page.getByTestId("qa-pr-value-1")).toHaveText("pr:1|comment:b|rev:2");
-        await expect(page.getByTestId("qa-pr-readback-1")).toHaveText(
-          JSON.stringify({ prNumber: 1, commentId: "b" }),
-        );
-        if (process.env.QA_SCREENSHOT_DIR) {
-          await page.screenshot({
-            path: path.join(process.env.QA_SCREENSHOT_DIR, "qa-keyed-panel.png"),
-          });
-        }
+        await expectPrPanel(page, {
+          tabs: 2,
+          prNumber: 1,
+          commentId: "b",
+          revision: 2,
+          persistedParams: { prNumber: 1, commentId: "b" },
+        });
       });
     });
   } finally {

@@ -241,26 +241,17 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
     expect(mounted.container.textContent).toBe("D1|1|initial|0");
 
     // Persist tab state and local state on the mounted instance.
-    const button = mounted.container.querySelector(
-      '[data-testid="save-state"]',
-    ) as HTMLElement | null;
-    if (button) {
-      await act(async () => {
-        button.click();
-      });
-    } else {
-      await act(async () => {
-        useWorkspaceLayoutStore
-          .getState()
-          .setTabState(WORKSPACE_KEY, first.tabId, { note: "saved-note" });
-      });
-    }
-    expect(mounted.container.textContent).toContain("D1|1|saved-note|");
+    const button = mounted.container.querySelector('[data-testid="save-state"]');
+    expect(button).toBeInstanceOf(HTMLElement);
+    await act(async () => {
+      (button as HTMLElement).click();
+    });
+    expect(mounted.container.textContent).toBe("D1|1|saved-note|1");
 
     await act(async () => {
       layout.open({ panelId: "decision", params: { decisionId: "D2" } });
     });
-    expect(mounted.container.textContent).toContain("D2|2|saved-note|");
+    expect(mounted.container.textContent).toBe("D2|2|saved-note|1");
   });
 
   it("delivers host-enforced agentId alongside extra params on addAgentPanel", async () => {
