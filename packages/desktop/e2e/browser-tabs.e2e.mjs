@@ -325,6 +325,13 @@ async function startTargetPage() {
             <button id="covered-target" onclick="this.textContent = 'Clicked'">Covered target</button>
             <div style="position: absolute; inset: 0; pointer-events: none">Decoration</div>
           </div>
+          <script>
+            document.addEventListener('click', (event) => {
+              if (event.target.matches('#selector-target, #covered-target')) {
+                event.target.textContent = 'Clicked by document';
+              }
+            }, true);
+          </script>
         </body>
       </html>`);
   });
@@ -796,7 +803,8 @@ async function annotateGuestButton({ page, client, browserId, deck, selector, na
     browserId,
     function: `() => document.querySelector(${JSON.stringify(selector)}).textContent`,
   });
-  assert(JSON.parse(guestText.resultJson) === name, `Annotating ${name} ran its click action`);
+  const buttonText = JSON.parse(guestText.resultJson);
+  assert(buttonText === name, `Annotating ${name} changed its text to ${buttonText}`);
   await page.keyboard.press("Escape");
   await annotation.waitFor({ state: "hidden", timeout: timeoutMs });
 }
