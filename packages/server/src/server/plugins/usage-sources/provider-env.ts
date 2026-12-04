@@ -1,3 +1,6 @@
+import { isWrapperLaunch } from "@getpaseo/plugin/server/usage";
+import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
+
 /**
  * Explicit allowlist of non-secret config-directory and credential-store locator
  * environment variables read by usage sources during host discovery.
@@ -49,20 +52,19 @@ function isEnabledFlag(value: string | undefined): boolean {
   return value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes";
 }
 
-function isWrapperLaunch(
-  launch:
-    | Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">
-    | undefined,
-  expectedBinary: string,
-): boolean {
-  if (!launch) return false;
-  if (launch.args.length > 0) return true;
-  const command = launch.command.trim();
-  if (!command) return false;
-  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
-  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
-  return stem !== expectedBinary;
-}
+export const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"] as const;
+
+export const CODEX_ISOLATING_FLAGS = [
+  "-c",
+  "--config",
+  "-p",
+  "--profile",
+  "--oss",
+  "--local-provider",
+  "--remote",
+  "--remote-auth-token-env",
+  "--startup-sign-out",
+] as const;
 
 /**
  * Whether a provider's effective launch environment or command routes requests away from its
@@ -73,10 +75,17 @@ function isWrapperLaunch(
 function targetsForeignUsageEndpoint(
   baseProvider: string,
   effectiveEnv: Readonly<Record<string, string | undefined>>,
-  launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">,
+  launch?: Pick<ProviderLaunch, "command" | "args">,
 ): boolean {
   if (baseProvider === "claude") {
-    if (isWrapperLaunch(launch, "claude")) return true;
+    if (
+      isWrapperLaunch({
+        launch,
+        expectedBinary: "claude",
+        isolatingFlags: CLAUDE_ISOLATING_FLAGS,
+      })
+    )
+      return true;
     if (
       hasNonEmpty(effectiveEnv.CLAUDE_CODE_OAUTH_TOKEN) ||
       hasNonEmpty(effectiveEnv.ANTHROPIC_API_KEY) ||
@@ -96,7 +105,14 @@ function targetsForeignUsageEndpoint(
     );
   }
   if (baseProvider === "codex") {
-    if (isWrapperLaunch(launch, "codex")) return true;
+    if (
+      isWrapperLaunch({
+        launch,
+        expectedBinary: "codex",
+        isolatingFlags: CODEX_ISOLATING_FLAGS,
+      })
+    )
+      return true;
     return (
       hasNonEmpty(effectiveEnv.CODEX_API_KEY) ||
       hasNonEmpty(effectiveEnv.CODEX_ACCESS_TOKEN) ||
@@ -113,7 +129,7 @@ export interface SelectProviderUsageEnvInput {
   provider: string;
   env: Readonly<Record<string, string | undefined>>;
   configuredEnvKeys?: readonly string[];
-  launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
+  launch?: Pick<ProviderLaunch, "command" | "args">;
 }
 
 /**

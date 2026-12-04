@@ -337,7 +337,7 @@ function resolveRelayConfig(input: ResolveRelayInput): ResolvedRelay {
   return {
     enabled,
     enabledMutable: input.cliRelayEnabled === undefined && environmentEnabled === undefined,
-    requireProtectedSecurity: input.persisted.daemon?.relay?.requireProtectedSecurity ?? false,
+    requireProtectedSecurity: input.persisted.daemon?.relay?.requireProtectedSecurity ?? true,
     endpoint,
     publicEndpoint,
     useTls,
@@ -488,10 +488,10 @@ function resolveAuthConfig(
 ): PaseoDaemonConfig["auth"] {
   const envPassword = env.PASEO_PASSWORD?.trim();
   if (envPassword) {
-    return { password: hashDaemonPassword(envPassword) };
+    return { password: hashDaemonPassword(envPassword), managedByEnv: true };
   }
   return persisted.daemon?.auth?.password
-    ? { password: persisted.daemon.auth.password }
+    ? { password: persisted.daemon.auth.password, managedByEnv: false }
     : undefined;
 }
 

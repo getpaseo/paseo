@@ -78,7 +78,8 @@ import {
   type GiteaCombinedCommitStatus,
   type GiteaCommitStatus,
 } from "./gitea-checks.js";
-import { createGiteaChangeRequestSource } from "./gitea-change-requests.js";
+import { createGiteaChangeRequestSource, parseTeaHttpStreams } from "./gitea-change-requests.js";
+import { ChangeRequestRateLimitError, parseRetryAfterMs } from "./change-request-poller.js";
 import { isGiteaStatusFacts, type GiteaStatusFacts } from "./gitea-facts.js";
 
 const TEA_ENV = {
@@ -111,6 +112,8 @@ const ISSUE_LIST_FIELDS = "index,state,author,url,title,body,labels,comments,cre
 
 const CURRENT_PR_LOOKUP_PAGE_SIZE = 50;
 const CURRENT_PR_OPEN_LOOKUP_MAX_PAGES = 4;
+// Cover shortly staggered worktree polls without carrying data into the next poll cycle.
+const CURRENT_PR_LIST_SHARE_MS = 15_000;
 const TIMELINE_PAGE_SIZE = 50;
 const TIMELINE_MAX_PAGES_PER_BUCKET = 4;
 
@@ -139,6 +142,17 @@ export interface TeaCommandRunnerOptions {
   cwd: string;
   envOverlay?: Record<string, string>;
   executablePath?: string;
+}
+
+interface TeaStatusReadOptions extends TeaCommandRunnerOptions {
+  statusHost?: string;
+  statusRepositoryKey?: string;
+}
+
+interface CurrentPullRequestCheckRead extends TeaStatusReadOptions {
+  repoOwner: string;
+  repoName: string;
+  sha: string;
 }
 
 export interface TeaCommandResult {
@@ -992,14 +1006,14 @@ function classifyGiteaTimelineErrorKind(stderr: string): PullRequestTimelineErro
 }
 
 /**
- * Re-throw only tea auth / CLI-missing failures, letting every other error be
- * swallowed by a best-effort caller. Background status polling wraps its checks
- * load in its own catch, so this stays invisible there; on the explicit,
- * user-triggered check-details path it lets an expired token surface the real
- * remediation instead of a misleading "check not found".
+ * Keep rate limits and auth failures visible through optional check reads.
  */
-function rethrowTeaAuthFailure(error: unknown): void {
-  if (error instanceof TeaAuthenticationError || error instanceof TeaCliMissingError) {
+function rethrowTeaCheckReadFailure(error: unknown): void {
+  if (
+    error instanceof ChangeRequestRateLimitError ||
+    error instanceof TeaAuthenticationError ||
+    error instanceof TeaCliMissingError
+  ) {
     throw error;
   }
 }
@@ -1235,6 +1249,8 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   const resolveRemoteUrl = options.resolveRemoteUrl ?? defaultResolveRemoteUrl;
   const resolveCurrentBranch = options.resolveCurrentBranch ?? defaultResolveCurrentBranch;
   const now = options.now ?? Date.now;
+  const statusPausedUntilByHost = new Map<string, number>();
+  const sharedStatusReads = new Map<string, { result: Promise<string>; expiresAt: number }>();
   const currentPrHeadShaCache = new Map<string, { sha: string; expiresAt: number }>();
 
   async function runRaw(
@@ -1252,9 +1268,81 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     }
   }
 
-  async function run(args: string[], runOptions: TeaCommandRunnerOptions): Promise<string> {
-    const result = await runRaw(args, runOptions);
-    return result.stdout.trim();
+  function assertStatusHostAvailable(host: string): void {
+    const resetAtMs = statusPausedUntilByHost.get(host);
+    if (resetAtMs === undefined) return;
+    if (resetAtMs > now()) throw new ChangeRequestRateLimitError({ host, resetAtMs });
+    statusPausedUntilByHost.delete(host);
+  }
+
+  function pauseStatusHost(host: string, headers: ReadonlyMap<string, string>): never {
+    const resetAtMs = Math.max(
+      statusPausedUntilByHost.get(host) ?? 0,
+      parseRetryAfterMs(headers, now(), { forceOnMissing: true })!,
+    );
+    statusPausedUntilByHost.set(host, resetAtMs);
+    throw new ChangeRequestRateLimitError({ host, resetAtMs });
+  }
+
+  async function runStatusRead(
+    args: string[],
+    runOptions: TeaCommandRunnerOptions,
+    host: string,
+  ): Promise<string> {
+    const readArgs = args[0] === "api" ? ["api", "-i", ...args.slice(1)] : args;
+    const result = await runRaw(readArgs, runOptions).catch((error: unknown) => {
+      if (error instanceof TeaCommandError) {
+        const response = parseTeaHttpStreams(error.stdout ?? "", error.stderr);
+        if (response.status === 429 || /\bToo Many Requests\b/i.test(error.stderr)) {
+          pauseStatusHost(host, response.headers);
+        }
+      }
+      throw error;
+    });
+    const response = parseTeaHttpStreams(result.stdout, result.stderr);
+    if (response.status === 429) pauseStatusHost(host, response.headers);
+    if (response.status !== null && (response.status < 200 || response.status >= 300)) {
+      throw new TeaCommandError({
+        args: readArgs,
+        cwd: runOptions.cwd,
+        exitCode: 0,
+        stderr: `Gitea API returned HTTP ${response.status}`,
+      });
+    }
+    assertStatusHostAvailable(host);
+    return response.body;
+  }
+
+  async function run(args: string[], runOptions: TeaStatusReadOptions): Promise<string> {
+    const { statusHost, statusRepositoryKey, ...commandOptions } = runOptions;
+    if (!statusHost) {
+      return (await runRaw(args, commandOptions)).stdout.trim();
+    }
+    assertStatusHostAvailable(statusHost);
+    if (!statusRepositoryKey) return runStatusRead(args, commandOptions, statusHost);
+
+    // Share repository reads, then let each caller select its own branch.
+    const key = JSON.stringify([statusRepositoryKey, args]);
+    const nowMs = now();
+    for (const [readKey, read] of sharedStatusReads) {
+      if (read.expiresAt <= nowMs) sharedStatusReads.delete(readKey);
+    }
+    const shared = sharedStatusReads.get(key);
+    if (shared) return shared.result;
+
+    const read = {
+      result: runStatusRead(args, commandOptions, statusHost),
+      expiresAt: Infinity,
+    };
+    sharedStatusReads.set(key, read);
+    try {
+      const result = await read.result;
+      read.expiresAt = now() + CURRENT_PR_LIST_SHARE_MS;
+      return result;
+    } catch (error) {
+      sharedStatusReads.delete(key);
+      throw error;
+    }
   }
 
   const changeRequests = createGiteaChangeRequestSource({
@@ -1284,7 +1372,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
 
   async function runJsonArray<T>(
     args: string[],
-    runOptions: TeaCommandRunnerOptions,
+    runOptions: TeaStatusReadOptions,
     itemSchema: z.ZodType<T>,
   ): Promise<T[]> {
     const stdout = await run(args, runOptions);
@@ -1296,7 +1384,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
 
   async function runJson<T>(
     args: string[],
-    runOptions: TeaCommandRunnerOptions,
+    runOptions: TeaStatusReadOptions,
     schema: z.ZodType<T>,
   ): Promise<T> {
     const stdout = await run(args, runOptions);
@@ -1435,12 +1523,20 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   async function loadCurrentPullRequestStatus(
     input: CurrentPullRequestLookup,
   ): Promise<CurrentPullRequestStatus | null> {
-    const match = await findCurrentPullRequestForHeadRef(input);
+    const location = input.pollRemoteUrl ? parseGitRemoteLocation(input.pollRemoteUrl) : null;
+    const statusRead = {
+      cwd: input.cwd,
+      statusHost: location?.host,
+      statusRepositoryKey: location
+        ? JSON.stringify([location.host, location.port, location.path])
+        : undefined,
+    };
+    const match = await findCurrentPullRequestForHeadRef(input, location, statusRead);
     if (!match) {
       return null;
     }
     const status = toCurrentPullRequestStatus(match);
-    return loadCurrentPullRequestChecks(input.cwd, match, status);
+    return loadCurrentPullRequestChecks(match, status, statusRead);
   }
 
   async function resolveCurrentRepoIdentity(
@@ -1470,10 +1566,20 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
 
   async function findCurrentPullRequestForHeadRef(
     input: CurrentPullRequestLookup,
+    location?: ReturnType<typeof parseGitRemoteLocation>,
+    statusRead: TeaStatusReadOptions = { cwd: input.cwd },
   ): Promise<GiteaPrListItem | null> {
-    const repoIdentity = await resolveCurrentRepoIdentity(input.cwd);
+    const repoIdentity = location
+      ? parseGitHubRemoteIdentity(location.path)
+      : await resolveCurrentRepoIdentity(input.cwd);
+    const repoPath = repositoryApiPath(repoIdentity);
     const expectedHeadOwner = repoIdentity?.owner ?? null;
-    const openMatch = await findOpenPullRequestForHeadRef(input, expectedHeadOwner);
+    const openMatch = await findOpenPullRequestForHeadRef(
+      input.headRef,
+      expectedHeadOwner,
+      repoPath,
+      statusRead,
+    );
     if (openMatch) {
       return openMatch;
     }
@@ -1481,13 +1587,12 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     // tea discovers repository context from any configured git remote, while
     // the default remote resolver reads origin only. Preserve that broader
     // discovery for repositories whose primary remote has another name.
-    const repoPath = repositoryApiPath(repoIdentity);
     const recentItems = await runJsonArray(
       [
         "api",
         `${repoPath}/pulls?state=all&sort=recentupdate&page=1&limit=${CURRENT_PR_LOOKUP_PAGE_SIZE}`,
       ],
-      { cwd: input.cwd },
+      statusRead,
       GiteaCurrentPullRequestApiSchema,
     );
     const candidates = recentItems.filter((item) => {
@@ -1518,7 +1623,14 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       candidates[0] ??
       null;
     if (match && mapGiteaState(match.state) !== "open") {
-      const repository = await readRepository(input.cwd, repoPath).catch(() => null);
+      const repository = await runJson(
+        ["api", repoPath],
+        statusRead,
+        GiteaRepositoryApiSchema,
+      ).catch((error: unknown) => {
+        if (error instanceof ChangeRequestRateLimitError) throw error;
+        return null;
+      });
       if (isOnDefaultBranch(input, repository?.default_branch)) {
         return null;
       }
@@ -1527,23 +1639,30 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   }
 
   async function findOpenPullRequestForHeadRef(
-    input: {
-      cwd: string;
-      headRef: string;
-      headSha?: string;
-    },
+    headRef: string,
     expectedHeadOwner: string | null,
+    repoPath: string,
+    statusRead: TeaStatusReadOptions,
   ): Promise<GiteaPrListItem | null> {
     for (let page = 1; page <= CURRENT_PR_OPEN_LOOKUP_MAX_PAGES; page += 1) {
-      const items = await listPullRequestItems({
-        cwd: input.cwd,
-        state: "open",
-        limit: CURRENT_PR_LOOKUP_PAGE_SIZE,
-        page,
-      });
-      const match = items.find((item) =>
-        matchesCurrentHeadRef(item, input.headRef, expectedHeadOwner),
-      );
+      const items = statusRead.statusHost
+        ? (
+            await runJsonArray(
+              [
+                "api",
+                `${repoPath}/pulls?state=open&limit=${CURRENT_PR_LOOKUP_PAGE_SIZE}&page=${page}`,
+              ],
+              statusRead,
+              GiteaCurrentPullRequestApiSchema,
+            )
+          ).map(currentPullRequestApiToListItem)
+        : await listPullRequestItems({
+            cwd: statusRead.cwd,
+            state: "open",
+            limit: CURRENT_PR_LOOKUP_PAGE_SIZE,
+            page,
+          });
+      const match = items.find((item) => matchesCurrentHeadRef(item, headRef, expectedHeadOwner));
       if (match) {
         return match;
       }
@@ -1555,28 +1674,32 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   }
 
   async function loadCurrentPullRequestChecks(
-    cwd: string,
     item: GiteaPrListItem,
     status: CurrentPullRequestStatus,
+    statusRead: TeaStatusReadOptions,
   ): Promise<CurrentPullRequestStatus> {
     const number = parseGiteaInt(item.index);
     if (number === null || !status.repoOwner || !status.repoName) {
       return status;
     }
     try {
-      const pr = await runJson(
-        ["pr", String(number), "-o", "json"],
-        { cwd },
-        GiteaPullRequestViewSchema,
-      );
-      if (!pr.headSha) {
+      const sha =
+        (statusRead.statusHost ? item.headSha : undefined) ??
+        (
+          await runJson(
+            ["pr", String(number), "-o", "json"],
+            { cwd: statusRead.cwd, statusHost: statusRead.statusHost },
+            GiteaPullRequestViewSchema,
+          )
+        ).headSha;
+      if (!sha) {
         return status;
       }
       const checksInput = {
-        cwd,
+        ...statusRead,
         repoOwner: status.repoOwner,
         repoName: status.repoName,
-        sha: pr.headSha,
+        sha,
       };
       const [combined, actionTasks] = await Promise.all([
         loadCombinedCommitStatusBestEffort(checksInput),
@@ -1588,42 +1711,37 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
         actionTasks,
       );
       return applyGiteaChecks(
-        { ...status, headSha: pr.headSha },
+        { ...status, headSha: sha },
         combined,
         actionTasks,
         actionRequiredRunIds,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof ChangeRequestRateLimitError) throw error;
       return status;
     }
   }
 
-  async function loadCombinedCommitStatusBestEffort(input: {
-    cwd: string;
-    repoOwner: string;
-    repoName: string;
-    sha: string;
-  }): Promise<GiteaCombinedCommitStatus> {
+  async function loadCombinedCommitStatusBestEffort(
+    input: CurrentPullRequestCheckRead,
+  ): Promise<GiteaCombinedCommitStatus> {
     try {
       return await loadCombinedCommitStatus(input);
     } catch (error) {
-      rethrowTeaAuthFailure(error);
+      rethrowTeaCheckReadFailure(error);
       return { state: "", statuses: [], total_count: 0 };
     }
   }
 
-  async function loadCombinedCommitStatus(input: {
-    cwd: string;
-    repoOwner: string;
-    repoName: string;
-    sha: string;
-  }): Promise<GiteaCombinedCommitStatus> {
+  async function loadCombinedCommitStatus(
+    input: CurrentPullRequestCheckRead,
+  ): Promise<GiteaCombinedCommitStatus> {
     const owner = encodeURIComponent(input.repoOwner);
     const repo = encodeURIComponent(input.repoName);
     const sha = encodeURIComponent(input.sha);
     return runJson(
       ["api", `repos/${owner}/${repo}/commits/${sha}/status`],
-      { cwd: input.cwd },
+      { cwd: input.cwd, statusHost: input.statusHost },
       GiteaCombinedCommitStatusSchema,
     );
   }
@@ -1633,7 +1751,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   // (waiting run, no tasks, pending shadows). Skipping the fetch otherwise keeps
   // the common running/finished path at two requests.
   async function loadActionRequiredRunIdsBestEffort(
-    input: { cwd: string; repoOwner: string; repoName: string; sha: string },
+    input: CurrentPullRequestCheckRead,
     combined: GiteaCombinedCommitStatus,
     actionTasks: GiteaActionTask[],
   ): Promise<ReadonlySet<number>> {
@@ -1656,30 +1774,27 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       const runs = await loadGiteaActionPages(input, "runs", `head_sha=${sha}`);
       return deriveGiteaActionRequiredRunIds(runs, input.sha);
     } catch (error) {
-      rethrowTeaAuthFailure(error);
+      rethrowTeaCheckReadFailure(error);
       return new Set();
     }
   }
 
-  async function loadActionTasksBestEffort(input: {
-    cwd: string;
-    repoOwner: string;
-    repoName: string;
-    sha: string;
-  }): Promise<GiteaActionTask[]> {
+  async function loadActionTasksBestEffort(
+    input: CurrentPullRequestCheckRead,
+  ): Promise<GiteaActionTask[]> {
     try {
       const tasks = await loadActionTasks(input);
       const matchingTasks = tasks.filter((task) => task.head_sha === input.sha);
       const latestTasks = latestGiteaActionTasksByWorkflow(matchingTasks);
       return await enrichActionTaskApprovalsBestEffort(input, latestTasks);
     } catch (error) {
-      rethrowTeaAuthFailure(error);
+      rethrowTeaCheckReadFailure(error);
       return [];
     }
   }
 
   async function enrichActionTaskApprovalsBestEffort(
-    input: { cwd: string; repoOwner: string; repoName: string; sha: string },
+    input: CurrentPullRequestCheckRead,
     tasks: GiteaActionTask[],
   ): Promise<GiteaActionTask[]> {
     if (!tasks.some((task) => task.status.toLowerCase() === "blocked")) return tasks;
@@ -1703,7 +1818,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
           : task,
       );
     } catch (error) {
-      rethrowTeaAuthFailure(error);
+      rethrowTeaCheckReadFailure(error);
       return tasks;
     }
   }
@@ -1715,7 +1830,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   // until total_count is exhausted, a page comes back empty, or the bounded
   // max-pages cap is hit. SHA matches need not be contiguous across pages.
   async function loadGiteaActionPages(
-    input: { cwd: string; repoOwner: string; repoName: string },
+    input: CurrentPullRequestCheckRead,
     endpoint: "tasks" | "runs",
     query?: string,
   ): Promise<unknown[]> {
@@ -1730,7 +1845,11 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
           "api",
           `repos/${owner}/${repo}/actions/${endpoint}?${queryPrefix}limit=${GITEA_ACTION_PAGE_LIMIT}&page=${page}`,
         ],
-        { cwd: input.cwd },
+        {
+          cwd: input.cwd,
+          statusHost: input.statusHost,
+          statusRepositoryKey: endpoint === "tasks" ? input.statusRepositoryKey : undefined,
+        },
         GiteaActionsListResponseSchema,
       );
       if (response.workflow_runs.length === 0) break;
@@ -1741,11 +1860,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     return items;
   }
 
-  async function loadActionTasks(input: {
-    cwd: string;
-    repoOwner: string;
-    repoName: string;
-  }): Promise<GiteaActionTask[]> {
+  async function loadActionTasks(input: CurrentPullRequestCheckRead): Promise<GiteaActionTask[]> {
     return parseGiteaActionTasks(await loadGiteaActionPages(input, "tasks"));
   }
 

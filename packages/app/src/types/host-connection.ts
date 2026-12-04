@@ -298,6 +298,15 @@ function hasProfileChanged(input: {
   );
 }
 
+export interface UpsertHostConnectionResult {
+  profiles: HostProfile[];
+  /**
+   * True when inserting the connection replaced a previously saved relay daemon key,
+   * indicating a new cryptographic daemon identity for that host.
+   */
+  identityReplaced: boolean;
+}
+
 export function upsertHostConnectionInProfiles(input: {
   profiles: HostProfile[];
   serverId: string;
@@ -305,7 +314,7 @@ export function upsertHostConnectionInProfiles(input: {
   connection: HostConnection;
   password?: string;
   now?: string;
-}): HostProfile[] {
+}): UpsertHostConnectionResult {
   const serverId = input.serverId.trim();
   if (!serverId) {
     throw new Error("serverId is required");
@@ -343,7 +352,7 @@ export function upsertHostConnectionInProfiles(input: {
       createdAt: now,
       updatedAt: now,
     };
-    return [...existing, profile];
+    return { profiles: [...existing, profile], identityReplaced: false };
   }
 
   const matchedProfiles = matchingIndexes.map((index) => existing[index]);
@@ -385,7 +394,7 @@ export function upsertHostConnectionInProfiles(input: {
   });
 
   if (!changed) {
-    return existing;
+    return { profiles: existing, identityReplaced };
   }
 
   const nextProfile: HostProfile = {
@@ -404,7 +413,7 @@ export function upsertHostConnectionInProfiles(input: {
   const matchingIndexSet = new Set(matchingIndexes);
   const next = existing.filter((_daemon, index) => !matchingIndexSet.has(index));
   next.splice(firstIndex, 0, nextProfile);
-  return next;
+  return { profiles: next, identityReplaced };
 }
 
 export function connectionFromListen(listen: string): HostConnection | null {

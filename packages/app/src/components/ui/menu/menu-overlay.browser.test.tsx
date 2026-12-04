@@ -120,6 +120,27 @@ describe("anchored menu surface on web", () => {
     },
   );
 
+  it("mounts its content once per open", async () => {
+    const lifecycle: string[] = [];
+    function RecordsMounts() {
+      useEffect(() => {
+        lifecycle.push("mount");
+        return () => {
+          lifecycle.push("unmount");
+        };
+      }, []);
+      return <View testID="body" style={SHORT} />;
+    }
+    mountMenuAbovePill(<RecordsMounts />);
+
+    await wait(SETTLE_MS);
+
+    expect(element("panel").getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      element("pill").getBoundingClientRect().top,
+    );
+    expect(lifecycle).toEqual(["mount"]);
+  });
+
   it("widens when its content widens after the entering animation", async () => {
     mountMenuAbovePill(<GrowsAfterOpen afterMs={GROWS_BEFORE_CLEANUP_MS} from={SHORT} to={WIDE} />);
 

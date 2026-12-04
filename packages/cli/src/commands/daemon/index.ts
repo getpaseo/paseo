@@ -25,7 +25,10 @@ export function createDaemonCommand(): Command {
     daemon.addCommand(command);
   addJsonOption(
     addLocalDaemonOptions(
-      daemon.command("set-password").description("Save a hashed daemon password (local operation)"),
+      daemon
+        .command("set-password")
+        .description("Set, change, or remove the daemon password")
+        .option("--remove", "Remove the daemon password"),
     ),
   ).action(withOutput(runSetPasswordCommand));
   return daemon;
