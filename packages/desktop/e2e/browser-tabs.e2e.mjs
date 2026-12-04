@@ -319,6 +319,11 @@ async function startTargetPage() {
           <button id="bridge-target" onclick="this.textContent = 'Clicked'">Bridge target</button>
           <label for="typing-target">Typing target</label>
           <input id="typing-target" />
+          <button id="selector-target" onclick="this.textContent = 'Clicked'">Selector target</button>
+          <div style="position: relative">
+            <button id="covered-target" onclick="this.textContent = 'Clicked'">Covered target</button>
+            <div style="position: absolute; inset: 0; pointer-events: none">Decoration</div>
+          </div>
         </body>
       </html>`);
   });
@@ -773,6 +778,26 @@ async function clickGuestElement(page, client, browserId, selector) {
       y: elementRect.y + elementRect.height / 2,
     },
   });
+}
+
+async function annotateGuestButton({ page, client, browserId, deck, selector, name, failures }) {
+  await deck.getByRole("button", { name: "Annotate element" }).click();
+  assert(await waitForGuestSelector(client, browserId), "Element selector did not start");
+  await clickGuestElement(page, client, browserId, selector);
+  const annotation = page.getByRole("textbox", {
+    name: "Message to the agent about this element…",
+  });
+  await annotation.waitFor({ state: "visible", timeout: timeoutMs });
+  if (!(await page.getByText(`button · ${name}`, { exact: true }).isVisible())) {
+    failures.push(`annotating ${name} identifies the button under the pointer`);
+  }
+  const guestText = await callBrowserTool(client, "browser_evaluate", {
+    browserId,
+    function: `() => document.querySelector(${JSON.stringify(selector)}).textContent`,
+  });
+  assert(JSON.parse(guestText.resultJson) === name, `Annotating ${name} ran its click action`);
+  await page.keyboard.press("Escape");
+  await annotation.waitFor({ state: "hidden", timeout: timeoutMs });
 }
 
 async function selectDeviceSize(page, label) {
@@ -1450,6 +1475,18 @@ async function runRegression({
   }
   await page.screenshot({ path: path.join(artifactDir, "local-page-screenshot-selector.png") });
   await originalDeck.getByRole("button", { name: "Cancel element selector" }).click();
+
+  const annotationContext = { page, client, browserId, deck: originalDeck, failures };
+  await annotateGuestButton({
+    ...annotationContext,
+    selector: "#selector-target",
+    name: "Selector target",
+  });
+  await annotateGuestButton({
+    ...annotationContext,
+    selector: "#covered-target",
+    name: "Covered target",
+  });
 
   // This journey selects tabs from both pane rails. Keep both columns above the compact-header
   // breakpoint; narrow panes deliberately replace their rail with a tab dropdown.
