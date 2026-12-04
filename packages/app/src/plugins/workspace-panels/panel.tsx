@@ -2,6 +2,7 @@ import { getComponentMountKey, usePanelTab } from "@/panels/panel-instance-attri
 import type {
   PluginAgentPanelProps,
   PluginHostProps,
+  PluginPanelTargetParams,
   PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -30,11 +31,11 @@ import type { EvaluatedPluginWorkspacePanelContribution } from "../types";
 import { resolvePluginWorkspacePanel } from "./resolution";
 import { resolvePluginPlatform } from "../platform";
 
+const EMPTY_WORKSPACE_PARAMS: PluginPanelTargetParams = Object.freeze({});
+
 const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
 });
-
-const EMPTY_WORKSPACE_PARAMS = {} as const;
 
 function MountedPluginPanel({
   contribution,
@@ -58,14 +59,22 @@ function MountedPluginPanel({
   revision: number;
 }) {
   const tab = usePanelTab();
-  const agentId = target.context === "agent" ? target.agentId : null;
-  const agentParams = useMemo(() => (agentId ? { agentId } : null), [agentId]);
+  const workspaceParams = useMemo<PluginPanelTargetParams>(
+    () => (target.params ? Object.freeze({ ...target.params }) : EMPTY_WORKSPACE_PARAMS),
+    [target.params],
+  );
+  const targetAgentId = target.context === "agent" ? target.agentId : null;
+  const agentParams = useMemo(
+    () =>
+      targetAgentId !== null ? Object.freeze({ ...target.params, agentId: targetAgentId }) : null,
+    [target.params, targetAgentId],
+  );
 
   if (contribution.context === "workspace") {
-    const props: PluginWorkspacePanelProps = {
+    const props: PluginWorkspacePanelProps<PluginPanelTargetParams> = {
       // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
       context: "workspace",
-      params: EMPTY_WORKSPACE_PARAMS,
+      params: workspaceParams,
       revision,
       tab,
       theme,
@@ -78,8 +87,8 @@ function MountedPluginPanel({
     const Component = contribution.Component;
     return <Component {...props} />;
   }
-  invariant(agentParams && agentId, "PluginAgentPanel requires agent target");
-  const props: PluginAgentPanelProps = {
+  invariant(agentParams && targetAgentId, "PluginAgentPanel requires agent target");
+  const props: PluginAgentPanelProps<PluginPanelTargetParams> = {
     // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
     context: "agent",
     params: agentParams,
@@ -92,7 +101,7 @@ function MountedPluginPanel({
     openScreen,
     workspaceId,
     // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
-    agentId,
+    agentId: targetAgentId,
   };
   const Component = contribution.Component;
   return <Component {...props} />;

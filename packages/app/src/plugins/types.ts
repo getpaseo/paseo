@@ -8,6 +8,8 @@ import type {
   PluginThemeContribution as SDKPluginThemeContribution,
 } from "@getpaseo/plugin";
 import type {
+  PluginAgentPanelParams,
+  PluginAgentPanelProps,
   PluginFilePanelContribution as SDKPluginFilePanelContribution,
   PluginCommandCenterItemContribution as SDKPluginCommandCenterItemContribution,
   PluginClientSlashCommandContribution as SDKPluginClientSlashCommandContribution,
@@ -24,9 +26,13 @@ import type {
   PluginTimelineRendererContribution,
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
+  PluginIcon,
   PluginPanelLocation,
-  PluginWorkspacePanelContribution as SDKPluginWorkspacePanelContribution,
+  PluginPanelParamsSchema,
+  PluginPanelTargetParams,
+  PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
+import type { ComponentType } from "react";
 
 type PluginFilePanelContribution = SDKPluginFilePanelContribution<PluginText>;
 type PluginAttachmentSourceContribution = SDKPluginAttachmentSourceContribution<PluginText>;
@@ -41,10 +47,27 @@ type PluginWorkspaceRowBadgeItemContribution =
   SDKPluginWorkspaceRowBadgeItemContribution<PluginText>;
 type PluginScreenContribution = SDKPluginScreenContribution<PluginText>;
 type PluginSettingsScreenContribution = SDKPluginSettingsScreenContribution<PluginText>;
-type WorkspacePanelInput = SDKPluginWorkspacePanelContribution<PluginText>;
-type PluginWorkspacePanelContribution =
-  | (Extract<WorkspacePanelInput, { context?: "workspace" }> & { context: "workspace" })
-  | Extract<WorkspacePanelInput, { context: "agent" }>;
+export type PluginWorkspacePanelContribution =
+  | {
+      id: string;
+      title: PluginText;
+      icon: PluginIcon;
+      context: "workspace";
+      locations?: readonly PluginPanelLocation[];
+      paramsSchema?: PluginPanelParamsSchema;
+      identity?: (params: PluginPanelTargetParams) => string;
+      Component: ComponentType<PluginWorkspacePanelProps<PluginPanelTargetParams>>;
+    }
+  | {
+      id: string;
+      title: PluginText;
+      icon: PluginIcon;
+      context: "agent";
+      locations?: readonly PluginPanelLocation[];
+      paramsSchema?: PluginPanelParamsSchema;
+      identity?: (params: PluginAgentPanelParams & PluginPanelTargetParams) => string;
+      Component: ComponentType<PluginAgentPanelProps<PluginPanelTargetParams>>;
+    };
 
 export type PluginSidebarSection = "header" | "footer";
 
@@ -112,5 +135,4 @@ export type {
   PluginTimelineRendererContribution,
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
-  PluginWorkspacePanelContribution,
 };

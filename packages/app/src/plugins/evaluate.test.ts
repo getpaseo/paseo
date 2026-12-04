@@ -515,6 +515,42 @@ describe("evaluatePluginClientBundle", () => {
     ]);
   });
 
+  it("collects params schema and identity on workspace and agent panels and rejects invalid values", () => {
+    const plugin = evaluatePluginClientBundle(
+      "panels",
+      bundle(`
+      const { z } = require("zod");
+      const Component = () => null;
+      const schema = z.object({ prNumber: z.number() });
+      const identity = (p) => String(p.prNumber);
+      plugin.addWorkspacePanel({ id: "pr", title: "PR", icon: "File", params: schema, identity, Component });
+      plugin.addAgentPanel({ id: "review", title: "Review", icon: "File", params: schema, identity, Component });
+    `),
+    );
+    expect(plugin.workspacePanels[0]?.paramsSchema).toBeDefined();
+    expect(plugin.workspacePanels[0]?.identity).toBeTypeOf("function");
+    expect(plugin.workspacePanels[1]?.paramsSchema).toBeDefined();
+    expect(plugin.workspacePanels[1]?.identity).toBeTypeOf("function");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "panels",
+        bundle(`
+        plugin.addWorkspacePanel({ id: "bad-schema", title: "Bad", icon: "File", params: {}, Component: () => null });
+      `),
+      ),
+    ).toThrow("Workspace panel bad-schema has invalid params schema");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "panels",
+        bundle(`
+        plugin.addWorkspacePanel({ id: "bad-identity", title: "Bad", icon: "File", identity: "nope", Component: () => null });
+      `),
+      ),
+    ).toThrow("Workspace panel bad-identity has invalid identity function");
+  });
+
   it("registers inline SVG and component icons", () => {
     const svg = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h16v16H4z" /></svg>';
     const plugin = evaluatePluginClientBundle(

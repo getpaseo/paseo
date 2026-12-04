@@ -15,6 +15,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { pluginIconComponent } from "@/plugins/icons";
 import { useInstalledPlugins } from "@/plugins/registry";
 import { pluginPanelSupportsLocation } from "@/plugins/workspace-panels/locations";
+import { resolveParameterlessPluginPanelTarget } from "@/plugins/workspace-panels/resolution";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -201,12 +202,13 @@ export function useWorkspaceTabLaunchCatalog(input: {
     for (const plugin of plugins) {
       if (plugin.serverId !== serverId) continue;
       for (const panel of plugin.workspacePanels) {
-        if (panel.context !== "workspace") continue;
         const location = host === "explorer" ? "explorer" : "workspace";
         if (!pluginPanelSupportsLocation(panel, location)) continue;
+        const target = resolveParameterlessPluginPanelTarget(plugin.id, panel);
+        if (!target) continue;
         const selection: NewTabSelection = {
           kind: "target",
-          target: { kind: "plugin", pluginId: plugin.id, panelId: panel.id, context: "workspace" },
+          target,
         };
         pluginItems.push({
           id: `plugin:${plugin.id}:${panel.id}`,

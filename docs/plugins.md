@@ -433,7 +433,9 @@ query cache. Explicit SDK targets follow the [host API contract](../public-docs/
 
 Workspace panels, Command Center items, and client slash commands are client contributions. The
 daemon transports their compiled bundle without interpreting placement or callbacks. Panel props
-contain workspace and agent IDs. Required-selector hooks read normalized client state synchronously
+carry `workspaceId`, validated read-only `params` (with host-enforced `agentId` on agent panels),
+`revision`, and `tab`; optional `identity(params)` sets the coalescing key on the persisted
+`plugin` target. Required-selector hooks read normalized client state synchronously
 and use shallow equality, so a panel does not subscribe to fields it does not render. Command
 callbacks materialize their snapshots only when invoked. Contribution discovery and panel opening
 never fetch active context through plugin RPC. Snapshot DTOs are deeply readonly and frozen at
@@ -442,8 +444,8 @@ runtime so plugin code cannot mutate normalized app state or a memoized selectio
 current installed-plugin catalog. A missing contribution renders unavailable inside the tab.
 Panels declare `locations: ["workspace", "explorer"]` to opt into Explorer hosting; omission means
 workspace only. Location controls hosting, not context. An agent panel target keeps its `agentId`
-when moved between hosts. Explorer configuration can create workspace-context panels and remove
-existing agent-context instances, but it cannot create an agent panel without an agent-aware command.
+and `params` when moved between hosts. UI launchers only offer workspace-context panels whose
+`params` schema accepts `{}`.
 
 `AgentChat` renders the agent tab's own chain (`AgentPanelContent` in
 `packages/app/src/panels/agent-panel.tsx`) through `packages/app/src/agent-embed`. The chain takes
