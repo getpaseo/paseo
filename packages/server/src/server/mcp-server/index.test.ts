@@ -199,6 +199,18 @@ describe("PaseoMcpServer", () => {
     await expect(
       mcpServer.configure({ auth: { oauth: false, bearerTokens: false } }, grantor),
     ).rejects.toMatchObject({ code: "permission_denied" });
+
+    // A tunnel.manage operator can still stop the listener when unauthenticated defaults exceed
+    // their permissions.
+    await mcpServer.configure({
+      enabled: true,
+      auth: { oauth: false, bearerTokens: false, defaultPermissions: ["workspace.write"] },
+    });
+    const stopped = await mcpServer.configure(
+      { enabled: false },
+      new Set<DaemonPermission>(["tunnel.manage"]),
+    );
+    expect(stopped.enabled).toBe(false);
     expect(mcpServer.getAccess().credentials).toEqual([]);
   });
 

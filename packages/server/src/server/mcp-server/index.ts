@@ -285,11 +285,17 @@ export class PaseoMcpServer {
     });
     await previous;
     try {
+      const current = this.options.config.read();
       if (grantor) assertCanConfigure(patch, grantor);
-      const next = mergeMcpServerConfig(this.options.config.read(), patch);
-      if (grantor) {
+      const next = mergeMcpServerConfig(current, patch);
+      if (grantor && patch.auth !== undefined) {
+        const prevAuth = resolveAuth(current);
         const effectiveAuth = resolveAuth(next);
-        if (!effectiveAuth.oauth && !effectiveAuth.bearerTokens) {
+        const enablesUnauthenticated =
+          (prevAuth.oauth || prevAuth.bearerTokens) &&
+          !effectiveAuth.oauth &&
+          !effectiveAuth.bearerTokens;
+        if (enablesUnauthenticated) {
           assertSubset(effectiveAuth.defaultPermissions, grantor);
         }
       }
