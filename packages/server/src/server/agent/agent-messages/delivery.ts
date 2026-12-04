@@ -253,8 +253,11 @@ export interface AgentMessageDelivery {
   onWithdrawn(
     listener: (message: { recipientId: string; id: string }) => void | Promise<void>,
   ): () => void;
-  /** Messages and dispatches that will proceed without a new prompt. Held messages do not count. */
-  hasPending(recipientId: string): boolean;
+  /**
+   * Messages and dispatches that will proceed without a new prompt. Held messages do not count.
+   * Pass `{ includeNotifications: false }` to exclude finish notices (`agent-notification`).
+   */
+  hasPending(recipientId: string, options?: { includeNotifications?: boolean }): boolean;
   /** Stop admission and wait for the dispatches in flight. The rest of the queue stays saved. */
   close(): Promise<void>;
   /** Completion waits include admitted messages, but return at permission checkpoints and holds. */
@@ -1498,9 +1501,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       withdrawnListeners.add(listener);
       return () => withdrawnListeners.delete(listener);
     },
-    hasPending(recipientId) {
+    hasPending(recipientId, options) {
       const inbox = inboxes.get(recipientId);
-      return inbox !== undefined && inbox.phase !== "held";
+      if (!inbox || inbox.phase === "held") return false;
+      if (options?.includeNotifications === false) {
+        return inbox.messages.some((message) => message.source?.kind !== "agent-notification");
+      }
+      return true;
     },
     async waitForDispatch(recipientId, signal) {
       signal.throwIfAborted();
