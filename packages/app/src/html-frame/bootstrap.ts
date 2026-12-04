@@ -146,40 +146,80 @@ const SOURCE = `(function () {
   var last = -1;
   var lastWidth = window.innerWidth || 0;
   var lastViewportHeight = window.innerHeight || 0;
-  var coupledStreak = 0;
-  var mutated = true;
+  var blockedVh = -1;
+  var blockedHeight = -1;
+  var probeTimer = null;
+  var probeVh = -1;
+  var probeHeight = -1;
   var pending = false;
+
+  function clearProbe() {
+    if (probeTimer !== null) {
+      clearTimeout(probeTimer);
+      probeTimer = null;
+    }
+    probeVh = -1;
+    probeHeight = -1;
+  }
+
+  function reportHeight(height, vh) {
+    lastViewportHeight = vh;
+    if (height === last) return;
+    last = height;
+    internal({ type: "height", height: height });
+  }
+
   function measure() {
     pending = false;
     var width = window.innerWidth || 0;
     var vh = window.innerHeight || 0;
     if (width !== lastWidth) {
       lastWidth = width;
-      mutated = true;
+      blockedVh = -1;
+      blockedHeight = -1;
+      clearProbe();
     }
-    if (mutated) coupledStreak = 0;
     var height = measureContentHeight();
-    if (height === last) {
+    if (vh === blockedVh && Math.abs(height - blockedHeight) <= 2) {
       lastViewportHeight = vh;
-      mutated = false;
       return;
     }
-    if (!mutated && last >= 0) {
-      var dVh = vh - lastViewportHeight;
-      var dH = height - last;
-      if (dVh > 0 && dH > 0 && Math.abs(dH - dVh) <= 2) {
-        coupledStreak += 1;
-      } else {
-        coupledStreak = 0;
-      }
+    if (height === last) {
+      lastViewportHeight = vh;
+      return;
     }
-    lastViewportHeight = vh;
-    mutated = false;
-    // Halt viewport-coupled feedback loops (e.g. a child with min-height:100vh + padding) while
-    // still following genuine CSS transitions and keyframes animations.
-    if (coupledStreak >= 2) return;
-    last = height;
-    internal({ type: "height", height: height });
+    var dVh = vh - lastViewportHeight;
+    var dH = last >= 0 ? height - last : 0;
+    if (last >= 0 && dVh > 0 && dH > 0 && Math.abs(dH - dVh) <= 2) {
+      // Height grew by the exact viewport change. Hold for one frame without resizing: a real
+      // transition/animation keeps changing while vh stays fixed; a 100vh+padding loop stays put.
+      if (probeTimer !== null && vh === probeVh && Math.abs(height - probeHeight) <= 2) return;
+      clearProbe();
+      probeVh = vh;
+      probeHeight = height;
+      probeTimer = setTimeout(function () {
+        var candidateVh = probeVh;
+        var candidate = probeHeight;
+        clearProbe();
+        if (typeof window === "undefined") return;
+        var currentVh = window.innerHeight || 0;
+        var remeasured = measureContentHeight();
+        if (currentVh === candidateVh && Math.abs(remeasured - candidate) <= 2) {
+          blockedVh = currentVh;
+          blockedHeight = remeasured;
+          lastViewportHeight = currentVh;
+          return;
+        }
+        blockedVh = -1;
+        blockedHeight = -1;
+        reportHeight(remeasured, currentVh);
+      }, 40);
+      return;
+    }
+    clearProbe();
+    blockedVh = -1;
+    blockedHeight = -1;
+    reportHeight(height, vh);
   }
   function schedule() {
     if (pending || typeof window === "undefined") return;
@@ -187,21 +227,43 @@ const SOURCE = `(function () {
     if (window.requestAnimationFrame) window.requestAnimationFrame(measure);
     else setTimeout(measure, 16);
   }
-  function markAndSchedule() {
-    mutated = true;
-    schedule();
-  }
   function observe() {
+    var observedChildren = [];
+    var resizeObserver = null;
+    function syncBodyChildren() {
+      if (!resizeObserver || !document.body) return;
+      var next = [];
+      var children = document.body.children;
+      for (var index = 0; index < children.length; index += 1) {
+        var child = children[index];
+        if (SKIP_TAGS[(child.tagName || "").toUpperCase()]) continue;
+        next.push(child);
+        if (observedChildren.indexOf(child) === -1) resizeObserver.observe(child);
+      }
+      for (var oldIndex = 0; oldIndex < observedChildren.length; oldIndex += 1) {
+        var oldChild = observedChildren[oldIndex];
+        if (next.indexOf(oldChild) === -1) resizeObserver.unobserve(oldChild);
+      }
+      observedChildren = next;
+    }
     if (typeof ResizeObserver === "function") {
-      var observer = new ResizeObserver(function () {
-        if ((window.innerWidth || 0) !== lastWidth) mutated = true;
-        schedule();
-      });
-      observer.observe(root);
-      if (document.body) observer.observe(document.body);
+      resizeObserver = new ResizeObserver(schedule);
+      resizeObserver.observe(root);
+      if (document.body) {
+        resizeObserver.observe(document.body);
+        syncBodyChildren();
+      }
     }
     if (typeof MutationObserver === "function" && document.body) {
-      var mutations = new MutationObserver(markAndSchedule);
+      var mutations = new MutationObserver(function (records) {
+        for (var i = 0; i < records.length; i += 1) {
+          if (records[i].type === "childList" && records[i].target === document.body) {
+            syncBodyChildren();
+            break;
+          }
+        }
+        schedule();
+      });
       mutations.observe(document.body, {
         childList: true,
         subtree: true,
@@ -209,7 +271,9 @@ const SOURCE = `(function () {
         characterData: true
       });
     }
-    markAndSchedule();
+    document.addEventListener("transitionend", schedule, true);
+    document.addEventListener("animationend", schedule, true);
+    schedule();
   }
 
   var readySent = false;

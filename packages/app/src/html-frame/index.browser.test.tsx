@@ -307,14 +307,36 @@ describe("HtmlFrame on web", () => {
 
     const vhHeights: number[] = [];
     await rerender({
-      html: `<style>body{margin:0}.wrap{min-height:100vh;padding:16px}</style><div class="wrap"><p>short</p></div>`,
+      html: `<style>body{margin:0}.wrap{min-height:100vh;padding:16px}</style><div class="wrap"><p id="tick">0</p></div><script>
+        var n = 0;
+        setInterval(function () { n += 1; document.getElementById("tick").textContent = String(n); }, 40);
+      </script>`,
       autoHeight: BOUNDED,
       onContentHeight: ({ height }) => vhHeights.push(height),
     });
     await until(() => vhHeights.length > 0, "100vh initial height");
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => setTimeout(resolve, 350));
     const vhFrame = container?.querySelector("iframe");
-    expect(Number.parseInt(vhFrame?.style.height ?? "0", 10)).toBeLessThan(260);
+    expect(Number.parseInt(vhFrame?.style.height ?? "0", 10)).toBeLessThan(200);
+
+    const fixedBodyTransitionHeights: number[] = [];
+    await rerender({
+      html: `<style>
+          html, body { height: 100%; margin: 0; }
+          #box { height: 20px; transition: height 150ms linear; }
+          #box.open { height: 400px; }
+        </style>
+        <div id="box"></div>
+        <script>
+          setTimeout(function () { document.getElementById("box").classList.add("open"); }, 40);
+        </script>`,
+      autoHeight: BOUNDED,
+      onContentHeight: ({ height }) => fixedBodyTransitionHeights.push(height),
+    });
+    await until(
+      () => hasHeightAtLeast(fixedBodyTransitionHeights, 395),
+      "transition inside height:100% body",
+    );
   });
 
   it("keeps a placeholder of the last height when inactive and loads again when active", async () => {
