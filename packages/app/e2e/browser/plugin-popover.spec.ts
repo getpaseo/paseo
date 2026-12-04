@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { composerLocator, submitMessageWithButton } from "../support/helpers/composer";
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
-import { withPopoverTimelinePlugin } from "../support/helpers/plugin-timeline";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
+import { POPOVER_PLUGIN_ID, withPopoverTimelinePlugin } from "../support/helpers/plugin-timeline";
 
 async function openPreviewWhileTyping(page: Page): Promise<void> {
   await composerLocator(page).focus();
@@ -25,6 +26,7 @@ test("Escape dismisses a plugin preview before interrupting the agent", async ({
   try {
     await withPopoverTimelinePlugin(async () => {
       await openAgentRoute(page, agent);
+      await approveClientPluginsInUi(page, [POPOVER_PLUGIN_ID]);
       await submitMessageWithButton(page, "Show the plugin preview.");
       await agent.client.waitForFinish(agent.agentId, 30_000);
       await expect(page.getByRole("button", { name: "Hover plugin preview" })).toBeVisible();

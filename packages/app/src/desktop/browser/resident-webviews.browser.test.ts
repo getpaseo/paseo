@@ -21,7 +21,9 @@ import {
 const RESIDENT_HOST_ID = "paseo-browser-resident-webviews";
 const attachedBrowsers: Array<{
   browserId: string;
+  serverId: string;
   workspaceId: string;
+  partition: string;
   webContentsId: number;
 }> = [];
 const profileHost: BrowserWebviewProfileHost = {
@@ -32,11 +34,13 @@ const profileHost: BrowserWebviewProfileHost = {
 
 function ensureTestBrowser(input: {
   browserId: string;
+  serverId?: string;
   workspaceId: string;
   url: string;
 }): HTMLElement | null {
   return ensureResidentBrowserWebview({
     partition: "persist:paseo-browser",
+    serverId: "server-a",
     ...input,
     profileHost,
   });
@@ -44,9 +48,14 @@ function ensureTestBrowser(input: {
 
 function prepareTestBrowser(
   webview: HTMLElement,
-  input: { browserId: string; workspaceId: string; initialUrl?: string | null },
+  input: { browserId: string; serverId?: string; workspaceId: string; initialUrl?: string | null },
 ): void {
-  prepareBrowserWebview(webview, { partition: "persist:paseo-browser", ...input, profileHost });
+  prepareBrowserWebview(webview, {
+    partition: "persist:paseo-browser",
+    serverId: "server-a",
+    ...input,
+    profileHost,
+  });
 }
 
 function residentHost(): HTMLElement {
@@ -230,7 +239,13 @@ describe("resident browser webviews", () => {
   });
 
   it("reuses a resident browser on the same partition and replaces it when the partition changes", () => {
-    const input = { browserId: "first", workspaceId: "workspace", url: "about:blank", profileHost };
+    const input = {
+      browserId: "first",
+      serverId: "server-a",
+      workspaceId: "workspace",
+      url: "about:blank",
+      profileHost,
+    };
     const first = ensureTestBrowser(input);
     expect(ensureResidentBrowserWebview({ ...input, partition: "persist:paseo-browser" })).toBe(
       first,
@@ -275,12 +290,14 @@ describe("resident browser webviews", () => {
     expect(attachedBrowsers).toEqual([
       {
         browserId: "browser-first",
+        serverId: "server-a",
         workspaceId: "workspace-a",
         partition: "persist:paseo-browser",
         webContentsId: 101,
       },
       {
         browserId: "browser-second",
+        serverId: "server-a",
         workspaceId: "workspace-b",
         partition: "persist:paseo-browser",
         webContentsId: 202,

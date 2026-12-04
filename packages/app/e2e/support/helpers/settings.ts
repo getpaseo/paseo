@@ -712,27 +712,47 @@ export async function expectLocalHostEntryFirst(page: Page, _serverId: string): 
   await expect(picker.getByText(TEST_HOST_LABEL, { exact: true })).toBeVisible();
 }
 
-export async function expectHostRejectedWithReAddGuidance(
+export async function expectNoHostRefusalSheet(page: Page): Promise<void> {
+  await expect(page.getByTestId("host-refusal-sheet")).toHaveCount(0);
+}
+
+export async function expectHostRefusalSheet(
   page: Page,
-  reason: string,
+  expected: { title: string; hostLabel: string },
 ): Promise<void> {
+  const sheet = page.getByTestId("host-refusal-sheet");
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByTestId("host-refusal-sheet-title")).toHaveText(expected.title);
+  await expect(sheet.getByTestId("host-refusal-sheet-host")).toHaveText(expected.hostLabel);
+}
+
+export async function dismissHostRefusalSheet(page: Page): Promise<void> {
+  await page.getByTestId("host-refusal-sheet-dismiss").click();
+  await expectNoHostRefusalSheet(page);
+}
+
+export async function expectHostPasswordRefusalInline(page: Page, reason: string): Promise<void> {
   const error = page.getByTestId("host-connection-error");
   await expect(error).toContainText(reason);
-  await expect(error).toContainText(
-    "Remove this host and add it again with the password this daemon asks for.",
-  );
+  await expect(error.getByRole("button", { name: "Enter password", exact: true })).toBeVisible();
 }
 
-export async function expectNoHostPasswordControls(page: Page): Promise<void> {
-  await expect(page.getByText("Password", { exact: true })).toHaveCount(0);
-  await expect(page.locator('input[type="password"]')).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /password/i })).toHaveCount(0);
+export async function reopenHostPasswordRefusalSheet(page: Page): Promise<void> {
+  await page
+    .getByTestId("host-connection-error")
+    .getByRole("button", { name: "Enter password", exact: true })
+    .click();
+  await expect(page.getByTestId("host-refusal-sheet")).toBeVisible();
 }
 
-export async function removeHostFromHostPage(page: Page, serverId: string): Promise<void> {
-  await page.getByTestId("host-page-remove-host-button").click();
-  await page.getByTestId("remove-host-confirm").click();
-  await expect(page).not.toHaveURL(new RegExp(`/settings/(hosts|device-hosts)/${serverId}`));
+export async function submitHostRefusalPassword(page: Page, password: string): Promise<void> {
+  await page.getByTestId("host-password-input").fill(password);
+  await page.getByTestId("host-refusal-sheet-submit").click();
+}
+
+export async function expectHostRefusalPasswordError(page: Page, message: string): Promise<void> {
+  await expect(page.getByTestId("host-refusal-sheet")).toBeVisible();
+  await expect(page.getByTestId("host-password-field")).toContainText(message);
 }
 
 export async function expectHostOnlineWithoutError(page: Page): Promise<void> {
