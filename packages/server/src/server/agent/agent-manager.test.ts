@@ -4698,7 +4698,7 @@ test("createAgent injects paseo MCP server only into provider launch config", as
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000103",
   });
 
@@ -4726,7 +4726,7 @@ test("createAgent injects paseo MCP server only into provider launch config", as
   expect(client.lastConfig?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
+      url: "http://127.0.0.1:6767/_internal/mcp/agents",
       headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {
@@ -4947,7 +4947,7 @@ test("createAgent passes native Paseo tools through launch context without inter
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolCatalogFactory: () => paseoTools,
     idFactory: () => "00000000-0000-4000-8000-000000000106",
   });
@@ -5011,7 +5011,7 @@ test("createAgent allows best-effort internal MCP when the provider session repo
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000104",
   });
 
@@ -5028,7 +5028,7 @@ test("createAgent allows best-effort internal MCP when the provider session repo
   expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(client.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: "http://127.0.0.1:6767/mcp/agents",
+    url: "http://127.0.0.1:6767/_internal/mcp/agents",
     headers: { Authorization: `Bearer ${token!}` },
   });
 
@@ -5076,7 +5076,7 @@ test("uses each provider's current policy for new sessions and snapshots it by a
     clients: { codex, claude },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     resolvePaseoToolPolicy: (provider) => policies.get(provider),
     paseoToolCatalogFactory: async (context) => {
       policyInputs.push(context);
@@ -5156,7 +5156,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
     clients: { codex: enabledClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     resolvePaseoToolPolicy: () => ({ disabledTools: ["list_agents"] }),
   });
   const enabledAgent = await enabledManager.createAgent(
@@ -5167,7 +5167,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
 
   expect(enabledClient.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: "http://127.0.0.1:6767/mcp/agents",
+    url: "http://127.0.0.1:6767/_internal/mcp/agents",
     headers: { Authorization: `Bearer ${enabledManager.getAgentMcpToken(enabledAgent.id)}` },
   });
 
@@ -5177,7 +5177,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
     clients: { codex: disabledClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolsEnabled: false,
     resolvePaseoToolPolicy: () => ({ enabled: true }),
     paseoToolCatalogFactory: () => {
@@ -5288,7 +5288,7 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
     clients: { claude: mcpClient, opencode: nativeClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolsEnabled: false,
     hasActiveVoiceTools: (agentId) => voiceActiveAgents.has(agentId),
     paseoToolCatalogFactory: (context) => {
@@ -5326,7 +5326,7 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
     expect(voiceToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(mcpClient.configs.at(-1)?.mcpServers?.paseo).toEqual({
       type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
+      url: "http://127.0.0.1:6767/_internal/mcp/agents",
       headers: { Authorization: `Bearer ${voiceToken!}` },
     });
 
@@ -5432,7 +5432,7 @@ test("reloadAgentSession rejects voice mode when the session cannot mount speak 
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolsEnabled: false,
     hasActiveVoiceTools: () => voiceActive,
   });
@@ -5504,7 +5504,7 @@ test("resumeAgentFromPersistence replaces stored internal paseo MCP with current
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6768/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6768/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000105",
   });
   const handle: AgentPersistenceHandle = {
@@ -5532,7 +5532,7 @@ test("resumeAgentFromPersistence replaces stored internal paseo MCP with current
   expect(client.resumeOverrides[0]?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: "http://127.0.0.1:6768/mcp/agents",
+      url: "http://127.0.0.1:6768/_internal/mcp/agents",
       headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {
@@ -5603,7 +5603,7 @@ test("createAgent preserves a user-provided paseo MCP config", async () => {
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000104",
   });
 

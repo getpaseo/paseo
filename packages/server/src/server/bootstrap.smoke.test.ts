@@ -582,7 +582,7 @@ describe("paseo daemon bootstrap", () => {
       );
       const localToken = readLocalCredential(paseoHome);
       expect(localToken).toBeTruthy();
-      const beforeMcp = await fetch(`http://127.0.0.1:${target.port}/mcp/agents`, {
+      const beforeMcp = await fetch(`http://127.0.0.1:${target.port}/_internal/mcp/agents`, {
         method: "POST",
         headers: { Authorization: `Bearer ${localToken!}` },
       });
@@ -654,7 +654,7 @@ describe("paseo daemon bootstrap", () => {
       ).resolves.toEqual({ status: "rejected", statusCode: 403 });
       expect(
         (
-          await fetch(`http://127.0.0.1:${target.port}/mcp/agents`, {
+          await fetch(`http://127.0.0.1:${target.port}/_internal/mcp/agents`, {
             method: "POST",
             headers: { Authorization: `Bearer ${localToken!}` },
           })
@@ -1242,7 +1242,7 @@ export default function contribute(plugin: unknown) {
     try {
       const localToken = readLocalCredential(daemonHandle.paseoHome);
       expect(localToken).toBeTruthy();
-      const response = await fetch(`http://127.0.0.1:${daemonHandle.port}/mcp/agents`, {
+      const response = await fetch(`http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${localToken!}`,
