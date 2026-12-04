@@ -1,3 +1,4 @@
+import { UnknownBranchError } from "../utils/worktree.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -182,6 +183,34 @@ describe("resolveWorktreeCreationIntent", () => {
             createResolverHarness(),
           ),
         ).resolves.toEqual({ kind: "checkout-branch", branchName, remoteRef: refName });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.each(["^refs/heads/topic", "^refs/heads/top*"])(
+    "does not revive an excluded conventional owner through fallback (%s)",
+    async (exclusion) => {
+      const root = mkdtempSync(join(tmpdir(), "paseo-excluded-ref-"));
+      try {
+        function git(args: string[]) {
+          execFileSync("git", args, { cwd: root, stdio: "pipe" });
+        }
+        git(["init", "-b", "main"]);
+        git(["remote", "add", "origin", "."]);
+        git(["config", "--add", "remote.origin.fetch", exclusion]);
+        await expect(
+          resolveWorktreeCreationIntent(
+            {
+              action: "checkout",
+              refMode: "exact",
+              refName: "refs/remotes/origin/topic",
+            },
+            root,
+            createResolverHarness(),
+          ),
+        ).rejects.toBeInstanceOf(UnknownBranchError);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

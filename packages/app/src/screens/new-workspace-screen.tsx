@@ -973,6 +973,10 @@ export function NewWorkspaceScreen({
   });
   // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
   const supportsWorkspaceMultiplicity = useHostFeature(selectedServerId, "workspaceMultiplicity");
+  const supportsCanonicalCurrentBranch = useHostFeature(
+    selectedServerId,
+    "checkoutCanonicalCurrentBranch",
+  );
   const supportsForgeSearch = useHostFeature(selectedServerId, "forgeSearch");
   const [creationIdentity] = useState(() => ({
     draftId: draftId ?? generateDraftId(),
@@ -1203,9 +1207,19 @@ export function NewWorkspaceScreen({
     () =>
       selectedItem ??
       (checkoutStatus
-        ? defaultBasePickerItem(checkoutStatus, { forkFromCurrentBranch, branchDetails })
+        ? defaultBasePickerItem(checkoutStatus, {
+            forkFromCurrentBranch,
+            supportsCanonicalCurrentBranch,
+            branchDetails,
+          })
         : null),
-    [checkoutStatus, selectedItem, forkFromCurrentBranch, branchDetails],
+    [
+      checkoutStatus,
+      selectedItem,
+      forkFromCurrentBranch,
+      supportsCanonicalCurrentBranch,
+      branchDetails,
+    ],
   );
   const { options, itemById, selectedOptionId }: PickerOptionData = useMemo(
     () =>
@@ -1361,7 +1375,11 @@ export function NewWorkspaceScreen({
       const baseForCreate =
         selectedItem ??
         (checkoutStatusForCreate
-          ? defaultBasePickerItem(checkoutStatusForCreate, { forkFromCurrentBranch, branchDetails })
+          ? defaultBasePickerItem(checkoutStatusForCreate, {
+              forkFromCurrentBranch,
+              supportsCanonicalCurrentBranch,
+              branchDetails,
+            })
           : null);
       const checkoutItem = await resolveCheckoutPickerItem({
         item: checkoutStatusForCreate ? baseForCreate : null,
@@ -1415,6 +1433,7 @@ export function NewWorkspaceScreen({
       selectedServerId,
       selectedSourceDirectory,
       setup,
+      supportsCanonicalCurrentBranch,
       supportsWorkspaceMultiplicity,
       t,
       withConnectedClient,

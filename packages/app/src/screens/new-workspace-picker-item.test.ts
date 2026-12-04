@@ -539,11 +539,42 @@ describe("defaultBasePickerItem", () => {
         upstreamRef: "refs/remotes/origin/feature/agent",
         defaultBranchRef: "refs/remotes/origin/main",
       },
-      { forkFromCurrentBranch: true },
+      { forkFromCurrentBranch: true, supportsCanonicalCurrentBranch: true },
     );
     expect(pickerItemToCheckoutRequest(item)).toEqual({
       action: "branch-off",
       refName: "refs/heads/feature/agent",
+    });
+  });
+
+  it("retains the legacy upstream fork for hosts without canonical branch names", () => {
+    const item = defaultBasePickerItem(
+      { currentBranch: "heads/release", upstreamRef: "refs/remotes/origin/release" },
+      { forkFromCurrentBranch: true },
+    );
+    expect(pickerItemToCheckoutRequest(item)).toEqual({
+      action: "branch-off",
+      refName: "refs/remotes/origin/release",
+    });
+  });
+
+  it("requires a picker choice when an older fork has no upstream", () => {
+    expect(
+      defaultBasePickerItem({ currentBranch: "heads/release" }, { forkFromCurrentBranch: true }),
+    ).toBeNull();
+  });
+
+  it("preserves a literal heads prefix on a canonical-capable host", () => {
+    expect(
+      pickerItemToCheckoutRequest(
+        defaultBasePickerItem(
+          { currentBranch: "heads/release" },
+          { forkFromCurrentBranch: true, supportsCanonicalCurrentBranch: true },
+        ),
+      ),
+    ).toEqual({
+      action: "branch-off",
+      refName: "refs/heads/heads/release",
     });
   });
 

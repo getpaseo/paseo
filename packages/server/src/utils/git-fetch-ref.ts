@@ -55,6 +55,7 @@ export function resolveTrackingRefOwnership({
   mappings,
 }: ResolveTrackingRefOwnershipInput): TrackingRefOwner | null {
   const owners = new Map<string, TrackingRefOwner>();
+  let destinationMatched = false;
   for (const { remoteName, refspecs } of mappings) {
     for (const refspec of refspecs) {
       const normalized = refspec.trim().replace(/^\+/, "");
@@ -65,12 +66,24 @@ export function resolveTrackingRefOwnership({
       const destination = normalized.slice(separator + 1);
       const captured = captureFetchRefPattern({ pattern: destination, ref: trackingRef });
       if (captured === null) continue;
+      destinationMatched = true;
       const sourceRef = source.replace("*", captured);
+      const excluded = refspecs.some((entry) => {
+        const negative = entry.trim();
+        return (
+          negative.startsWith("^") &&
+          captureFetchRefPattern({
+            pattern: negative.slice(1),
+            ref: sourceRef,
+          }) !== null
+        );
+      });
+      if (excluded) continue;
       owners.set(`${remoteName}\0${sourceRef}`, { remoteName, sourceRef });
     }
   }
   // Never refresh an ambiguous destination from an arbitrary remote.
-  if (owners.size > 0) return owners.size === 1 ? [...owners.values()][0] : null;
+  if (destinationMatched) return owners.size === 1 ? [...owners.values()][0] : null;
   // Ad-hoc refs outside a clone's mapping retain their conventional source.
   const remote = [...mappings]
     .sort((a, b) => b.remoteName.length - a.remoteName.length)

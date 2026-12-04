@@ -4116,6 +4116,8 @@ export const ServerInfoStatusPayloadSchema = z
         worktreeRefActions: z.boolean().optional(),
         // COMPAT(worktreeExactCheckoutRefs): added after v0.17.3; remove after 2027-11-24.
         worktreeExactCheckoutRefs: z.boolean().optional(),
+        // COMPAT(checkoutCanonicalCurrentBranch): added after v0.18.1; remove after 2027-12-05.
+        checkoutCanonicalCurrentBranch: z.boolean().optional(),
         // COMPAT(workspaceSetupRun): added in v0.8.0, remove gate after 2027-09-02.
         workspaceSetupRun: z.boolean().optional(),
         // COMPAT(workspaceTerminals): added in v0.8.0, remove gate after 2027-09-05.

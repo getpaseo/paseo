@@ -216,12 +216,22 @@ function refQualifier(refName: string): string | null {
 //
 export function defaultBasePickerItem(
   status: BaseRefCheckoutStatus,
-  options: { forkFromCurrentBranch: boolean; branchDetails?: readonly BranchPickerDetail[] } = {
+  options: {
+    forkFromCurrentBranch: boolean;
+    supportsCanonicalCurrentBranch?: boolean;
+    branchDetails?: readonly BranchPickerDetail[];
+  } = {
     forkFromCurrentBranch: false,
   },
 ): PickerItem | null {
   if (options.forkFromCurrentBranch) {
     if (!status.currentBranch) return null;
+    // COMPAT(checkoutCanonicalCurrentBranch): added after v0.18.1; remove after 2027-12-05.
+    // Older hosts can report "heads/release" for local release when a tag collides.
+    // Retain their established upstream base; without it, require an explicit picker choice.
+    if (!options.supportsCanonicalCurrentBranch) {
+      return status.upstreamRef ? baseBranchItem(status.upstreamRef, "upstream") : null;
+    }
     return baseBranchItem(`refs/heads/${status.currentBranch}`, "local");
   }
   if (status.defaultBranchRef !== undefined) {

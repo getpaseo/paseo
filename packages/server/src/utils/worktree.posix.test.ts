@@ -519,9 +519,14 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       },
     );
 
-    it.each(["topic", "release/topic"])(
-      "derives exact checkout ownership from fetch destinations for %s",
-      async (sourceBranch) => {
+    it.each([
+      { sourceBranch: "topic", exclusion: null },
+      { sourceBranch: "release/topic", exclusion: null },
+      { sourceBranch: "topic", exclusion: "^refs/heads/topic" },
+      { sourceBranch: "topic", exclusion: "^refs/heads/top*" },
+    ])(
+      "derives exact checkout ownership for $sourceBranch with exclusion $exclusion",
+      async ({ sourceBranch, exclusion }) => {
         function git(args: string[]): string {
           return execFileSync("git", args, {
             cwd: repoDir,
@@ -540,7 +545,12 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
             : `+refs/heads/${sourceBranch}:refs/remotes/cache/topic`;
         git(["config", "remote.origin.fetch", mapping]);
         git(["remote", "add", "cache", unrelated]);
-        git(["config", "remote.cache.fetch", "+refs/heads/*:refs/vendor/cache/*"]);
+        git([
+          "config",
+          "remote.cache.fetch",
+          exclusion ? "+refs/heads/*:refs/remotes/cache/*" : "+refs/heads/*:refs/vendor/cache/*",
+        ]);
+        if (exclusion) git(["config", "--add", "remote.cache.fetch", exclusion]);
         git(["push", "origin", `main:refs/heads/${sourceBranch}`]);
         git(["fetch", "origin"]);
         const staleTip = git(["rev-parse", "HEAD"]);
@@ -550,6 +560,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         git(["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "unrelated tip"]);
         const unrelatedTip = git(["rev-parse", "HEAD"]);
         git(["push", "cache", "HEAD:refs/heads/topic"]);
+        git(["update-ref", "refs/vendor/cache/topic", unrelatedTip]);
         const refName = "refs/remotes/cache/topic";
         // Leave a stale selected ref, so the checkout must refresh the owning remote.
         git(["update-ref", refName, staleTip]);
