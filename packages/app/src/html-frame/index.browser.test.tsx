@@ -307,15 +307,26 @@ describe("HtmlFrame on web", () => {
 
     const vhHeights: number[] = [];
     await rerender({
-      html: `<style>body{margin:0}.wrap{min-height:100vh;padding:16px}</style><div class="wrap"><p id="tick">0</p></div><script>
+      html: `<style>
+        body{margin:0}
+        .wrap{min-height:100vh;padding:16px}
+        #btn{background:#222;transition:background-color 50ms ease}
+        #btn.on{background:#444}
+      </style>
+      <div class="wrap"><p id="tick">0</p><button id="btn" type="button">Hover</button></div>
+      <script>
         var n = 0;
-        setInterval(function () { n += 1; document.getElementById("tick").textContent = String(n); }, 40);
+        setInterval(function () {
+          n += 1;
+          document.getElementById("tick").textContent = String(n);
+          document.getElementById("btn").classList.toggle("on");
+        }, 70);
       </script>`,
       autoHeight: BOUNDED,
       onContentHeight: ({ height }) => vhHeights.push(height),
     });
     await until(() => vhHeights.length > 0, "100vh initial height");
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await new Promise((resolve) => setTimeout(resolve, 600));
     const vhFrame = container?.querySelector("iframe");
     expect(Number.parseInt(vhFrame?.style.height ?? "0", 10)).toBeLessThan(200);
 
@@ -323,7 +334,7 @@ describe("HtmlFrame on web", () => {
     await rerender({
       html: `<style>
           html, body { height: 100%; margin: 0; }
-          #box { height: 20px; transition: height 250ms ease; }
+          #box { height: 20px; transition: height 300ms ease; }
           #box.open { height: 400px; }
         </style>
         <div id="box"></div>

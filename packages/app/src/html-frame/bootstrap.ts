@@ -191,8 +191,8 @@ const SOURCE = `(function () {
     var dVh = vh - lastViewportHeight;
     var dH = last >= 0 ? height - last : 0;
     if (last >= 0 && dVh > 0 && dH > 0 && Math.abs(dH - dVh) <= 2) {
-      // Height grew by the exact viewport change. Hold for one frame without resizing: a real
-      // transition/animation keeps changing while vh stays fixed; a 100vh+padding loop stays put.
+      // Height grew by the exact viewport change. Hold 40ms without resizing: a running CSS
+      // transition or animation keeps changing while vh stays fixed; a 100vh + padding loop stops.
       if (probeTimer !== null && vh === probeVh && Math.abs(height - probeHeight) <= 2) return;
       clearProbe();
       probeVh = vh;
@@ -271,15 +271,56 @@ const SOURCE = `(function () {
         characterData: true
       });
     }
-    function settleAfterMotion() {
-      if (typeof window === "undefined") return;
-      clearProbe();
-      blockedVh = -1;
-      blockedHeight = -1;
-      reportHeight(measureContentHeight(), window.innerHeight || 0);
+    var motionStarts = typeof WeakMap === "function" ? new WeakMap() : null;
+    function measureTargetSpan(target) {
+      if (!target || typeof target.getBoundingClientRect !== "function") return null;
+      var rect = target.getBoundingClientRect();
+      var style = window.getComputedStyle ? window.getComputedStyle(target) : null;
+      return rect.height + (style ? px(style.marginTop) + px(style.marginBottom) : 0);
     }
-    document.addEventListener("transitionend", settleAfterMotion, true);
-    document.addEventListener("animationend", settleAfterMotion, true);
+    function onMotionStart(event) {
+      if (!motionStarts || !event || !event.target || typeof event.target !== "object") return;
+      if (motionStarts.has(event.target)) return;
+      var targetSpan = measureTargetSpan(event.target);
+      if (targetSpan === null) return;
+      motionStarts.set(event.target, {
+        docHeight: measureContentHeight(),
+        targetSpan: targetSpan
+      });
+    }
+    function onMotionCancel(event) {
+      if (!motionStarts || !event || !event.target || typeof event.target !== "object") return;
+      motionStarts.delete(event.target);
+    }
+    function onMotionEnd(event) {
+      if (typeof window === "undefined") return;
+      var target = event && event.target && typeof event.target === "object" ? event.target : null;
+      var start = motionStarts && target ? motionStarts.get(target) : null;
+      if (motionStarts && target) motionStarts.delete(target);
+      if (start) {
+        var currentDocHeight = measureContentHeight();
+        var currentTargetSpan = measureTargetSpan(target);
+        if (
+          currentTargetSpan !== null &&
+          Math.abs(currentTargetSpan - start.targetSpan) > 0.5 &&
+          Math.abs(currentDocHeight - start.docHeight) > 1
+        ) {
+          clearProbe();
+          blockedVh = -1;
+          blockedHeight = -1;
+          reportHeight(currentDocHeight, window.innerHeight || 0);
+          return;
+        }
+      }
+      schedule();
+    }
+    document.addEventListener("transitionrun", onMotionStart, true);
+    document.addEventListener("transitionstart", onMotionStart, true);
+    document.addEventListener("animationstart", onMotionStart, true);
+    document.addEventListener("transitioncancel", onMotionCancel, true);
+    document.addEventListener("animationcancel", onMotionCancel, true);
+    document.addEventListener("transitionend", onMotionEnd, true);
+    document.addEventListener("animationend", onMotionEnd, true);
     schedule();
   }
 
