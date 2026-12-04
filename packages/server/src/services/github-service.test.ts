@@ -87,6 +87,39 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
+/** Runs one batch poll for `feat-a` as the fork owner and returns the status it reported. */
+async function pollForkBranch(input: {
+  headSha?: string;
+  pullRequests: Array<Record<string, unknown>>;
+}): Promise<Array<CurrentPullRequestStatus | null>> {
+  const runner = createScriptedRunner([
+    batchPollStatusJson({ t0: batchPollRepositoryJson(input.pullRequests) }),
+    batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }),
+  ]);
+  const service = createGitHubService({
+    runner: runner.runner,
+    resolveGhPath: async () => "/usr/bin/gh",
+    resolveRepoHost: async () => null,
+    resolveRepoSlug: async () => "acme/widgets",
+    now: () => 0,
+  });
+  const statuses: Array<CurrentPullRequestStatus | null> = [];
+  try {
+    service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/repo",
+      headRef: "feat-a",
+      ...(input.headSha === undefined ? {} : { headSha: input.headSha }),
+      headRepositoryOwner: "fork-owner",
+      onStatus: (status) => statuses.push(status),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    return statuses;
+  } finally {
+    service.dispose?.();
+  }
+}
+
 function createDeferredRunner(): TestRunner {
   const calls: RunnerCall[] = [];
   let resolveNext: ((stdout: string) => void) | null = null;
@@ -969,6 +1002,80 @@ describe("ForgeService", () => {
 
     subscription?.unsubscribe();
     service.dispose?.();
+  });
+
+  it("prefers an open upstream PR over a closed fork PR with the same branch and commit", async () => {
+    const statuses = await pollForkBranch({
+      headSha: "oid-a",
+      pullRequests: [
+        batchPollPrNodeJson({
+          number: 40,
+          state: "CLOSED",
+          headRefOid: "oid-a",
+          headRepositoryOwner: { login: "fork-owner" },
+        }),
+        batchPollPrNodeJson({
+          number: 41,
+          state: "OPEN",
+          mergedAt: null,
+          url: "https://github.com/acme/widgets/pull/41",
+          headRefOid: "oid-a",
+          headRepositoryOwner: { login: "acme" },
+        }),
+      ],
+    });
+
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]).toMatchObject({ number: 41, state: "open" });
+  });
+
+  it("keeps the fork owner's closed PR when the open PR is a different commit", async () => {
+    const statuses = await pollForkBranch({
+      headSha: "oid-a",
+      pullRequests: [
+        batchPollPrNodeJson({
+          number: 40,
+          state: "CLOSED",
+          headRefOid: "oid-a",
+          headRepositoryOwner: { login: "fork-owner" },
+        }),
+        batchPollPrNodeJson({
+          number: 41,
+          state: "OPEN",
+          mergedAt: null,
+          url: "https://github.com/acme/widgets/pull/41",
+          headRefOid: "oid-b",
+          headRepositoryOwner: { login: "acme" },
+        }),
+      ],
+    });
+
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]).toMatchObject({ number: 40, state: "merged" });
+  });
+
+  it("does not fall back to another owner when the lookup has no commit", async () => {
+    const statuses = await pollForkBranch({
+      pullRequests: [
+        batchPollPrNodeJson({
+          number: 40,
+          state: "CLOSED",
+          headRefOid: "oid-a",
+          headRepositoryOwner: { login: "fork-owner" },
+        }),
+        batchPollPrNodeJson({
+          number: 41,
+          state: "OPEN",
+          mergedAt: null,
+          url: "https://github.com/acme/widgets/pull/41",
+          headRefOid: "oid-a",
+          headRepositoryOwner: { login: "acme" },
+        }),
+      ],
+    });
+
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]).toMatchObject({ number: 40, state: "merged" });
   });
 
   it("polls PR status at slow cadence after stable checks", async () => {
@@ -3780,6 +3887,9 @@ describe("ForgeService", () => {
         };
       }
       if (args[0] === "api") {
+        if (args[1]?.includes("state=open")) {
+          return { stdout: "[]", stderr: "" };
+        }
         // Newest first, and the checkout is sitting on the oldest attempt.
         return {
           stdout: JSON.stringify([
@@ -3826,6 +3936,59 @@ describe("ForgeService", () => {
     });
     expect(viewed).toContain(47);
     expect(viewed).toHaveLength(3);
+  });
+
+  it("finds an open upstream PR when the fork PR is closed", async () => {
+    const headSha = "7".repeat(40);
+    const runner = createScriptedRunner([
+      currentPullRequestJson({
+        number: 40,
+        state: "CLOSED",
+        isMerged: true,
+        headRefOid: headSha,
+        headRepositoryOwner: { login: "forkOwner" },
+      }),
+      JSON.stringify({
+        owner: { login: "forkOwner" },
+        name: "parentRepo",
+        parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+      }),
+      JSON.stringify([{ number: 40, head: { sha: headSha } }]),
+      currentPullRequestJson({
+        number: 40,
+        state: "CLOSED",
+        isMerged: true,
+        headRefOid: headSha,
+        headRepositoryOwner: { login: "forkOwner" },
+      }),
+      JSON.stringify([{ number: 41, head: { sha: headSha } }]),
+      currentPullRequestJson({
+        number: 41,
+        url: "https://github.com/parentOwner/parentRepo/pull/41",
+        state: "OPEN",
+        mergedAt: null,
+        headRefOid: headSha,
+        headRepositoryOwner: { login: "parentOwner" },
+      }),
+      currentPullRequestGithubFactsJson(),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feature/fork",
+      headSha,
+    });
+
+    expect(status).toMatchObject({ number: 41, state: "open" });
+    expect(runner.calls.map((call) => call.args)).toContainEqual([
+      "api",
+      "repos/parentOwner/parentRepo/pulls?state=open&per_page=100&head=parentOwner%3Afeature%2Ffork",
+    ]);
   });
 
   it("propagates a failed fork PR lookup instead of reporting no pull request", async () => {
