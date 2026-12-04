@@ -323,7 +323,7 @@ describe("HtmlFrame on web", () => {
     await rerender({
       html: `<style>
           html, body { height: 100%; margin: 0; }
-          #box { height: 20px; transition: height 150ms linear; }
+          #box { height: 20px; transition: height 250ms ease; }
           #box.open { height: 400px; }
         </style>
         <div id="box"></div>
@@ -334,8 +334,13 @@ describe("HtmlFrame on web", () => {
       onContentHeight: ({ height }) => fixedBodyTransitionHeights.push(height),
     });
     await until(
-      () => hasHeightAtLeast(fixedBodyTransitionHeights, 395),
-      "transition inside height:100% body",
+      () => fixedBodyTransitionHeights.includes(400),
+      "ease transition final height inside height:100% body",
+    );
+    const settledFrame = container?.querySelector("iframe");
+    await until(
+      () => Number.parseInt(settledFrame?.style.height ?? "0", 10) === 400,
+      "ease transition settled iframe height",
     );
   });
 

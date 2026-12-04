@@ -271,8 +271,15 @@ const SOURCE = `(function () {
         characterData: true
       });
     }
-    document.addEventListener("transitionend", schedule, true);
-    document.addEventListener("animationend", schedule, true);
+    function settleAfterMotion() {
+      if (typeof window === "undefined") return;
+      clearProbe();
+      blockedVh = -1;
+      blockedHeight = -1;
+      reportHeight(measureContentHeight(), window.innerHeight || 0);
+    }
+    document.addEventListener("transitionend", settleAfterMotion, true);
+    document.addEventListener("animationend", settleAfterMotion, true);
     schedule();
   }
 
