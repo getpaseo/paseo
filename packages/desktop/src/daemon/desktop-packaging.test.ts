@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -319,7 +319,7 @@ describe("desktop packaging", () => {
 
     const forwarded = received[0]!;
     const forFile = (relativePath: string) =>
-      forwarded.optionsForFile!(relativePath ? join(appPath, relativePath) : appPath);
+      forwarded.optionsForFile!(relativePath ? posix.join(appPath, relativePath) : appPath);
 
     expect(forFile("")).toEqual({
       hardenedRuntime: true,
