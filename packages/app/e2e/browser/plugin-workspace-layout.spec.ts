@@ -368,6 +368,7 @@ test("a panel turns hidden while another tab or workspace is on screen", async (
     await withPluginInstalled(example.directory, async () => {
       await page.setViewportSize(WIDE);
       await openAgentRoute(page, first);
+      await approveClientPluginsInUi(page, ["workspace-layout"]);
       await runCommand(page, "Open visible panel");
       await expect(panel).toHaveText("visible");
 
