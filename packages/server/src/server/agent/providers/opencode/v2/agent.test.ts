@@ -13,6 +13,7 @@ import { OpenCodeV2Session } from "./session.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import type { V2Api } from "./api.js";
 import { V2Runtime } from "./runtime.js";
+import { validateOpenCodeResponse } from "./http-response.js";
 
 function terminalEvents(events: AgentStreamEvent[]) {
   return events.filter(
@@ -2310,6 +2311,59 @@ test("OpenCode v2 runtime safety follows descendant locations before releasing t
     expect(await session.canStopRuntime!()).toBe(true);
     await session.close();
     expect(harness.releases).toBe(1);
+  } finally {
+    await session.close();
+  }
+});
+
+test("OpenCode v2 runtime safety skips a missing location and still checks surviving locations", async () => {
+  const harness = new V2Harness();
+  const client = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: harness.runtime,
+  });
+  const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+  const child = {
+    ...harness.info,
+    id: "child",
+    parentID: session.id!,
+    location: { directory: "/tmp/child-worktree" },
+  };
+  harness.api.session.list = async (input) => ({
+    data: input.parentID === session.id ? [child] : [],
+    cursor: {},
+  });
+  let missingResponse = Response.json({ _tag: "LocationNotFoundError" }, { status: 404 });
+  let childRunning = true;
+  harness.api.shell.list = async (input) => {
+    const directory = input?.location?.directory ?? "";
+    if (directory === harness.info.location.directory) {
+      await validateOpenCodeResponse("http://localhost/api/shell", missingResponse);
+    }
+    return {
+      location: { directory },
+      data: childRunning
+        ? [
+            {
+              id: "child-shell",
+              status: "running",
+              command: "sleep 7200",
+              cwd: directory,
+              shell: "sh",
+              file: "/tmp/out",
+              metadata: {},
+              time: { started: 1 },
+            },
+          ]
+        : [],
+    };
+  };
+  try {
+    expect(await session.canStopRuntime!()).toBe(false);
+    childRunning = false;
+    expect(await session.canStopRuntime!()).toBe(true);
+    missingResponse = Response.json({}, { status: 404 });
+    await expect(session.canStopRuntime!()).rejects.toThrow("HTTP 404");
   } finally {
     await session.close();
   }
