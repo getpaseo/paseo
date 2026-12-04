@@ -16,20 +16,31 @@ let loadedKatex: KaTeXInstance | null = null;
 let katexLoadPromise: Promise<KaTeXInstance | null> | null = null;
 let styleLoader: (() => Promise<void> | void) | null = null;
 let styleLoadPromise: Promise<void> | null = null;
+let stylesReady = true;
 
 function ensureKaTeXStyles(): Promise<void> {
-  if (!styleLoader) return Promise.resolve();
+  if (!styleLoader) {
+    stylesReady = true;
+    return Promise.resolve();
+  }
   if (!styleLoadPromise) {
-    styleLoadPromise = Promise.resolve(styleLoader()).catch(() => {
-      styleLoadPromise = null;
-    });
+    styleLoadPromise = Promise.resolve()
+      .then(() => styleLoader!())
+      .then(() => {
+        stylesReady = true;
+      })
+      .catch((error) => {
+        styleLoadPromise = null;
+        stylesReady = false;
+        throw error;
+      });
   }
   return styleLoadPromise;
 }
 
-/** Synchronously returns the cached KaTeX instance once loaded, or null. */
+/** Synchronously returns the cached KaTeX instance once loaded and styled, or null. */
 export function getLoadedKaTeX(): KaTeXInstance | null {
-  return loadedKatex;
+  return loadedKatex && stylesReady ? loadedKatex : null;
 }
 
 /** Registers a lazy stylesheet loader invoked alongside KaTeX loading. */
@@ -38,25 +49,31 @@ export function registerKaTeXStyleLoader(
 ): void {
   styleLoader = loader;
   styleLoadPromise = null;
+  katexLoadPromise = null;
+  stylesReady = false;
 }
 
 /** Lazily loads KaTeX and any registered stylesheet. Resolves to null if unavailable. */
 export function loadKaTeX(): Promise<KaTeXInstance | null> {
-  if (loadedKatex) {
-    return ensureKaTeXStyles().then(() => loadedKatex);
+  if (loadedKatex && stylesReady) {
+    return Promise.resolve(loadedKatex);
   }
   if (!katexLoadPromise) {
-    katexLoadPromise = Promise.all([import('katex'), ensureKaTeXStyles()])
+    katexLoadPromise = Promise.all([
+      loadedKatex ? Promise.resolve({ default: loadedKatex }) : import('katex'),
+      ensureKaTeXStyles(),
+    ])
       .then(([mod]) => {
         const candidate = (mod?.default ?? mod) as KaTeXInstance | null;
         if (typeof candidate?.renderToString === 'function') {
           loadedKatex = candidate;
           return candidate;
         }
+        katexLoadPromise = null;
         return null;
       })
       .catch(() => {
-        // katex not installed or failed to load — math rendering will be skipped
+        // katex or its stylesheet failed to load — fall back to raw LaTeX and allow retry
         katexLoadPromise = null;
         return null;
       });

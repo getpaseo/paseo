@@ -1,20 +1,9 @@
 import { parseMarkdown } from "react-native-enriched-markdown/src/web/parseMarkdown";
 import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
-import { describe, expect, it, vi } from "vitest";
-
-const fromMarkdownSpy = vi.hoisted(() => vi.fn());
-
-vi.mock("mdast-util-from-markdown", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("mdast-util-from-markdown")>();
-  fromMarkdownSpy.mockImplementation(actual.fromMarkdown);
-  return {
-    ...actual,
-    fromMarkdown: fromMarkdownSpy,
-  };
-});
+import { describe, expect, it } from "vitest";
 
 import { normalizeMarkdownHtml } from "./html";
-import { adaptMarkdownMath, scanMarkdownMath } from "./math";
+import { adaptMarkdownMath, findBlockMathSpans, scanMarkdownMath } from "./math";
 import { prepareMarkdownSource } from "./source";
 
 const MATH_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
@@ -90,6 +79,99 @@ describe("math source adaptation — currency, shell, regex, and literal prose",
     }
   });
 
+  it("preserves list-nested fenced code blocks containing blank lines, $, \\(, and $$ verbatim", async () => {
+    const nested = [
+      "1. Install:",
+      "   - Run this:",
+      "",
+      "     ```bash",
+      '     export PATH="$HOME/bin:$PATH"',
+      "",
+      "     grep -E '\\(foo\\)' log.txt",
+      "     ```",
+    ].join("\n");
+    const renderedNested = prepareMarkdownSource(nested).render();
+    expect(renderedNested).toBe(nested);
+    const nestedAst = await parseMarkdown(renderedNested, MATH_FLAGS);
+    expect(collectMathNodes(nestedAst)).toEqual([]);
+    const nestedCodeBlock = collectNodes(nestedAst).find((node) => node.type === "CodeBlock");
+    expect(nestedCodeBlock).toBeDefined();
+    expect(collectText(nestedCodeBlock!)).toBe(
+      "export PATH=\"$HOME/bin:$PATH\"\n\ngrep -E '\\(foo\\)' log.txt\n",
+    );
+
+    const deepNested = [
+      "1. Outer:",
+      "   1. Inner:",
+      "      - Leaf:",
+      "",
+      "        ```sh",
+      "        echo $HOME",
+      "",
+      "        printf '%s\\n' '\\(a+b\\)' '$$x^2$$'",
+      "        ```",
+    ].join("\n");
+    const renderedDeep = prepareMarkdownSource(deepNested).render();
+    expect(renderedDeep).toBe(deepNested);
+    const deepAst = await parseMarkdown(renderedDeep, MATH_FLAGS);
+    expect(collectMathNodes(deepAst)).toEqual([]);
+    const deepCodeBlock = collectNodes(deepAst).find((node) => node.type === "CodeBlock");
+    expect(deepCodeBlock).toBeDefined();
+    expect(collectText(deepCodeBlock!)).toBe(
+      "echo $HOME\n\nprintf '%s\\n' '\\(a+b\\)' '$$x^2$$'\n",
+    );
+    expect(scanMarkdownMath(deepNested)).toEqual([]);
+    expect(findBlockMathSpans(deepNested)).toEqual([]);
+  });
+
+  it("preserves CommonMark 4-space and tab indented code blocks verbatim", async () => {
+    const atStart = [
+      '    export PATH="$HOME/bin:$PATH"',
+      "    grep -E '\\(foo\\)' log.txt",
+      "    echo $$x^2$$",
+    ].join("\n");
+    const renderedStart = prepareMarkdownSource(atStart).render();
+    expect(renderedStart).toBe(atStart);
+    const startAst = await parseMarkdown(renderedStart, MATH_FLAGS);
+    expect(collectMathNodes(startAst)).toEqual([]);
+    const startCode = collectNodes(startAst).find((node) => node.type === "CodeBlock");
+    expect(startCode).toBeDefined();
+    expect(collectText(startCode!)).toBe(
+      "export PATH=\"$HOME/bin:$PATH\"\ngrep -E '\\(foo\\)' log.txt\necho $$x^2$$\n",
+    );
+
+    const afterBlank = [
+      "Run this:",
+      "",
+      "    echo $HOME",
+      "    echo \\(foo\\)",
+      "    echo $$x^2$$",
+      "",
+      "\techo $USER",
+    ].join("\n");
+    const renderedAfterBlank = prepareMarkdownSource(afterBlank).render();
+    expect(renderedAfterBlank).toBe(afterBlank);
+    const afterBlankAst = await parseMarkdown(renderedAfterBlank, MATH_FLAGS);
+    expect(collectMathNodes(afterBlankAst)).toEqual([]);
+    const afterBlankCodes = collectNodes(afterBlankAst).filter((node) => node.type === "CodeBlock");
+    expect(afterBlankCodes).toHaveLength(1);
+    expect(collectText(afterBlankCodes[0]!)).toBe(
+      "echo $HOME\necho \\(foo\\)\necho $$x^2$$\n\necho $USER\n",
+    );
+    expect(scanMarkdownMath(afterBlank)).toEqual([]);
+    expect(findBlockMathSpans(afterBlank)).toEqual([]);
+  });
+
+  it("preserves later non-math fences after prose", async () => {
+    const source = "Intro.\n\n~~~sh\necho $PATH\n~~~";
+    const rendered = prepareMarkdownSource(source).render();
+    expect(rendered).toBe(source);
+    const ast = await parseMarkdown(rendered, MATH_FLAGS);
+    expect(collectMathNodes(ast)).toEqual([]);
+    const codeBlock = collectNodes(ast).find((node) => node.type === "CodeBlock");
+    expect(collectText(codeBlock!)).toBe("echo $PATH\n");
+  });
+
   it("ignores escaped \\\\( and \\\\[ and HTML comments", async () => {
     const source = "Literal \\\\(x\\\\) and \\\\[y\\\\] and <!-- $hidden$ -->";
     const rendered = prepareMarkdownSource(source).render();
@@ -127,6 +209,7 @@ describe("math source adaptation — valid inline and display math", () => {
     ["\\(a^2 + b^2 = c^2\\)", "a^2 + b^2 = c^2"],
     ["$x < y$ and $a > b$", "x < y"],
     ["$a < b > c$", "a < b > c"],
+    ["Paragraph line\n    with 4-space indented continuation $x$", "x"],
   ])("parses inline math %s through md4c", async (source, firstContent) => {
     const rendered = prepareMarkdownSource(source).render();
     const ast = await parseMarkdown(rendered, MATH_FLAGS);
@@ -246,6 +329,37 @@ describe("math source adaptation — valid inline and display math", () => {
     expect(collectMathNodes(tildeAst)).toHaveLength(1);
     expect(collectMathNodes(tildeAst)[0].type).toBe("LatexMathDisplay");
     expect(collectMathNodes(tildeAst)[0].content?.trim()).toBe("a^2 + b^2 = c^2");
+
+    const proseThenMath = "Intro.\n\n~~~math\nx=1\n~~~";
+    const proseThenMathAst = await parseMarkdown(
+      prepareMarkdownSource(proseThenMath).render(),
+      MATH_FLAGS,
+    );
+    expect(collectMathNodes(proseThenMathAst)).toHaveLength(1);
+    expect(collectMathNodes(proseThenMathAst)[0].type).toBe("LatexMathDisplay");
+    expect(collectMathNodes(proseThenMathAst)[0].content?.trim()).toBe("x=1");
+
+    const listMathFence = "1. Compute:\n\n   ```math\n   x = 1\n   ```";
+    const listMathAst = await parseMarkdown(
+      prepareMarkdownSource(listMathFence).render(),
+      MATH_FLAGS,
+    );
+    expect(collectMathNodes(listMathAst)).toHaveLength(1);
+    expect(collectMathNodes(listMathAst)[0].type).toBe("LatexMathDisplay");
+    expect(collectMathNodes(listMathAst)[0].content?.trim()).toBe("x = 1");
+    expect(collectNodes(listMathAst).some((node) => node.type === "OrderedList")).toBe(true);
+
+    const nestedListMathFence = "1. Outer:\n   - Inner:\n\n     ```math\n     y = 2\n     ```";
+    const nestedListMathAst = await parseMarkdown(
+      prepareMarkdownSource(nestedListMathFence).render(),
+      MATH_FLAGS,
+    );
+    expect(collectMathNodes(nestedListMathAst)).toHaveLength(1);
+    expect(collectMathNodes(nestedListMathAst)[0].type).toBe("LatexMathDisplay");
+    expect(collectMathNodes(nestedListMathAst)[0].content?.trim()).toBe("y = 2");
+    expect(collectNodes(nestedListMathAst).some((node) => node.type === "UnorderedList")).toBe(
+      true,
+    );
   });
 
   it("escapes internal unescaped $ inside \\(...\\), \\[...\\], and ```math", async () => {
@@ -293,17 +407,15 @@ describe("math fast path invariants", () => {
     expect(adapted.mathRanges).toEqual([]);
   });
 
-  it("does not invoke mdast fromMarkdown for plain prose or math-only prose", () => {
-    fromMarkdownSpy.mockClear();
-    prepareMarkdownSource("Plain prose without special triggers.").render();
-    expect(fromMarkdownSpy).not.toHaveBeenCalled();
+  it("preserves plain prose and canonicalizes math-only prose synchronously through prepareMarkdownSource", () => {
+    const plain = "Plain prose without special triggers.";
+    expect(prepareMarkdownSource(plain).render()).toBe(plain);
 
-    fromMarkdownSpy.mockClear();
     const mathSource =
-      "Inline $E = mc^2$, paren \\(a+b\\), display $$x^2 + y^2$$, and ```math\nz = 1\n```.";
+      "Inline $E = mc^2$, paren \\(a+b\\), display $$x^2 + y^2$$.\n\n```math\nz = 1\n```";
     const rendered = prepareMarkdownSource(mathSource).render();
     expect(rendered).toContain("$E = mc^2$");
     expect(rendered).toContain("$a+b$");
-    expect(fromMarkdownSpy).not.toHaveBeenCalled();
+    expect(rendered).toContain("$$\nz = 1\n$$");
   });
 });

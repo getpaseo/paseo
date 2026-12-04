@@ -1,4 +1,14 @@
 import {
+  isAsciiAlnum,
+  isAsciiPunctuation,
+  isBlankRange,
+  isClosingFenceAt,
+  matchListMarkerAt,
+  measureIndentAt,
+  parseFenceOpenerAt,
+  stripBlockquotesAt,
+} from "./block-scan";
+import {
   isUnclosedInlineMathCandidate,
   matchClosedBracketMath,
   matchClosedDollarDisplayMath,
@@ -126,76 +136,20 @@ function lastCompletedLineEnd(source: string): number {
   return lastBreak === -1 ? 0 : lastBreak + 1;
 }
 
-/** Strip leading CommonMark blockquote markers (`> `) and return quote depth + content offset. */
 function stripBlockquotes(text: string): { quoteDepth: number; offset: number } {
-  let offset = 0;
-  let quoteDepth = 0;
-  while (offset < text.length) {
-    let spaces = 0;
-    let cursor = offset;
-    while (cursor < text.length && text[cursor] === " " && spaces < 3) {
-      cursor++;
-      spaces++;
-    }
-    if (text[cursor] !== ">") break;
-    quoteDepth++;
-    cursor++;
-    if (text[cursor] === " " || text[cursor] === "\t") cursor++;
-    offset = cursor;
-  }
-  return { quoteDepth, offset };
+  return stripBlockquotesAt(text, 0, text.length);
 }
 
 function measureIndent(text: string, from: number): { spaces: number; offset: number } {
-  let spaces = 0;
-  let offset = from;
-  while (offset < text.length) {
-    const ch = text[offset];
-    if (ch === " ") {
-      spaces++;
-      offset++;
-    } else if (ch === "\t") {
-      spaces += 4 - (spaces % 4);
-      offset++;
-    } else {
-      break;
-    }
-  }
-  return { spaces, offset };
+  return measureIndentAt(text, from, text.length);
 }
 
 function matchListMarker(
   text: string,
   from: number,
+  maxIndent = Number.POSITIVE_INFINITY,
 ): { markerEnd: number; contentIndent: number } | null {
-  const { spaces, offset } = measureIndent(text, from);
-  if (offset >= text.length) return null;
-  const ch = text[offset];
-  if (ch === "-" || ch === "*" || ch === "+") {
-    const after = offset + 1;
-    if (after < text.length && (text[after] === " " || text[after] === "\t")) {
-      return { markerEnd: after + 1, contentIndent: spaces + 2 };
-    }
-    return null;
-  }
-  if (ch >= "0" && ch <= "9") {
-    let cursor = offset;
-    while (
-      cursor < text.length &&
-      text[cursor] >= "0" &&
-      text[cursor] <= "9" &&
-      cursor - offset < 9
-    ) {
-      cursor++;
-    }
-    if (cursor < text.length && (text[cursor] === "." || text[cursor] === ")")) {
-      const after = cursor + 1;
-      if (after < text.length && (text[after] === " " || text[after] === "\t")) {
-        return { markerEnd: after + 1, contentIndent: spaces + (after - offset) + 1 };
-      }
-    }
-  }
-  return null;
+  return matchListMarkerAt(text, from, text.length, maxIndent);
 }
 
 function parseFenceOpener(
@@ -203,17 +157,7 @@ function parseFenceOpener(
   from: number,
   maxIndent: number,
 ): { char: "`" | "~"; length: number; info: string } | null {
-  const { spaces, offset } = measureIndent(text, from);
-  if (spaces > maxIndent || offset >= text.length) return null;
-  const ch = text[offset];
-  if (ch !== "`" && ch !== "~") return null;
-  let cursor = offset;
-  while (cursor < text.length && text[cursor] === ch) cursor++;
-  const length = cursor - offset;
-  if (length < 3) return null;
-  const info = text.slice(cursor);
-  if (ch === "`" && info.includes("`")) return null;
-  return { char: ch, length, info };
+  return parseFenceOpenerAt(text, from, text.length, maxIndent);
 }
 
 function isClosingFence(
@@ -223,16 +167,7 @@ function isClosingFence(
   char: "`" | "~",
   minLength: number,
 ): boolean {
-  const { spaces, offset } = measureIndent(text, from);
-  if (spaces > maxIndent || offset >= text.length || text[offset] !== char) return false;
-  let cursor = offset;
-  while (cursor < text.length && text[cursor] === char) cursor++;
-  if (cursor - offset < minLength) return false;
-  while (cursor < text.length) {
-    if (text[cursor] !== " " && text[cursor] !== "\t") return false;
-    cursor++;
-  }
-  return true;
+  return isClosingFenceAt(text, from, text.length, maxIndent, char, minLength);
 }
 
 function isPartialClosingFence(
@@ -253,10 +188,7 @@ function isPartialClosingFence(
 }
 
 function isBlankRest(text: string, from: number): boolean {
-  for (let i = from; i < text.length; i++) {
-    if (text[i] !== " " && text[i] !== "\t") return false;
-  }
-  return true;
+  return isBlankRange(text, from, text.length);
 }
 
 interface FenceStepState {
@@ -496,15 +428,19 @@ function stepFenceLine(
     state.listContentIndent = 0;
     lineIndentBase = 0;
   }
-  let marker = matchListMarker(text, cursor);
+  let peeledList = false;
+  let marker = matchListMarker(text, cursor, lineIndentBase + 3);
   while (marker) {
-    state.listContentIndent = marker.contentIndent;
-    lineIndentBase = marker.contentIndent;
+    const markerBase = cursor === offset ? 0 : lineIndentBase;
+    const totalIndent = markerBase + marker.contentIndent;
+    state.listContentIndent = totalIndent;
+    lineIndentBase = totalIndent;
     cursor = marker.markerEnd;
-    marker = matchListMarker(text, cursor);
+    peeledList = true;
+    marker = matchListMarker(text, cursor, 3);
   }
 
-  const opener = parseFenceOpener(text, cursor, lineIndentBase + 3);
+  const opener = parseFenceOpener(text, cursor, peeledList ? 3 : lineIndentBase + 3);
   if (opener) {
     state.openFence = {
       char: opener.char,
@@ -874,17 +810,6 @@ function stripTrailingIncompleteBlockPrefix(
 
 function isWhitespaceChar(ch: string | undefined): boolean {
   return ch === undefined || ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
-}
-
-function isAsciiPunctuation(ch: string | undefined): boolean {
-  if (!ch) return false;
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 0x21 && code <= 0x2f) ||
-    (code >= 0x3a && code <= 0x40) ||
-    (code >= 0x5b && code <= 0x60) ||
-    (code >= 0x7b && code <= 0x7e)
-  );
 }
 
 function isUnicodePunctuation(ch: string | undefined): boolean {
@@ -1426,12 +1351,6 @@ function scanBacktickToken(source: string, i: number, state: InlineScanState): n
   return null;
 }
 
-function isAsciiAlnumChar(ch: string | undefined): boolean {
-  if (!ch) return false;
-  const code = ch.charCodeAt(0);
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
 function isOnTrailingLine(source: string, from: number): boolean {
   return source.indexOf("\n", from) === -1 && source.indexOf("\r", from) === -1;
 }
@@ -1472,8 +1391,7 @@ function scanInlineDollarToken(source: string, i: number, state: InlineScanState
   if (closedInline !== -1) return closedInline;
   if (isOnTrailingLine(source, i + 1)) {
     const charBefore = i > 0 ? source[i - 1] : undefined;
-    const validOpenerFlank =
-      charBefore !== "\\" && charBefore !== "$" && !isAsciiAlnumChar(charBefore);
+    const validOpenerFlank = charBefore !== "\\" && charBefore !== "$" && !isAsciiAlnum(charBefore);
     if (i + 1 === source.length && validOpenerFlank) {
       state.openInlineMathPos = i;
       return null;

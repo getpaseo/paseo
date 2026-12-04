@@ -6,14 +6,14 @@ import {
   EnrichedMarkdownText,
   getLoadedKaTeX,
   preloadMarkdownParser,
+  registerKaTeXStyleLoader,
 } from "react-native-enriched-markdown";
-import { KaTeXRenderer } from "react-native-enriched-markdown/src/web/renderers/KaTeXRenderer";
-import type { KaTeXInstance } from "react-native-enriched-markdown/src/web/katex";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyRootUiFont } from "@/appearance/apply-root-font.web";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { i18n } from "@/i18n/i18next";
 import { darkTheme, lightTheme } from "@/styles/theme";
+import { ensureKaTeXStyles } from "./katex-styles.web";
 import { MarkdownRenderer } from "./renderer";
 import { createMarkdownStyles } from "./styles";
 import { WEB_RENDERERS } from "./renderers.web";
@@ -24,20 +24,6 @@ let container: HTMLDivElement;
 const toast = { show: () => () => {}, copied: () => {}, error: () => {} };
 const queryClient = new QueryClient();
 const MATH_FLAGS = { latexMath: true, admonitions: true };
-const EMPTY_STYLE = {};
-
-function renderFakeKatex(content: string, katex: KaTeXInstance, displayMode: boolean) {
-  flushSync(() => {
-    root.render(
-      <KaTeXRenderer
-        content={content}
-        katex={katex}
-        displayMode={displayMode}
-        style={EMPTY_STYLE}
-      />,
-    );
-  });
-}
 
 function wrapProviders(node: React.ReactNode) {
   return (
@@ -83,6 +69,46 @@ describe("web KaTeX math rendering", () => {
     expect(container.querySelector('[role="math"]')).toBeNull();
     expect(container.textContent).toContain("Costs $5 and $10, or $100/mo");
     expect(container.textContent).toContain("$PATH");
+  });
+
+  it("falls back to raw LaTeX when stylesheet loading fails and recovers on retry", async () => {
+    let shouldFail = true;
+    registerKaTeXStyleLoader(async () => {
+      if (shouldFail) throw new Error("Simulated KaTeX CSS chunk failure");
+      ensureKaTeXStyles();
+    });
+
+    try {
+      flushSync(() => {
+        root.render(wrapProviders(<MarkdownRenderer text="Inline $x^2 + 1$ and $$y^2$$" />));
+      });
+
+      await vi.waitFor(() => {
+        const mathNodes = container.querySelectorAll('[role="math"]');
+        expect(mathNodes.length).toBe(2);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      expect(getLoadedKaTeX()).toBeNull();
+      expect(container.querySelector('[role="math"] .katex')).toBeNull();
+      expect(container.textContent).toContain("$x^2 + 1$");
+      expect(container.textContent).toContain("$$y^2$$");
+
+      shouldFail = false;
+      flushSync(() => {
+        root.render(wrapProviders(<MarkdownRenderer text="Recovered $x^2 + 1$ and $$y^2$$" />));
+      });
+
+      await vi.waitFor(() => {
+        expect(container.querySelectorAll('[role="math"] .katex-html').length).toBe(2);
+      });
+      expect(getLoadedKaTeX()).not.toBeNull();
+      expect(document.getElementById("paseo-katex-css")).not.toBeNull();
+    } finally {
+      registerKaTeXStyleLoader(() => {
+        ensureKaTeXStyles();
+      });
+    }
   });
 
   it("lazily loads KaTeX and .woff2-only CSS for math, renders all 5 syntaxes, and renders synchronously on second mount", async () => {
@@ -195,38 +221,57 @@ describe("web KaTeX math rendering", () => {
     },
   );
 
-  it("caches up to 256 rendered formulas in KaTeXRenderer using LRU eviction", () => {
-    const renderToString = vi.fn((expr: string) => `<span class="katex">${expr}</span>`);
-    const fakeKatex: KaTeXInstance = { renderToString };
-
-    renderFakeKatex("x_0", fakeKatex, false);
-    renderFakeKatex("x_0", fakeKatex, false);
-    expect(renderToString).toHaveBeenCalledTimes(1);
-    expect(renderToString).toHaveBeenCalledWith("x_0", {
-      output: "htmlAndMathml",
-      displayMode: false,
-      throwOnError: false,
-      trust: false,
-      maxSize: 20,
-      maxExpand: 1000,
-      strict: "ignore",
+  it("renders accurate formula output across inline/display mode and repeated renders past cache turnover", async () => {
+    flushSync(() => {
+      root.render(
+        wrapProviders(
+          <MarkdownRenderer text={"Inline $x_0$ vs display:\n\n$$x_0$$\n\nRepeated $x_0$."} />,
+        ),
+      );
     });
 
-    // Display mode uses a distinct cache key from inline mode.
-    renderFakeKatex("x_0", fakeKatex, true);
-    expect(renderToString).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(container.querySelectorAll('[role="math"] .katex-html').length).toBe(3);
+    });
 
-    // Fill 255 more entries (total 257 -> evicts oldest non-MRU entry `0:x_0`).
-    for (let i = 1; i <= 255; i += 1) {
-      renderFakeKatex(`x_${i}`, fakeKatex, false);
-    }
-    expect(renderToString).toHaveBeenCalledTimes(257);
+    const htmlText = (el: HTMLElement | undefined) =>
+      el?.querySelector(".katex-html")?.textContent?.replace(/\u200B/g, "");
+    const annotationText = (el: HTMLElement | undefined) =>
+      el?.querySelector(".katex-mathml annotation")?.textContent;
 
-    // `0:x_1` is still cached; `0:x_0` was evicted.
-    renderFakeKatex("x_1", fakeKatex, false);
-    expect(renderToString).toHaveBeenCalledTimes(257);
+    const initialMath = Array.from(container.querySelectorAll<HTMLElement>('[role="math"]'));
+    expect(initialMath.map((el) => el.dataset.display)).toEqual(["inline", "block", "inline"]);
+    expect(initialMath[0]?.querySelector(".katex-display")).toBeNull();
+    expect(initialMath[1]?.querySelector(".katex-display")).not.toBeNull();
+    expect(htmlText(initialMath[0])).toBe("x0");
+    expect(htmlText(initialMath[1])).toBe("x0");
+    expect(htmlText(initialMath[2])).toBe("x0");
+    expect(annotationText(initialMath[0])).toBe("x_0");
+    expect(annotationText(initialMath[1])).toBe("x_0");
 
-    renderFakeKatex("x_0", fakeKatex, false);
-    expect(renderToString).toHaveBeenCalledTimes(258);
+    // Exceed the 256-entry render cache and re-render earlier formulas to verify evicted entries stay accurate.
+    const manyFormulas = Array.from({ length: 265 }, (_, i) => `$a_{${i}}$`).join(" ");
+    flushSync(() => {
+      root.render(
+        wrapProviders(<MarkdownRenderer text={`${manyFormulas} $x_0$ $$x_0$$ $a_{0}$`} />),
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelectorAll('[role="math"] .katex-html').length).toBe(268);
+    });
+
+    const rendered = Array.from(container.querySelectorAll<HTMLElement>('[role="math"]'));
+    expect(htmlText(rendered[0])).toBe("a0");
+    expect(annotationText(rendered[0])).toBe("a_{0}");
+    expect(htmlText(rendered[264])).toBe("a264");
+    expect(annotationText(rendered[264])).toBe("a_{264}");
+    expect(rendered[265]?.dataset.display).toBe("inline");
+    expect(htmlText(rendered[265])).toBe("x0");
+    expect(rendered[266]?.dataset.display).toBe("block");
+    expect(htmlText(rendered[266])).toBe("x0");
+    expect(rendered[267]?.dataset.mathSource).toBe("$a_{0}$");
+    expect(htmlText(rendered[267])).toBe("a0");
+    expect(annotationText(rendered[267])).toBe("a_{0}");
   });
 });

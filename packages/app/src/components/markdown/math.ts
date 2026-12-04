@@ -1,3 +1,18 @@
+import {
+  classifyBlockLine,
+  createBlockScanState,
+  findLineEnd,
+  isAsciiAlnum,
+  isAsciiPunctuation,
+  isClosingFenceAt,
+  isWhitespaceChar,
+  measureIndentAt,
+  parseFenceOpenerAt,
+  stripBlockquotesAt,
+  type BlockLine,
+  type BlockScanState,
+} from "./block-scan";
+
 export interface MathRange {
   start: number;
   end: number;
@@ -15,15 +30,11 @@ export interface MathBlockSpan {
   end: number;
 }
 
-interface FenceOpener {
-  char: "`" | "~";
-  length: number;
-  quoteDepth: number;
-  quotePrefix: string;
-  maxCloseIndent: number;
-  info: string;
-  contentStart: number;
-}
+type FenceLine = Extract<BlockLine, { kind: "fence" }>;
+
+type FenceCloseResult =
+  | { closed: true; bodyEnd: number; closeLineEnd: number }
+  | { closed: false; exitedAt: number };
 
 interface TableLineTracker {
   inTable: boolean;
@@ -104,27 +115,6 @@ export function isOffsetInRanges(offset: number, ranges: readonly MathRange[]): 
   return false;
 }
 
-function isAsciiAlnum(ch: string | undefined): boolean {
-  if (!ch) return false;
-  const code = ch.charCodeAt(0);
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function isWhitespaceChar(ch: string | undefined): boolean {
-  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
-}
-
-function isAsciiPunctuation(ch: string | undefined): boolean {
-  if (!ch) return false;
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 0x21 && code <= 0x2f) ||
-    (code >= 0x3a && code <= 0x40) ||
-    (code >= 0x5b && code <= 0x60) ||
-    (code >= 0x7b && code <= 0x7e)
-  );
-}
-
 function isCjkCodePoint(codePoint: number | undefined): boolean {
   if (codePoint === undefined) return false;
   return (
@@ -156,130 +146,35 @@ function isAtLineStart(source: string, index: number): boolean {
   return index === 0 || source[index - 1] === "\n" || source[index - 1] === "\r";
 }
 
-function findLineEnd(source: string, from: number): { contentEnd: number; nextLineStart: number } {
-  let i = from;
-  while (i < source.length) {
-    const code = source.charCodeAt(i);
-    if (code === 10) return { contentEnd: i, nextLineStart: i + 1 };
-    if (code === 13) {
-      const next = i + 1 < source.length && source.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
-      return { contentEnd: i, nextLineStart: next };
-    }
-    i++;
-  }
-  return { contentEnd: source.length, nextLineStart: source.length };
-}
-
-function stripBlockquotesAt(
-  source: string,
-  from: number,
-  limit: number,
-): { quoteDepth: number; offset: number } {
-  let offset = from;
-  let quoteDepth = 0;
-  while (offset < limit) {
-    let spaces = 0;
-    let cursor = offset;
-    while (cursor < limit && source[cursor] === " " && spaces < 3) {
-      cursor++;
-      spaces++;
-    }
-    if (cursor >= limit || source[cursor] !== ">") break;
-    quoteDepth++;
-    cursor++;
-    if (cursor < limit && (source[cursor] === " " || source[cursor] === "\t")) cursor++;
-    offset = cursor;
-  }
-  return { quoteDepth, offset };
-}
-
-function measureIndentAt(
-  source: string,
-  from: number,
-  limit: number,
-): { spaces: number; offset: number } {
-  let spaces = 0;
-  let offset = from;
-  while (offset < limit) {
-    const ch = source[offset];
-    if (ch === " ") {
-      spaces++;
-      offset++;
-    } else if (ch === "\t") {
-      spaces += 4 - (spaces % 4);
-      offset++;
-    } else {
-      break;
-    }
-  }
-  return { spaces, offset };
-}
-
-function parseFenceOpenerAt(source: string, lineStart: number): FenceOpener | null {
-  const { contentEnd, nextLineStart } = findLineEnd(source, lineStart);
-  const { quoteDepth, offset: afterQuotes } = stripBlockquotesAt(source, lineStart, contentEnd);
-  const { spaces, offset } = measureIndentAt(source, afterQuotes, contentEnd);
-  if (spaces > 3 || offset >= contentEnd) return null;
-  const ch = source[offset];
-  if (ch !== "`" && ch !== "~") return null;
-  let cursor = offset;
-  while (cursor < contentEnd && source[cursor] === ch) cursor++;
-  const length = cursor - offset;
-  if (length < 3) return null;
-  const info = source.slice(cursor, contentEnd);
-  if (ch === "`" && info.includes("`")) return null;
-  return {
-    char: ch,
-    length,
-    quoteDepth,
-    quotePrefix: source.slice(lineStart, afterQuotes),
-    maxCloseIndent: 3,
-    info,
-    contentStart: nextLineStart,
-  };
-}
-
-function isClosingFenceLine(
-  source: string,
-  lineStart: number,
-  contentEnd: number,
-  opener: FenceOpener,
-): boolean {
-  const { quoteDepth, offset: afterQuotes } = stripBlockquotesAt(source, lineStart, contentEnd);
-  if (quoteDepth < opener.quoteDepth) return false;
-  const { spaces, offset } = measureIndentAt(source, afterQuotes, contentEnd);
-  if (spaces > opener.maxCloseIndent || offset >= contentEnd || source[offset] !== opener.char) {
-    return false;
-  }
-  let cursor = offset;
-  while (cursor < contentEnd && source[cursor] === opener.char) cursor++;
-  if (cursor - offset < opener.length) return false;
-  while (cursor < contentEnd) {
-    if (source[cursor] !== " " && source[cursor] !== "\t") return false;
-    cursor++;
-  }
-  return true;
-}
-
 function findClosingFence(
   source: string,
-  opener: FenceOpener,
-): { bodyEnd: number; closeLineEnd: number } | null {
-  let lineStart = opener.contentStart;
+  contentStart: number,
+  quoteDepth: number,
+  maxCloseIndent: number,
+  char: "`" | "~",
+  minLength: number,
+): FenceCloseResult {
+  let lineStart = contentStart;
   while (lineStart < source.length) {
     const { contentEnd, nextLineStart } = findLineEnd(source, lineStart);
-    const { quoteDepth } = stripBlockquotesAt(source, lineStart, contentEnd);
-    if (quoteDepth < opener.quoteDepth) return null;
-    if (isClosingFenceLine(source, lineStart, contentEnd, opener)) {
-      return { bodyEnd: lineStart, closeLineEnd: nextLineEnd(nextLineStart, source.length) };
+    const { quoteDepth: lineQuoteDepth, offset: afterQuotes } = stripBlockquotesAt(
+      source,
+      lineStart,
+      contentEnd,
+    );
+    if (lineQuoteDepth < quoteDepth) {
+      return { closed: false, exitedAt: lineStart };
+    }
+    if (isClosingFenceAt(source, afterQuotes, contentEnd, maxCloseIndent, char, minLength)) {
+      return {
+        closed: true,
+        bodyEnd: lineStart,
+        closeLineEnd: Math.min(nextLineStart, source.length),
+      };
     }
     lineStart = nextLineStart;
   }
-  return null;
-}
-
-function nextLineEnd(nextLineStart: number, length: number): number {
-  return Math.min(nextLineStart, length);
+  return { closed: false, exitedAt: source.length };
 }
 
 function isMathFenceInfo(info: string): boolean {
@@ -577,16 +472,23 @@ export function matchClosedParenMath(source: string, openIndex: number): number 
   return -1;
 }
 
-function hitsFenceBoundary(source: string, index: number): boolean {
-  return isAtLineStart(source, index) && parseFenceOpenerAt(source, index) !== null;
+function hitsFenceBoundary(source: string, index: number, maxFenceIndent: number): boolean {
+  if (!isAtLineStart(source, index)) return false;
+  const { contentEnd } = findLineEnd(source, index);
+  const { offset: afterQuotes } = stripBlockquotesAt(source, index, contentEnd);
+  return parseFenceOpenerAt(source, afterQuotes, contentEnd, maxFenceIndent) !== null;
 }
 
 /** Match a closed `\[...\]` display math span starting at `openIndex` (rejecting numeric citations). */
-export function matchClosedBracketMath(source: string, openIndex: number): number {
+export function matchClosedBracketMath(
+  source: string,
+  openIndex: number,
+  maxFenceIndent = 3,
+): number {
   if (source[openIndex] !== "\\" || source[openIndex + 1] !== "[") return -1;
   let j = openIndex + 2;
   while (j < source.length) {
-    if (hitsFenceBoundary(source, j)) return -1;
+    if (hitsFenceBoundary(source, j, maxFenceIndent)) return -1;
     const ch = source[j];
     if (ch === "\\") {
       if (source[j + 1] === "]") {
@@ -603,12 +505,16 @@ export function matchClosedBracketMath(source: string, openIndex: number): numbe
 }
 
 /** Match a closed `$$...$$` display math span starting at `openIndex`. */
-export function matchClosedDollarDisplayMath(source: string, openIndex: number): number {
+export function matchClosedDollarDisplayMath(
+  source: string,
+  openIndex: number,
+  maxFenceIndent = 3,
+): number {
   if (source[openIndex] !== "$" || source[openIndex + 1] !== "$") return -1;
   if (source[openIndex + 2] === "$") return -1;
   let j = openIndex + 2;
   while (j < source.length) {
-    if (hitsFenceBoundary(source, j)) return -1;
+    if (hitsFenceBoundary(source, j, maxFenceIndent)) return -1;
     const ch = source[j];
     if (ch === "\\") {
       if (j + 1 >= source.length) return -1;
@@ -710,14 +616,44 @@ function stripQuotePrefixFromBody(body: string, quoteDepth: number): string {
     .join("\n");
 }
 
-function formatFencedDisplayMath(body: string, quoteDepth: number, quotePrefix: string): string {
-  const unquoted = stripQuotePrefixFromBody(body, quoteDepth);
-  const trimmed = unquoted.replace(/^\n+|\n+$/g, "");
-  const adapted = normalizeDisplayMathBody(escapeInternalDollars(trimmed));
-  if (quoteDepth === 0) {
-    return `$$\n${adapted}\n$$`;
+function stripLeadingSpaces(line: string, maxSpaces: number): string {
+  if (maxSpaces <= 0) return line;
+  let removed = 0;
+  let offset = 0;
+  while (offset < line.length && removed < maxSpaces) {
+    if (line[offset] === " ") {
+      removed++;
+      offset++;
+    } else if (line[offset] === "\t") {
+      const tabWidth = 4 - (removed % 4);
+      if (removed + tabWidth > maxSpaces) {
+        return " ".repeat(removed + tabWidth - maxSpaces) + line.slice(offset + 1);
+      }
+      removed += tabWidth;
+      offset++;
+    } else {
+      break;
+    }
   }
-  return ["$$", ...adapted.split("\n"), "$$"].map((line) => `${quotePrefix}${line}`).join("\n");
+  return line.slice(offset);
+}
+
+function stripIndentFromBody(body: string, maxSpaces: number): string {
+  if (maxSpaces <= 0) return body;
+  return body
+    .replace(/\r\n|\r/g, "\n")
+    .split("\n")
+    .map((line) => stripLeadingSpaces(line, maxSpaces))
+    .join("\n");
+}
+
+function formatFencedDisplayMath(body: string, opener: FenceLine): string {
+  const unquoted = stripQuotePrefixFromBody(body, opener.quoteDepth);
+  const unindented = stripIndentFromBody(unquoted, opener.contentStripIndent);
+  const trimmed = unindented.replace(/^\n+|\n+$/g, "");
+  const adapted = normalizeDisplayMathBody(escapeInternalDollars(trimmed));
+  const bodyLines = adapted.split("\n").map((line) => `${opener.continuationPrefix}${line}`);
+  return [`${opener.firstLinePrefix}$$`, ...bodyLines, `${opener.continuationPrefix}$$`].join("\n");
 }
 
 function needsTrailingBlankLine(source: string, afterCloseLine: number): boolean {
@@ -778,33 +714,36 @@ function appendWithCjkFlanking(
 
 function adaptDisplayFence(
   source: string,
-  lineStart: number,
-  opener: FenceOpener,
+  contentStart: number,
+  opener: FenceLine,
   closed: { bodyEnd: number; closeLineEnd: number },
   out: string,
   mathRanges: MathRange[],
 ): { out: string; nextIndex: number } | null {
   if (!isMathFenceInfo(opener.info)) return null;
-  const rawBody = source.slice(opener.contentStart, closed.bodyEnd);
+  const rawBody = source.slice(contentStart, closed.bodyEnd);
   if (stripQuotePrefixFromBody(rawBody, opener.quoteDepth).trim().length === 0) {
     return null;
   }
   let next = out;
-  if (opener.quoteDepth === 0 && hasNonBlankPrecedingLine(next)) {
+  if (
+    opener.quoteDepth === 0 &&
+    (!opener.inList || opener.firstLinePrefix === opener.continuationPrefix) &&
+    hasNonBlankPrecedingLine(next)
+  ) {
     next += "\n";
   }
-  const formatted = formatFencedDisplayMath(rawBody, opener.quoteDepth, opener.quotePrefix);
-  const start = next.length;
+  const formatted = formatFencedDisplayMath(rawBody, opener);
+  const start = next.length + opener.firstLinePrefix.length;
   next += formatted;
   mathRanges.push({ start, end: next.length });
-  const prevChar = closed.closeLineEnd > opener.contentStart ? source[closed.closeLineEnd - 1] : "";
+  const prevChar = closed.closeLineEnd > contentStart ? source[closed.closeLineEnd - 1] : "";
   if (prevChar === "\n" || prevChar === "\r") {
     next += "\n";
     if (opener.quoteDepth === 0 && needsTrailingBlankLine(source, closed.closeLineEnd)) {
       next += "\n";
     }
   }
-  void lineStart;
   return { out: next, nextIndex: closed.closeLineEnd };
 }
 
@@ -812,6 +751,7 @@ function adaptBackslashToken(
   source: string,
   i: number,
   inTable: boolean,
+  maxFenceIndent: number,
   out: string,
   mathRanges: MathRange[],
 ): { out: string; nextIndex: number } {
@@ -826,7 +766,7 @@ function adaptBackslashToken(
       };
     }
   } else if (source[i + 1] === "[") {
-    const end = matchClosedBracketMath(source, i);
+    const end = matchClosedBracketMath(source, i, maxFenceIndent);
     if (end !== -1) {
       let body = escapeInternalDollars(source.slice(i + 2, end - 2));
       if (inTable && !LINE_BREAK_RE.test(body)) body = escapeTableMathPipes(body);
@@ -847,6 +787,7 @@ function adaptDollarToken(
   source: string,
   i: number,
   inTable: boolean,
+  maxFenceIndent: number,
   out: string,
   mathRanges: MathRange[],
 ): { out: string; nextIndex: number } {
@@ -854,7 +795,7 @@ function adaptDollarToken(
     let runEnd = i;
     while (runEnd < source.length && source[runEnd] === "$") runEnd++;
     if (runEnd - i === 2) {
-      const end = matchClosedDollarDisplayMath(source, i);
+      const end = matchClosedDollarDisplayMath(source, i, maxFenceIndent);
       if (end !== -1) {
         let body = escapeInternalDollars(source.slice(i + 2, end - 2));
         if (inTable && !LINE_BREAK_RE.test(body)) body = escapeTableMathPipes(body);
@@ -882,6 +823,7 @@ function adaptDollarToken(
 function scanBackslashOrDollarMathEnd(
   source: string,
   i: number,
+  maxFenceIndent: number,
 ): { matchedEnd: number; nextIndex: number } {
   const ch = source[i];
   if (ch === "\\") {
@@ -889,7 +831,7 @@ function scanBackslashOrDollarMathEnd(
       const end = matchClosedParenMath(source, i);
       if (end !== -1) return { matchedEnd: end, nextIndex: end };
     } else if (source[i + 1] === "[") {
-      const end = matchClosedBracketMath(source, i);
+      const end = matchClosedBracketMath(source, i, maxFenceIndent);
       if (end !== -1) return { matchedEnd: end, nextIndex: end };
     }
     return {
@@ -901,13 +843,74 @@ function scanBackslashOrDollarMathEnd(
     let runEnd = i;
     while (runEnd < source.length && source[runEnd] === "$") runEnd++;
     if (runEnd - i === 2) {
-      const end = matchClosedDollarDisplayMath(source, i);
+      const end = matchClosedDollarDisplayMath(source, i, maxFenceIndent);
       if (end !== -1) return { matchedEnd: end, nextIndex: end };
     }
     return { matchedEnd: -1, nextIndex: runEnd };
   }
   const end = matchClosedInlineMath(source, i);
   return end !== -1 ? { matchedEnd: end, nextIndex: end } : { matchedEnd: -1, nextIndex: i + 1 };
+}
+
+interface LineScannerCursor {
+  blockState: BlockScanState;
+  lineContentEnd: number;
+  lineNextStart: number;
+  maxFenceIndent: number;
+}
+
+type BlockStepResult =
+  | { action: "continue-line" }
+  | { action: "skip"; nextIndex: number; isCode: boolean }
+  | { action: "fence"; line: FenceLine; contentStart: number; closeRes: FenceCloseResult };
+
+function createLineScannerCursor(): LineScannerCursor {
+  return {
+    blockState: createBlockScanState(),
+    lineContentEnd: 0,
+    lineNextStart: 0,
+    maxFenceIndent: 3,
+  };
+}
+
+function stepLineBoundary(source: string, i: number, cursor: LineScannerCursor): BlockStepResult {
+  const { contentEnd, nextLineStart } = findLineEnd(source, i);
+  cursor.lineContentEnd = contentEnd;
+  cursor.lineNextStart = nextLineStart;
+  if (!isAtLineStart(source, i)) {
+    cursor.blockState.inParagraph = true;
+    return { action: "continue-line" };
+  }
+  const line = classifyBlockLine(cursor.blockState, source, i, contentEnd);
+  if (line.kind === "blank" || line.kind === "indented-code") {
+    return { action: "skip", nextIndex: nextLineStart, isCode: line.kind === "indented-code" };
+  }
+  if (line.kind === "fence") {
+    const closeRes = findClosingFence(
+      source,
+      nextLineStart,
+      line.quoteDepth,
+      line.maxCloseIndent,
+      line.char,
+      line.length,
+    );
+    return { action: "fence", line, contentStart: nextLineStart, closeRes };
+  }
+  cursor.maxFenceIndent = line.containerIndent + 3;
+  return { action: "continue-line" };
+}
+
+function isNonEmptyMathFence(
+  source: string,
+  contentStart: number,
+  line: FenceLine,
+  closeRes: Extract<FenceCloseResult, { closed: true }>,
+): boolean {
+  return (
+    isMathFenceInfo(line.info) &&
+    stripQuotePrefixFromBody(source.slice(contentStart, closeRes.bodyEnd), line.quoteDepth).trim()
+      .length > 0
+  );
 }
 
 /**
@@ -917,26 +920,31 @@ function scanBackslashOrDollarMathEnd(
 export function scanMarkdownMath(source: string): readonly MathRange[] {
   if (!hasPotentialMath(source)) return EMPTY_RANGES;
   const ranges: MathRange[] = [];
+  const cursor = createLineScannerCursor();
   let i = 0;
 
   while (i < source.length) {
-    if (isAtLineStart(source, i)) {
-      const opener = parseFenceOpenerAt(source, i);
-      if (opener) {
-        const closed = findClosingFence(source, opener);
-        if (!closed) break;
-        if (
-          isMathFenceInfo(opener.info) &&
-          stripQuotePrefixFromBody(
-            source.slice(opener.contentStart, closed.bodyEnd),
-            opener.quoteDepth,
-          ).trim().length > 0
-        ) {
-          ranges.push({ start: i, end: closed.closeLineEnd });
-        }
-        i = closed.closeLineEnd;
+    if (i >= cursor.lineNextStart) {
+      const step = stepLineBoundary(source, i, cursor);
+      if (step.action === "skip") {
+        i = step.nextIndex;
         continue;
       }
+      if (step.action === "fence") {
+        if (
+          step.closeRes.closed &&
+          isNonEmptyMathFence(source, step.contentStart, step.line, step.closeRes)
+        ) {
+          ranges.push({ start: i, end: step.closeRes.closeLineEnd });
+        }
+        i = step.closeRes.closed ? step.closeRes.closeLineEnd : step.closeRes.exitedAt;
+        continue;
+      }
+    }
+
+    if (i === cursor.lineContentEnd) {
+      i = cursor.lineNextStart;
+      continue;
     }
 
     const skipped = skipNonMathToken(source, i);
@@ -947,7 +955,11 @@ export function scanMarkdownMath(source: string): readonly MathRange[] {
 
     const ch = source[i];
     if (ch === "\\" || ch === "$") {
-      const { matchedEnd, nextIndex } = scanBackslashOrDollarMathEnd(source, i);
+      const { matchedEnd, nextIndex } = scanBackslashOrDollarMathEnd(
+        source,
+        i,
+        cursor.maxFenceIndent,
+      );
       if (matchedEnd !== -1) ranges.push({ start: i, end: matchedEnd });
       i = nextIndex;
       continue;
@@ -956,6 +968,25 @@ export function scanMarkdownMath(source: string): readonly MathRange[] {
   }
 
   return ranges.length === 0 ? EMPTY_RANGES : ranges;
+}
+
+function adaptFenceBoundary(
+  source: string,
+  lineStart: number,
+  step: Extract<BlockStepResult, { action: "fence" }>,
+  out: string,
+  mathRanges: MathRange[],
+): { out: string; nextIndex: number } {
+  const { closeRes, contentStart, line } = step;
+  if (!closeRes.closed) {
+    return { out: out + source.slice(lineStart, closeRes.exitedAt), nextIndex: closeRes.exitedAt };
+  }
+  const adapted = adaptDisplayFence(source, contentStart, line, closeRes, out, mathRanges);
+  if (adapted) return adapted;
+  return {
+    out: out + source.slice(lineStart, closeRes.closeLineEnd),
+    nextIndex: closeRes.closeLineEnd,
+  };
 }
 
 /**
@@ -969,31 +1000,33 @@ export function adaptMarkdownMath(source: string): AdaptedMarkdownMath {
 
   const mathRanges: MathRange[] = [];
   const table: TableLineTracker = { inTable: false, isSeparatorLine: false, quoteDepth: 0 };
+  const cursor = createLineScannerCursor();
   let out = "";
   let i = 0;
-  let lineEnd = -1;
 
   while (i < source.length) {
-    if (isAtLineStart(source, i)) {
-      lineEnd = advanceTableTracker(source, i, table);
-      const opener = parseFenceOpenerAt(source, i);
-      if (opener) {
-        table.inTable = false;
-        const closed = findClosingFence(source, opener);
-        if (!closed) {
-          out += source.slice(i);
-          break;
-        }
-        const adaptedFence = adaptDisplayFence(source, i, opener, closed, out, mathRanges);
-        if (adaptedFence) {
-          out = adaptedFence.out;
-          i = adaptedFence.nextIndex;
-        } else {
-          out += source.slice(i, closed.closeLineEnd);
-          i = closed.closeLineEnd;
-        }
+    if (i >= cursor.lineNextStart) {
+      if (isAtLineStart(source, i)) advanceTableTracker(source, i, table);
+      const step = stepLineBoundary(source, i, cursor);
+      if (step.action === "skip") {
+        if (step.isCode) table.inTable = false;
+        out += source.slice(i, step.nextIndex);
+        i = step.nextIndex;
         continue;
       }
+      if (step.action === "fence") {
+        table.inTable = false;
+        const fenceStep = adaptFenceBoundary(source, i, step, out, mathRanges);
+        out = fenceStep.out;
+        i = fenceStep.nextIndex;
+        continue;
+      }
+    }
+
+    if (i === cursor.lineContentEnd) {
+      out += source.slice(i, cursor.lineNextStart);
+      i = cursor.lineNextStart;
+      continue;
     }
 
     const skipped = skipNonMathToken(source, i);
@@ -1005,21 +1038,34 @@ export function adaptMarkdownMath(source: string): AdaptedMarkdownMath {
 
     const ch = source[i];
     if (ch === "\\") {
-      const step = adaptBackslashToken(source, i, table.inTable, out, mathRanges);
+      const step = adaptBackslashToken(
+        source,
+        i,
+        table.inTable,
+        cursor.maxFenceIndent,
+        out,
+        mathRanges,
+      );
       out = step.out;
       i = step.nextIndex;
       continue;
     }
     if (ch === "$") {
-      const step = adaptDollarToken(source, i, table.inTable, out, mathRanges);
+      const step = adaptDollarToken(
+        source,
+        i,
+        table.inTable,
+        cursor.maxFenceIndent,
+        out,
+        mathRanges,
+      );
       out = step.out;
       i = step.nextIndex;
       continue;
     }
 
-    const stopLimit = lineEnd > i ? lineEnd : source.length;
     let next = i + 1;
-    while (next < stopLimit) {
+    while (next < cursor.lineContentEnd) {
       const code = source.charCodeAt(next);
       if (code === 33 || code === 36 || code === 92 || code === 96 || code === 60) break;
       next++;
@@ -1034,12 +1080,13 @@ export function adaptMarkdownMath(source: string): AdaptedMarkdownMath {
 function scanBlockMathToken(
   source: string,
   i: number,
+  maxFenceIndent: number,
   spans: MathBlockSpan[],
 ): { nextIndex: number; unclosed: boolean } {
   const ch = source[i];
   if (ch === "\\") {
     if (source[i + 1] === "[") {
-      const end = matchClosedBracketMath(source, i);
+      const end = matchClosedBracketMath(source, i, maxFenceIndent);
       if (end !== -1) {
         if (LINE_BREAK_RE.test(source.slice(i + 2, end - 2))) {
           spans.push({ start: i, end });
@@ -1060,7 +1107,7 @@ function scanBlockMathToken(
     let runEnd = i;
     while (runEnd < source.length && source[runEnd] === "$") runEnd++;
     if (runEnd - i !== 2) return { nextIndex: runEnd, unclosed: false };
-    const end = matchClosedDollarDisplayMath(source, i);
+    const end = matchClosedDollarDisplayMath(source, i, maxFenceIndent);
     if (end !== -1) {
       if (LINE_BREAK_RE.test(source.slice(i + 2, end - 2))) {
         spans.push({ start: i, end });
@@ -1080,20 +1127,32 @@ function scanBlockMathToken(
 export function findBlockMathSpans(source: string): readonly MathBlockSpan[] {
   if (!hasPotentialMath(source)) return EMPTY_SPANS;
   const spans: MathBlockSpan[] = [];
+  const cursor = createLineScannerCursor();
   let i = 0;
 
   while (i < source.length) {
-    if (isAtLineStart(source, i)) {
-      const opener = parseFenceOpenerAt(source, i);
-      if (opener) {
-        const closed = findClosingFence(source, opener);
-        if (isMathFenceInfo(opener.info)) {
-          spans.push({ start: i, end: closed ? closed.closeLineEnd : Number.POSITIVE_INFINITY });
-        }
-        if (!closed) break;
-        i = closed.closeLineEnd;
+    if (i >= cursor.lineNextStart) {
+      const step = stepLineBoundary(source, i, cursor);
+      if (step.action === "skip") {
+        i = step.nextIndex;
         continue;
       }
+      if (step.action === "fence") {
+        if (isMathFenceInfo(step.line.info)) {
+          spans.push({
+            start: i,
+            end: step.closeRes.closed ? step.closeRes.closeLineEnd : Number.POSITIVE_INFINITY,
+          });
+        }
+        if (!step.closeRes.closed && step.closeRes.exitedAt === source.length) break;
+        i = step.closeRes.closed ? step.closeRes.closeLineEnd : step.closeRes.exitedAt;
+        continue;
+      }
+    }
+
+    if (i === cursor.lineContentEnd) {
+      i = cursor.lineNextStart;
+      continue;
     }
 
     const skipped = skipNonMathToken(source, i);
@@ -1102,7 +1161,7 @@ export function findBlockMathSpans(source: string): readonly MathBlockSpan[] {
       continue;
     }
 
-    const step = scanBlockMathToken(source, i, spans);
+    const step = scanBlockMathToken(source, i, cursor.maxFenceIndent, spans);
     if (step.unclosed) break;
     i = step.nextIndex;
   }
