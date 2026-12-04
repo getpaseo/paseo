@@ -336,8 +336,7 @@ export class HostInstructionInbox {
       if (!validTarget) throw new Error("Instruction target is unavailable");
       const permission = targetPermission(grant, instruction.target);
       const policy = this.effectivePolicy(grant, instruction.target);
-      // A workspace policy can reopen before a delayed submission arrives.
-      if (!permission || (!canCancel && policy === "blocked")) {
+      if (!permission) {
         throw new Error("Instruction target is outside the grant");
       }
 
@@ -350,6 +349,7 @@ export class HostInstructionInbox {
       }
       if (
         !canCancel &&
+        policy !== "blocked" &&
         this.data.requests.filter(
           (request) => request.grantId === grant.id && unstarted(request.state),
         ).length >= MAX_PENDING_PER_GRANT
@@ -357,7 +357,10 @@ export class HostInstructionInbox {
         throw new Error("Too many pending instructions");
       }
 
-      const initialState = policy === "ask" ? "awaiting_approval" : "queued";
+      // Record a blocked submission before acknowledging it. An earlier attempt can
+      // still finish target validation after the workspace policy is changed.
+      const admittedState = policy === "ask" ? "awaiting_approval" : "queued";
+      const initialState = policy === "blocked" ? "failed" : admittedState;
       const request: InboxRequest = {
         grantId: grant.id,
         sourceId: grant.sourceId,

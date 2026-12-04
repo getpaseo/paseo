@@ -68,6 +68,21 @@ function findSourcePolicy(directory: Directory | undefined, sourceId: string | u
   return directory?.hostPolicies?.find((entry) => entry.sourceId === sourceId);
 }
 
+class SourceHostUpdateRequired extends Error {}
+
+function instructionErrorKey(errors: {
+  mutation: Error | null;
+  directory: Error | null;
+  workspaces: Error | null;
+}) {
+  if (errors.mutation instanceof SourceHostUpdateRequired)
+    return "settings.host.instructions.updateSource";
+  if (errors.mutation) return "settings.host.instructions.changeFailed";
+  if (errors.directory) return "settings.host.instructions.loadFailed";
+  if (errors.workspaces) return "settings.host.instructions.workspacesFailed";
+  return null;
+}
+
 function useInstructionDirectory(serverId: string, client: DaemonClient) {
   const queryClient = useQueryClient();
   const queryKey = ["host-instructions", serverId] as const;
@@ -101,7 +116,11 @@ function useInstructionDirectory(serverId: string, client: DaemonClient) {
     directory,
     workspaces,
     busy,
-    error: mutationError ?? directoryError ?? workspaceError,
+    errorKey: instructionErrorKey({
+      mutation: mutationError,
+      directory: directoryError,
+      workspaces: workspaceError,
+    }),
     mutate,
   };
 }
@@ -116,7 +135,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         .map((item) => ({ id: item.serverId, value: item.serverId, label: item.label })),
     [hosts, host.serverId],
   );
-  const { directory, workspaces, busy, error, mutate } = useInstructionDirectory(
+  const { directory, workspaces, busy, errorKey, mutate } = useInstructionDirectory(
     host.serverId,
     client,
   );
@@ -152,7 +171,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         (!source?.isConnected ||
           !source.getLastServerInfoMessage()?.features?.hostInstructionWorkspacePolicies)
       ) {
-        throw new Error(t("settings.host.instructions.updateSource"));
+        throw new SourceHostUpdateRequired();
       }
       const canRecover =
         source?.isConnected &&
@@ -174,7 +193,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         recoverRegistration: installed?.hasRegistration === false,
       });
       if (registration) {
-        if (!source) throw new Error(t("settings.host.instructions.updateSource"));
+        if (!source) throw new SourceHostUpdateRequired();
         await source.manageHostInstructions({
           action: "register",
           destinationId: host.serverId,
@@ -183,7 +202,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         });
       }
     });
-  }, [client, directory, host.serverId, mutate, policy, sourceId, t, workspaceOverrides]);
+  }, [client, directory, host.serverId, mutate, policy, sourceId, workspaceOverrides]);
 
   const policies = useMemo(
     () =>
@@ -203,7 +222,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowHint}>{t("settings.host.instructions.help")}</Text>
           <Text style={settingsStyles.rowHint}>{t("settings.host.instructions.trust")}</Text>
-          {error ? <Text style={settingsStyles.rowError}>{error.message}</Text> : null}
+          {errorKey ? <Text style={settingsStyles.rowError}>{t(errorKey)}</Text> : null}
         </View>
       </View>
       <View style={settingsStyles.row}>

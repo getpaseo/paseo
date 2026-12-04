@@ -17,6 +17,7 @@ import {
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "../connection-offer.js";
 import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
+import { isStoredAgentProviderAvailable } from "../persistence-hooks.js";
 import {
   createRelayRuntime,
   type RelayRuntime,
@@ -627,6 +628,7 @@ export class HostInstructionsRuntime {
     } catch (error) {
       // The previous state can still be on disk. Close without issuing a terminal receipt.
       if (error instanceof InstructionPersistenceError) throw error;
+      if (request.action !== "list") return { ok: true, receipt: null };
       return { ok: false, state: "failed" };
     }
   }
@@ -648,9 +650,15 @@ export class HostInstructionsRuntime {
           if (left.id === right.id) return 0;
           return left.id < right.id ? -1 : 1;
         });
+    const providers = this.options.agentManager.getRegisteredProviderIds();
     for (const agent of agents) {
       if (!agent || (afterAgentId && agent.id <= afterAgentId)) continue;
       if (!agent.workspaceId || agent.internal || agent.archivedAt || agent.background) continue;
+      if (
+        !this.options.agentManager.getAgent(agent.id) &&
+        !isStoredAgentProviderAvailable(agent, providers)
+      )
+        continue;
       const workspace = workspaces.get(agent.workspaceId);
       if (!workspace || workspace.background) continue;
       candidates.push({
@@ -661,17 +669,7 @@ export class HostInstructionsRuntime {
       });
     }
     const eligible = await this.inbox.discover(principal, candidates);
-    const targets: ConversationTarget[] = [];
-    // Leave room for framing metadata below the reply reader's 200,000-character limit.
-    let remainingCharacters = 180_000;
-    for (const target of eligible) {
-      remainingCharacters -= JSON.stringify(target).length + 1;
-      if (targets.length >= 200 || (targets.length > 0 && remainingCharacters < 0)) {
-        return { targets, nextCursor: targets.at(-1)?.agentId };
-      }
-      targets.push(target);
-    }
-    return { targets };
+    return paginateTargets(eligible);
   }
 
   private async tick(agentMessages: Pick<AgentMessageDelivery, "sendDirect">) {
@@ -810,6 +808,20 @@ export class HostInstructionsRuntime {
       }
     }
   }
+}
+
+function paginateTargets(eligible: ConversationTarget[]): TargetPage {
+  const targets: ConversationTarget[] = [];
+  // Leave room for framing metadata below the reply reader's 200,000-character limit.
+  let remainingCharacters = 180_000;
+  for (const target of eligible) {
+    remainingCharacters -= JSON.stringify(target).length + 1;
+    if (targets.length >= 200 || (targets.length > 0 && remainingCharacters < 0)) {
+      return { targets, nextCursor: targets.at(-1)?.agentId };
+    }
+    targets.push(target);
+  }
+  return { targets };
 }
 
 async function retireRegistration(

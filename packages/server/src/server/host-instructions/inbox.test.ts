@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -273,8 +281,10 @@ describe("host instruction inbox", () => {
     expect((await inbox.submit({ principal: grant, input: task("protected") })).state).toBe(
       "awaiting_approval",
     );
-    await expect(inbox.submit({ principal: grant, input: task("blocked") })).rejects.toThrow(
-      "outside the grant",
+    await expect(inbox.submit({ principal: grant, input: task("blocked") })).resolves.toMatchObject(
+      {
+        state: "failed",
+      },
     );
 
     expect(
@@ -308,6 +318,46 @@ describe("host instruction inbox", () => {
     expect(inbox.canDispatch("worker", normal.id)).toBe(false);
     await inbox.markBusy("worker", normal.id);
     expect((await inbox.status(grant, normal.id))?.state).toBe("denied");
+  });
+
+  it("persists a blocked retry before a delayed original can reach admission", async () => {
+    const sourceId = "worker";
+    const prepare = async () => (id: string) => `${id}.${"a".repeat(43)}`;
+    const policy = { sourceId, policy: "unattended" as const, prepare };
+    const grant = await inbox.setHostPolicy({ ...policy, workspaceOverrides: [] });
+    if (!grant) throw new Error("Expected a new host policy");
+    const input: HostInstruction = {
+      ...instruction,
+      target: { kind: "conversation", workspaceId: "workspace", agentId: "recipient" },
+    };
+    const validating = Promise.withResolvers<void>();
+    const validation = Promise.withResolvers<boolean>();
+    const original = inbox.submit({
+      principal: grant,
+      input,
+      validateTarget: () => {
+        validating.resolve();
+        return validation.promise;
+      },
+    });
+    await validating.promise;
+    try {
+      await inbox.setHostPolicy({
+        ...policy,
+        workspaceOverrides: [{ workspaceId: "workspace", policy: "blocked" }],
+      });
+      await expect(inbox.submit({ principal: grant, input })).resolves.toMatchObject({
+        state: "failed",
+      });
+      const reopened = await HostInstructionInbox.open(home, () => now);
+      expect(await reopened.status(grant, input.id)).toMatchObject({ state: "failed" });
+      await inbox.setHostPolicy({ ...policy, workspaceOverrides: [] });
+    } finally {
+      validation.resolve(true);
+      await original;
+    }
+    expect(await original).toMatchObject({ state: "failed" });
+    expect(await inbox.claim(sourceId, input.id, input.target)).toBeNull();
   });
 
   it("moves a busy claim back to the queue and blocks dispatch after revocation", async () => {
@@ -425,27 +475,23 @@ describe("host instruction inbox", () => {
     await inbox.claim(grant.sourceId, instruction.id, instruction.target);
     await inbox.markRunning(grant.sourceId, instruction.id, "recipient");
 
-    const write = Promise.withResolvers<void>();
-    const persist = vi
-      .spyOn(privateFiles, "writePrivateFileAtomic")
-      .mockReturnValueOnce(write.promise);
+    const file = path.join(home, "host-instructions", "inbox.json");
+    const saved = file + ".saved";
+    renameSync(file, saved);
+    mkdirSync(file);
     try {
       const sendReply = () => inbox.reply(grant.sourceId, instruction.id, "recipient", "Result");
-      const acknowledgments = Promise.allSettled([sendReply(), sendReply()]);
-      await vi.waitFor(() => expect(persist).toHaveBeenCalledOnce());
-      write.reject(new Error("Could not persist reply"));
-      expect((await acknowledgments).map((result) => result.status)).toEqual([
-        "rejected",
-        "rejected",
-      ]);
-      const restarted = await HostInstructionInbox.open(home, () => now);
-      expect(await restarted.status(grant, instruction.id)).toEqual({
-        id: instruction.id,
-        state: "outcome_unknown",
-        reply: undefined,
-      });
+      const acknowledgments = await Promise.allSettled([sendReply(), sendReply()]);
+      expect(acknowledgments.map((result) => result.status)).toEqual(["rejected", "rejected"]);
     } finally {
-      persist.mockRestore();
+      rmdirSync(file);
+      renameSync(saved, file);
     }
+    const restarted = await HostInstructionInbox.open(home, () => now);
+    expect(await restarted.status(grant, instruction.id)).toEqual({
+      id: instruction.id,
+      state: "outcome_unknown",
+      reply: undefined,
+    });
   });
 });

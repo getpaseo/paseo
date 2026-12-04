@@ -76,6 +76,8 @@ async function checkInstructionTargetPagination({
   const record = await storage.get(agentId);
   const workspaceId = record?.workspaceId;
   if (!record || !workspaceId) throw new Error("Expected the receiving conversation to be saved");
+  const unavailableId = "!missing-provider";
+  await storage.upsert({ ...record, id: unavailableId, provider: "missing-test-plugin" });
   const firstPageIds = Array.from(
     { length: 200 },
     (_, index) => `!target-${String(index).padStart(3, "0")}`,
@@ -97,6 +99,7 @@ async function checkInstructionTargetPagination({
     targets: [expect.objectContaining({ agentId, workspaceId })],
   });
   return async () => {
+    await storage.remove(unavailableId);
     for (const id of firstPageIds) await storage.remove(id);
   };
 }

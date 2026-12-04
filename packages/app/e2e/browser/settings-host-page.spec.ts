@@ -72,7 +72,7 @@ async function holdInstructionPolicy(page: Page, port: string) {
         ) {
           frame.message.payload.requests = ["Build review", "Release review"].map(
             (agentTitle, index) => ({
-              id: `request-${index}`,
+              id: `00000000-0000-4000-8000-00000000000${index}`,
               sourceId: "test-instruction-sender",
               workspaceId: "receiving-workspace",
               agentId: `conversation-${index}`,
@@ -174,6 +174,13 @@ test.describe("Settings host page", () => {
     await expect(instructions.getByText("Build review · conversation-0")).toBeVisible();
     await expect(instructions.getByText("Release review · conversation-1")).toBeVisible();
     await expect(instructions.getByText("Run the local checks", { exact: true })).toHaveCount(2);
+    const deny = instructions.getByRole("button", { name: "Deny", exact: true }).first();
+    await deny.click();
+    await expect(
+      instructions.getByText("Could not update incoming instructions. Try again."),
+    ).toBeVisible();
+    await expect(instructions.getByText("Instruction does not exist")).toHaveCount(0);
+    await expect(deny).toBeEnabled();
   });
 
   test("a failed remote daemon update remains visible in the host UI", async ({
