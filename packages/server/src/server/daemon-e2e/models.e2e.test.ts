@@ -283,6 +283,68 @@ async function waitForFixture(condition: () => boolean, description: string): Pr
   }
 }
 
+test("bundled dsh-provider advertises support and discovers models after opt-in", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-dsh-optin-"));
+  const modelId = '["fixture-provider","fixture/model"]';
+  const fixture = String.raw`
+    const readline = require("node:readline");
+    readline.createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (id === undefined) return;
+      const result = method === "initialize"
+        ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
+        : {
+            sessionId: "dsh-fixture",
+            configOptions: [{
+              id: "model", name: "Model", category: "model", type: "select",
+              currentValue: ${JSON.stringify(modelId)},
+              options: [{ value: ${JSON.stringify(modelId)}, name: "Fixture" }],
+            }],
+          };
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+    });
+  `;
+  const daemon = await createTestPaseoDaemon({
+    paseoHomeRoot: root,
+    mcpEnabled: false,
+    builtinPlugins: new BuiltinPluginLoader(undefined, ["dsh-provider"]),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.19.1",
+  });
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    expect(client.getLastServerInfoMessage()?.features?.dshProvider).toBe(true);
+    expect(
+      (await client.getProvidersSnapshot()).entries.some((entry) => entry.provider === "dsh"),
+    ).toBe(false);
+
+    await client.patchDaemonConfig({
+      providers: {
+        dsh: { enabled: true, command: [process.execPath, "--input-type=commonjs", "-e", fixture] },
+      },
+    });
+    const refresh = await client.refreshProvidersSnapshot({ cwd: root, providers: ["dsh"] });
+    expect(refresh.acknowledged).toBe(true);
+    await expect
+      .poll(
+        async () =>
+          (await client.getProvidersSnapshot()).entries.find((entry) => entry.provider === "dsh")
+            ?.status,
+      )
+      .toBe("ready");
+    const { models, error } = await client.listProviderModels("dsh", { cwd: root });
+    expect(error).toBeNull();
+    expect(models).toMatchObject([{ id: modelId, description: "fixture-provider" }]);
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);
+
 test("bundled fx requires a config entry and lists models instead of its providers", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-fx-optin-"));
   const record = path.join(root, "launches.txt");

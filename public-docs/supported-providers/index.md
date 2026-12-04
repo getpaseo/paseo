@@ -17,6 +17,7 @@ Paseo ships an integration for each of these agents. Most appear in Paseo automa
 - [Antigravity](/docs/supported-providers/antigravity), runs through your installed `agy` CLI over ACP.
 - [Claude Code](/docs/supported-providers/claude-code), Anthropic's coding agent.
 - [Codex](/docs/supported-providers/codex), OpenAI's workspace agent.
+- [DeepSeek Harness](/docs/supported-providers/dsh), DeepSeek's open-source agent harness (add from Settings).
 - [fx](/docs/supported-providers/fx), Vercel Labs' coding agent (add from Settings).
 - [GitHub Copilot](/docs/supported-providers/github-copilot), GitHub's AI pair programmer.
 - [Hoplite](/docs/supported-providers/hoplite), cloud coding agent (add from Settings).

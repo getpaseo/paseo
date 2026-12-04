@@ -103,7 +103,26 @@ describe("ACP provider catalog", () => {
     expect(supported).toEqual(["fxProvider"]);
   });
 
+  it("offers DeepSeek Harness as a bundled provider gated on its own host feature", () => {
+    const entry = findProvider("dsh");
+    expect(entry).toMatchObject({
+      title: "DeepSeek Harness",
+      command: ["dsh", "--profile", "acp"],
+      installLink: "https://github.com/deepseek-ai/deepseek-harness",
+    });
+    expect(entry.iconSvg).toContain('fill="currentColor"');
+    const supported: string[] = [];
+    expect(
+      buildAcpProviderConfigPatch(entry, (feature) => {
+        supported.push(feature);
+        return true;
+      }),
+    ).toEqual({ providers: { dsh: { enabled: true } } });
+    expect(supported).toEqual(["dshProvider"]);
+  });
+
   it.each([
+    ["dsh", "DeepSeek Harness"],
     ["hoplite", "Hoplite"],
     ["fx", "fx"],
   ])("rejects unsupported bundled %s before producing a patch", (id, title) => {

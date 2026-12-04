@@ -158,6 +158,17 @@ const CATALOG_DATA = [
     command: ["npx", "-y", "dirac-cli@0.5.23", "--acp"],
   },
   {
+    id: "dsh",
+    bundledProvider: { hostFeature: "dshProvider" },
+    title: "DeepSeek Harness",
+    description:
+      "DeepSeek's open-source agent harness over ACP with multi-provider models and session resume",
+    version: "manual",
+    iconId: "dsh",
+    installLink: "https://github.com/deepseek-ai/deepseek-harness",
+    command: ["dsh", "--profile", "acp"],
+  },
+  {
     id: "factory-droid",
     title: "Factory Droid",
     description: "Factory Droid - AI coding agent powered by Factory AI",

@@ -26,6 +26,7 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "devin",
   "dimcode",
   "dirac",
+  "dsh",
   "factory-droid",
   "fast-agent",
   "fx",

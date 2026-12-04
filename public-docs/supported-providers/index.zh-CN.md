@@ -15,6 +15,7 @@ Paseo 为以下每个 Agent 都提供了集成。大多数 Agent 在你安装并
 - [Antigravity](/docs/supported-providers/antigravity)：通过你已安装的 `agy` CLI 经由 ACP 运行。
 - [Claude Code](/docs/supported-providers/claude-code)：Anthropic 的编程 Agent。
 - [Codex](/docs/supported-providers/codex)：OpenAI 的工作区 Agent。
+- [DeepSeek Harness](/docs/supported-providers/dsh)：DeepSeek 的开源 Agent 运行框架（从设置中添加）。
 - [fx](/docs/supported-providers/fx)：Vercel Labs 的编程 Agent（从设置中添加）。
 - [GitHub Copilot](/docs/supported-providers/github-copilot)：GitHub 的 AI 结对编程助手。
 - [Hoplite](/docs/supported-providers/hoplite)：云端编程 Agent（从设置中添加）。
