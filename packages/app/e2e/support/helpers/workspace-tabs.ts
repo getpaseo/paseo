@@ -284,3 +284,25 @@ export async function sampleWorkspaceTabIds(
   }
   return snapshots;
 }
+
+export function terminalTab(page: Page, terminalId: string) {
+  return page.getByTestId(`workspace-tab-terminal_${terminalId}`).filter({ visible: true }).first();
+}
+
+/** The close control fades in while the chip is hovered and out when the pointer leaves it. */
+export async function expectTerminalCloseControl(
+  page: Page,
+  terminalId: string,
+  state: "shown" | "hidden",
+): Promise<void> {
+  const close = page.getByTestId(`workspace-terminal-close-${terminalId}`);
+  await expect
+    .poll(
+      async () =>
+        close.evaluate(
+          (element) => getComputedStyle((element as HTMLElement).parentElement!).opacity,
+        ),
+      { message: `terminal close control should be ${state}` },
+    )
+    .toBe(state === "shown" ? "1" : "0");
+}
