@@ -226,26 +226,59 @@ export interface HtmlFrameHandle {
   postMessage(message: unknown): void;
 }
 
+export interface HtmlFrameContentHeightEvent {
+  /** The page's measured content height in px, before clamping. */
+  height: number;
+}
+
+export type HtmlFrameErrorEvent =
+  | {
+      type: "csp";
+      message: string;
+      list: "resourceDomains" | "connectDomains";
+      entry?: string;
+    }
+  | {
+      type: "script";
+      message: string;
+    }
+  | {
+      type: "message";
+      message: string;
+      direction: "inbound" | "outbound";
+    }
+  | {
+      type: "navigation";
+      message: string;
+    }
+  | {
+      type: "load";
+      message: string;
+    };
+
 export interface HtmlFrameProps {
   /** A full document or a fragment. Paseo adds the doctype, CSP, viewport and a bootstrap script first. */
   html: string;
   csp?: HtmlFrameCsp;
-  /** Size to the content, clamped to `min`/`max` px (default `{ min: 80, max: 1400 }`). `false` uses `height`. */
+  /**
+   * Size to the content, clamped to `min`/`max` px (default `{ min: 80, max: 1400 }`).
+   * `false` uses `height`. Passing `height` without `autoHeight` also uses a fixed height.
+   */
   autoHeight?: { min?: number; max?: number } | false;
-  /** Height in px when `autoHeight` is false, and the starting height before the first measure. */
+  /** Fixed height in px when `autoHeight` is omitted or `false`, or the starting height when `autoHeight` is set. */
   height?: number;
   /** Fill the parent (`flex: 1`), for a full-screen host. Overrides `height` and `autoHeight`. */
   fill?: boolean;
   /** Scroll inside the frame. Default false when auto-sizing (unless content outgrows `max`), true otherwise. */
   scrollEnabled?: boolean;
-  /** When false the native view is unmounted and a same-size placeholder kept. Default true. */
+  /** When false the frame is unmounted on web and native and a same-size placeholder is kept. Default true. */
   active?: boolean;
   /** The page's measured content height in px, before clamping. */
-  onContentHeight?(height: number): void;
+  onContentHeight?(event: HtmlFrameContentHeightEvent): void;
   /** Every JSON value the page posts with `window.parent.postMessage`. */
   onMessage?(message: unknown): void;
-  /** Script errors in the page, refused messages and CSP entries that were dropped. */
-  onError?(message: string): void;
+  /** Script errors in the page, refused messages, blocked navigations, load failures, and dropped CSP entries. */
+  onError?(event: HtmlFrameErrorEvent): void;
   onLoad?(): void;
   testID?: string;
 }

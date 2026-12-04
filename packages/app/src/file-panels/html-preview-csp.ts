@@ -20,12 +20,34 @@ export interface PreviewCspOrigins {
   connectSources?: readonly string[];
 }
 
+const UNSAFE_CSP_CHARS = /[\s;,<>"']/;
+
+function isUnsafeCspSource(source: string): boolean {
+  if (source.length === 0 || UNSAFE_CSP_CHARS.test(source)) return true;
+  for (let index = 0; index < source.length; index += 1) {
+    const code = source.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function assertSafeSources(sources: readonly string[] | undefined): readonly string[] | undefined {
+  if (!sources) return undefined;
+  for (const source of sources) {
+    if (isUnsafeCspSource(source)) {
+      throw new Error(`Unsafe CSP origin source: ${JSON.stringify(source)}`);
+    }
+  }
+  return sources;
+}
+
 function withSources(base: string, sources: readonly string[] | undefined): string {
   return sources && sources.length > 0 ? `${base} ${sources.join(" ")}` : base;
 }
 
 export function buildPreviewPolicy(origins: PreviewCspOrigins = {}): string {
-  const { resourceSources, connectSources } = origins;
+  const resourceSources = assertSafeSources(origins.resourceSources);
+  const connectSources = assertSafeSources(origins.connectSources);
   return [
     "default-src 'none'",
     withSources("script-src 'unsafe-inline' 'unsafe-eval' blob:", resourceSources),

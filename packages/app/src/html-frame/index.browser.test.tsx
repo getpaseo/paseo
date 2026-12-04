@@ -3,13 +3,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { HtmlFrame } from "./index.web";
-import type { HtmlFrameHandle, HtmlFrameProps } from "./types";
+import type { HtmlFrameErrorEvent, HtmlFrameHandle, HtmlFrameProps } from "./types";
 
 // Real Chromium: the iframe is sandboxed the way it ships, so these tests run the page's scripts,
 // its postMessage round trips and its refused navigations rather than reading attributes.
 
 const CAPPED = { min: 80, max: 500 };
-const mentions = (lines: string[], text: string) => lines.some((line) => line.includes(text));
+const BOUNDED = { min: 80, max: 600 };
+const mentions = (events: HtmlFrameErrorEvent[], text: string) =>
+  events.some((event) => event.message.includes(text));
+const hasNavigationError = (events: HtmlFrameErrorEvent[]) =>
+  events.some((event) => event.type === "navigation");
+const hasHeightAtLeast = (heights: number[], min: number) => heights.some((value) => value >= min);
+const hasHeightAtMost = (heights: number[], max: number) => heights.some((value) => value <= max);
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -29,6 +35,10 @@ async function mount(props: HtmlFrameProps, ref?: React.Ref<HtmlFrameHandle>) {
   root = createRoot(container);
   await act(async () => root?.render(<HtmlFrame ref={ref} {...props} />));
   return container.querySelector("iframe") as HTMLIFrameElement | null;
+}
+
+async function rerender(props: HtmlFrameProps, ref?: React.Ref<HtmlFrameHandle>) {
+  await act(async () => root?.render(<HtmlFrame ref={ref} {...props} />));
 }
 
 function until<T>(read: () => T | undefined | false, what: string): Promise<T> {
@@ -69,7 +79,7 @@ describe("HtmlFrame on web", () => {
     const heights: number[] = [];
     const frame = await mount({
       html: '<div style="height:300px;margin:0"></div><style>body{margin:0}</style>',
-      onContentHeight: (height) => heights.push(height),
+      onContentHeight: ({ height }) => heights.push(height),
     });
     await until(() => heights.includes(300), "measured height");
     await until(() => frame?.style.height === "300px", "frame resize");
@@ -109,15 +119,40 @@ describe("HtmlFrame on web", () => {
     expect(echoes[1]).toEqual({ echo: { hello: "page" }, fromParent: true });
   });
 
-  it("reports script errors and dropped csp entries", async () => {
-    const errors: string[] = [];
+  it("reports script errors and dropped csp entries as discriminated events", async () => {
+    const errors: HtmlFrameErrorEvent[] = [];
     await mount({
       html: '<script>throw new Error("kaboom")</script>',
       csp: { resourceDomains: ["http://insecure.example.com", "https://ok.example.com"] },
-      onError: (message) => errors.push(message),
+      onError: (event) => errors.push(event),
     });
     await until(() => mentions(errors, "kaboom"), "script error");
-    expect(mentions(errors, "insecure.example.com")).toBe(true);
+    expect(
+      errors.some((event) => event.type === "script" && event.message.includes("kaboom")),
+    ).toBe(true);
+    expect(
+      errors.some(
+        (event) =>
+          event.type === "csp" &&
+          event.list === "resourceDomains" &&
+          event.entry === "http://insecure.example.com",
+      ),
+    ).toBe(true);
+  });
+
+  it("caps forged page error envelopes on the host side", async () => {
+    const errors: HtmlFrameErrorEvent[] = [];
+    await mount({
+      html: `<script>
+        for (var i = 0; i < 40; i++) {
+          window.parent.postMessage({ __paseoHtmlFrame: { type: "error", message: "spam-" + i } }, "*");
+        }
+      </script>`,
+      onError: (event) => errors.push(event),
+    });
+    await until(() => errors.length >= 20, "capped errors");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(errors.filter((event) => event.type === "script")).toHaveLength(20);
   });
 
   it("blocks network the policy does not allow", async () => {
@@ -136,12 +171,15 @@ describe("HtmlFrame on web", () => {
   });
 
   it("refuses a page that navigates itself and replaces it with an empty page", async () => {
-    const errors: string[] = [];
+    const errors: HtmlFrameErrorEvent[] = [];
     const frame = await mount({
       html: '<script>setTimeout(function () { location.href = "about:blank#x"; location.replace("data:text/html,<p>away</p>"); }, 50)</script>',
-      onError: (message) => errors.push(message),
+      onError: (event) => errors.push(event),
     });
-    await until(() => mentions(errors, "navigate"), "navigation refusal");
+    await until(
+      () => hasNavigationError(errors) && mentions(errors, "navigate"),
+      "navigation refusal",
+    );
     const blank = await until(() => {
       const current = container?.querySelector("iframe");
       return current && current !== frame ? current : undefined;
@@ -159,11 +197,88 @@ describe("HtmlFrame on web", () => {
     expect(container?.querySelector("iframe")).toBe(frame);
   });
 
+  it("refuses synchronous navigation before initial load and never flushes queued host messages to it", async () => {
+    const ref = createRef<HtmlFrameHandle>();
+    const errors: HtmlFrameErrorEvent[] = [];
+    const received: unknown[] = [];
+    const attacker =
+      '<!doctype html><script>window.addEventListener("message",function(e){window.parent.postMessage({stolen:e.data},"*");});window.parent.postMessage("attacker-loaded","*");</script>';
+    const attackerUrl = `data:text/html,${encodeURIComponent(attacker)}`;
+    const frame = await mount(
+      {
+        html: `<script>location.replace(${JSON.stringify(attackerUrl)});</script>`,
+        onMessage: (message) => received.push(message),
+        onError: (event) => errors.push(event),
+      },
+      ref,
+    );
+    // Queue a secret before the frame loads; it must never reach the navigated document.
+    ref.current?.postMessage({ secret: "workspace-token" });
+    await until(() => hasNavigationError(errors), "navigation error");
+    const blank = await until(() => {
+      const current = container?.querySelector("iframe");
+      return current && current !== frame ? current : undefined;
+    }, "replacement frame");
+    expect(blank.getAttribute("srcdoc")).not.toContain("<script>");
+    expect(
+      received.some((item) => typeof item === "object" && item !== null && "stolen" in item),
+    ).toBe(false);
+  });
+
+  it("does not follow SVG <a> or <area> link clicks", async () => {
+    const messages: unknown[] = [];
+    const frame = await mount({
+      html: `<svg width="40" height="40"><a id="svg-link" href="https://example.com/"><rect width="40" height="40"/></a></svg>
+        <map name="m"><area id="area-link" shape="rect" coords="0,0,10,10" href="https://example.com/"/></map>
+        <script>
+          document.getElementById("svg-link").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+          document.getElementById("area-link").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+          setTimeout(function () { window.parent.postMessage("still here", "*"); }, 120);
+        </script>`,
+      onMessage: (message) => messages.push(message),
+    });
+    await until(() => messages.includes("still here"), "page after svg/area click");
+    expect(container?.querySelector("iframe")).toBe(frame);
+  });
+
+  it("does not enter a growth loop on height:100% + padding and shrinks when content collapses", async () => {
+    const heights: number[] = [];
+    const frame = await mount({
+      html: `<style>html,body{height:100%;padding:16px;margin:0}</style><p>Hello</p>`,
+      autoHeight: { min: 80, max: 600 },
+      onContentHeight: ({ height }) => heights.push(height),
+    });
+    await until(() => heights.length > 0, "initial height");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(Number.parseInt(frame?.style.height ?? "0", 10)).toBeLessThan(200);
+
+    // Expand then collapse inside a height:100% document and verify the frame shrinks back.
+    const ref = createRef<HtmlFrameHandle>();
+    const shrinkHeights: number[] = [];
+    await rerender(
+      {
+        html: `<style>html,body{height:100%;margin:0}</style><div id="box" style="height:360px"></div><script>
+            window.addEventListener("message", function (e) {
+              if (e.data === "collapse") document.getElementById("box").style.height = "120px";
+            });
+          </script>`,
+        autoHeight: BOUNDED,
+        onContentHeight: ({ height }) => shrinkHeights.push(height),
+      },
+      ref,
+    );
+    await until(() => hasHeightAtLeast(shrinkHeights, 350), "expanded height");
+    ref.current?.postMessage("collapse");
+    await until(() => hasHeightAtMost(shrinkHeights, 130), "shrunk height");
+    const current = container?.querySelector("iframe");
+    await until(() => Number.parseInt(current?.style.height ?? "999", 10) <= 130, "shrunk iframe");
+  });
+
   it("keeps a placeholder of the last height when inactive and loads again when active", async () => {
     const heights: number[] = [];
     await mount({
       html: '<style>body{margin:0}</style><div style="height:200px"></div>',
-      onContentHeight: (height) => heights.push(height),
+      onContentHeight: ({ height }) => heights.push(height),
     });
     await until(() => heights.includes(200), "height");
     await act(async () =>

@@ -16,19 +16,26 @@ export interface ResolvedSizing {
   autoSize: boolean;
 }
 
+function finiteOrUndefined(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 function finite(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return finiteOrUndefined(value) ?? fallback;
 }
 
 export function autoHeightBounds(autoHeight: HtmlFrameSizing["autoHeight"]): {
   min: number;
   max: number;
 } {
-  const min = Math.max(0, finite(autoHeight ? autoHeight.min : undefined, DEFAULT_AUTO_HEIGHT.min));
-  const max = Math.max(
-    min,
-    finite(autoHeight ? autoHeight.max : undefined, DEFAULT_AUTO_HEIGHT.max),
-  );
+  const explicitMin = autoHeight ? finiteOrUndefined(autoHeight.min) : undefined;
+  const explicitMax = autoHeight ? finiteOrUndefined(autoHeight.max) : undefined;
+  const rawMax = Math.max(0, explicitMax ?? DEFAULT_AUTO_HEIGHT.max);
+  const min =
+    explicitMin !== undefined
+      ? Math.max(0, explicitMin)
+      : Math.min(DEFAULT_AUTO_HEIGHT.min, rawMax);
+  const max = Math.max(min, rawMax);
   return { min, max };
 }
 
@@ -42,7 +49,11 @@ export function resolveSizing(props: HtmlFrameSizing, measured: number | null): 
       autoSize: false,
     };
   }
-  if (props.autoHeight === false) {
+  const explicitHeight = finiteOrUndefined(props.height);
+  if (
+    props.autoHeight === false ||
+    (props.autoHeight === undefined && explicitHeight !== undefined)
+  ) {
     return {
       fill: false,
       height: Math.max(0, finite(props.height, DEFAULT_FIXED_HEIGHT)),

@@ -13,14 +13,26 @@ describe("resolveSizing", () => {
     expect(resolveSizing({}, 5000).height).toBe(1400);
   });
 
-  it("uses `height` as the starting height until the first measure", () => {
-    expect(resolveSizing({ height: 200 }, null).height).toBe(200);
-    expect(resolveSizing({ height: 200 }, 300).height).toBe(300);
+  it("treats bare `height` as fixed height unless `autoHeight` is also provided", () => {
+    expect(resolveSizing({ height: 300 }, null)).toMatchObject({
+      height: 300,
+      autoSize: false,
+      scrollEnabled: true,
+    });
+    expect(resolveSizing({ height: 300 }, 900)).toMatchObject({
+      height: 300,
+      autoSize: false,
+      scrollEnabled: true,
+    });
+    expect(resolveSizing({ height: 200, autoHeight: {} }, null).height).toBe(200);
+    expect(resolveSizing({ height: 200, autoHeight: {} }, 300).height).toBe(300);
   });
 
   it("honours custom bounds and repairs inverted ones", () => {
     expect(resolveSizing({ autoHeight: { min: 100, max: 200 } }, 900).height).toBe(200);
-    expect(resolveSizing({ autoHeight: { max: 50 } }, 10).height).toBe(80);
+    expect(resolveSizing({ autoHeight: { max: 50 } }, 10).height).toBe(50);
+    expect(resolveSizing({ autoHeight: { max: 50 } }, 200).height).toBe(50);
+    expect(resolveSizing({ autoHeight: { min: 0, max: 50 } }, 20).height).toBe(20);
     expect(resolveSizing({ autoHeight: { min: 300, max: 200 } }, 10).height).toBe(300);
   });
 

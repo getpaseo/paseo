@@ -40,8 +40,9 @@ export class PageOutbox {
     for (const text of waiting) this.deliver(text);
   }
 
-  /** A new document is loading (or the view went away): hold messages again. */
-  reset(): void {
+  /** A new document is loading (or the view went away): hold messages again, optionally clearing the queue. */
+  reset(clearQueue = false): void {
     this.ready = false;
+    if (clearQueue) this.queue = [];
   }
 }

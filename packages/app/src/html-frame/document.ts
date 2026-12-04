@@ -1,6 +1,6 @@
 import { withPreviewCsp } from "@/file-panels/html-preview-csp";
 import { htmlFrameBootstrap, type HtmlFramePlatform } from "./bootstrap";
-import { validateHtmlFrameCsp } from "./domains";
+import { validateHtmlFrameCsp, type HtmlFrameDroppedDomain } from "./domains";
 
 const VIEWPORT =
   '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">';
@@ -10,12 +10,13 @@ export interface HtmlFrameDocumentInput {
   html: string;
   csp?: { resourceDomains?: readonly string[]; connectDomains?: readonly string[] };
   platform: HtmlFramePlatform;
+  token?: string;
 }
 
 export interface HtmlFrameDocument {
   document: string;
   /** CSP entries that were refused. */
-  dropped: string[];
+  dropped: HtmlFrameDroppedDomain[];
 }
 
 /**
@@ -29,7 +30,7 @@ export function buildHtmlFrameDocument(input: HtmlFrameDocumentInput): HtmlFrame
       resourceSources: domains.resourceDomains,
       connectSources: domains.connectDomains,
     },
-    head: VIEWPORT + BASE_STYLE + htmlFrameBootstrap(input.platform),
+    head: VIEWPORT + BASE_STYLE + htmlFrameBootstrap(input.platform, input.token),
   });
   return { document, dropped: domains.dropped };
 }

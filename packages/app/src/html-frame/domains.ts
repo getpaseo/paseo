@@ -12,14 +12,20 @@ const ENTRY = new RegExp(
   "i",
 );
 
+export type HtmlFrameDomainListKind = "resourceDomains" | "connectDomains";
+
+export interface HtmlFrameDroppedDomain {
+  list: HtmlFrameDomainListKind;
+  entry?: string;
+  message: string;
+}
+
 export interface HtmlFrameDomains {
   resourceDomains: string[];
   connectDomains: string[];
-  /** One human-readable line per entry that was refused. */
-  dropped: string[];
+  /** One structured report per entry that was refused. */
+  dropped: HtmlFrameDroppedDomain[];
 }
-
-type ListKind = "resourceDomains" | "connectDomains";
 
 function describe(entry: unknown): string {
   if (typeof entry !== "string") return `a ${typeof entry} value`;
@@ -30,7 +36,7 @@ function describe(entry: unknown): string {
 /** Returns the canonical CSP source expression, or why the entry was refused. */
 export function parseHtmlFrameDomain(
   entry: unknown,
-  kind: ListKind,
+  kind: HtmlFrameDomainListKind,
 ): { ok: true; source: string } | { ok: false; reason: string } {
   if (typeof entry !== "string") return { ok: false, reason: "not a string" };
   if (entry.length > MAX_ENTRY_LENGTH) return { ok: false, reason: "too long" };
@@ -44,8 +50,19 @@ export function parseHtmlFrameDomain(
     return { ok: false, reason: "resources load over https only" };
   }
   const host = rawHost.toLowerCase();
-  const labels = host.replace(/^\*\./, "").split(".");
+  const bareHost = host.replace(/^\*\./, "");
+  const labels = bareHost.split(".");
   if (/^[0-9]+$/.test(labels[labels.length - 1])) {
+    return { ok: false, reason: "IP addresses are not allowed" };
+  }
+  // Reject non-canonical / hex / octal / mixed-radix IPv4 forms (e.g. 0x7f.0x1, 127.0.0.0x1).
+  let normalizedHost: string;
+  try {
+    normalizedHost = new URL(`https://${bareHost}`).hostname;
+  } catch {
+    return { ok: false, reason: "invalid host" };
+  }
+  if (normalizedHost !== bareHost || /^[0-9.]+$/.test(normalizedHost)) {
     return { ok: false, reason: "IP addresses are not allowed" };
   }
   if (rawPort !== undefined) {
@@ -63,24 +80,33 @@ export function parseHtmlFrameDomain(
 
 function parseList(
   entries: readonly unknown[] | undefined,
-  kind: ListKind,
-  dropped: string[],
+  kind: HtmlFrameDomainListKind,
+  dropped: HtmlFrameDroppedDomain[],
 ): string[] {
   const accepted: string[] = [];
   if (entries === undefined) return accepted;
   if (!Array.isArray(entries)) {
-    dropped.push(`${kind}: expected an array`);
+    dropped.push({ list: kind, message: `${kind}: expected an array` });
     return accepted;
   }
   for (const entry of entries) {
     const parsed = parseHtmlFrameDomain(entry, kind);
+    const entryText = typeof entry === "string" ? entry : undefined;
     if (!parsed.ok) {
-      dropped.push(`${kind}: dropped ${describe(entry)} (${parsed.reason})`);
+      dropped.push({
+        list: kind,
+        entry: entryText,
+        message: `${kind}: dropped ${describe(entry)} (${parsed.reason})`,
+      });
       continue;
     }
     if (accepted.includes(parsed.source)) continue;
     if (accepted.length >= MAX_ENTRIES) {
-      dropped.push(`${kind}: dropped ${describe(entry)} (more than ${MAX_ENTRIES} entries)`);
+      dropped.push({
+        list: kind,
+        entry: entryText,
+        message: `${kind}: dropped ${describe(entry)} (more than ${MAX_ENTRIES} entries)`,
+      });
       continue;
     }
     accepted.push(parsed.source);
@@ -96,7 +122,7 @@ export function validateHtmlFrameCsp(
       }
     | undefined,
 ): HtmlFrameDomains {
-  const dropped: string[] = [];
+  const dropped: HtmlFrameDroppedDomain[] = [];
   return {
     resourceDomains: parseList(csp?.resourceDomains, "resourceDomains", dropped),
     connectDomains: parseList(csp?.connectDomains, "connectDomains", dropped),

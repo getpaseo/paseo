@@ -19,7 +19,7 @@ function load(platform: "ios" | "android") {
   return { posted, win };
 }
 
-// Every load() adds listeners to the shared jsdom window and document; take them off again.
+// Every load() adds listeners and observers to the shared jsdom window and document; clean them up.
 const added: Array<() => void> = [];
 function trackListeners(target: EventTarget) {
   const original = target.addEventListener.bind(target);
@@ -32,6 +32,17 @@ function trackListeners(target: EventTarget) {
     },
   );
 }
+function trackMutationObservers() {
+  const original = MutationObserver.prototype.observe;
+  vi.spyOn(MutationObserver.prototype, "observe").mockImplementation(function (
+    this: MutationObserver,
+    target: Node,
+    options?: MutationObserverInit,
+  ) {
+    added.push(() => this.disconnect());
+    return original.call(this, target, options);
+  });
+}
 
 afterEach(async () => {
   // A load schedules a measure on the next frame; let it fire into this test's fake bridge.
@@ -43,6 +54,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   trackListeners(window);
   trackListeners(document);
+  trackMutationObservers();
   // The shim redefines window.parent; put the jsdom default back between tests.
   Reflect.deleteProperty(window, "parent");
   Reflect.deleteProperty(window, "__paseoHtmlFrameReceive");
@@ -117,10 +129,10 @@ describe("native bootstrap shim", () => {
     expect(heights).toEqual([{ type: "height", height: 321 }]);
   });
 
-  it("swallows link clicks and scrolls to in-page anchors", () => {
+  it("swallows link clicks on HTML <a>, SVG <a>, and <area>, and scrolls to in-page anchors", () => {
     load("ios");
     document.body.innerHTML =
-      '<a id="out" href="https://example.com">x</a><a id="in" href="#sec">y</a><div id="sec"></div>';
+      '<a id="out" href="https://example.com">x</a><a id="in" href="#sec">y</a><div id="sec"></div><svg><a id="svg" href="https://example.com"><rect /></a></svg><map name="m"><area id="area" href="https://example.com" /></map>';
     const section = document.getElementById("sec") as HTMLElement;
     const scroll = vi.fn();
     section.scrollIntoView = scroll;
@@ -129,6 +141,14 @@ describe("native bootstrap shim", () => {
     document.getElementById("out")?.dispatchEvent(outside);
     expect(outside.defaultPrevented).toBe(true);
     expect(scroll).not.toHaveBeenCalled();
+
+    const svgClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("svg")?.dispatchEvent(svgClick);
+    expect(svgClick.defaultPrevented).toBe(true);
+
+    const areaClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("area")?.dispatchEvent(areaClick);
+    expect(areaClick.defaultPrevented).toBe(true);
 
     const inside = new MouseEvent("click", { bubbles: true, cancelable: true });
     document.getElementById("in")?.dispatchEvent(inside);

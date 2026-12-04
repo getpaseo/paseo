@@ -19,8 +19,9 @@ export const HtmlFrame = forwardRef<HtmlFrameHandle, HtmlFrameProps>(
   function HtmlFrame(props, ref) {
     const state = useHtmlFrameState(props, NATIVE_PLATFORM);
     const { sizing } = state;
+    const active = props.active !== false;
     const lastHeight = useRef(sizing.height);
-    if (sizing.height !== null) lastHeight.current = sizing.height;
+    if (active && sizing.height !== null) lastHeight.current = sizing.height;
 
     const outbox = useRef<PageOutbox | null>(null);
     const webView = useRef<WebView | null>(null);
@@ -31,7 +32,12 @@ export const HtmlFrame = forwardRef<HtmlFrameHandle, HtmlFrameProps>(
             `window.__paseoHtmlFrameReceive&&window.__paseoHtmlFrameReceive(${JSON.stringify(text)});true;`,
           );
         },
-        (message) => state.callbacks.current.onError?.(message),
+        (message) =>
+          state.callbacks.current.onError?.({
+            type: "message",
+            direction: "outbound",
+            message,
+          }),
       );
     }
     useImperativeHandle(
@@ -40,16 +46,15 @@ export const HtmlFrame = forwardRef<HtmlFrameHandle, HtmlFrameProps>(
       [],
     );
 
-    const placeholderHeight = lastHeight.current ?? undefined;
+    const placeholderHeight = lastHeight.current ?? 0;
     const placeholderStyle = useMemo(
       () => (sizing.fill ? fillStyle : { height: placeholderHeight }),
       [sizing.fill, placeholderHeight],
     );
 
-    const active = props.active !== false;
     useEffect(() => {
-      if (!active) outbox.current?.reset();
-    }, [active]);
+      outbox.current?.reset();
+    }, [state.document, active]);
 
     if (!active) {
       return <View testID={props.testID} style={placeholderStyle} />;
@@ -91,52 +96,60 @@ function HtmlFrameWebView({
     callbacks.current.onLoad?.();
   }, [outbox, callbacks]);
   const onError = useCallback(
-    () => callbacks.current.onError?.("The page failed to load"),
+    () =>
+      callbacks.current.onError?.({
+        type: "load",
+        message: "The page failed to load",
+      }),
     [callbacks],
   );
-  const style = useMemo(
-    () => [sizing.fill ? fillStyle : { height: sizing.height ?? undefined }, transparent],
+  // react-native-webview wraps the native view in a `flex: 1` container; sizing an outer View
+  // guarantees exact pixel heights inside scrolling lists (LegendList, FlatList, ScrollView).
+  const boxStyle = useMemo(
+    () => (sizing.fill ? fillStyle : { height: sizing.height ?? 0, overflow: "hidden" as const }),
     [sizing.fill, sizing.height],
   );
 
   return (
-    <WebView
-      ref={webView}
-      testID={testID}
-      style={style}
-      source={source}
-      originWhitelist={ORIGIN_WHITELIST}
-      onShouldStartLoadWithRequest={allowOnlyInitialDocument}
-      onMessage={onMessage}
-      onLoadStart={onLoadStart}
-      onLoadEnd={onLoadEnd}
-      onError={onError}
-      javaScriptEnabled
-      scrollEnabled={sizing.scrollEnabled}
-      bounces={false}
-      scalesPageToFit={false}
-      setBuiltInZoomControls={false}
-      setDisplayZoomControls={false}
-      textZoom={100}
-      automaticallyAdjustContentInsets={false}
-      contentInsetAdjustmentBehavior="never"
-      overScrollMode="never"
-      allowsLinkPreview={false}
-      allowsInlineMediaPlayback
-      mediaPlaybackRequiresUserAction
-      allowsFullscreenVideo={false}
-      allowFileAccess={false}
-      geolocationEnabled={false}
-      mixedContentMode="never"
-      setSupportMultipleWindows={false}
-      javaScriptCanOpenWindowsAutomatically={false}
-      domStorageEnabled={false}
-      thirdPartyCookiesEnabled={false}
-      cacheEnabled={false}
-      incognito
-    />
+    <View testID={testID} style={boxStyle}>
+      <WebView
+        ref={webView}
+        style={webViewStyle}
+        containerStyle={fillStyle}
+        source={source}
+        originWhitelist={ORIGIN_WHITELIST}
+        onShouldStartLoadWithRequest={allowOnlyInitialDocument}
+        onMessage={onMessage}
+        onLoadStart={onLoadStart}
+        onLoadEnd={onLoadEnd}
+        onError={onError}
+        javaScriptEnabled
+        scrollEnabled={sizing.scrollEnabled}
+        bounces={false}
+        scalesPageToFit={false}
+        setBuiltInZoomControls={false}
+        setDisplayZoomControls={false}
+        textZoom={100}
+        automaticallyAdjustContentInsets={false}
+        contentInsetAdjustmentBehavior="never"
+        overScrollMode="never"
+        allowsLinkPreview={false}
+        allowsInlineMediaPlayback
+        mediaPlaybackRequiresUserAction
+        allowsFullscreenVideo={false}
+        allowFileAccess={false}
+        geolocationEnabled={false}
+        mixedContentMode="never"
+        setSupportMultipleWindows={false}
+        javaScriptCanOpenWindowsAutomatically={false}
+        domStorageEnabled={false}
+        thirdPartyCookiesEnabled={false}
+        cacheEnabled={false}
+        incognito
+      />
+    </View>
   );
 }
 
 const fillStyle = { flex: 1 } as const;
-const transparent = { backgroundColor: "transparent" } as const;
+const webViewStyle = { flex: 1, backgroundColor: "transparent" } as const;

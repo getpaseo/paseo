@@ -69,4 +69,22 @@ describe("withPreviewCsp", () => {
     );
     expect(output.endsWith("<style>x{}</style><p>x</p>")).toBe(true);
   });
+
+  it("refuses unvalidated origin sources containing CSP separators or quotes", () => {
+    expect(() =>
+      withPreviewCsp("<p>x</p>", {
+        origins: { resourceSources: ['https://example.com"'] },
+      }),
+    ).toThrow();
+    expect(() =>
+      withPreviewCsp("<p>x</p>", {
+        origins: { connectSources: ["https://example.com; script-src *"] },
+      }),
+    ).toThrow();
+    expect(() =>
+      withPreviewCsp("<p>x</p>", {
+        origins: { resourceSources: ["https://a.example https://b.example"] },
+      }),
+    ).toThrow();
+  });
 });

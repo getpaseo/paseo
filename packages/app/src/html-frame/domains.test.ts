@@ -49,6 +49,9 @@ describe("parseHtmlFrameDomain", () => {
     ["single label", "https://localhost"],
     ["IPv4 address", "https://192.168.1.1"],
     ["IPv4 with port", "https://10.0.0.1:8443"],
+    ["hex IPv4", "https://0x7f.0x1"],
+    ["mixed-radix IPv4", "https://127.0.0.0x1"],
+    ["octal IPv4", "https://0177.0.0.1"],
     ["no scheme", "example.com"],
     ["missing trailing slash on path", "https://example.com/npm"],
     ["file extension path", "https://example.com/a.js"],
@@ -90,8 +93,16 @@ describe("validateHtmlFrameCsp", () => {
     expect(result.resourceDomains).toEqual(["https://a.example.com"]);
     expect(result.connectDomains).toEqual(["wss://c.example.com"]);
     expect(result.dropped).toHaveLength(2);
-    expect(result.dropped[0]).toContain("http://b.example.com");
-    expect(result.dropped[1]).toContain('"*"');
+    expect(result.dropped[0]).toMatchObject({
+      list: "resourceDomains",
+      entry: "http://b.example.com",
+    });
+    expect(result.dropped[0].message).toContain("http://b.example.com");
+    expect(result.dropped[1]).toMatchObject({
+      list: "connectDomains",
+      entry: "*",
+    });
+    expect(result.dropped[1].message).toContain('"*"');
   });
 
   it("returns empty lists for no csp", () => {
@@ -109,7 +120,7 @@ describe("validateHtmlFrameCsp", () => {
     expect(result.dropped).toHaveLength(8);
 
     const long = validateHtmlFrameCsp({ resourceDomains: [`https://${"a".repeat(200)}.com`] });
-    expect(long.dropped[0].length).toBeLessThan(200);
+    expect(long.dropped[0].message.length).toBeLessThan(200);
   });
 
   it("refuses a list that is not an array", () => {

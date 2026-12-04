@@ -41,7 +41,16 @@ describe("routePageMessage", () => {
     }
   });
 
+  it("keeps ready tokens away from onMessage", () => {
+    expect(routePageMessage({ [INTERNAL_MARKER]: { type: "ready", token: "abc123" } })).toEqual({
+      kind: "internal",
+      message: { type: "ready", token: "abc123" },
+    });
+  });
+
   it.each([
+    ["empty ready token", { type: "ready", token: "" }],
+    ["non-string ready token", { type: "ready", token: 123 }],
     ["negative height", { type: "height", height: -1 }],
     ["infinite height", { type: "height", height: Infinity }],
     ["string height", { type: "height", height: "9" }],

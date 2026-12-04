@@ -33,6 +33,14 @@ describe("PageOutbox", () => {
     expect(delivered).toEqual(['"a"']);
   });
 
+  it("drops queued messages when reset with clearQueue", () => {
+    const { outbox, delivered } = setup();
+    outbox.post({ secret: "token" });
+    outbox.reset(true);
+    outbox.loaded();
+    expect(delivered).toEqual([]);
+  });
+
   it("reports what cannot be sent and never delivers it", () => {
     const { outbox, delivered, errors } = setup();
     outbox.loaded();

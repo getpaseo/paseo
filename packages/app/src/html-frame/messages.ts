@@ -1,5 +1,6 @@
 // Messages between the host and the page. Everything the page sends is untrusted: it can forge the
-// private marker too, so internal messages only ever carry values the host clamps or truncates.
+// private marker too, so internal messages only ever carry values the host clamps, truncates, or
+// checks against a per-mount token.
 
 /** Cap per message, in each direction. */
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
@@ -8,8 +9,10 @@ export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const INTERNAL_MARKER = "__paseoHtmlFrame";
 
 const MAX_ERROR_LENGTH = 500;
+const MAX_TOKEN_LENGTH = 128;
 
 export type InternalMessage =
+  | { type: "ready"; token: string }
   | { type: "height"; height: number }
   | { type: "error"; message: string };
 
@@ -50,6 +53,11 @@ export type Routed =
   | { kind: "dropped"; reason: string };
 
 function parseInternal(value: Record<string, unknown>): InternalMessage | null {
+  if (value.type === "ready") {
+    if (typeof value.token !== "string" || value.token.length === 0) return null;
+    if (value.token.length > MAX_TOKEN_LENGTH) return null;
+    return { type: "ready", token: value.token };
+  }
   if (value.type === "height") {
     const height = value.height;
     if (typeof height !== "number" || !Number.isFinite(height) || height < 0) return null;

@@ -12,6 +12,7 @@ export type HtmlFramePlatform = "ios" | "android" | "web";
 const SOURCE = `(function () {
   var MARKER = __MARKER__;
   var PLATFORM = __PLATFORM__;
+  var TOKEN = __TOKEN__;
   var root = document.documentElement;
   root.dataset.paseoPlatform = PLATFORM;
 
@@ -58,12 +59,20 @@ const SOURCE = `(function () {
   // an in-page "#anchor" from resolving against the embedding page's URL on web.
   document.addEventListener("click", function (event) {
     var node = event.target;
-    while (node && node.nodeType === 1 && !(node.tagName === "A" && node.hasAttribute("href"))) {
+    if (node && node.nodeType !== 1) node = node.parentNode;
+    while (node && node.nodeType === 1) {
+      var name = (node.localName || node.tagName || "").toLowerCase();
+      if (
+        (name === "a" || name === "area") &&
+        (node.hasAttribute("href") || node.hasAttribute("xlink:href"))
+      ) {
+        break;
+      }
       node = node.parentNode;
     }
     if (!node || node.nodeType !== 1) return;
     event.preventDefault();
-    var href = node.getAttribute("href") || "";
+    var href = node.getAttribute("href") || node.getAttribute("xlink:href") || "";
     if (href.charAt(0) !== "#" || href.length < 2) return;
     var id = href.slice(1);
     try { id = decodeURIComponent(id); } catch (e) {}
@@ -86,47 +95,132 @@ const SOURCE = `(function () {
     reportError("Unhandled rejection: " + (reason && reason.message ? reason.message : reason));
   });
 
+  var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, TITLE: 1, TEMPLATE: 1 };
+  function px(value) {
+    var parsed = parseFloat(value);
+    return isFinite(parsed) ? parsed : 0;
+  }
+  function measureContentHeight() {
+    var body = document.body;
+    if (!body) return 0;
+    var scrollY = window.scrollY || window.pageYOffset || 0;
+    var bottom = 0;
+    var foundFlow = false;
+    if (typeof document.createRange === "function") {
+      try {
+        var range = document.createRange();
+        range.selectNodeContents(body);
+        var rangeRect = range.getBoundingClientRect();
+        if (rangeRect && rangeRect.height > 0) {
+          bottom = Math.max(bottom, rangeRect.bottom + scrollY);
+          foundFlow = true;
+        }
+      } catch (e) {}
+    }
+    var children = body.children;
+    for (var index = 0; index < children.length; index += 1) {
+      var child = children[index];
+      if (SKIP_TAGS[(child.tagName || "").toUpperCase()]) continue;
+      var childRect = child.getBoundingClientRect ? child.getBoundingClientRect() : null;
+      if (!childRect || (childRect.width === 0 && childRect.height === 0)) continue;
+      foundFlow = true;
+      var childStyle = window.getComputedStyle ? window.getComputedStyle(child) : null;
+      var marginBottom = childStyle ? px(childStyle.marginBottom) : 0;
+      bottom = Math.max(bottom, childRect.bottom + scrollY + marginBottom);
+    }
+    if (!foundFlow) {
+      return Math.ceil(Math.max(root.getBoundingClientRect().height, body.scrollHeight || 0));
+    }
+    var bodyStyle = window.getComputedStyle ? window.getComputedStyle(body) : null;
+    var rootStyle = window.getComputedStyle ? window.getComputedStyle(root) : null;
+    var chrome =
+      (bodyStyle
+        ? px(bodyStyle.paddingBottom) + px(bodyStyle.borderBottomWidth) + px(bodyStyle.marginBottom)
+        : 0) +
+      (rootStyle
+        ? px(rootStyle.paddingBottom) + px(rootStyle.borderBottomWidth)
+        : 0);
+    return Math.ceil(Math.max(0, bottom + chrome));
+  }
+
   var last = -1;
+  var lastWidth = window.innerWidth || 0;
+  var mutated = true;
   var pending = false;
   function measure() {
     pending = false;
-    var body = document.body;
-    var height = Math.ceil(Math.max(
-      root.getBoundingClientRect().height,
-      body ? body.scrollHeight : 0
-    ));
+    var width = window.innerWidth || 0;
+    if (width !== lastWidth) {
+      lastWidth = width;
+      mutated = true;
+    }
+    if (!mutated && (window.innerHeight || 0) === last) return;
+    var height = measureContentHeight();
+    mutated = false;
     if (height === last) return;
     last = height;
     internal({ type: "height", height: height });
   }
   function schedule() {
-    if (pending) return;
+    if (pending || typeof window === "undefined") return;
     pending = true;
     if (window.requestAnimationFrame) window.requestAnimationFrame(measure);
     else setTimeout(measure, 16);
   }
+  function markAndSchedule() {
+    mutated = true;
+    schedule();
+  }
   function observe() {
     if (typeof ResizeObserver === "function") {
-      var observer = new ResizeObserver(schedule);
+      var observer = new ResizeObserver(function () {
+        if ((window.innerWidth || 0) !== lastWidth) mutated = true;
+        schedule();
+      });
       observer.observe(root);
       if (document.body) observer.observe(document.body);
     }
-    schedule();
+    if (typeof MutationObserver === "function" && document.body) {
+      var mutations = new MutationObserver(markAndSchedule);
+      mutations.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        characterData: true
+      });
+    }
+    markAndSchedule();
   }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", observe);
-  else observe();
-  window.addEventListener("load", schedule);
+
+  var readySent = false;
+  function signalReady() {
+    if (readySent || !TOKEN) return;
+    readySent = true;
+    internal({ type: "ready", token: TOKEN });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", observe);
+  } else {
+    observe();
+  }
+  if (document.readyState === "complete") {
+    signalReady();
+  }
+  window.addEventListener("load", function () {
+    signalReady();
+    markAndSchedule();
+  });
 })();`;
 
-export function htmlFrameBootstrap(platform: HtmlFramePlatform): string {
-  const script = SOURCE.replace("__MARKER__", JSON.stringify(INTERNAL_MARKER)).replace(
-    "__PLATFORM__",
-    JSON.stringify(platform),
-  );
+export function htmlFrameBootstrap(platform: HtmlFramePlatform, token = ""): string {
+  const script = SOURCE.replace("__MARKER__", JSON.stringify(INTERNAL_MARKER))
+    .replace("__PLATFORM__", JSON.stringify(platform))
+    .replace("__TOKEN__", JSON.stringify(token));
   return `<script>${script}</script>`;
 }
 
 /** The script body alone, for tests that evaluate it in a DOM. */
-export function htmlFrameBootstrapSource(platform: HtmlFramePlatform): string {
-  return htmlFrameBootstrap(platform).slice("<script>".length, -"</script>".length);
+export function htmlFrameBootstrapSource(platform: HtmlFramePlatform, token = ""): string {
+  return htmlFrameBootstrap(platform, token).slice("<script>".length, -"</script>".length);
 }

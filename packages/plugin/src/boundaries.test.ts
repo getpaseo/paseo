@@ -1302,3 +1302,79 @@ describe("composer pill item SDK boundary", () => {
     ).toEqual([]);
   });
 });
+
+describe("HtmlFrame SDK boundary", () => {
+  it("exposes HtmlFrame and its evolvable event, CSP, and handle contracts from client UI", () => {
+    expect(
+      typeErrors(`
+      import { useRef } from "react";
+      import type { PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/client";
+      import {
+        HtmlFrame,
+        type HtmlFrameContentHeightEvent,
+        type HtmlFrameCsp,
+        type HtmlFrameErrorEvent,
+        type HtmlFrameHandle,
+        type HtmlFrameProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      function Surface(_props: PluginSurfaceProps) {
+        const ref = useRef<HtmlFrameHandle>(null);
+        const csp: HtmlFrameCsp = {
+          resourceDomains: ["https://cdn.jsdelivr.net/npm/"],
+          connectDomains: ["https://api.example.com", "wss://live.example.com"],
+        };
+        const onContentHeight = (event: HtmlFrameContentHeightEvent) => {
+          const px: number = event.height;
+          void px;
+        };
+        const onError = (event: HtmlFrameErrorEvent) => {
+          if (event.type === "csp") {
+            const list: "resourceDomains" | "connectDomains" = event.list;
+            const entry: string | undefined = event.entry;
+            void [list, entry];
+          } else if (event.type === "message") {
+            const direction: "inbound" | "outbound" = event.direction;
+            void direction;
+          } else if (
+            event.type === "script" ||
+            event.type === "navigation" ||
+            event.type === "load"
+          ) {
+            const text: string = event.message;
+            void text;
+          }
+        };
+        const props: HtmlFrameProps = {
+          html: "<p>hi</p>",
+          csp,
+          autoHeight: { min: 80, max: 600 },
+          onContentHeight,
+          onError,
+          onMessage: (message) => {
+            ref.current?.postMessage({ ack: message });
+          },
+        };
+        return (
+          <>
+            <HtmlFrame ref={ref} {...props} />
+            <HtmlFrame html="<p>fixed</p>" height={240} />
+            <HtmlFrame html="<p>fill</p>" fill />
+            {/* @ts-expect-error html is required */}
+            <HtmlFrame height={200} />
+            {/* @ts-expect-error onError receives a discriminated event object, not a bare string */}
+            <HtmlFrame html="<p>x</p>" onError={(message: string) => void message} />
+            {/* @ts-expect-error onContentHeight receives an object with height, not a bare number */}
+            <HtmlFrame html="<p>x</p>" onContentHeight={(height: number) => void height} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Surface });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});

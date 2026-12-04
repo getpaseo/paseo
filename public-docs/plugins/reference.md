@@ -2701,19 +2701,19 @@ const ref = useRef<HtmlFrameHandle>(null);
 />;
 ```
 
-| Prop                  | Meaning                                                                                                     |
-| --------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `html`                | A document or a fragment. Paseo puts a doctype, the policy, a viewport and a bootstrap script before it.    |
-| `csp.resourceDomains` | Origins for scripts, styles, images, fonts and media: `https://host[:port][/path/]`, optional leading `*.`. |
-| `csp.connectDomains`  | Origins for fetch, XHR, WebSocket and EventSource: `https://…` or `wss://…`. Default none.                  |
-| `autoHeight`          | `{ min, max }` in px (default `{ min: 80, max: 1400 }`), or `false` to use `height`.                        |
-| `height`, `fill`      | A fixed height, or fill the parent (`flex: 1`) for a full-screen host.                                      |
-| `scrollEnabled`       | Scroll inside the frame. Default off when auto-sizing (on if the content outgrows `max`), on otherwise.     |
-| `active`              | `false` unmounts the native view and keeps a placeholder of the last height.                                |
-| `onContentHeight`     | The measured content height in px, before clamping.                                                         |
-| `onMessage`           | Every JSON value the page posts with `window.parent.postMessage(value, "*")`.                               |
-| `onError`             | Script errors, refused messages, and `csp` entries that were dropped.                                       |
-| `onLoad`, `testID`    | Load callback and test identifier.                                                                          |
+| Prop                  | Meaning                                                                                                                                |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `html`                | A document or a fragment. Paseo puts a doctype, the policy, a viewport and a bootstrap script before it.                               |
+| `csp.resourceDomains` | Origins for scripts, styles, images, fonts and media: `https://host[:port][/path/]`, optional leading `*.`.                            |
+| `csp.connectDomains`  | Origins for fetch, XHR, WebSocket and EventSource: `https://…` or `wss://…`. Default none.                                             |
+| `autoHeight`          | `{ min, max }` in px (default `{ min: 80, max: 1400 }`), or `false` to use `height`.                                                   |
+| `height`, `fill`      | A fixed height (when `autoHeight` is omitted or `false`, or starting height with `autoHeight`), or fill the parent (`flex: 1`).        |
+| `scrollEnabled`       | Scroll inside the frame. Default off when auto-sizing (on if the content outgrows `max`), on otherwise.                                |
+| `active`              | `false` unmounts the frame on web and native and keeps a placeholder of the last height.                                               |
+| `onContentHeight`     | Receives `{ height }` in px, before clamping.                                                                                          |
+| `onMessage`           | Every JSON value the page posts with `window.parent.postMessage(value, "*")`.                                                          |
+| `onError`             | Receives a discriminated `HtmlFrameErrorEvent` (`type`: `"csp"`, `"script"`, `"message"`, `"navigation"`, or `"load"`) with `message`. |
+| `onLoad`, `testID`    | Load callback and test identifier.                                                                                                     |
 
 `ref.postMessage(value)` delivers a JSON value to the page as a `message` event whose `source` is
 `window.parent`. Both directions allow 4 MB per message. A message posted before the page loads is
@@ -2723,10 +2723,15 @@ first.
 The page cannot use storage, cookies, popups, forms, downloads or navigation, and has no network
 beyond the `csp` origins. It sees `document.documentElement.dataset.paseoPlatform` set to `"ios"`,
 `"android"` or `"web"`. Only `https` and `wss` origins are accepted; wildcard-only, scheme-only,
-`http`, IP-address and quoted entries are dropped and reported through `onError`. A page that
-navigates itself cannot be stopped by the browser: on web the frame is replaced with an empty page
-and `onError` reports it; on native the navigation is refused. Anything the page can read inside
-the frame, it can send to an origin in `connectDomains`, so list only origins the user approved.
+`http`, IP-address and quoted entries are dropped and reported through `onError` (`type: "csp"`). A
+page that navigates itself cannot be stopped before the request on web: on web the frame is replaced
+with an empty page, queued messages are dropped, and `onError` reports `type: "navigation"`; on
+native the navigation is refused. Anything the page can read inside the frame, it can send to an
+origin in `connectDomains`, so list only origins the user approved.
+
+**Version requirement:** Set `requirements.paseo` (or `requirements.app`) in `paseo-plugin.json` to
+the Paseo release that introduces `HtmlFrame`. Older apps skip plugins whose requirements they do
+not satisfy.
 
 ## Command Center items
 
