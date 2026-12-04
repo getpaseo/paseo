@@ -222,7 +222,9 @@ describe("managed Git plugin sources", () => {
     roots.push(root);
     await runGitCommand(["clone", "--bare", repository, "plugin.git"], { cwd: root });
     const bare = path.join(root, "plugin.git");
-    await runGitCommand(["config", "uploadpack.allowFilter", "true"], { cwd: bare });
+    await runGitCommand(["--git-dir", bare, "config", "uploadpack.allowFilter", "true"], {
+      cwd: root,
+    });
     const posts: string[] = [];
     const server = createGitFixtureServer({ root, posts });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
