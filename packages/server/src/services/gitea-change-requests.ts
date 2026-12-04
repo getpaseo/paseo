@@ -363,7 +363,7 @@ function isSubmittedGiteaReview(review: GiteaReview): boolean {
   return state !== "PENDING" && state !== "REQUEST_REVIEW";
 }
 
-function parseTeaHttpStreams(
+export function parseTeaHttpStreams(
   stdout: string,
   stderr: string,
 ): {
