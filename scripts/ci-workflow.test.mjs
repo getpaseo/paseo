@@ -22,6 +22,7 @@ const gatedCiJobs = new Map([
   ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk"] }],
   ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk" }],
   ["typecheck", { name: "typecheck", contract: "quality" }],
+  ["website-tests", { name: "website-tests", contract: "website" }],
   ["server-tests-ubuntu", { name: "server-tests (ubuntu-latest)", contracts: ["server", "hub"] }],
   ["server-tests-windows", { name: "server-tests (windows-latest)", contracts: ["server", "hub"] }],
   [
@@ -299,7 +300,7 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/server/src/server/agent/providers/codex-app-server-agent.ts",
       "packages/server/src/server/agent/providers/claude/agent.ts",
       "packages/server/src/server/agent/plugin-provider.ts",
-      "packages/server/src/server/plugins/{index,plugin-process,plugin-process-protocol,runtime}.ts",
+      "packages/server/src/server/plugins/{index,managed-source,plugin-process,plugin-process-protocol,runtime}.ts",
       "packages/server/src/executable-resolution/**",
       "packages/plugin/src/server/provider.ts",
       "packages/app/src/!(desktop)/**",
@@ -313,6 +314,16 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/react-native-enriched-markdown/**",
     ],
     relay: ["packages/relay/**"],
+    website: [
+      "packages/website/**",
+      "packages/protocol/**",
+      "public-docs/**",
+      "CHANGELOG.md",
+      "CHANGELOG.zh-CN.md",
+      "README*.md",
+      "assets/brand/**",
+      "packages/app/assets/images/editor-apps/finder.png",
+    ],
     cli: ["packages/cli/**", "packages/server/**", "packages/plugin/**", "plugins/**"],
   });
 });
@@ -379,7 +390,7 @@ test("browser and desktop tests have exclusive, directory-owned suites", () => {
     "packages/server/src/server/agent/providers/codex-app-server-agent.ts",
     "packages/server/src/server/agent/providers/claude/agent.ts",
     "packages/server/src/server/agent/plugin-provider.ts",
-    "packages/server/src/server/plugins/{index,plugin-process,plugin-process-protocol,runtime}.ts",
+    "packages/server/src/server/plugins/{index,managed-source,plugin-process,plugin-process-protocol,runtime}.ts",
     "packages/server/src/executable-resolution/**",
     "packages/plugin/src/server/provider.ts",
     "packages/app/src/!(desktop)/**",
@@ -553,10 +564,26 @@ test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and
   assert.equal(unitTests.status, 0, `${unitTests.stdout}\n${unitTests.stderr}`);
 });
 
+test("website tests run in their own website-gated job without blocking typecheck", () => {
+  const jobs = jobBlocks(readFileSync(ciWorkflowPath, "utf8"));
+  const typecheck = jobs.get("typecheck").join("\n");
+  const website = jobs.get("website-tests").join("\n");
+
+  assert.match(typecheck, /^    runs-on: ubuntu-latest$/m);
+  assert.doesNotMatch(typecheck, /playwright|website-browser-debs|packages\/website/);
+
+  assert.match(website, /^    runs-on: ubuntu-24\.04$/m);
+  assert.match(website, /run: npm run build:protocol$/m);
+  assert.match(website, /run: npx vitest run packages\/website\/src --bail=1$/m);
+  assert.match(website, /npx playwright install --with-deps chromium webkit/);
+  assert.match(website, /run: npm run test:e2e --workspace=@getpaseo\/website$/m);
+  assert.match(website, /name: website-playwright-results/);
+});
+
 test("eight Playwright shards share two-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 22);
+  assert.equal(jobs.size, 23);
   for (let shard = 1; shard <= 8; shard++) {
     const job = jobs.get(`playwright-${shard}`).join("\n");
     assert.match(job, new RegExp(`PLAYWRIGHT_SHARD: "${shard}/8"`));

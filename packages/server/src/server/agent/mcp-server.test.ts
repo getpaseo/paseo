@@ -281,6 +281,8 @@ function buildAgentManagerSpies() {
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
+    hasPendingTurnWork: vi.fn().mockReturnValue(false),
+    wasTurnNotificationOnly: vi.fn().mockReturnValue(false),
     canSteer: vi.fn().mockReturnValue(false),
     hasPendingPermissions: () => false,
     steerOrReplaceActiveTurn: async () => ({ status: "inactive" as const }),
@@ -647,6 +649,12 @@ class BoundaryAgentManagerFake {
     return () => {};
   }
   hasPendingPermissions() {
+    return false;
+  }
+  hasPendingTurnWork() {
+    return false;
+  }
+  wasTurnNotificationOnly() {
     return false;
   }
   public getPluginTools(): [] {

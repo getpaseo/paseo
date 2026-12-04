@@ -144,7 +144,7 @@ if [ "$1" = "--version" ]; then
   echo "gh version test"
   exit 0
 fi
-if [ "$1" = "auth" ] && [ "$2" = "status" ] && [ "$3" = "--hostname" ]; then
+if [ "$1" = "api" ] && [ "$2" = "--hostname" ] && [ "$5" = "user" ]; then
   case "$AUTH_STATUS_MODE" in
     success)
       exit 0
@@ -5072,7 +5072,7 @@ describe("ForgeService", () => {
 
         expect(readFakeGitHubCliLog(fixture.logPath)).toEqual(
           expect.arrayContaining([
-            "auth status --hostname github.acme.internal|",
+            "api --hostname github.acme.internal --silent user|",
             "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
@@ -5114,7 +5114,7 @@ describe("ForgeService", () => {
 
         const log = readFakeGitHubCliLog(fixture.logPath);
         expect(
-          log.filter((line) => line === "auth status --hostname github.acme.internal|"),
+          log.filter((line) => line === "api --hostname github.acme.internal --silent user|"),
         ).toHaveLength(2);
         expect(log).toEqual(
           expect.arrayContaining([
@@ -5151,11 +5151,10 @@ describe("ForgeService", () => {
         ).rejects.toThrow(/authentication failed/i);
 
         const log = readFakeGitHubCliLog(fixture.logPath);
-        expect(log).toContain("auth status --hostname github.acme.internal|");
-        // It threw at host resolution, before running any api/graphql call.
-        expect(log.some((line) => line.startsWith("api ") || line.startsWith("graphql"))).toBe(
-          false,
-        );
+        // Only the host probe ran. No repository command reached GitHub.
+        expect(log.filter((line) => !line.startsWith("--version|"))).toEqual([
+          "api --hostname github.acme.internal --silent user|",
+        ]);
       } finally {
         fixture.dispose();
       }
@@ -5181,8 +5180,24 @@ describe("ForgeService", () => {
       ).resolves.toEqual({ url: "https://github.acme.internal/acme/repo/pull/7", number: 7 });
 
       const log = readFakeGitHubCliLog(fixture.logPath);
-      expect(log.some((line) => line.startsWith("auth status --hostname "))).toBe(false);
+      expect(log.some((line) => line.startsWith("api --hostname "))).toBe(false);
       expect(log.every((line) => line.endsWith("|"))).toBe(true);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it.skipIf(isPlatform("win32"))("checks only the active login for github.com", async () => {
+    vi.useRealTimers();
+    const fixture = createFakeGitHubCliFixture({
+      remoteUrl: "https://github.com/acme/repo.git",
+      authStatusSucceeds: true,
+    });
+    try {
+      await expect(createGitHubService().isAuthenticated({ cwd: fixture.cwd })).resolves.toBe(true);
+      expect(readFakeGitHubCliLog(fixture.logPath)).toContain(
+        "api --hostname github.com --silent user|",
+      );
     } finally {
       fixture.dispose();
     }

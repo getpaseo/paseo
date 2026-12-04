@@ -111,6 +111,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addSidebarHeaderItem({ id: "main", title: "Main", Component }),
           plugin.addSidebarFooterItem({ id: "status", title: "Status", Component }),
           plugin.addWorkspaceRowBadgeItem({ id: "status", title: "Status", icon: "Blocks", Component }),
+          plugin.addComposerPillItem({ id: "pill-item", title: "Pill", Component }),
           plugin.addWorkspacePanel({ id: "panel", title: "Panel", icon: "Blocks", context: "workspace", Component }),
           plugin.addCommandCenterItem({ id: "command", title: "Command", icon: "Blocks", context: "global", onSelect() {} }),
           plugin.addSlashCommand({ name: "review", description: "Review", argumentHint: "", context: "workspace", onSubmit() {} }),
@@ -144,6 +145,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.sidebarItems.header,
         plugin.sidebarItems.footer,
         plugin.workspaceRowBadgeItems,
+        plugin.composerPillItems,
         plugin.workspacePanels,
         plugin.commandCenterItems,
         plugin.clientSlashCommands,
@@ -166,6 +168,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.sidebarItems.header,
         plugin.sidebarItems.footer,
         plugin.workspaceRowBadgeItems,
+        plugin.composerPillItems,
         plugin.workspacePanels,
         plugin.commandCenterItems,
         plugin.clientSlashCommands,
@@ -335,6 +338,43 @@ describe("evaluatePluginClientBundle", () => {
     ).toThrow("Workspace row badge item status is not a component");
   });
 
+  it("collects composer pill items, releases ids on removal, and rejects invalid or duplicate ones", () => {
+    const plugin = evaluatePluginClientBundle(
+      "example",
+      bundle(`
+        const Item = require("react").memo(function Item() { return null; });
+        const remove = plugin.addComposerPillItem({ id: "inbox", title: " Inbox ", Component: Item });
+        remove();
+        plugin.addComposerPillItem({ id: "inbox", title: " Inbox ", Component: Item });
+      `),
+    );
+    expect(plugin.composerPillItems.map(({ id, title }) => ({ id, title }))).toEqual([
+      { id: "inbox", title: "Inbox" },
+    ]);
+
+    const item = (fields: string) =>
+      bundle(`function Item() { return null; } plugin.addComposerPillItem({ ${fields} });`);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        bundle(`
+          function Item() { return null; }
+          plugin.addComposerPillItem({ id: "inbox", title: "One", Component: Item });
+          plugin.addComposerPillItem({ id: "inbox", title: "Two", Component: Item });
+        `),
+      ),
+    ).toThrow("Duplicate composer pill item: inbox");
+    expect(() =>
+      evaluatePluginClientBundle("example", item(`id: "Inbox", title: "Inbox", Component: Item`)),
+    ).toThrow("Invalid composer pill item id: Inbox");
+    expect(() =>
+      evaluatePluginClientBundle("example", item(`id: "inbox", title: " ", Component: Item`)),
+    ).toThrow("Composer pill item inbox has no title");
+    expect(() =>
+      evaluatePluginClientBundle("example", item(`id: "inbox", title: "Inbox", Component: "Item"`)),
+    ).toThrow("Composer pill item inbox is not a component");
+  });
+
   it("expands the addSurface and addSidebarItem aliases to a screen and a legacy header item", () => {
     const plugin = evaluatePluginClientBundle(
       "example",
@@ -473,6 +513,42 @@ describe("evaluatePluginClientBundle", () => {
       { id: "agent", context: "agent" },
       { id: "legacy", context: "agent" },
     ]);
+  });
+
+  it("collects params schema and identity on workspace and agent panels and rejects invalid values", () => {
+    const plugin = evaluatePluginClientBundle(
+      "panels",
+      bundle(`
+      const { z } = require("zod");
+      const Component = () => null;
+      const schema = z.object({ prNumber: z.number() });
+      const identity = (p) => String(p.prNumber);
+      plugin.addWorkspacePanel({ id: "pr", title: "PR", icon: "File", params: schema, identity, Component });
+      plugin.addAgentPanel({ id: "review", title: "Review", icon: "File", params: schema, identity, Component });
+    `),
+    );
+    expect(plugin.workspacePanels[0]?.paramsSchema).toBeDefined();
+    expect(plugin.workspacePanels[0]?.identity).toBeTypeOf("function");
+    expect(plugin.workspacePanels[1]?.paramsSchema).toBeDefined();
+    expect(plugin.workspacePanels[1]?.identity).toBeTypeOf("function");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "panels",
+        bundle(`
+        plugin.addWorkspacePanel({ id: "bad-schema", title: "Bad", icon: "File", params: {}, Component: () => null });
+      `),
+      ),
+    ).toThrow("Workspace panel bad-schema has invalid params schema");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "panels",
+        bundle(`
+        plugin.addWorkspacePanel({ id: "bad-identity", title: "Bad", icon: "File", identity: "nope", Component: () => null });
+      `),
+      ),
+    ).toThrow("Workspace panel bad-identity has invalid identity function");
   });
 
   it("registers inline SVG and component icons", () => {
@@ -798,10 +874,10 @@ describe("evaluatePluginClientBundle", () => {
     const plugin = evaluatePluginClientBundle(
       "example",
       `(function(require) {
-        const { Icon, ProviderIcon, Modal, useToast, SettingsSection, SidebarRow, StreamedText } = require("@getpaseo/plugin/client/ui");
+        const { Icon, ProviderIcon, Modal, useToast, SettingsSection, SidebarRow, ComposerPill, StreamedText } = require("@getpaseo/plugin/client/ui");
         const module = { exports: {} };
         module.exports.default = function(plugin) {
-          if (typeof Icon !== "function" || typeof ProviderIcon !== "function" || typeof Modal !== "function" || typeof Modal.Content !== "function" || typeof useToast !== "function" || typeof SettingsSection !== "function" || typeof SidebarRow !== "function" || typeof StreamedText !== "function") {
+          if (typeof Icon !== "function" || typeof ProviderIcon !== "function" || typeof Modal !== "function" || typeof Modal.Content !== "function" || typeof useToast !== "function" || typeof SettingsSection !== "function" || typeof SidebarRow !== "function" || typeof ComposerPill !== "function" || typeof StreamedText !== "function") {
             throw new Error("React Native plugin UI is incomplete");
           }
           plugin.addSurface("main", function Surface() { return null; });
@@ -836,7 +912,8 @@ describe("evaluatePluginClientBundle", () => {
         `(function(require) {
       const shared = require("@getpaseo/plugin");
       const client = require("@getpaseo/plugin/client");
-      const { ExternalLink, Loading, Markdown } = require("@getpaseo/plugin/client/ui");
+      const { AgentChat, ExternalLink, Loading, Markdown } = require("@getpaseo/plugin/client/ui");
+      if (typeof AgentChat !== "function") throw new Error("AgentChat");
       if (typeof Markdown !== "function") throw new Error("Markdown");
       if (typeof ExternalLink !== "function") throw new Error("ExternalLink");
       if (typeof Loading !== "function") throw new Error("Loading");
