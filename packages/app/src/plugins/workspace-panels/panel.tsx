@@ -2,6 +2,7 @@ import { getComponentMountKey, usePanelTab } from "@/panels/panel-instance-attri
 import type {
   PluginAgentPanelProps,
   PluginHostProps,
+  PluginPanelTargetParams,
   PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -27,18 +28,20 @@ import { useInstalledPlugin } from "../registry";
 import { PluginInstallationProvider } from "../installation-provider";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { EvaluatedPluginWorkspacePanelContribution } from "../types";
-import { resolvePluginWorkspacePanel } from "./resolution";
+import {
+  parseRegisteredPluginPanelParams,
+  resolvePluginWorkspacePanel,
+  type ParsedPluginPanelParams,
+} from "./resolution";
 import { resolvePluginPlatform } from "../platform";
 
 const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
 });
 
-const EMPTY_WORKSPACE_PARAMS = {} as const;
-
 function MountedPluginPanel({
   contribution,
-  target,
+  parsed,
   theme,
   host,
   layout,
@@ -48,7 +51,7 @@ function MountedPluginPanel({
   revision,
 }: {
   contribution: EvaluatedPluginWorkspacePanelContribution;
-  target: PluginWorkspaceTabTarget;
+  parsed: Extract<ParsedPluginPanelParams, { ok: true }>;
   theme: PluginTheme;
   host: PluginHostProps["host"];
   layout: PluginHostProps["layout"];
@@ -58,14 +61,23 @@ function MountedPluginPanel({
   revision: number;
 }) {
   const tab = usePanelTab();
-  const agentId = target.context === "agent" ? target.agentId : null;
-  const agentParams = useMemo(() => (agentId ? { agentId } : null), [agentId]);
+  const workspaceParams = useMemo<PluginPanelTargetParams>(
+    () => Object.freeze({ ...parsed.params }),
+    [parsed.params],
+  );
+  const agentParams = useMemo(
+    () =>
+      parsed.context === "agent"
+        ? Object.freeze({ ...parsed.params, agentId: parsed.agentId })
+        : null,
+    [parsed],
+  );
 
   if (contribution.context === "workspace") {
-    const props: PluginWorkspacePanelProps = {
+    const props: PluginWorkspacePanelProps<PluginPanelTargetParams> = {
       // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
       context: "workspace",
-      params: EMPTY_WORKSPACE_PARAMS,
+      params: workspaceParams,
       revision,
       tab,
       theme,
@@ -78,8 +90,9 @@ function MountedPluginPanel({
     const Component = contribution.Component;
     return <Component {...props} />;
   }
-  invariant(agentParams && agentId, "PluginAgentPanel requires agent target");
-  const props: PluginAgentPanelProps = {
+
+  invariant(parsed.context === "agent" && agentParams, "PluginAgentPanel requires agent target");
+  const props: PluginAgentPanelProps<PluginPanelTargetParams> = {
     // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
     context: "agent",
     params: agentParams,
@@ -92,10 +105,56 @@ function MountedPluginPanel({
     openScreen,
     workspaceId,
     // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
-    agentId,
+    agentId: parsed.agentId,
   };
   const Component = contribution.Component;
   return <Component {...props} />;
+}
+
+function ValidatedPluginPanel({
+  contribution,
+  target,
+  theme,
+  host,
+  layout,
+  navigation,
+  openScreen,
+  workspaceId,
+  revision,
+}: {
+  contribution: EvaluatedPluginWorkspacePanelContribution;
+  target: Extract<PluginWorkspaceTabTarget, { kind: "plugin" }>;
+  theme: PluginTheme;
+  host: PluginHostProps["host"];
+  layout: PluginHostProps["layout"];
+  navigation: PluginWorkspacePanelProps["navigation"];
+  openScreen: PluginWorkspacePanelProps["openScreen"];
+  workspaceId: string;
+  revision: number;
+}) {
+  const parsed = useMemo(
+    () => parseRegisteredPluginPanelParams(contribution, target),
+    [contribution, target],
+  );
+
+  if (!parsed.ok) {
+    return <PluginPanelUnavailable />;
+  }
+
+  return (
+    <MountedPluginPanel
+      key={getComponentMountKey(contribution.Component)}
+      contribution={contribution}
+      parsed={parsed}
+      theme={theme}
+      host={host}
+      layout={layout}
+      navigation={navigation}
+      openScreen={openScreen}
+      workspaceId={workspaceId}
+      revision={revision}
+    />
+  );
 }
 
 function PluginPanelBody({ theme }: { theme: PluginTheme }) {
@@ -128,7 +187,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   if (!client) {
     return <PluginPanelUnavailable message="Plugin host is offline." />;
   }
-  if (contribution.context === "agent" && (!agentExists || target.context !== "agent")) {
+  if (contribution.context === "agent" && !agentExists) {
     return <PluginPanelUnavailable />;
   }
 
@@ -139,8 +198,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
       key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
     >
       <PluginInstallationProvider plugin={plugin}>
-        <MountedPluginPanel
-          key={getComponentMountKey(contribution.Component)}
+        <ValidatedPluginPanel
           contribution={contribution}
           target={target}
           theme={theme}

@@ -86,21 +86,36 @@ export function createPluginNavigation(input: {
     openSurface(pluginId, surfaceId, params) {
       pushPluginScreenRoute({ serverId, pluginId, screenId: surfaceId, params });
     },
-    openWorkspacePanel(pluginId, panelId, location) {
+    openWorkspacePanel(pluginId, panelId, location, resolved) {
       if (!workspaceId) throw new Error("No active workspace");
       navigateToWorkspace({
         serverId,
         workspaceId,
-        target: { kind: "plugin", pluginId, panelId, context: "workspace" },
+        target: {
+          kind: "plugin",
+          pluginId,
+          panelId,
+          context: "workspace",
+          ...(resolved?.params !== undefined ? { params: resolved.params } : {}),
+          ...(resolved?.identityKey !== undefined ? { identityKey: resolved.identityKey } : {}),
+        },
         placement: placement(location),
       });
     },
-    openAgentPanel(pluginId, panelId, agentId, location) {
+    openAgentPanel(pluginId, panelId, agentId, location, resolved) {
       if (!workspaceId) throw new Error("No active workspace");
       navigateToWorkspace({
         serverId,
         workspaceId,
-        target: { kind: "plugin", pluginId, panelId, context: "agent", agentId },
+        target: {
+          kind: "plugin",
+          pluginId,
+          panelId,
+          context: "agent",
+          agentId,
+          ...(resolved?.params !== undefined ? { params: resolved.params } : {}),
+          ...(resolved?.identityKey !== undefined ? { identityKey: resolved.identityKey } : {}),
+        },
         placement: placement(location),
       });
     },

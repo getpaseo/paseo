@@ -249,6 +249,43 @@ export default function contribute(client: PluginClientContext) {
 
 Register a panel that belongs to one agent with `addAgentPanel`, and read `params.agentId` in it. Panels receive `tab` (`id`, `setModified`, `setTitle`, `state`, `setState`): call `tab.setTitle(title)` to override the tab's title while mounted, and `tab.setTitle(null)` to restore the static `title`. Every panel (`PluginWorkspacePanelProps`, `PluginAgentPanelProps`, and `PluginFilePanelProps`) also receives `openScreen({ screenId, params })` to open one of this plugin's screens on that host (check `typeof openScreen === "function"` or set `requirements.app` from Reference if older apps may run the plugin). Command Center callbacks receive `paseo`, `rpc`, `openScreen`, and, in workspace and agent context, `workspaceLayout`, which opens and arranges panes and tabs (Reference > Workspace layout; it names the release that added it).
 
+Pass optional `params` (a Zod schema for flat `string | number | undefined` values) and `identity(params)` when a panel accepts caller-sent inputs or opens multiple keyed tabs:
+
+```tsx
+// client/pr-panel.tsx
+import type { PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { Text, View } from "react-native";
+import { z } from "zod";
+
+const prParams = z.object({
+  prNumber: z.number(),
+  commentId: z.string().optional(),
+});
+
+function PrPanel({ params, revision, theme }: PluginWorkspacePanelProps<z.infer<typeof prParams>>) {
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <Text style={{ color: theme.colors.foreground }}>
+        PR #{params.prNumber} ({params.commentId ?? "top"}, rev {revision})
+      </Text>
+    </View>
+  );
+}
+
+export function registerPrPanel(client: PluginClientContext) {
+  client.addWorkspacePanel({
+    id: "pr",
+    title: "PR",
+    icon: "GitPullRequest",
+    params: prParams,
+    identity: (p) => String(p.prNumber),
+    Component: PrPanel,
+  });
+}
+```
+
+Omit `identity` to keep one tab per workspace (or per `agentId` on `addAgentPanel`) and update its `params` + bump `revision` in place while preserving `tab.state`; provide `identity` to keep one tab per key while any omitted param acts as a retargeting hint. Panels whose `params` schema rejects `{}` are hidden from parameterless UI tab launchers.
+
 ### Add a screen and a sidebar item
 
 A sidebar item is a component. It renders one or more `SidebarRow`s and decides what a press does:

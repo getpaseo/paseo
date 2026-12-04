@@ -251,6 +251,128 @@ describe("plugin panel SDK boundary", () => {
     `),
     ).toEqual([]);
   });
+
+  it("infers author-defined params and identity on workspace and agent panels", () => {
+    expect(
+      typeErrors(`
+      import {
+        type PluginAgentPanelProps,
+        type PluginClientContext,
+        type PluginPanelTargetParams,
+        type PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      import { z } from "zod";
+      const prSchema = z.object({ prNumber: z.number(), commentId: z.string().optional() });
+      function ExternalPrPanel({ params, revision }: PluginWorkspacePanelProps<z.infer<typeof prSchema>>) {
+        const pr: number = params.prNumber;
+        const comment: string | undefined = params.commentId;
+        const rev: number = revision;
+        // @ts-expect-error params are read-only
+        params.prNumber = 2;
+        void rev;
+        void comment;
+        return null;
+      }
+      function ExternalAgentReview({ params }: PluginAgentPanelProps<{ file: string; line?: number }>) {
+        const agentId: string = params.agentId;
+        const file: string = params.file;
+        const line: number | undefined = params.line;
+        // @ts-expect-error params are read-only
+        params.agentId = "other";
+        void agentId;
+        void file;
+        void line;
+        return null;
+      }
+      function MismatchedWorkspace({ params }: PluginWorkspacePanelProps<{ wrong: string }>) {
+        void params.wrong;
+        return null;
+      }
+      function contribute(client: PluginClientContext) {
+        const targetParams: PluginPanelTargetParams = { a: "x", b: 1, c: undefined };
+        void targetParams;
+        client.addWorkspacePanel({
+          id: "pr",
+          title: "PR",
+          icon: "GitPullRequest",
+          params: prSchema,
+          identity: (p) => String(p.prNumber),
+          Component: ({ params, revision, tab }) => {
+            const n: number = params.prNumber;
+            const c: string | undefined = params.commentId;
+            const r: number = revision;
+            void tab.id;
+            void n;
+            void c;
+            void r;
+            return null;
+          },
+        });
+        client.addWorkspacePanel({
+          id: "pr-external",
+          title: "PR",
+          icon: "GitPullRequest",
+          params: prSchema,
+          Component: ExternalPrPanel,
+        });
+        client.addAgentPanel({
+          id: "agent-review",
+          title: "Review",
+          icon: "Scan",
+          params: z.object({ file: z.string(), line: z.number().optional() }),
+          identity: (p) => \`\${p.agentId}:\${p.file}\`,
+          Component: ({ params }) => {
+            const agentId: string = params.agentId;
+            const file: string = params.file;
+            const line: number | undefined = params.line;
+            void agentId;
+            void file;
+            void line;
+            return null;
+          },
+        });
+        client.addAgentPanel({
+          id: "agent-review-external",
+          title: "Review",
+          icon: "Scan",
+          params: z.object({ file: z.string(), line: z.number().optional() }),
+          Component: ExternalAgentReview,
+        });
+        client.addWorkspacePanel({
+          id: "nested-bad",
+          title: "Bad",
+          icon: "File",
+          // @ts-expect-error params values must be flat string | number | undefined
+          params: z.object({ nested: z.object({ a: z.string() }) }),
+          Component: () => null,
+        });
+        client.addAgentPanel({
+          id: "bool-bad",
+          title: "Bad",
+          icon: "File",
+          // @ts-expect-error params values must be flat string | number | undefined
+          params: z.object({ flag: z.boolean() }),
+          Component: () => null,
+        });
+        client.addWorkspacePanel({
+          id: "mismatched-schema",
+          title: "Bad",
+          icon: "File",
+          params: prSchema,
+          // @ts-expect-error Component params must match the registered params schema
+          Component: MismatchedWorkspace,
+        });
+        client.addWorkspacePanel({
+          id: "missing-schema",
+          title: "Bad",
+          icon: "File",
+          // @ts-expect-error cannot require custom params without registering a params schema
+          Component: MismatchedWorkspace,
+        });
+      }
+    `),
+    ).toEqual([]);
+  });
 });
 
 describe("plugin workspace layout SDK boundary", () => {
