@@ -166,6 +166,40 @@ function assertCanConfigure(
   }
 }
 
+function exposesUnauthenticatedDefaults(
+  current: DaemonMcpServerConfig,
+  next: DaemonMcpServerConfig,
+  patch: McpServerConfigPatch,
+  defaultPort: number,
+): boolean {
+  const prevAuth = resolveAuth(current);
+  const nextAuth = resolveAuth(next);
+  const nextUnauthenticated = !nextAuth.oauth && !nextAuth.bearerTokens;
+  if (!nextUnauthenticated) return false;
+
+  const disablesAuth = prevAuth.oauth || prevAuth.bearerTokens;
+  if (disablesAuth) return true;
+  if (next.enabled !== true) return false;
+
+  const startsListener = current.enabled !== true;
+  const changesListenHost =
+    patch.listenHost !== undefined &&
+    (next.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST) !==
+      (current.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST);
+  const changesPort =
+    patch.port !== undefined && (next.port ?? defaultPort) !== (current.port ?? defaultPort);
+  const attachesTunnel =
+    patch.tunnelProviderId !== undefined &&
+    patch.tunnelProviderId !== null &&
+    next.tunnelProviderId !== current.tunnelProviderId;
+  const setsPublicUrl =
+    patch.publicUrl !== undefined &&
+    patch.publicUrl !== null &&
+    next.publicUrl !== current.publicUrl;
+
+  return startsListener || changesListenHost || changesPort || attachesTunnel || setsPublicUrl;
+}
+
 function mergeMcpServerConfig(
   current: DaemonMcpServerConfig,
   patch: McpServerConfigPatch,
@@ -288,16 +322,16 @@ export class PaseoMcpServer {
       const current = this.options.config.read();
       if (grantor) assertCanConfigure(patch, grantor);
       const next = mergeMcpServerConfig(current, patch);
-      if (grantor && patch.auth !== undefined) {
-        const prevAuth = resolveAuth(current);
-        const effectiveAuth = resolveAuth(next);
-        const enablesUnauthenticated =
-          (prevAuth.oauth || prevAuth.bearerTokens) &&
-          !effectiveAuth.oauth &&
-          !effectiveAuth.bearerTokens;
-        if (enablesUnauthenticated) {
-          assertSubset(effectiveAuth.defaultPermissions, grantor);
-        }
+      if (
+        grantor &&
+        exposesUnauthenticatedDefaults(
+          current,
+          next,
+          patch,
+          this.options.defaultPort ?? MCP_SERVER_DEFAULT_PORT,
+        )
+      ) {
+        assertSubset(resolveAuth(next).defaultPermissions, grantor);
       }
       await this.options.config.write(next);
       await this.apply();

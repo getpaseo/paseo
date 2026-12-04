@@ -200,16 +200,30 @@ describe("PaseoMcpServer", () => {
       mcpServer.configure({ auth: { oauth: false, bearerTokens: false } }, grantor),
     ).rejects.toMatchObject({ code: "permission_denied" });
 
-    // A tunnel.manage operator can still stop the listener when unauthenticated defaults exceed
-    // their permissions.
+    // A tunnel.manage operator can stop or narrow exposure on an unauthenticated listener when
+    // defaults exceed their permissions, but cannot start or widen exposure.
     await mcpServer.configure({
-      enabled: true,
+      enabled: false,
       auth: { oauth: false, bearerTokens: false, defaultPermissions: ["workspace.write"] },
     });
-    const stopped = await mcpServer.configure(
-      { enabled: false },
-      new Set<DaemonPermission>(["tunnel.manage"]),
-    );
+    const tunnelOperator = new Set<DaemonPermission>(["tunnel.manage"]);
+    await expect(mcpServer.configure({ enabled: true }, tunnelOperator)).rejects.toMatchObject({
+      code: "permission_denied",
+    });
+
+    await mcpServer.configure({
+      enabled: true,
+      publicUrl: "https://old.example.com",
+    });
+    await expect(
+      mcpServer.configure({ publicUrl: "https://new.example.com" }, tunnelOperator),
+    ).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(
+      mcpServer.configure({ listenHost: "0.0.0.0" }, tunnelOperator),
+    ).rejects.toMatchObject({ code: "permission_denied" });
+    const narrowed = await mcpServer.configure({ publicUrl: null }, tunnelOperator);
+    expect(narrowed.publicUrl).toBeNull();
+    const stopped = await mcpServer.configure({ enabled: false }, tunnelOperator);
     expect(stopped.enabled).toBe(false);
     expect(mcpServer.getAccess().credentials).toEqual([]);
   });
