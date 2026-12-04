@@ -199,22 +199,44 @@ describe("plugin panel SDK boundary", () => {
   it("accepts uniform params and persisted tab state alongside 0.12 panels", () => {
     expect(
       typeErrors(`
-      import { type PluginClientContext, type PluginFilePanelProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps, type PluginTab, useTabState } from "@getpaseo/plugin/client";
+      import { type PluginClientContext, type PluginFilePanelProps, type PluginOpenScreenInput, type PluginScreenProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps, type PluginTab, useTabState } from "@getpaseo/plugin/client";
       import { z } from "zod";
-      function FilePanel({ params, revision, tab, file }: PluginFilePanelProps) {
+      function FilePanel({ params, revision, tab, file, openScreen }: PluginFilePanelProps) {
         const [state, setState] = useTabState(tab, z.object({ view: z.enum(["preview", "source"]) }), { view: "preview" });
         setState({ view: "source" });
         tab.setState({ nested: [true, null, 3] });
+        const input: PluginOpenScreenInput = { screenId: "details", params: { path: file.path } };
+        openScreen(input);
+        openScreen({ screenId: "details" });
+        // @ts-expect-error openScreen takes { screenId, params? }
+        openScreen("details");
         // @ts-expect-error only JSON state crosses the host boundary
         tab.setState(() => {});
         // @ts-expect-error params belong to the opener
         params.path = "other";
         return null;
       }
-      function OldWorkspace({ context, workspaceId }: PluginWorkspacePanelProps) { return null; }
-      function OldAgent({ context, workspaceId, agentId }: PluginAgentPanelProps) { return null; }
-      function Agent({ params }: PluginAgentPanelProps) { params.agentId.toUpperCase(); return null; }
+      function OldWorkspace({ context, workspaceId, openScreen }: PluginWorkspacePanelProps) {
+        openScreen({ screenId: "details", params: { workspaceId } });
+        return null;
+      }
+      function OldAgent({ context, workspaceId, agentId, openScreen }: PluginAgentPanelProps) {
+        openScreen({ screenId: "details", params: { agentId } });
+        return null;
+      }
+      function Agent({ params, openScreen }: PluginAgentPanelProps) {
+        params.agentId.toUpperCase();
+        openScreen({ screenId: "details", params: { agentId: params.agentId } });
+        return null;
+      }
+      function Screen({ params, openScreen }: PluginScreenProps) {
+        openScreen({ screenId: "other", params: { from: params.from ?? "screen" } });
+        // @ts-expect-error screen params must be strings
+        openScreen({ screenId: "other", params: { count: 1 } });
+        return null;
+      }
       function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "details", title: "Details", Component: Screen });
         client.addWorkspacePanel({ id: "old-workspace", title: "Old", icon: "File", context: "workspace", Component: OldWorkspace });
         client.addWorkspacePanel({ id: "old-agent", title: "Old", icon: "File", context: "agent", Component: OldAgent });
         client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", Component: OldWorkspace });

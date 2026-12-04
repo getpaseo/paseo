@@ -27,7 +27,10 @@ import {
 } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { DocumentFrame, Loading } from "@getpaseo/plugin/client/ui";
-function Pdf({ file, workspaceId }) {
+function FileDetailsScreen({ params }) {
+  return <View><Text>File screen: {params.file}</Text></View>;
+}
+function Pdf({ file, workspaceId, openScreen }) {
   usePaseo();
   useQueryClient();
   const workspace = useWorkspace(workspaceId, value => ({ id: value.id }));
@@ -44,6 +47,9 @@ function Pdf({ file, workspaceId }) {
     <Text>Path {file.path}</Text>
     <Text>Bytes {bytes.bytes.length}; URL bytes {urlBytes}</Text>
     <Text>Workspace {workspace?.id}</Text>
+    <Pressable accessibilityRole="button" onPress={() => openScreen({ screenId: "details", params: { file: file.name } })}>
+      <Text>Open screen from file panel</Text>
+    </Pressable>
     <DocumentFrame url={href} testID="plugin-pdf-frame" />
   </View>;
 }
@@ -69,6 +75,7 @@ function Markdown({ file, tab }) {
   </View>;
 }
 export default function contribute(client) {
+  client.addScreen({ id: "details", title: "File details", Component: FileDetailsScreen });
   client.addFilePanel({ id: "pdf", title: "PDF", icon: "FileText",
     files: { extensions: ["pdf", "txt"] }, Component: Pdf });
   client.addFilePanel({ id: "markdown", title: "Plugin Markdown", icon: "FileText",
@@ -152,6 +159,13 @@ test("directory plugins render PDF bytes and write Markdown through the file han
     const pdfScreenshot = testInfo.outputPath("plugin-pdf-web.png");
     await page.screenshot({ path: pdfScreenshot });
     await testInfo.attach("plugin-pdf-web", { path: pdfScreenshot, contentType: "image/png" });
+    await page.getByRole("button", { name: "Open screen from file panel", exact: true }).click();
+    await expect(page).toHaveURL(
+      new RegExp(`/plugin/${PLUGIN_ID}/surface/details\\?param\\.file=report\\.pdf$`),
+    );
+    await expect(page.getByText("File screen: report.pdf", { exact: true })).toBeVisible();
+    await page.getByTestId("plugin-surface-close").click();
+    await expect(page.getByText("PDF plugin: report.pdf", { exact: true })).toBeVisible();
 
     // A plugin panel claiming a text file competes with Source, so Paseo asks over the plugin.
     await openWorkspaceFile(page, "bytes.txt");

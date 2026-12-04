@@ -910,6 +910,7 @@ export default function contribute(client: PluginClientContext) {
 | `host`       | 所选主机的 `id` 和显示用的 `label`。                                                                                                                                                                                                                                                   |
 | `layout`     | `compact` 以及 `ios`、`android` 或 `web` 平台。                                                                                                                                                                                                                                        |
 | `params`     | 打开界面时传入的参数，键和值都是字符串。没有参数时为 `{}`。                                                                                                                                                                                                                            |
+| `openScreen` | 在该界面所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。                                                                                                                                                                                            |
 | `navigation` | 可选的客户端导航。`openAgent({ agentId, serverId? })` 和 `openWorkspace({ workspaceId, serverId? })` 在 `serverId` 上打开目标，省略时在所选主机上打开。`openBrowser({ url, workspaceId, serverId? })` 仅在 Electron 上可用；见[链接和浏览器](#external-links-and-workspace-browsers)。 |
 
 路由、标题栏、关闭操作、主机选择器、错误边界和 query client 由 Paseo 负责。界面主体由插件负责。
@@ -1762,9 +1763,10 @@ export default function contribute(client: PluginClientContext) {
 | `locations` | 否       | `workspace` 和/或 `explorer`。默认为 `workspace`。  |
 | `Component` | 是       | 与所选上下文的属性相匹配的 React Native 组件。      |
 
-每个面板都接收 `PluginPanelProps<Params>`，包含 `theme`、`host`、`layout`、`navigation`、
+每个面板都接收 `PluginPanelProps<Params>`，包含 `theme`、`host`、`layout`、`navigation`、`openScreen`、
 `workspaceId`、只读的 `params`、`revision` 和 `tab`。工作区面板使用空的
 `PluginWorkspacePanelParams`；Agent 面板的 `PluginAgentPanelParams` 包含 `agentId`。
+`openScreen({ screenId, params })` 在该面板所属主机上打开此插件的某个界面，未知的界面 ID 会抛出错误。
 每次向同一标签页重新发送 params 时，`revision` 都会递增，即使请求与上次相同。
 `tab.id` 是该标签页在[工作区布局](#workspace-layout)中的 ID。它需要 Paseo 0.19.0 或更高版本。
 
@@ -2053,13 +2055,14 @@ export default function contribute(client: PluginClientContext) {
 
 `PluginFilePanelProps` 包含[主题和布局](#theme-and-layout)中介绍的通用属性 `theme`、`host`、`layout` 和可选的 `navigation`，另外还有：
 
-| 属性          | 类型                    | 含义                                                                                       |
-| ------------- | ----------------------- | ------------------------------------------------------------------------------------------ |
-| `workspaceId` | `string`                | 包含该文件标签页的工作区。                                                                 |
-| `params`      | `PluginFilePanelParams` | 打开请求提供的只读 `path`、`lineStart?` 和 `lineEnd?`。                                    |
-| `revision`    | `number`                | 每次向该标签页重新发送 params 时递增，即使是同一行。                                       |
-| `file`        | `PluginFile`            | 从 `params.path` 解析的文件能力；标签页显示该文件期间保持不变。                            |
-| `tab`         | `PluginTab`             | `setModified`、持久化的自定义 `state` 和 `setState`。参见[工作区面板](#workspace-panels)。 |
+| 属性          | 类型                                     | 含义                                                                                        |
+| ------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `workspaceId` | `string`                                 | 包含该文件标签页的工作区。                                                                  |
+| `params`      | `PluginFilePanelParams`                  | 打开请求提供的只读 `path`、`lineStart?` 和 `lineEnd?`。                                     |
+| `revision`    | `number`                                 | 每次向该标签页重新发送 params 时递增，即使是同一行。                                        |
+| `file`        | `PluginFile`                             | 从 `params.path` 解析的文件能力；标签页显示该文件期间保持不变。                             |
+| `tab`         | `PluginTab`                              | `setModified`、持久化的自定义 `state` 和 `setState`。参见[工作区面板](#workspace-panels)。  |
+| `openScreen`  | `(input: PluginOpenScreenInput) => void` | 在该面板所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。 |
 
 Paseo 在知道文件存在及其大小后就会挂载你的面板，不会先读取文件。`file` 对象保持不变，它的 stat 字段保存 Paseo 已知的最新版本。请在渲染时读取这些字段；它们变化时不会重新渲染你的面板。面板要通过 `watch` 监听器，或 `useFileText`、`useFileBytes`、`useFileUrl` 引起的重新渲染，得知它们已变化：
 

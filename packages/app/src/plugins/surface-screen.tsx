@@ -25,6 +25,7 @@ import {
 import type { Theme } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { usePluginHostNavigation } from "./host-navigation";
+import { usePluginOpenScreen } from "./navigation";
 import { PluginIconView } from "./icons";
 import { toPluginTheme } from "./theme";
 import { pluginExecutionApprovals, usePluginExecutionDecision } from "./execution-approval";
@@ -123,9 +124,17 @@ function SurfaceRenderer({
   theme: PluginTheme;
 }) {
   const navigation = usePluginHostNavigation(host.id);
+  const openScreen = usePluginOpenScreen(plugin);
   return (
     <PluginInstallationProvider plugin={plugin}>
-      <Surface theme={theme} host={host} layout={layout} navigation={navigation} params={params} />
+      <Surface
+        theme={theme}
+        host={host}
+        layout={layout}
+        navigation={navigation}
+        params={params}
+        openScreen={openScreen}
+      />
     </PluginInstallationProvider>
   );
 }

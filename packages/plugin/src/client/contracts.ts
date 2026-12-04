@@ -95,6 +95,7 @@ export interface PluginSurfaceProps extends PluginNavigableHostProps {}
 export interface PluginScreenProps extends PluginSurfaceProps {
   /** The params the screen was opened with; `{}` when none. */
   params: PluginScreenParams;
+  openScreen(input: PluginOpenScreenInput): void;
 }
 
 export interface PluginPopoverProps extends PluginHostProps {
@@ -195,6 +196,7 @@ export interface PluginPanelProps<Params> extends PluginNavigableHostProps {
   readonly params: Readonly<Params>;
   revision: number;
   tab: PluginTab;
+  openScreen(input: PluginOpenScreenInput): void;
 }
 export interface PluginWorkspacePanelParams {}
 export interface PluginAgentPanelParams {
