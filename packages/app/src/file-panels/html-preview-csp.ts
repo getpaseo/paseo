@@ -50,6 +50,14 @@ const PROLOGUE = `<!doctype html>${META}`;
 // Left where it is, a BOM would sit mid-document and render as a zero-width space.
 const BOM = "\uFEFF";
 
-export function withPreviewCsp(html: string): string {
-  return PROLOGUE + (html.startsWith(BOM) ? html.slice(BOM.length) : html);
+/**
+ * `headScript`, when given, runs as the document's first script, right after the policy and
+ * before anything the file declares, so it sees every error the file's own scripts raise. Its
+ * lines are joined into one, so every statement must end with a semicolon.
+ */
+export function withPreviewCsp(html: string, headScript?: string): string {
+  // On the policy's line, so the file's own line numbers stay the ones its errors report.
+  const script = headScript?.replace(/\s*\n\s*/g, " ").replace(/<\/script/gi, "<\\/script");
+  const head = script ? `<script>${script}</script>` : "";
+  return PROLOGUE + head + (html.startsWith(BOM) ? html.slice(BOM.length) : html);
 }

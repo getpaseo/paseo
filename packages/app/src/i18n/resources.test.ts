@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import i18next from "i18next";
 import { describe, expect, it } from "vitest";
 import { ar } from "./resources/ar";
 import { en } from "./resources/en";
@@ -840,5 +841,25 @@ describe("translation resources", () => {
     expect(en.startup.logs.loading).toBe("Loading daemon logs...");
     expect(en.startup.logs.unavailable).toBe("No daemon logs available.");
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
+  });
+});
+
+describe("plural forms", () => {
+  it("has a form of the preview problem count for every count in every language", async () => {
+    const languages = { ar, en, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
+    const i18n = i18next.createInstance();
+    await i18n.init({
+      fallbackLng: false,
+      resources: Object.fromEntries(
+        Object.entries(languages).map(([lng, translation]) => [lng, { translation }]),
+      ),
+    });
+    const key = "panels.file.htmlPreview.problems";
+    for (const lng of Object.keys(languages)) {
+      const t = i18n.getFixedT(lng);
+      for (let count = 0; count <= 120; count += 1) {
+        expect(t(key, { count }), `${lng} ${count}`).toContain(String(count));
+      }
+    }
   });
 });

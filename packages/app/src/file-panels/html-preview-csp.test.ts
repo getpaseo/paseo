@@ -46,4 +46,26 @@ describe("withPreviewCsp", () => {
 
     expect(withPreviewCsp(source).endsWith(source)).toBe(true);
   });
+
+  it("runs a head script after the policy and before every script of the file", () => {
+    const source = "<script>first()</script>";
+    const document = withPreviewCsp(source, "report()");
+    const policyEnd = document.indexOf(">", document.indexOf("Content-Security-Policy"));
+    expect(document.indexOf("<script>report()</script>")).toBe(policyEnd + 1);
+    expect(document.endsWith(source)).toBe(true);
+  });
+
+  it("keeps a head script from closing its own element early", () => {
+    const document = withPreviewCsp("<p>x</p>", 'post("</script><img src=x>")');
+    expect(document).toContain('post("<\\/script><img src=x>")</script><p>x</p>');
+  });
+
+  it("puts a multi-line head script on the first line, so the file keeps its line numbers", () => {
+    const document = withPreviewCsp(
+      "<p>a</p>\n<script>boom()</script>",
+      "var a = 1;\nvar b = 2;\n",
+    );
+    expect(document.split("\n")).toHaveLength(2);
+    expect(document.split("\n")[1]).toBe("<script>boom()</script>");
+  });
 });
