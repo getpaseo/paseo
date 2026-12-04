@@ -199,22 +199,50 @@ describe("plugin panel SDK boundary", () => {
   it("accepts uniform params and persisted tab state alongside 0.12 panels", () => {
     expect(
       typeErrors(`
-      import { type PluginClientContext, type PluginFilePanelProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps, type PluginTab, useTabState } from "@getpaseo/plugin/client";
+      import { type PluginClientContext, type PluginFilePanelProps, type PluginOpenScreenInput, type PluginScreenProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps, type PluginTab, useTabState } from "@getpaseo/plugin/client";
       import { z } from "zod";
-      function FilePanel({ params, revision, tab, file }: PluginFilePanelProps) {
+      function FilePanel({ params, revision, tab, file, openScreen }: PluginFilePanelProps) {
         const [state, setState] = useTabState(tab, z.object({ view: z.enum(["preview", "source"]) }), { view: "preview" });
         setState({ view: "source" });
+        tab.setTitle("Custom file title");
+        tab.setTitle(null);
+        // @ts-expect-error title override must be a string or null
+        tab.setTitle(undefined);
+        // @ts-expect-error title override must be a string or null
+        tab.setTitle(123);
         tab.setState({ nested: [true, null, 3] });
+        const input: PluginOpenScreenInput = { screenId: "details", params: { path: file.path } };
+        openScreen(input);
+        openScreen({ screenId: "details" });
+        // @ts-expect-error openScreen takes { screenId, params? }
+        openScreen("details");
         // @ts-expect-error only JSON state crosses the host boundary
         tab.setState(() => {});
         // @ts-expect-error params belong to the opener
         params.path = "other";
         return null;
       }
-      function OldWorkspace({ context, workspaceId }: PluginWorkspacePanelProps) { return null; }
-      function OldAgent({ context, workspaceId, agentId }: PluginAgentPanelProps) { return null; }
-      function Agent({ params }: PluginAgentPanelProps) { params.agentId.toUpperCase(); return null; }
+      function OldWorkspace({ context, workspaceId, openScreen }: PluginWorkspacePanelProps) {
+        openScreen({ screenId: "details", params: { workspaceId } });
+        return null;
+      }
+      function OldAgent({ context, workspaceId, agentId, openScreen }: PluginAgentPanelProps) {
+        openScreen({ screenId: "details", params: { agentId } });
+        return null;
+      }
+      function Agent({ params, openScreen }: PluginAgentPanelProps) {
+        params.agentId.toUpperCase();
+        openScreen({ screenId: "details", params: { agentId: params.agentId } });
+        return null;
+      }
+      function Screen({ params, openScreen }: PluginScreenProps) {
+        openScreen({ screenId: "other", params: { from: params.from ?? "screen" } });
+        // @ts-expect-error screen params must be strings
+        openScreen({ screenId: "other", params: { count: 1 } });
+        return null;
+      }
       function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "details", title: "Details", Component: Screen });
         client.addWorkspacePanel({ id: "old-workspace", title: "Old", icon: "File", context: "workspace", Component: OldWorkspace });
         client.addWorkspacePanel({ id: "old-agent", title: "Old", icon: "File", context: "agent", Component: OldAgent });
         client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", Component: OldWorkspace });
@@ -1051,6 +1079,102 @@ describe("provider icon SDK boundary", () => {
       export default function contribute(client: PluginClientContext) {
         client.addScreen({ id: "main", title: "Main", Component: Surface });
         return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("agent chat SDK boundary", () => {
+  it("exposes AgentChat and its props from client UI", () => {
+    expect(
+      typeErrors(`
+      import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
+      import {
+        AgentChat,
+        type AgentChatComposer,
+        type AgentChatProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      const plain: AgentChatComposer = { controls: "none", placeholder: "Message this agent" };
+
+      function Screen({ host, params }: PluginScreenProps) {
+        const props: AgentChatProps = { agentId: params.agentId ?? "", hostId: host.id };
+        return (
+          <>
+            <AgentChat {...props} />
+            <AgentChat agentId="agent-1" composer={plain} />
+            <AgentChat agentId="agent-1" composer={{ controls: "all" }} />
+            <AgentChat agentId="agent-1" composer={false} testID="chat" />
+            {/* @ts-expect-error agentId is required */}
+            <AgentChat hostId={host.id} />
+            {/* @ts-expect-error composer is false or options, never true */}
+            <AgentChat agentId="agent-1" composer={true} />
+            {/* @ts-expect-error controls is "all" or "none" */}
+            <AgentChat agentId="agent-1" composer={{ controls: "some" }} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Screen });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("composer pill item SDK boundary", () => {
+  it("types addComposerPillItem, PluginComposerPillItemProps, and ComposerPill", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginComposerPillItemContribution,
+        PluginComposerPillItemProps,
+        PluginPopoverProps,
+      } from "@getpaseo/plugin/client";
+      import { ComposerPill, type ComposerPillProps } from "@getpaseo/plugin/client/ui";
+      import { Text } from "react-native";
+
+      function Details({ theme, close, openScreen }: PluginPopoverProps) {
+        openScreen({ screenId: "main", params: { from: "pill" } });
+        close();
+        return <Text style={{ color: theme.colors.foreground }}>Details</Text>;
+      }
+
+      function InboxPill({ workspaceId, agentId, openPopover, openScreen }: PluginComposerPillItemProps) {
+        const props: ComposerPillProps = {
+          icon: "Inbox",
+          label: \`\${workspaceId}:\${agentId}\`,
+          title: "Open inbox",
+          disabled: false,
+          async onPress() {
+            openPopover(Details);
+          },
+        };
+        if (workspaceId === "hidden") return null;
+        if (workspaceId === "screen") {
+          return <ComposerPill icon="ExternalLink" label="Screen" onPress={() => openScreen({ screenId: "main" })} />;
+        }
+        return <ComposerPill {...props} />;
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        const contribution: PluginComposerPillItemContribution = {
+          id: "inbox",
+          title: "Inbox",
+          Component: InboxPill,
+        };
+        const remove: () => void = client.addComposerPillItem(contribution);
+        // @ts-expect-error title is required on composer pill item contribution
+        client.addComposerPillItem({ id: "missing-title", Component: InboxPill });
+        // @ts-expect-error label is required on ComposerPill
+        void (<ComposerPill icon="Inbox" onPress={() => {}} />);
+        // @ts-expect-error onPress is required on ComposerPill
+        void (<ComposerPill icon="Inbox" label="Inbox" />);
+        return remove;
       }
     `),
     ).toEqual([]);

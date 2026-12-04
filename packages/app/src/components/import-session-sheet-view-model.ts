@@ -215,6 +215,8 @@ export interface ImportTarget {
    * rejects an import whose cwd does not match the requested workspace.
    */
   workspaceId?: string;
+  /** The host creates a fresh workspace for the row's directory. */
+  newWorkspace?: true;
   /**
    * The agent lands in a workspace other than the one the sheet was opened from,
    * so the caller has to open that workspace instead of adding a tab here.
@@ -229,7 +231,12 @@ export function resolveImportTarget(input: {
   workspaceId?: string | null;
   /** The listed rows came from a fetch scoped to `workspaceCwd`. */
   isScopedListing: boolean;
+  /** The sheet was opened to create a workspace, so every import gets its own. */
+  newWorkspace?: boolean;
 }): ImportTarget {
+  if (input.newWorkspace) {
+    return { newWorkspace: true, crossWorkspace: true };
+  }
   if (!input.workspaceId || !input.workspaceCwd) {
     return { crossWorkspace: true };
   }

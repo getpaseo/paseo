@@ -97,12 +97,18 @@ Two more reasons the stylesheet route does not work here:
 - Unistyles owns style conversion on web, so React Native Web's `animationKeyframes` is ignored.
 - React Native Web's `StyleSheet.create` validation deletes `animationName` in development.
 
-Indicators that must move together use `phase: "shared"`, which starts the loop at the document
-timeline's origin instead of at mount. Every ring and every loader is then at the same point of its
+Indicators that must move together use `phase: "shared"`, which starts the loop at the step
+grid's origin instead of at mount. Every ring and every loader is then at the same point of its
 cycle wherever and whenever it mounted. `phase: "own"` starts the loop at the beginning of the
 current grid step, so its steps still turn over with the shared loops. A stepped animation sets its easing on the keyframes:
 `step-end` to hold each keyframe until the next, `steps(n)` to cross between two keyframes in `n`
 even steps. The compositor then draws a frame when a step changes and none in between.
+
+The grid's origin is 2.5 µs after the document timeline's, not at it. Browsers stamp frames on
+whole microseconds, and each loop computes a step boundary from its own duration. A boundary that
+falls exactly on a frame's stamp can then round to before that frame for the ring and after it for
+the shimmer, so they turn over on consecutive frames. With the origin at 0, every third boundary is
+a whole millisecond and lands on a stamp. Off by 2.5 µs, no boundary does.
 
 ## Native
 

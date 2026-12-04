@@ -95,11 +95,31 @@ export interface PluginSurfaceProps extends PluginNavigableHostProps {}
 export interface PluginScreenProps extends PluginSurfaceProps {
   /** The params the screen was opened with; `{}` when none. */
   params: PluginScreenParams;
+  openScreen(input: PluginOpenScreenInput): void;
 }
 
 export interface PluginPopoverProps extends PluginNavigableHostProps {
   close(): void;
   openScreen(input: PluginOpenScreenInput): void;
+}
+
+export interface PluginComposerPillItemProps extends PluginHostProps {
+  workspaceId: string;
+  agentId: string;
+  openScreen(input: PluginOpenScreenInput): void;
+  /** Anchored to the pill on wide layouts; a bottom sheet on compact layouts. */
+  openPopover(Content: ComponentType<PluginPopoverProps>): void;
+}
+
+/**
+ * A pill above an agent's composer, mounted for visible agent tabs on the plugin's host.
+ * Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or `null` when there is nothing to show.
+ */
+export interface PluginComposerPillItemContribution<Text extends PluginText = string> {
+  id: string;
+  /** Default accessible label and compact sheet title for ComposerPill. */
+  title: Text;
+  Component: ComponentType<PluginComposerPillItemProps>;
 }
 
 export interface PluginSidebarItemProps extends PluginNavigableHostProps {
@@ -185,6 +205,8 @@ export interface PluginTab {
   readonly id: string;
   /** Shows the tab's unsaved dot and asks before closing. */
   setModified(modified: boolean): void;
+  /** Overrides this tab's title while mounted. Pass null or empty string to reset to the static panel title. */
+  setTitle(title: string | null): void;
   /** Opaque persisted JSON. Undefined until written; the panel validates it. */
   readonly state: unknown;
   setState(state: JsonValue): void;
@@ -195,6 +217,7 @@ export interface PluginPanelProps<Params> extends PluginNavigableHostProps {
   readonly params: Readonly<Params>;
   revision: number;
   tab: PluginTab;
+  openScreen(input: PluginOpenScreenInput): void;
 }
 export interface PluginWorkspacePanelParams {}
 export interface PluginAgentPanelParams {
@@ -268,6 +291,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addComposerPill(
     contribution: PluginComposerPillContribution<PluginText>,
   ): PluginButtonRegistration<PluginText>;
+  addComposerPillItem(contribution: PluginComposerPillItemContribution<PluginText>): PluginCleanup;
   addAttachmentSource(contribution: PluginAttachmentSourceContribution<PluginText>): PluginCleanup;
   addComposerItem(contribution: PluginComposerItemContribution): PluginCleanup;
   addNewWorkspaceItem(contribution: PluginNewWorkspaceItemContribution): PluginCleanup;

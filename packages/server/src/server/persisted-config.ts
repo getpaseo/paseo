@@ -341,7 +341,7 @@ export const PersistedConfigSchema = z
               .boolean()
               .optional()
               .describe(
-                "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to false; older clients still connect while it is off.",
+                "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to true; set to false to allow legacy relay clients.",
               ),
             endpoint: z.string().optional(),
             publicEndpoint: z.string().optional(),

@@ -10,6 +10,7 @@ import {
   type HostConnectionKind,
 } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
+import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
@@ -160,9 +161,16 @@ export function HostLatencyLabel({ serverId }: { serverId: string }): ReactEleme
   }
 
   if (status === "offline" || status === "error") {
+    const label = snapshot?.helloRejection
+      ? resolveHostRefusal({
+          rejection: snapshot.helloRejection,
+          hostName: serverId,
+          t,
+        }).shortStatus
+      : t("common.connectionStatus.offline");
     return (
       <Text style={styles.statusText} numberOfLines={1}>
-        {t("common.connectionStatus.offline")}
+        {label}
       </Text>
     );
   }

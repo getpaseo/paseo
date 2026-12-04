@@ -23,6 +23,7 @@ import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
 import { createPluginAgentActionContext, createPluginWorkspaceActionContext } from "../actions";
 import { createPluginClientStateSource } from "../client-state/source";
 import { buildPluginCommandCenterContributions } from "../command-center/contributions";
+import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { pluginWorkspaceLayoutSource } from "./index";
 
@@ -92,6 +93,8 @@ const REVIEW_PANELS = [
 let daemon: ReturnType<typeof createFakeDaemon>;
 
 function install(reviewPanels = REVIEW_PANELS): void {
+  pluginExecutionApprovals.setDecision(SERVER_ID, "review", "approved");
+  pluginExecutionApprovals.setDecision(SERVER_ID, "other", "approved");
   pluginRegistry.installCatalog(
     SERVER_ID,
     [bundle("review", reviewPanels), bundle("other", workspacePanel("board"))],
@@ -273,6 +276,7 @@ afterEach(() => {
   const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
   for (const open of layout ? collectAllTabs(layout.root) : []) setModified(open.tabId, false);
   pluginRegistry.removeHost(SERVER_ID);
+  pluginExecutionApprovals.clearHost(SERVER_ID);
   seedSessionHosts([]);
 });
 
@@ -338,6 +342,30 @@ describe("reading the layout", () => {
     unsubscribe();
     layout.explorer.show();
     expect(events).toHaveLength(2);
+  });
+
+  it("reflects dynamic tab title overrides and resets to static title when cleared", () => {
+    const layout = handle();
+    const { tabId } = layout.open({ panelId: "overview" });
+    const events: unknown[] = [];
+    const unsubscribe = layout.subscribe((event) => events.push(event));
+    expect(tab(layout, tabId).title).toBe("overview");
+
+    setPanelInstanceAttributes(
+      { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
+      { modified: false, title: "Overview (3)" },
+    );
+    expect(tab(layout, tabId).title).toBe("Overview (3)");
+    expect(events).toEqual([{ type: "changed" }]);
+
+    setPanelInstanceAttributes(
+      { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
+      { modified: false },
+    );
+    expect(tab(layout, tabId).title).toBe("overview");
+    expect(events).toHaveLength(2);
+
+    unsubscribe();
   });
 
   it("hands out one handle per workspace", () => {
