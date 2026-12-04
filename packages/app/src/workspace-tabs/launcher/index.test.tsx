@@ -99,6 +99,7 @@ describe("buildPluginWorkspaceTabLaunchItems", () => {
           pluginId: "launcher-plugin",
           panelId: "optional-params",
           context: "workspace",
+          params: { filter: "open" },
           identityKey: "open",
         },
       },

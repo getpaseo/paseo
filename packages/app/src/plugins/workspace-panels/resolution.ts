@@ -1,4 +1,4 @@
-import type { PluginPanelTargetParams } from "@getpaseo/plugin/client";
+import type { PluginPanelParamsSchema, PluginPanelTargetParams } from "@getpaseo/plugin/client";
 import { z } from "zod";
 import type { EvaluatedPluginWorkspacePanelContribution, InstalledPlugin } from "../types";
 import type { PluginWorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -25,8 +25,9 @@ export type ParsedPluginPanelParams =
 /**
  * Validates `rawParams` against `panel`'s schema (plus required `agentId` for agent panels),
  * rejects non-flat or non-primitive inputs and outputs, and evaluates `panel.identity(params)`
- * on the parsed output. Stores caller's flat input params on the target so schemas and
- * transforms evaluate once on render/read rather than twice. Returns `null` when rejected.
+ * on the parsed output. Stores parsed output when the schema is idempotent on it (preserving
+ * defaults and generated values across renders and identity checks), falling back to caller input
+ * for non-idempotent transforms so transforms only apply once. Returns `null` when rejected.
  */
 export function buildPluginPanelTarget(
   pluginId: string,
@@ -37,21 +38,31 @@ export function buildPluginPanelTarget(
     return null;
   }
   const input = rawParams as Record<string, unknown>;
+  const isAgent = panel.context === "agent";
   const schema = panel.paramsSchema ?? EMPTY_PARAMS_SCHEMA;
 
-  if (panel.context === "agent") {
+  let agentId: string | undefined;
+  let schemaInput: Record<string, unknown> = input;
+  if (isAgent) {
     const parsedAgentId = AGENT_ID_SCHEMA.safeParse(input.agentId);
     if (!parsedAgentId.success) return null;
+    agentId = parsedAgentId.data;
     const { agentId: _agentId, ...extraInput } = input;
-    const storedInput = extractFlatPrimitiveParams(extraInput, true);
-    if (!storedInput) return null;
-    const parsed = schema.safeParse(extraInput);
-    if (!parsed.success) return null;
-    const parsedOutput = extractFlatPrimitiveParams(parsed.data, true);
-    if (!parsedOutput) return null;
-    const agentId = parsedAgentId.data;
+    schemaInput = extraInput;
+  }
+
+  const storedInput = extractFlatPrimitiveParams(schemaInput, isAgent);
+  if (!storedInput) return null;
+  const parsed = schema.safeParse(schemaInput);
+  if (!parsed.success) return null;
+  const parsedOutput = extractFlatPrimitiveParams(parsed.data, isAgent);
+  if (!parsedOutput) return null;
+
+  const qualifiedId = `${pluginId}/${panel.id}`;
+  const storedParams = selectStoredPanelParams(schema, storedInput, parsedOutput, isAgent);
+  if (panel.context === "agent" && agentId !== undefined) {
     const identityKey = evaluateIdentityKey(
-      `${pluginId}/${panel.id}`,
+      qualifiedId,
       panel.identity,
       Object.freeze({ ...parsedOutput, agentId }),
     );
@@ -61,20 +72,13 @@ export function buildPluginPanelTarget(
       panelId: panel.id,
       context: "agent",
       agentId,
-      ...(Object.keys(storedInput).length > 0 ? { params: storedInput } : {}),
+      ...(Object.keys(storedParams).length > 0 ? { params: storedParams } : {}),
       ...(identityKey !== undefined ? { identityKey } : {}),
     };
   }
-
-  const storedInput = extractFlatPrimitiveParams(input, false);
-  if (!storedInput) return null;
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) return null;
-  const parsedOutput = extractFlatPrimitiveParams(parsed.data, false);
-  if (!parsedOutput) return null;
   const identityKey = evaluateIdentityKey(
-    `${pluginId}/${panel.id}`,
-    panel.identity,
+    qualifiedId,
+    panel.context === "workspace" ? panel.identity : undefined,
     Object.freeze({ ...parsedOutput }),
   );
   return {
@@ -82,7 +86,7 @@ export function buildPluginPanelTarget(
     pluginId,
     panelId: panel.id,
     context: "workspace",
-    ...(Object.keys(storedInput).length > 0 ? { params: storedInput } : {}),
+    ...(Object.keys(storedParams).length > 0 ? { params: storedParams } : {}),
     ...(identityKey !== undefined ? { identityKey } : {}),
   };
 }
@@ -186,6 +190,28 @@ function extractFlatPrimitiveParams(
     return null;
   }
   return cleaned;
+}
+
+function selectStoredPanelParams(
+  schema: PluginPanelParamsSchema,
+  storedInput: Record<string, string | number>,
+  parsedOutput: Record<string, string | number>,
+  omitAgentId: boolean,
+): Record<string, string | number> {
+  const reparsed = schema.safeParse(parsedOutput);
+  if (!reparsed.success) return storedInput;
+  const normalized = extractFlatPrimitiveParams(reparsed.data, omitAgentId);
+  if (!normalized) return storedInput;
+  return flatParamsEqual(normalized, parsedOutput) ? parsedOutput : storedInput;
+}
+
+function flatParamsEqual(
+  left: Record<string, string | number>,
+  right: Record<string, string | number>,
+): boolean {
+  const leftKeys = Object.keys(left);
+  if (leftKeys.length !== Object.keys(right).length) return false;
+  return leftKeys.every((key) => Object.is(left[key], right[key]));
 }
 
 function evaluateIdentityKey<Params>(

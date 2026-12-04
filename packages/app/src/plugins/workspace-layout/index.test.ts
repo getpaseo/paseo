@@ -1259,7 +1259,7 @@ describe("author-defined panel params and identity", () => {
     expect(layout.get()).toBe(before);
   });
 
-  it("caches parsed params across repeated layout.get() reads even with non-deterministic defaults", () => {
+  it("caches parsed params and keeps generated defaults aligned with identity across reads and reveals", () => {
     install(`
       const { z } = require("zod");
       let count = 0;
@@ -1268,6 +1268,7 @@ describe("author-defined panel params and identity", () => {
         title: "Generated",
         icon: "Square",
         params: z.object({ token: z.string().default(() => String(++count)) }),
+        identity: (p) => p.token,
         Component,
       });
     `);
@@ -1276,8 +1277,9 @@ describe("author-defined panel params and identity", () => {
     const first = layout.get();
     const second = layout.get();
     expect(second).toBe(first);
-    expect(tab(layout, opened.tabId).params).toEqual(
-      first.tabs.find((entry) => entry.id === opened.tabId)?.params,
+    expect(tab(layout, opened.tabId).params).toEqual({ token: "1" });
+    expect(layout.open({ panelId: "generated-default", params: { token: "1" } }).tabId).toBe(
+      opened.tabId,
     );
   });
 });
